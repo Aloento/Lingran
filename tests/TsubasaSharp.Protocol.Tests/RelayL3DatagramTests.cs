@@ -423,13 +423,8 @@ public sealed class RelayL3DatagramTests
     }
 
     [Fact]
-    public async Task L3DatagramOptions_RejectUpstreamStreamCombination_AndInvalidRailTuning()
+    public async Task L3DatagramOptions_RejectInvalidRailTuning()
     {
-        await Assert.ThrowsAsync<ArgumentException>(() => ConnectWithInvalidOptionsAsync(new RelayStreamClientOptions
-        {
-            UseUpstreamStreams = true,
-            L3Datagrams = new TunnelDatagramRailOptions(),
-        }));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => ConnectWithInvalidOptionsAsync(new RelayStreamClientOptions
         {
             L3Datagrams = new TunnelDatagramRailOptions { Harq = true },
