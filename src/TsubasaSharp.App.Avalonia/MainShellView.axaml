@@ -476,7 +476,7 @@
                         <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding AdvancedEditorHint}" />
                         <Button Classes="ghost" HorizontalAlignment="Left" Content="{Binding AdvancedEditorToggleLabel}"
                                 Command="{Binding ToggleAdvancedEditorCommand}" AutomationProperties.Name="{Binding AdvancedEditorToggleLabel}" />
-                        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="12"
+                        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="12"
                               IsVisible="{Binding IsAdvancedEditorOpen}">
                             <StackPanel Spacing="4">
                                 <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Nodes.Editor.Id}" />
@@ -527,10 +527,6 @@
                                 <TextBlock Classes="caption" Text="{ui:Loc Nodes.Editor.CarrierHint}" TextWrapping="Wrap" />
                             </StackPanel>
                             <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Spacing="4">
-                                <CheckBox Content="{ui:Loc Nodes.Editor.UpstreamStreams}" IsChecked="{Binding EditorUpstreamStreams, Mode=TwoWay}" />
-                                <TextBlock Classes="caption" Text="{ui:Loc Nodes.Editor.UpstreamStreamsHint}" TextWrapping="Wrap" />
-                            </StackPanel>
-                            <StackPanel Grid.Row="5" Grid.ColumnSpan="2" Spacing="4">
                                 <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Nodes.Editor.LookName}" />
                                 <TextBox Text="{Binding EditorLookName, Mode=TwoWay}" PlaceholderText="{ui:Loc Nodes.Editor.LookNameWatermark}"
                                          AutomationProperties.Name="{ui:Loc Nodes.Editor.LookName}" />
