@@ -65,6 +65,9 @@ internal sealed class LatestSession : IDisposable
     }
 
     private readonly TransportOptions _options;
+    private readonly IReadOnlyList<InnerPrefix>? _credentialAllowedPrefixes;
+    private readonly Func<IPAddress, bool>? _addressReserved;
+    private readonly bool _rawIpDisabled;
     private readonly bool _isClient;
     private readonly PacketLayer _layer;
     private readonly PqExchange _pq;
@@ -108,16 +111,21 @@ internal sealed class LatestSession : IDisposable
     private string? _faultReason;
 
     public LatestSession(byte[] psk, bool isClient, uint sessionId, byte[] ephC, byte[] ephS, byte[] x25519SharedSecret,
-        ulong localCapabilities, ulong peerCapabilities, TransportOptions options, DateTime now, TimeSpan roundTrip)
+        ulong localCapabilities, ulong peerCapabilities, TransportOptions options, DateTime now, TimeSpan roundTrip,
+        IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null,
+        bool rawIpDisabled = false)
     {
         ArgumentNullException.ThrowIfNull(options);
-        options.Validate();
+        options.Validate(requirePsk: false);
         if ((localCapabilities & ~LatestCapabilities.Offered) != 0)
             throw new ArgumentException("local capabilities may only be CapPq and Cap312", nameof(localCapabilities));
         ulong shared = localCapabilities & peerCapabilities;
         if ((shared & LatestCapabilities.Required) != LatestCapabilities.Required)
             throw new InvalidOperationException("peer does not offer the required latest capabilities (CapPq and Cap312)");
         _options = options;
+        _credentialAllowedPrefixes = credentialAllowedPrefixes;
+        _addressReserved = addressReserved;
+        _rawIpDisabled = rawIpDisabled;
         _isClient = isClient;
         _epoch = now;
         _rtt = roundTrip > TimeSpan.Zero ? roundTrip : TimeSpan.FromMilliseconds(100);
@@ -237,6 +245,7 @@ internal sealed class LatestSession : IDisposable
             if (!_pq.Done) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
             if (!RawIp.TryParse(rawIp, out _, out _)) throw new ArgumentException("payload is not a valid raw IPv4/IPv6 datagram", nameof(rawIp));
             if (rawIp.Length > ushort.MaxValue) throw new ArgumentException("raw IP datagram exceeds 65535 bytes", nameof(rawIp));
+            if (!_options.IPv6Enabled && (rawIp[0] >> 4) == 6) throw new NotSupportedException("IPv6 inner packets are disabled by TransportOptions.IPv6Enabled");
             SendRawIpCore(rawIp, now);
             return sink;
         }
@@ -432,6 +441,9 @@ internal sealed class LatestSession : IDisposable
 
     /// <summary>Stops the session locally (no wire message).</summary>
     public void Close() => _closed = true;
+
+    /// <summary>Stops the session locally with a reason visible through FaultReason and the server's SessionClosed event.</summary>
+    public void Close(string reason) => Fault(reason);
 
     public void Dispose()
     {
@@ -724,9 +736,19 @@ internal sealed class LatestSession : IDisposable
 
     private void EmitAfterReorder(byte[] payload)
     {
+        if (_rawIpDisabled)
+        {
+            Counters.Inc(ref _counters.PolicyDropped);
+            return;
+        }
         if (!RawIp.TryParse(payload, out IPAddress source, out IPAddress destination))
         {
             Counters.Inc(ref _counters.MalformedFrames);
+            return;
+        }
+        if (!_options.IPv6Enabled && destination.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            Counters.Inc(ref _counters.PolicyDropped);
             return;
         }
         if (!_isClient && _options.RequireDeclaredSource)
@@ -832,6 +854,11 @@ internal sealed class LatestSession : IDisposable
             return;
         }
         int otherCount = family == AddressFamily.InterNetwork ? _peerV6.Count : _peerV4.Count;
+        if (family == AddressFamily.InterNetworkV6 && !_options.IPv6Enabled)
+        {
+            Counters.Add(ref _counters.PolicyDropped, parsed.Count);
+            return;
+        }
         if (parsed.Count + otherCount > _options.MaxDeclaredPrefixesPerClient)
         {
             Counters.Add(ref _counters.PolicyDropped, parsed.Count);
@@ -841,16 +868,29 @@ internal sealed class LatestSession : IDisposable
         {
             foreach (InnerPrefix prefix in parsed)
             {
-                bool allowed = false;
-                foreach (InnerPrefix candidate in _options.AllowedClientPrefixes)
+                if (!ListAllows(_options.AllowedClientPrefixes, family, prefix.Address))
                 {
-                    if (candidate.Address.AddressFamily == family && candidate.Contains(prefix.Address))
-                    {
-                        allowed = true;
-                        break;
-                    }
+                    Counters.Add(ref _counters.PolicyDropped, parsed.Count);
+                    return;
                 }
-                if (!allowed)
+            }
+        }
+        if (_credentialAllowedPrefixes != null)
+        {
+            foreach (InnerPrefix prefix in parsed)
+            {
+                if (!ListAllows(_credentialAllowedPrefixes, family, prefix.Address))
+                {
+                    Counters.Add(ref _counters.PolicyDropped, parsed.Count);
+                    return;
+                }
+            }
+        }
+        if (_addressReserved != null)
+        {
+            foreach (InnerPrefix prefix in parsed)
+            {
+                if (_addressReserved(prefix.Address))
                 {
                     Counters.Add(ref _counters.PolicyDropped, parsed.Count);
                     return;
@@ -863,5 +903,14 @@ internal sealed class LatestSession : IDisposable
         _clientPrefixes.Clear();
         _clientPrefixes.AddRange(_peerV4);
         _clientPrefixes.AddRange(_peerV6);
+    }
+
+    private static bool ListAllows(IReadOnlyList<InnerPrefix> candidates, AddressFamily family, IPAddress address)
+    {
+        foreach (InnerPrefix candidate in candidates)
+        {
+            if (candidate.Address.AddressFamily == family && candidate.Contains(address)) return true;
+        }
+        return false;
     }
 }

@@ -36,6 +36,10 @@ public sealed record TransportCounters
     public long FragmentsDropped { get; init; }
     public long PolicyDropped { get; init; }
     public long KeepalivesSent { get; init; }
+    /// <summary>Server: authenticated new handshakes refused because MaxSessions sessions were live.</summary>
+    public long CapacityRejected { get; init; }
+    /// <summary>Server: handshakes ignored in silence because their peer key is refused, streams-only without an allowing hook, or refused by the host admission hook.</summary>
+    public long RefusedHandshakes { get; init; }
 }
 
 internal sealed class Counters
@@ -47,6 +51,7 @@ internal sealed class Counters
     public long HandshakeInitiations, HandshakeRetransmits, SessionsAccepted, SessionsRejected, HandshakesCompleted;
     public long AuthFailures, ReplayRejected, WrongPhaseRejected, MalformedFrames;
     public long ReorderSkipped, ReorderLateDelivered, FragmentsDropped, PolicyDropped, KeepalivesSent;
+    public long CapacityRejected, RefusedHandshakes;
 
     public static void Inc(ref long field) => Interlocked.Increment(ref field);
     public static void Add(ref long field, long amount) => Interlocked.Add(ref field, amount);
@@ -88,6 +93,8 @@ internal sealed class Counters
         Add(ref FragmentsDropped, other.FragmentsDropped);
         Add(ref PolicyDropped, other.PolicyDropped);
         Add(ref KeepalivesSent, other.KeepalivesSent);
+        Add(ref CapacityRejected, other.CapacityRejected);
+        Add(ref RefusedHandshakes, other.RefusedHandshakes);
     }
 
     public TransportCounters Snapshot() => new()
@@ -125,5 +132,7 @@ internal sealed class Counters
         FragmentsDropped = Read(ref FragmentsDropped),
         PolicyDropped = Read(ref PolicyDropped),
         KeepalivesSent = Read(ref KeepalivesSent),
+        CapacityRejected = Read(ref CapacityRejected),
+        RefusedHandshakes = Read(ref RefusedHandshakes),
     };
 }
