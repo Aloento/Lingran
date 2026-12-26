@@ -251,48 +251,50 @@ internal sealed class SessionPaths
     /// <summary>Chooses the path for the next outgoing phase-1 datagram.</summary>
     public byte Pick(DateTime now)
     {
-        var alive = new List<SessionPathState>();
-        var known = new List<SessionPathState>();
+        int known = 0;
+        double bestLoss = double.MaxValue;
         for (int i = 0; i < _states.Length; i++)
         {
             SessionPathState state = _states[i];
-            if (!state.Enabled || state.Dead) continue;
-            alive.Add(state);
-            if (state.HasReport && state.HasLoss) known.Add(state);
+            if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss) continue;
+            known++;
+            if (state.Loss < bestLoss) bestLoss = state.Loss;
         }
-        if (known.Count > 0)
+        if (known > 0)
         {
-            double bestLoss = known.Min(s => s.Loss);
             double lossLimit = bestLoss + Math.Max(LossMarginAbs, bestLoss * LossMarginRel);
-            List<SessionPathState> lowLoss = known.Where(s => s.Loss <= lossLimit).ToList();
-            double minRtt = lowLoss.Min(s => s.RttMs);
-            List<SessionPathState> good = lowLoss.Where(s => s.RttMs <= minRtt + RttStayMilliseconds).ToList();
-            if (good.Count > 0) return RoundRobin(good);
+            double minRtt = double.MaxValue;
+            for (int i = 0; i < _states.Length; i++)
+            {
+                SessionPathState state = _states[i];
+                if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss || state.Loss > lossLimit) continue;
+                if (state.RttMs < minRtt) minRtt = state.RttMs;
+            }
+            double rttLimit = minRtt + RttStayMilliseconds;
+            for (int i = 1; i <= PacketLayer.MaxPaths; i++)
+            {
+                int candidate = (_cursor + i) % PacketLayer.MaxPaths;
+                SessionPathState state = _states[candidate];
+                if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss) continue;
+                if (state.Loss > lossLimit || state.RttMs > rttLimit) continue;
+                _cursor = candidate;
+                return (byte)candidate;
+            }
+            for (int i = 1; i <= PacketLayer.MaxPaths; i++)
+            {
+                int candidate = (_cursor + i) % PacketLayer.MaxPaths;
+                SessionPathState state = _states[candidate];
+                if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss) continue;
+                _cursor = candidate;
+                return (byte)candidate;
+            }
         }
-        if (known.Count == 1) return (byte)known[0].Id;
-        if (known.Count > 1) return RoundRobin(known);
         if (_states[0].Enabled && !_states[0].Dead) return 0;
-        if (alive.Count > 0) return (byte)alive[0].Id;
-        // All paths are dead: keep path 0 (or the first enabled path) as the last-resort fallback while probes retry.
+        for (int i = 0; i < _states.Length; i++)
+            if (_states[i].Enabled && !_states[i].Dead) return (byte)i;
         if (_states[0].Enabled) return 0;
         for (int i = 0; i < _states.Length; i++) if (_states[i].Enabled) return (byte)i;
         return 0;
-    }
-
-    private byte RoundRobin(List<SessionPathState> candidates)
-    {
-        candidates.Sort((a, b) => a.Id.CompareTo(b.Id));
-        for (int i = 1; i <= PacketLayer.MaxPaths; i++)
-        {
-            int candidate = (_cursor + i) % PacketLayer.MaxPaths;
-            foreach (SessionPathState state in candidates)
-                if (state.Id == candidate)
-                {
-                    _cursor = candidate;
-                    return (byte)candidate;
-                }
-        }
-        return (byte)candidates[0].Id;
     }
 
     /// <summary>Marks probe timeouts and returns enabled paths that should get a FlagWant keepalive now.</summary>
