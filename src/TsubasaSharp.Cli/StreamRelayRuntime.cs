@@ -28,8 +28,8 @@ namespace TsubasaSharp.Cli;
 /// </summary>
 internal static class StreamRelayRuntime
 {
-    private const ulong PublicRelayCapabilities = ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap312;
-    private const ulong PublicClientCapabilities = ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap312;
+    private const ulong PublicRelayCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312;
+    private const ulong PublicClientCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312;
     private const ulong PrivateL3Capabilities = ProtocolV2.CapTsm | RelayDatagramProtocol.Capability | L3VpnProtocol.Capability;
     private const int StreamHeaderSize = 7;
     private const int MaxStreamPacket = 1000;
@@ -67,8 +67,7 @@ internal static class StreamRelayRuntime
         bool systemProxyCleanupFailed = false;
         try
         {
-            ulong advertisedCapabilities = PostQuantumNegotiation.AdvertisedCapabilities(PublicClientCapabilities | ProtocolV2.CapPq, postQuantum);
-            CliLog.Info(scope, $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{advertisedCapabilities:x} stream=upstream udp=stream provisional obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
+            CliLog.Info(scope, $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
             try
             {
                 client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName }, ct).ConfigureAwait(false);
@@ -384,14 +383,13 @@ internal static class StreamRelayRuntime
         if (postQuantumExchangeTimeout is { } timeout && timeout != Timeout.InfiniteTimeSpan && timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(postQuantumExchangeTimeout), "post-quantum exchange timeout must be positive or infinite");
         l3DatagramRailOptions?.Validate();
-        if (obfs is not null) throw new NotSupportedException("OBFS wrapping is not yet wired into the latest transport carrier.");
         if (transport == CarrierSelectionMode.FakeTcp) throw new NotSupportedException("fake-TCP is not yet wired into the latest relay host.");
         if (lookSite is not null || lookShape is not null) throw new NotSupportedException("QUIC look is not yet wired into the latest relay host.");
         if (vpnGateway is not null || l3DatagramHandler is not null || l3DatagramRailOptions is not null)
             throw new NotSupportedException("Private Layer 3 relay paths are retired; use the latest raw-IP transport instead.");
         if (relayDatagramOptions is not null) throw new NotSupportedException("Private relay datagrams are retired; use public upstream udp: streams.");
         if (postQuantum == PostQuantumPolicy.Disabled) throw new NotSupportedException("Latest relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
-        var host = new RelayTransportHost(listen, psk, maxPeers, taskTracker, onSessionClosed);
+        var host = new RelayTransportHost(listen, psk, maxPeers, taskTracker, onSessionClosed, obfs);
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {

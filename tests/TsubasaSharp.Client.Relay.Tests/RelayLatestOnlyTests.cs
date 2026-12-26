@@ -55,8 +55,6 @@ public sealed class RelayLatestOnlyTests
         await Assert.ThrowsAsync<NotSupportedException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, options: new RelayStreamClientOptions { LookName = "cloudflare.com" }).AsTask());
         await Assert.ThrowsAsync<NotSupportedException>(() => RelayStreamClient.ConnectAsync(
-            Loopback, psk, new ObfsCodec(psk)).AsTask());
-        await Assert.ThrowsAsync<NotSupportedException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, options: new RelayStreamClientOptions { PostQuantum = PostQuantumPolicy.Disabled }).AsTask());
     }
 

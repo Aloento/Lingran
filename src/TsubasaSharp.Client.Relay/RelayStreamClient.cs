@@ -118,7 +118,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     public event Action<Exception?>? Faulted;
 
     /// <summary>Connects to a latest relay over the primary UDP carrier and installs the public stream lane.</summary>
-    /// <remarks>Fake-TCP, QUIC look, outer OBFS and retired private Layer 3 options are rejected until their latest carrier adapters are wired.</remarks>
+    /// <remarks>An <paramref name="obfs"/> wraps every wire datagram with the PSK obfuscation before UDP transmission. Fake-TCP, QUIC look and retired private Layer 3 options are rejected until their latest carrier adapters are wired.</remarks>
     public static async ValueTask<RelayStreamClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs = null, RelayStreamClientOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -128,7 +128,6 @@ public sealed class RelayStreamClient : IAsyncDisposable
         if (psk.Length != 32) throw new ArgumentException("PSK must be exactly 32 bytes", nameof(psk));
         options ??= new RelayStreamClientOptions();
         ValidateOptions(options);
-        if (obfs is not null) throw new NotSupportedException("OBFS wrapping is not yet wired into the latest transport carrier; pass a plain UDP carrier.");
         if (options.L3Datagrams is not null) throw new NotSupportedException("Private Layer 3 relay datagrams are retired; use the latest raw-IP transport instead.");
         if (options.LookName is not null) throw new NotSupportedException("QUIC look is not yet wired into the latest relay client.");
         if (options.Carrier == CarrierSelectionMode.FakeTcp) throw new NotSupportedException("fake-TCP is not yet wired into the latest relay client.");
@@ -149,7 +148,17 @@ public sealed class RelayStreamClient : IAsyncDisposable
             ConnectTimeout = connectTimeout,
             KeepaliveInterval = TimeSpan.FromSeconds(15),
         };
-        var transport = new UdpTransportClient(server, transportOptions);
+        UdpTransportClient transport;
+        if (obfs is null)
+        {
+            transport = new UdpTransportClient(server, transportOptions);
+        }
+        else
+        {
+            var socket = new RelayUdpSocketCarrier("udp-obfs", server.Address.AddressFamily, server);
+            var wrapped = new ObfsDatagramCarrier(socket, obfs);
+            transport = new UdpTransportClient(wrapped, server, transportOptions, TransportCarrierKind.Udp);
+        }
         uint token = CreateStreamToken();
         var client = new RelayStreamClient(transport, token, server, options.TimeProvider);
         try

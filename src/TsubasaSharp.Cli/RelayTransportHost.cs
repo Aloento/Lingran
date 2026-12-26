@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.L3Vpn;
+using TsubasaSharp.Obfs;
 using TsubasaSharp.Protocol;
 using TsubasaSharp.Socks5;
 using TsubasaSharp.Transport;
@@ -54,6 +55,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     }
 
     private readonly UdpTransportServer _server;
+    private readonly RelayUdpFront _front;
+    private readonly ObfsCodec? _ownedObfs;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
     private readonly Dictionary<uint, SessionState> _sessions = new();
@@ -62,7 +65,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private readonly Task _tickTask;
     private int _disposed;
 
-    public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks, Action<uint>? onSessionClosed)
+    public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks, Action<uint>? onSessionClosed, ObfsCodec? obfs = null)
     {
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay listen endpoint must be IPv4 or IPv6", nameof(listen));
@@ -81,7 +84,18 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             MaxSessions = maxPeers,
             RequireDeclaredSource = false,
         };
-        _server = new UdpTransportServer(listen, options);
+        _server = new UdpTransportServer(options);
+        try
+        {
+            ObfsCodec ingressObfs = obfs ?? (_ownedObfs = new ObfsCodec(psk.Span));
+            _front = new RelayUdpFront(listen, _server, ingressObfs);
+        }
+        catch
+        {
+            _ownedObfs?.Dispose();
+            _ = _server.DisposeAsync();
+            throw;
+        }
         _server.SessionOpened += OnSessionOpened;
         _server.SessionUpdated += OnSessionUpdated;
         _server.SessionClosed += OnSessionClosed;
@@ -89,13 +103,14 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _tickTask = Task.Run(TickLoopAsync);
     }
 
-    public IPEndPoint LocalEndPoint => _server.LocalEndPoint;
+    public IPEndPoint LocalEndPoint => _front.LocalEndPoint;
     public int ActiveSessions => _server.ActiveSessionCount;
 
     public async Task StartAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _server.StartAsync(ct).ConfigureAwait(false);
+        _front.Start(ct);
     }
 
     private SessionState GetOrCreateSessionLocked(uint sessionId)
@@ -431,6 +446,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             }
         }
         try { await _server.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await _front.DisposeAsync().ConfigureAwait(false); } catch { }
         try { await _tickTask.ConfigureAwait(false); } catch { }
         Task[] pending = _tasks.Snapshot();
         try { await Task.WhenAll(pending).ConfigureAwait(false); } catch { }
@@ -443,5 +459,6 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             }
             try { session.Stop.Dispose(); } catch { }
         }
+        _ownedObfs?.Dispose();
     }
 }

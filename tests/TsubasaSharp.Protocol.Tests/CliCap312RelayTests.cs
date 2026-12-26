@@ -55,11 +55,21 @@ public sealed class CliCap312RelayTests
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
         var listen = new IPEndPoint(IPAddress.Loopback, GetFreeUdpPort());
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        using var obfs = new ObfsCodec(psk, ObfsPrefixStyle.Random);
-        await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, obfs: obfs));
         await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp));
         await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, lookSite: new IPEndPoint(IPAddress.Loopback, 50000)));
         Assert.False(cts.IsCancellationRequested);
+    }
+
+    [Theory]
+    [InlineData(ObfsPrefixStyle.Random)]
+    [InlineData(ObfsPrefixStyle.TlsRecord)]
+    public async Task ObfsRelay_RoundTripsWithAutoDetectingServer(ObfsPrefixStyle style)
+    {
+        RoundTripResult result = await RoundTripAsync(style);
+        Assert.True(result.SupportsCap312);
+        Assert.True(result.UsesUpstreamStreams);
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312, result.NegotiatedCapabilities);
+        Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.PrivateCapabilitiesMask);
     }
 
     private static async Task<RoundTripResult> RoundTripAsync(
