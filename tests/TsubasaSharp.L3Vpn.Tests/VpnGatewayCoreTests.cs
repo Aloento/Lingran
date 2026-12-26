@@ -339,7 +339,8 @@ public sealed class VpnGatewayCoreTests
     public void Policy_Validation_AndConstructorPreconditions()
     {
         VpnPeer alice = VpnTestKit.Peer("alice", 1, "10.9.0.2/32");
-        Assert.ThrowsAny<ArgumentException>(() => new VpnGatewayPolicy { MaxSessions = 0 }.Validate());
+        new VpnGatewayPolicy { MaxSessions = 0 }.Validate();
+        Assert.ThrowsAny<ArgumentException>(() => new VpnGatewayPolicy { MaxSessions = -1 }.Validate());
         Assert.ThrowsAny<ArgumentException>(() => new VpnGatewayPolicy { MaxSessions = 100_001 }.Validate());
         Assert.ThrowsAny<ArgumentException>(() => new VpnGatewayPolicy { IdleTimeout = TimeSpan.Zero }.Validate());
         Assert.ThrowsAny<ArgumentException>(() => new VpnGatewayPolicy { IdleTimeout = TimeSpan.FromSeconds(-1) }.Validate());

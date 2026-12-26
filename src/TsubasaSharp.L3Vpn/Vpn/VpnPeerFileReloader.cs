@@ -9,12 +9,15 @@ namespace TsubasaSharp.Vpn;
 /// validated before the gateway sees the new set; a rejected reload leaves the running
 /// clients exactly as they were. Passwords already derived by this instance are reused
 /// when the file is read again, so a reload costs one derivation per new password.
+/// When a runtime installer is supplied it receives the new set first, so a transport
+/// that enforces its own keyring admits and rejects exactly what the gateway does.
 /// </summary>
 public sealed class VpnPeerFileReloader
 {
     private readonly string _path;
     private readonly VpnGatewayCore _gateway;
     private readonly Func<string, byte[]> _derivePsk;
+    private readonly VpnPeerSetInstaller? _installPeerSet;
     private readonly SemaphoreSlim _reloadGate = new(1, 1);
     private Dictionary<string, byte[]> _derived = new(StringComparer.Ordinal);
     private long _reloadsSucceeded;
@@ -24,13 +27,15 @@ public sealed class VpnPeerFileReloader
     /// <param name="path">Peers file to read on every reload.</param>
     /// <param name="gateway">Gateway whose peers and sessions are replaced.</param>
     /// <param name="derivePsk">Password-to-key derivation; defaults to the Argon2id derivation used by the protocol.</param>
-    public VpnPeerFileReloader(string path, VpnGatewayCore gateway, Func<string, byte[]>? derivePsk = null)
+    /// <param name="installPeerSet">Optional runtime that mirrors the key set; consulted before the gateway switches and restored if the switch fails.</param>
+    public VpnPeerFileReloader(string path, VpnGatewayCore gateway, Func<string, byte[]>? derivePsk = null, VpnPeerSetInstaller? installPeerSet = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(gateway);
         _path = path;
         _gateway = gateway;
         _derivePsk = derivePsk ?? PasswordKeyDerivation.DerivePsk;
+        _installPeerSet = installPeerSet;
     }
 
     /// <summary>Peers file this reloader reads.</summary>
@@ -133,7 +138,32 @@ public sealed class VpnPeerFileReloader
             throw new VpnPeerReloadException($"{_path}: {WithoutParameterName(ex)}", ex);
         }
 
-        VpnReloadResult result = await _gateway.ReloadPeersAsync(next, cancellationToken).ConfigureAwait(false);
+        VpnPeerDirectory previous = _gateway.Directory;
+        VpnReloadResult result;
+        if (_installPeerSet is null)
+        {
+            result = await _gateway.ReloadPeersAsync(next, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await _installPeerSet(previous, next, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                result = await _gateway.ReloadPeersAsync(next, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception reloadError)
+            {
+                try
+                {
+                    await _installPeerSet(next, previous, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception rollbackError)
+                {
+                    throw new AggregateException("The peer reload failed and the runtime could not be restored.", reloadError, rollbackError);
+                }
+                throw;
+            }
+        }
         _derived = cache;
         return result;
     }

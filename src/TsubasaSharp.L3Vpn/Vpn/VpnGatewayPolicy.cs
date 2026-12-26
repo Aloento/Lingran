@@ -29,7 +29,7 @@ public sealed record VpnGatewayPolicy
     /// <summary>Destinations never forwarded to the gateway, even when an allow entry covers them.</summary>
     public IReadOnlyList<L3VpnCidr> GatewayDeniedNetworks { get; init; } = [];
 
-    /// <summary>Most authenticated sessions open at once.</summary>
+    /// <summary>Most authenticated sessions open at once; zero means unbounded.</summary>
     public int MaxSessions { get; init; } = 64;
 
     /// <summary>A session with no inner traffic for this long is closed; <see cref="Timeout.InfiniteTimeSpan"/> disables reaping.</summary>
@@ -41,8 +41,8 @@ public sealed record VpnGatewayPolicy
     /// <summary>Validates the policy and returns it.</summary>
     public VpnGatewayPolicy Validate()
     {
-        if (MaxSessions is < 1 or > 100_000)
-            throw new ArgumentOutOfRangeException(nameof(MaxSessions), MaxSessions, "MaxSessions must be between 1 and 100000.");
+        if (MaxSessions is < 0 or > 100_000)
+            throw new ArgumentOutOfRangeException(nameof(MaxSessions), MaxSessions, "MaxSessions must be between 0 and 100000.");
         if (IdleTimeout != Timeout.InfiniteTimeSpan && IdleTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(IdleTimeout), IdleTimeout, "IdleTimeout must be positive or Timeout.InfiniteTimeSpan.");
         if (MaxPacketBytes is < 20 or > 65535)

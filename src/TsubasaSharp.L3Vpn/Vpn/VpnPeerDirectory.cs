@@ -39,6 +39,12 @@ public sealed class VpnPeerDirectory
     /// <summary>True when the directory has an unnamed shared credential.</summary>
     public bool HasSharedKey => _shared is not null;
 
+    /// <summary>
+    /// The unnamed shared key, or empty when the directory has none. This is server-side key
+    /// material and must not be sent over a control interface.
+    /// </summary>
+    public ReadOnlyMemory<byte> SharedPsk => _shared is null ? ReadOnlyMemory<byte>.Empty : _shared.Psk;
+
     /// <summary>True when this set of clients was validated for a gateway that serves streams.</summary>
     public bool StreamsEnabled { get; }
 

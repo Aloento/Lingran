@@ -81,7 +81,7 @@ public sealed class VpnGatewayCore : IAsyncDisposable
     /// <summary>
     /// Opens a session for an already authenticated client. The credential must be one of
     /// the keys in force; refused keys and streams-only clients on a gateway without streams
-    /// are rejected, as is a session beyond <see cref="VpnGatewayPolicy.MaxSessions"/>.
+    /// are rejected, as is a session beyond <see cref="VpnGatewayPolicy.MaxSessions"/> when a limit is set.
     /// </summary>
     public VpnGatewaySession AdmitSession(VpnPeer credential, IVpnGatewaySessionSink sink)
     {
@@ -97,7 +97,7 @@ public sealed class VpnGatewayCore : IAsyncDisposable
                 throw new VpnGatewayAdmissionException(VpnAdmissionFailure.NotAuthorized, "The credential is not part of the current peer set.");
             if (credential.StreamsOnly && !_policy.EnableStreams)
                 throw new VpnGatewayAdmissionException(VpnAdmissionFailure.StreamsDisabled, "This client is served streams only, and streams are disabled.");
-            if (_sessions.Count >= _policy.MaxSessions)
+            if (_policy.MaxSessions > 0 && _sessions.Count >= _policy.MaxSessions)
             {
                 Interlocked.Increment(ref _sessionsRejectedLimit);
                 throw new VpnGatewayAdmissionException(VpnAdmissionFailure.SessionLimitReached, "The session limit has been reached.");
