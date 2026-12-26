@@ -60,7 +60,7 @@ class AdapterTests(unittest.TestCase):
         ours = builtin_adapters()["our-tun"]
         self.assertEqual(ours.mode, "tun")
         self.assertEqual(ours.carriers, ["udp"])
-        self.assertEqual(sorted(ours.settings), ["adaptive", "base", "fec"])
+        self.assertEqual(sorted(ours.settings), ["adaptive", "base"])
         self.assertEqual(ours.apps, ["udp-echo"])
         self.assertTrue(ours.needs_server_echo_alias)
         self.assertNotIn("fake-tcp", ours.transport_args)
@@ -86,7 +86,7 @@ class AdapterTests(unittest.TestCase):
         ours = builtin_adapters()["our-tun"]
         files = {item["path"]: item["content"] for item in ours.files}
         ctx = {"server_ip": "10.250.2.2", "wire_port": "41000", "password": "pb-test-pw"}
-        for setting in ("base", "fec", "adaptive"):
+        for setting in ("base", "adaptive"):
             server = json.loads(render_tokens([files[f"our-server-{setting}.json"]], ctx, adapter_id=ours.id)[0])
             self.assertEqual((server["schema"], server["version"], server["mode"], server["transport"]), ("tsubasa-sharp.server.config", 3, "gateway", "udp"))
             self.assertEqual(server["listen"], {"host": "10.250.2.2", "port": 41000})
@@ -115,8 +115,8 @@ class AdapterTests(unittest.TestCase):
         registry = builtin_adapters()
         tcp = registry["upstream-yamabiko"]
         udp = registry["upstream-yamabiko-udp"]
-        self.assertEqual((tcp.mode, tcp.apps, tcp.carriers, sorted(tcp.settings)), ("proxy", ["socks5-tcp"], ["udp"], ["fec"]))
-        self.assertEqual((udp.mode, udp.apps, udp.carriers, sorted(udp.settings)), ("proxy", ["socks5-udp"], ["udp"], ["fec"]))
+        self.assertEqual((tcp.mode, tcp.apps, tcp.carriers, sorted(tcp.settings)), ("proxy", ["socks5-tcp"], ["udp"], ["adaptive"]))
+        self.assertEqual((udp.mode, udp.apps, udp.carriers, sorted(udp.settings)), ("proxy", ["socks5-udp"], ["udp"], ["adaptive"]))
         for adapter in (tcp, udp):
             self.assertIn("-streams", adapter.server_argv)
             self.assertIn("-config", adapter.client_argv)
@@ -131,6 +131,71 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn("{", text)
         self.assertIn("udp = false", tcp_toml)
         self.assertIn("udp = true", udp_toml)
+
+    def test_profiles_are_only_base_or_adaptive_and_no_builtin_claims_fixed_fec(self):
+        self.assertEqual(benchlib.PROFILE_SETTINGS, ("base", "adaptive"))
+        for adapter in builtin_adapters().values():
+            self.assertTrue(adapter.settings, adapter.id)
+            self.assertLessEqual(set(adapter.settings), {"base", "adaptive"}, adapter.id)
+            self.assertNotIn("fec", adapter.settings, adapter.id)
+        with self.assertRaisesRegex(AdapterError, "no fixed-FEC profile"):
+            benchlib.our_tun_profile_knobs("fec")
+        self.assertEqual(benchlib.our_tun_profile_knobs("base"), {"fec_generation": 16, "fec_repairs": 0, "harq": False, "reorder": False})
+        # Opening repairs=1 is the seed for the adaptive controller, not a fixed count.
+        self.assertEqual(benchlib.our_tun_profile_knobs("adaptive"), {"fec_generation": 16, "fec_repairs": 1, "harq": True, "reorder": True})
+
+    def test_upstream_tun_explicitly_disables_defaults_and_profiles_differ(self):
+        adapter = builtin_adapters()["upstream-tun"]
+        self.assertEqual(sorted(adapter.settings), ["adaptive", "base"])
+        ctx = {
+            "upstream_tun": "tsubasa-tun", "server_wire_addr": "10.250.2.2:41000", "password": "pw",
+            "tun_server_name": "pbtuns", "tun_server_addr": "10.252.0.1/24",
+            "tun_client_name": "pbtunc", "tun_client_addr": "10.252.0.2/24",
+        }
+        rendered = {}
+        for side, argv in (("server", adapter.server_argv), ("client", adapter.client_argv)):
+            for setting in ("base", "adaptive"):
+                result = render_tokens(
+                    argv, ctx, setting_args=adapter.settings[setting],
+                    transport_args=adapter.transport_args["udp"], adapter_id=adapter.id,
+                )
+                rendered[(side, setting)] = result
+                self.assertEqual(result[result.index("-password") + 1], "pw")
+                self.assertEqual(result[result.index("-window") + 1], "none")
+                self.assertEqual(result[result.index("-look") + 1], "")
+                self.assertEqual(result[result.index("-transport") + 1], "udp")
+                for literal in ("-cc=false", "-obfs=false"):
+                    self.assertIn(literal, result)
+                if side == "client":
+                    for literal in ("-calibrate=false", "-pmtu=false"):
+                        self.assertIn(literal, result)
+                    self.assertEqual(result[result.index("-paths") + 1], "1")
+                else:
+                    self.assertNotIn("-calibrate=false", result)
+                    self.assertNotIn("-pmtu=false", result)
+                    self.assertNotIn("-paths", result)
+                if setting == "base":
+                    self.assertEqual(result.count("-fec=false"), 1)
+                    self.assertNotIn("-fec=true", result)
+                else:
+                    self.assertEqual(result.count("-fec=true"), 1)
+                    self.assertNotIn("-fec=false", result)
+                self.assertLess(result.index("-transport"), result.index("-fec=false" if setting == "base" else "-fec=true"))
+        for side in ("server", "client"):
+            base = rendered[(side, "base")]
+            adaptive = rendered[(side, "adaptive")]
+            self.assertNotEqual(base, adaptive)
+            self.assertIn("-fec=false", base)
+            self.assertIn("-harq=false", base)
+            self.assertIn("-reorder=false", base)
+            self.assertNotIn("-fec=true", base)
+            self.assertIn("-fec=true", adaptive)
+            self.assertIn("-harq=true", adaptive)
+            self.assertIn("-reorder=true", adaptive)
+            self.assertEqual(adaptive[adaptive.index("-fec-gen") + 1], "16")
+            self.assertEqual(adaptive[adaptive.index("-fec-min") + 1], "0")
+            self.assertEqual(adaptive[adaptive.index("-fec-target") + 1], "0.001")
+            self.assertNotIn("-fec-min", base)
 
     def test_adapter_validation_rejects_bad_documents(self):
         base = builtin_adapters()["our-tun"].to_dict()
@@ -198,7 +263,7 @@ class AdapterTests(unittest.TestCase):
 class ScenarioTests(unittest.TestCase):
     def test_loopback_matrix_is_zero_loss_only(self):
         scenarios = make_scenarios("loopback")
-        self.assertEqual([s.setting for s in scenarios], ["base", "fec", "adaptive"])
+        self.assertEqual([s.setting for s in scenarios], ["base", "adaptive"])
         for scenario in scenarios:
             self.assertEqual(scenario.suite, "loopback")
             self.assertEqual(scenario.pps, 0)
@@ -213,51 +278,53 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         loss = {s.id: s for s in scenarios if s.id.startswith("loss-")}
         self.assertEqual(sorted({s.loss_pct for s in loss.values()}), [0, 1, 5, 10, 20])
-        for pct in (0, 1, 5, 10, 20):
-            for setting in ("fec", "adaptive"):
-                self.assertIn(f"loss-{pct:02d}-{setting}", IDs := ids)
-        reorder = next(s for s in scenarios if s.id == "reorder-25-fec")
+        self.assertEqual(set(loss), {f"loss-{pct:02d}-adaptive" for pct in (0, 1, 5, 10, 20)})
+        self.assertTrue(all(s.setting == "adaptive" for s in loss.values()))
+        self.assertFalse([sid for sid in ids if "fec" in sid])
+        reorder = next(s for s in scenarios if s.id == "reorder-25-adaptive")
         self.assertEqual((reorder.reorder_pct, reorder.delay_ms, reorder.jitter_ms), (25, 20, 5))
         rtt = {s.id: s.delay_ms for s in scenarios if s.id.startswith("rtt-")}
-        self.assertEqual(rtt, {"rtt-20-fec": 10, "rtt-100-fec": 50, "rtt-200-fec": 100})
+        self.assertEqual(rtt, {"rtt-20-adaptive": 10, "rtt-100-adaptive": 50, "rtt-200-adaptive": 100})
         jitter = {s.id: (s.delay_ms, s.jitter_ms) for s in scenarios if s.id.startswith("jitter-")}
-        self.assertEqual(jitter, {"jitter-20-fec": (60, 20), "jitter-40-fec": (80, 40)})
+        self.assertEqual(jitter, {"jitter-20-adaptive": (60, 20), "jitter-40-adaptive": (80, 40)})
         recovery = [s for s in scenarios if s.id.startswith("recovery-")]
-        self.assertEqual(len(recovery), 3)
+        self.assertEqual({s.id for s in recovery}, {"recovery-blackout-1s-adaptive", "recovery-blackout-3s-adaptive"})
         self.assertTrue(all(s.fault["kind"] == "blackout" and s.timeline for s in recovery))
         carrier = next(s for s in scenarios if s.id == "carrier-udp-block-auto")
         self.assertEqual((carrier.transport, carrier.setting), ("auto", "adaptive"))
         self.assertEqual(carrier.fault["kind"], "udp_block")
         self.assertTrue(carrier.timeline)
         proxy = {s.id: s for s in scenarios if s.id.startswith("proxy-")}
-        self.assertEqual(set(proxy), {"proxy-tcp-fec", "proxy-udp-fec"})
-        self.assertEqual((proxy["proxy-tcp-fec"].setting, proxy["proxy-tcp-fec"].app, proxy["proxy-tcp-fec"].transport), ("fec", "socks5-tcp", "udp"))
-        self.assertEqual((proxy["proxy-udp-fec"].setting, proxy["proxy-udp-fec"].app, proxy["proxy-udp-fec"].transport), ("fec", "socks5-udp", "udp"))
+        self.assertEqual(set(proxy), {"proxy-tcp-adaptive", "proxy-udp-adaptive"})
+        self.assertEqual((proxy["proxy-tcp-adaptive"].setting, proxy["proxy-tcp-adaptive"].app, proxy["proxy-tcp-adaptive"].transport), ("adaptive", "socks5-tcp", "udp"))
+        self.assertEqual((proxy["proxy-udp-adaptive"].setting, proxy["proxy-udp-adaptive"].app, proxy["proxy-udp-adaptive"].transport), ("adaptive", "socks5-udp", "udp"))
+        self.assertEqual({s.setting for s in scenarios}, {"base", "adaptive"})
+        self.assertEqual(len(ids), 18)
         self.assertTrue(all(s.app == "udp-echo" for s in scenarios if not s.id.startswith("proxy-")))
         self.assertGreater(carrier.duration_s, carrier.fault["at_s"] + 5)
-        self.assertGreaterEqual(len(ids), 22)
 
     def test_netem_spec_syntax(self):
         scenarios = {s.id: s for s in make_scenarios("netem")}
         self.assertEqual(
-            netem_spec(scenarios["loss-05-fec"]),
+            netem_spec(scenarios["loss-05-adaptive"]),
             ["delay", "60ms", "loss", "5%", "rate", "100mbit", "limit", "20000"],
         )
         self.assertEqual(
-            netem_spec(scenarios["reorder-25-fec"]),
+            netem_spec(scenarios["reorder-25-adaptive"]),
             ["delay", "20ms", "5ms", "reorder", "25%", "50%", "rate", "100mbit", "limit", "20000"],
         )
-        self.assertEqual(netem_spec(scenarios["throughput-clean-fec"]), None)
-        self.assertEqual(netem_spec(scenarios["loss-01-fec"], loss_override=100.0), ["delay", "60ms", "loss", "100%", "rate", "100mbit", "limit", "20000"])
-        blackout = netem_spec(scenarios["reorder-25-fec"], loss_override=100.0)
+        self.assertEqual(netem_spec(scenarios["throughput-clean-adaptive"]), None)
+        self.assertEqual(netem_spec(scenarios["loss-01-adaptive"], loss_override=100.0), ["delay", "60ms", "loss", "100%", "rate", "100mbit", "limit", "20000"])
+        blackout = netem_spec(scenarios["reorder-25-adaptive"], loss_override=100.0)
         self.assertNotIn("reorder", blackout)
         self.assertIn("100%", blackout)
         self.assertEqual(netem_spec(Scenario(id="plain", suite="netem", setting="base")), None)
-        self.assertIn("blackout 1.0s", scenario_netem_text(scenarios["recovery-blackout-1s-fec"]))
+        self.assertIn("blackout 1.0s", scenario_netem_text(scenarios["recovery-blackout-1s-adaptive"]))
         self.assertIn("UDP block", scenario_netem_text(scenarios["carrier-udp-block-auto"]))
 
     def test_netem_spec_never_emits_zero_loss(self):
-        spec = netem_spec(make_scenarios("netem")[3], loss_override=0.0)  # loss-00-fec
+        scenarios = {s.id: s for s in make_scenarios("netem")}
+        spec = netem_spec(scenarios["loss-00-adaptive"], loss_override=0.0)
         self.assertNotIn("loss", spec)
         self.assertIn("delay", spec)
 
@@ -265,10 +332,10 @@ class ScenarioTests(unittest.TestCase):
 class StatsTests(unittest.TestCase):
     def test_aggregate_results_handles_statuses_and_rounds(self):
         results = [
-            {"scenario_id": "s1", "adapter": "a", "round": 1, "status": "ok", "mode": "netem", "setting": "fec", "transport": "udp", "metrics": {"delivered_mbps": 10.0, "rtt_p50_ms": 5.0, "recovery_ms": None}},
-            {"scenario_id": "s1", "adapter": "a", "round": 2, "status": "ok", "mode": "netem", "setting": "fec", "transport": "udp", "metrics": {"delivered_mbps": 20.0, "rtt_p50_ms": 7.0}},
-            {"scenario_id": "s1", "adapter": "a", "round": 3, "status": "failed", "mode": "netem", "setting": "fec", "transport": "udp", "metrics": {}},
-            {"scenario_id": "s1", "adapter": "a", "round": 4, "status": "skipped", "mode": "netem", "setting": "fec", "transport": "udp", "metrics": {}},
+            {"scenario_id": "s1", "adapter": "a", "round": 1, "status": "ok", "mode": "netem", "setting": "adaptive", "transport": "udp", "metrics": {"delivered_mbps": 10.0, "rtt_p50_ms": 5.0, "recovery_ms": None}},
+            {"scenario_id": "s1", "adapter": "a", "round": 2, "status": "ok", "mode": "netem", "setting": "adaptive", "transport": "udp", "metrics": {"delivered_mbps": 20.0, "rtt_p50_ms": 7.0}},
+            {"scenario_id": "s1", "adapter": "a", "round": 3, "status": "failed", "mode": "netem", "setting": "adaptive", "transport": "udp", "metrics": {}},
+            {"scenario_id": "s1", "adapter": "a", "round": 4, "status": "skipped", "mode": "netem", "setting": "adaptive", "transport": "udp", "metrics": {}},
             {"scenario_id": "s2", "adapter": "b", "round": 1, "status": "ok", "mode": "netem", "setting": "base", "transport": "udp", "metrics": {"delivered_mbps": 5.0}},
         ]
         aggregates = aggregate_results(results)
@@ -329,6 +396,11 @@ class StatsTests(unittest.TestCase):
         missing = benchlib.flatten_workload_metrics({})
         self.assertIsNone(missing["rtt_p95_ms"])
 
+    def test_host_cpu_metrics_are_not_scored_as_adapter_signals(self):
+        for metric in ("host_cpu_busy_seconds", "host_cpu_busy_pct", "host_cpu_us_per_mib_delivered"):
+            self.assertEqual(benchlib.direction_for(metric), "neutral")
+        self.assertEqual(benchlib.direction_for("tunnel_cpu_pct"), "lower_is_better")
+
 
 class ReportTests(unittest.TestCase):
     def test_markdown_report_formats_cpu_percent_without_double_scaling(self):
@@ -356,6 +428,9 @@ class ReportTests(unittest.TestCase):
                         "tunnel_cpu_seconds": describe([1.0, 1.2]),
                         "tunnel_cpu_pct": describe([123.0, 125.0]),
                         "cpu_us_per_mib_delivered": describe([50.0, 52.0]),
+                        "host_cpu_busy_seconds": describe([1.5, 1.7]),
+                        "host_cpu_busy_pct": describe([75.0, 80.0]),
+                        "host_cpu_us_per_mib_delivered": describe([700.0, 800.0]),
                     },
                 }
             ],
@@ -368,6 +443,21 @@ class ReportTests(unittest.TestCase):
         self.assertIn("carrier auto unsupported", report)
         self.assertIn("no baseline/candidate pair available", report)
         self.assertIn("| s1 | base | udp | host loopback, no qdisc |", report)
+        self.assertIn("Whole-host CPU context (Linux `/proc/stat`, not per-netns)", report)
+        self.assertIn("no per-network-namespace CPU accounting", report)
+        self.assertIn("| s1 | our-direct | 2 | 1.600 [1.500, 1.700] | 77.5 [75.0, 80.0] | 750.0 [700.0, 800.0] |", report)
+        self.assertIn("userspace L3 gateway, UDP NAT and return path", report)
+        self.assertIn("kernel TUN forwarding, UDP NAT, veth work and softirq are outside", report)
+
+    def test_report_without_host_samples_says_so(self):
+        summary = {
+            "suite": "loopback", "options": {"rounds": 1}, "environment": {},
+            "adapters": [], "scenario_matrix": [], "results": [],
+            "aggregates": [{"scenario_id": "s1", "adapter": "a", "n": 0, "rounds_ok": 1, "metrics": {"tunnel_cpu_seconds": describe([1.0])}}],
+            "comparisons": [],
+        }
+        report = benchlib.render_markdown(summary)
+        self.assertIn("No whole-host CPU samples were recorded in this summary.", report)
 
 
 if __name__ == "__main__":

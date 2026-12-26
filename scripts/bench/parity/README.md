@@ -31,23 +31,31 @@ existing CI or release workflows, and it never copies upstream source into this 
   the netem default list.
 * Optional `upstream-yamabiko,upstream-yamabiko-udp`: pinned yamabiko in SOCKS5 proxy
   mode (in the client netns) against the pinned upstream `tsubasa-tun -streams` server.
-  They run only the selectable `proxy-tcp-fec` / `proxy-udp-fec` scenarios; they are
+  They run only the selectable `proxy-tcp-adaptive` / `proxy-udp-adaptive` scenarios; they are
   reference proxy-path coverage, not a comparison against a current-CLI proxy.
+* Profiles are deliberately only **`base`** and **`adaptive`**. `base` turns FEC, HARQ
+  and reorder off on both sides. `adaptive` turns FEC/HARQ/reorder on for each side's
+  own adaptive controller; it is not a fixed-repair profile. Neither pinned TUN CLI
+  exposes a true fixed-FEC mode (see [Profiles and exact flags](#profiles-and-exact-flags)).
+* CPU is reported in two separate layers: server+client **process-tree tunnel CPU**,
+  and Linux whole-host **`/proc/stat` busy CPU** sampled over the same markers. The
+  latter is whole-host context, not per-netns and not attributable to an adapter;
+  exact accounting caveats are in [Metrics and comparison semantics](#metrics-and-comparison-semantics).
 
 ## Files
 
 | File | Role |
 |---|---|
 | `parity_bench.py` | CLI: `run`, `compare`, `preflight`, `scenarios`, `adapters`, `build-upstream`, `build-yamabiko` |
-| `benchlib.py` | adapter schema/registry, generated v3/profiles/TOML, scenario matrix (25 netem + 3 loopback), statistics, comparisons, Markdown report |
+| `benchlib.py` | adapter schema/registry, generated v3/profiles/TOML, scenario matrix (18 netem + 2 loopback), statistics, comparisons, Markdown report |
 | `linux_env.py` | fresh 3-namespace topology (client / router / server), veth, netem, forwarding counters and UDP block |
-| `runner.py` | process lifecycle, readiness, CPU sampling, faults, aggregation, summaries, run-to-run compare |
+| `runner.py` | process lifecycle, readiness, process-tree + whole-host CPU sampling, faults, aggregation, summaries, run-to-run compare |
 | `workload.py` | UDP echo, TCP length-prefixed echo, deterministic load generator, SOCKS5 TCP/UDP client, writes the measurement report |
 | `netns_etc_guard.py` | Linux-only harness helper that runs the our-tun client in a private mount namespace with a private `/etc` (see our-tun notes) |
 | `tests/` | unit tests (`test_benchlib.py`, `test_runner.py`, `test_linux_env.py`, `test_workload.py`) |
 | `examples/our-tun.adapter.json` | exported copy of the built-in `our-tun` adapter for inspection/customization; the built-in is used by default |
 | `workflows/parity-bench-manual.yml` | inactive manual-only GitHub Actions template; copy to `.github/workflows/` on a temporary branch to dispatch |
-| `results/` | historical baseline evidence: `2026-12-26-windows-loopback/` (summary + report + commands) |
+| `results/` | immutable historical evidence: `2026-12-26-windows-loopback/` (legacy direct) and `2026-12-26-linux-netem-v3-baseline/` (pre-fairness, see caveats) |
 
 ## Host requirements
 
@@ -71,7 +79,7 @@ existing CI or release workflows, and it never copies upstream source into this 
   netem/TUN from the authoring host** (Windows): only unit tests and CLI/config
   smoke checks were possible there (see Validation below).
 
-## Historical baseline evidence (before-change, loopback only)
+## Historical baseline evidence (immutable; do not cite as fair comparison)
 
 `results/2026-12-26-windows-loopback/` (summary.json, report.md, commands.txt) is
 a full 3-round local loopback run against the pre-change tree at base `a95d58f`:
@@ -82,6 +90,24 @@ weak-network resilience parity, and it used legacy `client`/`server` direct adap
 that no longer exist in the current CLI or in `builtin_adapters()` (do not replay
 its adapter ids; keep it only as historical context). No weak-network numbers are
 claimed from the harness in this change.
+
+`results/2026-12-26-linux-netem-v3-baseline/` is the previous Linux netem run. Its files
+are kept byte-for-byte unchanged as history, but **it predates the fairness fixes and is
+not a valid like-for-like baseline for new results**:
+
+* Its `upstream-tun` argv omitted the explicit `server_common`/`client_common` flags, so
+  upstream's default window shaping, calibration, PMTU, paths, CC/obfs/look settings were
+  still enabled contrary to the README of that revision. Its `our-tun` processes ran the
+  full userspace L3 gateway/NAT, while process-tree CPU missed upstream's kernel TUN/NAT
+  work. It had no whole-host CPU numbers.
+* Its `fec` rows were **FEC-on adaptive-equivalent** rows on both sides. Our side always
+  used its adaptive controller (repairs opened at 1); upstream used `-fec-min 0` adaptive
+  FEC. They were never a fixed-repair treatment and **must not be cited as a fixed-FEC
+  comparison or as a fixed-FEC regression**. Its duplicate `fec`/`adaptive` rows also had
+  no independent adaptive treatment on either side.
+* New runs use only `base` and `adaptive` and renamed FEC-suffixed scenario ids to
+  `-adaptive`. Keep any new result in a new directory (for example
+  `results/<date>-linux-netem-v4-fair-flags/`); never overwrite either historical directory.
 
 ## Quick start: loopback reference (any host)
 
@@ -103,7 +129,7 @@ python scripts/bench/parity/parity_bench.py build-yamabiko \
 # 3. Loopback: only upstream-direct (reference); no ours adapter runs in this suite.
 python scripts/bench/parity/parity_bench.py run \
   --suite loopback --out <OUT>/runs/loopback-reference \
-  --rounds 3 --settings base,fec,adaptive \
+  --rounds 3 --settings base,adaptive \
   --dotnet <DOTNET> --cli src/TsubasaSharp.Cli/bin/Release/net11.0/TsubasaSharp.Cli.dll \
   --upstream-bin <OUT>/upstream-bin --upstream-src <UPSTREAM_SRC>
 ```
@@ -161,7 +187,7 @@ gh workflow run parity-bench-manual.yml --ref tmp/parity-bench-workflow \
 
 # yamabiko reference proxy path (TCP CONNECT + UDP ASSOCIATE datagrams); selectable, not default:
 gh workflow run parity-bench-manual.yml --ref tmp/parity-bench-workflow \
-  -f suite=netem -f rounds=2 -f settings=fec \
+  -f suite=netem -f rounds=2 -f settings=adaptive \
   -f adapters=upstream-yamabiko,upstream-yamabiko-udp -f filter='^proxy-'
 ```
 
@@ -182,14 +208,14 @@ the artifact; nothing in the default branch changes.
 sudo env "PATH=$PATH" python3 scripts/bench/parity/parity_bench.py preflight
 
 sudo env "PATH=$PATH" python3 scripts/bench/parity/parity_bench.py run \
-  --suite netem --out <OUT>/runs/netem-latest --rounds 3 --settings base,fec,adaptive \
+  --suite netem --out <OUT>/runs/netem-latest --rounds 3 --settings base,adaptive \
   --dotnet "$(command -v dotnet)" \
   --cli "$(find src/TsubasaSharp.Cli/bin/Release -name TsubasaSharp.Cli.dll -not -path '*/ref/*' | head -n 1)" \
   --upstream-bin <OUT>/upstream-bin --upstream-src <UPSTREAM_SRC>
 
 # Optional proxy reference scenarios:
 sudo env "PATH=$PATH" python3 scripts/bench/parity/parity_bench.py run \
-  --suite netem --out <OUT>/runs/netem-yamabiko --rounds 2 --settings fec \
+  --suite netem --out <OUT>/runs/netem-yamabiko --rounds 2 --settings adaptive \
   --adapters upstream-yamabiko,upstream-yamabiko-udp \
   --dotnet "$(command -v dotnet)" \
   --cli "$(find src/TsubasaSharp.Cli/bin/Release -name TsubasaSharp.Cli.dll -not -path '*/ref/*' | head -n 1)" \
@@ -204,17 +230,21 @@ workflow passes `sudo env "PATH=$PATH"` for exactly this reason. `--upstream-bin
 must contain `tsubasa-server`, `tsubasa-client`, `tsubasa-tun` and `yamabiko`; a
 selected adapter whose binary is missing fails before any case starts.
 
-### Local Windows validation performed in this change
+### Local Windows validation (authoring host; not Linux netem evidence)
 
 * .NET Release build of `TsubasaSharp.Cli` succeeded (0 warnings/errors).
-* Rendered `our-server-base/fec/adaptive.json` (v3, `peers: []`, fresh 33-char
+* Rendered `our-server-base.json` and `our-server-adaptive.json` (v3, `peers: []`, fresh 33-char
   throwaway password) were accepted by `serve --config`; the readiness regex
   matched `tsubasa-sharp serve: running protocol=latest-l3 transport=udp listen=...`.
-* Rendered `our-tun-base/fec/adaptive.json` (client profile v1) and the full `tun`
-  argv were accepted on Windows up to the point where TUN setup needs Linux/resolvconf;
-  each run failed with the expected `E_TUN_CONNECT_FAILED` timeout against a closed
-  port, i.e. before any TUN creation. This proves flag/schema acceptance only.
-* `python -m unittest discover -s scripts/bench/parity/tests -t scripts/bench/parity`.
+* Rendered `our-tun-base.json` and `our-tun-adaptive.json` (client profile v1) and invoked
+  the CLI directly on Windows with the same profile, password, interface, MTU, address,
+  IPv6, journal, transport and control flags (omitting only the Linux-only
+  `netns_etc_guard.py` wrapper and `--linux-dns-backend resolvconf`, both of which the
+  CLI refuses on Windows before starting a tunnel). Against a closed port each run
+  failed with the expected `E_TUN_CONNECT_FAILED` timeout before TUN creation. This
+  proves flag/schema acceptance only, not Linux client startup.
+* `python -m unittest discover -s scripts/bench/parity/tests -t scripts/bench/parity`:
+  74 tests ran, 1 skipped (Linux-only `netns_etc_guard` non-root test), 0 failures.
 * Not run here: Linux netns/netem/TUN execution, `netns_etc_guard.py` mount calls,
   the pinned yamabiko build, and any proxy end-to-end path. No parity numbers from
   the new adapters are claimed by this change.
@@ -240,18 +270,45 @@ Built-ins (`builtin_adapters()`):
 
 | id | mode | carriers | settings | apps | notes |
 |---|---|---|---|---|---|
-| `upstream-direct` | direct | udp, fake-tcp, auto | base, fec, adaptive | udp-echo | pinned `tsubasa-server`/`tsubasa-client`; reference only (current CLI has no direct mode) |
-| `upstream-tun` | tun | udp, fake-tcp, auto | base, fec, adaptive | udp-echo | `tsubasa-tun -mode server/client` in fresh netns; TUN `pbtuns`/`pbtunc`, 10.252.0.1/2, MTU 1380 |
-| `our-tun` | tun | udp | base, fec, adaptive | udp-echo | current CLI: `serve --config` v3 gateway + `tun --profile` raw-IP TUN via `RawIpTunnelHost`/`UdpTransportClient`; Linux, root, `/dev/net/tun` |
-| `upstream-yamabiko` | proxy | udp | fec | socks5-tcp | yamabiko f1d997d SOCKS5/HTTP proxy + pinned `tsubasa-tun -streams`; `[streams] tcp=true udp=false` |
-| `upstream-yamabiko-udp` | proxy | udp | fec | socks5-udp | same, with `[streams] udp=true`: SOCKS5 UDP ASSOCIATE datagrams on streams |
+| `upstream-direct` | direct | udp, fake-tcp, auto | base, adaptive | udp-echo | pinned `tsubasa-server`/`tsubasa-client`; loopback reference only (current CLI has no direct mode) |
+| `upstream-tun` | tun | udp, fake-tcp, auto | base, adaptive | udp-echo | `tsubasa-tun -mode server/client` in fresh netns; TUN `pbtuns`/`pbtunc`, 10.252.0.1/2, MTU 1380 |
+| `our-tun` | tun | udp | base, adaptive | udp-echo | current CLI: `serve --config` v3 gateway + `tun --profile` raw-IP TUN via `RawIpTunnelHost`/`UdpTransportClient`; Linux, root, `/dev/net/tun` |
+| `upstream-yamabiko` | proxy | udp | adaptive | socks5-tcp | yamabiko f1d997d SOCKS5/HTTP proxy + pinned `tsubasa-tun -streams`; `[streams] tcp=true udp=false` |
+| `upstream-yamabiko-udp` | proxy | udp | adaptive | socks5-udp | same, with `[streams] udp=true`: SOCKS5 UDP ASSOCIATE datagrams on streams |
 
-The upstream flags are chosen to match the three our-side profiles as closely as
-possible: `-window none` disables upstream's extra IPv4-total-length window shaping;
-`-cc=false`, `-obfs=false`, `-look ''`, `-calibrate=false`, `-pmtu=false`, `-paths 1`
-disable upstream features the v1 parity target does not claim. The upstream server
-and client flag sets differ (`-calibrate`, `-pmtu`, `-paths` exist only on the client;
-`-window` exists on both) - the templates encode this.
+### Profiles and exact flags
+
+Only two profiles exist and no built-in adapter offers a fixed-FEC treatment:
+
+| Adapter / side | `base` | `adaptive` |
+|---|---|---|
+| `upstream-direct`, `upstream-tun` server+client | `-fec=false -harq=false -reorder=false` | `-fec=true -harq=true -fec-gen 16 -fec-min 0 -fec-target 0.001 -reorder=true` |
+| `our-tun` generated server JSON + client JSON | `fecGeneration: 16, fecRepairs: 0, harq: false, reorder: false` | `fecGeneration: 16, fecRepairs: 1, harq: true, reorder: true` |
+| `upstream-yamabiko`/`-udp` (upstream server and yamabiko) | not offered | `[fec] enabled true, gen 16, min 0, target 0.001, harq true`; reorder true, window none |
+
+Every upstream TUN/TOML process also explicitly disables or matches features the v1 target
+does not claim: `-window none` (no extra IPv4-total-length transport window shaping;
+the workload's own window, 256 packets for clean runs / 128 for loopback, applies to both
+sides), `-cc=false`, `-obfs=false`, `-look ''`, and client-only `-calibrate=false`,
+`-pmtu=false`, `-paths 1`; transport is explicitly `-transport udp`. Proxy server argv
+adds `-streams`; yamabiko TOML has `streams.tcp/udp` as applicable, `udp` transport,
+`window = "none"`, `[cc] enabled = false`, `[obfs] enabled = false`, `look = "none"`,
+flat keys `calibrate = false`, `pmtu = false`, `paths = 1`. Encodings are in
+`benchlib.py` (`upstream_server_common`, `upstream_client_common`, `upstream_settings`,
+`our_tun_profile_knobs`, `yamabiko_proxy_config`); the upstream server and client flag
+sets differ (`-calibrate`, `-pmtu`, `-paths` exist only on the client).
+
+**Why no fixed-FEC mode:** current `TunCommand` rejects `--fec-mode fixed` as unsupported.
+When FEC is enabled our CLI always runs its `AdaptiveFecController`; `fecRepairs` is only
+the opening repair count (1 in `adaptive`, because HARQ requires nonzero), not a per-block
+fixed count. Upstream's `-fec-min` is also a lower bound, not a fixed count: `0` leaves
+its calm/rest policy enabled, while a positive value prevents it sending fewer than N
+repairs but still allows upward adaptation. Upstream has no FEC-disabled adaptive profile
+here, and our CLI exposes neither `MinRedundancy` nor `ResidualTarget` as a profile/flag.
+Therefore a fixed-count comparison is not available without changing product code;
+`base` vs `adaptive` tests the adaptive controllers as shipped and must not be described
+as a fixed-repair experiment. Passing the removed `fec` setting is rejected with an
+explanation rather than silently mapping it to another profile.
 
 ### `our-tun`: latest production raw-IP TUN path
 
@@ -274,12 +331,14 @@ python netns_etc_guard.py -- dotnet TsubasaSharp.Cli.dll tun --profile ... \
 ```
 
 Settings: `base` = `fecGeneration 16, fecRepairs 0, harq false, reorder false`;
-`fec` and `adaptive` are both `fecGeneration 16, fecRepairs 1, harq true, reorder true`.
-The latest client enables its adaptive FEC controller whenever FEC is enabled (there
-is no separate fixed-vs-adaptive switch in the profile or TUN flags), so `adaptive` is
-the FEC-on profile and is intentionally identical to `fec`. `--transport udp` is
-explicit because the current CLI's `--transport faketcp|auto` explicitly exits
-as not yet supported (UDP carrier runtime only), so `our-tun` declares `udp` only.
+`adaptive` = `fecGeneration 16, fecRepairs 1, harq true, reorder true`. Both generated
+JSON files carry these fields. The latest client enables its `AdaptiveFecController`
+whenever FEC is enabled (there is no separate fixed-vs-adaptive switch in the profile or
+TUN flags), and `fecRepairs` only seeds the opening count; the controller may send fewer
+or more repairs. There is no fixed-FEC profile. `--transport udp` and the profile's
+`carrier: udp` are explicit. Current `TunCommand` does accept `--transport faketcp|auto`,
+but this harness declares and exercises only the `udp` carrier for `our-tun`; fake-TCP
+and auto-switch TUN parity are **not measured** on our side by this matrix.
 `--ipv6 off` is required because the netem namespaces have no IPv6 default route and
 the CLI rejects `--ipv6 auto` without one.
 
@@ -301,11 +360,13 @@ adapter flags (never production defaults):
 ### `upstream-yamabiko` / `upstream-yamabiko-udp`: proxy reference
 
 Each runs yamabiko f1d997d in proxy mode (`mode = "proxy"`, `socks-listen` on the
-client-ns app port, UDP transport, `tun-addr = "10.252.0.2/24"`, matching FEC settings,
+client-ns app port, UDP transport, `tun-addr = "10.252.0.2/24"`, matching adaptive FEC settings,
 `[streams] tcp = true`, `udp = false|true`) against the pinned upstream
-`tsubasa-tun` server started with `-streams` and the matching fixed FEC flags
+`tsubasa-tun` server started with `-streams` and the matching adaptive profile flags
 (`-fec=true -harq=true -fec-gen 16 -fec-min 0 -fec-target 0.001 -reorder=true`,
-`-window none -cc=false -obfs=false -look ''`). The workload in the client ns talks
+`-window none -cc=false -obfs=false -look ''`). Those are upstream's **adaptive**
+controller flags, not a fixed-repair treatment: `-fec-min 0` leaves its calm/rest policy
+enabled and is not a fixed count. The workload in the client ns talks
 to the yamabiko SOCKS5 listener (`--socks-proxy`, `--socks-protocol tcp|udp`): TCP
 uses CONNECT and a 4-byte big-endian length prefix per echo frame; UDP uses
 ASSOCIATE and wraps each datagram in the RFC 1928 UDP request header. The workload
@@ -313,8 +374,8 @@ pins its UDP socket source IP to the TCP control peer's IP, as yamabiko requires
 yamabiko bind-mounts no TUN (`requires_root: false`; the netem suite is still root);
 the upstream server does use its TUN `pbtuns`. Readiness requires the upstream tun
 server banner and both yamabiko lines: `SOCKS5/HTTP inbound on` and
-`the exit takes streams`. These adapters declare only `settings: {fec}` and carrier
-`udp`, and only the matching `proxy-*-fec` application scenario; other adapters record
+`the exit takes streams`. These adapters declare only `settings: {adaptive}` and carrier
+`udp`, and only the matching `proxy-*-adaptive` application scenario; other adapters record
 those scenarios as skipped (`adapter ... provides no workload for application mode`).
 
 ### Template placeholders and files
@@ -340,28 +401,27 @@ stdout+stderr as readiness.
 
 ## Suites and scenarios (`scenarios --suite ...`)
 
-`loopback` (3 scenarios, no qdisc; windowed 128-packet window, 8 s measurement,
+`loopback` (2 scenarios, no qdisc; windowed 128-packet window, 8 s measurement,
 1.5 s warmup, 1.2 s drain, 1200-byte payload):
-`loopback-throughput-base`, `loopback-throughput-fec`, `loopback-throughput-adaptive`.
+`loopback-throughput-base`, `loopback-throughput-adaptive`.
 No configured loss; at saturation some adapters can still drop at their own socket
 buffers, so `delivery_ratio` is reported rather than assumed to be 1.0. Default
 adapter: `upstream-direct` only.
 
-`netem` (25 scenarios; fresh 3-namespace topology per case; netem on both router
+`netem` (18 scenarios; fresh 3-namespace topology per case; netem on both router
 egress links; 1200-byte payload):
 
 | Scenario id | Profile | Transport | Impairment / fault |
 |---|---|---|---|
-| `throughput-clean-{base,fec,adaptive}` (3) | each | udp | no qdisc, windowed 256 packets, 8 s + 1.5 s warmup + 1.2 s drain |
-| `loss-{00,01,05,10,20}-fec` and `...-adaptive` (10) | fec / adaptive | udp | `delay 60ms [loss P%] rate 100mbit limit 20000`; 1000 pps, 8 s + 1.5 s + 1.2 s |
-| `reorder-25-fec` | fec | udp | `delay 20ms 5ms reorder 25% 50% rate 100mbit limit 20000`; 1000 pps, 6 s + defaults |
-| `rtt-20-fec`, `rtt-100-fec`, `rtt-200-fec` | fec | udp | `delay 10ms`/`50ms`/`100ms`, `rate 100mbit limit 20000`; 1000 pps, 6 s |
-| `jitter-20-fec`, `jitter-40-fec` | fec | udp | `delay 60ms 20ms` / `delay 80ms 40ms`, `rate 100mbit limit 20000`; 1000 pps, 6 s |
-| `recovery-blackout-1s-fec`, `recovery-blackout-1s-adaptive` | fec / adaptive | udp | `delay 20ms rate 100mbit limit 20000`; 500 pps; qdisc loss 100% from t=3.5 s for 1.0 s, then restore; duration 12 s + 1.5 s + 2.0 s |
-| `recovery-blackout-3s-fec` | fec | udp | same, 3.0 s blackout; duration 14 s + 1.5 s + 2.0 s |
+| `throughput-clean-{base,adaptive}` (2) | each | udp | no qdisc, windowed 256 packets, 8 s + 1.5 s warmup + 1.2 s drain |
+| `loss-{00,01,05,10,20}-adaptive` (5) | adaptive | udp | `delay 60ms [loss P%] rate 100mbit limit 20000`; 1000 pps, 8 s + 1.5 s + 1.2 s |
+| `reorder-25-adaptive` | adaptive | udp | `delay 20ms 5ms reorder 25% 50% rate 100mbit limit 20000`; 1000 pps, 6 s + defaults |
+| `rtt-20-adaptive`, `rtt-100-adaptive`, `rtt-200-adaptive` | adaptive | udp | `delay 10ms`/`50ms`/`100ms`, `rate 100mbit limit 20000`; 1000 pps, 6 s |
+| `jitter-20-adaptive`, `jitter-40-adaptive` | adaptive | udp | `delay 60ms 20ms` / `delay 80ms 40ms`, `rate 100mbit limit 20000`; 1000 pps, 6 s |
+| `recovery-blackout-1s-adaptive`, `recovery-blackout-3s-adaptive` (2) | adaptive | udp | `delay 20ms rate 100mbit limit 20000`; 500 pps; qdisc loss 100% from t=3.5 s for 1.0 s / 3.0 s, then restore; duration 12 s / 14 s + 1.5 s + 2.0 s |
 | `carrier-udp-block-auto` | adaptive | auto | `delay 20ms rate 100mbit limit 20000`; 400 pps; at t=6.0 s iptables mangle FORWARD drops forwarded UDP of the wire port (both directions) and stays blocked; auto carrier must deliver through fake-TCP; duration 26 s + 1.5 s + 2.0 s |
-| `proxy-tcp-fec` | fec | udp | yamabiko SOCKS5 TCP CONNECT via exit-side streams; `delay 20ms rate 100mbit limit 20000`; 200 pps, 8 s + 1.5 s + 2.0 s; app `socks5-tcp` |
-| `proxy-udp-fec` | fec | udp | yamabiko SOCKS5 UDP ASSOCIATE datagrams on streams; same impairment/timing; app `socks5-udp` |
+| `proxy-tcp-adaptive` | adaptive | udp | yamabiko SOCKS5 TCP CONNECT via exit-side streams; `delay 20ms rate 100mbit limit 20000`; 200 pps, 8 s + 1.5 s + 2.0 s; app `socks5-tcp` |
+| `proxy-udp-adaptive` | adaptive | udp | yamabiko SOCKS5 UDP ASSOCIATE datagrams on streams; same impairment/timing; app `socks5-udp` |
 
 Paced loss/RTT/jitter scenarios send at a fixed offered rate (1000 pps ~ 9.6 Mbit/s)
 so delivery is comparable across adapters. Throughput scenarios are windowed
@@ -399,8 +459,24 @@ From `workload.py`'s report (unique received echoes/sent during measurement):
   so it covers the measurement window only. `tunnel_cpu_pct = CPU seconds /
   measurement wall seconds * 100` (100 = one full core; >100 is possible).
   `cpu_us_per_mib_delivered = tunnel CPU seconds * 1e6 / MiB echoed` - lower is
-  better for the same delivered work. `loadgen_cpu_pct`/`echo_cpu_pct` are
-  recorded separately as workload-side context; they are not part of tunnel cost.
+  better for the same delivered work. **Scope differs by implementation:** for
+  `our-tun` this includes the userspace L3 gateway, UDP NAT and return path in `serve`,
+  plus the TUN client and .NET runtime; for `upstream-tun` the process tree captures
+  neither kernel TUN forwarding/NAT nor veth/softirq work. It is therefore not a total
+  CPU-cost comparison across implementations by itself (the same caveat is recorded in
+  `detail.cpu.basis`). `loadgen_cpu_pct`/`echo_cpu_pct` are recorded separately as
+  workload-side context and are not part of tunnel cost.
+* `host_cpu_busy_seconds`, `host_cpu_busy_pct`, `host_cpu_us_per_mib_delivered`:
+  whole-host Linux `/proc/stat` busy CPU sampled at the same measurement begin/end
+  markers. Busy is the aggregate `cpu` line's user+nice+system+irq+softirq+steal
+  (guest is already included); idle+iowait are excluded. Busy seconds =
+  Δbusy ticks / `SC_CLK_TCK`; busy pct = busy seconds / measurement wall seconds * 100
+  across all CPUs (can exceed 100); µs/MiB = busy seconds * 1e6 / MiB delivered.
+  This is **whole-host context, not per-netns CPU accounting**: it includes netem,
+  kernel networking, the userspace gateway, echo, load generator and unrelated host
+  work, and cannot be attributed to one adapter. It is direction-neutral and reported
+  only as a context table (not scored). Samples are `null` off Linux or on sampling
+  failure; Linux logs a warning. Compare only within the same host/run.
 * Fault metrics: `recovery_ms`, `outage_echoes`, `fault_duration_ms`,
   `post_fault_delivery_ratio`, `echoes_after_fault`, plus counter deltas for the
   UDP block (`tcp_forwarded_packets`, `tcp_forwarded_bytes`,
@@ -448,8 +524,10 @@ python scripts/bench/parity/parity_bench.py compare \
    still has `serve --config` (v3 `peers: []` configs), `tun --profile` with
    `--transport udp`, and the ready lines used by the regexes.
 2. Copy `workflows/parity-bench-manual.yml` to `.github/workflows/` on a temporary
-   branch; dispatch with `suite=netem`, `rounds=3`, settings `base,fec,adaptive`,
+   branch; dispatch with `suite=netem`, `rounds=3`, settings `base,adaptive`,
    adapters input empty (defaults `upstream-tun,our-tun`). Download the artifact.
+   Record this run under a **new** directory (e.g.
+   `results/<date>-linux-netem-v4-fair-flags/`), never the immutable v3 baseline.
 3. In the artifact check `parity-pins.txt` (tsubasa pin 0fcb1e0, yamabiko pin
    f1d997d, Go 1.27.5, binary sha256), and `preflight.json` shows
    `netem_available: true`, `tun_device: true`, tools resolved.
@@ -457,12 +535,14 @@ python scripts/bench/parity/parity_bench.py compare \
    `carrier-udp-block-auto` (UDP-only); both default adapters skip `proxy-*`
    (udp-echo only). These skips are capability facts, not measured zeros.
 5. Read `report.md`/`summary.json`: delivery at each loss/reorder/RTT/jitter point,
-   delivered Mbps/CPU efficiency in matched profiles, recovery and post-fault
-   delivery for blackout, and the range signals. Record raw artifacts as evidence;
-   do not reduce the gate to a single threshold.
+   delivered Mbps in matched `base`/`adaptive` profiles, recovery and post-fault
+   delivery for blackout, and the range signals. Read both CPU layers: process-tree
+   tunnel CPU (with the gateway-vs-kernel scope caveat) and the unscored whole-host
+   context table. Record raw artifacts as evidence; do not reduce the gate to a single
+   threshold.
 6. For yamabiko reference coverage, dispatch with
-   `adapters=upstream-yamabiko,upstream-yamabiko-udp`, `settings=fec`, `filter=^proxy-`
-   and `rounds=2+`; expect `proxy-tcp-fec` for the first and `proxy-udp-fec` for the
+   `adapters=upstream-yamabiko,upstream-yamabiko-udp`, `settings=adaptive`, `filter=^proxy-`
+   and `rounds=2+`; expect `proxy-tcp-adaptive` for the first and `proxy-udp-adaptive` for the
    second, with app-mismatch skips for the other combinations.
 
 ## Known limitations / non-goals
@@ -473,20 +553,26 @@ python scripts/bench/parity/parity_bench.py compare \
   proven by the root-dispatched Linux run; do not present it as measured parity.
 * The committed loopback baseline is historical legacy-direct evidence only, not a
   current adapter baseline and not weak-network evidence.
-* The current CLI wires only the UDP carrier at runtime;
-  `--transport faketcp|auto` explicitly fails. `our-tun` therefore declares carrier
-  `udp` and the auto UDP-block carrier-switch scenario is not exercised for it.
-  The upstream-tun adapter still runs that scenario as an upstream reference.
-* FEC and adaptive profiles are identical for `our-tun` (the latest client always
-  runs adaptive FEC when FEC is on; there is no fixed-vs-adaptive profile knob).
-  Don't interpret a fec-vs-adaptive difference on our side.
+* The current CLI accepts `--transport udp|faketcp|auto`, but `our-tun` in this
+  harness declares and runs only `udp`; fake-TCP/auto-switch TUN coverage is not
+  claimed for our side, and `carrier-udp-block-auto` is skipped for `our-tun`
+  (it still runs for `upstream-tun` as an upstream reference).
+* There is no true fixed-FEC profile or knob in either pinned TUN CLI. Our side always
+  uses its adaptive controller when FEC is on and `fecRepairs` only sets the opening
+  count; upstream `-fec-min` is a floor and `0` leaves its calm/rest policy enabled.
+  Only `base` and `adaptive` are exposed; do not interpret `base` vs `adaptive` as a
+  fixed-FEC comparison or claim a fixed-FEC regression from the old v3 rows.
+* No pure-transport (gateway-disabled) comparison exists: server config requires
+  `mode: gateway` and there is no separate raw transport CLI. The harness does not
+  simulate one; it measures the production gateway path and reports the CPU scope
+  caveat above. Whole-host CPU is not per-netns and is unscored context.
 * `netns_etc_guard.py` needs Linux, root, mount-namespace permission and a writable
   tmpfs `/etc`; it was reviewed and unit-tested only on Windows. If it cannot unshare
   `/etc`, the our-tun client case fails loudly (it never silently edits host `/etc`).
 * yamabiko is built only from the pinned checkout in the workflow (Go 1.27.5 +
   module download needed); the build was not run on the authoring host. Its proxy
   mode requires `-streams` on the upstream server (encoded), has no current-CLI
-  equivalent here, supports only `fec` setting and udp carrier, and is reference
+  equivalent here, supports only `adaptive` setting and udp carrier, and is reference
   coverage rather than candidate parity.
 * Upstream has many features beyond the selected profile (obfs, QUIC look, PQ, CC,
   multipath paths, relay streams). This harness disables or matches the ones our v1

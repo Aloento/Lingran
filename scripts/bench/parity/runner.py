@@ -4,8 +4,10 @@ Two suites:
   loopback : no-impairment host loopback throughput/CPU only (Windows or Linux); delivery is reported, not assumed
   netem    : Linux network namespaces + veth + tc netem (requires root)
 
-Each case launches echo -> server -> client -> load, samples server/client CPU
-between the workload's measurement_begin/measurement_end markers, injects
+Each case launches echo -> server -> client -> load and samples server/client
+process-tree CPU between the workload's measurement_begin/measurement_end markers.
+It also records Linux whole-host /proc/stat busy CPU as unscored context (not per-netns),
+injects
 blackout or UDP-block faults through linux_env, then writes machine-readable
 results.  No product code is imported or modified.
 """
@@ -214,6 +216,89 @@ def process_tree_cpu_seconds(pid: int) -> float | None:
 
 def sample_cpu(pids: dict[str, int]) -> dict[str, float | None]:
     return {name: process_tree_cpu_seconds(pid) for name, pid in pids.items()}
+
+
+def parse_proc_stat(text: str) -> dict[str, int] | None:
+    """Parse aggregate and per-CPU tick counters from Linux ``/proc/stat`` text.
+
+    The aggregate ``cpu`` line is summed CPU time across all CPUs. Its user+nice
+    fields already include guest time, so only the first eight fields (through
+    steal) are counted. Idle and iowait are excluded from busy time; system,
+    irq, softirq and steal remain included.
+    """
+    aggregate: dict[str, int] | None = None
+    cpu_count = 0
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        if parts[0] == "cpu":
+            if len(parts) < 9:
+                return None
+            try:
+                fields = [int(value) for value in parts[1:9]]
+            except ValueError:
+                return None
+            if any(value < 0 for value in fields):
+                return None
+            total = sum(fields)
+            idle = fields[3] + fields[4]
+            aggregate = {
+                "total_ticks": total,
+                "idle_iowait_ticks": idle,
+                "busy_ticks": total - idle,
+            }
+        elif re.fullmatch(r"cpu\d+", parts[0]):
+            cpu_count += 1
+    if aggregate is None or cpu_count < 1:
+        return None
+    aggregate["cpu_count"] = cpu_count
+    return aggregate
+
+
+def sample_host_cpu() -> dict[str, int] | None:
+    """Return whole-host CPU tick counters from Linux ``/proc/stat``, if possible.
+
+    This is deliberately host-wide. Network namespaces do not have CPU
+    accounting; kernel softirq and unrelated host work cannot be attributed to
+    an adapter this way.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        snapshot = parse_proc_stat(Path("/proc/stat").read_text(encoding="utf-8", errors="replace"))
+        hz = int(os.sysconf("SC_CLK_TCK"))
+    except (OSError, ValueError):
+        return None
+    if snapshot is None or hz <= 0:
+        return None
+    snapshot["hz"] = hz
+    return snapshot
+
+
+def host_cpu_delta(begin: dict[str, Any] | None, end: dict[str, Any] | None) -> dict[str, float | int] | None:
+    """Busy/total/idle CPU-seconds between two whole-host snapshots."""
+    if not begin or not end:
+        return None
+    try:
+        if int(begin["cpu_count"]) != int(end["cpu_count"]):
+            return None  # CPU hotplug: the aggregate delta is not comparable
+        hz = float(begin["hz"])
+        if hz <= 0 or float(end["hz"]) != hz:
+            return None
+        total_delta = int(end["total_ticks"]) - int(begin["total_ticks"])
+        idle_delta = int(end["idle_iowait_ticks"]) - int(begin["idle_iowait_ticks"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if total_delta < 0 or idle_delta < 0 or idle_delta > total_delta:
+        return None  # counter reset or inconsistent synthetic snapshot
+    busy_delta = total_delta - idle_delta
+    return {
+        "busy_seconds": busy_delta / hz,
+        "total_seconds": total_delta / hz,
+        "idle_iowait_seconds": idle_delta / hz,
+        "cpu_count": int(end["cpu_count"]),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -707,6 +792,8 @@ def run_one_case(
         measure_end_wall: int | None = None
         cpu_begin: dict | None = None
         cpu_end: dict | None = None
+        host_cpu_begin: dict | None = None
+        host_cpu_end: dict | None = None
         phase_seen: list[str] = []
         phase_wall: dict[str, int] = {}
         seen_lines = 0
@@ -725,9 +812,11 @@ def run_one_case(
                 phase_wall[phase] = stamp
                 if phase == "measurement_begin":
                     measure_begin_wall = stamp
+                    host_cpu_begin = sample_host_cpu()
                     cpu_begin = sample_cpu(pids)
                 elif phase == "measurement_end":
                     measure_end_wall = stamp
+                    host_cpu_end = sample_host_cpu()
                     cpu_end = sample_cpu(pids)
             if len(complete) > seen_lines:
                 seen_lines = len(complete)
@@ -802,6 +891,13 @@ def run_one_case(
         metrics["tunnel_cpu_pct"] = (tunnel_cpu_seconds / elapsed * 100.0) if tunnel_cpu_seconds is not None and elapsed > 0 else None
         delivered_mib = float(report.get("bytes_echoed") or 0) / (1024.0 * 1024.0)
         metrics["cpu_us_per_mib_delivered"] = (tunnel_cpu_seconds * 1e6 / delivered_mib) if tunnel_cpu_seconds is not None and delivered_mib > 0 else None
+        host_cpu = host_cpu_delta(host_cpu_begin, host_cpu_end)
+        host_busy_seconds = float(host_cpu["busy_seconds"]) if host_cpu is not None else None
+        metrics["host_cpu_busy_seconds"] = host_busy_seconds
+        metrics["host_cpu_busy_pct"] = (host_busy_seconds / elapsed * 100.0) if host_busy_seconds is not None and elapsed > 0 else None
+        metrics["host_cpu_us_per_mib_delivered"] = (host_busy_seconds * 1e6 / delivered_mib) if host_busy_seconds is not None and delivered_mib > 0 else None
+        if sys.platform.startswith("linux") and host_busy_seconds is None:
+            cpu_warnings.append("whole-host /proc/stat CPU sample missing, invalid, or CPU count changed; host CPU metrics unavailable")
         for name in ("load", "echo"):
             value = cpu_deltas.get(name)
             metrics[f"{name}gen_cpu_pct" if name == "load" else "echo_cpu_pct"] = (value / elapsed * 100.0) if value is not None and elapsed > 0 else None
@@ -833,9 +929,17 @@ def run_one_case(
             "phases": phase_seen,
             "phase_wall_ns_detected": phase_wall,
             "cpu": {
-                "basis": "server+client process tree CPU between measurement_begin and measurement_end markers (tree on Linux; root process only on Windows)",
+                "basis": ("server+client process-tree CPU (user+system; children included on Linux, root process only on Windows) between measurement_begin and measurement_end markers. "
+                          "Includes userspace gateway/NAT inside our-tun serve, but excludes upstream-tun kernel TUN forwarding/NAT and both sides' netem/softirq and echo/loadgen work."),
                 "begin": cpu_begin, "end": cpu_end, "delta_seconds": cpu_deltas,
                 "baseline_before_load": cpu_before_load,
+                "host": {
+                    "basis": ("whole-host aggregate /proc/stat CPU between the same markers; busy = user+nice+system+irq+softirq+steal, excluding idle and iowait. "
+                              "Linux only (null elsewhere). Linux has no per-network-namespace CPU accounting."),
+                    "scope": "all host CPUs, processes, network namespaces and kernel softirq including netem/tc, plus load generator and echo; background host activity is not filtered out; not attributable to an adapter",
+                    "begin": host_cpu_begin, "end": host_cpu_end,
+                    "delta": host_cpu, "busy_seconds": host_busy_seconds,
+                },
             },
             "tunnel_cpu_seconds": tunnel_cpu_seconds,
             "workload_rtt_ms": report.get("rtt_ms"),

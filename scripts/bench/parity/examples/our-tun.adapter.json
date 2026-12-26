@@ -1,6 +1,6 @@
 {
   "id": "our-tun",
-  "description": "Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only). Exported copy of the built-in for inspection/override; the built-in is used when --adapters our-tun is named without --adapter-file.",
+  "description": "Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only). Exported copy for inspection/customization; the built-in adapter is the suite default.",
   "mode": "tun",
   "server_argv": [
     "{dotnet}",
@@ -50,7 +50,6 @@
   "ready_regex_client": "\"event\":\"ready\",\"command\":\"tun\"",
   "settings": {
     "base": [],
-    "fec": [],
     "adaptive": []
   },
   "transport_args": {
@@ -69,14 +68,6 @@
       "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-base\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 0,\n    \"harq\": false,\n    \"reorder\": false,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\",\n    \"upstreamStreams\": false\n  }\n}\n"
     },
     {
-      "path": "our-server-fec.json",
-      "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"udp\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-fec\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 1,\n  \"harq\": true,\n  \"reorder\": true,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
-    },
-    {
-      "path": "our-tun-fec.json",
-      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-fec\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 1,\n    \"harq\": true,\n    \"reorder\": true,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\",\n    \"upstreamStreams\": false\n  }\n}\n"
-    },
-    {
       "path": "our-server-adaptive.json",
       "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"udp\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-adaptive\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 1,\n  \"harq\": true,\n  \"reorder\": true,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
     },
@@ -86,7 +77,7 @@
     }
   ],
   "requires_root": true,
-  "notes": "Latest raw-IP TUN path only. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile: base = FEC off/HARQ off/reorder off; fec and adaptive = FEC on (generation 16, 1 initial repair), HARQ on, reorder on. Latest Transport always runs AdaptiveFecController when FEC is enabled, so fec and adaptive are the same configuration; there is no fixed-repair switch. --ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo. UDP only: fake-TCP/auto TUN carriers are not declared.",
+  "notes": "Latest raw-IP TUN path only. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile: base = FEC off/HARQ off/reorder off. adaptive = FEC enabled with the latest AdaptiveFecController (generation 16, opening repairs 1), HARQ on, reorder on. No fixed-FEC profile exists: TunCommand rejects --fec-mode fixed, --fec-repairs is only the opening count, and the CLI/profile cannot set MinRedundancy or ResidualTarget. Upstream adaptive uses its own controller with -fec-min 0 (a floor, not a fixed count) and target 0.001; this is adaptive-vs-adaptive, not a matched FEC algorithm. --ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo. UDP only: fake-TCP/auto TUN carriers are not declared.",
   "source": "builtin",
   "apps": [
     "udp-echo"

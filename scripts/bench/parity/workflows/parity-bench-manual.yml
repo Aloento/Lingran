@@ -20,9 +20,9 @@ on:
         type: string
         default: ""
       settings:
-        description: "Comma-separated profile subset base,fec,adaptive"
+        description: "Comma-separated profile subset base,adaptive (fixed-FEC is not available in either pinned TUN CLI)"
         type: string
-        default: "base,fec,adaptive"
+        default: "base,adaptive"
       filter:
         description: "Optional regex over scenario ids, e.g. ^(loss|reorder)- or ^proxy-"
         type: string

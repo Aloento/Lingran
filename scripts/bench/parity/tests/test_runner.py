@@ -119,6 +119,47 @@ class ProcessTests(unittest.TestCase):
         self.assertGreaterEqual(value, 0.0)
         self.assertEqual(runner.process_tree_cpu_seconds(-1), None)
 
+    def test_proc_stat_parser_counts_cpu_busy_and_ignores_guest_double_counting(self):
+        text = "\n".join([
+            "cpu  100 0 50 800 50 0 10 0 999 999",  # guest fields are already in user/nice
+            "cpu0 50 0 25 400 25 0 5 0 0 0",
+            "cpu1 50 0 25 400 25 0 5 0 0 0",
+            "intr 123 456",
+            "ctxt 789",
+        ])
+        snapshot = runner.parse_proc_stat(text)
+        self.assertEqual(snapshot["total_ticks"], 1010)
+        self.assertEqual(snapshot["idle_iowait_ticks"], 850)
+        self.assertEqual(snapshot["busy_ticks"], 160)
+        self.assertEqual(snapshot["cpu_count"], 2)
+        for bad in ("intr 1\n", "cpu 1 2 3\n", "cpu 1 2 3 4 5 6 7 8\n", "cpu -1 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0\n"):
+            self.assertIsNone(runner.parse_proc_stat(bad), bad)
+
+    def test_host_cpu_delta_is_busy_seconds_across_all_cpus(self):
+        begin = {"total_ticks": 1000, "idle_iowait_ticks": 800, "cpu_count": 4, "hz": 100}
+        end = {"total_ticks": 1600, "idle_iowait_ticks": 1200, "cpu_count": 4, "hz": 100}
+        delta = runner.host_cpu_delta(begin, end)
+        self.assertAlmostEqual(delta["busy_seconds"], 2.0)
+        self.assertAlmostEqual(delta["total_seconds"], 6.0)
+        self.assertAlmostEqual(delta["idle_iowait_seconds"], 4.0)
+        self.assertEqual(delta["cpu_count"], 4)
+        self.assertIsNone(runner.host_cpu_delta(None, end))
+        self.assertIsNone(runner.host_cpu_delta(begin, {**end, "cpu_count": 3}))
+        self.assertIsNone(runner.host_cpu_delta(begin, {**end, "total_ticks": 999}))
+        self.assertIsNone(runner.host_cpu_delta(begin, {**end, "idle_iowait_ticks": 1700}))
+
+    def test_sample_host_cpu_is_linux_only(self):
+        sample = runner.sample_host_cpu()
+        if sys.platform.startswith("linux"):
+            self.assertIsNotNone(sample)
+            self.assertGreater(sample["cpu_count"], 0)
+            self.assertGreater(sample["total_ticks"], 0)
+            self.assertGreater(sample["hz"], 0)
+            later = runner.sample_host_cpu()
+            self.assertIsNotNone(runner.host_cpu_delta(sample, later))
+        else:
+            self.assertIsNone(sample)
+
     def test_sanitize_json_replaces_non_finite_floats(self):
         payload = {"a": float("nan"), "b": [float("inf"), -float("inf"), 1.5, {"c": float("nan")}], "d": "x"}
         clean = runner.sanitize_json(payload)
@@ -149,18 +190,24 @@ class PreflightTests(unittest.TestCase):
         reason = runner.preflight_skip(carrier, self.ours, _cfg(), self.env)
         self.assertIn("does not support carrier", reason)
         self.assertIn("auto", reason)
-        self.assertIn("lacks netem", runner.preflight_skip(scenarios["loss-05-fec"], self.ours, _cfg(), {**self.env, "netem_available": False}))
-        self.assertIn("root", runner.preflight_skip(scenarios["loss-05-fec"], self.ours, _cfg(), {**self.env, "is_root": False}))
-        self.assertIsNone(runner.preflight_skip(scenarios["loss-05-fec"], self.ours, _cfg(), self.env))
-        self.assertIsNone(runner.preflight_skip(scenarios["loss-05-fec"], self.upstream, _cfg(), self.env))
+        self.assertIn("lacks netem", runner.preflight_skip(scenarios["loss-05-adaptive"], self.ours, _cfg(), {**self.env, "netem_available": False}))
+        self.assertIn("root", runner.preflight_skip(scenarios["loss-05-adaptive"], self.ours, _cfg(), {**self.env, "is_root": False}))
+        self.assertIsNone(runner.preflight_skip(scenarios["loss-05-adaptive"], self.ours, _cfg(), self.env))
+        self.assertIsNone(runner.preflight_skip(scenarios["loss-05-adaptive"], self.upstream, _cfg(), self.env))
 
     def test_fake_tcp_requires_root_and_declared_carrier(self):
-        scenario = Scenario(id="fake", suite="netem", setting="fec", transport="fake-tcp")
+        scenario = Scenario(id="fake", suite="netem", setting="adaptive", transport="fake-tcp")
         self.assertIsNone(runner.preflight_skip(scenario, self.upstream, _cfg(), self.env))
         self.assertIn("requires root", runner.preflight_skip(scenario, self.upstream, _cfg(), {**self.env, "is_root": False}))
         self.assertIn("does not support carrier", runner.preflight_skip(scenario, self.ours, _cfg(), self.env))
         missing_setting = Scenario(id="x", suite="netem", setting="turbo", transport="udp")
         self.assertIn("has no profile", runner.preflight_skip(missing_setting, self.upstream, _cfg(), self.env))
+        removed_fixed = Scenario(id="removed", suite="netem", setting="fec", transport="udp")
+        for adapter in (self.upstream, self.ours):
+            reason = runner.preflight_skip(removed_fixed, adapter, _cfg(), self.env)
+            self.assertIn("has no profile 'fec'", reason)
+            self.assertIn("adaptive", reason)
+            self.assertIn("base", reason)
 
     def test_tun_adapter_needs_netem_tun_device_and_root(self):
         tun = builtin_adapters()["upstream-tun"]
@@ -182,8 +229,8 @@ class PreflightTests(unittest.TestCase):
 
     def test_application_modes_are_capability_gated(self):
         scenarios = {s.id: s for s in make_scenarios("netem")}
-        tcp_scenario = scenarios["proxy-tcp-fec"]
-        udp_scenario = scenarios["proxy-udp-fec"]
+        tcp_scenario = scenarios["proxy-tcp-adaptive"]
+        udp_scenario = scenarios["proxy-udp-adaptive"]
         tcp_adapter = builtin_adapters()["upstream-yamabiko"]
         udp_adapter = builtin_adapters()["upstream-yamabiko-udp"]
         # The raw-IP TUN pair has only the UDP echo workload and records proxy scenarios as skipped.
@@ -197,12 +244,12 @@ class PreflightTests(unittest.TestCase):
         self.assertIsNone(runner.preflight_skip(udp_scenario, udp_adapter, _cfg(), proxy_env))
         self.assertIn("no workload for application mode 'socks5-udp'", runner.preflight_skip(udp_scenario, tcp_adapter, _cfg(), proxy_env))
         self.assertIn("no workload for application mode 'socks5-tcp'", runner.preflight_skip(tcp_scenario, udp_adapter, _cfg(), proxy_env))
-        self.assertIn("no workload for application mode 'udp-echo'", runner.preflight_skip(scenarios["throughput-clean-fec"], tcp_adapter, _cfg(), proxy_env))
+        self.assertIn("no workload for application mode 'udp-echo'", runner.preflight_skip(scenarios["throughput-clean-adaptive"], tcp_adapter, _cfg(), proxy_env))
         self.assertIn("netem", runner.preflight_skip(tcp_scenario, tcp_adapter, _cfg(suite="loopback"), proxy_env))
         self.assertIn("root", runner.preflight_skip(udp_scenario, udp_adapter, _cfg(), {**proxy_env, "is_root": False}))
 
     def test_fault_scenario_is_skipped_when_effective_duration_cannot_cover_it(self):
-        recovery = next(s for s in make_scenarios("netem") if s.id == "recovery-blackout-3s-fec")
+        recovery = next(s for s in make_scenarios("netem") if s.id == "recovery-blackout-3s-adaptive")
         at_s = recovery.fault["at_s"]
         too_short = _cfg(upstream_bin="x", duration=at_s + recovery.fault["duration_s"] + 0.1)
         reason = runner.preflight_skip(recovery, self.upstream, too_short, self.env)
@@ -227,7 +274,7 @@ class SavedRunComparisonTests(unittest.TestCase):
         results = [
             {
                 "scenario_id": "s1", "adapter": adapter, "round": i + 1, "status": "ok", "mode": "netem",
-                "setting": "fec", "transport": "udp",
+                "setting": "adaptive", "transport": "udp",
                 "metrics": {"delivered_mbps": float(values[i]), "delivery_ratio": 1.0, "tunnel_cpu_pct": 120.0},
             }
             for i in range(len(values))

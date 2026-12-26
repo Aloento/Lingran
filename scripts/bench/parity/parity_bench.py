@@ -32,9 +32,9 @@ if str(SCRIPT_DIR) not in sys.path:
 import benchlib  # noqa: E402
 import runner  # noqa: E402
 from benchlib import (  # noqa: E402
-    BASE_SETTINGS,
     PINNED_UPSTREAM_COMMIT,
     PINNED_YAMABIKO_COMMIT,
+    PROFILE_SETTINGS,
     AdapterError,
     make_scenarios,
     parse_pairs,
@@ -45,9 +45,9 @@ from benchlib import (  # noqa: E402
 
 def _parse_settings(text: str) -> list[str]:
     wanted = [item.strip() for item in text.split(",") if item.strip()]
-    unknown = [item for item in wanted if item not in BASE_SETTINGS]
+    unknown = [item for item in wanted if item not in PROFILE_SETTINGS]
     if unknown:
-        raise SystemExit(f"unknown setting(s) {unknown}; choose from {list(BASE_SETTINGS)}")
+        raise SystemExit(f"unknown setting(s) {unknown}; choose from {list(PROFILE_SETTINGS)} (fixed-FEC is not supported by either pinned TUN CLI)")
     return wanted
 
 
@@ -299,7 +299,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out", required=True, help="base output directory; a fresh run-<UTC timestamp> subdirectory is created")
     run.add_argument("--adapters", default=None, help="comma-separated adapter ids (built-ins or loaded with --adapter-file); empty/omitted = suite default: netem upstream-tun,our-tun; loopback upstream-direct")
     run.add_argument("--adapter-file", action="append", default=[], help="JSON file with one adapter object or {'adapters': [...]} (repeatable; overrides/adds by id)")
-    run.add_argument("--settings", default="base,fec,adaptive", help="comma-separated subset of base,fec,adaptive to include")
+    run.add_argument("--settings", default="base,adaptive", help="comma-separated subset of base,adaptive to include (there is no fixed-FEC profile)")
     run.add_argument("--filter", default=None, help="regex matched against scenario ids")
     run.add_argument("--rounds", type=int, default=2, help="rounds per scenario/adapter (each round is a fresh process tree); default 2, use 3 locally")
     run.add_argument("--duration", type=float, default=None, help="override measurement seconds for every scenario (quick smoke only)")
