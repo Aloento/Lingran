@@ -138,4 +138,65 @@ public sealed class StreamSendSchedulerTests
         Assert.Contains(sent.Skip(originalCount + 3), packet => StreamPacket.Parse(packet).Frames.Any(frame => frame is DatagramFrame));
         Assert.True(connection.IsApplicationLimited || connection.CongestionWindow > 0);
     }
+
+    [Fact]
+    public void EstablishedHelperPullsTailOfBulkLineWhileMainWindowHasRoom()
+    {
+        var scheduler = new PriorityLatencyScheduler();
+        StreamPathView main = Path(id: 0, rtt: 100, rate: 100_000, cwnd: 1_000_000, tokens: 5000) with { IsMainPath = true };
+        StreamPathView helper = Path(id: 1, rtt: 20, rate: 500_000, cwnd: 1_000_000, tokens: 5000) with { IsHelpingPath = true };
+        StreamSendDemand ordinary = new(false, false, true, 1200, 29);
+        Assert.Equal(0, scheduler.Choose(ordinary, new[] { main, helper }).PathId);
+
+        // The helper can finish the next flit far sooner than main can drain the queued tail.
+        StreamSendDemand busy = ordinary with { PendingBulkBytes = 200_000 };
+        StreamSendDecision pulled = scheduler.Choose(busy, new[] { main, helper });
+        Assert.Equal(StreamSendClass.Bulk, pulled.Class);
+        Assert.Equal(1, pulled.PathId);
+        Assert.False(pulled.BypassCongestionWindow);
+
+        // Merely being trial-eligible is not enough to take work away from main.
+        StreamPathView trial = helper with { IsHelpingPath = false, IsTrialPath = true };
+        Assert.Equal(0, scheduler.Choose(busy, new[] { main, trial }).PathId);
+
+        // A short waited-for bulk reply, unlike ordinary bulk, may use the quickest route
+        // even before that route has earned a helper role.
+        StreamPathView fast = Path(id: 2, rtt: 10, rate: 500_000, cwnd: 1_000_000, tokens: 5000);
+        StreamSendDemand prompt = ordinary with { PreferQuickestBulk = true };
+        Assert.Equal(2, scheduler.Choose(prompt, new[] { main, fast }).PathId);
+        Assert.Equal(0, scheduler.Choose(ordinary, new[] { main, fast }).PathId);
+    }
+
+    [Fact]
+    public void TailRepairPassesUpToTwoWindowsThenBequeathsOneDataPass()
+    {
+        var scheduler = new PriorityLatencyScheduler();
+        StreamPathView full = Path(id: 0, cwnd: 10_000, inflight: 10_000, rate: 1_000_000, tokens: 5_000, rtt: 20)
+            with { IsMainPath = true };
+        StreamSendDemand both = new(false, true, true, 1200, 29)
+        {
+            TailRepairReady = true,
+        };
+        StreamSendDecision tail = scheduler.Choose(both, new[] { full });
+        Assert.Equal(StreamSendClass.TailRepair, tail.Class);
+        Assert.True(tail.BypassCongestionWindow);
+        Assert.Equal(0, tail.PacingBorrowAllowanceBytes);
+
+        // More than two windows in flight is a hard ceiling even for final-flight repairs.
+        StreamPathView beyond = full with { InFlightBytes = 19_980 };
+        Assert.Equal(StreamSendClass.None, scheduler.Choose(both, new[] { beyond }).Class);
+        Assert.Equal(StreamSendClass.None, scheduler.Choose(both with { TailRepairReady = false, RepairReady = false, BulkReady = true, BehindTail = true }, new[] { beyond }).Class);
+
+        // BehindTail also admits one ordinary repair turn until a data member consumes the pass.
+        StreamSendDemand pass = both with { TailRepairReady = false, RepairReady = false, BehindTail = true };
+        StreamSendDecision passed = scheduler.Choose(pass, new[] { full });
+        Assert.Equal(StreamSendClass.Bulk, passed.Class);
+        Assert.True(passed.BypassCongestionWindow);
+        StreamSendDemand withoutPass = pass with { BehindTail = false };
+        Assert.Equal(StreamSendClass.None, scheduler.Choose(withoutPass, new[] { full }).Class);
+        StreamSendDemand repairsOnly = pass with { BulkReady = false, RepairReady = true };
+        StreamSendDecision repair = scheduler.Choose(repairsOnly, new[] { full });
+        Assert.Equal(StreamSendClass.Repair, repair.Class);
+        Assert.True(repair.BypassCongestionWindow);
+    }
 }

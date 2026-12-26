@@ -9,6 +9,8 @@ public enum StreamSendClass
     Bulk = 3,
     /// <summary>Forward-erasure repair for a short-lived brief/datagram stripe.</summary>
     BriefRepair = 4,
+    /// <summary>Ahead-of-loss repair that may pass a filled window for the sender's final flight.</summary>
+    TailRepair = 5,
 }
 
 /// <summary>Queued work visible to a send scheduler for one packet-selection decision.</summary>
@@ -21,6 +23,18 @@ public readonly record struct StreamSendDemand(
 {
     /// <summary>True when a brief-stripe repair can bypass a window filled by download traffic.</summary>
     public bool BriefRepairReady { get; init; }
+
+    /// <summary>True when a repair for a closed stripe is being sent ahead of confirmed loss.</summary>
+    public bool TailRepairReady { get; init; }
+
+    /// <summary>True when the next bulk work is a short reply whose latency matters more than main affinity.</summary>
+    public bool PreferQuickestBulk { get; init; }
+
+    /// <summary>Stream bytes still queued behind this packet, used to predict the main path's drain time.</summary>
+    public long PendingBulkBytes { get; init; }
+
+    /// <summary>True after final-flight tail repairs were supplied; the next data packet may pass the window.</summary>
+    public bool BehindTail { get; init; }
 }
 
 /// <summary>A point-in-time view of one path. A multipath connection supplies one view per offered path.</summary>
@@ -124,13 +138,38 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
         if (candidates.Count == 0) return new StreamSendDecision(StreamSendClass.None, -1, false, 0);
         int rank = candidates.Min(item => item.Rank);
         List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> atRank = candidates.Where(item => item.Rank == rank).ToList();
-        if (rank == 3 && anyRoles)
+        if (rank == ClassRank(StreamSendClass.Bulk) && anyRoles)
         {
-            // The main route keeps ordinary bulk traffic while it can admit it. A helper or a
-            // trial receives the overflow; a trial does not displace an incumbent just by cost.
             List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> mainBulk = atRank
                 .Where(item => paths[item.Order].IsMainPath).ToList();
-            if (mainBulk.Count > 0) atRank = mainBulk;
+            if (mainBulk.Count > 0)
+            {
+                if (demand.PreferQuickestBulk)
+                {
+                    // A small waited-for reply is useful on whichever route reaches the peer
+                    // first, including a path that has not yet earned a helper role.
+                    return atRank.OrderBy(item => item.Cost).ThenBy(item => item.Order).First().Decision;
+                }
+                if (demand.PendingBulkBytes > 0)
+                {
+                    // A helper takes from the tail of the main path's line even while the
+                    // main window still has room, if it gets the next flit there sooner than
+                    // the main route finishes what waits. Without a backlog prediction the
+                    // incumbent keeps ordinary traffic and a helper only receives overflow.
+                    var main = mainBulk[0];
+                    double mainDrain = EstimateCompletionMilliseconds(paths[main.Order], required)
+                        + EstimateSerializationMilliseconds(paths[main.Order], demand.PendingBulkBytes);
+                    var assistant = atRank
+                        .Where(item => !paths[item.Order].IsMainPath
+                            && paths[item.Order].IsHelpingPath
+                            && item.Cost < mainDrain)
+                        .OrderBy(item => item.Cost).ThenBy(item => item.Order).FirstOrDefault();
+                    if (assistant.Decision.Class == StreamSendClass.Bulk) return assistant.Decision;
+                }
+                // A trial does not displace an incumbent just by cost when it is not faster
+                // than the incumbent's remaining work.
+                atRank = mainBulk;
+            }
         }
         return atRank.OrderBy(item => item.Cost).ThenBy(item => item.Order).First().Decision;
     }
@@ -139,10 +178,26 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
     {
         StreamSendClass.Urgent => 0,
         StreamSendClass.BriefRepair => 1,
-        StreamSendClass.Repair => 2,
-        StreamSendClass.Bulk => 3,
-        _ => 4,
+        StreamSendClass.TailRepair => 2,
+        StreamSendClass.Repair => 3,
+        StreamSendClass.Bulk => 4,
+        _ => 5,
     };
+
+    private static double EstimateSerializationMilliseconds(StreamPathView path, long bytes)
+    {
+        double rate = EffectiveRate(path);
+        return rate > 0 ? 1000.0 * Math.Max(0, bytes) / rate : double.PositiveInfinity;
+    }
+
+    private static double EstimateCompletionMilliseconds(StreamPathView path, int requiredBytes)
+    {
+        double serialization = EstimateSerializationMilliseconds(path, path.InFlightBytes + requiredBytes);
+        double tokenDelay = 0;
+        if (path.PacingActive && EffectiveRate(path) > 0 && path.PacingTokens < requiredBytes)
+            tokenDelay = 1000.0 * (requiredBytes - path.PacingTokens) / EffectiveRate(path);
+        return Math.Max(0, path.SmoothedRoundTripMilliseconds) + serialization + tokenDelay;
+    }
 
     private static double EffectiveRate(StreamPathView path)
     {
@@ -163,13 +218,19 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
         int allowance = enoughTokens ? 0 : (int)Math.Min(int.MaxValue, Math.Ceiling(Math.Max(0, required - path.PacingTokens)));
         int windowRequired = Math.Max(1, demand.RequiredWindowBytes);
         bool windowRoom = path.CongestionWindowBytes > 0 && path.InFlightBytes + windowRequired <= path.CongestionWindowBytes;
+        bool doubleWindowRoom = path.CongestionWindowBytes > 0
+            && path.InFlightBytes + windowRequired <= path.CongestionWindowBytes * 2;
         bool urgent = demand.UrgentReady && canBorrowUrgent
             && path.UrgentInFlightPackets < _options.MaxUrgentInFlightPackets;
         bool briefRepair = demand.BriefRepairReady && canBorrowUrgent
             && path.UrgentInFlightPackets < _options.MaxUrgentInFlightPackets;
-        bool repair = demand.RepairReady && windowRoom && enoughTokens;
-        bool roleAllowsBulk = !anyRoles || path.IsMainPath || path.IsHelpingPath || path.IsTrialPath;
-        bool bulk = demand.BulkReady && windowRoom && enoughTokens && roleAllowsBulk;
+        bool tailRepair = demand.TailRepairReady && enoughTokens && doubleWindowRoom;
+        bool repairRoom = windowRoom || (demand.BehindTail && doubleWindowRoom);
+        bool repair = demand.RepairReady && repairRoom && enoughTokens;
+        bool roleAllowsBulk = !anyRoles || demand.PreferQuickestBulk
+            || path.IsMainPath || path.IsHelpingPath || path.IsTrialPath;
+        bool bulk = demand.BulkReady && (windowRoom || (demand.BehindTail && doubleWindowRoom))
+            && enoughTokens && roleAllowsBulk;
 
         int streak;
         lock (_gate) streak = _priorityStreak.GetValueOrDefault(path.PathId);
@@ -179,10 +240,12 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
             return new(StreamSendClass.Urgent, path.PathId, true, allowance);
         if (briefRepair)
             return new(StreamSendClass.BriefRepair, path.PathId, true, allowance);
+        if (tailRepair)
+            return new(StreamSendClass.TailRepair, path.PathId, true, 0);
         if (repair)
-            return new(StreamSendClass.Repair, path.PathId, false, 0);
+            return new(StreamSendClass.Repair, path.PathId, !windowRoom, 0);
         if (bulk)
-            return new(StreamSendClass.Bulk, path.PathId, false, 0);
+            return new(StreamSendClass.Bulk, path.PathId, !windowRoom, 0);
         return new(StreamSendClass.None, -1, false, 0);
     }
 
@@ -190,7 +253,7 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
     {
         lock (_gate)
         {
-            if (trafficClass is StreamSendClass.Urgent or StreamSendClass.Repair or StreamSendClass.BriefRepair)
+            if (trafficClass is StreamSendClass.Urgent or StreamSendClass.Repair or StreamSendClass.BriefRepair or StreamSendClass.TailRepair)
                 _priorityStreak[path.PathId] = _priorityStreak.GetValueOrDefault(path.PathId) + 1;
             else if (trafficClass == StreamSendClass.Bulk)
                 _priorityStreak[path.PathId] = 0;

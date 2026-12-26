@@ -83,6 +83,8 @@ public sealed class StreamConnection
         public bool Priority;
         public bool Brief;
         public bool Beside;
+        /// <summary>The sender stopped with this stripe unfinished: its repairs are final-flight work.</summary>
+        public bool TailAhead;
         public long OpenedAtMilliseconds;
         public long DeadlineMilliseconds;
         public long RideByMilliseconds;
@@ -144,6 +146,7 @@ public sealed class StreamConnection
         public long WireBytesSent;
         public long CopiesSent;
         public ulong LastSentPacketNumber;
+        public long LastSentAtMilliseconds;
     }
 
     private readonly object _gate = new();
@@ -170,6 +173,8 @@ public sealed class StreamConnection
     private readonly Queue<PendingRepair> _repairs = new();
     private readonly Queue<PendingRepair> _urgentRepairs = new();
     private readonly Queue<PendingRepair> _briefRepairs = new();
+    private readonly Queue<PendingRepair> _tailRepairs = new();
+    private bool _behindTail;
     private readonly List<RecvStripe> _recvSets = new();
     private readonly Queue<OutgoingDatagram> _datagrams = new();
     private readonly Dictionary<ulong, StreamChannel> _channels = new();
@@ -920,6 +925,7 @@ public sealed class StreamConnection
             RefreshReceiverSettlementLocked(now);
             ExpireBriefStripesLocked(now);
             CloseBriefIfDueLocked(now);
+            PromoteQuietTailRepairsLocked(now);
             foreach (StreamLane lane in _lanes)
             {
                 long threshold = RetransmitThresholdMillisecondsLocked(lane);
@@ -939,6 +945,7 @@ public sealed class StreamConnection
                 {
                     outbox.Add(new OutgoingStreamPacket(sent.PathId, sent.Bytes, lane.Send));
                     sent.LastSentAt = now;
+                    lane.LastSentAtMilliseconds = now;
                     lane.Congestion.OnRetransmit(now, sent.Pn, sent.Bytes.Length + PacketOverhead);
                     (timedOutLanes ??= new()).Add(lane);
                 }
@@ -1796,6 +1803,7 @@ public sealed class StreamConnection
         DropQueuedRepairsLocked(_repairs, stripe);
         DropQueuedRepairsLocked(_urgentRepairs, stripe);
         DropQueuedRepairsLocked(_briefRepairs, stripe);
+        DropQueuedRepairsLocked(_tailRepairs, stripe);
     }
 
     private static void DropQueuedRepairsLocked(Queue<PendingRepair> queue, SendStripe stripe)
@@ -1877,6 +1885,7 @@ public sealed class StreamConnection
             // FEC and retransmission; it deliberately does not mark its members arrived for CC.
             stripe.Done = true;
             DropQueuedRepairsLocked(_briefRepairs, stripe);
+            DropQueuedRepairsLocked(_tailRepairs, stripe);
             if (_laneById.TryGetValue(stripe.PathId, out StreamLane? lane) && lane.OpenBriefStripe == stripe)
             {
                 lane.OpenBriefStripe = null;
@@ -1918,7 +1927,8 @@ public sealed class StreamConnection
         bool crowded = IsBriefCrowdedLocked(lane, _now());
         double confidence = stripe.Brief
             ? (crowded ? 0.5 : 0.999)
-            : stripe.Beside ? (crowded ? 0.97 : 0.999) : 0.97;
+            : stripe.Beside ? (crowded ? 0.97 : 0.999)
+            : stripe.TailAhead ? 0.999 : 0.97;
         double tailLoss = stripe.Brief || stripe.Beside
             ? Math.Max(lossRate, _peerLossAgainProbability)
             : lossRate;
@@ -1954,6 +1964,7 @@ public sealed class StreamConnection
             int add = want - stripe.RepairTarget;
             Queue<PendingRepair> repairQueue = stripe.Brief || stripe.Beside
                 ? _briefRepairs
+                : stripe.TailAhead ? _tailRepairs
                 : stripe.Priority ? _urgentRepairs : _repairs;
             for (int i = 0; i < add; i++)
             {
@@ -1963,6 +1974,70 @@ public sealed class StreamConnection
                 stripe.PendingRepairs++;
             }
             stripe.RepairTarget = want;
+        }
+    }
+
+    /// <summary>
+    /// Marks a stripe's outstanding repairs as ahead-of-loss work after the sender has gone
+    /// quiet. Repairs already queued for it move to the final-flight queue, and the higher
+    /// confidence may queue a few extra symbols. Brief/datagram stripes already ride the
+    /// priority queue, so only their confidence/tail state changes.
+    /// </summary>
+    private void PromoteTailAheadLocked(SendStripe stripe)
+    {
+        if (stripe.Done || stripe.TailAhead) return;
+        stripe.TailAhead = true;
+        if (!stripe.Brief && !stripe.Beside)
+        {
+            MoveRepairsToTailLocked(_repairs, stripe);
+            MoveRepairsToTailLocked(_urgentRepairs, stripe);
+        }
+        EnsureRepairsLocked(stripe);
+    }
+
+    private void MoveRepairsToTailLocked(Queue<PendingRepair> source, SendStripe stripe)
+    {
+        int count = source.Count;
+        for (int i = 0; i < count; i++)
+        {
+            PendingRepair pending = source.Dequeue();
+            if (pending.Stripe == stripe) _tailRepairs.Enqueue(pending);
+            else source.Enqueue(pending);
+        }
+    }
+
+    /// <summary>
+    /// Runs the sender-quiet transition independently of the retransmission timeout. If
+    /// application work is waiting behind a full congestion window, the open final stripe is
+    /// promoted; if there is no application work left, every closed stripe on that path is
+    /// promoted so its tail repairs are made with final-flight certainty. The two millisecond
+    /// silence threshold matches the stream protocol's burst boundary, not its RTO.
+    /// </summary>
+    private void PromoteQuietTailRepairsLocked(long now)
+    {
+        bool applicationWork = HasBulkWorkLocked() || HasUrgentWorkLocked();
+        foreach (StreamLane lane in _lanes)
+        {
+            if (!lane.EffectiveAvailable || now - lane.LastSentAtMilliseconds < 2) continue;
+            bool held = applicationWork
+                && InFlightBytesLocked(lane) + _options.MaxPacketSize + PacketOverhead > lane.Congestion.CongestionWindow;
+            if (held)
+            {
+                if (lane.OpenStripe is { } open)
+                {
+                    CloseOpenStripeLocked(lane);
+                    PromoteTailAheadLocked(open);
+                }
+            }
+            else if (!applicationWork)
+            {
+                if (lane.OpenStripe is not null) CloseOpenStripeLocked(lane);
+                foreach (SendStripe stripe in _stripes)
+                {
+                    if (stripe.Closed && !stripe.Done && stripe.PathId == lane.Id)
+                        PromoteTailAheadLocked(stripe);
+                }
+            }
         }
     }
     private void CloseInternalLocked()
@@ -1975,6 +2050,8 @@ public sealed class StreamConnection
         _repairs.Clear();
         _urgentRepairs.Clear();
         _briefRepairs.Clear();
+        _tailRepairs.Clear();
+        _behindTail = false;
         _datagrams.Clear();
         _recvSets.Clear();
         _recvAhead.Clear();
@@ -1995,7 +2072,7 @@ public sealed class StreamConnection
 
     private bool HasWorkLocked()
     {
-        if (_repairs.Count > 0 || _urgentRepairs.Count > 0 || _briefRepairs.Count > 0
+        if (_repairs.Count > 0 || _urgentRepairs.Count > 0 || _briefRepairs.Count > 0 || _tailRepairs.Count > 0
             || _ctrl.Count > 0 || _datagrams.Count > 0) return true;
         if (WindowsNeedPromptSendLocked) return true;
         foreach (StreamChannel channel in _channelList)
@@ -2018,13 +2095,36 @@ public sealed class StreamConnection
         return false;
     }
 
-    private bool TryDequeueRepairLocked(bool brief, out PendingRepair pending)
+    private bool HasPromptBulkWorkLocked()
     {
-        if (brief)
+        foreach (StreamChannel channel in _channelList)
+            if (channel.HasBulkSendableLocked()
+                && channel.IsBesideCandidateLocked(_busiestLatelyBytes, _worthBytes, _reads312))
+                return true;
+        return false;
+    }
+
+    private long PendingBulkBytesLocked()
+    {
+        long total = 0;
+        foreach (StreamChannel channel in _channelList)
+            if (channel.HasBulkSendableLocked()) total += Math.Max(0, channel.PendingByteCount);
+        return total;
+    }
+
+    private bool TryDequeueRepairLocked(StreamSendClass sendClass, out PendingRepair pending)
+    {
+        Queue<PendingRepair>? chosen = sendClass switch
         {
-            while (_briefRepairs.Count > 0)
+            StreamSendClass.BriefRepair => _briefRepairs,
+            StreamSendClass.TailRepair => _tailRepairs,
+            _ => null,
+        };
+        if (chosen is not null)
+        {
+            while (chosen.Count > 0)
             {
-                PendingRepair candidate = _briefRepairs.Dequeue();
+                PendingRepair candidate = chosen.Dequeue();
                 if (candidate.Stripe.PendingRepairs > 0) candidate.Stripe.PendingRepairs--;
                 if (candidate.Stripe.Done) continue;
                 pending = candidate;
@@ -2266,7 +2366,7 @@ public sealed class StreamConnection
         if (!_reads312 || _options.MaxPacketCopies == 0 || !IsShortWorkForCopyLocked()) return;
         // Do not shadow an older gap: a repair packet may take a bulk turn for fairness, but
         // remains the only kind of work allowed while anything is owed to the peer.
-        if (_repairs.Count > 0 || _urgentRepairs.Count > 0 || _briefRepairs.Count > 0) return;
+        if (_repairs.Count > 0 || _urgentRepairs.Count > 0 || _briefRepairs.Count > 0 || _tailRepairs.Count > 0) return;
         int maxCopies = Math.Min(32, _options.MaxPacketSize - bytes.Length - 2);
         if (maxCopies < 1) return;
         uint varied = unchecked((uint)(pn * 2654435761UL));
@@ -2373,6 +2473,10 @@ public sealed class StreamConnection
                 PacketOverhead + 1)
             {
                 BriefRepairReady = _briefRepairs.Count > 0,
+                TailRepairReady = _tailRepairs.Count > 0,
+                PreferQuickestBulk = HasPromptBulkWorkLocked(),
+                PendingBulkBytes = PendingBulkBytesLocked(),
+                BehindTail = _behindTail,
             };
             StreamSendDecision decision = _scheduler.Choose(demand, pathViews);
             if (decision.Class == StreamSendClass.None) break;
@@ -2396,7 +2500,7 @@ public sealed class StreamConnection
             bool paced = lane.Pacer.IsPrimed;
             double pacingRate = EffectivePacingRateLocked(lane);
             bool urgent = decision.Class == StreamSendClass.Urgent;
-            bool repair = decision.Class is StreamSendClass.Repair or StreamSendClass.BriefRepair;
+            bool repair = decision.Class is StreamSendClass.Repair or StreamSendClass.BriefRepair or StreamSendClass.TailRepair;
             if (!decision.BypassCongestionWindow && inflight + PacketOverhead + 1 > lane.Congestion.CongestionWindow) break;
             double tokenDeficit = Math.Max(0, wireReservation - lane.Pacer.Tokens);
             if (paced && tokenDeficit > 0
@@ -2407,7 +2511,7 @@ public sealed class StreamConnection
             PendingRepair pending = default;
             if (repair)
             {
-                if (!TryDequeueRepairLocked(decision.Class == StreamSendClass.BriefRepair, out pending)) continue;
+                if (!TryDequeueRepairLocked(decision.Class, out pending)) continue;
             }
 
             bool briefRepair = repair && (pending.Stripe.Brief || pending.Stripe.Beside);
@@ -2665,6 +2769,8 @@ public sealed class StreamConnection
             if (repair)
             {
                 pending.Stripe.SentRepairs++;
+                if (decision.Class == StreamSendClass.TailRepair && _tailRepairs.Count == 0)
+                    _behindTail = true;
             }
             if (!repair || ride)
             {
@@ -2675,6 +2781,7 @@ public sealed class StreamConnection
                 // A report can cover an open brief stripe before its next member arrives. When
                 // that member is added the stripe is known to be short by at least one.
                 if (stripe.CoverageKnown && stripe.Got < stripe.K) stripe.MissingKnown = true;
+                _behindTail = false;
             }
             else
             {
@@ -2682,6 +2789,7 @@ public sealed class StreamConnection
                 _unacked.Add(pn, repairPacket);
             }
             _nextPacketNumber = pn;
+            lane.LastSentAtMilliseconds = now;
             if (!repair || ride)
             {
                 if (brief)
