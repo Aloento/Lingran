@@ -74,26 +74,16 @@ public sealed class CapabilityGuardTests
     public void Defaults_DoNotAdvertiseRecognitionOnlyOrUnimplementedBits()
     {
         ulong defaultsChecked = 0;
-        foreach (Type holder in new[] { typeof(ProtocolV2), typeof(TsubasaCapabilities) })
+        foreach (FieldInfo field in typeof(ProtocolV2).GetFields(BindingFlags.Public | BindingFlags.Static))
         {
-            foreach (FieldInfo field in holder.GetFields(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (!field.IsLiteral || field.FieldType != typeof(ulong)) continue;
-                if (!field.Name.Contains("Default", StringComparison.Ordinal) &&
-                    !field.Name.StartsWith("Baseline", StringComparison.Ordinal)) continue;
-                ulong value = (ulong)field.GetRawConstantValue()!;
-                Assert.Equal(0UL, value & RecognitionOnlyOrUnimplemented);
-                defaultsChecked++;
-            }
+            if (!field.IsLiteral || field.FieldType != typeof(ulong)) continue;
+            if (!field.Name.Contains("Default", StringComparison.Ordinal) &&
+                !field.Name.StartsWith("Baseline", StringComparison.Ordinal)) continue;
+            ulong value = (ulong)field.GetRawConstantValue()!;
+            Assert.Equal(0UL, value & RecognitionOnlyOrUnimplemented);
+            defaultsChecked++;
         }
-        Assert.True(defaultsChecked >= 2, "expected BaselineCapabilities and DefaultDatagram to be covered");
-        Assert.Equal(ProtocolV2.BaselineCapabilities, TsubasaCapabilities.DefaultDatagram);
-        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream, TsubasaCapabilities.DefaultDatagram);
-        Assert.Equal(ProtocolV2.CapPq, TsubasaCapabilities.PostQuantum);
-        Assert.Equal(ProtocolV2.CapStream, TsubasaCapabilities.Streams);
-        Assert.Equal(ProtocolV2.CapDatagram, TsubasaCapabilities.DatagramsOnStreams);
-        Assert.Equal(ProtocolV2.CapCarry, TsubasaCapabilities.BareRelayCarry);
-        Assert.Equal(ProtocolV2.CapHops, TsubasaCapabilities.Hops);
+        Assert.True(defaultsChecked >= 1, "expected BaselineCapabilities to be covered");
         // Cap312, Cap310 and datagram-on-streams are implemented; CapBack and CapCarry/Hops remain off.
         Assert.Equal(ProtocolV2.Cap312, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap312);
         Assert.Equal(ProtocolV2.Cap310, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap310);

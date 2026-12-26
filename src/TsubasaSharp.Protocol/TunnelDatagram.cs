@@ -1,5 +1,3 @@
-using System.Net;
-
 namespace TsubasaSharp.Protocol;
 
 public delegate void TunnelWireSink(ReadOnlySpan<byte> wire);
@@ -21,12 +19,9 @@ public sealed class TunnelDatagramSender
     /// <summary>Largest whole message accepted: an IPv6 maximum packet (40-byte header + 65535-byte payload). Messages above 65535 use extended fragments.</summary>
     public const int MaxMessageBytes = ushort.MaxValue + 40;
 
-    private const int MultipathFieldReserve = 128;
     private readonly Session _session;
     private readonly Action<byte[]> _sendWire;
     private readonly TunnelWireSink? _sendWireFast;
-    private readonly MultipathSession? _multipath;
-    private readonly Action<byte[], byte>? _sendWireWithPath;
     private OuterFecSender? _fec;
     private AdaptiveFecController? _adaptiveController;
     private TunnelDatagramReceiver? _adaptivePeer;
@@ -43,9 +38,7 @@ public sealed class TunnelDatagramSender
         int fecRepairs = 0,
         int fecGeneration = 16,
         bool harq = false,
-        TunnelWireSink? sendWireFast = null,
-        MultipathSession? multipath = null,
-        Action<byte[], byte>? sendWireWithPath = null)
+        TunnelWireSink? sendWireFast = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(sendWire);
@@ -55,13 +48,9 @@ public sealed class TunnelDatagramSender
         ArgumentOutOfRangeException.ThrowIfGreaterThan(fecGeneration, 256);
         if (harq && fecRepairs <= 0)
             throw new ArgumentException("HARQ requires outer FEC (fecRepairs > 0)", nameof(harq));
-        if (multipath != null && !ReferenceEquals(multipath.Session, session))
-            throw new ArgumentException("multipath tracker belongs to another session", nameof(multipath));
         _session = session;
         _sendWire = sendWire;
         _sendWireFast = sendWireFast;
-        _multipath = multipath;
-        _sendWireWithPath = sendWireWithPath;
         _harq = harq;
         _fields = Array.Empty<byte>();
         if (fecRepairs > 0)
@@ -172,7 +161,7 @@ public sealed class TunnelDatagramSender
             _fields = FecFieldConfig.Build(controller.CurrentDeclaration!.Value);
             declarationFrame = SealFrameLocked(TunnelFrameCodec.BuildNone(0, _fields));
         }
-        if (declarationFrame is { } frame) EmitSealed(frame.Wire, frame.Path);
+        if (declarationFrame is { } frame) _sendWire(frame.Wire);
         return true;
     }
 
@@ -198,13 +187,13 @@ public sealed class TunnelDatagramSender
             // The common unframed path writes the frame and sealed datagram into two
             // fixed stack buffers. No per-packet managed allocation or callback array
             // is required; the generic path below remains for FEC/array-only callers.
-            if (_multipath == null && _fec == null && _sendWireFast != null)
+            if (_fec == null && _sendWireFast != null)
             {
                 SendDirect(datagram, _sendWireFast);
                 return;
             }
             uint seq = _sequence++;
-            int fieldReserve = (_fields.Length != 0 ? FecFieldConfig.WireOverhead : 0) + (_multipath != null ? MultipathFieldReserve : 0);
+            int fieldReserve = _fields.Length != 0 ? FecFieldConfig.WireOverhead : 0;
             int outerReserve = _fec == null ? 0 : OuterFecSender.FecDataHeaderSize + OuterFecSender.RepairWireReserve;
             int dataBudget = MaxDataPayload - fieldReserve - outerReserve;
             if (datagram.Length <= dataBudget)
@@ -257,36 +246,13 @@ public sealed class TunnelDatagramSender
 
     private void EmitInner(byte[] innerFrame)
     {
-        if (_multipath == null)
-        {
-            if (_fec == null)
-            {
-                _sendWire(_session.Send(innerFrame));
-                return;
-            }
-            foreach (byte[] outerFrame in _fec.Wrap(innerFrame))
-                _sendWire(_session.Send(outerFrame));
-            return;
-        }
         if (_fec == null)
         {
-            EmitMultipath(innerFrame);
+            _sendWire(_session.Send(innerFrame));
             return;
         }
         foreach (byte[] outerFrame in _fec.Wrap(innerFrame))
-            EmitMultipath(outerFrame);
-    }
-
-    private void EmitMultipath(byte[] frame)
-    {
-        SealedPathPacket packet = _multipath!.Seal(frame, false, fieldRoom: MultipathFieldReserve);
-        EmitSealed(packet.Wire, packet.Path);
-    }
-
-    private void EmitSealed(byte[] wire, byte path)
-    {
-        if (_sendWireWithPath != null) _sendWireWithPath(wire, path);
-        else _sendWire(wire);
+            _sendWire(_session.Send(outerFrame));
     }
 
     /// <summary>Flushes a partially filled FEC generation as FECREPAIR frames.</summary>
@@ -296,10 +262,7 @@ public sealed class TunnelDatagramSender
         {
             if (_fec == null) return;
             foreach (byte[] outerFrame in _fec.Flush())
-            {
-                if (_multipath != null) EmitMultipath(outerFrame);
-                else _sendWire(_session.Send(outerFrame));
-            }
+                _sendWire(_session.Send(outerFrame));
         }
     }
 
@@ -321,20 +284,15 @@ public sealed class TunnelDatagramSender
                 wireFrames.Add(SealFrameLocked(repair));
         }
         foreach (SealedSend sealedSend in wireFrames)
-            EmitSealed(sealedSend.Wire, sealedSend.Path);
+            _sendWire(sealedSend.Wire);
         return wireFrames.Count;
     }
 
-    private readonly record struct SealedSend(byte[] Wire, byte Path);
+    private readonly record struct SealedSend(byte[] Wire);
 
     private SealedSend SealFrameLocked(byte[] plaintextFrame)
     {
-        if (_multipath != null)
-        {
-            SealedPathPacket packet = _multipath.Seal(plaintextFrame, false, fieldRoom: MultipathFieldReserve);
-            return new SealedSend(packet.Wire, packet.Path);
-        }
-        return new SealedSend(_session.Send(plaintextFrame), 0);
+        return new SealedSend(_session.Send(plaintextFrame));
     }
 
     /// <summary>
@@ -353,7 +311,7 @@ public sealed class TunnelDatagramSender
                 wireFrames.Add(SealFrameLocked(frame));
         }
         foreach (SealedSend sealedSend in wireFrames)
-            EmitSealed(sealedSend.Wire, sealedSend.Path);
+            _sendWire(sealedSend.Wire);
         return wireFrames.Count;
     }
 
@@ -404,13 +362,11 @@ public sealed class TunnelDatagramReceiver
     private readonly List<NackEntry> _receivedNacks = new();
     private readonly ReorderBuffer? _reorder;
     private readonly Func<TimeSpan> _clock;
-    private readonly MultipathSession? _multipath;
     private int _receivedFec;
     private FecDeclaration? _peerFecDeclaration;
 
-    public TunnelDatagramReceiver(bool harq = false, NackPolicy? policy = null, ReadOnlyMemory<byte> nackFields = default, ReorderConfig? reorder = null, Func<TimeSpan>? clock = null, MultipathSession? multipath = null, Func<TimeSpan>? rttProvider = null)
+    public TunnelDatagramReceiver(bool harq = false, NackPolicy? policy = null, ReadOnlyMemory<byte> nackFields = default, ReorderConfig? reorder = null, Func<TimeSpan>? clock = null, Func<TimeSpan>? rttProvider = null)
     {
-        _multipath = multipath;
         _fec = new OuterFecReceiver(32, harq, policy, rttProvider);
         // HARQ NACKs go out only once the peer's FieldFEC declaration says it
         // answers them; an old/plain peer must never be sent NACK frames.
@@ -466,17 +422,11 @@ public sealed class TunnelDatagramReceiver
     }
 
     public IReadOnlyList<byte[]> Accept(Session session, ReadOnlySpan<byte> wire)
-        => Accept(session, wire, null);
-
-    public IReadOnlyList<byte[]> Accept(Session session, ReadOnlySpan<byte> wire, IPEndPoint? remote)
     {
-        if (_multipath != null && !ReferenceEquals(_multipath.Session, session))
-            throw new ArgumentException("multipath tracker belongs to another session", nameof(session));
         lock (_gate)
         {
             SessionOpenResult opened = session.Open(wire);
             if (!opened.Success || opened.Plaintext == null) return Array.Empty<byte[]>();
-            _multipath?.ObserveInbound(opened.Plaintext, opened.Header, wire.Length, remote);
             return RouteOpenedPlaintextLocked(opened.Plaintext);
         }
     }
@@ -488,16 +438,14 @@ public sealed class TunnelDatagramReceiver
     /// nothing. FRAG, FEC/NACK, unknown and jumbo frames reuse the existing router
     /// after a single authentication/replay check (never decrypting twice).
     /// </summary>
-    public int AcceptFast(Session session, ReadOnlySpan<byte> wire, TunnelMessageSink sink, IPEndPoint? remote = null)
+    public int AcceptFast(Session session, ReadOnlySpan<byte> wire, TunnelMessageSink sink)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(sink);
-        if (_multipath != null && !ReferenceEquals(_multipath.Session, session))
-            throw new ArgumentException("multipath tracker belongs to another session", nameof(session));
         const int stackLimit = 2048;
         if (wire.Length < ProtocolConstants.DataOverhead || wire.Length > stackLimit)
         {
-            IReadOnlyList<byte[]> fallback = Accept(session, wire, remote);
+            IReadOnlyList<byte[]> fallback = Accept(session, wire);
             for (int i = 0; i < fallback.Count; i++) sink(fallback[i]);
             return fallback.Count;
         }
@@ -505,7 +453,6 @@ public sealed class TunnelDatagramReceiver
         SessionOpenStatus status = session.OpenInto(wire, plaintext, out int plaintextLength, out DataPacketHeader header);
         if (status != SessionOpenStatus.Ok) return 0;
         ReadOnlySpan<byte> opened = plaintext[..plaintextLength];
-        _multipath?.ObserveInbound(opened, header, wire.Length, remote);
         if (!ReorderEnabled && (opened[0] & TunnelFrameCodec.FlagFields) == 0
             && TunnelFrameCodec.TryParseDataView(opened, out _, out ReadOnlySpan<byte> payload))
         {
