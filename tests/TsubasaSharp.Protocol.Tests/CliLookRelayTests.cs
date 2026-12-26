@@ -43,13 +43,25 @@ public sealed class CliLookRelayTests
     }
 
     [Theory]
+    [InlineData("relay", "--look-site", "127.0.0.1:4443")]
+    [InlineData("socks5", "--look-name", "www.example.test")]
+    public void Parse_LookQuic_ExplicitFakeTcpSelectsTlsRecordLookCarrier(string command, string requiredOption, string requiredValue)
+    {
+        string[] args = command == "relay"
+            ? new[] { command, "--listen", "127.0.0.1:42000", "--password", SamplePassword, "--look", "quic", requiredOption, requiredValue, "--carrier", "fake-tcp" }
+            : new[] { command, "--listen", "127.0.0.1:0", "--server", "127.0.0.1:42000", "--password", SamplePassword, "--look", "quic", requiredOption, requiredValue, "--carrier", "fake-tcp" };
+        RunOptions options = CommandLine.Parse(args, _ => null);
+        Assert.Equal("quic", options.Look);
+        Assert.Equal(CarrierSelectionMode.FakeTcp, options.Carrier);
+    }
+
+    [Theory]
     [InlineData(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", "PW", "--look", "quic" }, "requires --look-site")]
     [InlineData(new[] { "socks5", "--listen", "127.0.0.1:0", "--server", "127.0.0.1:42000", "--password", "PW", "--look", "quic" }, "requires --look-name")]
     [InlineData(new[] { "socks5", "--listen", "127.0.0.1:0", "--server", "127.0.0.1:42000", "--password", "PW", "--look", "quic", "--look-name", "www.example.test", "--obfs" }, "cannot be combined")]
     [InlineData(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", "PW", "--look", "quic", "--look-site", "127.0.0.1:443", "--obfs" }, "cannot be combined")]
     [InlineData(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", "PW", "--look", "quic", "--look-site", "127.0.0.1:443", "--pq", "off" }, "inherently hybrid post-quantum")]
     [InlineData(new[] { "socks5", "--listen", "127.0.0.1:0", "--server", "127.0.0.1:42000", "--password", "PW", "--look", "quic", "--look-name", "www.example.test", "--pq", "off" }, "inherently hybrid post-quantum")]
-    [InlineData(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", "PW", "--look", "quic", "--look-site", "127.0.0.1:443", "--carrier", "fake-tcp" }, "UDP carrier")]
     [InlineData(new[] { "socks5", "--listen", "127.0.0.1:0", "--server", "127.0.0.1:42000", "--password", "PW", "--look-name", "www.example.test" }, "require --look quic")]
     [InlineData(new[] { "client", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", "PW", "--look", "quic" }, "only supported by relay and socks5")]
     [InlineData(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", "PW", "--look", "tls" }, "expected quic")]

@@ -51,12 +51,12 @@ public sealed class CliCap312RelayTests
 
 
     [Fact]
-    public async Task UnwiredCarrierAndShapeWithoutSite_AreRejectedBeforeListening()
+    public async Task FakeTcpWithoutLookSiteAndShapeWithoutSite_AreRejectedBeforeListening()
     {
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
         var listen = new IPEndPoint(IPAddress.Loopback, GetFreeUdpPort());
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp));
+        await Assert.ThrowsAsync<ArgumentException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp));
         await Assert.ThrowsAsync<ArgumentException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, lookShape: QuicLookServerShapes.Default));
         Assert.False(cts.IsCancellationRequested);
     }

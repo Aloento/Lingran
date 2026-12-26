@@ -81,24 +81,24 @@ internal static class CommandLine
         writer.WriteLine("system-proxy applies or restores this machine's manual system proxy through the same platform backend and restore ledger as the desktop app;");
         writer.WriteLine("system-proxy enable requires --endpoint HOST:PORT and keeps the ledger until disable or recover; socks5 --system-proxy applies its bound listener (mixed mode) and http --system-proxy applies its bound HTTP-capable listener once ready, and both restore the original settings on exit.");
         writer.WriteLine("");
-        writer.WriteLine("Relay/socks5 provide local proxy servers: relay terminates a v2 UDP or fake-TCP session and negotiates");
-        writer.WriteLine("either upstream Tsubasa streams (CapStream 0x8) or the TSMS/1 multiplexer (private CapTsm), plus");
-        writer.WriteLine("the post-quantum key exchange CapPq 0x1 by default and the optional authenticated UDP datagram extension");
-        writer.WriteLine("(a private high-bit capability). In upstream mode, streams use the upstream Tsubasa stream protocol; in TSMS/1 mode they");
-        writer.WriteLine("are carried in STREAM (0x0f) frames. socks5 binds one mixed no-auth port by default for");
+        writer.WriteLine("Relay/socks5 provide local proxy servers on the latest authenticated UDP or fake-TCP transport and negotiate");
+        writer.WriteLine("public upstream capabilities only: CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN)");
+        writer.WriteLine("and Cap312 0x8000. Cap310 bits 7 and 8 are offered together. Private multiplexing, carry, hops and");
+        writer.WriteLine("come-back bits are not advertised. Streams use the upstream Tsubasa stream layer and are opened as TCP");
+        writer.WriteLine("connections or, for udp: targets, as datagram streams. socks5 binds one mixed no-auth port by default for");
         writer.WriteLine("SOCKS5 CONNECT and HTTP proxy clients; http binds an HTTP-only no-auth port by default (CONNECT, absolute-form HTTP/1.x, keep-alive, chunked bodies and Upgrade/101 passthrough).");
         writer.WriteLine("--protocol mixed|http|socks5 selects the accepted protocol on either command, relaying through that session.");
-        writer.WriteLine("Target host names are resolved by the relay, never by the local proxy client. socks5 and http read carrier, upstreamStreams and lookName from a profile;");
-        writer.WriteLine("tun reads server, password environment reference and FEC/HARQ/reorder settings from a profile and ignores legacy carrier, obfs, upstreamStreams and look fields.");
-        writer.WriteLine("upstreamStreams selects CapStream (upstream Tsubasa stream layer) instead of TSMS/1.");
+        writer.WriteLine("Target host names are resolved by the relay, never by the local proxy client. socks5 and http read carrier and lookName from a profile;");
+        writer.WriteLine("tun reads server, password environment reference and FEC/HARQ/reorder settings from a profile and ignores carrier, obfs and look fields.");
+        writer.WriteLine("The legacy profile upstreamStreams field has no effect: relay streams are always latest upstream streams.");
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --listen HOST:PORT     Local UDP address to bind (both commands).");
         writer.WriteLine("  --server HOST:PORT     Server UDP address (client only).");
         writer.WriteLine("  --upstream HOST:PORT   Target UDP address for decrypted datagrams (server only).");
         writer.WriteLine("  --password PW          Password; if omitted, TSUBASA_PASSWORD is used.");
-        writer.WriteLine("  --profile PATH         (socks5 and http) Load a version-1 client profile; supplies server, obfs prefix, password environment variable, carrier, upstreamStreams and lookName.");
-        writer.WriteLine("                         socks5, http and tun honor upstreamStreams (upstream Tsubasa stream layer instead of TSMS/1) and lookName (QUIC look server name).");
+        writer.WriteLine("  --profile PATH         (socks5 and http) Load a version-1 client profile; supplies server, obfs prefix, password environment variable, carrier and lookName.");
+        writer.WriteLine("                         The legacy upstreamStreams field is ignored by the latest-only relay transport.");
         writer.WriteLine("  --protocol MODE        socks5 and http: mixed (default for socks5), http (default for http) or socks5. Selects the protocol accepted on --listen.");
         writer.WriteLine("  --control              (socks5 and http) Emit newline-delimited JSON ready/stats/health/stopped events on stdout; logs stay on stderr.");
         writer.WriteLine("  --system-proxy         (socks5 mixed and http) Apply this machine's manual system proxy to the bound listener once the listener and relay session are up; restore the original settings when the session exits.");
@@ -112,17 +112,17 @@ internal static class CommandLine
         writer.WriteLine("  --reorder-depth N      Enable reorder and set ring depth, 1..1048576 (rounded up to a power of two, minimum 8; default 256).");
         writer.WriteLine("  --reorder-hold MS      Enable reorder and set the hold timer in milliseconds, 1..60000 (default 40; a trailing 'ms' is accepted).");
         writer.WriteLine("  --reorder-late MS      Enable reorder and set the late-accept window in milliseconds, 0..600000 (default 1000; 0 drops late data).");
-        writer.WriteLine("  --paths N              (client) Open N local paths (1..16, default 1) and send reports/keepalives, using one UDP socket per path.");
+        writer.WriteLine("  --paths N              relay look clients: open N local paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 Enable upstream-compatible PSK outer obfuscation on every wire datagram (all commands).");
         writer.WriteLine("  --obfs-prefix STYLE    With --obfs: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
-        writer.WriteLine("  --carrier MODE         relay and socks5 only: udp, fake-tcp or auto (default). auto starts on UDP and tries fake-TCP when");
-        writer.WriteLine("                         the relay is silent and fake-TCP probing succeeds (Linux raw sockets/RST suppression or Windows x64 WinDivert as Administrator).");
+        writer.WriteLine("  --carrier MODE         relay and socks5 only: udp, fake-tcp or auto (default). auto uses UDP only; explicit fake-tcp is supported");
+        writer.WriteLine("                         with --look quic as the TLS-record look over fake-TCP (requires raw fake-TCP support: Linux raw sockets or Windows x64 WinDivert as Administrator).");
         writer.WriteLine("  --pq MODE              client, server, relay and socks5: off (do not advertise CapPq), auto (default; advertise CapPq and");
         writer.WriteLine("                         upgrade with the ML-KEM-768 0x0e exchange when both peers negotiate it) or require (fail the");
         writer.WriteLine("                         handshake when the peer does not negotiate CapPq). No application data is sent under phase-0 keys.");
-        writer.WriteLine("  --look quic            relay and socks5 only: establish the relay session with the QUIC look handshake and send data as");
-        writer.WriteLine("                         QUIC 1-RTT short-header packets over UDP. Replaces --obfs and cannot be combined with it.");
+        writer.WriteLine("  --look quic            relay and socks5 only: establish the relay session with the look handshake. UDP uses the");
+        writer.WriteLine("                         QUIC look; explicit --carrier fake-tcp uses the TLS-record look over fake-TCP. Replaces --obfs and cannot be combined with it.");
         writer.WriteLine("  --look-name NAME       socks5 (or a client profile): site name used as the SNI of the look ClientHello.");
         writer.WriteLine("  --look-site HOST:PORT  relay: real HTTP/3 site that datagrams without a look handshake of this relay are carried to.");
         writer.WriteLine("  --look-shape PATH      relay with --look quic: schemaVersion 1 calibration JSON whose first valid sample sets the server first-flight datagram sizes, packet classes and padding (default: two 1250-byte datagrams).");
@@ -179,28 +179,26 @@ internal static class CommandLine
     {
         writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq off|auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
         writer.WriteLine("");
-        writer.WriteLine("Binds --listen for v2 relay sessions (password PSK; negotiates either CapStream 0x8 for the upstream");
-        writer.WriteLine("Tsubasa stream layer or private CapTsm for TSMS/1, CapPq 0x1 post-quantum exchange by default, plus");
-        writer.WriteLine("the optional authenticated UDP datagram extension using a private high bit). Upstream streams use the upstream Tsubasa");
-        writer.WriteLine("stream protocol; TSMS/1 streams are decoded from STREAM frames. Each accepted stream is opened as a");
-        writer.WriteLine("TCP connection to its target, and relay datagrams are forwarded to their destination.");
+        writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
+        writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
+        writer.WriteLine("No private TSMS, carry, hops or come-back bits are advertised. Each accepted upstream stream is opened as a");
+        writer.WriteLine("TCP connection to host:port or a UDP target for udp:host:port; datagram streams carry the UDP payloads.");
         writer.WriteLine("Domain names are resolved on this relay. No outer FEC or reorder. With --pq off CapPq is not advertised.");
-        writer.WriteLine("With --obfs, the relay speaks only to obfuscated clients.");
-        writer.WriteLine("With --look quic --look-site HOST:PORT the relay accepts sessions only through the QUIC look");
-        writer.WriteLine("handshake and shapes data packets as QUIC 1-RTT short headers on UDP. Datagrams that are not a look");
-        writer.WriteLine("handshake of this relay are carried to the look site (one UDP flow per sender, bounded by the site's");
-        writer.WriteLine("reply budget until the sender is validated). --look quic cannot be combined with --obfs or fake-TCP.");
-        writer.WriteLine("Look always negotiates CapPq (hybrid), so --pq off is refused with --look; auto and require work.");
+        writer.WriteLine("A UDP relay auto-detects plain upstream packets, the PSK obfuscation prefix and QUIC look per client.");
+        writer.WriteLine("With --look quic --look-site HOST:PORT the UDP relay answers the QUIC look handshake, shapes data as");
+        writer.WriteLine("QUIC 1-RTT short headers and carries unrecognized UDP datagrams to the look site (site fallback is UDP only).");
+        writer.WriteLine("With --carrier fake-tcp --look quic --look-site HOST:PORT it answers the TLS-record look over fake-TCP and");
+        writer.WriteLine("shapes authenticated data as TLS records. Look cannot be combined with --obfs or a disabled post-quantum exchange.");
         writer.WriteLine("With --look-shape PATH the first valid sample of a schemaVersion 1 calibration JSON sets the server first-flight");
         writer.WriteLine("datagram sizes, packet classes and padding; the default is two 1250-byte datagrams (Initial with ACK + ServerHello,");
         writer.WriteLine("then Handshake). The sample's per-datagram afterMs values are validated but are not applied as send delays.");
         writer.WriteLine("");
         writer.WriteLine("Carrier selection:");
-        writer.WriteLine("  udp       Listen on UDP only.");
-        writer.WriteLine("  fake-tcp  Listen on raw-TCP fake-TCP only. Linux x64/arm64 needs root or CAP_NET_RAW/CAP_NET_ADMIN with iptables/nftables;");
-        writer.WriteLine("            Windows x64 needs an Administrator process with WinDivert.dll and WinDivert64.sys beside the executable.");
-        writer.WriteLine("  auto      Default. Listen on UDP and, when runtime probing succeeds, on fake-TCP on the same port (Linux x64/arm64 or Windows x64).");
-        writer.WriteLine("            Where fake-TCP is unavailable, including Windows arm64, auto serves UDP only and reports why.");
+        writer.WriteLine("  udp       Listen on UDP only. This supports plain upstream, obfuscated and QUIC look clients on the same port.");
+        writer.WriteLine("  fake-tcp  Listen on raw-TCP fake-TCP only for the TLS-record look (requires --look quic --look-site HOST:PORT).");
+        writer.WriteLine("            Linux x64/arm64 needs root or CAP_NET_RAW/CAP_NET_ADMIN with iptables/nftables; Windows x64 needs an Administrator");
+        writer.WriteLine("            process with WinDivert.dll and WinDivert64.sys beside the executable. TLS look has no unauthenticated site fallback.");
+        writer.WriteLine("  auto      Default. Uses the UDP carrier only; it does not measure or fall back to fake-TCP yet.");
     }
 
     public static void WriteSocks5(TextWriter writer)
@@ -210,9 +208,9 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Binds --listen TCP as one mixed no-auth SOCKS5 + HTTP proxy port by default: the first byte 0x05");
         writer.WriteLine("selects SOCKS5 CONNECT; HTTP proxy clients can send absolute-form http:// requests or");
-        writer.WriteLine("CONNECT host:port tunnels. Streams use the TSMS/1 multiplexer (private CapTsm) over a v2");
-        writer.WriteLine("UDP or fake-TCP session by default; a profile with upstreamStreams=true selects the upstream");
-        writer.WriteLine("Tsubasa stream layer (CapStream 0x8) instead. CapPq 0x1 is advertised by default; target host names are resolved");
+        writer.WriteLine("CONNECT host:port tunnels. Streams always use the upstream Tsubasa stream layer over the latest authenticated");
+        writer.WriteLine("UDP or fake-TCP transport, offering public CapPq, CapStream, CapDatagram, Cap310 and Cap312 only.");
+        writer.WriteLine("Target host names are resolved");
         writer.WriteLine("only by the relay. SOCKS5 supports IPv4, IPv6 and domain CONNECT targets and RFC 1928");
         writer.WriteLine("UDP ASSOCIATE (FRAG=0, IPv4/IPv6/domain destinations when the relay offers UDP relay); BIND is refused.");
         writer.WriteLine("HTTP/1.1 requests rewrite the request line to origin-form,");
@@ -221,15 +219,15 @@ internal static class CommandLine
         writer.WriteLine("Only HTTP is supported on the proxy port, not HTTPS interception: CONNECT stays opaque and clients negotiate TLS end-to-end.");
         writer.WriteLine("With --protocol http the listener accepts only HTTP; with --protocol socks5 it accepts only SOCKS5.");
         writer.WriteLine("With --obfs, the link to the relay is wrapped in the PSK obfuscation layer.");
-        writer.WriteLine("With --look quic and --look-name NAME the session is established with the QUIC look handshake and data");
-        writer.WriteLine("is sent as QUIC 1-RTT short-header shaped packets over UDP only (auto stays on UDP). Look replaces");
+        writer.WriteLine("With --look quic and --look-name NAME the session uses the look handshake: QUIC look over UDP, or");
+        writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto stays on UDP). Look replaces");
         writer.WriteLine("obfuscation and cannot be combined with --obfs. A profile with lookName enables look implicitly.");
         writer.WriteLine("Look always negotiates CapPq (hybrid), so --pq off is refused with --look; auto and require work.");
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --profile PATH         Strictly load an existing version-1 client profile (Client.Core ProfileStore).");
         writer.WriteLine("                         Supplies --server host/port, the obfs prefix style and the name of the password");
-        writer.WriteLine("                         environment variable. Also applies carrier, upstreamStreams and lookName. --listen then");
+        writer.WriteLine("                         environment variable. Also applies carrier and lookName. --listen then");
         writer.WriteLine("                         defaults to 127.0.0.1:1080. --listen accepts port 0");
         writer.WriteLine("                         for an OS-assigned port (the actual endpoint is reported by --control ready).");
         writer.WriteLine("  --password PW          Use this password instead of the profile environment variable or TSUBASA_PASSWORD.");
@@ -242,9 +240,8 @@ internal static class CommandLine
         writer.WriteLine("                         Human-readable logs and the profile warning stay on stderr.");
         writer.WriteLine("  --obfs                 Enable PSK obfuscation; a profile with obfsPrefix tls/random enables it implicitly.");
         writer.WriteLine("  --obfs-prefix STYLE    none/random (default) or tls; overrides the profile's obfsPrefix style.");
-        writer.WriteLine("  --carrier MODE         udp, fake-tcp or auto; overrides the profile's carrier (default auto). auto starts on UDP and, when");
-        writer.WriteLine("                         the relay is silent and fake-TCP probing succeeds (Linux raw sockets/RST suppression or Windows x64 WinDivert as Administrator), tries fake-TCP before retrying UDP.");
-        writer.WriteLine("                         An explicit fake-tcp fails clearly when the platform/process cannot use raw fake-TCP.");
+        writer.WriteLine("  --carrier MODE         udp, fake-tcp or auto; overrides the profile's carrier (default auto). auto uses UDP only.");
+        writer.WriteLine("                         Explicit fake-tcp requires --look quic (or a profile lookName): it selects the TLS-record look over fake-TCP and needs raw fake-TCP support.");
         writer.WriteLine("  --system-proxy         Apply this machine's manual system proxy to the bound listener after the listener is bound and");
         writer.WriteLine("                         before --control reports ready (wildcard binds are applied as loopback). The shared restore");
         writer.WriteLine("                         ledger is written before the operating-system settings change. The original settings are");
@@ -265,7 +262,7 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Profile notes: the password is read only from the environment variable named by the profile");
         writer.WriteLine("(when --password is absent); a missing or empty variable is an error naming that variable.");
-        writer.WriteLine("The profile's carrier field selects udp, fake-tcp or auto for the link to the relay; --carrier overrides it.");
+        writer.WriteLine("The profile's carrier field selects udp, fake-tcp or auto for the link to the relay; --carrier overrides it. Plain fake-TCP without look is not wired.");
         writer.WriteLine("The profile is still validated in full, but its FEC, HARQ and reorder fields do not apply in socks5 stream mode;");
         writer.WriteLine("one warning on stderr names the ignored fields (fecGeneration, fecRepairs, harq, reorder).");
         writer.WriteLine("");
@@ -313,7 +310,7 @@ internal static class CommandLine
         writer.WriteLine("authentication uses --proxy-username and --proxy-passphrase; HTTP proxy requests remain unauthenticated");
         writer.WriteLine("in mixed mode. Use --protocol socks5 for SOCKS5-only.");
         writer.WriteLine("--control emits JSON ready events with command \"http\"; the remaining profile, carrier, obfs, look,");
-        writer.WriteLine("post-quantum, upstreamStreams, control and system-proxy options follow the socks5 command. Run");
+        writer.WriteLine("post-quantum and system-proxy options follow the socks5 command. Run");
         writer.WriteLine("'tsubasa-sharp socks5 --help' for detailed profile precedence, --control event fields and restore-ledger notes.");
         writer.WriteLine("Non-loopback binds are unauthenticated and print a warning; bind loopback or firewall the port on untrusted networks.");
     }
@@ -661,9 +658,10 @@ internal static class CommandLine
                     throw new CommandLineException($"--look-shape '{lookShapePath}': {ex.Message}");
                 }
             }
-            if (effectiveCarrier == CarrierSelectionMode.FakeTcp)
-                throw new CommandLineException("--look quic is only available on the UDP carrier; use --carrier udp or auto (auto stays on UDP when look is enabled)");
-            effectiveCarrier = CarrierSelectionMode.Udp;
+            // Auto keeps the QUIC look over UDP. Explicit fake-TCP selects the TLS-record
+            // shape of the look rather than disabling it: upstream uses the same --look flag
+            // and changes wire style with the carrier underneath.
+            if (effectiveCarrier == CarrierSelectionMode.Auto) effectiveCarrier = CarrierSelectionMode.Udp;
         }
 
         string? profileWarning = profile == null

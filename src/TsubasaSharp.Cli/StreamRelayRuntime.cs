@@ -384,18 +384,20 @@ internal static class StreamRelayRuntime
         if (postQuantumExchangeTimeout is { } timeout && timeout != Timeout.InfiniteTimeSpan && timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(postQuantumExchangeTimeout), "post-quantum exchange timeout must be positive or infinite");
         l3DatagramRailOptions?.Validate();
-        if (transport == CarrierSelectionMode.FakeTcp) throw new NotSupportedException("fake-TCP is not yet wired into the latest relay host.");
+        if (transport == CarrierSelectionMode.FakeTcp && lookSite is null)
+            throw new ArgumentException("fake-TCP relay ingress requires lookSite for the TLS look front", nameof(lookSite));
         if (lookShape is not null && lookSite is null) throw new ArgumentException("a look first-flight shape requires a look site endpoint", nameof(lookSite));
         if (vpnGateway is not null || l3DatagramHandler is not null || l3DatagramRailOptions is not null)
             throw new NotSupportedException("Private Layer 3 relay paths are retired; use the latest raw-IP transport instead.");
         if (relayDatagramOptions is not null) throw new NotSupportedException("Private relay datagrams are retired; use public upstream udp: streams.");
         if (postQuantum == PostQuantumPolicy.Disabled) throw new NotSupportedException("Latest relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
-        var host = new RelayTransportHost(listen, psk, maxPeers, taskTracker, onSessionClosed, obfs, lookSite, lookShape);
+        var host = new RelayTransportHost(listen, psk, maxPeers, taskTracker, onSessionClosed, obfs, lookSite, lookShape,
+            enableFakeTcpLook: transport == CarrierSelectionMode.FakeTcp);
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             await host.StartAsync(link.Token).ConfigureAwait(false);
-            CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers=udp capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream");
+            CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers={(transport == CarrierSelectionMode.FakeTcp ? "udp,fake-tcp" : "udp")} capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream");
             try { await Task.Delay(Timeout.InfiniteTimeSpan, link.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (link.IsCancellationRequested) { }
         }

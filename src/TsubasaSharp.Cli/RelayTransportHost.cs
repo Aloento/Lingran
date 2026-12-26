@@ -57,6 +57,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     private readonly UdpTransportServer _server;
     private readonly RelayUdpFront _front;
+    private readonly RelayFakeTcpLookFront? _fakeTcpLook;
     private readonly ObfsCodec? _ownedObfs;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
@@ -68,7 +69,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks,
         Action<uint>? onSessionClosed, ObfsCodec? obfs = null, IPEndPoint? lookSite = null,
-        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null)
+        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null, bool enableFakeTcpLook = false)
     {
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay listen endpoint must be IPv4 or IPv6", nameof(listen));
@@ -93,6 +94,13 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             ObfsCodec ingressObfs = obfs ?? (_ownedObfs = new ObfsCodec(psk.Span));
             _front = new RelayUdpFront(listen, _server, ingressObfs, psk, lookSite, lookShape, timeProvider,
                 LatestCapabilities.OfferedBy(options));
+            if (enableFakeTcpLook)
+            {
+                if (lookSite is null) throw new ArgumentException("fake-TCP TLS look requires a look site endpoint", nameof(lookSite));
+                _fakeTcpLook = new RelayFakeTcpLookFront(
+                    new IPEndPoint(_front.LocalEndPoint.Address, _front.LocalEndPoint.Port), _server, psk,
+                    LatestCapabilities.OfferedBy(options), timeProvider);
+            }
         }
         catch
         {
@@ -117,6 +125,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _server.StartAsync(ct).ConfigureAwait(false);
         _front.Start(ct);
+        _fakeTcpLook?.Start(ct);
     }
 
     private SessionState GetOrCreateSessionLocked(uint sessionId)
@@ -463,6 +472,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         }
         try { await _server.DisposeAsync().ConfigureAwait(false); } catch { }
         try { await _front.DisposeAsync().ConfigureAwait(false); } catch { }
+        if (_fakeTcpLook is not null) { try { await _fakeTcpLook.DisposeAsync().ConfigureAwait(false); } catch { } }
         try { await _tickTask.ConfigureAwait(false); } catch { }
         Task[] pending = _tasks.Snapshot();
         try { await Task.WhenAll(pending).ConfigureAwait(false); } catch { }

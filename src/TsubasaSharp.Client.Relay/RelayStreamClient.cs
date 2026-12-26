@@ -121,7 +121,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     public event Action<Exception?>? Faulted;
 
     /// <summary>Connects to a latest relay over the primary UDP carrier and installs the public stream lane.</summary>
-    /// <remarks>An <paramref name="obfs"/> wraps every wire datagram with the PSK obfuscation before UDP transmission. A <see cref="RelayStreamClientOptions.LookName"/> instead runs the QUIC look hybrid handshake and adopts its keys in latest Transport; it cannot be combined with obfs. Fake-TCP and retired private Layer 3 options are rejected until their latest carrier adapters are wired.</remarks>
+    /// <remarks>An <paramref name="obfs"/> wraps every wire datagram with the PSK obfuscation before UDP transmission. A <see cref="RelayStreamClientOptions.LookName"/> instead runs the QUIC look hybrid handshake over UDP (or, with <see cref="CarrierSelectionMode.FakeTcp"/>, the TLS-record hybrid handshake over fake-TCP) and adopts its keys in latest Transport; it cannot be combined with obfs. Plain fake-TCP without look and retired private Layer 3 options are rejected.</remarks>
     public static async ValueTask<RelayStreamClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs = null, RelayStreamClientOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -133,7 +133,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         ValidateOptions(options);
         if (options.L3Datagrams is not null) throw new NotSupportedException("Private Layer 3 relay datagrams are retired; use the latest raw-IP transport instead.");
         if (options.LookName is not null && obfs is not null) throw new ArgumentException("QUIC look cannot be combined with obfuscation.", nameof(obfs));
-        if (options.Carrier == CarrierSelectionMode.FakeTcp) throw new NotSupportedException("fake-TCP is not yet wired into the latest relay client.");
+        if (options.Carrier == CarrierSelectionMode.FakeTcp && options.LookName is null) throw new NotSupportedException("plain fake-TCP is not yet wired into the latest relay client; use QUIC look over UDP or fake-TCP with a look name.");
         if (options.PostQuantum == PostQuantumPolicy.Disabled) throw new NotSupportedException("Latest relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
         ct.ThrowIfCancellationRequested();
 
@@ -154,8 +154,11 @@ public sealed class RelayStreamClient : IAsyncDisposable
         UdpTransportClient transport;
         if (options.LookName is not null)
         {
-            transport = await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
-                options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+            transport = options.Carrier == CarrierSelectionMode.FakeTcp
+                ? await TlsLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
+                    options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false)
+                : await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
+                    options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
         }
         else if (obfs is null)
         {
@@ -213,6 +216,19 @@ public sealed class RelayStreamClient : IAsyncDisposable
             ct.ThrowIfCancellationRequested();
             if (options.LookName is not null)
             {
+                if (options.Carrier == CarrierSelectionMode.FakeTcp)
+                {
+                    TlsRecordDatagramCarrier tlsCarrier = await TlsLookClientConnector.ConnectPathAsync(
+                        server, psk, transportOptions, options.LookName, SessionId, path,
+                        options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+                    try { await _transport.AttachCarrierAsync(path, tlsCarrier, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false); }
+                    catch
+                    {
+                        await tlsCarrier.DisposeAsync().ConfigureAwait(false);
+                        throw;
+                    }
+                    continue;
+                }
                 LookDatagramCarrier carrier = await QuicLookClientConnector.ConnectPathAsync(
                     server, psk, LatestCapabilities.OfferedBy(transportOptions), options.LookName, SessionId, path,
                     options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);

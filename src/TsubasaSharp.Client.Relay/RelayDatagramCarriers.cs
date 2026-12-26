@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Look;
+using TsubasaSharp.FakeTcp;
 using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Client.Relay;
@@ -179,6 +180,65 @@ internal sealed class LookDatagramCarrier : ITransportDatagramCarrier, ITranspor
         if (Volatile.Read(ref _closed) != 0) return;
         if (!_shaper.TryUnwrap(datagram.Span, out byte[] inner) || inner.Length == 0) return;
         DatagramReceived?.Invoke(inner);
+    }
+
+    private void OnInnerClosed(Exception? error)
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        try { Closed?.Invoke(error); } catch { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _inner.DatagramReceived -= OnInnerDatagram;
+        _inner.Closed -= OnInnerClosed;
+        Interlocked.Exchange(ref _closed, 1);
+        await _inner.DisposeAsync().ConfigureAwait(false);
+    }
+}
+
+/// <summary>
+/// TLS application-data record layer around an established fake-TCP look flow. Each latest
+/// transport packet is one masked TLS record; inbound records are unmasked and validated as a
+/// single complete record before the transport sees the inner packet. The inner carrier is
+/// owned and the record shaper is keyed only by the PSK and negotiated short-header size.
+/// </summary>
+internal sealed class TlsRecordDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+{
+    private readonly ITransportDatagramCarrier _inner;
+    private readonly TlsLookRecordShaper _shaper;
+    private int _closed;
+
+    public TlsRecordDatagramCarrier(ITransportDatagramCarrier inner, TlsLookRecordShaper shaper)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(shaper);
+        _inner = inner;
+        _shaper = shaper;
+        _inner.DatagramReceived += OnInnerDatagram;
+        _inner.Closed += OnInnerClosed;
+    }
+
+    public string Name => "tls-look-" + _inner.Name;
+    public bool IsOpen => Volatile.Read(ref _closed) == 0 && _inner.IsOpen;
+    public IPEndPoint LocalEndPoint => _inner is ITransportCarrierInfo info ? info.LocalEndPoint : new IPEndPoint(IPAddress.Any, 0);
+    public IPEndPoint? RemoteEndPoint => _inner is ITransportCarrierInfo info ? info.RemoteEndPoint : null;
+    public TransportCarrierKind Kind => _inner is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
+    public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+    public event Action<Exception?>? Closed;
+
+    public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsOpen) throw new ObjectDisposedException(Name);
+        return _inner.SendAsync(_shaper.Wrap(wire.Span), cancellationToken);
+    }
+
+    private void OnInnerDatagram(ReadOnlyMemory<byte> datagram)
+    {
+        if (Volatile.Read(ref _closed) != 0) return;
+        if (!_shaper.TryUnwrap(datagram.Span, out byte[]? packet) || packet is null || packet.Length == 0) return;
+        DatagramReceived?.Invoke(packet);
     }
 
     private void OnInnerClosed(Exception? error)
