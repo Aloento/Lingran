@@ -16,6 +16,7 @@ warm-up traffic primes ARQ/FEC/auto-carrier state and is never reported.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import math
 import os
@@ -23,6 +24,7 @@ import select
 import socket
 import struct
 import sys
+import threading
 import time
 
 MAGIC = b"TGBPAR1\0"
@@ -131,6 +133,262 @@ def _connect(target: str, buffer_bytes: int) -> socket.socket:
     return sock
 
 
+def _recv_exact(sock: socket.socket, count: int) -> bytes:
+    data = bytearray()
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise ConnectionError("SOCKS5 proxy closed the connection during negotiation")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _socks5_address(host: str, port: int) -> bytes:
+    """RFC 1928 address encoding: IPv4/IPv6 literals or a domain name."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raw = host.encode("idna")
+        if not raw or len(raw) > 255:
+            raise OSError(f"SOCKS5 target host name is not encodable: {host!r}")
+        return b"\x03" + bytes([len(raw)]) + raw + struct.pack(">H", port)
+    return (b"\x01" + ip.packed if ip.version == 4 else b"\x04" + ip.packed) + struct.pack(">H", port)
+
+
+def _socks5_reply_address(sock: socket.socket, atyp: int) -> tuple[str, int]:
+    if atyp == 1:
+        host = socket.inet_ntop(socket.AF_INET, _recv_exact(sock, 4))
+    elif atyp == 4:
+        host = socket.inet_ntop(socket.AF_INET6, _recv_exact(sock, 16))
+    elif atyp == 3:
+        size = _recv_exact(sock, 1)[0]
+        host = _recv_exact(sock, size).decode("idna")
+    else:
+        raise OSError(f"SOCKS5 proxy replied with unknown address type {atyp}")
+    port = struct.unpack(">H", _recv_exact(sock, 2))[0]
+    return host, port
+
+
+def _socks5_greeting(proxy: str) -> socket.socket:
+    host, port = split_host_port(proxy)
+    sock = socket.create_connection((host, port), timeout=15.0)
+    sock.settimeout(15.0)
+    sock.sendall(b"\x05\x01\x00")  # version 5, one method: no authentication
+    reply = _recv_exact(sock, 2)
+    if reply != b"\x05\x00":
+        sock.close()
+        raise OSError(f"SOCKS5 proxy {proxy} refused no-authentication greeting: {reply!r}")
+    return sock
+
+
+class Socks5UdpSocket:
+    """A connected UDP relay socket that unwraps RFC 1928 UDP reply headers."""
+
+    def __init__(self, sock: socket.socket, header: bytes, control: socket.socket):
+        self._sock = sock
+        self._header = header
+        self._control = control
+        self.dropped = 0
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def send(self, packet: bytes) -> int:
+        sent = self._sock.send(self._header + packet)
+        if sent != len(self._header) + len(packet):
+            raise OSError("SOCKS5 UDP datagram was not sent in full")
+        return len(packet)
+
+    def recv(self, _limit: int) -> bytes:
+        while True:
+            data = self._sock.recv(65535)
+            payload = self._unwrap(data)
+            if payload is not None:
+                return payload
+            self.dropped += 1
+
+    def _unwrap(self, data: bytes) -> bytes | None:
+        # RSV(2) FRAG(1) ATYP(1) DST.ADDR DST.PORT payload
+        if len(data) < 4 or data[0] != 0 or data[1] != 0 or data[2] != 0:
+            return None
+        atyp = data[3]
+        offset = 4
+        if atyp == 1:
+            offset += 4
+        elif atyp == 4:
+            offset += 16
+        elif atyp == 3:
+            if len(data) < 5:
+                return None
+            offset += 1 + data[4]
+        else:
+            return None
+        if offset + 2 > len(data):
+            return None
+        return data[offset + 2:]
+
+    def close(self) -> None:
+        for sock in (self._sock, self._control):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+
+class Socks5TcpStream:
+    """SOCKS5 CONNECT byte stream carrying length-prefixed echo packets."""
+
+    def __init__(self, sock: socket.socket):
+        self._sock = sock
+        self._in = bytearray()
+        self._out = bytearray()
+
+    def fileno(self) -> int:
+        return self._sock.fileno()
+
+    def _flush(self) -> None:
+        while self._out:
+            try:
+                sent = self._sock.send(self._out)
+            except (BlockingIOError, InterruptedError):
+                return
+            if sent <= 0:
+                raise ConnectionError("SOCKS5 proxy TCP stream closed while sending")
+            del self._out[:sent]
+
+    def send(self, packet: bytes) -> int:
+        # The stream has its own send buffer so a would-block retry never
+        # re-frames the same application packet twice.
+        self._out.extend(struct.pack(">I", len(packet)))
+        self._out.extend(packet)
+        self._flush()
+        return len(packet)
+
+    def recv(self, _limit: int) -> bytes:
+        self._flush()
+        while True:
+            if len(self._in) >= 4:
+                size = struct.unpack_from(">I", self._in, 0)[0]
+                if size > 4 * 1024 * 1024:
+                    raise OSError(f"SOCKS5 TCP echo frame too large: {size}")
+                if len(self._in) >= 4 + size:
+                    payload = bytes(self._in[4:4 + size])
+                    del self._in[:4 + size]
+                    return payload
+            try:
+                chunk = self._sock.recv(262144)
+            except (BlockingIOError, InterruptedError):
+                raise
+            if not chunk:
+                raise ConnectionError("SOCKS5 proxy TCP stream closed")
+            self._in.extend(chunk)
+            self._flush()
+
+    def close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
+
+
+def _open_socks5(proxy: str, target: str, protocol: str, buffer_bytes: int):
+    """Negotiate a SOCKS5 proxy session; returns (socket-like, control-or-None)."""
+    host, port = split_host_port(target)
+    control = _socks5_greeting(proxy)
+    if protocol == "tcp":
+        control.sendall(b"\x05\x01\x00" + _socks5_address(host, port))
+        head = _recv_exact(control, 4)
+        if head[0] != 5 or head[1] != 0:
+            control.close()
+            raise OSError(f"SOCKS5 CONNECT to {target} via {proxy} failed with reply code {head[1]}")
+        _socks5_reply_address(control, head[3])
+        control.setblocking(False)
+        try:
+            control.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        return Socks5TcpStream(control), None
+    if protocol != "udp":
+        control.close()
+        raise ValueError(f"unsupported SOCKS5 protocol {protocol!r}")
+    # RFC 1928 UDP ASSOCIATE: DST.ADDR/DST.PORT is the expected client source
+    # (0.0.0.0:0 = unknown; the proxy pins the first datagram's source).
+    control.sendall(b"\x05\x03\x00\x01\x00\x00\x00\x00\x00\x00")
+    head = _recv_exact(control, 4)
+    if head[0] != 5 or head[1] != 0:
+        control.close()
+        raise OSError(f"SOCKS5 UDP ASSOCIATE via {proxy} failed with reply code {head[1]}")
+    relay_host, relay_port = _socks5_reply_address(control, head[3])
+    peer_host = control.getpeername()[0]
+    if relay_host in ("0.0.0.0", "::"):
+        relay_host = peer_host
+    family = socket.AF_INET6 if ipaddress.ip_address(relay_host).version == 6 else socket.AF_INET
+    relay = socket.socket(family, socket.SOCK_DGRAM)
+    try:
+        _tune_udp_socket(relay, buffer_bytes)
+        # The proxy accepts datagrams only from the TCP control connection's
+        # address (yamabiko pins the source IP); bind that source explicitly.
+        relay.bind((peer_host, 0))
+        relay.connect((relay_host, relay_port))
+        relay.setblocking(False)
+    except BaseException:
+        relay.close()
+        control.close()
+        raise
+    return Socks5UdpSocket(relay, _socks5_address(host, port), control), control
+
+
+def _serve_tcp_echo(conn: socket.socket) -> None:
+    try:
+        try:
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        incoming = bytearray()
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                return
+            incoming.extend(chunk)
+            outgoing = bytearray()
+            while len(incoming) >= 4:
+                size = struct.unpack_from(">I", incoming, 0)[0]
+                if size > 4 * 1024 * 1024:
+                    raise OSError(f"TCP echo frame too large: {size}")
+                if len(incoming) < 4 + size:
+                    break
+                outgoing.extend(incoming[:4 + size])
+                del incoming[:4 + size]
+            if outgoing:
+                conn.sendall(outgoing)
+    except OSError:
+        pass
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def run_tcp_echo(listen: str, buffer_bytes: int) -> int:
+    """TCP echo server: reflects length-prefixed (uint32 BE) packets unchanged."""
+    host, port = split_host_port(listen)
+    infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM, 0, socket.AI_PASSIVE)
+    family, socktype, proto, _canonname, sockaddr = infos[0]
+    server = socket.socket(family, socktype, proto)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(sockaddr)
+    server.listen(16)
+    bound = server.getsockname()
+    print("ECHO_READY " + json.dumps({"listen": str(bound[0]) + ":" + str(bound[1]), "pid": os.getpid(), "protocol": "tcp"}), flush=True)
+    while True:
+        try:
+            conn, _peer = server.accept()
+        except OSError:
+            continue
+        threading.Thread(target=_serve_tcp_echo, args=(conn,), daemon=True).start()
+
+
 def run_load(args: argparse.Namespace) -> int:
     payload_bytes = int(args.payload_bytes)
     body = payload_pattern(payload_bytes)
@@ -145,7 +403,17 @@ def run_load(args: argparse.Namespace) -> int:
     period = 0.0 if windowed else 1.0 / float(args.pps)
     window = int(args.window) if windowed else 0
 
-    sock = _connect(args.target, int(args.socket_buffer))
+    socks_proxy = getattr(args, "socks_proxy", None)
+    socks_protocol = getattr(args, "socks_protocol", None)
+    if socks_proxy and not socks_protocol:
+        raise ValueError("--socks-proxy requires --socks-protocol udp|tcp")
+    if socks_protocol and not socks_proxy:
+        raise ValueError("--socks-protocol requires --socks-proxy HOST:PORT")
+    control_sock: socket.socket | None = None
+    if socks_proxy:
+        sock, control_sock = _open_socks5(socks_proxy, args.target, socks_protocol, int(args.socket_buffer))
+    else:
+        sock = _connect(args.target, int(args.socket_buffer))
     started = time.monotonic()
     warm_end = started + warmup
     started_wall_ns = time.time_ns()
@@ -412,6 +680,11 @@ def run_load(args: argparse.Namespace) -> int:
         "payload_bytes": payload_bytes,
         "header_bytes": HEADER.size,
         "mode": "windowed" if windowed else "paced",
+        "proxy": {
+            "address": socks_proxy,
+            "protocol": socks_protocol,
+            "dropped_socks_datagrams": getattr(sock, "dropped", 0),
+        } if socks_proxy else None,
         "pps": None if windowed else int(args.pps),
         "window": window if windowed else None,
         "planned_warmup_s": warmup,
@@ -474,6 +747,10 @@ def build_parser() -> argparse.ArgumentParser:
     echo.add_argument("--listen", required=True, help="HOST:PORT to bind")
     echo.add_argument("--buffer-bytes", type=int, default=8 * 1024 * 1024)
     echo.set_defaults(func=lambda a: run_echo(a.listen, a.buffer_bytes))
+    tcp_echo = sub.add_parser("tcp-echo", help="TCP echo server for length-prefixed (uint32 BE) packets")
+    tcp_echo.add_argument("--listen", required=True, help="HOST:PORT to bind")
+    tcp_echo.add_argument("--buffer-bytes", type=int, default=8 * 1024 * 1024)
+    tcp_echo.set_defaults(func=lambda a: run_tcp_echo(a.listen, a.buffer_bytes))
     load = sub.add_parser("load", help="offer UDP traffic and record echo metrics")
     load.add_argument("--target", required=True, help="HOST:PORT of the UDP echo endpoint")
     load.add_argument("--report", required=True, help="JSON report path")
@@ -488,6 +765,8 @@ def build_parser() -> argparse.ArgumentParser:
     load.add_argument("--echo-timeline", action="store_true", help="record every echo [wall_ns, rtt_ns]")
     load.add_argument("--run-id", type=int, default=0)
     load.add_argument("--socket-buffer", type=int, default=8 * 1024 * 1024)
+    load.add_argument("--socks-proxy", default=None, help="SOCKS5 proxy HOST:PORT; reach --target through it")
+    load.add_argument("--socks-protocol", choices=["udp", "tcp"], default=None, help="SOCKS5 UDP ASSOCIATE or TCP CONNECT to --target")
     load.set_defaults(func=run_load)
     return parser
 

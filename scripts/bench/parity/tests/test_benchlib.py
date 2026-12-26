@@ -43,16 +43,97 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(clone.carriers, adapter.carriers)
             self.assertEqual(clone.settings, adapter.settings)
             self.assertEqual(clone.transport_args, adapter.transport_args)
+            self.assertEqual(clone.apps, adapter.apps)
+            self.assertEqual(clone.needs_server_echo_alias, adapter.needs_server_echo_alias)
 
-    def test_current_our_direct_is_explicitly_udp_only(self):
-        ours = builtin_adapters()["our-direct"]
+    def test_legacy_our_direct_is_removed_and_defaults_are_latest_tun(self):
+        registry = builtin_adapters()
+        self.assertNotIn("our-direct", registry)
+        self.assertEqual(benchlib.default_adapter_ids("netem"), ["upstream-tun", "our-tun"])
+        self.assertEqual(benchlib.default_adapter_ids("loopback"), ["upstream-direct"])
+        self.assertEqual([a.id for a in select_adapters(None)], ["upstream-tun", "our-tun"])
+        self.assertIn("our-tun", registry)
+        self.assertIn("upstream-yamabiko", registry)
+        self.assertIn("upstream-yamabiko-udp", registry)
+
+    def test_our_tun_adapter_is_the_latest_raw_ip_tun_path_only(self):
+        ours = builtin_adapters()["our-tun"]
+        self.assertEqual(ours.mode, "tun")
         self.assertEqual(ours.carriers, ["udp"])
         self.assertEqual(sorted(ours.settings), ["adaptive", "base", "fec"])
+        self.assertEqual(ours.apps, ["udp-echo"])
+        self.assertTrue(ours.needs_server_echo_alias)
         self.assertNotIn("fake-tcp", ours.transport_args)
         self.assertNotIn("auto", ours.transport_args)
+        self.assertEqual(ours.server_argv[2:4], ["serve", "--config"])
+        self.assertNotIn("server", ours.server_argv[:4])
+        # client argv is: python guard -- dotnet CLI tun ...
+        self.assertEqual(ours.client_argv[:4], ["{python}", "{netns_etc_guard_py}", "--", "{dotnet}"])
+        self.assertIn("tun", ours.client_argv)
+        self.assertNotIn("client", ours.client_argv)
+        self.assertIn("--transport", ours.client_argv)
+        self.assertEqual(ours.client_argv[ours.client_argv.index("--transport") + 1], "udp")
+        self.assertIn("--control", ours.client_argv)
+        self.assertIn("--linux-dns-backend", ours.client_argv)
+        self.assertEqual(ours.client_argv[ours.client_argv.index("--linux-dns-backend") + 1], "resolvconf")
+        self.assertEqual(ours.client_argv[ours.client_argv.index("--ipv6") + 1], "off")
+        self.assertIn(r"serve: running protocol=latest-l3 transport=udp listen=", ours.ready_regex_server)
+        self.assertEqual(ours.ready_regex_client, r'"event":"ready","command":"tun"')
+        self.assertIsNotNone(__import__("re").compile(ours.ready_regex_client))
+
+    def test_our_tun_files_are_real_latest_config_and_profile_documents(self):
+        import re
+        ours = builtin_adapters()["our-tun"]
+        files = {item["path"]: item["content"] for item in ours.files}
+        ctx = {"server_ip": "10.250.2.2", "wire_port": "41000", "password": "pb-test-pw"}
+        for setting in ("base", "fec", "adaptive"):
+            server = json.loads(render_tokens([files[f"our-server-{setting}.json"]], ctx, adapter_id=ours.id)[0])
+            self.assertEqual((server["schema"], server["version"], server["mode"], server["transport"]), ("tsubasa-sharp.server.config", 3, "gateway", "udp"))
+            self.assertEqual(server["listen"], {"host": "10.250.2.2", "port": 41000})
+            self.assertEqual(server["advertise"], {"host": "10.250.2.2", "port": 41000})
+            self.assertEqual(server["password"], "pb-test-pw")
+            self.assertEqual(server["peers"], [])
+            self.assertEqual(server["gateway"]["clientNetworks"], ["10.111.222.0/24"])
+            self.assertEqual(server["gateway"]["localAddresses"], ["10.111.222.2"])
+            self.assertFalse(server["gateway"]["enableIpv6"])
+            self.assertEqual(server["gateway"]["maxPacketBytes"], 65575)
+            self.assertEqual(server["gateway"]["allowedNetworks"], ["0.0.0.0/0"])
+            profile_doc = json.loads(render_tokens([files[f"our-tun-{setting}.json"]], ctx, adapter_id=ours.id)[0])
+            self.assertEqual((profile_doc["schema"], profile_doc["version"]), ("tsubasa-sharp.client-profile", 1))
+            profile = profile_doc["profile"]
+            self.assertEqual((profile["serverHost"], profile["serverPort"]), ("10.250.2.2", 41000))
+            self.assertEqual(profile["passwordEnvironmentVariable"], "TSUBASA_PARITY_PASSWORD")
+            self.assertEqual((profile["obfsPrefix"], profile["carrier"], profile["upstreamStreams"]), ("off", "udp", False))
+            if setting == "base":
+                expected = (16, 0, False, False)
+            else:
+                expected = (16, 1, True, True)
+            for doc in (server, profile):
+                self.assertEqual((doc["fecGeneration"], doc["fecRepairs"], doc["harq"], doc["reorder"]), expected)
+
+    def test_proxy_adapters_declare_their_workloads_and_yamabiko_toml(self):
+        registry = builtin_adapters()
+        tcp = registry["upstream-yamabiko"]
+        udp = registry["upstream-yamabiko-udp"]
+        self.assertEqual((tcp.mode, tcp.apps, tcp.carriers, sorted(tcp.settings)), ("proxy", ["socks5-tcp"], ["udp"], ["fec"]))
+        self.assertEqual((udp.mode, udp.apps, udp.carriers, sorted(udp.settings)), ("proxy", ["socks5-udp"], ["udp"], ["fec"]))
+        for adapter in (tcp, udp):
+            self.assertIn("-streams", adapter.server_argv)
+            self.assertIn("-config", adapter.client_argv)
+            self.assertTrue(any("yamabiko: SOCKS5/HTTP inbound on" in adapter.ready_regex_client for _ in [0]))
+            self.assertIn("the exit takes streams", adapter.ready_regex_client)
+        ctx = {"password": "pw", "server_wire_addr": "10.250.2.2:41000", "app_listen": "127.0.0.1:41001"}
+        tcp_toml = render_tokens([tcp.files[0]["content"]], ctx, adapter_id=tcp.id)[0]
+        udp_toml = render_tokens([udp.files[0]["content"]], ctx, adapter_id=udp.id)[0]
+        for text in (tcp_toml, udp_toml):
+            for needle in ('password = "pw"', 'server = "10.250.2.2:41000"', 'mode = "proxy"', 'socks-listen = "127.0.0.1:41001"', 'transport = "udp"', 'tun-addr = "10.252.0.2/24"', 'window = "none"', "calibrate = false", "pmtu = false", "enabled = true", "gen = 16", "target = 0.001", "harq = true", "tcp = true"):
+                self.assertIn(needle, text)
+            self.assertNotIn("{", text)
+        self.assertIn("udp = false", tcp_toml)
+        self.assertIn("udp = true", udp_toml)
 
     def test_adapter_validation_rejects_bad_documents(self):
-        base = builtin_adapters()["our-direct"].to_dict()
+        base = builtin_adapters()["our-tun"].to_dict()
 
         def mutated(**changes):
             payload = json.loads(json.dumps(base))
@@ -74,9 +155,19 @@ class AdapterTests(unittest.TestCase):
             adapter_from_dict(bad_regex)
         with self.assertRaises(AdapterError):
             adapter_from_dict({"schema": "tsubasa-parity-adapter/1", "id": "bad id"})
+        with self.assertRaises(AdapterError):
+            adapter_from_dict(mutated(mode="carrier-pigeon"))
+        with self.assertRaises(AdapterError):
+            adapter_from_dict(mutated(apps=[]))
+        with self.assertRaises(AdapterError):
+            adapter_from_dict(mutated(apps=["udp-echo", "not-an-app"]))
+        with self.assertRaises(AdapterError):
+            adapter_from_dict(mutated(needs_server_echo_alias=True, mode="direct"))
+        with self.assertRaises(AdapterError):
+            adapter_from_dict(mutated(needs_server_echo_alias="yes"))
 
     def test_select_adapters_accepts_file_override(self):
-        custom = builtin_adapters()["our-direct"].to_dict()
+        custom = builtin_adapters()["our-tun"].to_dict()
         custom["id"] = "our-final-direct"
         custom["description"] = "test final template"
         custom["carriers"] = ["udp", "fake-tcp", "auto"]
@@ -138,6 +229,11 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual((carrier.transport, carrier.setting), ("auto", "adaptive"))
         self.assertEqual(carrier.fault["kind"], "udp_block")
         self.assertTrue(carrier.timeline)
+        proxy = {s.id: s for s in scenarios if s.id.startswith("proxy-")}
+        self.assertEqual(set(proxy), {"proxy-tcp-fec", "proxy-udp-fec"})
+        self.assertEqual((proxy["proxy-tcp-fec"].setting, proxy["proxy-tcp-fec"].app, proxy["proxy-tcp-fec"].transport), ("fec", "socks5-tcp", "udp"))
+        self.assertEqual((proxy["proxy-udp-fec"].setting, proxy["proxy-udp-fec"].app, proxy["proxy-udp-fec"].transport), ("fec", "socks5-udp", "udp"))
+        self.assertTrue(all(s.app == "udp-echo" for s in scenarios if not s.id.startswith("proxy-")))
         self.assertGreater(carrier.duration_s, carrier.fault["at_s"] + 5)
         self.assertGreaterEqual(len(ids), 22)
 
@@ -220,10 +316,10 @@ class StatsTests(unittest.TestCase):
             parse_pairs("nocolon")
 
     def test_auto_pairs_are_mode_matched(self):
-        adapters = select_adapters(["upstream-direct", "our-direct", "upstream-tun"])
-        self.assertEqual(auto_comparison_pairs(adapters), [("upstream-direct", "our-direct")])
-        tun_like = Adapter(id="our-tun", mode="tun", server_argv=["s", "{setting_args}", "{transport_args}"], client_argv=["c", "{setting_args}", "{transport_args}"], settings={"base": []}, carriers=["udp"], transport_args={"udp": []})
-        self.assertEqual(auto_comparison_pairs(adapters + [tun_like]), [("upstream-direct", "our-direct"), ("upstream-tun", "our-tun")])
+        adapters = select_adapters(["upstream-direct", "upstream-tun", "our-tun", "upstream-yamabiko"])
+        self.assertEqual(auto_comparison_pairs(adapters), [("upstream-tun", "our-tun")])
+        direct_like = Adapter(id="other-direct", mode="direct", server_argv=["s", "{setting_args}", "{transport_args}"], client_argv=["c", "{setting_args}", "{transport_args}"], settings={"base": []}, carriers=["udp"], transport_args={"udp": []})
+        self.assertEqual(auto_comparison_pairs(adapters + [direct_like]), [("upstream-tun", "our-tun"), ("upstream-direct", "other-direct")])
 
     def test_flatten_workload_metrics(self):
         flat = benchlib.flatten_workload_metrics({"offered_mbps": 1.0, "delivered_mbps": 2.0, "delivery_ratio": 1.0, "sent": 10, "echoes_unique": 10, "duplicates": 0, "rtt_ms": {"p50": 1.0, "p95": 2.0, "p99": 3.0, "max": 4.0}})

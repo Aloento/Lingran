@@ -6,8 +6,9 @@ Subcommands:
   compare        compare two saved summary.json runs (no traffic)
   preflight      print host capability information for netem runs
   scenarios      list the built-in scenario matrix
-  adapters       list built-in adapters (upstream-direct/upstream-tun/our-direct)
+  adapters       list built-in adapters (upstream-tun/our-tun netem pair; upstream-direct reference; yamabiko proxy adapters)
   build-upstream build pinned upstream cmd/tsubasa-{server,client,tun} from a checkout
+  build-yamabiko build pinned yamabiko f1d997d client from a checkout
 
 This harness only reports measurements and descriptive signals; it has no
 fixed pass/fail thresholds. See README.md for the full workflow.
@@ -33,6 +34,7 @@ import runner  # noqa: E402
 from benchlib import (  # noqa: E402
     BASE_SETTINGS,
     PINNED_UPSTREAM_COMMIT,
+    PINNED_YAMABIKO_COMMIT,
     AdapterError,
     make_scenarios,
     parse_pairs,
@@ -73,9 +75,14 @@ def _resolve_file(value: str | None, what: str, parser: argparse.ArgumentParser)
 
 def cmd_run(args: argparse.Namespace) -> int:
     parser = args._parser
+    adapter_text = (args.adapters or "").strip()
+    if adapter_text:
+        adapter_ids = [item.strip() for item in adapter_text.split(",") if item.strip()]
+    else:
+        adapter_ids = benchlib.default_adapter_ids(args.suite)
     try:
         adapters = select_adapters(
-            [item.strip() for item in args.adapters.split(",") if item.strip()],
+            adapter_ids,
             args.adapter_file or [],
         )
     except (AdapterError, OSError, json.JSONDecodeError) as exc:
@@ -113,11 +120,13 @@ def cmd_run(args: argparse.Namespace) -> int:
                 referenced.add(match)
         for key in sorted(referenced):
             filename = {"upstream_server": "tsubasa-server", "upstream_client": "tsubasa-client", "upstream_tun": "tsubasa-tun"}.get(key)
+            if key == "upstream_yamabiko":
+                filename = "yamabiko"
             if filename is None:
                 parser.error(f"adapter template references unknown placeholder {{{key}}}")
             candidate = Path(upstream_bin) / (filename + (".exe" if os.name == "nt" else ""))
             if not candidate.is_file():
-                parser.error(f"missing upstream binary: {candidate} (run build-upstream or check --upstream-bin)")
+                parser.error(f"missing upstream binary: {candidate} (run build-upstream/build-yamabiko or check --upstream-bin)")
     try:
         pairs = parse_pairs(args.pair) if args.pair else None
     except ValueError as exc:
@@ -203,6 +212,9 @@ def cmd_adapters(args: argparse.Namespace) -> int:
 
 
 def cmd_build_upstream(args: argparse.Namespace) -> int:
+    if not args.src:
+        print("ERROR: pass --src PATH (or set TSUBASA_UPSTREAM_SRC) to the pinned upstream tsubasa checkout", file=sys.stderr)
+        return 2
     src = Path(args.src).expanduser().resolve()
     if not (src / "go.mod").is_file():
         print(f"ERROR: not an upstream checkout (no go.mod): {src}", file=sys.stderr)
@@ -241,6 +253,43 @@ def cmd_build_upstream(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build_yamabiko(args: argparse.Namespace) -> int:
+    if not args.src:
+        print("ERROR: pass --src PATH (or set TSUBASA_YAMABIKO_SRC) to the pinned yamabiko checkout", file=sys.stderr)
+        return 2
+    src = Path(args.src).expanduser().resolve()
+    if not (src / "go.mod").is_file():
+        print(f"ERROR: not a yamabiko checkout (no go.mod): {src}", file=sys.stderr)
+        return 2
+    rev = subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=20)
+    if rev.returncode != 0:
+        print(f"ERROR: cannot read git HEAD of {src}: {rev.stderr.strip()}", file=sys.stderr)
+        return 2
+    commit = rev.stdout.strip()
+    if commit != PINNED_YAMABIKO_COMMIT and not args.allow_other_yamabiko:
+        print(f"ERROR: yamabiko checkout is {commit}, pinned is {PINNED_YAMABIKO_COMMIT}; pass --allow-other-yamabiko for an intentional experiment", file=sys.stderr)
+        return 2
+    dirty = subprocess.run(["git", "-C", str(src), "status", "--porcelain"], capture_output=True, text=True, timeout=20).stdout.strip()
+    if dirty and not args.allow_modified_yamabiko:
+        print("ERROR: yamabiko checkout has local changes; use a clean checkout or --allow-modified-yamabiko (experiment only)", file=sys.stderr)
+        return 2
+    go = args.go or shutil.which("go")
+    if not go:
+        print("ERROR: go toolchain not found (pass --go or add go to PATH; yamabiko go.mod needs Go 1.27.5)", file=sys.stderr)
+        return 2
+    out = Path(args.out).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    target = out / ("yamabiko.exe" if os.name == "nt" else "yamabiko")
+    command = [go, "build", "-o", str(target), "./cmd/yamabiko"]
+    print("+ " + " ".join(command), flush=True)
+    proc = subprocess.run(command, cwd=src)
+    if proc.returncode != 0:
+        print(f"ERROR: go build failed for yamabiko (exit {proc.returncode})", file=sys.stderr)
+        return proc.returncode or 2
+    print(json.dumps({"yamabiko_commit": commit, "dirty": bool(dirty), "out": str(out), "binary": str(target)}, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -248,7 +297,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run a benchmark suite and write summary.json + report.md")
     run.add_argument("--suite", choices=["loopback", "netem"], default="loopback", help="loopback = no-impairment host throughput/CPU only (delivery reported); netem = Linux namespaces + tc netem (root)")
     run.add_argument("--out", required=True, help="base output directory; a fresh run-<UTC timestamp> subdirectory is created")
-    run.add_argument("--adapters", default="upstream-direct,our-direct", help="comma-separated adapter ids (built-ins or loaded with --adapter-file)")
+    run.add_argument("--adapters", default=None, help="comma-separated adapter ids (built-ins or loaded with --adapter-file); empty/omitted = suite default: netem upstream-tun,our-tun; loopback upstream-direct")
     run.add_argument("--adapter-file", action="append", default=[], help="JSON file with one adapter object or {'adapters': [...]} (repeatable; overrides/adds by id)")
     run.add_argument("--settings", default="base,fec,adaptive", help="comma-separated subset of base,fec,adaptive to include")
     run.add_argument("--filter", default=None, help="regex matched against scenario ids")
@@ -281,11 +330,18 @@ def build_parser() -> argparse.ArgumentParser:
     adapters_parser.add_argument("--adapter-file", action="append", default=[], help="JSON adapter file to validate and list (repeatable)")
 
     build = sub.add_parser("build-upstream", help="build pinned upstream server/client/tun binaries from a checkout (read-only)")
-    build.add_argument("--src", default=os.environ.get("TSUBASA_UPSTREAM_SRC", "C:/Codes/upstream-research/tsubasa"), help="upstream checkout")
+    build.add_argument("--src", default=os.environ.get("TSUBASA_UPSTREAM_SRC"), help="upstream checkout (or TSUBASA_UPSTREAM_SRC)")
     build.add_argument("--out", required=True, help="output directory for tsubasa-server/client/tun")
     build.add_argument("--go", default=None, help="go executable (default: go on PATH)")
     build.add_argument("--allow-other-upstream", action="store_true")
     build.add_argument("--allow-modified-upstream", action="store_true")
+
+    yamabiko = sub.add_parser("build-yamabiko", help="build pinned yamabiko client from a checkout (read-only; Go module cache needed)")
+    yamabiko.add_argument("--src", default=os.environ.get("TSUBASA_YAMABIKO_SRC"), help="yamabiko checkout (or TSUBASA_YAMABIKO_SRC)")
+    yamabiko.add_argument("--out", required=True, help="output directory (use the same --upstream-bin DIR passed to run)")
+    yamabiko.add_argument("--go", default=None, help="go executable (default: go on PATH)")
+    yamabiko.add_argument("--allow-other-yamabiko", action="store_true")
+    yamabiko.add_argument("--allow-modified-yamabiko", action="store_true")
     return parser
 
 
@@ -296,6 +352,7 @@ COMMANDS = {
     "scenarios": (cmd_scenarios, "scenarios"),
     "adapters": (cmd_adapters, "adapters"),
     "build-upstream": (cmd_build_upstream, "build"),
+    "build-yamabiko": (cmd_build_yamabiko, "build"),
 }
 
 

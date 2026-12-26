@@ -140,8 +140,8 @@ class ProcessTests(unittest.TestCase):
 class PreflightTests(unittest.TestCase):
     def setUp(self):
         self.upstream = builtin_adapters()["upstream-direct"]
-        self.ours = builtin_adapters()["our-direct"]
-        self.env = {"is_root": True, "netem_available": True, "tun_device": False}
+        self.ours = builtin_adapters()["our-tun"]
+        self.env = {"is_root": True, "netem_available": True, "tun_device": True}
 
     def test_capability_gaps_are_skipped_with_reasons(self):
         scenarios = {s.id: s for s in make_scenarios("netem")}
@@ -166,9 +166,40 @@ class PreflightTests(unittest.TestCase):
         tun = builtin_adapters()["upstream-tun"]
         scenario = make_scenarios("netem")[0]
         self.assertIn("loopback suite is direct-mode only", runner.preflight_skip(scenario, tun, _cfg(suite="loopback"), self.env))
-        self.assertIn("needs /dev/net/tun", runner.preflight_skip(scenario, tun, _cfg(), self.env))
+        self.assertIn("needs /dev/net/tun", runner.preflight_skip(scenario, tun, _cfg(), {**self.env, "tun_device": False}))
         self.assertIn("needs root", runner.preflight_skip(scenario, tun, _cfg(), {**self.env, "is_root": False, "tun_device": True}))
         self.assertIsNone(runner.preflight_skip(scenario, tun, _cfg(), {**self.env, "tun_device": True}))
+
+    def test_our_tun_needs_tun_device_and_only_declares_udp(self):
+        scenario = make_scenarios("netem")[0]
+        self.assertIn("needs /dev/net/tun", runner.preflight_skip(scenario, self.ours, _cfg(), {**self.env, "tun_device": False}))
+        self.assertIsNone(runner.preflight_skip(scenario, self.ours, _cfg(), self.env))
+        carrier = next(s for s in make_scenarios("netem") if s.id == "carrier-udp-block-auto")
+        reason = runner.preflight_skip(carrier, self.ours, _cfg(), self.env)
+        self.assertIn("does not support carrier", reason)
+        # TUN is netem-only; loopback stays a direct-suite reference run.
+        self.assertIn("netem", runner.preflight_skip(scenario, self.ours, _cfg(suite="loopback"), self.env))
+
+    def test_application_modes_are_capability_gated(self):
+        scenarios = {s.id: s for s in make_scenarios("netem")}
+        tcp_scenario = scenarios["proxy-tcp-fec"]
+        udp_scenario = scenarios["proxy-udp-fec"]
+        tcp_adapter = builtin_adapters()["upstream-yamabiko"]
+        udp_adapter = builtin_adapters()["upstream-yamabiko-udp"]
+        # The raw-IP TUN pair has only the UDP echo workload and records proxy scenarios as skipped.
+        for adapter in (self.ours, builtin_adapters()["upstream-tun"]):
+            reason = runner.preflight_skip(tcp_scenario, adapter, _cfg(), self.env)
+            self.assertIn("no workload for application mode 'socks5-tcp'", reason)
+            self.assertIn("declared apps: udp-echo", reason)
+        # yamabiko's proxy modes need no /dev/net/tun; the netem suite still needs root.
+        proxy_env = {**self.env, "tun_device": False}
+        self.assertIsNone(runner.preflight_skip(tcp_scenario, tcp_adapter, _cfg(), proxy_env))
+        self.assertIsNone(runner.preflight_skip(udp_scenario, udp_adapter, _cfg(), proxy_env))
+        self.assertIn("no workload for application mode 'socks5-udp'", runner.preflight_skip(udp_scenario, tcp_adapter, _cfg(), proxy_env))
+        self.assertIn("no workload for application mode 'socks5-tcp'", runner.preflight_skip(tcp_scenario, udp_adapter, _cfg(), proxy_env))
+        self.assertIn("no workload for application mode 'udp-echo'", runner.preflight_skip(scenarios["throughput-clean-fec"], tcp_adapter, _cfg(), proxy_env))
+        self.assertIn("netem", runner.preflight_skip(tcp_scenario, tcp_adapter, _cfg(suite="loopback"), proxy_env))
+        self.assertIn("root", runner.preflight_skip(udp_scenario, udp_adapter, _cfg(), {**proxy_env, "is_root": False}))
 
     def test_fault_scenario_is_skipped_when_effective_duration_cannot_cover_it(self):
         recovery = next(s for s in make_scenarios("netem") if s.id == "recovery-blackout-3s-fec")

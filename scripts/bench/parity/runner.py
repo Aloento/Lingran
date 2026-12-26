@@ -522,6 +522,11 @@ def _effective_scenario(scenario: Scenario, cfg: RunConfig) -> Scenario:
 
 
 def preflight_skip(scenario: Scenario, adapter: Adapter, cfg: RunConfig, env: dict) -> str | None:
+    if scenario.app not in adapter.apps:
+        return (
+            f"adapter {adapter.id} provides no workload for application mode {scenario.app!r} "
+            f"(declared apps: {', '.join(adapter.apps)})"
+        )
     if scenario.transport not in adapter.carriers:
         return (
             f"adapter {adapter.id} does not support carrier {scenario.transport!r} "
@@ -537,6 +542,8 @@ def preflight_skip(scenario: Scenario, adapter: Adapter, cfg: RunConfig, env: di
         needed = at_s + tail_s + 0.25
         if needed >= effective.duration_s:
             return f"fault window (at {at_s}s + {tail_s}s) is not reached by effective duration {effective.duration_s}s"
+    if adapter.mode in ("tun", "proxy") and cfg.suite != "netem":
+        return "TUN/proxy adapter needs the Linux netns (netem) suite; loopback suite is direct-mode only"
     if adapter.mode == "tun":
         if cfg.suite != "netem":
             return "TUN adapter needs the Linux netns (netem) suite; loopback suite is direct-mode only"
@@ -544,7 +551,7 @@ def preflight_skip(scenario: Scenario, adapter: Adapter, cfg: RunConfig, env: di
             return "TUN adapter needs /dev/net/tun on the Linux host"
         if not env.get("is_root"):
             return "TUN adapter needs root/CAP_NET_ADMIN"
-    needs_root = adapter.mode == "tun" or scenario.transport in ("fake-tcp", "auto") or adapter.requires_root
+    needs_root = adapter.mode in ("tun", "proxy") or scenario.transport in ("fake-tcp", "auto") or adapter.requires_root
     if needs_root and not env.get("is_root"):
         return f"carrier {scenario.transport!r} / adapter requires root for raw sockets or TUN"
     if cfg.suite == "netem" and not env.get("is_root"):
@@ -586,6 +593,11 @@ def run_one_case(
         if netem:
             env = linux_env.LinuxNetns()
             env.setup()
+            # A userspace L3 gateway (our-tun) has no kernel TUN on the server
+            # side, so make the shared inner echo target local to the server
+            # namespace without changing the topology other adapters use.
+            if adapter.needs_server_echo_alias:
+                env.ip(env.server_ns, "addr", "add", f"{linux_env.TUN_SERVER_IP}/32", "dev", "lo")
             env.set_netem(netem_spec(scenario))
             ports = [41000, 41001, 41002]
             server_ip, client_ip = env.server_ip, env.client_ip
@@ -609,7 +621,8 @@ def run_one_case(
             "echo_addr": f"127.0.0.1:{echo_port}",
             "echo_target": echo_target,
             "load_target": echo_target,
-            "password": f"pb-{linux_env.new_tag()}-{linux_env.new_tag()}",
+            # Latest server configs require >=32 UTF-8 password bytes (ShareProfile.MinPasswordBytes); keep one fresh throwaway password for both sides.
+            "password": "pb-" + "".join(linux_env.new_tag() for _ in range(5)),
             "run_dir": str(case_dir),
             "wire_port": str(wire_port), "app_port": str(app_port), "echo_port": str(echo_port),
             "server_ip": server_ip, "client_ip": client_ip,
@@ -617,12 +630,15 @@ def run_one_case(
             "tun_server_addr": linux_env.TUN_SERVER_ADDR, "tun_client_addr": linux_env.TUN_CLIENT_ADDR,
             "tun_server_ip": linux_env.TUN_SERVER_IP, "tun_client_ip": linux_env.TUN_CLIENT_IP,
             "transport": scenario.transport, "setting": scenario.setting,
+            "app": scenario.app,
             "python": sys.executable, "workload_py": str(WORKLOAD_PY),
+            "netns_etc_guard_py": str(Path(__file__).resolve().with_name("netns_etc_guard.py")),
             "cli_dll": cfg.cli_dll, "dotnet": cfg.dotnet,
             "upstream_bin": cfg.upstream_bin,
             "upstream_server": str(Path(cfg.upstream_bin) / "tsubasa-server.exe") if cfg.upstream_bin and os.name == "nt" else (str(Path(cfg.upstream_bin) / "tsubasa-server") if cfg.upstream_bin else None),
             "upstream_client": str(Path(cfg.upstream_bin) / "tsubasa-client.exe") if cfg.upstream_bin and os.name == "nt" else (str(Path(cfg.upstream_bin) / "tsubasa-client") if cfg.upstream_bin else None),
             "upstream_tun": str(Path(cfg.upstream_bin) / "tsubasa-tun.exe") if cfg.upstream_bin and os.name == "nt" else (str(Path(cfg.upstream_bin) / "tsubasa-tun") if cfg.upstream_bin else None),
+            "upstream_yamabiko": str(Path(cfg.upstream_bin) / "yamabiko.exe") if cfg.upstream_bin and os.name == "nt" else (str(Path(cfg.upstream_bin) / "yamabiko") if cfg.upstream_bin else None),
         }
         # Materialize adapter-provided files (serve config, TUN profile, ...).
         for item in adapter.files:
@@ -646,7 +662,8 @@ def run_one_case(
         server_ns = env.server_ns if env else None
         client_ns = env.client_ns if env else None
 
-        echo_argv = [sys.executable, "-u", str(WORKLOAD_PY), "echo", "--listen", echo_listen]
+        tcp_echo = scenario.app == "socks5-tcp"
+        echo_argv = [sys.executable, "-u", str(WORKLOAD_PY), "tcp-echo" if tcp_echo else "echo", "--listen", echo_listen]
         echo = RunningProc("echo", echo_argv, case_dir / "echo.log", cwd=case_dir, env=child_env, ns=server_ns)
         procs.append(echo)
         echo.wait_ready(r"ECHO_READY", 10.0, "echo server")
@@ -669,6 +686,11 @@ def run_one_case(
         ]
         if scenario.timeline:
             load_argv.append("--echo-timeline")
+        if scenario.app in ("socks5-udp", "socks5-tcp"):
+            load_argv.extend([
+                "--socks-proxy", ctx["app_listen"],
+                "--socks-protocol", "udp" if scenario.app == "socks5-udp" else "tcp",
+            ])
         pids: dict[str, int] = {"server": server.pid, "client": client.pid, "echo": echo.pid}
         cpu_before_load = sample_cpu(pids)
         load = RunningProc("load", load_argv, case_dir / "load.log", cwd=case_dir, env=child_env, ns=client_ns)

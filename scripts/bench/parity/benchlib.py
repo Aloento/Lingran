@@ -16,9 +16,18 @@ from typing import Any, Iterable, Sequence
 SCHEMA_ADAPTER = "tsubasa-parity-adapter/1"
 SCHEMA_RUN = "tsubasa-parity-run/1"
 PINNED_UPSTREAM_COMMIT = "0fcb1e03fa8871aedeba6797a397129bd3f711ff"
+PINNED_YAMABIKO_COMMIT = "f1d997df287856a0b1fd35ba2fb879c212d7e290"
+
+# The suite defaults used by parity_bench.py when --adapters is omitted.
+DEFAULT_ADAPTER_IDS = {
+    "netem": ("upstream-tun", "our-tun"),
+    "loopback": ("upstream-direct",),
+}
 
 VALID_CARRIERS = ("udp", "fake-tcp", "auto")
 BASE_SETTINGS = ("base", "fec", "adaptive")
+# Workload application protocols an adapter can drive (see workload.py).
+VALID_APPS = ("udp-echo", "socks5-udp", "socks5-tcp")
 
 
 class AdapterError(ValueError):
@@ -47,6 +56,11 @@ class Adapter:
     requires_root: bool = False
     notes: str = ""
     source: str = "builtin"
+    apps: list[str] = field(default_factory=lambda: ["udp-echo"])
+    # our-tun's server is a userspace L3 gateway with no kernel TUN. Its
+    # adapter needs the shared tunnel echo IP to be local in the server
+    # namespace (the runner adds TUN_SERVER_IP/32 on the server's lo).
+    needs_server_echo_alias: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
@@ -113,8 +127,16 @@ def adapter_from_dict(payload: dict, *, source: str = "<memory>") -> Adapter:
     if not isinstance(adapter_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", adapter_id):
         raise AdapterError(f"adapter from {source}: id must match [A-Za-z0-9_.-]+")
     mode = payload.get("mode", "direct")
-    if mode not in ("direct", "tun"):
-        raise AdapterError(f"adapter {adapter_id}: mode must be direct or tun")
+    if mode not in ("direct", "tun", "proxy"):
+        raise AdapterError(f"adapter {adapter_id}: mode must be direct, tun or proxy")
+    apps = payload.get("apps", ["udp-echo"])
+    if not isinstance(apps, list) or not apps or any(app not in VALID_APPS for app in apps):
+        raise AdapterError(f"adapter {adapter_id}: apps must be a non-empty list drawn from {list(VALID_APPS)}")
+    needs_server_echo_alias = payload.get("needs_server_echo_alias", False)
+    if not isinstance(needs_server_echo_alias, bool):
+        raise AdapterError(f"adapter {adapter_id}: needs_server_echo_alias must be a boolean")
+    if needs_server_echo_alias and mode != "tun":
+        raise AdapterError(f"adapter {adapter_id}: needs_server_echo_alias is only valid for mode=tun")
     settings = payload.get("settings")
     if not isinstance(settings, dict) or not settings:
         raise AdapterError(f"adapter {adapter_id}: settings must be a non-empty object")
@@ -185,6 +207,8 @@ def adapter_from_dict(payload: dict, *, source: str = "<memory>") -> Adapter:
         requires_root=bool(payload.get("requires_root", False)),
         notes=str(payload.get("notes", "")),
         source=source,
+        apps=list(apps),
+        needs_server_echo_alias=needs_server_echo_alias,
     )
 
 
@@ -200,6 +224,127 @@ def load_adapter_file(path: str) -> list[Adapter]:
     else:
         items = [payload]
     return [adapter_from_dict(item, source=path) for item in items]
+
+
+OUR_TUN_PASSWORD_ENV = "TSUBASA_PARITY_PASSWORD"
+OUR_TUN_CLIENT_V4 = "10.111.222.1"
+OUR_TUN_GATEWAY_V4 = "10.111.222.2"
+_JSON_PORT_PLACEHOLDER = '"@@wire_port@@"'
+
+
+def our_tun_profile_knobs(setting: str) -> dict[str, Any]:
+    """Latest TransportOptions knobs for the three benchmark profiles."""
+    if setting == "base":
+        return {"fec_generation": 16, "fec_repairs": 0, "harq": False, "reorder": False}
+    if setting in ("fec", "adaptive"):
+        # FEC-enabled LatestSession always runs AdaptiveFecController; there is
+        # no fixed-repair CLI/profile switch. 1 is the smallest non-zero
+        # starting repair count and HARQ requires at least one.
+        return {"fec_generation": 16, "fec_repairs": 1, "harq": True, "reorder": True}
+    raise AdapterError(f"our-tun has no profile {setting!r}")
+
+
+def _json_template(document: dict[str, Any]) -> str:
+    text = json.dumps(document, indent=2) + "\n"
+    return text.replace(_JSON_PORT_PLACEHOLDER, "{wire_port}")
+
+
+def our_tun_server_config(setting: str) -> str:
+    """Per-case strict server config (schema v3, shared password, no named peers)."""
+    knobs = our_tun_profile_knobs(setting)
+    return _json_template({
+        "schema": "tsubasa-sharp.server.config",
+        "version": 3,
+        "mode": "gateway",
+        "transport": "udp",
+        "listen": {"host": "{server_ip}", "port": "@@wire_port@@"},
+        "advertise": {"host": "{server_ip}", "port": "@@wire_port@@"},
+        "name": f"parity-our-tun-{setting}",
+        "password": "{password}",
+        "peers": [],
+        "fecGeneration": knobs["fec_generation"],
+        "fecRepairs": knobs["fec_repairs"],
+        "harq": knobs["harq"],
+        "reorder": knobs["reorder"],
+        "gateway": {
+            "allowedNetworks": ["0.0.0.0/0"],
+            "clientNetworks": ["10.111.222.0/24"],
+            "localAddresses": [OUR_TUN_GATEWAY_V4],
+            "dnsUpstream": ["1.1.1.1", "9.9.9.9"],
+            "maxPacketBytes": 65575,
+            "maxSessions": 64,
+            "maxDeclaredPrefixesPerClient": 8,
+            "enableIpv6": False,
+            "clientToClient": False,
+        },
+    })
+
+
+def our_tun_client_profile(setting: str) -> str:
+    """Per-case strict client profile (schema v1) consumed by ``tun --profile``."""
+    knobs = our_tun_profile_knobs(setting)
+    return _json_template({
+        "schema": "tsubasa-sharp.client-profile",
+        "version": 1,
+        "profile": {
+            "name": f"parity-our-tun-{setting}",
+            "serverHost": "{server_ip}",
+            "serverPort": "@@wire_port@@",
+            "passwordEnvironmentVariable": OUR_TUN_PASSWORD_ENV,
+            "fecGeneration": knobs["fec_generation"],
+            "fecRepairs": knobs["fec_repairs"],
+            "harq": knobs["harq"],
+            "reorder": knobs["reorder"],
+            "obfsPrefix": "off",
+            "carrier": "udp",
+            "upstreamStreams": False,
+        },
+    })
+
+
+def yamabiko_proxy_config(streams_udp: bool) -> str:
+    """yamabiko f1d997d config for its SOCKS5/HTTP proxy mode (no kernel TUN).
+
+    Matches the upstream-tun FEC profile (FEC on, gen 16, target 0.001, HARQ,
+    reorder on) and disables shaping/CC/obfs/calibration like the other
+    upstream adapters. ``streams_udp`` selects datagram-on-stream UDP or the
+    packet path for UDP; TCP always ends at the exit as a stream.
+    """
+    return "\n".join([
+        "# Generated per case by scripts/bench/parity/benchlib.py (upstream-yamabiko* adapters).",
+        'password = "{password}"',
+        'server = "{server_wire_addr}"',
+        'mode = "proxy"',
+        'socks-listen = "{app_listen}"',
+        'transport = "udp"',
+        'tun-addr = "10.252.0.2/24"',
+        "tun-mtu = 1380",
+        "mtu = 1452",
+        'window = "none"',
+        "calibrate = false",
+        "pmtu = false",
+        "paths = 1",
+        "reorder = true",
+        'look = "none"',
+        "",
+        "[fec]",
+        "enabled = true",
+        "gen = 16",
+        "min = 0",
+        "target = 0.001",
+        "harq = true",
+        "",
+        "[cc]",
+        "enabled = false",
+        "",
+        "[obfs]",
+        "enabled = false",
+        "",
+        "[streams]",
+        "tcp = true",
+        "udp = " + ("true" if streams_udp else "false"),
+        "",
+    ])
 
 
 def builtin_adapters() -> dict[str, Adapter]:
@@ -219,17 +364,22 @@ def builtin_adapters() -> dict[str, Adapter]:
     # on the client, while -window exists on both (set to none = no shaping).
     server_common = ["-password", "{password}", "-window", "none", "-cc=false", "-obfs=false", "-look", ""]
     client_common = ["-password", "{password}", "-window", "none", "-calibrate=false", "-pmtu=false", "-cc=false", "-obfs=false", "-look", "", "-paths", "1"]
-    our_settings = {
-        "base": ["--basic"],
-        "fec": ["--fec", "--harq", "--reorder", "--fec-gen", "16"],
-        # Current CLI: without --basic, probing may enable FEC/HARQ; --reorder
-        # keeps reorder buffering on like upstream's default.
-        "adaptive": ["--reorder"],
-    }
+    our_files: list[dict[str, str]] = []
+    for setting in BASE_SETTINGS:
+        our_files.append({"path": f"our-server-{setting}.json", "content": our_tun_server_config(setting)})
+        our_files.append({"path": f"our-tun-{setting}.json", "content": our_tun_client_profile(setting)})
+    yamabiko_server_argv = [
+        "{upstream_tun}", "-mode", "server", "-listen", "{server_wire_addr}", "-tun", "{tun_server_name}",
+        "-tun-addr", "{tun_server_addr}", "-tun-mtu", "1380", "-password", "{password}", "-streams",
+        "-transport", "udp", "-window", "none", "-cc=false", "-obfs=false", "-look", "",
+        "-fec=true", "-harq=true", "-fec-gen", "16", "-fec-min", "0", "-fec-target", "0.001", "-reorder=true",
+        "{transport_args}", "{setting_args}",
+    ]
+    yamabiko_ready = r"(?s)(?=.*yamabiko: SOCKS5/HTTP inbound on )(?=.*the exit takes streams)"
     adapters = [
         Adapter(
             id="upstream-direct",
-            description="Pinned upstream tsubasa-server/tsubasa-client (UDP, faketcp, auto).",
+            description="Pinned upstream tsubasa-server/tsubasa-client (UDP, faketcp, auto). Reference only: the current Tsubasa-Sharp CLI has no direct client/server mode.",
             mode="direct",
             server_argv=["{upstream_server}", "-listen", "{server_wire_addr}", "-upstream", "{echo_addr}"] + server_common + ["{transport_args}", "{setting_args}"],
             client_argv=["{upstream_client}", "-listen", "{app_listen}", "-server", "{server_wire_addr}"] + client_common + ["{transport_args}", "{setting_args}"],
@@ -239,7 +389,7 @@ def builtin_adapters() -> dict[str, Adapter]:
             transport_args=upstream_transports,
             carriers=["udp", "fake-tcp", "auto"],
             requires_root=False,  # runner adds a root requirement for fake-tcp/auto transports
-            notes="base disables FEC/HARQ/reorder/calibration/window shaping to match our --basic; adapters apply transport_args before setting_args.",
+            notes="Reference only. Upstream flags disable window shaping/calibration/CC/obfs and map profiles to -fec/-harq/-fec-target/-reorder; adapters apply transport_args before setting_args.",
         ),
         Adapter(
             id="upstream-tun",
@@ -256,22 +406,70 @@ def builtin_adapters() -> dict[str, Adapter]:
             notes="Nested inside fresh netns; needs /dev/net/tun on the Linux host and CAP_NET_ADMIN.",
         ),
         Adapter(
-            id="our-direct",
-            description="Current Tsubasa-Sharp CLI direct server/client. Baseline at a95d58f: UDP carrier only; no --carrier/--transport flags on direct commands.",
-            mode="direct",
-            server_argv=["{dotnet}", "{cli_dll}", "server", "--listen", "{server_wire_addr}", "--upstream", "{echo_addr}", "--password", "{password}", "{transport_args}", "{setting_args}"],
-            client_argv=["{dotnet}", "{cli_dll}", "client", "--listen", "{app_listen}", "--server", "{server_wire_addr}", "--password", "{password}", "{transport_args}", "{setting_args}"],
+            id="our-tun",
+            description="Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only).",
+            mode="tun",
+            server_argv=["{dotnet}", "{cli_dll}", "serve", "--config", "{run_dir}/our-server-{setting}.json", "--state-file", "{run_dir}/our-serve-{setting}.state.json", "{setting_args}", "{transport_args}"],
+            client_argv=["{python}", "{netns_etc_guard_py}", "--", "{dotnet}", "{cli_dll}", "tun", "--profile", "{run_dir}/our-tun-{setting}.json", "--password", "{password}", "--interface", "{tun_client_name}", "--mtu", "1380", "--address", OUR_TUN_CLIENT_V4, "--ipv6", "off", "--linux-dns-backend", "resolvconf", "--journal", "{run_dir}/our-tun-{setting}.journal.json", "--transport", "udp", "--control", "{setting_args}", "{transport_args}"],
             env={"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"},
-            ready_regex_server=r"ready listen=",
-            ready_regex_client=r"ready listen=",
-            settings=our_settings,
+            ready_regex_server=r"tsubasa-sharp serve: running protocol=latest-l3 transport=udp listen=",
+            ready_regex_client=r'"event":"ready","command":"tun"',
+            settings={setting: [] for setting in BASE_SETTINGS},
             transport_args={"udp": []},
             carriers=["udp"],
-            notes="Carriers fake-tcp/auto are declared unsupported for this adapter, so those scenarios are recorded as skipped rather than failed. --fec implies one FEC repair per generation; --harq and --reorder are explicit.",
+            files=our_files,
+            requires_root=True,
+            notes=("Latest raw-IP TUN path only. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile: "
+                   "base = FEC off/HARQ off/reorder off; fec and adaptive = FEC on (generation 16, 1 initial repair), HARQ on, reorder on. "
+                   "Latest Transport always runs AdaptiveFecController when FEC is enabled, so fec and adaptive are the same configuration; there is no fixed-repair switch. "
+                   "--ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. "
+                   "The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo. UDP only: fake-TCP/auto TUN carriers are not declared."),
+            apps=["udp-echo"],
+            needs_server_echo_alias=True,
+        ),
+        Adapter(
+            id="upstream-yamabiko",
+            description="Pinned yamabiko f1d997d in SOCKS5/HTTP proxy mode against the pinned upstream tsubasa-tun server (-streams): proxied TCP CONNECT as exit-side streams.",
+            mode="proxy",
+            server_argv=yamabiko_server_argv,
+            client_argv=["{upstream_yamabiko}", "-config", "{run_dir}/yamabiko.toml", "{transport_args}", "{setting_args}"],
+            ready_regex_server=r"tsubasa-tun (?:server \[|dual UDP\+faketcp server|dual server:)",
+            ready_regex_client=yamabiko_ready,
+            settings={"fec": []},
+            transport_args={"udp": []},
+            carriers=["udp"],
+            files=[{"path": "yamabiko.toml", "content": yamabiko_proxy_config(streams_udp=False)}],
+            requires_root=False,
+            notes=("Runs only the proxy-tcp-fec scenario (app socks5-tcp). yamabiko listens on 127.0.0.1:app_port in the client netns; the workload opens a SOCKS5 CONNECT to echo_target and frames echo packets with a 4-byte length prefix. "
+                   "The upstream tsubasa-tun server runs with -streams and the FEC profile flags (fec.enabled=true, gen 16, min 0, target 0.001, harq=true, reorder=true) matching yamabiko's generated TOML. TCP must end at the exit as a stream; readiness requires both the SOCKS inbound line and yamabiko's 'the exit takes streams' log. "
+                   "No kernel TUN and no tun_device are needed for yamabiko itself; netns root is still required by the netem suite."),
+            apps=["socks5-tcp"],
+        ),
+        Adapter(
+            id="upstream-yamabiko-udp",
+            description="Pinned yamabiko f1d997d SOCKS5 proxy mode with [streams] udp=true: proxied UDP as datagrams on exit-side streams.",
+            mode="proxy",
+            server_argv=yamabiko_server_argv,
+            client_argv=["{upstream_yamabiko}", "-config", "{run_dir}/yamabiko.toml", "{transport_args}", "{setting_args}"],
+            ready_regex_server=r"tsubasa-tun (?:server \[|dual UDP\+faketcp server|dual server:)",
+            ready_regex_client=yamabiko_ready,
+            settings={"fec": []},
+            transport_args={"udp": []},
+            carriers=["udp"],
+            files=[{"path": "yamabiko.toml", "content": yamabiko_proxy_config(streams_udp=True)}],
+            requires_root=False,
+            notes=("Runs only the proxy-udp-fec scenario (app socks5-udp). Same FEC profile and upstream -streams server as upstream-yamabiko, but [streams] udp=true makes yamabiko send SOCKS5 UDP ASSOCIATE flows as datagrams on streams; the workload wraps echo datagrams in RFC 1928 UDP request headers. "
+                   "Readiness also requires 'the exit takes streams'; the pinned 0fcb1e0 server advertises datagram streams together with streams."),
+            apps=["socks5-udp"],
         ),
     ]
     return {adapter.id: adapter for adapter in adapters}
 
+
+def default_adapter_ids(suite: str) -> list[str]:
+    if suite not in DEFAULT_ADAPTER_IDS:
+        raise ValueError(f"unknown suite {suite!r}")
+    return list(DEFAULT_ADAPTER_IDS[suite])
 
 def select_adapters(
     ids: Iterable[str] | None,
@@ -286,7 +484,7 @@ def select_adapters(
             adapter.source = path
             registry[adapter.id] = adapter
     if ids is None:
-        wanted = ["upstream-direct", "our-direct"]
+        wanted = default_adapter_ids("netem")
     else:
         wanted = [item.strip() for item in ids if item.strip()]
     result: list[Adapter] = []
@@ -327,6 +525,9 @@ class Scenario:
     interval_ms: float = 500.0
     timeline: bool = False
     fault: dict | None = None
+    # Workload application protocol this scenario needs (adapter.apps must
+    # include it; runner picks the echo server and load client accordingly).
+    app: str = "udp-echo"
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -470,6 +671,19 @@ def make_scenarios(suite: str) -> list[Scenario]:
         title="UDP forwarding blocked at t=6 s; auto carrier must deliver through fake-TCP",
         delay_ms=20, rate_mbit=100, pps=400, duration_s=26.0, warmup_s=1.5, drain_s=2.0,
         timeline=True, fault={"kind": "udp_block", "at_s": 6.0},
+    ))
+    # Proxy-mode scenarios: runnable only by adapters declaring the matching
+    # workload app (upstream-yamabiko / upstream-yamabiko-udp). Other adapters
+    # record them as skipped capability gaps.
+    scenarios.append(Scenario(
+        id="proxy-tcp-fec", suite="netem", setting="fec", app="socks5-tcp",
+        title="yamabiko SOCKS5 proxy TCP CONNECT via exit-side streams; 40 ms RTT, 100 Mbit, FEC profile",
+        delay_ms=20, rate_mbit=100, pps=200, duration_s=8.0, warmup_s=1.5, drain_s=2.0,
+    ))
+    scenarios.append(Scenario(
+        id="proxy-udp-fec", suite="netem", setting="fec", app="socks5-udp",
+        title="yamabiko SOCKS5 proxy UDP ASSOCIATE as datagrams on streams; 40 ms RTT, 100 Mbit, FEC profile",
+        delay_ms=20, rate_mbit=100, pps=200, duration_s=8.0, warmup_s=1.5, drain_s=2.0,
     ))
     return scenarios
 
