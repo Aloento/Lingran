@@ -325,6 +325,7 @@ internal sealed class FecReceiver
     private bool _hasNewest;
     private long _recovered;
     private long _rebuiltSymbols;
+    private long _decodersCreated;
     private long _symbolsArrived;
     private long _lossExpired;
     private long _lossReceived;
@@ -339,6 +340,7 @@ internal sealed class FecReceiver
     public bool HasNewest => _hasNewest;
     public long Recovered => Interlocked.Read(ref _recovered);
     public bool HarqEnabled => _harqEnabled;
+    internal long DecoderCreations => Interlocked.Read(ref _decodersCreated);
 
     public double SourceK => _avgK == 0 ? 0 : _avgK2 / _avgK;
     public double Loss => _lossExpired == 0 ? 0 : Math.Max(0, 1 - (double)_lossReceived / _lossExpired);
@@ -368,6 +370,7 @@ internal sealed class FecReceiver
     {
         if (g.Counted) return;
         g.Counted = true;
+        g.RecoveredIndices = null;
         int arrived = g.Arrived;
         int expected;
         if (!g.Known)
@@ -443,6 +446,7 @@ internal sealed class FecReceiver
                 // The source arrived after all: it was late, behind a repair, not lost.
                 g.Arrived++;
                 Interlocked.Increment(ref _symbolsArrived);
+                if (g.RecoveredIndices.Count == 0) FinalizeGeneration(g);
             }
             return;
         }
@@ -493,8 +497,20 @@ internal sealed class FecReceiver
         }
         g.Repairs.Add((seed, coded));
         Interlocked.Increment(ref _symbolsArrived);
+        if (g.Decoder == null && AllSourcesDelivered(g))
+        {
+            // Every source is here already: there is nothing to solve and nothing to deliver.
+            g.Solved = true;
+            g.SolvedAt = now;
+            g.Sources.Clear();
+            g.Repairs.Clear();
+            g.Seeds.Clear();
+            FinalizeGeneration(g);
+            return;
+        }
         if (g.Decoder == null)
         {
+            Interlocked.Increment(ref _decodersCreated);
             g.Decoder = new GfBlockDecoder(g.K, g.E);
             foreach (var pair in g.Sources)
                 if (pair.Key < g.K && pair.Value.Length + 2 <= g.E) AddDecoderSource(g, pair.Key, pair.Value);
@@ -504,9 +520,27 @@ internal sealed class FecReceiver
         Trim(now);
     }
 
+    private static bool AllSourcesDelivered(Generation g)
+    {
+        if (!g.Known || g.Delivered.Count < g.K) return false;
+        for (int i = 0; i < g.K; i++) if (!g.Delivered.Contains(i)) return false;
+        return true;
+    }
+
     private void TrySolve(Generation g, DateTime now, Action<byte[]> deliver)
     {
         if (g.Solved || !g.Known || g.Decoder == null) return;
+        if (AllSourcesDelivered(g))
+        {
+            g.Solved = true;
+            g.SolvedAt = now;
+            g.Decoder = null;
+            g.Sources.Clear();
+            g.Repairs.Clear();
+            g.Seeds.Clear();
+            FinalizeGeneration(g);
+            return;
+        }
         if (!g.Decoder.TrySolve(out byte[][]? solved) || solved == null) return;
         g.Solved = true;
         g.SolvedAt = now;
@@ -600,6 +634,8 @@ internal sealed class FecReceiver
             uint id = _order[0];
             if (!_generations.TryGetValue(id, out Generation? g)) { _order.RemoveAt(0); continue; }
             if (now - g.LastAt < TimeSpan.FromSeconds(1) && _order.Count <= 128) break;
+            if (g.Solved && g.RecoveredIndices is { Count: > 0 } && now - g.SolvedAt < TimeSpan.FromMilliseconds(LateGraceMilliseconds))
+                break; // a rebuilt generation keeps its grace before a late source can be counted as lost
             _order.RemoveAt(0);
             _generations.Remove(id);
             FinalizeGeneration(g);
@@ -608,6 +644,6 @@ internal sealed class FecReceiver
 
     private void Trim(DateTime now)
     {
-        if (_order.Count > 128) Expire(now.AddSeconds(10));
+        if (_order.Count > 128) Expire(now);
     }
 }
