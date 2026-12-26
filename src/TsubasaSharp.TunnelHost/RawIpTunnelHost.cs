@@ -140,14 +140,14 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             lock (_sync) state = _state;
             if (state == TunnelHostState.Running) return;
             if (state == TunnelHostState.Blocked)
-                throw new TunnelHostException(_lastErrorCode ?? TunnelHostErrorCode.RecoveryFailed, _lastError ?? TunnelHost.FailureMessage(TunnelHostErrorCode.RecoveryFailed));
+                throw new TunnelHostException(_lastErrorCode ?? TunnelHostErrorCode.RecoveryFailed, _lastError ?? TunnelHostException.FailureMessage(TunnelHostErrorCode.RecoveryFailed));
             if (!_transport.IsEstablished)
                 throw new TunnelHostException(TunnelHostErrorCode.DataPlaneStartFailed, "The Transport session is not established; no TUN state was changed.");
             if (state == TunnelHostState.Degraded)
             {
                 await TeardownSessionAsync().ConfigureAwait(false);
                 if (State == TunnelHostState.Blocked)
-                    throw new TunnelHostException(_lastErrorCode ?? TunnelHostErrorCode.RestoreFailed, _lastError ?? TunnelHost.FailureMessage(TunnelHostErrorCode.RestoreFailed));
+                    throw new TunnelHostException(_lastErrorCode ?? TunnelHostErrorCode.RestoreFailed, _lastError ?? TunnelHostException.FailureMessage(TunnelHostErrorCode.RestoreFailed));
             }
             EnsureJournalLock();
             ITunnelPlatform platform;
@@ -189,7 +189,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             if (!restored)
             {
                 TunnelHostErrorCode code = _lastErrorCode ?? TunnelHostErrorCode.RestoreFailed;
-                throw new TunnelHostException(code, _lastError ?? TunnelHost.FailureMessage(code));
+                throw new TunnelHostException(code, _lastError ?? TunnelHostException.FailureMessage(code));
             }
             if (_journal.Exists)
             {
@@ -397,8 +397,8 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             }
             if (!rollbackOk)
             {
-                SetBlocked(TunnelHostErrorCode.RollbackFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RollbackFailed));
-                throw new TunnelHostException(TunnelHostErrorCode.RollbackFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RollbackFailed), rollbackFailure ?? ex);
+                SetBlocked(TunnelHostErrorCode.RollbackFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RollbackFailed));
+                throw new TunnelHostException(TunnelHostErrorCode.RollbackFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RollbackFailed), rollbackFailure ?? ex);
             }
             if (device is not null)
             {
@@ -769,7 +769,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                SetBlocked(TunnelHostErrorCode.RestoreFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RestoreFailed) + " " + ex.Message);
+                SetBlocked(TunnelHostErrorCode.RestoreFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RestoreFailed) + " " + ex.Message);
                 return false;
             }
             try
@@ -778,7 +778,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                SetBlocked(TunnelHostErrorCode.RestoreFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RestoreFailed) + " " + ex.Message);
+                SetBlocked(TunnelHostErrorCode.RestoreFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RestoreFailed) + " " + ex.Message);
                 return false;
             }
         }
@@ -919,7 +919,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            var failure = new TunnelHostException(TunnelHostErrorCode.RecoveryFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RecoveryFailed), ex);
+            var failure = new TunnelHostException(TunnelHostErrorCode.RecoveryFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RecoveryFailed), ex);
             SetBlocked(failure.Code, failure.Message);
             throw failure;
         }

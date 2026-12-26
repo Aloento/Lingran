@@ -14,7 +14,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/TsubasaSharp.TunnelHost/TsubasaSharp.TunnelHost.csproj" />
-    <ProjectReference Include="../../src/TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
-    <ProjectReference Include="../../src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.Tun.Runtime/TsubasaSharp.Tun.Runtime.csproj" />
   </ItemGroup>
 </Project>

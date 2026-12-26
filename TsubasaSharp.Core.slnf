@@ -17,8 +17,6 @@
       "tests/TsubasaSharp.Socks5.Tests/TsubasaSharp.Socks5.Tests.csproj",
       "src/TsubasaSharp.Obfs/TsubasaSharp.Obfs.csproj",
       "tests/TsubasaSharp.Obfs.Tests/TsubasaSharp.Obfs.Tests.csproj",
-      "src/TsubasaSharp.Config/TsubasaSharp.Config.csproj",
-      "tests/TsubasaSharp.Config.Tests/TsubasaSharp.Config.Tests.csproj",
       "src/TsubasaSharp.UpstreamStreams/TsubasaSharp.UpstreamStreams.csproj",
       "tests/TsubasaSharp.UpstreamStreams.Tests/TsubasaSharp.UpstreamStreams.Tests.csproj",
       "src/TsubasaSharp.RelayPaths/TsubasaSharp.RelayPaths.csproj",

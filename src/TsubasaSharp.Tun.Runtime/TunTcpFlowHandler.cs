@@ -136,7 +136,7 @@ public readonly record struct TunTcpFlowSnapshot
 /// </list>
 /// Every router exception and connector failure is counted and ends only the affected flow. No target,
 /// domain, address or payload is included in any thrown message or counter. The handler does not own
-/// its connectors; <see cref="TunDataPlane"/> disposes those after the terminator.
+/// its connectors; the caller owns and disposes those after the terminator.
 /// </summary>
 public sealed class TunTcpFlowHandler : ITcpConnectionHandler
 {

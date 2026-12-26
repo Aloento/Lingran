@@ -15,8 +15,6 @@
   <Project Path="tests/TsubasaSharp.Socks5.Tests/TsubasaSharp.Socks5.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Obfs/TsubasaSharp.Obfs.csproj" />
   <Project Path="tests/TsubasaSharp.Obfs.Tests/TsubasaSharp.Obfs.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.Config/TsubasaSharp.Config.csproj" />
-  <Project Path="tests/TsubasaSharp.Config.Tests/TsubasaSharp.Config.Tests.csproj" />
   <Project Path="src/TsubasaSharp.UpstreamStreams/TsubasaSharp.UpstreamStreams.csproj" />
   <Project Path="tests/TsubasaSharp.UpstreamStreams.Tests/TsubasaSharp.UpstreamStreams.Tests.csproj" />
   <Project Path="src/TsubasaSharp.RelayPaths/TsubasaSharp.RelayPaths.csproj" />

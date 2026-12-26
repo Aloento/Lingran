@@ -12,9 +12,7 @@ public sealed class JournalAndFactoryTests
         var store = new TunnelJournalStore(folder.JournalPath);
         Assert.Null(store.Read());
         Assert.False(store.Exists);
-        var platform = new FakeTunnelPlatform(folder.JournalPath);
-        TunnelHostOptions options = TestOptions.Create(platform, folder.JournalPath);
-        TunnelPlatformRequest request = options.CreatePlatformRequest();
+        TunnelPlatformRequest request = TestPlatformRequests.Create();
         DateTimeOffset created = new(2025, 1, 2, 3, 4, 5, TimeSpan.Zero);
         var journal = new TunnelJournal
         {
@@ -49,7 +47,6 @@ public sealed class JournalAndFactoryTests
         string raw = File.ReadAllText(store.FilePath);
         Assert.Contains("\"schema\":\"tsubasa.tunnel-host.journal\"", raw);
         Assert.Contains("\"version\":2", raw);
-        Assert.DoesNotContain(TestOptions.RejectAllRules, raw);
 
         TunnelJournal replacement = journal with
         {
@@ -75,8 +72,7 @@ public sealed class JournalAndFactoryTests
         using var folder = new TempFolder();
         var store = new TunnelJournalStore(folder.JournalPath);
         var platform = new FakeTunnelPlatform(folder.JournalPath);
-        TunnelHostOptions options = TestOptions.Create(platform, folder.JournalPath);
-        store.Write(TestOptions.CreateStaleJournal(options, platform.Id));
+        store.Write(TestJournals.Create(TestPlatformRequests.Create(), platform.Id));
         string valid = File.ReadAllText(folder.JournalPath);
         Assert.Contains("\"version\":2", valid);
 
@@ -107,9 +103,7 @@ public sealed class JournalAndFactoryTests
     {
         using var folder = new TempFolder();
         var store = new TunnelJournalStore(folder.JournalPath);
-        var platform = new FakeTunnelPlatform(folder.JournalPath);
-        TunnelHostOptions options = TestOptions.Create(platform, folder.JournalPath);
-        TunnelJournal valid = TestOptions.CreateStaleJournal(options, platform.Id);
+        TunnelJournal valid = TestJournals.Create(TestPlatformRequests.Create(), "fake-platform");
         store.Write(valid);
         string before = File.ReadAllText(folder.JournalPath);
 
@@ -155,12 +149,8 @@ public sealed class JournalAndFactoryTests
         var runner = new FakeTunnelProcessRunner();
         var options = new TunnelHostOptions
         {
-            DnsServers = [TestOptions.DnsPrimary],
-            RuleText = TestOptions.RejectAllRules,
             ProcessRunner = runner,
-            JournalPath = folder.JournalPath,
         };
-        options.Validate();
 
         if (OperatingSystem.IsWindows())
         {
@@ -190,13 +180,9 @@ public sealed class JournalAndFactoryTests
         var fake = new FakeTunnelPlatform(folder.JournalPath);
         var overridden = new TunnelHostOptions
         {
-            DnsServers = [TestOptions.DnsPrimary],
-            RuleText = TestOptions.RejectAllRules,
             ProcessRunner = runner,
             Platform = fake,
-            JournalPath = folder.JournalPath,
         };
-        overridden.Validate();
         Assert.Same(fake, TunnelPlatformFactory.Create(overridden));
         Assert.Empty(runner.Calls);
     }
@@ -219,8 +205,7 @@ public sealed class JournalAndFactoryTests
         using var folder = new TempFolder();
         var store = new TunnelJournalStore(folder.JournalPath);
         var platform = new FakeTunnelPlatform(folder.JournalPath);
-        TunnelHostOptions options = TestOptions.Create(platform, folder.JournalPath);
-        TunnelJournal baseline = TestOptions.CreateStaleJournal(options, platform.Id);
+        TunnelJournal baseline = TestJournals.Create(TestPlatformRequests.Create(), platform.Id);
         Assert.Equal(LinuxDnsBackend.Resolvectl, baseline.Request.LinuxDnsBackend);
 
         store.Write(baseline);

@@ -1,7 +1,4 @@
-using System.Net;
 using System.Text.Json;
-using TsubasaSharp.Client.Net;
-using TsubasaSharp.Tun;
 using TsubasaSharp.Tun.Runtime;
 
 namespace TsubasaSharp.TunnelHost.Tests;
@@ -59,114 +56,19 @@ internal sealed class TestTrace
     }
 }
 
-internal static class TestWait
+internal static class TestJournals
 {
-    public static async Task<TunnelHostSnapshot> ForStateAsync(TunnelHost host, TunnelHostState state, int timeoutMs = 5000)
+    public static TunnelJournal Create(TunnelPlatformRequest request, string platformId, string marker = "stale-original") => new()
     {
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-        while (DateTime.UtcNow < deadline)
+        CreatedAtUtc = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero),
+        Request = request,
+        PlatformSnapshot = new TunnelPlatformSnapshot
         {
-            TunnelHostSnapshot snapshot = host.GetSnapshot();
-            if (snapshot.State == state)
-                return snapshot;
-            await Task.Delay(10).ConfigureAwait(false);
-        }
-        throw new TimeoutException($"Tunnel host did not reach {state}; current state is {host.GetSnapshot().State}.");
-    }
-}
-
-internal static class TestOptions
-{
-    public static readonly IPAddress DnsPrimary = IPAddress.Parse("192.0.2.53");
-    public static readonly IPAddress RelayAddress = IPAddress.Parse("203.0.113.10");
-    public const string RejectAllRules = "RULE MATCH,REJECT";
-
-    public static TunnelJournal CreateStaleJournal(TunnelHostOptions options, string platformId, string marker = "stale-original")
-    {
-        TunnelPlatformRequest request = options.CreatePlatformRequest();
-        return new TunnelJournal
-        {
-            CreatedAtUtc = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero),
-            Request = request,
-            PlatformSnapshot = new TunnelPlatformSnapshot
-            {
-                PlatformId = platformId,
-                InterfaceName = request.InterfaceName,
-                OriginalState = JsonDocument.Parse("{\"marker\":\"" + marker + "\"}").RootElement.Clone(),
-            },
-        };
-    }
-
-    public static TunnelHostOptions Create(
-        ITunnelPlatform platform,
-        string journalPath,
-        Func<TunDeviceOptions, ITunDevice>? deviceFactory = null,
-        string ruleText = RejectAllRules,
-        int logCapacity = TunnelHostOptions.DefaultLogCapacity)
-    {
-        return new TunnelHostOptions
-        {
-            InterfaceName = "tsubasa0",
-            TunnelAddress = IPAddress.Parse("10.111.222.1"),
-            PrefixLength = 30,
-            Mtu = 1400,
-            DnsServers = [DnsPrimary],
-            RelayBypassAddresses = [RelayAddress],
-            RuleText = ruleText,
-            Platform = platform,
-            DeviceFactory = deviceFactory ?? (static _ => new FakeTunDevice()),
-            JournalPath = journalPath,
-            LogCapacity = logCapacity,
-        };
-    }
-}
-
-internal sealed class FakeTunDevice : ITunDevice
-{
-    private readonly TestTrace? _trace;
-    private readonly string _name;
-    private readonly bool _exitImmediately;
-    private int _disposeCount;
-
-    public FakeTunDevice(TestTrace? trace = null, string name = "device", bool exitImmediately = false)
-    {
-        _trace = trace;
-        _name = name;
-        _exitImmediately = exitImmediately;
-    }
-
-    public TaskCompletionSource<bool> ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public int DisposeCount => Volatile.Read(ref _disposeCount);
-    public bool ThrowOnDispose { get; set; }
-    public string? InterfaceName { get; init; }
-
-    public async ValueTask<int> ReadPacketAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-    {
-        ReadStarted.TrySetResult(true);
-        _trace?.Add(_name + ".read");
-        if (_exitImmediately)
-            return 0;
-        try
-        {
-            await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
-        catch (OperationCanceledException)
-        {
-            _trace?.Add(_name + ".readCancelled");
-            throw;
-        }
-    }
-
-    public ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default) =>
-        ValueTask.CompletedTask;
-
-    public ValueTask DisposeAsync()
-    {
-        Interlocked.Increment(ref _disposeCount);
-        _trace?.Add(_name + ".dispose");
-        return ThrowOnDispose ? ValueTask.FromException(new IOException("device close failed")) : ValueTask.CompletedTask;
-    }
+            PlatformId = platformId,
+            InterfaceName = request.InterfaceName,
+            OriginalState = JsonDocument.Parse("{\"marker\":\"" + marker + "\"}").RootElement.Clone(),
+        },
+    };
 }
 
 internal sealed class FakeTunnelPlatform : ITunnelPlatform
