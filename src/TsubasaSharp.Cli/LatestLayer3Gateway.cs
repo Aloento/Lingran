@@ -40,6 +40,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private readonly Channel<ServerDatagram> _queue;
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<(uint SessionId, IPAddress Source), GatewayReturnPath> _returnPaths = new();
+    private readonly object _ownershipGate = new();
+    private readonly Dictionary<uint, long> _sessionOrder = new();
+    private readonly Dictionary<uint, ServerSessionInfo> _sessionSnapshots = new();
+    private readonly Dictionary<IPAddress, uint> _sourceOwners = new();
+    private long _nextSessionOrder;
     private Task? _worker;
     private int _started;
     private int _disposed;
@@ -84,6 +89,9 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             AllowSynchronousContinuations = false,
         });
         _server.DatagramReceived += OnDatagramReceived;
+        _server.SessionOpened += OnSessionChanged;
+        _server.SessionUpdated += OnSessionChanged;
+        _server.SessionClosed += OnSessionClosed;
     }
 
     /// <summary>The bound UDP listener, including the assigned ephemeral port when one was requested.</summary>
@@ -128,6 +136,58 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     {
         if (Volatile.Read(ref _disposed) != 0) return;
         if (!_queue.Writer.TryWrite(datagram)) Interlocked.Increment(ref _queueDropped);
+    }
+
+    private void OnSessionChanged(ServerSessionInfo session)
+    {
+        lock (_ownershipGate)
+        {
+            if (!_sessionOrder.ContainsKey(session.SessionId)) _sessionOrder.Add(session.SessionId, _nextSessionOrder++);
+            _sessionSnapshots[session.SessionId] = session;
+            ReconcileOwnersLocked();
+        }
+    }
+
+    private void OnSessionClosed(SessionEnded session)
+    {
+        lock (_ownershipGate)
+        {
+            _sessionSnapshots.Remove(session.SessionId);
+            _sessionOrder.Remove(session.SessionId);
+            ReconcileOwnersLocked();
+        }
+    }
+
+    private void ReconcileOwnersLocked()
+    {
+        var declared = new Dictionary<IPAddress, List<uint>>();
+        foreach (ServerSessionInfo session in _sessionSnapshots.Values)
+        {
+            if (!session.IsEstablished) continue;
+            foreach (InnerPrefix prefix in session.ClientPrefixes)
+            {
+                if (!prefix.IsHostRoute) continue;
+                if (!declared.TryGetValue(prefix.Address, out List<uint>? sessions))
+                {
+                    sessions = new List<uint>();
+                    declared.Add(prefix.Address, sessions);
+                }
+                sessions.Add(session.SessionId);
+            }
+        }
+        foreach ((IPAddress address, uint owner) in _sourceOwners.ToArray())
+        {
+            if (!declared.TryGetValue(address, out List<uint>? sessions) || !sessions.Contains(owner))
+                _sourceOwners.Remove(address);
+        }
+        foreach ((IPAddress address, List<uint> sessions) in declared)
+        {
+            if (_sourceOwners.ContainsKey(address)) continue;
+            uint earliest = sessions[0];
+            for (int index = 1; index < sessions.Count; index++)
+                if (_sessionOrder[sessions[index]] < _sessionOrder[earliest]) earliest = sessions[index];
+            _sourceOwners.Add(address, earliest);
+        }
     }
 
     private async Task WorkerAsync()
@@ -183,7 +243,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             return;
         }
 
-        SourceOwnership ownership = ClassifySource(sessions, delivery.SessionId, parsed.Source);
+        SourceOwnership ownership = ClassifySource(delivery.SessionId, parsed.Source);
         if (ownership == SourceOwnership.Unowned) { Interlocked.Increment(ref _unauthorizedSources); Interlocked.Increment(ref _dropped); return; }
         if (ownership == SourceOwnership.Conflict) { Interlocked.Increment(ref _ownershipConflicts); return; }
 
@@ -239,24 +299,13 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         }
     }
 
-    private static SourceOwnership ClassifySource(IReadOnlyList<ServerSessionInfo> sessions, uint sendingSession, IPAddress source)
+    private SourceOwnership ClassifySource(uint sendingSession, IPAddress source)
     {
-        uint? owner = null;
-        foreach (ServerSessionInfo session in sessions.OrderBy(item => item.SessionId))
+        lock (_ownershipGate)
         {
-            if (!session.IsEstablished) continue;
-            foreach (InnerPrefix prefix in session.ClientPrefixes)
-            {
-                // Declarations from the latest client are host routes. A wider declaration is not
-                // treated as ownership of an unbounded range by the gateway.
-                if (!prefix.IsHostRoute || !prefix.Address.Equals(source)) continue;
-                if (owner is null) owner = session.SessionId;
-                break;
-            }
-            if (owner is not null) break;
+            if (!_sourceOwners.TryGetValue(source, out uint owner)) return SourceOwnership.Unowned;
+            return owner == sendingSession ? SourceOwnership.Owned : SourceOwnership.Conflict;
         }
-        if (owner is null) return SourceOwnership.Unowned;
-        return owner.Value == sendingSession ? SourceOwnership.Owned : SourceOwnership.Conflict;
     }
 
     private bool IsAllowedDestination(IPAddress destination)
@@ -284,13 +333,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 
     private bool IsCurrentOwner(uint sessionId, IPAddress source)
     {
-        foreach (ServerSessionInfo session in _server.Sessions)
+        lock (_ownershipGate)
         {
-            if (!session.IsEstablished || session.SessionId != sessionId) continue;
-            foreach (InnerPrefix prefix in session.ClientPrefixes)
-                if (prefix.IsHostRoute && prefix.Address.Equals(source)) return true;
+            return _sourceOwners.TryGetValue(source, out uint owner) && owner == sessionId &&
+                _sessionSnapshots.TryGetValue(sessionId, out ServerSessionInfo? session) && session.IsEstablished;
         }
-        return false;
     }
 
     private async ValueTask<bool> TrySendAsync(GatewayReturnPath path, ReadOnlyMemory<byte> packet, CancellationToken cancellationToken)
@@ -317,6 +364,9 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _server.DatagramReceived -= OnDatagramReceived;
+        _server.SessionOpened -= OnSessionChanged;
+        _server.SessionUpdated -= OnSessionChanged;
+        _server.SessionClosed -= OnSessionClosed;
         _cts.Cancel();
         _queue.Writer.TryComplete();
         Task? worker = _worker;

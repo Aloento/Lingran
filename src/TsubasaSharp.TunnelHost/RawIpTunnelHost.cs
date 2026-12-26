@@ -428,6 +428,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     private TunnelPlatformRequest BuildRequest(bool blockIpv6)
     {
         bool block = blockIpv6 || _options.Ipv6Policy == TunnelIpv6Policy.Off;
+        IPAddress[] bypass = EffectiveBypassAddresses();
         TunnelPlatformRequest request = new()
         {
             InterfaceName = _options.InterfaceName,
@@ -439,12 +440,30 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             Ipv6PrefixLength = _options.Ipv6PrefixLength,
             Mtu = _options.Mtu,
             DnsServers = block ? _options.DnsServers.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : _options.DnsServers.ToArray(),
-            BypassAddresses = block ? _options.BypassAddresses.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : _options.BypassAddresses.ToArray(),
+            BypassAddresses = block ? bypass.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : bypass,
             LinuxDnsBackend = _options.LinuxDnsBackend,
         };
         if (block) request = BuildBlockedRequest(request);
         TunnelHostValidation.ValidatePlatformRequest(request);
         return request;
+    }
+
+    private IPAddress[] EffectiveBypassAddresses()
+    {
+        if (_options.BypassAddresses.Count == 0) return [];
+        var result = new List<IPAddress>(_options.BypassAddresses.Count);
+        foreach (IPAddress address in _options.BypassAddresses)
+        {
+            // Loopback traffic never traverses the TUN, so it needs no captured bypass route and
+            // platform ownership requests reject loopback and link-local bypass addresses.
+            if (IPAddress.IsLoopback(address) || address.IsIPv6LinkLocal) continue;
+            if (address.AddressFamily == AddressFamily.InterNetwork &&
+                address.GetAddressBytes() is [169, 254, ..]) continue;
+            if (address.AddressFamily == AddressFamily.InterNetworkV6 &&
+                address.GetAddressBytes() is [0xFE, var second, ..] && (second & 0xC0) == 0xC0) continue;
+            result.Add(address);
+        }
+        return result.ToArray();
     }
 
     private static TunnelPlatformRequest BuildBlockedRequest(TunnelPlatformRequest request) => request with
