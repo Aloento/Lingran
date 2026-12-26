@@ -1311,6 +1311,7 @@ internal static class StreamRelayRuntime
                 CliLog.Info("relay", $"stream id={channel.Id} rejected udp: target without CapDatagram");
                 return;
             }
+            CliLog.Info("relay", $"stream id={channel.Id} accepted target=udp:{targetHost}:{targetPort}");
             await UpstreamDatagramRelay.RunAsync(channel, targetHost, targetPort, _upstream!.MaxDatagramSize, ct).ConfigureAwait(false);
         }
 
