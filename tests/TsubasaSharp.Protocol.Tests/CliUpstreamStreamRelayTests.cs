@@ -23,13 +23,7 @@ public sealed class CliUpstreamStreamRelayTests
     [Fact]
     public async Task UpstreamClientNegotiatesCapStreamAndRoundTripsThroughRelay()
     {
-        await RoundTripThroughRelayAsync(useUpstreamStreams: true);
-    }
-
-    [Fact]
-    public async Task DefaultClientStillNegotiatesTsmAndRoundTripsThroughTheSameRelay()
-    {
-        await RoundTripThroughRelayAsync(useUpstreamStreams: false);
+        await RoundTripThroughRelayAsync();
     }
 
     [Fact]
@@ -58,15 +52,14 @@ public sealed class CliUpstreamStreamRelayTests
             });
             string? Environment(string name) => name == environmentName ? SamplePassword : null;
             RunOptions options = CommandLine.Parse(new[] { "socks5", "--profile", profilePath }, Environment);
-            Assert.True(options.UpstreamStreams);
             Assert.True(new ProfileStore(profilePath).Load().UpstreamStreams);
 
-            // Profiles written before the option existed omit the property and keep selecting TSMS/1.
+            // Legacy profile flags are inert: both explicit true and omitted fields select public upstream streams.
             JsonObject document = JsonNode.Parse(File.ReadAllText(profilePath))!.AsObject();
             JsonObject legacyJson = document["profile"]!.AsObject();
             Assert.True(legacyJson.Remove("upstreamStreams"));
             File.WriteAllText(profilePath, document.ToJsonString());
-            Assert.False(CommandLine.Parse(new[] { "socks5", "--profile", profilePath }, Environment).UpstreamStreams);
+            Assert.Equal("socks5", CommandLine.Parse(new[] { "socks5", "--profile", profilePath }, Environment).Command);
 
             int relayPort = GetFreeTcpPort();
             int proxyPort = GetFreeTcpPort();
@@ -77,7 +70,7 @@ public sealed class CliUpstreamStreamRelayTests
                 new IPEndPoint(IPAddress.Loopback, relayPort), psk, relayCts.Token, transport: CarrierSelectionMode.Udp));
             Task<int> proxyTask = Task.Run(() => StreamRelayRuntime.RunSocks5Async(
                 new IPEndPoint(IPAddress.Loopback, proxyPort), new IPEndPoint(IPAddress.Loopback, relayPort), psk,
-                proxyCts.Token, carrier: CarrierSelectionMode.Udp, useUpstreamStreams: true));
+                proxyCts.Token, carrier: CarrierSelectionMode.Udp));
             await using var echo = new EchoServer();
             try
             {
@@ -104,7 +97,7 @@ public sealed class CliUpstreamStreamRelayTests
         }
     }
 
-    private static async Task RoundTripThroughRelayAsync(bool useUpstreamStreams)
+    private static async Task RoundTripThroughRelayAsync()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         CancellationToken ct = timeout.Token;
@@ -117,34 +110,20 @@ public sealed class CliUpstreamStreamRelayTests
         RelayStreamClient? client = null;
         try
         {
-            client = await ConnectWithRetryAsync(relayTask, relayPort, psk, useUpstreamStreams, ct);
-            Assert.Equal(useUpstreamStreams, client.UsesUpstreamStreams);
-            if (useUpstreamStreams)
-            {
-                Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapStream);
-                Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapTsm);
-                await Assert.ThrowsAsync<InvalidOperationException>(() => client.OpenTcpAsync("127.0.0.1", echo.Port, ct).AsTask());
-            }
-            else
-            {
-                Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapTsm);
-                Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapStream);
-            }
+            client = await ConnectWithRetryAsync(relayTask, relayPort, psk, ct);
+            Assert.True(client.UsesUpstreamStreams);
+            Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapStream);
+            Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapDatagram);
+            Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapTsm);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.OpenTcpAsync("127.0.0.1", echo.Port, ct).AsTask());
 
             byte[] payload = new byte[262_144];
             new Random(42).NextBytes(payload);
             await using (Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, ct))
             {
                 await stream.WriteAsync(payload, ct);
-                if (useUpstreamStreams)
-                {
-                    var upstream = Assert.IsType<StreamChannelStream>(stream);
-                    await upstream.CompleteWritesAsync(ct);
-                }
-                else
-                {
-                    await ((TsubasaSharp.Streams.MuxStream)stream).CompleteWritesAsync(ct);
-                }
+                var upstream = Assert.IsType<StreamChannelStream>(stream);
+                await upstream.CompleteWritesAsync(ct);
                 using var collected = new MemoryStream();
                 byte[] buffer = new byte[8192];
                 while (true)
@@ -168,16 +147,13 @@ public sealed class CliUpstreamStreamRelayTests
             }
 
             // The runtime's TCP connector path opens upstream streams through the same session adapter.
-            if (useUpstreamStreams)
-            {
-                await using var connector = new RelayProxyTcpConnector(new RelayStreamClientSession(client));
-                await using Stream viaConnector = await connector.OpenTcpAsync("127.0.0.1", echo.Port, ct);
-                byte[] connectorPayload = "tun runtime upstream connector"u8.ToArray();
-                await viaConnector.WriteAsync(connectorPayload, ct);
-                byte[] connectorAnswer = new byte[connectorPayload.Length];
-                await viaConnector.ReadExactlyAsync(connectorAnswer, ct);
-                Assert.Equal(connectorPayload, connectorAnswer);
-            }
+            await using var connector = new RelayProxyTcpConnector(new RelayStreamClientSession(client));
+            await using Stream viaConnector = await connector.OpenTcpAsync("127.0.0.1", echo.Port, ct);
+            byte[] connectorPayload = "tun runtime upstream connector"u8.ToArray();
+            await viaConnector.WriteAsync(connectorPayload, ct);
+            byte[] connectorAnswer = new byte[connectorPayload.Length];
+            await viaConnector.ReadExactlyAsync(connectorAnswer, ct);
+            Assert.Equal(connectorPayload, connectorAnswer);
         }
         finally
         {
@@ -235,7 +211,7 @@ public sealed class CliUpstreamStreamRelayTests
         }
     }
 
-    private static async Task<RelayStreamClient> ConnectWithRetryAsync(Task<int> relayTask, int relayPort, byte[] psk, bool useUpstreamStreams, CancellationToken ct)
+    private static async Task<RelayStreamClient> ConnectWithRetryAsync(Task<int> relayTask, int relayPort, byte[] psk, CancellationToken ct)
     {
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
         Exception? last = null;
@@ -251,7 +227,6 @@ public sealed class CliUpstreamStreamRelayTests
                     psk,
                     options: new RelayStreamClientOptions
                     {
-                        UseUpstreamStreams = useUpstreamStreams,
                         Carrier = CarrierSelectionMode.Udp,
                         HandshakeTimeout = TimeSpan.FromSeconds(3),
                     },
