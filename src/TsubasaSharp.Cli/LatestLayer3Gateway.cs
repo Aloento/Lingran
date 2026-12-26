@@ -1,0 +1,382 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using TsubasaSharp.L3Vpn;
+using TsubasaSharp.Transport;
+using TsubasaSharp.Tun.Runtime;
+
+namespace TsubasaSharp.Cli;
+
+/// <summary>Point-in-time counters and transport totals for a running latest-only Layer 3 gateway.</summary>
+internal sealed record LatestLayer3GatewayStatistics(
+    long DatagramsReceived,
+    long Forwarded,
+    long EchoReplies,
+    long IcmpErrors,
+    long Dropped,
+    long Malformed,
+    long QueueDropped,
+    long SendFailures,
+    long ForwarderErrors,
+    long OwnershipConflicts,
+    long UnauthorizedSources,
+    int ActiveSessions,
+    TransportCounters Transport);
+
+/// <summary>
+/// Latest-only userspace Layer 3 gateway. UdpTransportServer authenticates raw-IP clients; this
+/// class enforces declared-address ownership, answers gateway-local ICMP echo, and hands allowed
+/// packets to the protocol-neutral IPv4/IPv6 TCP/UDP NAT forwarder. Replies are routed by the
+/// session that owns the destination source address of the original packet.
+/// </summary>
+internal sealed class LatestLayer3Gateway : IAsyncDisposable
+{
+    private const int QueueCapacity = 512;
+    private readonly UdpTransportServer _server;
+    private readonly L3VpnUserspaceForwarder _forwarder;
+    private readonly ServerGatewayConfigFile _config;
+    private readonly L3VpnCidr[] _allowedNetworks;
+    private readonly HashSet<IPAddress> _localAddresses;
+    private readonly Channel<ServerDatagram> _queue;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Dictionary<(uint SessionId, IPAddress Source), GatewayReturnPath> _returnPaths = new();
+    private Task? _worker;
+    private int _started;
+    private int _disposed;
+    private long _datagramsReceived;
+    private long _forwarded;
+    private long _echoReplies;
+    private long _icmpErrors;
+    private long _dropped;
+    private long _malformed;
+    private long _queueDropped;
+    private long _sendFailures;
+    private long _forwarderErrors;
+    private long _ownershipConflicts;
+    private long _unauthorizedSources;
+
+    /// <summary>Binds the UDP socket and prepares forwarding; call <see cref="StartAsync"/> to begin serving.</summary>
+    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, byte[] psk)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(psk);
+        ArgumentNullException.ThrowIfNull(listenEndPoint);
+        _config = config.Gateway;
+        L3VpnUserspaceForwarderOptions forwarderOptions = _config.ToForwarderOptions();
+        _allowedNetworks = forwarderOptions.AllowedNetworks.ToArray();
+        _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
+        TransportOptions transportOptions = config.ToTransportOptions(psk);
+        _server = new UdpTransportServer(listenEndPoint, transportOptions);
+        try
+        {
+            _forwarder = new L3VpnUserspaceForwarder(forwarderOptions);
+        }
+        catch
+        {
+            _server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            throw;
+        }
+        _queue = Channel.CreateBounded<ServerDatagram>(new BoundedChannelOptions(QueueCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.DropWrite,
+            AllowSynchronousContinuations = false,
+        });
+        _server.DatagramReceived += OnDatagramReceived;
+    }
+
+    /// <summary>The bound UDP listener, including the assigned ephemeral port when one was requested.</summary>
+    public IPEndPoint LocalEndPoint => _server.LocalEndPoint;
+    public int ActiveSessionCount => _server.ActiveSessionCount;
+    public IReadOnlyList<ServerSessionInfo> Sessions => _server.Sessions;
+
+    /// <summary>Starts the transport receive loops and the single ordered forwarding worker.</summary>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("gateway already started");
+        try
+        {
+            await _server.StartAsync(cancellationToken).ConfigureAwait(false);
+            _worker = Task.Run(WorkerAsync, CancellationToken.None);
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _started, 0);
+            throw;
+        }
+    }
+
+    /// <summary>Returns a consistent snapshot of gateway and transport counters.</summary>
+    public LatestLayer3GatewayStatistics GetStatistics() => new(
+        Interlocked.Read(ref _datagramsReceived),
+        Interlocked.Read(ref _forwarded),
+        Interlocked.Read(ref _echoReplies),
+        Interlocked.Read(ref _icmpErrors),
+        Interlocked.Read(ref _dropped),
+        Interlocked.Read(ref _malformed),
+        Interlocked.Read(ref _queueDropped),
+        Interlocked.Read(ref _sendFailures),
+        Interlocked.Read(ref _forwarderErrors),
+        Interlocked.Read(ref _ownershipConflicts),
+        Interlocked.Read(ref _unauthorizedSources),
+        _server.ActiveSessionCount,
+        _server.Statistics);
+
+    private void OnDatagramReceived(ServerDatagram datagram)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (!_queue.Writer.TryWrite(datagram)) Interlocked.Increment(ref _queueDropped);
+    }
+
+    private async Task WorkerAsync()
+    {
+        CancellationToken cancellationToken = _cts.Token;
+        try
+        {
+            await foreach (ServerDatagram datagram in _queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                try
+                {
+                    await ProcessDatagramAsync(datagram, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception)
+                {
+                    Interlocked.Increment(ref _forwarderErrors);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task ProcessDatagramAsync(ServerDatagram delivery, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _datagramsReceived);
+        IReadOnlyList<ServerSessionInfo> sessions = _server.Sessions;
+        ServerSessionInfo? sender = null;
+        foreach (ServerSessionInfo candidate in sessions)
+            if (candidate.SessionId == delivery.SessionId) { sender = candidate; break; }
+        if (sender is null || !sender.IsEstablished) { Interlocked.Increment(ref _dropped); return; }
+
+        byte[] packet = delivery.Datagram.Payload;
+        if (packet.Length == 0 || packet.Length > _config.MaxPacketBytes ||
+            !L3VpnPacketCodec.TryParse(packet, out L3VpnPacket parsed, out _))
+        {
+            Interlocked.Increment(ref _malformed);
+            return;
+        }
+        if (parsed.AddressFamily == AddressFamily.InterNetworkV6 && !_config.EnableIpv6)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        if (!parsed.Source.Equals(delivery.Datagram.Source) || !parsed.Destination.Equals(delivery.Datagram.Destination))
+        {
+            Interlocked.Increment(ref _malformed);
+            return;
+        }
+
+        SourceOwnership ownership = ClassifySource(sessions, delivery.SessionId, parsed.Source);
+        if (ownership == SourceOwnership.Unowned) { Interlocked.Increment(ref _unauthorizedSources); Interlocked.Increment(ref _dropped); return; }
+        if (ownership == SourceOwnership.Conflict) { Interlocked.Increment(ref _ownershipConflicts); return; }
+
+        if (!L3VpnPacketCodec.IsUnicast(parsed.Destination) || !IsAllowedDestination(parsed.Destination))
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+
+        GatewayReturnPath returnPath = GetReturnPath(delivery.SessionId, parsed.Source);
+        if (_localAddresses.Contains(parsed.Destination) && parsed.IsIcmpEchoRequest)
+        {
+            if (L3VpnPacketCodec.TryCreateIcmpEchoReply(packet, out byte[] reply))
+            {
+                bool sent = await TrySendAsync(returnPath, reply, cancellationToken).ConfigureAwait(false);
+                if (sent) Interlocked.Increment(ref _echoReplies);
+            }
+            else
+            {
+                Interlocked.Increment(ref _dropped);
+            }
+            return;
+        }
+
+        byte[]? forwarded = null;
+        if (parsed.HopLimit <= 1 || !L3VpnPacketCodec.TryDecrementHopLimit(packet, out forwarded))
+        {
+            if (parsed.HopLimit <= 1 && !L3VpnPacketCodec.IsIcmpError(packet, parsed) &&
+                L3VpnPacketCodec.TryCreateIcmpError(packet, L3VpnIcmpErrorKind.TimeExceeded, out byte[] timeExceeded))
+            {
+                if (await TrySendAsync(returnPath, timeExceeded, cancellationToken).ConfigureAwait(false))
+                    Interlocked.Increment(ref _icmpErrors);
+            }
+            else
+            {
+                Interlocked.Increment(ref _dropped);
+            }
+            return;
+        }
+
+        Interlocked.Increment(ref _forwarded);
+        try
+        {
+            await _forwarder.ForwardAsync(forwarded, returnPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _forwarderErrors);
+        }
+    }
+
+    private static SourceOwnership ClassifySource(IReadOnlyList<ServerSessionInfo> sessions, uint sendingSession, IPAddress source)
+    {
+        uint? owner = null;
+        foreach (ServerSessionInfo session in sessions.OrderBy(item => item.SessionId))
+        {
+            if (!session.IsEstablished) continue;
+            foreach (InnerPrefix prefix in session.ClientPrefixes)
+            {
+                // Declarations from the latest client are host routes. A wider declaration is not
+                // treated as ownership of an unbounded range by the gateway.
+                if (!prefix.IsHostRoute || !prefix.Address.Equals(source)) continue;
+                if (owner is null) owner = session.SessionId;
+                break;
+            }
+            if (owner is not null) break;
+        }
+        if (owner is null) return SourceOwnership.Unowned;
+        return owner.Value == sendingSession ? SourceOwnership.Owned : SourceOwnership.Conflict;
+    }
+
+    private bool IsAllowedDestination(IPAddress destination)
+    {
+        foreach (L3VpnCidr network in _allowedNetworks)
+            if (network.Contains(destination)) return true;
+        return false;
+    }
+
+    private GatewayReturnPath GetReturnPath(uint sessionId, IPAddress source)
+    {
+        (uint SessionId, IPAddress Source) key = (sessionId, source);
+        if (!_returnPaths.TryGetValue(key, out GatewayReturnPath? path))
+        {
+            uint id = sessionId;
+            IPAddress ownedSource = source;
+            Func<ReadOnlyMemory<byte>, Task> send = packet => _server.SendAsync(id, packet);
+            path = source.AddressFamily == AddressFamily.InterNetwork
+                ? new GatewayReturnPath(source, null, () => IsCurrentOwner(id, ownedSource), send)
+                : new GatewayReturnPath(IPAddress.Any, source, () => IsCurrentOwner(id, ownedSource), send);
+            _returnPaths.Add(key, path);
+        }
+        return path;
+    }
+
+    private bool IsCurrentOwner(uint sessionId, IPAddress source)
+    {
+        foreach (ServerSessionInfo session in _server.Sessions)
+        {
+            if (!session.IsEstablished || session.SessionId != sessionId) continue;
+            foreach (InnerPrefix prefix in session.ClientPrefixes)
+                if (prefix.IsHostRoute && prefix.Address.Equals(source)) return true;
+        }
+        return false;
+    }
+
+    private async ValueTask<bool> TrySendAsync(GatewayReturnPath path, ReadOnlyMemory<byte> packet, CancellationToken cancellationToken)
+    {
+        try
+        {
+            bool sent = await path.TrySendPacketAsync(packet, cancellationToken).ConfigureAwait(false);
+            if (!sent) Interlocked.Increment(ref _sendFailures);
+            return sent;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _sendFailures);
+            return false;
+        }
+    }
+
+    /// <summary>Stops forwarding, then releases the transport socket and forwarder resources.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _server.DatagramReceived -= OnDatagramReceived;
+        _cts.Cancel();
+        _queue.Writer.TryComplete();
+        Task? worker = _worker;
+        if (worker is not null)
+        {
+            try
+            {
+                await worker.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
+        await _forwarder.DisposeAsync().ConfigureAwait(false);
+        await _server.DisposeAsync().ConfigureAwait(false);
+        _cts.Dispose();
+    }
+
+    private enum SourceOwnership
+    {
+        Unowned,
+        Owned,
+        Conflict,
+    }
+
+    private sealed class GatewayReturnPath : IL3VpnReturnPath
+    {
+        private readonly Func<bool> _isAccepting;
+        private readonly Func<ReadOnlyMemory<byte>, Task> _send;
+
+        public GatewayReturnPath(IPAddress ipv4Address, IPAddress? ipv6Address,
+            Func<bool> isAccepting, Func<ReadOnlyMemory<byte>, Task> send)
+        {
+            IPv4Address = ipv4Address;
+            IPv6Address = ipv6Address;
+            _isAccepting = isAccepting;
+            _send = send;
+        }
+
+        public IPAddress IPv4Address { get; }
+        public IPAddress? IPv6Address { get; }
+        public bool IsAccepting => _isAccepting();
+
+        public async ValueTask<bool> TrySendPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+        {
+            if (!IsAccepting) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await _send(packet).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+    }
+}
