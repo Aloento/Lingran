@@ -406,11 +406,10 @@ public sealed class StreamConnection
     /// </summary>
     private bool UsesDeferredSettlementLocked()
     {
-        if (_options.PathProvider is null || !_reads312) return false;
-        int active = 0;
-        foreach (StreamLane lane in _lanes)
-            if (lane.EffectiveAvailable && ++active >= 2) return true;
-        return false;
+        // Once two paths have actually been offered, keep the receiver's common cursor
+        // deferred through a temporary outage of one of them. Dropping the deferral while
+        // one path is unavailable would misread its in-flight packets as lost.
+        return _options.PathProvider is not null && _reads312 && _lanes.Count >= 2;
     }
 
     /// <summary>
