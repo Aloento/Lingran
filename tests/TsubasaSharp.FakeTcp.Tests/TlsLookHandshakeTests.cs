@@ -290,6 +290,65 @@ public sealed class TlsLookHandshakeTests
     }
 
     [Fact]
+    public void ReturningTickets_FollowSiteSizes_AndFirstVisitOffersNoPreSharedKey()
+    {
+        byte[] psk = FixedPsk(61);
+        ManualTimeProvider time = new();
+        Assert.Equal(192, TlsLookTickets.GivenBeforeTicketLength("example.test"));
+        Assert.Equal(393 + "google.com".Length, TlsLookTickets.GivenBeforeTicketLength("google.com"));
+        Assert.Equal(393 + "www.youtube.com".Length, TlsLookTickets.GivenBeforeTicketLength("www.youtube.com"));
+        Assert.Equal(192, TlsLookTickets.GivenBeforeTicketLength("notgoogle.com"));
+        TlsLookClientHandshake first = new(psk, "www.google.com", new TlsLookClientOptions { TimeProvider = time });
+        byte[] firstRecord = WholeHello(first);
+        Assert.True(TlsLookWire.TryCutRecord(firstRecord, out byte firstType, out ReadOnlySpan<byte> firstBody, out _));
+        Assert.Equal(TlsLookWire.ContentTypeHandshake, firstType);
+        Assert.True(TlsLookWire.TryParseClientHello(firstBody, out TlsLookClientHello? firstHello));
+        Assert.NotNull(firstHello);
+        Assert.Null(TlsLookWire.ExtensionData(firstHello, TlsLookWire.ExtensionPreSharedKey));
+        TlsLookClientHandshake returning = new(psk, "www.google.com", new TlsLookClientOptions { TimeProvider = time, Returns = true });
+        byte[] record = WholeHello(returning);
+        Assert.True(TlsLookWire.TryCutRecord(record, out byte type, out ReadOnlySpan<byte> body, out _));
+        Assert.Equal(TlsLookWire.ContentTypeHandshake, type);
+        Assert.True(TlsLookWire.TryParseClientHello(body, out TlsLookClientHello? hello));
+        Assert.NotNull(hello);
+        byte[]? pskData = TlsLookWire.ExtensionData(hello, TlsLookWire.ExtensionPreSharedKey);
+        Assert.NotNull(pskData);
+        int expectedTicket = 393 + "www.google.com".Length;
+        Assert.Equal(expectedTicket + 43, pskData.Length);
+        Assert.Equal(expectedTicket, (pskData[2] << 8) | pskData[3]);
+        Assert.Equal(TlsLookWire.ExtensionPreSharedKey, hello.Extensions[^1].Type);
+        TlsLookServer server = NewServer(psk, time);
+        TlsLookServerResult accepted = server.AcceptClientHello(record);
+        Assert.Equal(TlsLookServerVerdict.Answered, accepted.Verdict);
+        Assert.Single(accepted.Answer!.Segments);
+        TlsLookClientResult received = returning.Receive(accepted.Answer.Segments[0]);
+        Assert.Equal(TlsLookClientVerdict.Completed, received.Verdict);
+        Assert.NotNull(received.Session);
+        accepted.Answer.Session!.Dispose();
+        received.Session!.Dispose();
+    }
+
+    [Fact]
+    public void DirectPath_IsReported_AndClientGoneStaysFalse()
+    {
+        byte[] psk = FixedPsk(62);
+        ManualTimeProvider time = new();
+        TlsLookServer server = NewServer(psk, time);
+        TlsLookClientHandshake client = new(psk, "direct-path.test", new TlsLookClientOptions
+        {
+            TimeProvider = time,
+            Path = new TlsLookPathJoin(0x11223344, 7),
+        });
+        TlsLookServerResult accepted = server.AcceptClientHello(WholeHello(client));
+        Assert.Equal(TlsLookServerVerdict.Answered, accepted.Verdict);
+        Assert.Equal(new TlsLookPathJoin(0x11223344, 7), accepted.Answer!.Path);
+        TlsLookClientResult received = client.Receive(accepted.Answer.Segments[0]);
+        Assert.Equal(TlsLookClientVerdict.Completed, received.Verdict);
+        Assert.False(client.Gone);
+        accepted.Answer.Session!.Dispose();
+        received.Session!.Dispose();
+    }
+    [Fact]
     public void InvalidOptions_AreRejected()
     {
         Assert.Throws<ArgumentException>(() => new TlsLookClientHandshake(new byte[31], "x"));
