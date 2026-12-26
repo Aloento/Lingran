@@ -42,6 +42,8 @@ public static class StreamProtocol
     public const int MemberRoom = 1 + 2 + 3;
 
     public const int MaxTallyStripesNamed = 32;
+    /// <summary>All stripes a TALLY may name when the peer reads Cap310 extensions.</summary>
+    public const int MaxTallyStripesAll = 400;
     public const int StripeMax = 256;
     public const int StripeRepairsMax = 4 * StripeMax;
 

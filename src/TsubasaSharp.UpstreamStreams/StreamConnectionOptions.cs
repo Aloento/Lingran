@@ -19,13 +19,14 @@ public sealed class StreamConnectionOptions
 
     /// <summary>
     /// True when the peer negotiated Cap312 and reads the latest compact stream-layer forms:
-    /// LAST/MEMBER tails, LREPAIR, brief member/repair forms, and extended TALLY trail reports.
+    /// LAST/MEMBER tails, LREPAIR, brief member/repair forms, and WAYS trail reports.
     /// The caller derives this from the session's negotiated capabilities; it is not advertised here.
     /// </summary>
     public bool Reads312 { get; init; }
 
     /// <summary>
-    /// True when the peer reads the Cap310 report extensions (AGAIN). Cap312 implies this.
+    /// True when the peer reads the Cap310 report extensions: TALLY may name more than 32
+    /// stripes when there is room, and AGAIN follows each TALLY. Cap312 implies this.
     /// The caller derives this from the session's negotiated capabilities.
     /// </summary>
     public bool Reads310 { get; init; }

@@ -207,11 +207,16 @@ public sealed class StreamKatTests
     }
 
     [Fact]
-    public void TallyEncoder_RejectsCountsOutsideUpstreamBounds()
+    public void TallyEncoder_RejectsCountsOutsideUpstreamBoundsAndAllowsCap310Expansion()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new TallyFrame(10, 10, 10, new[] { new TallyStripe(5, false, 257, 0) }).Encode());
         Assert.Throws<ArgumentOutOfRangeException>(() => new TallyFrame(10, 10, 10, new[] { new TallyStripe(5, false, 1, 1025) }).Encode());
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TallyFrame(10, 10, 10, Enumerable.Range(1, 33).Select(n => TallyStripe.WholeStripe((ulong)n)).ToArray()).Encode());
+        TallyFrame expanded = new(33, 34, 34, Enumerable.Range(1, 33).Select(n => TallyStripe.WholeStripe((ulong)n)).ToArray());
+        Assert.Equal(33, Assert.IsType<TallyFrame>(StreamFrameCodec.Decode(expanded.Encode())).Stripes.Count);
+        TallyFrame all = new(400, 401, 401, Enumerable.Range(1, 400).Select(n => TallyStripe.WholeStripe((ulong)n)).ToArray());
+        Assert.Equal(400, Assert.IsType<TallyFrame>(StreamFrameCodec.Decode(all.Encode())).Stripes.Count);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TallyFrame(400, 401, 401,
+            Enumerable.Range(1, 401).Select(n => TallyStripe.WholeStripe((ulong)n)).ToArray()).Encode());
     }
 
     [Fact]
