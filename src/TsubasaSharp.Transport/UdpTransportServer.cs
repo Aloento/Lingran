@@ -32,6 +32,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public required DateTime OpenedAt { get; init; }
         public Dictionary<byte, IPEndPoint> PathRemotes { get; } = new();
         public Dictionary<byte, CarrierLink> PathCarriers { get; } = new();
+        public HashSet<byte> FakeTcpPaths { get; } = new();
         public bool LastEstablished { get; set; }
         public InnerPrefix[] LastReportedPrefixes { get; set; } = [];
     }
@@ -53,15 +54,17 @@ public sealed class UdpTransportServer : IAsyncDisposable
         private readonly Channel<byte[]> _outbound = Channel.CreateUnbounded<byte[]>(
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false });
         public readonly ITransportDatagramCarrier Carrier;
+        public readonly TransportCarrierKind Kind;
         public readonly Task SendTask;
         public uint? BoundSessionId;
         public byte? BoundPath;
         public bool Closed;
 
-        public CarrierLink(UdpTransportServer server, ITransportDatagramCarrier carrier)
+        public CarrierLink(UdpTransportServer server, ITransportDatagramCarrier carrier, TransportCarrierKind kind)
         {
             _server = server;
             Carrier = carrier;
+            Kind = kind;
             SendTask = carrier is UdpSocketDatagramCarrier ? Task.CompletedTask : RunSendLoopAsync();
         }
 
@@ -106,7 +109,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     }
 
     private readonly TransportOptions _options;
-    private readonly Socket _socket;
+    private readonly Socket? _socket;
+    private readonly IPEndPoint? _listenEndPoint;
     private readonly object _gate = new();
     private readonly Dictionary<uint, SessionEntry> _sessions = new();
     private readonly Dictionary<string, CachedHandshake> _handshakeCache = new();
@@ -125,6 +129,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
     /// <summary>Single-PSK server: the shared key of options.Psk serves all clients, with options.AllowedClientPrefixes as policy.</summary>
     public UdpTransportServer(IPEndPoint listenEndPoint, TransportOptions options)
         : this(listenEndPoint, options, CreateSingleKeyring(options), null) { }
+
+    /// <summary>Carrier-only single-PSK server: no UDP socket is opened; sessions arrive through AcceptCarrierAsync.</summary>
+    public UdpTransportServer(TransportOptions options)
+        : this(options, CreateSingleKeyring(options), null) { }
 
     private static TransportPeerKeyring CreateSingleKeyring(TransportOptions options)
     {
@@ -151,8 +159,30 @@ public sealed class UdpTransportServer : IAsyncDisposable
         _options = options;
         _keyring = keyring;
         _peerAdmission = peerAdmission;
-        _socket = new Socket(listenEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-        _socket.Bind(listenEndPoint);
+        _listenEndPoint = listenEndPoint;
+        if (options.UdpListenerEnabled)
+        {
+            _socket = new Socket(listenEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            try { _socket.Bind(listenEndPoint); }
+            catch { _socket.Dispose(); throw; }
+        }
+    }
+
+    /// <summary>
+    /// Strict carrier-only keyring server: no UDP primary socket is created or bound. External carriers
+    /// accepted with AcceptCarrierAsync carry path 0 and any further latest paths of each session.
+    /// </summary>
+    public UdpTransportServer(TransportOptions options, TransportPeerKeyring keyring,
+        Func<TransportPeer, TransportPeerAdmission>? peerAdmission = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(keyring);
+        options.Validate(requirePsk: false);
+        _options = options;
+        _keyring = keyring;
+        _peerAdmission = peerAdmission;
+        _listenEndPoint = null;
+        _socket = null;
     }
 
     /// <summary>Raised on a background thread for each validated, in-order raw-IP datagram that is not client-to-client routed.</summary>
@@ -168,7 +198,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
     /// <summary>Raised on a background thread when a session is removed after a fault, idle timeout, keyring update or local close.</summary>
     public event Action<SessionEnded>? SessionClosed;
 
-    public IPEndPoint LocalEndPoint => (IPEndPoint)_socket.LocalEndPoint!;
+    /// <summary>The bound UDP listener endpoint, or an unspecified zero address when this is a carrier-only server.</summary>
+    public IPEndPoint LocalEndPoint => _socket?.LocalEndPoint is IPEndPoint bound ? bound
+        : new IPEndPoint(_listenEndPoint?.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+    /// <summary>True when this server owns a bound UDP primary listener.</summary>
+    public bool UdpListenerEnabled => _socket != null;
     /// <summary>Configured MaxSessions admission limit; 0 means unbounded.</summary>
     public int MaxSessions => _options.MaxSessions;
     /// <summary>Number of sessions currently admitted (including sessions still finishing the PQ exchange).</summary>
@@ -227,6 +261,68 @@ public sealed class UdpTransportServer : IAsyncDisposable
         lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? entry.Session.GetActivePaths() : Array.Empty<byte>();
     }
 
+    /// <summary>Per-path statistics for one live session and path id, or null when unknown.</summary>
+    public TransportPathStatistics? GetPathStatistics(uint sessionId, byte path)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) return null;
+            foreach (TransportPathStatistics state in entry.Session.PathStatistics)
+                if (state.Path == path) return state;
+            return null;
+        }
+    }
+
+    /// <summary>Carrier kind of a live path: FakeTcp or Udp for carriers with metadata, null for a plain session path.</summary>
+    public TransportCarrierKind? GetCarrierKind(uint sessionId, byte path)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) return null;
+            if (entry.PathCarriers.TryGetValue(path, out CarrierLink? link)) return link.Kind;
+            return entry.PathRemotes.ContainsKey(path) ? TransportCarrierKind.Udp : null;
+        }
+    }
+
+    /// <summary>Enables a known path (carrier or UDP endpoint) of one live session for sending/probing.</summary>
+    public bool EnablePath(uint sessionId, byte path)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.PathCarriers.ContainsKey(path) && !entry.PathRemotes.ContainsKey(path))
+                throw new InvalidOperationException("session " + sessionId + " has no path " + path);
+            return entry.Session.EnablePath(path);
+        }
+    }
+
+    /// <summary>Locally disables a path until EnablePath is called; authenticated incoming packets do not undo this.</summary>
+    public bool DisablePath(uint sessionId, byte path)
+    {
+        if (path >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            return entry.Session.DisablePath(path);
+        }
+    }
+
+    /// <summary>Pins automatic server sends for one session to a live path; null restores measured scheduling.</summary>
+    public void SetPreferredPath(uint sessionId, byte? path)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (path is byte p && !entry.Session.IsActivePath(p)) throw new InvalidOperationException("latest session path " + p + " is not active");
+            entry.Session.SetPreferredPath(path);
+        }
+    }
+
+    public byte? PreferredPath(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? entry.Session.PreferredPath : null;
+    }
+
     public TransportCounters Statistics
     {
         get
@@ -248,10 +344,13 @@ public sealed class UdpTransportServer : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("server already started");
-            _socket.ReceiveTimeout = 250;
-            _receivePump = new BlockingDatagramPump("latest-udp-rx", ReceiveOnce, OnServerDatagram, 0, null, OnLoopFault);
+            if (_socket != null)
+            {
+                _socket.ReceiveTimeout = 250;
+                _receivePump = new BlockingDatagramPump("latest-udp-rx", ReceiveOnce, OnServerDatagram, 0, null, OnLoopFault);
+                _receivePump.Start();
+            }
             _tickPump = new BlockingDatagramPump("latest-udp-tick", null, null, 10, TickOnce, OnLoopFault);
-            _receivePump.Start();
             _tickPump.Start();
         }
         return Task.CompletedTask;
@@ -265,6 +364,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
     /// server is disposed. Sessions carried only by external carriers report RemoteEndPoint 0.0.0.0:0.
     /// </summary>
     public Task AcceptCarrierAsync(ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+        => AcceptCarrierAsync(carrier, KindOf(carrier), cancellationToken);
+
+    /// <summary>Accepts an external carrier with an explicit wire kind (FakeTcp marks its path apart from UDP paths).</summary>
+    public Task AcceptCarrierAsync(ITransportDatagramCarrier carrier, TransportCarrierKind kind, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(carrier);
         cancellationToken.ThrowIfCancellationRequested();
@@ -275,7 +378,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
             foreach (CarrierLink existing in _carriers)
                 if (ReferenceEquals(existing.Carrier, carrier)) throw new InvalidOperationException("carrier is already accepted by this server");
-            link = new CarrierLink(this, carrier);
+            link = new CarrierLink(this, carrier, kind);
             _carriers.Add(link);
         }
         try { link.Attach(); }
@@ -287,6 +390,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
         if (!carrier.IsOpen) HandleCarrierClosed(link, null);
         return Task.CompletedTask;
     }
+
+    private static TransportCarrierKind KindOf(ITransportDatagramCarrier carrier)
+        => carrier is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
 
     /// <summary>Sends one raw IPv4/IPv6 datagram to the client of the given session.</summary>
     public Task SendAsync(uint sessionId, ReadOnlyMemory<byte> rawIp, CancellationToken cancellationToken = default)
@@ -396,8 +502,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private int ReceiveOnce(Span<byte> buffer, out EndPoint remote)
     {
-        EndPoint endpoint = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
-        int received = _socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint);
+        Socket socket = _socket!;
+        EndPoint endpoint = new IPEndPoint(socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+        int received = socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint);
         remote = endpoint;
         return received;
     }
@@ -467,11 +574,13 @@ public sealed class UdpTransportServer : IAsyncDisposable
                     entry.PathRemotes[receivedPath] = remote;
                     if (entry.PathCarriers.Remove(receivedPath, out CarrierLink? displaced))
                     {
+                        entry.FakeTcpPaths.Remove(receivedPath);
                         displaced.Closed = true;
                         displaced.Complete();
                         _carriers.Remove(displaced);
                         retiredLinks ??= new List<CarrierLink>();
                         retiredLinks.Add(displaced);
+                        ApplyApartLocked(entry);
                     }
                     if (receivedPath == 0) entry.RemoteEndPoint = remote;
                 }
@@ -491,7 +600,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private void HandleInitLocked(byte[] datagram, IPEndPoint? remote, CarrierLink? carrier, DateTime now, ref List<ServerSessionInfo>? opened)
     {
         if (datagram.Length < HandshakeCodec.MinDatagram) return;
-        IPEndPoint replyRemote = remote ?? UnspecifiedRemote;
+        IPEndPoint replyRemote = remote ?? (carrier?.Carrier is ITransportCarrierInfo info && info.RemoteEndPoint is IPEndPoint carrierRemote
+            ? carrierRemote : UnspecifiedRemote);
         HandshakeInitMessage? hello = null;
         TransportPeer? credential = null;
         bool authFailed = false;
@@ -673,12 +783,30 @@ public sealed class UdpTransportServer : IAsyncDisposable
         if (entry.PathCarriers.TryGetValue(path, out CarrierLink? existing) && !ReferenceEquals(existing, link)) return false;
         if (link.BoundPath is byte oldPath && oldPath != path
             && entry.PathCarriers.TryGetValue(oldPath, out CarrierLink? oldLink) && ReferenceEquals(oldLink, link))
+        {
             entry.PathCarriers.Remove(oldPath);
+            entry.FakeTcpPaths.Remove(oldPath);
+        }
         link.BoundSessionId = entry.SessionId;
         link.BoundPath = path;
         entry.PathCarriers[path] = link;
         entry.PathRemotes.Remove(path);
+        if (link.Kind == TransportCarrierKind.FakeTcp) entry.FakeTcpPaths.Add(path);
+        else entry.FakeTcpPaths.Remove(path);
+        ApplyApartLocked(entry);
         return true;
+    }
+
+    private static void ApplyApartLocked(SessionEntry entry)
+    {
+        if (entry.FakeTcpPaths.Count == 1)
+        {
+            foreach (byte path in entry.FakeTcpPaths) entry.Session.SetApartPath(path);
+        }
+        else
+        {
+            entry.Session.ClearApartPath();
+        }
     }
 
     private void HandleCarrierClosed(CarrierLink link, Exception? error)
@@ -697,7 +825,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 if (link.BoundPath is byte path && entry.PathCarriers.TryGetValue(path, out CarrierLink? current) && ReferenceEquals(current, link))
                 {
                     entry.PathCarriers.Remove(path);
+                    entry.FakeTcpPaths.Remove(path);
                     entry.Session.DisablePath(path);
+                    ApplyApartLocked(entry);
                     if (entry.PathCarriers.Count == 0 && entry.PathRemotes.Count == 0)
                         entry.Session.Close("all session carriers closed" + (error != null ? ": " + error.Message : string.Empty));
                 }
@@ -852,6 +982,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 carrier.Send(wire);
                 continue;
             }
+            if (_socket == null) continue;
             if (!entry.PathRemotes.TryGetValue(path, out IPEndPoint? remote)) remote = entry.RemoteEndPoint;
             try { _socket.SendTo(wire, SocketFlags.None, remote); }
             catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
@@ -871,6 +1002,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private void SendToRemoteLocked(List<byte[]> wires, IPEndPoint remote)
     {
+        if (_socket == null) return;
         foreach (byte[] wire in wires)
         {
             try { _socket.SendTo(wire, SocketFlags.None, remote); }
@@ -928,7 +1060,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         receivePump?.Dispose();
         tickPump?.Dispose();
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
-        try { _socket.Dispose(); } catch (ObjectDisposedException) { }
+        try { _socket?.Dispose(); } catch (ObjectDisposedException) { }
         foreach (CarrierLink link in links) RetireCarrierLinkAsync(link).GetAwaiter().GetResult();
         _cts.Dispose();
         return ValueTask.CompletedTask;

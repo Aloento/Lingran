@@ -37,6 +37,12 @@ public sealed record TransportOptions
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan SessionIdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
+    /// <summary>
+    /// Server: bind the ordinary UDP primary listener. False makes a strict carrier-only server: no UDP socket is
+    /// opened, and accepted external carriers (for example fake-TCP flows) are the only way sessions arrive.
+    /// </summary>
+    public bool UdpListenerEnabled { get; init; } = true;
+
     /// <summary>Server: if set, a client may declare only host routes inside one of these prefixes.</summary>
     public IReadOnlyList<InnerPrefix>? AllowedClientPrefixes { get; init; }
     /// <summary>Server: require the source address of an app datagram to be one of the current declared addresses of its session.</summary>

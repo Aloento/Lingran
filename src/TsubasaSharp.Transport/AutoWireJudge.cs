@@ -1,4 +1,4 @@
-namespace TsubasaSharp.DatagramCarrier;
+namespace TsubasaSharp.Transport;
 
 /// <summary>Where the automatic carrier decision currently is.</summary>
 public enum AutoWirePhase

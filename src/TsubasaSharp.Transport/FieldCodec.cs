@@ -9,6 +9,7 @@ internal static class FieldTags
     public const byte Report = 0x01;
     public const byte Seen = 0x02;
     public const byte Fec = 0x10;
+    public const byte Carry = 0x12;
     public const byte Addrs4 = 0x14;
     public const byte Addrs6 = 0x15;
     public const byte Every = 0x17;

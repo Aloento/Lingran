@@ -1,4 +1,25 @@
+using System.Net;
+
 namespace TsubasaSharp.Transport;
+
+/// <summary>How a carrier reaches its peer. UDP is the ordinary path kind; FakeTcp is an unreliable carrier under TCP headers.</summary>
+public enum TransportCarrierKind
+{
+    Other,
+    Udp,
+    FakeTcp,
+}
+
+/// <summary>Optional endpoint and kind metadata a carrier may expose to its owning transport.</summary>
+public interface ITransportCarrierInfo
+{
+    /// <summary>The local endpoint of this carrier flow.</summary>
+    IPEndPoint LocalEndPoint { get; }
+    /// <summary>The peer endpoint of this carrier flow, when it has one.</summary>
+    IPEndPoint? RemoteEndPoint { get; }
+    /// <summary>The carrier's wire kind; the server uses FakeTcp to learn which path is apart from the UDP paths.</summary>
+    TransportCarrierKind Kind { get; }
+}
 
 /// <summary>
 /// A datagram carrier carries opaque latest-v2 session wire datagrams to one remote flow.

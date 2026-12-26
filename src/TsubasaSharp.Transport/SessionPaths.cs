@@ -33,6 +33,8 @@ internal sealed class SessionPathState
 
     public int Id;
     public bool Enabled;
+    /// <summary>Disabled explicitly by the owner; incoming authenticated packets must not silently re-enable it.</summary>
+    public bool OperatorDisabled;
     public bool Dead;
     public bool HasSent;
     public bool HasReceived;
@@ -110,17 +112,46 @@ internal sealed class SessionPaths
     private readonly SessionPathState[] _states = Enumerable.Range(0, PacketLayer.MaxPaths).Select(i => new SessionPathState(i)).ToArray();
     private readonly List<byte> _wanted = new();
     private int _cursor;
+    private int _apartPath = -1;
+    private bool _alone;
+    private int _preferredPath = -1;
 
     public SessionPaths() { _states[0].Enabled = true; }
 
     public SessionPathState this[int path] => _states[path];
     public bool IsEnabled(int path) => (uint)path < PacketLayer.MaxPaths && _states[path].Enabled;
+    public bool AnyEnabled
+    {
+        get
+        {
+            for (int i = 0; i < _states.Length; i++) if (_states[i].Enabled) return true;
+            return false;
+        }
+    }
+    public byte? PreferredPath => _preferredPath >= 0 ? (byte)_preferredPath : null;
+
+    public void SetPreferred(byte? path)
+    {
+        if (path is byte p && p >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        _preferredPath = path.HasValue ? path.Value : -1;
+    }
+
+    /// <summary>Marks one path as apart (for example fake-TCP under TCP headers). Alone selects it exclusively; otherwise it is excluded from the other paths.</summary>
+    public void SetApart(byte? path)
+    {
+        if (path is byte p && p >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        _apartPath = path.HasValue ? path.Value : -1;
+    }
+
+    public void SetAlone(bool alone) => _alone = alone;
 
     public bool Enable(byte path)
     {
         if (path >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
         SessionPathState state = _states[path];
-        if (state.Enabled) return false;
+        bool changed = !state.Enabled || state.OperatorDisabled;
+        if (!changed) return false;
+        state.OperatorDisabled = false;
         state.Enabled = true;
         state.Dead = false;
         state.ProbeOutstanding = false;
@@ -133,8 +164,9 @@ internal sealed class SessionPaths
     {
         if (path >= PacketLayer.MaxPaths) return false;
         SessionPathState state = _states[path];
-        if (!state.Enabled) return false;
+        if (!state.Enabled && state.OperatorDisabled) return false;
         state.Enabled = false;
+        state.OperatorDisabled = true;
         state.ProbeOutstanding = false;
         return true;
     }
@@ -149,7 +181,7 @@ internal sealed class SessionPaths
     public void NoteAuthenticated(byte path, DateTime now)
     {
         SessionPathState state = _states[path];
-        if (!state.Enabled) Enable(path);
+        if (!state.Enabled && !state.OperatorDisabled) Enable(path);
         state.Dead = false;
         state.ProbeOutstanding = false;
         state.LastReceiveAt = now;
@@ -251,10 +283,29 @@ internal sealed class SessionPaths
     /// <summary>Chooses the path for the next outgoing phase-1 datagram.</summary>
     public byte Pick(DateTime now)
     {
+        if (_preferredPath >= 0)
+        {
+            SessionPathState preferred = _states[_preferredPath];
+            if (preferred.Enabled && !preferred.Dead) return (byte)_preferredPath;
+        }
+        int apart = _apartPath;
+        if (apart >= 0)
+        {
+            SessionPathState separate = _states[apart];
+            bool separateUsable = separate.Enabled && !separate.Dead;
+            if (separateUsable)
+            {
+                bool otherLive = false;
+                for (int i = 0; i < _states.Length; i++)
+                    if (i != apart && _states[i].Enabled && !_states[i].Dead) { otherLive = true; break; }
+                if (_alone || !otherLive) return (byte)apart;
+            }
+        }
         int known = 0;
         double bestLoss = double.MaxValue;
         for (int i = 0; i < _states.Length; i++)
         {
+            if (i == apart) continue;
             SessionPathState state = _states[i];
             if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss) continue;
             known++;
@@ -266,6 +317,7 @@ internal sealed class SessionPaths
             double minRtt = double.MaxValue;
             for (int i = 0; i < _states.Length; i++)
             {
+                if (i == apart) continue;
                 SessionPathState state = _states[i];
                 if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss || state.Loss > lossLimit) continue;
                 if (state.RttMs < minRtt) minRtt = state.RttMs;
@@ -275,6 +327,7 @@ internal sealed class SessionPaths
             {
                 int candidate = (_cursor + i) % PacketLayer.MaxPaths;
                 SessionPathState state = _states[candidate];
+                if (candidate == apart) continue;
                 if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss) continue;
                 if (state.Loss > lossLimit || state.RttMs > rttLimit) continue;
                 _cursor = candidate;
@@ -284,14 +337,15 @@ internal sealed class SessionPaths
             {
                 int candidate = (_cursor + i) % PacketLayer.MaxPaths;
                 SessionPathState state = _states[candidate];
+                if (candidate == apart) continue;
                 if (!state.Enabled || state.Dead || !state.HasReport || !state.HasLoss) continue;
                 _cursor = candidate;
                 return (byte)candidate;
             }
         }
-        if (_states[0].Enabled && !_states[0].Dead) return 0;
+        if (apart != 0 && _states[0].Enabled && !_states[0].Dead) return 0;
         for (int i = 0; i < _states.Length; i++)
-            if (_states[i].Enabled && !_states[i].Dead) return (byte)i;
+            if (i != apart && _states[i].Enabled && !_states[i].Dead) return (byte)i;
         if (_states[0].Enabled) return 0;
         for (int i = 0; i < _states.Length; i++) if (_states[i].Enabled) return (byte)i;
         return 0;

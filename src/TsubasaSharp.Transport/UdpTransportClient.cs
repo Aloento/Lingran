@@ -6,8 +6,8 @@ using TsubasaSharp.Crypto;
 namespace TsubasaSharp.Transport;
 
 /// <summary>
-/// Real latest-only raw-IP session client. The primary carrier is ordinary UDP to the configured
-/// server; AddCarrierAsync/AddUdpPathAsync add further path endpoints to the same latest session.
+/// Real latest-only raw-IP session client. The primary path can be ordinary UDP or any explicit
+/// carrier (for example fake-TCP); AddCarrierAsync/AddUdpPathAsync add further path endpoints to the same latest session.
 /// StartAsync completes the v2 handshake and ML-KEM exchange before returning. DatagramReceived
 /// delivers validated, reordered inner IPv4/IPv6 datagrams; SendAsync sends DATA/FRAG frames.
 /// </summary>
@@ -43,13 +43,15 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     private readonly IPEndPoint _server;
     private readonly TransportOptions _options;
-    private readonly UdpSocketDatagramCarrier _primaryCarrier;
+    private readonly ITransportDatagramCarrier _primaryCarrier;
+    private readonly TransportCarrierKind _primaryCarrierKind;
     private readonly IPEndPoint _localEndPoint;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _established = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<byte, ClientCarrierPath> _carrierPaths = new();
+    private readonly Dictionary<byte, TransportCarrierKind> _carrierKinds = new();
     private ClientCarrierPath? _primaryPath;
     private byte[]? _clientPrivate;
     private byte[]? _clientPublic;
@@ -65,6 +67,11 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private int _started;
     private int _nextPath = 1;
     private bool _disposed;
+    private CarrierAutoWireController? _autoWire;
+    private DateTime _autoLastStepAt;
+    private bool _autoProbeWanted;
+    private ulong _autoDeliveredBytes;
+    private ulong _autoStreamBytes;
     private const long SkewSeconds = 120;
 
     public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options)
@@ -79,7 +86,33 @@ public sealed class UdpTransportClient : IAsyncDisposable
     /// if the callback throws, the socket is disposed and construction fails.
     /// </summary>
     public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options, Action<Socket>? configureSocket)
+        : this(CreateUdpCarrier(serverEndpoint, options, configureSocket), serverEndpoint, options, TransportCarrierKind.Udp)
     {
+    }
+
+    private static ITransportDatagramCarrier CreateUdpCarrier(IPEndPoint serverEndpoint, TransportOptions options, Action<Socket>? configureSocket)
+    {
+        ArgumentNullException.ThrowIfNull(serverEndpoint);
+        ArgumentNullException.ThrowIfNull(options);
+        if (serverEndpoint.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+            throw new ArgumentException("server endpoint must be IPv4 or IPv6", nameof(serverEndpoint));
+        options.Validate();
+        return new UdpSocketDatagramCarrier("udp-ipv4", serverEndpoint.AddressFamily, serverEndpoint, configureSocket);
+    }
+
+    /// <summary>
+    /// Creates a client whose path 0 is the supplied open carrier (for example a FakeTcpDatagramCarrier).
+    /// The client owns and disposes the carrier. No UDP socket is created or bound by the transport.
+    /// </summary>
+    public UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options)
+        : this(initialCarrier, serverEndpoint, options, initialCarrier is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other)
+    {
+    }
+
+    /// <summary>Explicit-primary-host constructor with a carrier kind for carriers that do not expose ITransportCarrierInfo.</summary>
+    public UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options, TransportCarrierKind initialCarrierKind)
+    {
+        ArgumentNullException.ThrowIfNull(initialCarrier);
         ArgumentNullException.ThrowIfNull(serverEndpoint);
         ArgumentNullException.ThrowIfNull(options);
         if (serverEndpoint.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
@@ -87,8 +120,11 @@ public sealed class UdpTransportClient : IAsyncDisposable
         options.Validate();
         _server = serverEndpoint;
         _options = options;
-        _primaryCarrier = new UdpSocketDatagramCarrier("udp-ipv4", serverEndpoint.AddressFamily, serverEndpoint, configureSocket);
-        _localEndPoint = _primaryCarrier.LocalEndPoint;
+        _primaryCarrier = initialCarrier;
+        _primaryCarrierKind = initialCarrierKind;
+        _localEndPoint = initialCarrier is ITransportCarrierInfo info
+            ? info.LocalEndPoint
+            : new IPEndPoint(serverEndpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
     }
 
     /// <summary>Raised on a carrier thread with each validated, in-order raw-IP app datagram.</summary>
@@ -147,6 +183,131 @@ public sealed class UdpTransportClient : IAsyncDisposable
         lock (_gate) return _session?.GetActivePaths() ?? Array.Empty<byte>();
     }
 
+    /// <summary>Enables an attached, open carrier path for automatic sends and probes.</summary>
+    public bool EnablePath(byte path)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureCanAddPathsLocked();
+            if (!_carrierPaths.TryGetValue(path, out ClientCarrierPath? entry) || !entry.Carrier.IsOpen)
+                throw new InvalidOperationException("client has no open carrier for path " + path);
+            return _session!.EnablePath(path);
+        }
+    }
+
+    /// <summary>Locally disables a path until EnablePath is called again; authenticated incoming packets do not undo this.</summary>
+    public bool DisablePath(byte path)
+    {
+        if (path >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureCanAddPathsLocked();
+            return _session!.DisablePath(path);
+        }
+    }
+
+    /// <summary>Pins automatic sends to one live attached path; null restores the measured round-robin scheduler.</summary>
+    public void SetPreferredPath(byte? path)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureCanAddPathsLocked();
+            if (path is byte p)
+            {
+                if (!_carrierPaths.TryGetValue(p, out ClientCarrierPath? entry) || !entry.Carrier.IsOpen)
+                    throw new InvalidOperationException("client has no open carrier for path " + p);
+                if (!_session!.IsActivePath(p)) throw new InvalidOperationException("latest session path " + p + " is not active");
+            }
+            _session!.SetPreferredPath(path);
+        }
+    }
+
+    public void ClearPreferredPath() => SetPreferredPath(null);
+
+    public byte? PreferredPath
+    {
+        get { lock (_gate) return _session?.PreferredPath; }
+    }
+
+    /// <summary>Carrier kind of a locally attached path, when known (udp, faketcp or an explicit host tag).</summary>
+    public TransportCarrierKind? GetCarrierKind(byte path)
+    {
+        lock (_gate) return _carrierKinds.TryGetValue(path, out TransportCarrierKind kind) ? kind : null;
+    }
+
+    /// <summary>
+    /// Starts the latest-auto carrier judge for one UDP path and one fake-TCP path already attached to
+    /// this established session. Traffic follows the measured winner; the server is told with FieldCarry.
+    /// Start on fake-TCP when it carried a session that UDP did not answer: UDP then takes over as soon as it answers.
+    /// </summary>
+    public void EnableCarrierAutoSelection(byte udpPath, byte fakeTcpPath, bool startsOnFakeTcp = false)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureCanAddPathsLocked();
+            if (_autoWire != null) throw new InvalidOperationException("carrier auto selection is already enabled");
+            if (udpPath == fakeTcpPath) throw new ArgumentException("the UDP and fake-TCP paths must be different");
+            if (udpPath >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(udpPath));
+            if (fakeTcpPath >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(fakeTcpPath));
+            if (!_carrierPaths.TryGetValue(udpPath, out ClientCarrierPath? udp) || !udp.Carrier.IsOpen)
+                throw new InvalidOperationException("client has no open carrier for UDP path " + udpPath);
+            if (!_carrierPaths.TryGetValue(fakeTcpPath, out ClientCarrierPath? tcp) || !tcp.Carrier.IsOpen)
+                throw new InvalidOperationException("client has no open carrier for fake-TCP path " + fakeTcpPath);
+            var controller = new CarrierAutoWireController(udpPath, fakeTcpPath, startsOnFakeTcp);
+            LatestSession session = _session!;
+            session.SetApartPath(fakeTcpPath);
+            session.SetApartAlone(controller.OnFakeTcp);
+            session.DeclareCarryAlone(controller.OnFakeTcp);
+            _autoWire = controller;
+            _autoLastStepAt = DateTime.UtcNow;
+            _autoProbeWanted = false;
+        }
+    }
+
+    /// <summary>Auto selection for the usual single UDP and single FakeTcp carrier, detected through carrier metadata.</summary>
+    public void EnableCarrierAutoSelection(bool startsOnFakeTcp = false)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureCanAddPathsLocked();
+            byte? udpPath = null, fakeTcpPath = null;
+            foreach (var pair in _carrierKinds)
+            {
+                if (pair.Value == TransportCarrierKind.Udp) udpPath = udpPath.HasValue ? throw new InvalidOperationException("more than one UDP path; use EnableCarrierAutoSelection(udpPath, fakeTcpPath)") : pair.Key;
+                else if (pair.Value == TransportCarrierKind.FakeTcp) fakeTcpPath = fakeTcpPath.HasValue ? throw new InvalidOperationException("more than one fake-TCP path; use EnableCarrierAutoSelection(udpPath, fakeTcpPath)") : pair.Key;
+            }
+            if (!udpPath.HasValue || !fakeTcpPath.HasValue) throw new InvalidOperationException("carrier auto selection needs one UDP and one fake-TCP carrier");
+            EnableCarrierAutoSelection(udpPath.Value, fakeTcpPath.Value, startsOnFakeTcp);
+        }
+    }
+
+    /// <summary>Stops the auto judge and returns the session to the ordinary measured multi-path scheduler.</summary>
+    public void DisableCarrierAutoSelection()
+    {
+        lock (_gate)
+        {
+            if (_autoWire == null) return;
+            _autoWire = null;
+            _autoProbeWanted = false;
+            if (_session != null)
+            {
+                _session.ClearApartPath();
+                _session.SetApartAlone(false);
+                _session.DeclareCarryAlone(false);
+            }
+        }
+    }
+
+    public bool CarrierAutoSelectionEnabled { get { lock (_gate) return _autoWire != null; } }
+    public byte? CarrierAutoSelectedPath { get { lock (_gate) return _autoWire?.SelectedPath; } }
+    public AutoWireSnapshot? CarrierAutoWireState { get { lock (_gate) return _autoWire?.Snapshot(); } }
+    public bool CarrierAutoProbeWanted { get { lock (_gate) return _autoProbeWanted; } }
+
     /// <summary>Largest single stream-layer packet for this token at this instant (changes as fields and token familiarity change).</summary>
     public int GetMaxStreamPayload(uint token)
     {
@@ -197,11 +358,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
             _clientPublic = new byte[32];
             X25519Agreement.GenerateKeyPair(_clientPrivate, _clientPublic);
             _retry = TimeSpan.FromMilliseconds(250);
-            if (!_primaryCarrier.IsOpen) throw new InvalidOperationException("primary UDP carrier is already closed");
+            if (!_primaryCarrier.IsOpen) throw new InvalidOperationException("primary carrier is already closed");
             var primary = new ClientCarrierPath(0, _primaryCarrier, OnCarrierDatagram, OnCarrierClosed, RunCarrierSendLoopAsync);
             _primaryPath = primary;
             _carrierPaths.Add(0, primary);
-            _primaryCarrier.Start();
+            _carrierKinds[0] = _primaryCarrierKind;
+            if (_primaryCarrier is UdpSocketDatagramCarrier primaryUdp) primaryUdp.Start();
             Interlocked.Increment(ref _handshakeInitiations);
             SendHelloLocked(DateTime.UtcNow);
             _tickPump = new BlockingDatagramPump("latest-client", null, null, 10, TickOnce, OnTickFault);
@@ -237,6 +399,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null) throw new InvalidOperationException("client is not started");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendRawIp(rawIp.ToArray(), DateTime.UtcNow);
+            _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)rawIp.Length);
             CheckSessionFaultLocked(_session);
             DispatchWiresLocked(wires);
         }
@@ -257,6 +420,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null) throw new InvalidOperationException("client is not started");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendPayload(payload.ToArray(), path, DateTime.UtcNow);
+            _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)payload.Length);
             CheckSessionFaultLocked(_session);
             DispatchWiresLocked(wires);
         }
@@ -278,6 +442,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null) throw new InvalidOperationException("client is not started");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
+            _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)streamPacket.Length);
+            _autoStreamBytes = unchecked(_autoStreamBytes + (ulong)streamPacket.Length);
             CheckSessionFaultLocked(_session);
             DispatchWiresLocked(wires);
         }
@@ -310,6 +476,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     /// <summary>Adds an open carrier as the next free path (path 1..15) of this established session.</summary>
     public Task<byte> AddCarrierAsync(ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+        => AddCarrierAsync(carrier, KindOf(carrier), cancellationToken);
+
+    /// <summary>Adds an open carrier tagged with its wire kind as the next free path (path 1..15).</summary>
+    public Task<byte> AddCarrierAsync(ITransportDatagramCarrier carrier, TransportCarrierKind kind, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(carrier);
         cancellationToken.ThrowIfCancellationRequested();
@@ -328,7 +498,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             }
             if (!found) throw new InvalidOperationException("latest v2 session already has the maximum of 16 paths");
             if (path >= _nextPath) _nextPath = path + 1;
-            AttachCarrierLocked(path, carrier);
+            AttachCarrierLocked(path, carrier, kind);
             return Task.FromResult(path);
         }
     }
@@ -338,6 +508,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
     /// out of band, for example a handshake-carried PathJoin. Fails if that path id is already in use.
     /// </summary>
     public Task AttachCarrierAsync(byte path, ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+        => AttachCarrierAsync(path, carrier, KindOf(carrier), cancellationToken);
+
+    /// <summary>Attaches a carrier at an explicit path id (1..15) with its wire kind.</summary>
+    public Task AttachCarrierAsync(byte path, ITransportDatagramCarrier carrier, TransportCarrierKind kind, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(carrier);
         cancellationToken.ThrowIfCancellationRequested();
@@ -345,12 +519,15 @@ public sealed class UdpTransportClient : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             EnsureCanAddPathsLocked();
-            if (path is 0 or >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path), "new carrier paths must be 1..15; path 0 is the primary UDP carrier");
+            if (path is 0 or >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path), "new carrier paths must be 1..15; path 0 is the primary carrier");
             if (_carrierPaths.ContainsKey(path)) throw new InvalidOperationException("session path " + path + " is already attached");
-            AttachCarrierLocked(path, carrier);
+            AttachCarrierLocked(path, carrier, kind);
             return Task.CompletedTask;
         }
     }
+
+    private static TransportCarrierKind KindOf(ITransportDatagramCarrier carrier)
+        => carrier is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
 
     private void EnsureCanAddPathsLocked()
     {
@@ -358,11 +535,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
         if (_session == null || !_session.IsEstablished || _session.IsClosed) throw new InvalidOperationException("client session is not established");
     }
 
-    private void AttachCarrierLocked(byte path, ITransportDatagramCarrier carrier)
+    private void AttachCarrierLocked(byte path, ITransportDatagramCarrier carrier, TransportCarrierKind kind)
     {
         if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
         var entry = new ClientCarrierPath(path, carrier, OnCarrierDatagram, OnCarrierClosed, RunCarrierSendLoopAsync);
         _carrierPaths.Add(path, entry);
+        _carrierKinds[path] = kind;
         try
         {
             if (carrier is UdpSocketDatagramCarrier udp) udp.Start();
@@ -370,6 +548,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         catch
         {
             _carrierPaths.Remove(path);
+            _carrierKinds.Remove(path);
             entry.Complete();
             throw;
         }
@@ -402,6 +581,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 ready = session.TakeReady();
                 payloads = session.TakeReadyPayloads();
                 streams = session.TakeReadyStreamPackets();
+                AddAutoDelivered(ready, payloads, streams);
                 if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
                 {
                     Interlocked.Exchange(ref _handshakesCompleted, 1);
@@ -422,9 +602,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
         {
             if (_disposed) return;
             if (!_carrierPaths.Remove(path, out ClientCarrierPath? entry)) return;
+            _carrierKinds.Remove(path);
             entry.Complete();
             _session?.DisablePath(path);
-            if (_carrierPaths.Count == 0 && _session != null && _failure == null && !_session.IsClosed)
+            if (_session == null && path == 0 && _failure == null)
+                FailLocked("primary carrier closed before handshake" + (error != null ? ": " + error.Message : string.Empty), error);
+            else if (_carrierPaths.Count == 0 && _session != null && _failure == null && !_session.IsClosed)
                 FailLocked("all session carriers closed" + (error != null ? ": " + error.Message : string.Empty), error);
         }
         if (handler != null)
@@ -556,11 +739,13 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 return;
             }
             LatestSession session = _session;
+            if (_autoWire != null) UpdateAutoWireLocked(session, now);
             DispatchWiresLocked(session.Tick(now));
             CheckSessionFaultLocked(session);
             ready = session.TakeReady();
             payloads = session.TakeReadyPayloads();
             streams = session.TakeReadyStreamPackets();
+            AddAutoDelivered(ready, payloads, streams);
             if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
             {
                 Interlocked.Exchange(ref _handshakesCompleted, 1);
@@ -576,6 +761,90 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void OnTickFault(Exception ex)
     {
         lock (_gate) { if (!_disposed) FailLocked("client tick loop failed: " + ex.Message, ex); }
+    }
+
+    private void AddAutoDelivered(List<RawIpDatagram>? ready, List<TransportPayload>? payloads, List<TransportStreamPacket>? streams)
+    {
+        ulong bytes = 0, streamBytes = 0;
+        if (ready != null) foreach (RawIpDatagram datagram in ready) bytes += (ulong)datagram.Payload.Length;
+        if (payloads != null) foreach (TransportPayload payload in payloads) bytes += (ulong)payload.Payload.Length;
+        if (streams != null)
+        {
+            foreach (TransportStreamPacket stream in streams)
+            {
+                bytes += (ulong)stream.Payload.Length;
+                streamBytes += (ulong)stream.Payload.Length;
+            }
+        }
+        _autoDeliveredBytes = unchecked(_autoDeliveredBytes + bytes);
+        _autoStreamBytes = unchecked(_autoStreamBytes + streamBytes);
+    }
+
+    private CarrierAutoWireObservation BuildAutoObservationLocked(LatestSession session, TimeSpan took)
+    {
+        CarrierAutoWireController auto = _autoWire!;
+        IReadOnlyList<TransportPathStatistics> stats = session.PathStatistics;
+        TransportPathStatistics? udp = null, tcp = null;
+        double maxRtt = 0;
+        bool lossy = false;
+        foreach (TransportPathStatistics state in stats)
+        {
+            if (state.Path == auto.UdpPath) udp = state;
+            if (state.Path == auto.FakeTcpPath) tcp = state;
+            if (!state.Enabled || state.Dead) continue;
+            if (state.HasReport && state.RttMilliseconds is double rtt && rtt > maxRtt) maxRtt = rtt;
+            if (state.HasLoss && state.Loss is double loss && AutoWireJudge.IsLossSignal(loss, state.SentPackets)) lossy = true;
+        }
+        bool CarrierOpen(byte path) => _carrierPaths.TryGetValue(path, out ClientCarrierPath? entry) && entry.Carrier.IsOpen;
+        bool Alive(TransportPathStatistics? state, byte path) => state != null && state.Enabled && !state.Dead && CarrierOpen(path);
+        bool udpAlive = Alive(udp, auto.UdpPath);
+        bool tcpAlive = Alive(tcp, auto.FakeTcpPath);
+        bool silent, back, probeUp;
+        if (auto.OnFakeTcp)
+        {
+            silent = !tcpAlive;
+            back = udpAlive;
+            probeUp = false;
+        }
+        else
+        {
+            silent = !udpAlive;
+            back = false;
+            probeUp = tcpAlive;
+        }
+        return new CarrierAutoWireObservation(_autoDeliveredBytes, _autoStreamBytes, took,
+            maxRtt > 0 ? TimeSpan.FromMilliseconds(maxRtt) : TimeSpan.Zero, lossy, silent, back, probeUp);
+    }
+
+    private void UpdateAutoWireLocked(LatestSession session, DateTime now)
+    {
+        CarrierAutoWireController auto = _autoWire!;
+        TimeSpan took = now - _autoLastStepAt;
+        CarrierAutoWireObservation observation = BuildAutoObservationLocked(session, took);
+        bool due = took >= AutoWireJudge.TickInterval
+            || (auto.Phase == AutoWirePhase.Steady && (observation.Silent || (auto.Snapshot().PeerUnanswered && observation.Back)));
+        if (!due) return;
+        _autoLastStepAt = now;
+        AutoWireAction action = auto.Step(observation);
+        switch (action)
+        {
+            case AutoWireAction.UseFakeTcp:
+                session.SetApartAlone(true);
+                session.DeclareCarryAlone(true);
+                _autoProbeWanted = false;
+                break;
+            case AutoWireAction.UseUdp:
+                session.SetApartAlone(false);
+                session.DeclareCarryAlone(false);
+                _autoProbeWanted = false;
+                break;
+            case AutoWireAction.StartProbe:
+                _autoProbeWanted = true;
+                break;
+            case AutoWireAction.StopProbe:
+                _autoProbeWanted = false;
+                break;
+        }
     }
 
     private void RaiseReady(List<RawIpDatagram>? ready)

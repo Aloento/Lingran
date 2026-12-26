@@ -120,6 +120,9 @@ internal sealed class LatestSession : IDisposable
     private uint _peerSent;
     private bool _peerHarq;
     private ushort _fecVersion = FieldCodec.DeclarationVersion;
+    private ushort _carryVersion;
+    private bool _carryDeclared;
+    private bool _carryAlone;
     private uint _peerEveryMicros;
     private DateTime _pqStartedAt;
     private DateTime _pqNextTickAt;
@@ -190,6 +193,43 @@ internal sealed class LatestSession : IDisposable
 
     /// <summary>Stops sending or probing a path after its local carrier closed. Other paths keep the session alive.</summary>
     public bool DisablePath(byte path) => _paths.Disable(path);
+
+    /// <summary>Preferred path for automatic DATA/FRAG sends; ignored while the path is disabled or dead.</summary>
+    public byte? PreferredPath => _paths.PreferredPath;
+
+    /// <summary>Pins automatic sends to one locally enabled, live path; null returns to the measured scheduler.</summary>
+    public void SetPreferredPath(byte? path)
+    {
+        if (path is byte p && !IsActivePath(p))
+            throw new InvalidOperationException("latest session path " + p + " is not active");
+        _paths.SetPreferred(path);
+    }
+
+    /// <summary>Marks a path apart (fake-TCP under TCP headers). The measured scheduler excludes it unless alone is set or no other path is live.</summary>
+    public void SetApartPath(byte? path)
+    {
+        if (path is byte p && p >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        _paths.SetApart(path);
+    }
+
+    public void ClearApartPath() => _paths.SetApart(null);
+
+    /// <summary>Puts automatic traffic on the apart path (true) or back on the other paths (false), with no wire field.</summary>
+    public void SetApartAlone(bool alone) => _paths.SetAlone(alone);
+
+    /// <summary>Client: tells the server its traffic should follow the apart path (latest FieldCarry, versioned declaration).</summary>
+    public void DeclareCarryAlone(bool alone)
+    {
+        if (_carryDeclared && _carryAlone == alone) return;
+        _carryDeclared = true;
+        _carryAlone = alone;
+        _carryVersion++;
+        if (_carryVersion == 0) _carryVersion = 1;
+        byte[] value = new byte[3];
+        BinaryPrimitives.WriteUInt16BigEndian(value, _carryVersion);
+        value[2] = alone ? (byte)0x80 : (byte)0;
+        AddDeclaration(FieldTags.Carry, value);
+    }
 
     /// <summary>A path is active when its carrier is enabled locally and peer reports/probes have not marked it dead.</summary>
     public bool IsActivePath(byte path) => path < PacketLayer.MaxPaths && _paths.IsEnabled(path) && !_paths[path].Dead;
@@ -618,6 +658,7 @@ internal sealed class LatestSession : IDisposable
     {
         if (_sink == null) throw new InvalidOperationException("no outgoing sink is active");
         bool autoPath = path < 0;
+        if (autoPath && !_paths.AnyEnabled) throw new InvalidOperationException("latest session has no enabled path");
         int chosenPath = autoPath ? _paths.Pick(now) : path;
         if (chosenPath is < 0 or >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
         byte[] withFields = AttachFields(frame, now, wantsReport);
@@ -1042,6 +1083,11 @@ internal sealed class LatestSession : IDisposable
                 case FieldTags.Every:
                     if (FieldCodec.TryParseEvery(item.Value, out uint everyMicros)) _peerEveryMicros = everyMicros;
                     else Counters.Inc(ref _counters.MalformedFrames);
+                    break;
+                case FieldTags.Carry:
+                    if (!_isClient && FieldCodec.TryGetVersioned(item.Value, out _, out ReadOnlySpan<byte> carry) && carry.Length >= 1)
+                        _paths.SetAlone((carry[0] & 0x80) != 0);
+                    else if (!_isClient) Counters.Inc(ref _counters.MalformedFrames);
                     break;
             }
             _appliedVersions[item.Tag] = declarationVersion;

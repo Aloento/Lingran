@@ -8,7 +8,7 @@ namespace TsubasaSharp.Transport;
 /// single serialized receive loop on its own thread; callers may construct it directly for
 /// primary or extra paths.
 /// </summary>
-internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
+internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
 {
     private readonly Socket _socket;
     private readonly IPEndPoint? _remote;
@@ -54,6 +54,7 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
     public bool IsOpen => Volatile.Read(ref _closed) == 0;
     public IPEndPoint LocalEndPoint => (IPEndPoint)_socket.LocalEndPoint!;
     public IPEndPoint? RemoteEndPoint => _remote;
+    TransportCarrierKind ITransportCarrierInfo.Kind => TransportCarrierKind.Udp;
 
     public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
     public event Action<Exception?>? Closed;
