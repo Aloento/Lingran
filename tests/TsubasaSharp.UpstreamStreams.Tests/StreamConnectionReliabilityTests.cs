@@ -254,7 +254,9 @@ public sealed class StreamConnectionReliabilityTests
         pair.Client.Tick();
         pair.Tap.Pump();
 
-        byte[] payload = new byte[3000];
+        // Leave this a long transfer so its rate is governed by the estimator and ordinary
+        // pacing window, not by the separate short-burst allowance after a rest.
+        byte[] payload = new byte[300 * 1024];
         for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 13 + 5);
         await local.WriteAsync(payload);
         local.CompleteWrites();
@@ -268,7 +270,7 @@ public sealed class StreamConnectionReliabilityTests
             int n = await remote.ReadAsync(received.AsMemory(offset)).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
             if (n > 0) offset += n;
             if (offset >= received.Length) break;
-            if (guard++ > 80) throw new TimeoutException("paced transfer did not complete");
+            if (guard++ > 1000) throw new TimeoutException("paced transfer did not complete");
             pair.Clock.Now += 50;
             pair.Client.Tick();
             pair.Tap.Pump();

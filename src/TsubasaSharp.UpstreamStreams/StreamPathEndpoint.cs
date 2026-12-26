@@ -48,4 +48,22 @@ public sealed record StreamPathStatistics(
 
     /// <summary>True when queue-delay samples indicate this helper waits in the main route's line.</summary>
     public bool SharedLine { get; init; }
+
+    /// <summary>Rate remembered from completed short bursts on this lane.</summary>
+    public double HasteLearnedRateBytesPerSecond { get; init; }
+
+    /// <summary>True while a short post-rest flight is using its own exploratory pace.</summary>
+    public bool HasteBurstActive { get; init; }
+
+    /// <summary>True once the current burst's packet set has ended while its fates are still arriving.</summary>
+    public bool HasteBurstComplete { get; init; }
+
+    /// <summary>Pace assigned to the current short flight, or the last learned burst pace when idle.</summary>
+    public double HastePaceBytesPerSecond { get; init; }
+
+    /// <summary>True when repeated burst overrun holds this lane to its measured rate.</summary>
+    public bool HasteHeld { get; init; }
+
+    /// <summary>Loss recently observed at paces comparable to the current burst pace.</summary>
+    public double HasteWorstLossFraction { get; init; }
 }

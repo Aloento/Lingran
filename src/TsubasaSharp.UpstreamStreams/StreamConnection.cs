@@ -89,6 +89,8 @@ public sealed class StreamConnection
         public double AheadConfidence;
         /// <summary>Stripe carries a small awaited reply rather than a bulk download.</summary>
         public bool Soon;
+        /// <summary>Members were sent as part of a short exploratory flight after a rest.</summary>
+        public bool Burst;
         public long OpenedAtMilliseconds;
         public long DeadlineMilliseconds;
         public long RideByMilliseconds;
@@ -143,6 +145,7 @@ public sealed class StreamConnection
         public bool EffectiveAvailable { get; set; } = true;
         public PathCongestionEstimator Congestion { get; }
         public PacingShaper Pacer { get; }
+        public StreamHasteController Haste { get; } = new();
         public SendStripe? OpenStripe { get; set; }
         public SendStripe? OpenBriefStripe { get; set; }
         public long BriefDueAtMilliseconds { get; set; }
@@ -374,6 +377,12 @@ public sealed class StreamConnection
                     IsTrialPath = decision.IsTrial,
                     YieldFraction = decision.YieldFraction,
                     SharedLine = decision.SharedLine,
+                    HasteLearnedRateBytesPerSecond = lane.Haste.LearnedRateBytesPerSecond,
+                    HasteBurstActive = lane.Haste.BurstActive,
+                    HasteBurstComplete = lane.Haste.BurstComplete,
+                    HastePaceBytesPerSecond = lane.Haste.CurrentPaceBytesPerSecond,
+                    HasteHeld = lane.Haste.Held,
+                    HasteWorstLossFraction = lane.Haste.WorstLossFraction(),
                 });
             }
             return result;
@@ -389,9 +398,38 @@ public sealed class StreamConnection
 
     private double EffectivePacingRateLocked(StreamLane lane)
     {
+        if (lane.Haste.BurstActive && !lane.Haste.BurstComplete)
+            return Math.Max(0.0, lane.Haste.CurrentPaceBytesPerSecond);
         AdaptiveLaneDecision decision = LaneDecisionLocked(lane);
         double yield = decision.YieldFraction > 0 ? Math.Min(1.0, decision.YieldFraction) : 1.0;
         return lane.Congestion.PacingRateBytesPerSecond * yield;
+    }
+
+    private StreamHasteView HasteViewLocked(StreamLane lane)
+    {
+        double rtt = lane.Congestion.SmoothedRoundTripMilliseconds;
+        if (!(rtt > 0)) rtt = 100;
+        double queue = Math.Max(0.0, lane.Congestion.SmoothedRoundTripMilliseconds
+            - lane.Congestion.MinRoundTripMilliseconds);
+        return new StreamHasteView(
+            _options.MaxPacketSize,
+            rtt,
+            lane.Congestion.EstimatedBandwidthBytesPerSecond,
+            queue);
+    }
+
+    /// <summary>Ends bursts whose packet set has been open for a full path round trip without closing.</summary>
+    private void ExpireHasteBurstsLocked(long now)
+    {
+        foreach (StreamLane lane in _lanes)
+        {
+            StreamHasteController haste = lane.Haste;
+            if (!haste.BurstActive || haste.BurstComplete) continue;
+            double rtt = lane.Congestion.SmoothedRoundTripMilliseconds;
+            if (!(rtt > 0)) rtt = 100;
+            if (now - haste.BurstStartedAtMilliseconds > rtt)
+                haste.End(HasteViewLocked(lane), now);
+        }
     }
 
     /// <summary>Recomputes adaptive lane roles from current path observations under the connection gate.</summary>
@@ -925,6 +963,7 @@ public sealed class StreamConnection
             RefreshPathsLocked();
             long now = _now();
             RefreshLanePolicyLocked(now);
+            ExpireHasteBurstsLocked(now);
             ulong settledBefore = _recvSettled;
             RefreshReceiverSettlementLocked(now);
             ExpireBriefStripesLocked(now);
@@ -1740,6 +1779,8 @@ public sealed class StreamConnection
                 // App-limited is observed per path: no queued work exists while this lane still has
                 // congestion-window headroom. Startup plateau checks pause and resume for that lane.
                 bool appLimited = queueEmpty && InFlightBytesLocked(lane) < lane.Congestion.CongestionWindow;
+                if (lane.Haste.BurstActive)
+                    lane.Haste.OnFates(sample.Acked + sample.Lost, sample.Lost, HasteViewLocked(lane), now);
                 ulong largestOnLane = largestOwnerPath == lane.Id
                     ? tally.Largest
                     : (sample.Acked > 0 ? sample.NewestAcked : 0);
@@ -1941,6 +1982,8 @@ public sealed class StreamConnection
         double tailLoss = stripe.Brief || stripe.Beside
             ? Math.Max(lossRate, _peerLossAgainProbability)
             : lossRate;
+        if (stripe.Burst && confidence >= 0.999)
+            tailLoss = Math.Max(tailLoss, Math.Min(0.8, lane.Haste.WorstLossFraction()));
         int tail = BinomialLossQuantile(stripe.K, tailLoss, confidence);
         if (tail == 0 && stripe.K >= 2 && confidence >= 0.97 && (!stripe.Priority || lossRate >= 0.01)) tail = 1;
         int want = Math.Min(cap, Math.Max(0, missing) + tail);
@@ -2041,6 +2084,8 @@ public sealed class StreamConnection
             }
             else if (!applicationWork)
             {
+                if (lane.Haste.BurstActive && !lane.Haste.BurstComplete)
+                    lane.Haste.End(HasteViewLocked(lane), now);
                 if (lane.OpenStripe is not null) CloseOpenStripeLocked(lane);
                 foreach (SendStripe stripe in _stripes)
                 {
@@ -2438,6 +2483,7 @@ public sealed class StreamConnection
         RefreshPathsLocked();
         long now = _now();
         RefreshLanePolicyLocked(now);
+        ExpireHasteBurstsLocked(now);
         bool hasWork = HasWorkLocked();
         foreach (StreamLane lane in _lanes)
         {
@@ -2511,6 +2557,28 @@ public sealed class StreamConnection
             double pacingRate = EffectivePacingRateLocked(lane);
             bool urgent = decision.Class == StreamSendClass.Urgent;
             bool repair = decision.Class is StreamSendClass.Repair or StreamSendClass.BriefRepair or StreamSendClass.TailRepair;
+            long pendingBulkForBurst = PendingBulkBytesLocked();
+            if (!repair && decision.Class == StreamSendClass.Bulk && inflight == 0
+                && lane.Haste.CanBegin && !HasUrgentWorkLocked()
+                && pendingBulkForBurst > 0 && pendingBulkForBurst <= StreamHasteController.FirstBurstBytes)
+            {
+                double burstRtt = lane.Congestion.HasRoundTripSample
+                    ? Math.Max(1.0, lane.Congestion.SmoothedRoundTripMilliseconds)
+                    : 100.0;
+                double firstRate = 4.0 * Math.Min(StreamHasteController.FirstBurstBytes,
+                    pendingBulkForBurst + wireReservation) * 1000.0 / burstRtt;
+                lane.Haste.Begin(pacingRate, firstRate, now);
+                if (lane.Haste.BurstActive)
+                {
+                    double burstPace = Math.Max(1.0, EffectivePacingRateLocked(lane));
+                    long desired = Math.Min(StreamHasteController.FirstBurstBytes,
+                        (long)Math.Ceiling(burstPace * burstRtt / 4000.0));
+                    long available = (long)Math.Ceiling(Math.Max(0.0, lane.Pacer.ActiveBurstCredit));
+                    if (desired > available)
+                        lane.Pacer.GrantBurst(now, desired - available, Math.Max(20L, (long)Math.Ceiling(burstRtt / 4.0)));
+                    pacingRate = EffectivePacingRateLocked(lane);
+                }
+            }
             if (!decision.BypassCongestionWindow && inflight + PacketOverhead + 1 > lane.Congestion.CongestionWindow) break;
             double tokenDeficit = Math.Max(0, wireReservation - lane.Pacer.Tokens);
             if (paced && tokenDeficit > 0
@@ -2766,6 +2834,12 @@ public sealed class StreamConnection
             writer.WriteBytes(body.WrittenSpan);
             byte[] bytes = writer.ToArray();
             int wireBytes = bytes.Length + PacketOverhead;
+            bool burstMember = !repair || ride;
+            if (lane.Haste.BurstActive && !lane.Haste.BurstComplete)
+            {
+                lane.Haste.OnSent(wireBytes, burstMember, now);
+                if (burstMember && stripe is not null) stripe.Burst = true;
+            }
             if (paced)
             {
                 bool reserved;
