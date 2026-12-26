@@ -1,8 +1,13 @@
 """Declarative adapter table for the Tsubasa-Sharp side of interop scenarios.
 
 Scenario logic names a role (for example ``streams-client``); it never spells out our
-CLI arguments. This table is the single place where our invocations live, and every
-entry carries its contract status:
+CLI arguments. The table below is the single place where our invocations live.
+
+The contract follows the latest-only CLI: raw-IP VPN uses `serve` + `tun` profile/config
+files, streams use the `relay` server and the `socks5` client. The removed direct
+`client`/`server` commands and their legacy protocol switches are gone.
+
+Every entry carries its contract status:
 
 * ``supported``          - invocation exists in the current CommandLine help and is used now.
 * ``awaiting-contract``  - candidate argv is recorded, but the latest feature/flag surface
@@ -10,7 +15,7 @@ entry carries its contract status:
                             this explicit reason; ``--try-provisional`` may attempt argv.
 * ``missing``            - no CLI invocation exists for the capability. Scenarios FAIL.
 
-When the latest CLI contract freezes, update only this table (argv, status, reason).
+When a CLI contract changes, update only this table (argv, status, reason).
 """
 from __future__ import annotations
 
@@ -47,58 +52,12 @@ class CliContractError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# The table. Placeholders are filled from host:port values, a generated password,
-# and the look_name option. Everything else is a literal argument.
+# The table. Placeholders are filled from host:port values, generated passwords,
+# config file paths, and the host fixed by a scenario. Everything else is literal.
 # ---------------------------------------------------------------------------
 ROLES: dict[str, RoleSpec] = {
     spec.role: spec
     for spec in (
-        RoleSpec(
-            "udp-server",
-            RoleStatus.SUPPORTED,
-            "server",
-            (
-                "server", "--listen", "{listen}", "--upstream", "{upstream}",
-                "--password", "{password}", "--pq", "require",
-            ),
-            feature="current direct UDP-forwarding server",
-        ),
-        RoleSpec(
-            "udp-client",
-            RoleStatus.SUPPORTED,
-            "client",
-            (
-                "client", "--listen", "{listen}", "--server", "{server}",
-                "--password", "{password}", "--pq", "require",
-            ),
-            feature="current direct UDP-forwarding client",
-        ),
-        RoleSpec(
-            "client-obfs",
-            RoleStatus.SUPPORTED,
-            "client",
-            (
-                "client", "--listen", "{listen}", "--server", "{server}",
-                "--password", "{password}", "--pq", "require", "--obfs",
-            ),
-            feature="current PSK-keyed obfuscation on the direct client",
-        ),
-        RoleSpec(
-            "client-look",
-            RoleStatus.AWAITING_CONTRACT,
-            "client",
-            (
-                "client", "--listen", "{listen}", "--server", "{server}",
-                "--password", "{password}", "--pq", "require",
-                "--look", "quic", "--look-name", "{look_name}",
-            ),
-            feature="latest QUIC look wrapper initiated by our direct client",
-            reason=(
-                "the current direct `client` parser accepts no --look/--look-name or --transport "
-                "option (look exists only on relay/socks5) and wraps fixed configured modes; "
-                "awaiting the frozen latest wrapper CLI contract"
-            ),
-        ),
         RoleSpec(
             "streams-server",
             RoleStatus.SUPPORTED,
@@ -107,72 +66,56 @@ ROLES: dict[str, RoleSpec] = {
                 "relay", "--listen", "{listen}", "--password", "{password}",
                 "--carrier", "udp", "--pq", "require",
             ),
-            feature="latest upstream streams server (CapStream/CapPq/Cap312 compact stream wire); CapDatagram and Cap310 are still missing",
+            feature="latest upstream streams relay (CapStream/CapDatagram/Cap310/Cap312, post-quantum exchange)",
         ),
         RoleSpec(
             "streams-client",
-            RoleStatus.AWAITING_CONTRACT,
+            RoleStatus.SUPPORTED,
             "socks5",
             (
                 "socks5", "--listen", "{listen}", "--server", "{server}",
                 "--password", "{password}", "--protocol", "socks5", "--pq", "require",
             ),
             feature="latest upstream streams client behind our local SOCKS5 proxy",
-            reason=(
-                "the current `socks5` command defaults to the legacy TSMS/1 stream mode and has no CLI "
-                "option to select upstream streams (only a profile can); it exits when the relay does not "
-                "negotiate the legacy stream capability; awaiting the latest streams client and frozen CLI contract"
-            ),
         ),
         RoleSpec(
-            "vpn-client",
-            RoleStatus.MISSING,
-            None,
-            (),
-            feature="upstream-compatible raw-IP TUN client (tsubasa-tun -mode client equivalent)",
-            reason=(
-                "the current `tun` command targets a removed client-local termination path; "
-                "no upstream raw-IP VPN mode is wired in the CLI"
+            "streams-server-faketcp",
+            RoleStatus.SUPPORTED,
+            "relay",
+            (
+                "relay", "--listen", "{listen}", "--password", "{password}",
+                "--carrier", "fake-tcp", "--pq", "require",
             ),
+            feature="IPv6 fake-TCP carrier on our latest streams relay (signed SYN admission)",
+        ),
+        RoleSpec(
+            "streams-client-faketcp",
+            RoleStatus.SUPPORTED,
+            "socks5",
+            (
+                "socks5", "--listen", "{listen}", "--server", "{server}",
+                "--password", "{password}", "--protocol", "socks5",
+                "--carrier", "fake-tcp", "--pq", "require",
+            ),
+            feature="IPv6 fake-TCP carrier on our latest streams SOCKS5 client",
         ),
         RoleSpec(
             "vpn-gateway",
-            RoleStatus.MISSING,
-            None,
-            (),
-            feature="upstream-compatible raw-IP VPN gateway/hub (multi-client, peers)",
-            reason=(
-                "the current `server` command only forwards decrypted datagrams to one UDP target; "
-                "no raw-IP VPN gateway/hub or multi-client peer directory is wired in the CLI"
-            ),
+            RoleStatus.SUPPORTED,
+            "serve",
+            ("serve", "--config", "{config}", "--state-file", "{state_file}"),
+            feature="latest-only raw-IP VPN gateway (declared client addresses, local ICMP echo, TCP/UDP forwarding, clientToClient hub)",
         ),
         RoleSpec(
-            "faketcp-client",
-            RoleStatus.AWAITING_CONTRACT,
-            "client",
+            "vpn-client",
+            RoleStatus.SUPPORTED,
+            "tun",
             (
-                "client", "--listen", "{listen}", "--server", "{server}",
-                "--password", "{password}", "--pq", "require", "--transport", "faketcp",
+                "tun", "--profile", "{profile}", "--password", "{password}",
+                "--interface", "{interface}", "--address", "{address}", "--ipv6", "{ipv6}",
+                "--linux-dns-backend", "resolvconf", "--control", "--run-seconds", "{run_seconds}",
             ),
-            feature="IPv4/IPv6 fake-TCP transport on our direct client",
-            reason=(
-                "the current direct `client` parser has no --transport/fake-TCP option and its "
-                "runtime rejects non-IPv4 endpoints; awaiting the latest transport wiring and frozen CLI contract"
-            ),
-        ),
-        RoleSpec(
-            "faketcp-server",
-            RoleStatus.AWAITING_CONTRACT,
-            "server",
-            (
-                "server", "--listen", "{listen}", "--upstream", "{upstream}",
-                "--password", "{password}", "--pq", "require", "--transport", "faketcp",
-            ),
-            feature="IPv4/IPv6 fake-TCP transport on our direct server",
-            reason=(
-                "the current direct `server` parser has no --transport/fake-TCP option and its "
-                "runtime rejects non-IPv4 endpoints; awaiting the latest transport wiring and frozen CLI contract"
-            ),
+            feature="latest raw-IP TUN client run inside a Linux network namespace",
         ),
     )
 }

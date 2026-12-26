@@ -156,6 +156,19 @@ def assess_caps(
     return CapsReport(tuple(negotiated), tuple(advertised), tuple(problems))
 
 
+_NEGOTIATED_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_])(?:caps|negotiated)\s*=\s*0x([0-9a-fA-F]+)")
+
+
+def parse_negotiated_masks(text: str) -> list[int]:
+    """Every negotiated capability mask mentioned in text.
+
+    Besides established "caps=0x..." lines this also reads the "negotiated=0x..."
+    mask printed in a client refusal (fail-closed paths log no established line).
+    Advertised "capabilities=0x..." values are deliberately not matched.
+    """
+    return [int(match, 16) for match in _NEGOTIATED_MENTION_RE.findall(text)]
+
+
 def missing_markers(text: str, markers: tuple[str, ...] | list[str]) -> list[str]:
     """Markers required in text that are absent."""
     return [marker for marker in markers if marker not in text]
@@ -191,6 +204,7 @@ __all__ = [
     "missing_markers",
     "parse_advertised_caps",
     "parse_negotiated_caps",
+    "parse_negotiated_masks",
     "present_markers",
     "require_any",
 ]

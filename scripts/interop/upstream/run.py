@@ -14,9 +14,14 @@ Rules the harness keeps (so it cannot report a false pass):
   does not implement is a FAIL with an explicit missing-feature /
   awaiting-contract reason, never a SKIP or PASS. Privilege/platform gates
   only SKIP scenarios whose our-side feature is already considered available.
-* Echo/stream scenarios require the echo bytes *and* the negotiated caps line
-  from our CLI (caps bit 15 = Cap312, no private/legacy bits) *and* the PQ
+* Stream scenarios require the echoed bytes *and* the negotiated caps line from our
+  CLI (CapStream/CapDatagram/Cap310/Cap312, no private/legacy bits) *and* the PQ
   handshake markers. Missing caps evidence is a failure.
+* Raw-IP VPN scenarios use the latest CLI only: "serve" gateway + "tun" client. An
+  unprivileged generated Go driver built on the pinned upstream relay.NewPacketClient
+  exercises our gateway; real tsubasa-tun / our tun trials need Linux network
+  namespaces and skip truthfully when that privilege is absent. A missing local
+  feature is always FAIL, never SKIP.
 * Upstream sources/binaries never enter the repository: checkouts are only
   read (and verified at their pinned commit); Go builds go to the work
   directory under the shared tmp directory. The two small Go drivers are
@@ -27,11 +32,13 @@ Layout (defaults, all ignored by git because they are under tmp/):
   <shared tmp>/upstream-research/yamabiko   pinned yamabiko checkout
   <shared tmp>/interop-latest-work          our CLI build + upstream binaries + drivers
   <shared tmp>/interop-latest-logs/interop-<timestamp>-<pid>/  per-run logs + results.json
+  <shared tmp>/interop-latest-work/drivers/<name>/  generated driver sources (never committed)
+  <shared tmp>/interop-latest-logs/<run>/           generated configs, state files, resolv.conf copies
 
 Run from anywhere:
   python scripts/interop/upstream/run.py --list
   python scripts/interop/upstream/run.py
-  python scripts/interop/upstream/run.py --scenario echo-upstream-client-to-our-server
+  python scripts/interop/upstream/run.py --scenario streams-driver-tcp-upstream-to-our-server
   python -m unittest discover -s scripts/interop/upstream/tests -v
 """
 from __future__ import annotations
@@ -509,20 +516,6 @@ def internal_udp_echo(port: int, timeout: float) -> int:
 
 
 # --------------------------------------------------------------------------- gates
-def probe_tun_privilege() -> tuple[bool, str]:
-    """Whether this session could create a real TUN adapter at all."""
-    if IS_WINDOWS:
-        if not _is_admin_windows():
-            return False, "Administrator privileges are required for a TUN adapter (current session is not elevated)"
-        return True, "elevated Windows session"
-    euid = os.geteuid() if hasattr(os, "geteuid") else -1
-    if euid != 0:
-        return False, f"root is required for a TUN adapter (euid={euid})"
-    if not Path("/dev/net/tun").exists():
-        return False, "/dev/net/tun is not available in this environment"
-    return True, "root with /dev/net/tun"
-
-
 def probe_faketcp_ipv6() -> tuple[bool, str]:
     """IPv6 loopback usable AND the privilege fake-TCP needs."""
     try:
@@ -546,6 +539,17 @@ def probe_faketcp_ipv6() -> tuple[bool, str]:
     return True, "root; IPv6 loopback usable"
 
 
+def probe_host_ipv4() -> tuple[bool, str]:
+    """Whether the host has a non-loopback IPv4 source address usable as a gateway forward target."""
+    address = default_ipv4_address()
+    if address is None:
+        return False, (
+            "no non-loopback IPv4 source address for a UDP route; the gateway's forwarder always blocks "
+            "loopback destinations, so the public UDP target cannot be reached"
+        )
+    return True, f"host IPv4 source address {address}"
+
+
 def probe_vpn_netns() -> tuple[bool, str]:
     """Raw-IP VPN scenarios put the TUN client in its own Linux network namespace."""
     if IS_WINDOWS:
@@ -563,20 +567,53 @@ def probe_vpn_netns() -> tuple[bool, str]:
     return True, "root with iproute2 and /dev/net/tun"
 
 
+def probe_vpn_tun_netns() -> tuple[bool, str]:
+    """Our tun in a netns uses --linux-dns-backend resolvconf: /etc/resolv.conf is bind-mounted in a private mount namespace."""
+    ok, why = probe_vpn_netns()
+    if not ok:
+        return ok, why
+    unshare = shutil.which("unshare")
+    if not unshare:
+        return False, "unshare(1) (util-linux) is required to isolate /etc/resolv.conf in a private mount namespace"
+    try:
+        proc = subprocess.run([unshare, "--mount", "true"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"cannot create a private mount namespace: {exc}"
+    if proc.returncode != 0:
+        return False, (
+            "a private mount namespace is not available (unshare --mount failed: "
+            + (proc.stderr or proc.stdout).strip().splitlines()[-1] + "); our tun would write /etc/resolv.conf"
+        )
+    return True, "root with iproute2, /dev/net/tun and unshare --mount (resolv.conf isolated)"
+
+
 GATES: dict[str, Callable[[], tuple[bool, str]]] = {
     "vpn-netns": probe_vpn_netns,
+    "vpn-tun-netns": probe_vpn_tun_netns,
     "faketcp-ipv6": probe_faketcp_ipv6,
+    "host-ipv4": probe_host_ipv4,
 }
 
 
 class Netns:
     """A Linux network namespace joined to the host namespace by a veth pair."""
 
-    def __init__(self, h: "Harness", tag: str, host_ip: str, ns_ip: str) -> None:
+    def __init__(
+        self,
+        h: "Harness",
+        tag: str,
+        host_ip: str,
+        ns_ip: str,
+        *,
+        host_alias: str | None = None,
+        default_route: bool = False,
+    ) -> None:
         self.h = h
         self.tag = tag
         self.host_ip = host_ip
         self.ns_ip = ns_ip
+        self.host_alias = host_alias
+        self.default_route = default_route
         short = f"{os.getpid() % 100000}{tag}"
         self.name = f"tsi{short}"
         self.host_if = f"vh{short}"
@@ -598,10 +635,18 @@ class Netns:
         self._ip("link", "add", self.host_if, "type", "veth", "peer", "name", self.ns_if)
         self._ip("link", "set", self.ns_if, "netns", self.name)
         self._ip("addr", "add", f"{self.host_ip}/24", "dev", self.host_if)
+        if self.host_alias:
+            self._ip("addr", "add", self.host_alias, "dev", self.host_if)
         self._ip("link", "set", self.host_if, "up")
         self._ip("netns", "exec", self.name, "ip", "link", "set", "lo", "up")
         self._ip("netns", "exec", self.name, "ip", "link", "set", self.ns_if, "up")
         self._ip("netns", "exec", self.name, "ip", "addr", "add", f"{self.ns_ip}/24", "dev", self.ns_if)
+        if self.default_route:
+            # Our tun's Linux platform reads the namespace default route to build loopback bypass routes.
+            self._ip(
+                "netns", "exec", self.name, "ip", "route", "add", "default",
+                "via", self.host_ip, "dev", self.ns_if,
+            )
 
     def teardown(self) -> None:
         if not self.created:
@@ -732,122 +777,173 @@ def _driver_problems(h: "Harness", text: str, udp_mode: bool) -> tuple[list[str]
     return problems, summary
 
 
-# --------------------------------------------------------------------------- echo scenarios
-def run_echo_scenario(h: "Harness", sc: Scenario) -> None:
-    """UDP echo through the direct client/server pair, both directions.
+# --------------------------------------------------------------------------- latest CLI config builders
+# Pure functions (unit-tested) that build the documents the latest CLI consumes:
+#   serve --config FILE   -> tsubasa-sharp.server.config v2 (mode gateway)
+#   tun --profile FILE    -> tsubasa-sharp.client-profile v1
 
-    Also carries the upstream wrapper variants (obfs, obfs prefix tls, QUIC look):
-    the upstream side is told to use the wrapper while our side runs the plain
-    latest server/client and must auto-detect it.
-    """
-    direction = sc.params["direction"]
-    upstream_flags = list(sc.params.get("upstream_flags", []))
-    our_role = sc.params.get("our_role")
-    plain_defaults = not upstream_flags and our_role is None
-    password = h.password(sc.name)
-    payload = echo_payload(h.base_bytes)
-    echo = UdpEcho()
-    procs: list[Proc] = []
-    problems: list[str] = []
-    our: Proc | None = None
-    up: Proc | None = None
-    matched: bytes | None = None
-    attempts = 0
-    target: tuple[str, int] | None = None
-    try:
+GATEWAY_READY_MARKER = "running protocol=latest-l3 transport=udp"
+
+
+def gateway_config(
+    listen_host: str,
+    listen_port: int,
+    password: str,
+    *,
+    client_networks: list[str],
+    local_addresses: list[str],
+    allowed_networks: list[str] | None = None,
+    enable_ipv6: bool = False,
+    client_to_client: bool = False,
+    max_sessions: int = 16,
+    max_declared_prefixes_per_client: int = 4,
+) -> dict[str, Any]:
+    """Build a strict tsubasa-sharp.server.config v2 gateway document."""
+    return {
+        "schema": "tsubasa-sharp.server.config",
+        "version": 2,
+        "mode": "gateway",
+        "transport": "udp",
+        "listen": {"host": listen_host, "port": int(listen_port)},
+        "advertise": {"host": listen_host, "port": int(listen_port)},
+        "name": "interop-gateway",
+        "password": password,
+        "fecGeneration": 16,
+        "fecRepairs": 0,
+        "harq": False,
+        "reorder": False,
+        "gateway": {
+            "allowedNetworks": list(allowed_networks if allowed_networks is not None else ["0.0.0.0/0", "::/0"]),
+            "clientNetworks": list(client_networks),
+            "localAddresses": list(local_addresses),
+            # Fixed public resolvers by documentation range rule: dnsUpstream needs unicast literals.
+            "dnsUpstream": ["1.1.1.1", "9.9.9.9"],
+            "maxPacketBytes": 1500,
+            "maxSessions": int(max_sessions),
+            "maxDeclaredPrefixesPerClient": int(max_declared_prefixes_per_client),
+            "enableIpv6": bool(enable_ipv6),
+            "clientToClient": bool(client_to_client),
+        },
+    }
+
+
+def client_profile(server_host: str, server_port: int, *, password_env: str = "TSUBASA_INTEROP_PASSWORD", name: str = "interop") -> dict[str, Any]:
+    """Build a strict tsubasa-sharp.client-profile v1 document for our tun command."""
+    return {
+        "schema": "tsubasa-sharp.client-profile",
+        "version": 1,
+        "profile": {
+            "name": name,
+            "serverHost": server_host,
+            "serverPort": int(server_port),
+            "passwordEnvironmentVariable": password_env,
+            "fecGeneration": 16,
+            "fecRepairs": 0,
+            "harq": False,
+            "reorder": False,
+            "obfsPrefix": "off",
+        },
+    }
+
+
+def parse_tun_ready(text: str) -> dict[str, Any] | None:
+    """The first newline-delimited --control JSON event whose event is 'ready'."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
         try:
-            sp = free_port("udp")
-            app = free_port("udp")
-            if direction == "upstream-client-to-our-server":
-                our = h.our(
-                    "udp-server", "our-server",
-                    listen=f"127.0.0.1:{sp}", upstream=f"127.0.0.1:{echo.port}", password=password,
-                )
-                procs.append(our)
-                up = h.start_proc(
-                    "upstream-tsubasa-client",
-                    [
-                        h.tool("tsubasa-client"), "-listen", f"127.0.0.1:{app}",
-                        "-server", f"127.0.0.1:{sp}", "-password", password, "-v", *upstream_flags,
-                    ],
-                )
-                procs.append(up)
-            elif direction == "our-client-to-upstream-server":
-                up = h.start_proc(
-                    "upstream-tsubasa-server",
-                    [
-                        h.tool("tsubasa-server"), "-listen", f"127.0.0.1:{sp}",
-                        "-upstream", f"127.0.0.1:{echo.port}", "-password", password, "-v",
-                    ],
-                )
-                procs.append(up)
-                our = h.our(
-                    our_role or "udp-client", "our-client",
-                    listen=f"127.0.0.1:{app}", server=f"127.0.0.1:{sp}", password=password,
-                )
-                procs.append(our)
-            else:
-                raise HarnessError(f"unknown echo direction {direction!r}")
-            target = ("127.0.0.1", app)
-        except cli_contract.CliContractError as exc:
-            problems.append(f"blocked: {exc}")
-        if target is not None:
-            matched, attempts = udp_exchange(target, payload, h.echo_timeout, watch=procs)
-            if matched is None:
-                states = ", ".join(
-                    f"{p.label}={'alive' if p.alive() else 'exited(rc=' + str(p.popen.poll()) + ')'}"
-                    for p in procs
-                )
-                problems.append(
-                    f"no matching UDP echo within {h.echo_timeout:.0f}s (attempts={attempts}; {states})"
-                )
-        time.sleep(0.15)
-    finally:
-        for proc in procs:
-            proc.stop()
-        echo.close()
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "ready":
+            return event
+    return None
 
-    our_log = our.text() if our is not None else ""
-    up_log = up.text() if up is not None else ""
-    detail_parts: list[str] = []
-    if matched is not None:
-        detail_parts.append(
-            f"echo_bytes={len(payload)} sha256={hashlib.sha256(payload).hexdigest()} attempts={attempts}"
-        )
-    if our is not None and up is not None:
-        for marker in parsing.missing_markers(our_log, (OUR_HANDSHAKE_MARKER,)):
-            problems.append(f"missing {marker!r} in our log")
-        up_markers = UPSTREAM_CLIENT_MARKERS if direction == "upstream-client-to-our-server" else UPSTREAM_SERVER_MARKERS
-        for marker in parsing.missing_markers(up_log, up_markers):
-            problems.append(f"missing {marker!r} in upstream log")
-        if plain_defaults:
-            if "adaptive=on" not in our_log:
-                problems.append("missing 'adaptive=on' in our log (default adaptive policy expected)")
-            if direction == "upstream-client-to-our-server":
-                if "calibrate=true" not in up_log:
-                    problems.append("missing 'calibrate=true' in upstream client log (upstream defaults expected)")
-            else:
-                if "window IPtot auto" not in up_log:
-                    problems.append("missing 'window IPtot auto' in upstream server log (upstream defaults expected)")
-        # In the forward direction our log is the server's: it may not print a negotiated
-        # caps line, so its advertised capabilities are the evidence there.
-        report = parsing.assess_caps(
-            our_log, parsing.ECHO_REQUIRED_CAPS,
-            allow_advertised_without_negotiated=(direction == "upstream-client-to-our-server"),
-        )
-        problems.extend(report.problems)
-        detail_parts.append(report.summary())
-        problems.extend(_legacy_problems("our log", our_log))
-    if upstream_flags:
-        detail_parts.append("upstream_flags=" + " ".join(upstream_flags))
-    if problems:
-        detail = "; ".join(problems + detail_parts)
-        detail += " || logs: " + _tail_of(procs)
-        h.record(sc.name, "FAIL", detail)
+
+def tun_ready_problems(text: str) -> tuple[list[str], dict[str, Any] | None]:
+    """Check that our tun --control log proves the raw-IP data plane started."""
+    event = parse_tun_ready(text)
+    if event is None:
+        return ["our tun log has no JSON 'ready' event from --control (raw-IP data plane not proven)"], None
+    problems: list[str] = []
+    if event.get("command") != "tun":
+        problems.append(f"tun ready event has unexpected command={event.get('command')!r}")
+    if event.get("l3") is not True:
+        problems.append("tun ready event does not report l3=true")
+    if event.get("backend") != "raw-ip-udp":
+        problems.append(f"tun ready event reports backend={event.get('backend')!r}, expected 'raw-ip-udp'")
+    if event.get("transport") != "udp":
+        problems.append(f"tun ready event reports transport={event.get('transport')!r}, expected 'udp'")
+    if event.get("postQuantum") is not True:
+        problems.append("tun ready event does not report postQuantum=true")
+    return problems, event
+
+
+def default_ipv4_address() -> str | None:
+    """The host source address for an IPv4 UDP route (no packet is sent). None if loopback-only."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("1.1.1.1", 9))
+            address = sock.getsockname()[0]
+        finally:
+            sock.close()
+    except OSError:
+        return None
+    if not address or address == "0.0.0.0" or address.startswith("127."):
+        return None
+    return address
+
+
+def _wait_running_state(path: Path, timeout: float) -> dict[str, Any] | None:
+    """Serve writes tsubasa-sharp.service-state v1 state=running; wait for it after the ready log."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            doc = None
+        if isinstance(doc, dict) and doc.get("state") == "running" and doc.get("schema") == "tsubasa-sharp.service-state":
+            return doc
+        time.sleep(0.1)
+    return None
+
+
+def _gateway_log_problems(log: str) -> list[str]:
+    problems: list[str] = []
+    if GATEWAY_READY_MARKER not in log:
+        problems.append("our VPN gateway log lacks its latest-l3 readiness line (" + GATEWAY_READY_MARKER + ")")
+    problems.extend(_legacy_problems("our VPN gateway log", log))
+    return problems
+
+
+def _rawip_driver_problems(text: str, required_prefixes: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """Parse the pinned upstream relay.NewPacketClient driver's evidence lines."""
+    problems: list[str] = []
+    details: list[str] = []
+    handshake = next((line for line in text.splitlines() if line.startswith("HANDSHAKE ")), None)
+    if handshake is None:
+        problems.append("raw-IP driver did not print a HANDSHAKE line (pinned upstream relay.NewPacketClient)")
     else:
-        h.record(sc.name, "PASS", "; ".join(detail_parts) + "; pq=post-quantum")
+        details.append(handshake)
+        for field in ("streams=false", "datagrams=false"):
+            if field not in handshake:
+                problems.append(f"raw-IP handshake must not negotiate streams or datagrams; expected {field!r}: {handshake}")
+        if "inner=" not in handshake:
+            problems.append("raw-IP handshake line lacks the declared inner addresses: " + handshake)
+    for prefix in required_prefixes:
+        line = next((item for item in text.splitlines() if item.startswith(prefix)), None)
+        if line is None:
+            problems.append(f"missing driver evidence line starting with {prefix!r}")
+        else:
+            details.append(line)
+    for marker in parsing.missing_markers(text, UPSTREAM_CLIENT_MARKERS):
+        problems.append(f"missing {marker!r} in the pinned upstream raw-IP driver log")
+    return problems, details
 
 
+# --------------------------------------------------------------------------- Cap312 stream scenarios
 # --------------------------------------------------------------------------- Cap312 stream scenarios
 def run_streams_driver_upstream_to_our_server(h: "Harness", sc: Scenario) -> None:
     """Pinned upstream relay.Client (generated driver) opens TCP/UDP streams to our server."""
@@ -1078,348 +1174,634 @@ def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> Non
         h.record(sc.name, "PASS", "; ".join(detail_parts) + "; upstream=relay.Client streams=true; pq=post-quantum")
 
 
-# --------------------------------------------------------------------------- raw-IP TUN VPN scenarios
-# These need separate IP stacks: the TUN client runs in a Linux network namespace
-# (root + iproute2 + /dev/net/tun), the gateway/echo in the host namespace. They
-# are gated by "vpn-netns" and SKIP elsewhere. Our-side roles are currently
-# MISSING in cli_contract, so the runner reports FAIL (missing-feature) before
-# reaching the gate, as required.
-
-VPN_PLACEHOLDERS: dict[str, str] = {
-    "listen": "",
-    "server": "",
-    "upstream": "",
-    "password": "",
-    "tun_addr": "",
-    "tun_name": "",
-    "routes": "",
-    "peers_file": "",
-    "client_to_client": "0",
-    "look_name": "cloudflare.com",
-}
+# --------------------------------------------------------------------------- raw-IP VPN scenarios
+# Our raw-IP VPN surface at the latest CLI is serve (gateway) plus tun (client).
+# The pinned upstream NewPacketClient driver covers our gateway without any TUN
+# privilege; real tsubasa-tun <-> serve/tun scenarios run inside Linux network
+# namespaces and are gated by "vpn-netns" / "vpn-tun-netns" (SKIP elsewhere).
+#
+# Evidence for serve/tun paths: our gateway readiness line + service-state file,
+# our tun --control ready JSON event (l3=true, backend=raw-ip-udp, postQuantum=true),
+# the pinned upstream driver's own RESULT lines and tunnel-up markers, and the
+# absence of legacy/private protocol markers. serve does not log caps= lines, so
+# capability assertions for these roles come from the driver / ready event.
 
 
-def _vpn_log_evaluation(
-    h: "Harness", sc: Scenario, procs: list[Proc], our: Proc | None, upstream_procs: list[Proc], problems: list[str], detail_parts: list[str]
-) -> None:
-    our_log = our.text() if our is not None else ""
-    if our is not None and our_log:
-        for marker in parsing.missing_markers(our_log, (OUR_HANDSHAKE_MARKER,)):
-            problems.append(f"missing {marker!r} in our log")
-        report = parsing.assess_caps(our_log, parsing.ECHO_REQUIRED_CAPS, require_evidence=False)
-        problems.extend(report.problems)
-        if report.negotiated or report.advertised:
-            detail_parts.append(report.summary())
-        problems.extend(_legacy_problems("our log", our_log))
-    for proc in upstream_procs:
-        log = proc.text()
-        if proc.label.startswith("upstream-tsubasa-tun-client"):
-            for marker in parsing.missing_markers(log, ("tunnel up",)):
-                problems.append(f"missing {marker!r} in {proc.label} log")
-        elif proc.label.startswith("upstream-tsubasa-tun-server"):
-            for marker in parsing.missing_markers(log, (" up for ",)):
-                problems.append(f"missing {marker!r} in {proc.label} log")
+def _ifname(side: str) -> str:
+    """Short, run-unique TUN interface name (Linux limit is 15 characters)."""
+    return f"ti{os.getpid() % 100000}{side}"[:15]
+
+
+def _start_gateway(h: "Harness", sc: Scenario, password: str, *, listen_host: str = "127.0.0.1", **kwargs: Any) -> tuple[Proc, int, Path]:
+    port = free_port("udp")
+    config = gateway_config(listen_host, port, password, **kwargs)
+    config_path = h.run_dir / f"{sc.name}--gateway.json"
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    state_path = h.run_dir / f"{sc.name}--gateway.state.json"
+    proc = h.our("vpn-gateway", "our-vpn-gateway", config=str(config_path), state_file=str(state_path))
+    return proc, port, state_path
+
+
+def _await_gateway_ready(h: "Harness", proc: Proc, state_path: Path) -> tuple[list[str], list[str]]:
+    problems: list[str] = []
+    details: list[str] = []
+    if not h.wait_for_log(proc, GATEWAY_READY_MARKER, 20.0):
+        problems.append("our VPN gateway did not log its latest-l3 readiness line within 20s")
+        return problems, details
+    state = _wait_running_state(state_path, 5.0)
+    if state is None:
+        problems.append(f"serve state file {state_path.name} did not report state=running (tsubasa-sharp.service-state v1)")
+    else:
+        details.append(f"serve_state={state.get('state')}")
+    return problems, details
+
+
+def run_vpn_rawip_icmpv4_to_our_gateway(h: "Harness", sc: Scenario) -> None:
+    """Pinned upstream relay.NewPacketClient raw-IP driver -> our serve gateway ICMPv4 local address."""
+    password = h.password(sc.name)
+    problems: list[str] = []
+    details: list[str] = []
+    gw: Proc | None = None
+    driver_text = ""
+    try:
+        gw, port, state = _start_gateway(
+            h, sc, password, client_networks=["10.9.0.0/24"], local_addresses=["10.9.0.1"],
+        )
+        gp, gd = _await_gateway_ready(h, gw, state)
+        problems += gp
+        details += gd
+        if not problems:
+            rc, driver_text, _ = h.run_logged(
+                "upstream-rawip-client",
+                [
+                    h.tool("interop-rawip-client"), "-server", f"127.0.0.1:{port}", "-password", password,
+                    "-client-ip", "10.9.0.2", "-gateway-ip4", "10.9.0.1", "-timeout", "30s",
+                ],
+                45.0,
+            )
+            if rc != 0:
+                problems.append(f"pinned upstream raw-IP driver exited with rc={rc}")
+            dp, dd = _rawip_driver_problems(driver_text, ("INTEROP PASS", "RESULT icmp4=ok"))
+            problems += dp
+            details += dd
+        problems += _gateway_log_problems(gw.text())
+    finally:
+        if gw is not None:
+            gw.stop()
     if problems:
-        detail = "; ".join(problems + detail_parts) + " || logs: " + _tail_of(procs)
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of([gw] if gw else [])
+        if driver_text:
+            detail += " || driver: " + _tail_lines(driver_text, 4)
         h.record(sc.name, "FAIL", detail)
     else:
-        h.record(sc.name, "PASS", "; ".join(detail_parts) + "; pq=post-quantum; tunnel=raw-ip")
+        h.record(sc.name, "PASS", "; ".join(details) + "; tunnel=raw-ip; streams=false; datagrams=false; pq=post-quantum")
 
 
-def run_vpn_upstream_tun_client_to_our_gateway(h: "Harness", sc: Scenario) -> None:
+def run_vpn_rawip_icmpv6_to_our_gateway(h: "Harness", sc: Scenario) -> None:
+    """Pinned upstream relay.NewPacketClient raw-IP driver -> our serve gateway ICMPv6 local address."""
     password = h.password(sc.name)
-    echo = UdpEcho()  # bound to 0.0.0.0 so the gateway's inner address (10.9.0.1) reaches it
-    procs: list[Proc] = []
     problems: list[str] = []
-    detail_parts: list[str] = []
+    details: list[str] = []
     gw: Proc | None = None
-    client: Proc | None = None
-    netns = Netns(h, "a", host_ip="10.250.0.1", ns_ip="10.250.0.2")
+    driver_text = ""
     try:
-        try:
-            netns.setup()
-            listen = free_port("udp")
-            gw = h.our(
-                "vpn-gateway", "our-vpn-gateway",
-                listen=f"0.0.0.0:{listen}", password=password,
-                tun_addr="10.9.0.1/24", tun_name="tsubasa-interop-gw",
-            )
-            procs.append(gw)
-            client = h.start_proc(
-                "upstream-tsubasa-tun-client",
+        gw, port, state = _start_gateway(
+            h, sc, password, client_networks=["fd09::/64"], local_addresses=["fd09::1"], enable_ipv6=True,
+        )
+        gp, gd = _await_gateway_ready(h, gw, state)
+        problems += gp
+        details += gd
+        if not problems:
+            rc, driver_text, _ = h.run_logged(
+                "upstream-rawip-client",
                 [
-                    h.tool("tsubasa-tun"), "-mode", "client", "-server", f"10.250.0.1:{listen}",
-                    "-tun", "tsubasa-interop-c", "-tun-addr", "10.9.0.2/24",
-                    "-routes", "10.9.0.1/32", "-password", password, "-v",
+                    h.tool("interop-rawip-client"), "-server", f"127.0.0.1:{port}", "-password", password,
+                    "-client-ip6", "fd09::2", "-gateway-ip6", "fd09::1", "-timeout", "30s",
+                ],
+                45.0,
+            )
+            if rc != 0:
+                problems.append(f"pinned upstream raw-IP driver exited with rc={rc}")
+            dp, dd = _rawip_driver_problems(driver_text, ("INTEROP PASS", "RESULT icmp6=ok"))
+            problems += dp
+            details += dd
+        problems += _gateway_log_problems(gw.text())
+    finally:
+        if gw is not None:
+            gw.stop()
+    if problems:
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of([gw] if gw else [])
+        if driver_text:
+            detail += " || driver: " + _tail_lines(driver_text, 4)
+        h.record(sc.name, "FAIL", detail)
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + "; tunnel=raw-ip; inner-ipv6=true; pq=post-quantum")
+
+
+def run_vpn_rawip_udp_to_our_gateway(h: "Harness", sc: Scenario) -> None:
+    """Pinned upstream raw-IP driver -> our gateway forwards UDP to a real host echo (NAT, non-loopback)."""
+    password = h.password(sc.name)
+    host_ip = default_ipv4_address()
+    if host_ip is None:
+        h.record(sc.name, "SKIP", "environment gate 'host-ipv4': no non-loopback IPv4 source address; the gateway blocks loopback destinations")
+        return
+    echo = UdpEcho()
+    problems: list[str] = []
+    details: list[str] = []
+    gw: Proc | None = None
+    driver_text = ""
+    try:
+        gw, port, state = _start_gateway(
+            h, sc, password, client_networks=["10.9.0.0/24"], local_addresses=["10.9.0.1"],
+            allowed_networks=["0.0.0.0/0"],
+        )
+        gp, gd = _await_gateway_ready(h, gw, state)
+        problems += gp
+        details += gd
+        target = f"{host_ip}:{echo.port}"
+        if not problems:
+            rc, driver_text, _ = h.run_logged(
+                "upstream-rawip-client",
+                [
+                    h.tool("interop-rawip-client"), "-server", f"127.0.0.1:{port}", "-password", password,
+                    "-client-ip", "10.9.0.2", "-udp-target", target, "-udp-size", "256", "-udp-count", "4",
+                    "-timeout", "30s",
+                ],
+                45.0,
+            )
+            if rc != 0:
+                problems.append(f"pinned upstream raw-IP driver exited with rc={rc}")
+            dp, dd = _rawip_driver_problems(driver_text, ("INTEROP PASS", "RESULT udp=ok"))
+            problems += dp
+            details += dd
+            if f"target={target}" not in driver_text:
+                problems.append(f"raw-IP UDP driver evidence does not name the host echo target {target}")
+            if echo.received < 4:
+                problems.append(f"host UDP echo received {echo.received} datagram(s) from the gateway, expected 4")
+            else:
+                details.append(f"host_echo_packets={echo.received}")
+        problems += _gateway_log_problems(gw.text())
+    finally:
+        if gw is not None:
+            gw.stop()
+        echo.close()
+    if problems:
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of([gw] if gw else [])
+        if driver_text:
+            detail += " || driver: " + _tail_lines(driver_text, 4)
+        h.record(sc.name, "FAIL", detail)
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + f"; host_echo={host_ip}; tunnel=raw-ip; pq=post-quantum")
+
+
+def run_vpn_rawip_two_clients_to_our_gateway(h: "Harness", sc: Scenario) -> None:
+    """Two pinned upstream raw-IP clients exchange UDP through our gateway's clientToClient hub."""
+    password = h.password(sc.name)
+    count = 4
+    size = 200
+    problems: list[str] = []
+    details: list[str] = []
+    gw: Proc | None = None
+    responder: Proc | None = None
+    probe_text = ""
+    responder_text = ""
+    try:
+        gw, port, state = _start_gateway(
+            h, sc, password, client_networks=["10.9.0.0/24"], local_addresses=["10.9.0.1"],
+            allowed_networks=["0.0.0.0/0"], client_to_client=True, max_sessions=8,
+        )
+        gp, gd = _await_gateway_ready(h, gw, state)
+        problems += gp
+        details += gd
+        if not problems:
+            responder = h.start_proc(
+                "upstream-rawip-client-responder",
+                [
+                    h.tool("interop-rawip-client"), "-server", f"127.0.0.1:{port}", "-password", password,
+                    "-client-ip", "10.9.0.3", "-udp-responder", "-respond-count", str(count), "-timeout", "35s",
                 ],
                 cwd=h.work_dir,
             )
-            procs.append(client)
-            payload = echo_payload(h.base_bytes)
-            probe_rc, probe_out = h.netns_udp_probe(netns, "10.9.0.1", echo.port, payload, h.echo_timeout)
-            if probe_rc != 0 or "PROBE PASS" not in probe_out:
-                problems.append("UDP echo through the raw-IP tunnel failed: " + _tail_lines(probe_out, 2))
+            if not h.wait_for_log(responder, "READY responder=10.9.0.3", 25.0):
+                problems.append("raw-IP responder client did not report READY within 25s")
             else:
-                detail_parts.append(f"probe_in_netns=PROBE PASS payload_bytes={len(payload)}")
-        except cli_contract.CliContractError as exc:
-            problems.append(f"blocked: {exc}")
-        time.sleep(0.15)
+                rc, probe_text, _ = h.run_logged(
+                    "upstream-rawip-client-probe",
+                    [
+                        h.tool("interop-rawip-client"), "-server", f"127.0.0.1:{port}", "-password", password,
+                        "-client-ip", "10.9.0.2", "-udp-target", "10.9.0.3:9999", "-udp-size", str(size),
+                        "-udp-count", str(count), "-timeout", "30s",
+                    ],
+                    45.0,
+                )
+                if rc != 0:
+                    problems.append(f"pinned upstream raw-IP probe driver exited with rc={rc}")
+                dp, dd = _rawip_driver_problems(probe_text, ("INTEROP PASS", "RESULT udp=ok target=10.9.0.3:9999"))
+                problems += dp
+                details += dd
+                try:
+                    responder_rc: int | None = responder.popen.wait(timeout=15.0)
+                except subprocess.TimeoutExpired:
+                    responder_rc = None
+                    problems.append("raw-IP responder client did not exit after replying to the probe")
+                responder_text = responder.text()
+                if responder_rc == 0:
+                    bp, bd = _rawip_driver_problems(
+                        responder_text,
+                        ("INTEROP PASS", f"RESULT udp_responder=ok self=10.9.0.3 replied={count}"),
+                    )
+                    problems += bp
+                    details += bd
+                elif responder_rc is not None:
+                    problems.append(f"raw-IP responder client exited with rc={responder_rc}: {_tail_lines(responder_text, 2)}")
+        problems += _gateway_log_problems(gw.text())
+    finally:
+        if responder is not None:
+            responder.stop()
+        if gw is not None:
+            gw.stop()
+    if problems:
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of([p for p in (gw, responder) if p is not None])
+        if probe_text:
+            detail += " || probe: " + _tail_lines(probe_text, 4)
+        if responder_text:
+            detail += " || responder: " + _tail_lines(responder_text, 4)
+        h.record(sc.name, "FAIL", detail)
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + f"; client_to_client=udp:{size}x{count}; tunnel=raw-ip; pq=post-quantum")
+
+
+def run_vpn_upstream_tun_client_to_our_gateway(h: "Harness", sc: Scenario) -> None:
+    """Pinned upstream tsubasa-tun -mode client in a Linux netns -> our serve gateway -> host UDP echo."""
+    password = h.password(sc.name)
+    echo = UdpEcho()  # bound to 0.0.0.0 so the gateway's inner address is reachable from the host
+    procs: list[Proc] = []
+    problems: list[str] = []
+    details: list[str] = []
+    gw: Proc | None = None
+    client: Proc | None = None
+    netns = Netns(h, "a", host_ip="10.250.0.1", ns_ip="10.250.0.2", host_alias="10.252.0.1/24")
+    probe_target = "10.252.0.1"
+    try:
+        netns.setup()
+        gw, port, state = _start_gateway(
+            h, sc, password, listen_host="0.0.0.0", client_networks=["10.9.0.0/24"], local_addresses=["10.9.0.1"],
+        )
+        procs.append(gw)
+        gp, gd = _await_gateway_ready(h, gw, state)
+        problems += gp
+        details += gd
+        if not problems:
+            client = h.start_proc(
+                "upstream-tsubasa-tun-client",
+                [
+                    h.tool("tsubasa-tun"), "-mode", "client", "-server", f"10.250.0.1:{port}",
+                    "-tun", _ifname("ac"), "-tun-addr", "10.9.0.2/24",
+                    "-routes", f"10.9.0.1/32,{probe_target}/32", "-password", password, "-v",
+                ],
+            )
+            procs.append(client)
+            if not h.wait_for_log(client, "tunnel up", 25.0):
+                problems.append("pinned upstream tsubasa-tun client did not log 'tunnel up' within 25s")
+            else:
+                time.sleep(0.5)
+                payload = echo_payload(h.base_bytes)
+                rc, out = h.netns_udp_probe(netns, probe_target, echo.port, payload, h.echo_timeout)
+                if rc != 0:
+                    problems.append(f"UDP echo probe inside netns alpha to {probe_target}:{echo.port} failed (rc={rc}): {_tail_lines(out, 2)}")
+                elif echo.received == 0:
+                    problems.append("UDP echo did not record any datagram from the upstream tun client")
+                else:
+                    details.append(f"udp_echo_bytes={len(payload)} host_echo_packets={echo.received}")
+        problems += _gateway_log_problems(gw.text())
+        if client is not None:
+            for marker in parsing.missing_markers(client.text(), ("tunnel up",)):
+                problems.append(f"missing {marker!r} in upstream tsubasa-tun client log")
     finally:
         for proc in procs:
             proc.stop()
-        echo.close()
         netns.teardown()
-    _vpn_log_evaluation(h, sc, procs, gw, [p for p in procs if p is not gw], problems, detail_parts)
+        echo.close()
+    if problems:
+        h.record(sc.name, "FAIL", "; ".join(problems + details) + " || logs: " + _tail_of(procs))
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + "; tunnel=raw-ip; upstream=tsubasa-tun client; pq=post-quantum")
 
 
 def run_vpn_our_tun_client_to_upstream_tun_server(h: "Harness", sc: Scenario) -> None:
+    """Our tun client in a Linux netns (resolv.conf isolated in a private mount namespace) -> pinned upstream tsubasa-tun server."""
     password = h.password(sc.name)
     echo = UdpEcho()
     procs: list[Proc] = []
     problems: list[str] = []
-    detail_parts: list[str] = []
-    server: Proc | None = None
-    our: Proc | None = None
-    netns = Netns(h, "a", host_ip="10.250.0.1", ns_ip="10.250.0.2")
+    details: list[str] = []
+    our_tun: Proc | None = None
+    upstream: Proc | None = None
+    netns = Netns(h, "a", host_ip="10.250.0.1", ns_ip="10.250.0.2", default_route=True)
     try:
-        try:
-            netns.setup()
-            listen = free_port("udp")
-            server = h.start_proc(
-                "upstream-tsubasa-tun-server",
-                [
-                    h.tool("tsubasa-tun"), "-mode", "server", "-listen", f"0.0.0.0:{listen}",
-                    "-tun", "tsubasa-interop-s", "-tun-addr", "10.9.0.1/24", "-password", password, "-v",
-                ],
-                cwd=h.work_dir,
+        netns.setup()
+        sp = free_port("udp")
+        upstream = h.start_proc(
+            "upstream-tsubasa-tun-server",
+            [
+                h.tool("tsubasa-tun"), "-mode", "server", "-listen", f"0.0.0.0:{sp}",
+                "-tun", _ifname("as"), "-tun-addr", "10.9.0.1/24", "-password", password, "-v",
+            ],
+        )
+        procs.append(upstream)
+        if not h.wait_for_log(upstream, "tsubasa-tun server [", 25.0):
+            problems.append("pinned upstream tsubasa-tun server did not log its server readiness line within 25s")
+        else:
+            profile = client_profile("10.250.0.1", sp)
+            profile_path = h.run_dir / f"{sc.name}--profile.json"
+            profile_path.write_text(json.dumps(profile, indent=2) + "\n", encoding="utf-8")
+            our_tun = h.our_tun_in_netns(
+                netns, "our-tun-client", profile=profile_path, interface=_ifname("oa"),
+                address="10.9.0.2", password=password, ipv6="off", run_seconds="90",
             )
-            procs.append(server)
-            our = h.our(
-                "vpn-client", "our-vpn-client",
-                server=f"10.250.0.1:{listen}", password=password,
-                tun_addr="10.9.0.2/24", tun_name="tsubasa-interop-c", routes="10.9.0.1/32",
-            )
-            procs.append(our)
-            payload = echo_payload(h.base_bytes)
-            probe_rc, probe_out = h.netns_udp_probe(netns, "10.9.0.1", echo.port, payload, h.echo_timeout)
-            if probe_rc != 0 or "PROBE PASS" not in probe_out:
-                problems.append("UDP echo to the upstream tsubasa-tun server failed: " + _tail_lines(probe_out, 2))
+            procs.append(our_tun)
+            if not h.wait_for_log(our_tun, '"event":"ready"', 25.0):
+                problems.append("our tun did not emit its --control JSON ready event within 25s")
             else:
-                detail_parts.append(f"probe_in_netns=PROBE PASS payload_bytes={len(payload)}")
-        except cli_contract.CliContractError as exc:
-            problems.append(f"blocked: {exc}")
-        time.sleep(0.15)
+                ready_problems, ready = tun_ready_problems(our_tun.text())
+                problems += ready_problems
+                if ready is not None:
+                    details.append(
+                        "tun_ready=" + json.dumps(
+                            {k: ready.get(k) for k in ("l3", "backend", "transport", "postQuantum", "ipv6Status")},
+                            separators=(",", ":"),
+                        )
+                    )
+                if not h.wait_for_log(upstream, " up for ", 25.0):
+                    problems.append("pinned upstream tsubasa-tun server did not log ' up for ' after our tun connected")
+                if not problems:
+                    time.sleep(0.5)
+                    payload = echo_payload(h.base_bytes)
+                    rc, out = h.netns_udp_probe(netns, "10.9.0.1", echo.port, payload, h.echo_timeout)
+                    if rc != 0:
+                        problems.append(f"UDP echo probe inside netns alpha to upstream tun server 10.9.0.1:{echo.port} failed (rc={rc}): {_tail_lines(out, 2)}")
+                    elif echo.received == 0:
+                        problems.append("UDP echo did not record any datagram through the upstream tun server")
+                    else:
+                        details.append(f"udp_echo_bytes={len(payload)} host_echo_packets={echo.received}")
+                    problems += _legacy_problems("our tun log", our_tun.text())
     finally:
         for proc in procs:
             proc.stop()
-        echo.close()
         netns.teardown()
-    _vpn_log_evaluation(h, sc, procs, our, [p for p in procs if p is not our], problems, detail_parts)
+        echo.close()
+    if upstream is not None:
+        for marker in parsing.missing_markers(upstream.text(), (" up for ",)):
+            problems.append(f"missing {marker!r} in upstream tsubasa-tun server log")
+    if problems:
+        h.record(sc.name, "FAIL", "; ".join(problems + details) + " || logs: " + _tail_of(procs))
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + "; tunnel=raw-ip; our=tun; upstream=tsubasa-tun server; pq=post-quantum")
 
 
 def run_vpn_multi_client_upstream_to_our_gateway(h: "Harness", sc: Scenario) -> None:
-    """Two upstream tsubasa-tun clients (separate netns, own passwords from a peers file) talk through our hub."""
-    password_a = "pw-" + secrets.token_hex(12)
-    password_b = "pw-" + secrets.token_hex(12)
+    """Two pinned upstream tsubasa-tun clients in separate netns exchange UDP through our gateway hub."""
+    password = h.password(sc.name)
     procs: list[Proc] = []
     problems: list[str] = []
-    detail_parts: list[str] = []
+    details: list[str] = []
     gw: Proc | None = None
     alpha: Proc | None = None
     beta: Proc | None = None
     responder: Proc | None = None
     net_a = Netns(h, "a", host_ip="10.250.0.1", ns_ip="10.250.0.2")
     net_b = Netns(h, "b", host_ip="10.251.0.1", ns_ip="10.251.0.2")
-    responder_port = free_port("udp")
-    probe_rc: int | None = None
-    probe_out = ""
+    echo_port = free_port("udp")
     try:
-        try:
-            net_a.setup()
-            net_b.setup()
-            listen = free_port("udp")
-            peers_path = h.run_dir / f"{sc.name}--peers.toml"
-            peers_path.write_text(
-                "\n".join(
-                    [
-                        "[alpha]",
-                        f'password = {json.dumps(password_a)}',
-                        'ips = ["10.9.0.2"]',
-                        "",
-                        "[beta]",
-                        f'password = {json.dumps(password_b)}',
-                        'ips = ["10.10.0.3"]',
-                        "",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            gw = h.our(
-                "vpn-gateway", "our-vpn-gateway",
-                listen=f"0.0.0.0:{listen}", password="",
-                tun_addr="10.9.0.1/24", tun_name="tsubasa-interop-gw",
-                peers_file=str(peers_path), client_to_client="1",
-            )
-            procs.append(gw)
-            responder = h.start_proc(
-                "netns-b-udp-echo",
-                [
-                    h.ip, "netns", "exec", net_b.name, sys.executable, str(Path(__file__).resolve()),
-                    "--internal-udp-echo", str(responder_port), str(h.echo_timeout + 10.0),
-                ],
-                cwd=h.run_dir,
-            )
-            procs.append(responder)
+        net_a.setup()
+        net_b.setup()
+        gw, port, state = _start_gateway(
+            h, sc, password, listen_host="0.0.0.0",
+            client_networks=["10.9.0.0/24", "10.10.0.0/24"], local_addresses=["10.9.0.1"],
+            client_to_client=True, max_sessions=8,
+        )
+        procs.append(gw)
+        gp, gd = _await_gateway_ready(h, gw, state)
+        problems += gp
+        details += gd
+        if not problems:
             alpha = h.start_proc(
                 "upstream-tsubasa-tun-client-alpha",
                 [
-                    h.tool("tsubasa-tun"), "-mode", "client", "-server", f"10.250.0.1:{listen}",
-                    "-tun", "tsubasa-interop-a", "-tun-addr", "10.9.0.2/24",
-                    "-routes", "10.10.0.3/32", "-password", password_a, "-v",
+                    h.tool("tsubasa-tun"), "-mode", "client", "-server", f"10.250.0.1:{port}",
+                    "-tun", _ifname("aa"), "-tun-addr", "10.9.0.2/24", "-routes", "10.10.0.3/32",
+                    "-password", password, "-v",
                 ],
-                cwd=h.work_dir,
             )
-            procs.append(alpha)
             beta = h.start_proc(
                 "upstream-tsubasa-tun-client-beta",
                 [
-                    h.tool("tsubasa-tun"), "-mode", "client", "-server", f"10.251.0.1:{listen}",
-                    "-tun", "tsubasa-interop-b", "-tun-addr", "10.10.0.3/24",
-                    "-routes", "10.9.0.2/32", "-password", password_b, "-v",
+                    h.tool("tsubasa-tun"), "-mode", "client", "-server", f"10.251.0.1:{port}",
+                    "-tun", _ifname("ba"), "-tun-addr", "10.10.0.3/24", "-routes", "10.9.0.2/32",
+                    "-password", password, "-v",
                 ],
-                cwd=h.work_dir,
             )
-            procs.append(beta)
-            payload = echo_payload(h.base_bytes)
-            probe_rc, probe_out = h.netns_udp_probe(net_a, "10.10.0.3", responder_port, payload, h.echo_timeout)
-            if probe_rc != 0 or "PROBE PASS" not in probe_out:
-                problems.append("alpha->beta UDP echo through the hub failed: " + _tail_lines(probe_out, 2))
-            else:
-                detail_parts.append(f"alpha_to_beta_probe=PROBE PASS payload_bytes={len(payload)}")
-        except cli_contract.CliContractError as exc:
-            problems.append(f"blocked: {exc}")
-        time.sleep(0.15)
+            procs.extend([alpha, beta])
+            ok_a = h.wait_for_log(alpha, "tunnel up", 25.0)
+            ok_b = h.wait_for_log(beta, "tunnel up", 25.0)
+            if not ok_a:
+                problems.append("pinned upstream tsubasa-tun client alpha did not log 'tunnel up' within 25s")
+            if not ok_b:
+                problems.append("pinned upstream tsubasa-tun client beta did not log 'tunnel up' within 25s")
+            if ok_a and ok_b:
+                responder = h.start_proc(
+                    "netns-beta-udp-echo",
+                    net_b.exec_command(
+                        [
+                            sys.executable, str(Path(__file__).resolve()), "--internal-udp-echo",
+                            str(echo_port), str(h.echo_timeout + 10.0),
+                        ]
+                    ),
+                    cwd=REPO_ROOT,
+                )
+                procs.append(responder)
+                if not h.wait_for_log(responder, "ECHO READY", 10.0):
+                    problems.append("UDP echo responder in netns beta did not become ready")
+                else:
+                    time.sleep(0.5)
+                    payload = echo_payload(h.base_bytes)
+                    rc, out = h.netns_udp_probe(net_a, "10.10.0.3", echo_port, payload, h.echo_timeout)
+                    if rc != 0:
+                        problems.append(f"cross-client UDP echo probe from netns alpha to beta (10.10.0.3:{echo_port}) failed (rc={rc}): {_tail_lines(out, 2)}")
+                    else:
+                        details.append(f"client_to_client_udp_echo_bytes={len(payload)}")
+        problems += _gateway_log_problems(gw.text())
+        for proc in (alpha, beta):
+            if proc is not None:
+                for marker in parsing.missing_markers(proc.text(), ("tunnel up",)):
+                    problems.append(f"missing {marker!r} in {proc.label} log")
     finally:
         for proc in procs:
             proc.stop()
-        net_a.teardown()
         net_b.teardown()
-    _vpn_log_evaluation(
-        h, sc, procs, gw, [p for p in (alpha, beta) if p is not None], problems, detail_parts
-    )
+        net_a.teardown()
+    if problems:
+        h.record(sc.name, "FAIL", "; ".join(problems + details) + " || logs: " + _tail_of(procs))
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + "; clients=2; client_to_client=true; tunnel=raw-ip; pq=post-quantum")
 
 
 # --------------------------------------------------------------------------- fake-TCP over IPv6 scenarios
-def run_faketcp_ipv6_scenario(h: "Harness", sc: Scenario) -> None:
-    direction = sc.params["direction"]
+# Our latest CLI exposes fake-TCP as a carrier of the streams relay (relay --carrier fake-tcp)
+# and of the SOCKS5 streams client (socks5 --carrier fake-tcp). Both run over IPv6 loopback
+# [::1] against the pinned upstream drivers using their -transport faketcp mode. These
+# scenarios are gated by "faketcp-ipv6" (IPv6 loopback + raw-socket privilege); without it
+# they SKIP truthfully. A host where the gate is open but the local carrier is not wired
+# reports FAIL from the logs (missing local feature), never a pass.
+# The KNOWN_LIMITATION at the time of writing: StreamRelayRuntime throws
+# "fake-TCP is not yet wired into the latest relay host." for relay --carrier fake-tcp.
+
+
+def run_faketcp_ipv6_streams_upstream_to_our_relay(h: "Harness", sc: Scenario) -> None:
+    """Pinned upstream relay.Client with -transport faketcp over [::1] -> our relay --carrier fake-tcp."""
     password = h.password(sc.name)
-    payload = echo_payload(h.base_bytes)
-    echo = UdpEcho()
+    echo = TcpEcho()
     procs: list[Proc] = []
     problems: list[str] = []
-    detail_parts: list[str] = []
+    details: list[str] = []
     our: Proc | None = None
-    up: Proc | None = None
-    matched: bytes | None = None
-    attempts = 0
-    target: tuple[str, int] | None = None
+    driver_text = ""
     try:
-        try:
-            sp = free_port("udp", "ipv6")
-            app = free_port("udp")
-            if direction == "upstream-client-to-our-server":
-                our = h.our(
-                    "faketcp-server", "our-server",
-                    listen=f"[::1]:{sp}", upstream=f"127.0.0.1:{echo.port}", password=password,
-                )
-                procs.append(our)
-                up = h.start_proc(
-                    "upstream-tsubasa-client",
-                    [
-                        h.tool("tsubasa-client"), "-listen", f"127.0.0.1:{app}",
-                        "-server", f"[::1]:{sp}", "-password", password, "-transport", "faketcp", "-v",
-                    ],
-                )
-                procs.append(up)
-            else:
-                up = h.start_proc(
-                    "upstream-tsubasa-server",
-                    [
-                        h.tool("tsubasa-server"), "-listen", f"[::1]:{sp}",
-                        "-upstream", f"127.0.0.1:{echo.port}", "-password", password, "-transport", "faketcp", "-v",
-                    ],
-                )
-                procs.append(up)
-                our = h.our(
-                    "faketcp-client", "our-client",
-                    listen=f"127.0.0.1:{app}", server=f"[::1]:{sp}", password=password,
-                )
-                procs.append(our)
-            target = ("127.0.0.1", app)
-        except cli_contract.CliContractError as exc:
-            problems.append(f"blocked: {exc}")
-        if target is not None:
-            matched, attempts = udp_exchange(target, payload, h.echo_timeout, watch=procs)
-            if matched is None:
-                states = ", ".join(
-                    f"{p.label}={'alive' if p.alive() else 'exited(rc=' + str(p.popen.poll()) + ')'}"
-                    for p in procs
-                )
-                problems.append(
-                    f"no matching UDP echo over fake-TCP IPv6 within {h.echo_timeout:.0f}s (attempts={attempts}; {states})"
-                )
+        sp = free_port("tcp", "ipv6")
+        our = h.our("streams-server-faketcp", "our-streams-relay-faketcp", listen=f"[::1]:{sp}", password=password)
+        procs.append(our)
+        if not h.wait_for_log(our, "ready", 30.0, casefold=True):
+            problems.append("our fake-TCP streams relay did not log readiness within 30s")
+        else:
+            rc, driver_text, _ = h.run_logged(
+                "upstream-stream-client-faketcp",
+                [
+                    h.tool("interop-stream-client"), "-server", f"[::1]:{sp}", "-transport", "faketcp",
+                    "-password", password, "-target", f"127.0.0.1:{echo.port}",
+                    "-size", str(h.stream_bytes), "-timeout", "60s",
+                ],
+                90.0,
+            )
+            if rc != 0:
+                problems.append(f"upstream stream driver over fake-TCP exited with rc={rc}")
+            dp, dd = _driver_problems(h, driver_text, False)
+            problems += dp
+            details += dd
+            for marker in parsing.missing_markers(driver_text, UPSTREAM_CLIENT_MARKERS):
+                problems.append(f"missing {marker!r} in upstream stream driver log")
         time.sleep(0.15)
     finally:
         for proc in procs:
             proc.stop()
         echo.close()
-
     our_log = our.text() if our is not None else ""
-    up_log = up.text() if up is not None else ""
-    if matched is not None:
-        detail_parts.append(
-            f"echo_bytes={len(payload)} sha256={hashlib.sha256(payload).hexdigest()} attempts={attempts}"
-        )
-    if our is not None and up is not None:
+    if our_log:
         for marker in parsing.missing_markers(our_log, (OUR_HANDSHAKE_MARKER,)):
-            problems.append(f"missing {marker!r} in our log")
-        up_markers = UPSTREAM_CLIENT_MARKERS if direction == "upstream-client-to-our-server" else UPSTREAM_SERVER_MARKERS
-        for marker in parsing.missing_markers(up_log, up_markers):
-            problems.append(f"missing {marker!r} in upstream log")
-        report = parsing.assess_caps(
-            our_log, parsing.ECHO_REQUIRED_CAPS,
-            allow_advertised_without_negotiated=(direction == "upstream-client-to-our-server"),
-        )
-        problems.extend(report.problems)
-        detail_parts.append(report.summary())
-        problems.extend(_legacy_problems("our log", our_log))
-    detail_parts.append("transport=faketcp; endpoint=[::1]")
+            problems.append(f"missing {marker!r} in our relay log")
+        report = parsing.assess_caps(our_log, parsing.STREAMS_REQUIRED_CAPS, allow_advertised_without_negotiated=True)
+        problems += report.problems
+        if report.negotiated or report.advertised:
+            details.append(report.summary())
+        problems += _legacy_problems("our relay log", our_log)
+        if not problems and f"accepted target=127.0.0.1:{echo.port}" not in our_log:
+            problems.append(f"missing 'accepted target=127.0.0.1:{echo.port}' in our relay log")
     if problems:
-        detail = "; ".join(problems + detail_parts) + " || logs: " + _tail_of(procs)
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of(procs)
+        if driver_text:
+            detail += " || driver: " + _tail_lines(driver_text, 3)
         h.record(sc.name, "FAIL", detail)
     else:
-        h.record(sc.name, "PASS", "; ".join(detail_parts) + "; pq=post-quantum")
+        h.record(sc.name, "PASS", "; ".join(details) + "; carrier=fake-tcp; address-family=ipv6; pq=post-quantum")
 
 
-# --------------------------------------------------------------------------- negative scenario
-def run_negative_streams_no_fallback(h: "Harness", sc: Scenario) -> None:
-    """Our streams client against a real packet-only upstream server must not deliver
-    stream data and must not fall back to legacy framing; the upstream log proves the
-    session came up in packet mode."""
+def run_faketcp_ipv6_streams_our_client_to_upstream_relay(h: "Harness", sc: Scenario) -> None:
+    """Our socks5 --carrier fake-tcp over [::1] -> pinned upstream relay server driver with -transport faketcp."""
     password = h.password(sc.name)
     echo = TcpEcho()
     procs: list[Proc] = []
     problems: list[str] = []
-    detail_parts: list[str] = []
-    up: Proc | None = None
+    details: list[str] = []
+    relay: Proc | None = None
     our: Proc | None = None
-    listen_ok = False
-    echoed = False
     exchange_error: str | None = None
     try:
-        try:
-            sp = free_port("udp")
+        sp = free_port("tcp", "ipv6")
+        relay = h.start_proc(
+            "upstream-relay-server-driver-faketcp",
+            [
+                h.tool("interop-relay-server"), "-listen", f"[::1]:{sp}", "-transport", "faketcp",
+                "-password", password, "-streams=true",
+            ],
+            cwd=h.work_dir,
+        )
+        procs.append(relay)
+        if not h.wait_for_log(relay, "READY", 25.0):
+            problems.append("upstream fake-TCP relay driver did not print READY within 25s")
+        else:
             socks_port = free_port("tcp")
+            our = h.our(
+                "streams-client-faketcp", "our-socks5-client-faketcp",
+                listen=f"127.0.0.1:{socks_port}", server=f"[::1]:{sp}", password=password,
+            )
+            procs.append(our)
+            if not h.wait_tcp_listener(our, "127.0.0.1", socks_port, 30.0):
+                problems.append(f"our SOCKS5 listener 127.0.0.1:{socks_port} did not become ready")
+            else:
+                try:
+                    payload = stream_payload(h.stream_bytes)
+                    socks5_tcp_echo_exchange("127.0.0.1", socks_port, "127.0.0.1", echo.port, payload, timeout=60.0)
+                    details.append(f"socks5_tcp_echo_bytes={len(payload)}")
+                except Exception as exc:  # noqa: BLE001
+                    exchange_error = f"{type(exc).__name__}: {exc}"
+                    problems.append(
+                        f"SOCKS5 CONNECT exchange via our fake-TCP client failed: {exchange_error}"
+                    )
+        time.sleep(0.15)
+    finally:
+        for proc in procs:
+            proc.stop()
+        echo.close()
+    our_log = our.text() if our is not None else ""
+    relay_log = relay.text() if relay is not None else ""
+    if our_log:
+        for marker in parsing.missing_markers(our_log, (OUR_HANDSHAKE_MARKER,)):
+            problems.append(f"missing {marker!r} in our client log")
+        report = parsing.assess_caps(our_log, parsing.STREAMS_REQUIRED_CAPS)
+        problems += report.problems
+        if report.negotiated or report.advertised:
+            details.append(report.summary())
+        problems += _legacy_problems("our client log", our_log)
+    if exchange_error is None and relay is not None and relay_log and not problems:
+        for marker in parsing.missing_markers(relay_log, (" up for ",)):
+            problems.append(f"missing {marker!r} in upstream relay driver log")
+    if problems:
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of(procs)
+        h.record(sc.name, "FAIL", detail)
+    else:
+        h.record(sc.name, "PASS", "; ".join(details) + "; carrier=fake-tcp; address-family=ipv6; upstream=relay.Client streams=true; pq=post-quantum")
+
+
+# --------------------------------------------------------------------------- negative scenario
+def run_negative_streams_no_fallback(h: "Harness", sc: Scenario) -> None:
+    """Our streams client against a real packet-only upstream server must fail closed.
+
+    Expected (and required for PASS): our SOCKS5 client exits non-zero without opening its
+    listener, its log shows the session negotiated PQ without CapStream and an explicit
+    refusal, the pinned upstream server log shows the session came up in packet mode
+    (PACKET MODE, NOT STREAMS), and no legacy TSMS/TSLV framing or fallback appears.
+    A delivered/echoed TCP stream would be a fallback bug and fails the scenario.
+    """
+    password = h.password(sc.name)
+    echo = TcpEcho()
+    procs: list[Proc] = []
+    problems: list[str] = []
+    details: list[str] = []
+    up: Proc | None = None
+    our: Proc | None = None
+    sp = free_port("udp")
+    socks_port = free_port("tcp")
+    try:
+        try:
             up = h.start_proc(
                 "upstream-tsubasa-server",
                 [
@@ -1428,25 +1810,41 @@ def run_negative_streams_no_fallback(h: "Harness", sc: Scenario) -> None:
                 ],
             )
             procs.append(up)
-            time.sleep(0.5)
+            time.sleep(0.6)
             our = h.our(
                 "streams-client", "our-socks5-client",
                 listen=f"127.0.0.1:{socks_port}", server=f"127.0.0.1:{sp}", password=password,
             )
             procs.append(our)
-            listen_ok = h.wait_tcp_listener(our, "127.0.0.1", socks_port, 25.0)
-            if not listen_ok:
-                problems.append(f"our SOCKS5 listener 127.0.0.1:{socks_port} did not become ready")
-            else:
+            deadline = time.monotonic() + 25.0
+            exited = False
+            listening = False
+            while time.monotonic() < deadline:
+                if our.popen.poll() is not None:
+                    exited = True
+                    break
+                try:
+                    with socket.create_connection(("127.0.0.1", socks_port), timeout=0.2):
+                        listening = True
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.1)
+            if listening:
+                problems.append("our streams client opened the SOCKS5 listener against a packet-only upstream server")
                 try:
                     socks5_tcp_echo_exchange(
                         "127.0.0.1", socks_port, "127.0.0.1", echo.port, stream_payload(2048), timeout=6.0
                     )
-                    echoed = True
-                except Exception as exc:  # noqa: BLE001 - expected failure
-                    exchange_error = f"{type(exc).__name__}: {exc}"
-            # let the upstream server settle/log
-            time.sleep(0.5)
+                    problems.append(
+                        "our streams client delivered and echoed stream data against a packet-only upstream "
+                        "server (fallback or wrong mode)"
+                    )
+                except Exception as exc:  # noqa: BLE001 - a listener that refuses is still not a clean fail-closed startup
+                    details.append(f"socks5_exchange_failed={type(exc).__name__}: {exc}")
+            elif not exited:
+                problems.append("our streams client neither exited nor opened the SOCKS5 listener within 25s")
+            time.sleep(0.4)
         except cli_contract.CliContractError as exc:
             problems.append(f"blocked: {exc}")
     finally:
@@ -1456,100 +1854,73 @@ def run_negative_streams_no_fallback(h: "Harness", sc: Scenario) -> None:
 
     up_log = up.text() if up is not None else ""
     our_log = our.text() if our is not None else ""
-    if echoed:
-        problems.append(
-            "our streams client delivered and echoed stream data against a packet-only upstream server (fallback or wrong mode)"
-        )
     if up is not None:
         if " up for " not in up_log:
             problems.append("negative control not established: upstream tsubasa-server never logged a session (' up for ')")
         if PACKET_ONLY_UPSTREAM_MARKER not in up_log:
             problems.append("negative control not established: upstream log lacks 'PACKET MODE, NOT STREAMS'")
-    if our is not None and listen_ok:
-        problems.extend(_legacy_problems("our client log", our_log))
+    if our is not None:
+        rc = our.popen.returncode
+        if rc == 0:
+            problems.append("our streams client exited 0 even though the upstream server offers no stream capability")
+        elif rc is None:
+            problems.append("our streams client was still running after the negative attempt")
+        else:
+            details.append(f"client_exit={rc} (fail-closed)")
+        problems += _legacy_problems("our client log", our_log)
         report = parsing.assess_caps(our_log, parsing.CAP_PQ, require_evidence=False)
-        problems.extend(report.problems)
-        if any(value & parsing.CAP_STREAM for value in report.negotiated):
+        problems += report.problems
+        # The latest client refuses inside RelayStreamClient.StartAsync before its established
+        # log line, so the negotiated mask appears as "negotiated=0x8001" in the fatal message
+        # (a caps=0x... line is accepted too if the client version logs one first).
+        negotiated_values = parsing.parse_negotiated_masks(our_log)
+        if any(value & parsing.CAP_STREAM for value in negotiated_values):
             problems.append("negotiated caps include CapStream against a packet-only upstream server")
-        if report.negotiated or report.advertised:
-            detail_parts.append(report.summary())
-        if exchange_error is None and not echoed:
-            problems.append("SOCKS5 exchange ended without an error yet without echoed data; expected an explicit failure")
-        elif exchange_error is not None:
-            detail_parts.append(f"client_failed_as_expected={exchange_error}")
-    detail_parts.append("upstream=packet-only (Streams=false)")
+        if not negotiated_values:
+            problems.append("negative evidence missing: our client log has no negotiated=0x... or caps=0x... line")
+        else:
+            for value in negotiated_values:
+                problems.extend(
+                    f"negative negotiated caps 0x{value:x}: {problem}"
+                    for problem in parsing.check_mask(value, parsing.CAP_PQ)
+                )
+            details.append("negotiated=" + ",".join(f"0x{value:x}" for value in negotiated_values))
+        if not re.search(r"did not negotiate", our_log, re.IGNORECASE):
+            problems.append("our client log lacks the explicit 'did not negotiate' refusal")
+        else:
+            refusal = next(line.strip() for line in our_log.splitlines() if "did not negotiate" in line.lower())
+            details.append("refusal=" + refusal[:240])
+    details.append("upstream=packet-only (Streams=false)")
     if problems:
-        detail = "; ".join(problems + detail_parts) + " || logs: " + _tail_of(procs)
+        detail = "; ".join(problems + details) + " || logs: " + _tail_of(procs)
         h.record(sc.name, "FAIL", detail)
     else:
-        h.record(sc.name, "PASS", "; ".join(detail_parts) + "; fallback=absent")
+        h.record(sc.name, "PASS", "; ".join(details) + "; fallback=absent")
 
 
 # --------------------------------------------------------------------------- registry
 SCENARIOS: list[Scenario] = [
     Scenario(
-        "echo-upstream-client-to-our-server",
-        "Pinned upstream tsubasa-client (defaults) -> our server: UDP echo, Cap312/PQ evidence",
-        roles=("udp-server",), tools=("tsubasa-client",), run=run_echo_scenario,
-        params={"direction": "upstream-client-to-our-server"},
-    ),
-    Scenario(
-        "echo-our-client-to-upstream-server",
-        "Our client (defaults) -> pinned upstream tsubasa-server: UDP echo, Cap312/PQ evidence",
-        roles=("udp-client",), tools=("tsubasa-server",), run=run_echo_scenario,
-        params={"direction": "our-client-to-upstream-server"},
-    ),
-    Scenario(
-        "wrapper-obfs-upstream-client-to-our-server",
-        "Pinned upstream client with -obfs -> our plain server must auto-detect the wrapper",
-        roles=("udp-server",), tools=("tsubasa-client",), run=run_echo_scenario,
-        params={"direction": "upstream-client-to-our-server", "upstream_flags": ["-obfs"]},
-    ),
-    Scenario(
-        "wrapper-obfs-tls-prefix-upstream-client-to-our-server",
-        "Pinned upstream client with -obfs -obfs-prefix tls -> our plain server must auto-detect",
-        roles=("udp-server",), tools=("tsubasa-client",), run=run_echo_scenario,
-        params={"direction": "upstream-client-to-our-server", "upstream_flags": ["-obfs", "-obfs-prefix", "tls"]},
-    ),
-    Scenario(
-        "wrapper-look-quic-upstream-client-to-our-server",
-        "Pinned upstream client with -look quic -look-name cloudflare.com -> our plain server must answer it",
-        roles=("udp-server",), tools=("tsubasa-client",), run=run_echo_scenario,
-        params={"direction": "upstream-client-to-our-server", "upstream_flags": ["-look", "quic", "-look-name", "cloudflare.com"]},
-    ),
-    Scenario(
-        "wrapper-obfs-our-client-to-upstream-server",
-        "Our client with --obfs -> pinned upstream tsubasa-server (auto-detecting) echo",
-        roles=("client-obfs",), tools=("tsubasa-server",), run=run_echo_scenario,
-        params={"direction": "our-client-to-upstream-server", "our_role": "client-obfs"},
-    ),
-    Scenario(
-        "wrapper-look-quic-our-client-to-upstream-server",
-        "Our client initiating a QUIC look -> pinned upstream tsubasa-server (provisional CLI role)",
-        roles=("client-look",), tools=("tsubasa-server",), run=run_echo_scenario,
-        params={"direction": "our-client-to-upstream-server", "our_role": "client-look"},
-    ),
-    Scenario(
         "streams-driver-tcp-upstream-to-our-server",
-        "Pinned upstream relay.Client OpenStream (generated Go driver, real upstream module) -> our streams server",
+        "Pinned upstream relay.Client OpenStream (generated Go driver, real upstream module) -> our streams relay",
         roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
         params={"mode": "tcp"},
     ),
     Scenario(
         "streams-driver-udp-upstream-to-our-server",
-        "Pinned upstream relay.Client OpenUDP (generated Go driver) -> our streams server: UDP datagram echo",
+        "Pinned upstream relay.Client OpenUDP (generated Go driver) -> our streams relay: UDP datagram echo",
         roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
         params={"mode": "udp"},
     ),
     Scenario(
         "streams-yamabiko-tcp-upstream-to-our-server",
-        "Pinned yamabiko SOCKS5 CONNECT over Cap312 streams -> our streams server -> TCP echo",
+        "Pinned yamabiko SOCKS5 CONNECT over Cap312 streams -> our streams relay -> TCP echo",
         roles=("streams-server",), tools=("yamabiko",), run=run_streams_yamabiko_upstream_to_our_server,
         params={"mode": "tcp"},
     ),
     Scenario(
         "streams-yamabiko-udp-upstream-to-our-server",
-        "Pinned yamabiko SOCKS5 UDP ASSOCIATE over CapDatagram streams -> our streams server -> UDP echo",
+        "Pinned yamabiko SOCKS5 UDP ASSOCIATE over CapDatagram streams -> our streams relay -> UDP echo",
         roles=("streams-server",), tools=("yamabiko",), run=run_streams_yamabiko_upstream_to_our_server,
         params={"mode": "udp"},
     ),
@@ -1566,35 +1937,56 @@ SCENARIOS: list[Scenario] = [
         params={"mode": "udp"},
     ),
     Scenario(
+        "faketcp-ipv6-streams-upstream-to-our-relay",
+        "Pinned upstream relay.Client -transport faketcp over [::1] -> our relay --carrier fake-tcp (privilege-gated)",
+        roles=("streams-server-faketcp",), tools=("interop-stream-client",), gates=("faketcp-ipv6",),
+        run=run_faketcp_ipv6_streams_upstream_to_our_relay,
+    ),
+    Scenario(
+        "faketcp-ipv6-streams-our-client-to-upstream-relay",
+        "Our socks5 --carrier fake-tcp over [::1] -> pinned upstream relay driver -transport faketcp (privilege-gated)",
+        roles=("streams-client-faketcp",), tools=("interop-relay-server",), gates=("faketcp-ipv6",),
+        run=run_faketcp_ipv6_streams_our_client_to_upstream_relay,
+    ),
+    Scenario(
+        "vpn-rawip-driver-icmpv4-to-our-gateway",
+        "Pinned upstream relay.NewPacketClient raw-IP driver -> our serve gateway: ICMPv4 echo to the gateway's local address",
+        roles=("vpn-gateway",), tools=("interop-rawip-client",), run=run_vpn_rawip_icmpv4_to_our_gateway,
+    ),
+    Scenario(
+        "vpn-rawip-driver-icmpv6-to-our-gateway",
+        "Pinned upstream relay.NewPacketClient raw-IP driver (IPv6 inner) -> our serve gateway: ICMPv6 echo to the local address",
+        roles=("vpn-gateway",), tools=("interop-rawip-client",), run=run_vpn_rawip_icmpv6_to_our_gateway,
+    ),
+    Scenario(
+        "vpn-rawip-driver-udp-to-our-gateway",
+        "Pinned upstream raw-IP driver -> our serve gateway -> UDP echo on a non-loopback host address",
+        roles=("vpn-gateway",), tools=("interop-rawip-client",), gates=("host-ipv4",),
+        run=run_vpn_rawip_udp_to_our_gateway,
+    ),
+    Scenario(
+        "vpn-rawip-driver-two-clients-to-our-gateway",
+        "Two pinned upstream raw-IP clients exchange UDP through our serve gateway's clientToClient hub",
+        roles=("vpn-gateway",), tools=("interop-rawip-client",), run=run_vpn_rawip_two_clients_to_our_gateway,
+    ),
+    Scenario(
         "vpn-upstream-tun-client-to-our-gateway",
-        "Pinned upstream tsubasa-tun -mode client (in a Linux netns) raw-IP VPN -> our gateway -> UDP echo",
+        "Pinned upstream tsubasa-tun -mode client (in a Linux netns) raw-IP VPN -> our serve gateway -> UDP echo",
         roles=("vpn-gateway",), tools=("tsubasa-tun",), gates=("vpn-netns",), run=run_vpn_upstream_tun_client_to_our_gateway,
     ),
     Scenario(
         "vpn-our-tun-client-to-upstream-tun-server",
-        "Our TUN client (in a Linux netns) -> pinned upstream tsubasa-tun -mode server raw-IP VPN -> UDP echo",
-        roles=("vpn-client",), tools=("tsubasa-tun",), gates=("vpn-netns",), run=run_vpn_our_tun_client_to_upstream_tun_server,
+        "Our tun client (in a Linux netns, private resolv.conf mount) -> pinned upstream tsubasa-tun -mode server raw-IP VPN -> UDP echo",
+        roles=("vpn-client",), tools=("tsubasa-tun",), gates=("vpn-tun-netns",), run=run_vpn_our_tun_client_to_upstream_tun_server,
     ),
     Scenario(
         "vpn-multi-client-upstream-to-our-gateway",
-        "Two pinned upstream tsubasa-tun clients (netns alpha/beta, own peers-file passwords) talk via our multi-client hub",
+        "Two pinned upstream tsubasa-tun clients (netns alpha/beta) exchange UDP through our serve gateway hub",
         roles=("vpn-gateway",), tools=("tsubasa-tun",), gates=("vpn-netns",), run=run_vpn_multi_client_upstream_to_our_gateway,
     ),
     Scenario(
-        "faketcp-ipv6-upstream-client-to-our-server",
-        "Pinned upstream tsubasa-client -transport faketcp over [::1] -> our fake-TCP server -> UDP echo",
-        roles=("faketcp-server",), tools=("tsubasa-client",), gates=("faketcp-ipv6",), run=run_faketcp_ipv6_scenario,
-        params={"direction": "upstream-client-to-our-server"},
-    ),
-    Scenario(
-        "faketcp-ipv6-our-client-to-upstream-server",
-        "Our fake-TCP client over [::1] -> pinned upstream tsubasa-server -transport faketcp -> UDP echo",
-        roles=("faketcp-client",), tools=("tsubasa-server",), gates=("faketcp-ipv6",), run=run_faketcp_ipv6_scenario,
-        params={"direction": "our-client-to-upstream-server"},
-    ),
-    Scenario(
         "negative-streams-client-against-packet-only-upstream",
-        "Our streams client against real packet-only tsubasa-server: must fail to deliver, no legacy fallback",
+        "Our streams client against real packet-only tsubasa-server: must fail closed without legacy fallback",
         roles=("streams-client",), tools=("tsubasa-server",), run=run_negative_streams_no_fallback,
     ),
 ]
@@ -1818,10 +2210,29 @@ class Harness:
         return rc, text, path
 
     def our(self, role: str, label: str, cwd: str | Path | None = None, **values: str) -> Proc:
-        merged = dict(VPN_PLACEHOLDERS)
-        merged.update(values)
-        argv = cli_contract.argv_for(role, allow_provisional=self.allow_provisional, **merged)
+        argv = cli_contract.argv_for(role, allow_provisional=self.allow_provisional, **values)
         return self.start_proc(label, [self.dotnet, str(self.cli_dll), *argv], cwd=cwd or REPO_ROOT)
+
+    def our_tun_in_netns(
+        self, ns: Netns, label: str, *, profile: str | Path, interface: str, address: str,
+        password: str, ipv6: str = "off", run_seconds: str = "90",
+    ) -> Proc:
+        """Start our tun role inside ns; resolvconf backend writes a private bind-mounted /etc/resolv.conf."""
+        argv = cli_contract.argv_for(
+            "vpn-client", allow_provisional=self.allow_provisional, profile=str(profile), password=password,
+            interface=interface, address=address, ipv6=ipv6, run_seconds=str(run_seconds),
+        )
+        resolv_conf = self.run_dir / f"{self.current}--resolv.conf"
+        resolv_conf.write_text("nameserver 1.1.1.1\n", encoding="utf-8")
+        script = (
+            'target=$(readlink -f /etc/resolv.conf 2>/dev/null || echo /etc/resolv.conf); '
+            'mount --bind "$1" "$target" || exit 97; shift; exec "$@"'
+        )
+        command = [
+            "unshare", "--mount", "sh", "-c", script, "sh", str(resolv_conf),
+            self.dotnet, str(self.cli_dll), *argv,
+        ]
+        return self.start_proc(label, ns.exec_command(command), cwd=REPO_ROOT)
 
     def wait_for_log(self, proc: Proc, needle: str, timeout: float, casefold: bool = False) -> bool:
         deadline = time.monotonic() + timeout

@@ -157,5 +157,24 @@ class MarkerTests(unittest.TestCase):
         self.assertFalse(parsing.require_any("listening", (" ready", " up for ")))
 
 
+class NegotiatedMentionTests(unittest.TestCase):
+    def test_reads_caps_and_refusal_negotiated_but_not_advertised(self):
+        text = (
+            "connecting relay=example carrier=auto capabilities=0x8019 stream=upstream\n"
+            "session established caps=0x8199 stream=upstream\n"
+            "tsubasa-sharp: fatal: relay did not negotiate the capability (negotiated=0x8001)\n"
+        )
+        self.assertEqual(parsing.parse_negotiated_masks(text), [0x8199, 0x8001])
+
+    def test_advertised_only_or_unrelated_text_yields_no_value(self):
+        self.assertEqual(parsing.parse_negotiated_masks("capabilities=0x8199"), [])
+        self.assertEqual(parsing.parse_negotiated_masks("mycaps=0x1 xcaps=0x2"), [])
+        self.assertEqual(parsing.parse_negotiated_masks("no masks here"), [])
+
+    def test_repeated_mentions_keep_order(self):
+        text = "caps=0x8001 ... negotiated=0x8001 ... caps=0x1"
+        self.assertEqual(parsing.parse_negotiated_masks(text), [0x8001, 0x8001, 0x1])
+
+
 if __name__ == "__main__":
     unittest.main()

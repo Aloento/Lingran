@@ -2,8 +2,9 @@
 
 This directory measures real-binary interoperability with pinned latest upstream `tsubasa` and
 `yamabiko`. It is a test harness only: no upstream source is copied into this repository.
-`run.py` builds the pinned upstream commands and our CLI into a scratch directory, starts both
-as real processes, and checks application echo plus protocol evidence from their logs.
+`run.py` builds the pinned upstream commands, generated test drivers and our CLI into a scratch
+directory, starts them as real processes, and checks application payloads plus protocol evidence
+from their logs.
 
 ## Pinned source
 
@@ -30,35 +31,38 @@ Nothing is built into an upstream checkout.
 - Go on `PATH`, or `--go PATH`. A standalone Go toolchain is auto-detected under the system
   temp directory's `tsubasa-gvisor-go/go/bin`.
 - Python 3 (standard library only) and `git`.
-- TUN capture for the VPN scenarios: Linux root with `iproute2` and `/dev/net/tun` (the runner
-  builds a veth pair plus one or two network namespaces). Windows lacks the namespaces this
-  harness needs, so VPN scenarios are skipped there.
-- Fake-TCP over IPv6 needs IPv6 loopback plus root (Linux) or administrator rights
-  (Windows/WinDivert). Without them the fake-TCP scenarios are skipped.
+- Real TUN VPN scenarios: Linux root with `iproute2`, `/dev/net/tun`, network-namespace support
+  and, for our tun client, `unshare --mount` (the harness creates veth pairs and one or two
+  network namespaces). Windows lacks the namespaces this harness uses, so those scenarios skip.
+- Fake-TCP over IPv6 needs IPv6 loopback plus root (Linux) or Administrator rights plus WinDivert
+  (Windows). Without them the fake-TCP scenarios skip.
 
 ## Run
 
 ```bash
 python scripts/interop/upstream/run.py
 python scripts/interop/upstream/run.py --list
-python scripts/interop/upstream/run.py --scenario echo-our-client-to-upstream-server
+python scripts/interop/upstream/run.py --scenario streams-driver-udp-upstream-to-our-server
+python scripts/interop/upstream/run.py --scenario vpn-rawip-driver-icmpv4-to-our-gateway
 ```
 
 Useful options:
 
-- `--scenario NAME` (repeatable) or `all`; `--list`, `--list-roles`.
+- `--scenario NAME` (repeatable; omitted runs every scenario); `--list`, `--list-roles`.
 - `--no-build`: reuse artifacts in `--work-dir`; fail if any are missing.
 - `--try-provisional`: run candidate argv for roles marked `awaiting-contract`; options missing
-  from our CLI's `--help` are still reported as failures before any process starts.
+  from our CLI's `--help` are still reported as failures before any process starts. The current
+  role table has no such roles; the mechanism stays for later CLI changes.
 - `--strict`: treat SKIP as a non-zero outcome.
 - `--echo-timeout` (30 s), `--base-bytes` (2048), `--stream-bytes` (131072),
   `--datagram-bytes` (512, max 1200), `--datagram-count` (8).
 - `--work-dir`, `--log-dir`, `--dotnet`, `--go`, `--upstream`, `--yamabiko`.
 
 Each run writes `<log-dir>/interop-<timestamp>-<pid>/` with one
-`<scenario>--<label>.log` per child process, `build.log`, `summary.txt` and `results.json`. Exit
-code is 0 when no scenario failed (with `--strict`, only when nothing was skipped), 1 when at
-least one scenario failed, 2 for a harness error.
+`<scenario>--<label>.log` per child process, generated gateway configs, client profiles, service
+state files, `build.log`, `summary.txt` and `results.json`. Exit code is 0 when no scenario
+failed (with `--strict`, only when nothing was skipped), 1 when at least one scenario failed, 2 for
+a harness error.
 
 ## Result model
 
@@ -67,18 +71,22 @@ Every scenario ends as PASS, FAIL or SKIP and records a detail string with the e
 - FAIL `blocked: missing-feature [role]` or `blocked: awaiting-contract [role]`: our CLI has no
   wired implementation of that side yet. This is a failure, not a skip.
 - FAIL `our CLI '<cmd> --help' does not list ...`: our parser does not accept the role's argv.
-- SKIP is reserved for missing privileges or platform facilities (TUN namespaces, IPv6/WinDivert).
-- PASS requires the exact echoed payload hash, the expected our-side and upstream log markers,
-  and a clean capability mask. Missing markers are listed explicitly.
+- SKIP is reserved for missing privileges or platform facilities, and only after the role and
+  option preflight passed (TUN network namespaces, IPv6/WinDivert, a non-loopback host IPv4).
+- PASS requires the exact echoed payload or a verified echo count, the expected our-side and
+  upstream log markers, and a clean capability mask (stream scenarios). Missing markers are
+  listed explicitly.
 
-Capability checks (`parsing.py`): every `caps=0x...` line in our CLI log must contain the
-required public bits; a mask with any bit >= 32 or a reserved public bit fails. When our side
-logs only its advertised `capabilities=0x...` mask (server-side roles), that mask is checked
-instead; a negotiated `caps=` line, when present, is authoritative. Required bits:
+Capability checks (`parsing.py`): every negotiated `caps=0x...` line in our CLI log must contain
+the required public bits; a mask with any bit >= 32 or a reserved public bit fails. When our side
+logs no negotiated line and the role is a server, its advertised `capabilities=0x...` mask is
+checked instead; a negotiated `caps=` line, when present, is authoritative. Required bits for the
+stream scenarios: `CapPq | CapStream | CapDatagram | Cap310 | Cap312` = `0x8199`.
 
-- UDP echo and wrapper scenarios: `CapPq | Cap312` = `0x8001`.
-- Stream scenarios: `CapPq | CapStream | CapDatagram | Cap310 | Cap312` = `0x8099`.
-- VPN raw-IP scenarios: any logged mask must be clean and must not reach private bits.
+Raw-IP VPN scenarios are not capability-mask scenarios. The generated upstream driver asserts that
+the pinned `relay.NewPacketClient` did not negotiate streams or datagrams, the gateway must log its
+`latest-l3` readiness line, and the `serve` state file must report `state=running` with schema
+`tsubasa-sharp.service-state`.
 
 Negative checks: our CLI logs in every scenario are scanned for the legacy protocol markers
 `tsms`, `tsms/1`, `tslv`, `tslv/1`; finding one fails the scenario. Capability masks reject any
@@ -93,45 +101,43 @@ Our-side commands are adapted in one table so a CLI change is a one-file edit. S
   wired. Scenarios FAIL by default; `--try-provisional` attempts the candidate.
 - `missing`: no argv exists yet; scenarios FAIL with `blocked: missing-feature`.
 
-| Role | Status | Candidate argv (placeholders filled per scenario) |
+| Role | Status | Argv (placeholders filled per scenario) |
 | --- | --- | --- |
-| `udp-server` | supported | `server --listen {listen} --upstream {upstream} --password {password} --pq require` |
-| `udp-client` | supported | `client --listen {listen} --server {server} --password {password} --pq require` |
-| `client-obfs` | supported | `client ... --obfs` |
-| `client-look` | awaiting-contract | `client ... --look quic --look-name {look_name}` |
 | `streams-server` | supported | `relay --listen {listen} --password {password} --carrier udp --pq require` |
-| `streams-client` | awaiting-contract | `socks5 --listen {listen} --server {server} --password {password} --protocol socks5 --pq require` |
-| `faketcp-client` | awaiting-contract | `client ... --transport faketcp` |
-| `faketcp-server` | awaiting-contract | `server ... --transport faketcp` |
-| `vpn-client` | missing | no argv (the removed client-local termination is not retained) |
-| `vpn-gateway` | missing | no argv (no raw-IP gateway/hub or peer directory in `server`) |
+| `streams-client` | supported | `socks5 --listen {listen} --server {server} --password {password} --protocol socks5 --pq require` |
+| `streams-server-faketcp` | supported | `relay --listen {listen} --password {password} --carrier fake-tcp --pq require` |
+| `streams-client-faketcp` | supported | `socks5 --listen {listen} --server {server} --password {password} --protocol socks5 --carrier fake-tcp --pq require` |
+| `vpn-gateway` | supported | `serve --config {config} --state-file {state_file}` |
+| `vpn-client` | supported | `tun --profile {profile} --password {password} --interface {interface} --address {address} --ipv6 {ipv6} --linux-dns-backend resolvconf --control --run-seconds {run_seconds}` |
 
-`python scripts/interop/upstream/run.py --list-roles` prints this table with reasons.
+`python scripts/interop/upstream/run.py --list-roles` prints this table. The gateway config is a
+strict `tsubasa-sharp.server.config` v2 document and the client profile a strict
+`tsubasa-sharp.client-profile` v1 document, both generated by `run.py`.
 
 ## Scenarios
 
 | Family | Scenarios | What runs |
 | --- | --- | --- |
-| Direct UDP echo | `echo-upstream-client-to-our-server`, `echo-our-client-to-upstream-server` | pinned `tsubasa-client` -> our `server`, and our `client` -> pinned `tsubasa-server`; defaults on both sides, 2048-byte echo |
-| Wrapper auto-detect | `wrapper-obfs-*`, `wrapper-obfs-tls-prefix-*`, `wrapper-look-quic-upstream-client-to-our-server` | pinned client with `-obfs`, `-obfs-prefix tls`, or `-look quic -look-name cloudflare.com` -> plain our server |
-| Wrapper, our side | `wrapper-obfs-our-client-to-upstream-server`, `wrapper-look-quic-our-client-to-upstream-server` | our client with `--obfs`, or our QUIC look -> pinned `tsubasa-server` |
-| Streams, upstream -> ours | `streams-driver-tcp-upstream-to-our-server`, `streams-driver-udp-upstream-to-our-server` | generated Go driver using pinned `relay.Client.OpenStream` / `OpenUDP` -> our streams server |
-| Yamabiko | `streams-yamabiko-tcp-upstream-to-our-server`, `streams-yamabiko-udp-upstream-to-our-server` | pinned `yamabiko` in headless SOCKS5 mode (`socks-listen`, no adapter, no admin): CONNECT and UDP ASSOCIATE -> our streams server -> TCP/UDP echo |
-| Streams, ours -> upstream | `streams-our-client-tcp-to-upstream-server`, `streams-our-client-udp-to-upstream-server` | our SOCKS5 client -> generated Go driver around pinned `relay.NewServer(Streams: true)` -> TCP/UDP echo |
-| Raw-IP VPN | `vpn-upstream-tun-client-to-our-gateway`, `vpn-our-tun-client-to-upstream-tun-server`, `vpn-multi-client-upstream-to-our-gateway` | Linux netns: inner-IP UDP echo across pinned `tsubasa-tun -mode client|server`; multi-client uses a peers file with two client passwords and cross-client routes |
-| Fake-TCP IPv6 | `faketcp-ipv6-upstream-client-to-our-server`, `faketcp-ipv6-our-client-to-upstream-server` | pinned `tsubasa-client`/`tsubasa-server` with `-transport faketcp` over `[::1]`; privileged gate |
-| Negative | `negative-streams-client-against-packet-only-upstream` | our streams client against real packet-only `tsubasa-server`: echo must NOT be delivered and no legacy fallback markers may appear |
+| Streams, upstream -> ours | `streams-driver-tcp-upstream-to-our-server`, `streams-driver-udp-upstream-to-our-server` | generated `interop-stream-client` (pinned `relay.NewClient`, `OpenStream` / `OpenUDP`) -> our `relay` streams server -> TCP/UDP echo |
+| Yamabiko | `streams-yamabiko-tcp-upstream-to-our-server`, `streams-yamabiko-udp-upstream-to-our-server` | pinned `yamabiko` in headless SOCKS5 mode (`socks-listen`, no adapter, no admin): CONNECT and UDP ASSOCIATE -> our `relay` -> TCP/UDP echo |
+| Streams, ours -> upstream | `streams-our-client-tcp-to-upstream-server`, `streams-our-client-udp-to-upstream-server` | our `socks5` client -> generated `interop-relay-server` (pinned `relay.NewServer` with `Streams: true` and a loopback dialer) -> TCP/UDP echo |
+| Fake-TCP IPv6 | `faketcp-ipv6-streams-upstream-to-our-relay`, `faketcp-ipv6-streams-our-client-to-upstream-relay` | pinned driver `-transport faketcp` over `[::1]` -> our `relay --carrier fake-tcp`, and our `socks5 --carrier fake-tcp` -> pinned relay server driver `-transport faketcp`; privilege-gated |
+| Raw-IP VPN, upstream client | `vpn-rawip-driver-icmpv4-to-our-gateway`, `vpn-rawip-driver-icmpv6-to-our-gateway`, `vpn-rawip-driver-udp-to-our-gateway`, `vpn-rawip-driver-two-clients-to-our-gateway` | generated `interop-rawip-client` (pinned `relay.NewPacketClient` with a userspace raw-IP `PacketIO`) -> our `serve` gateway: ICMPv4/ICMPv6 echo to local gateway addresses, UDP forwarding to a non-loopback host echo, and two declared clients exchanging UDP through the client-to-client hub |
+| Raw-IP VPN, real TUN | `vpn-upstream-tun-client-to-our-gateway`, `vpn-our-tun-client-to-upstream-tun-server`, `vpn-multi-client-upstream-to-our-gateway` | Linux netns: pinned `tsubasa-tun -mode client` -> our `serve` gateway; our `tun` (with a private bind-mounted resolv.conf) -> pinned `tsubasa-tun -mode server`; two pinned tun clients exchanging UDP through our gateway hub; privilege/platform-gated |
+| Negative | `negative-streams-client-against-packet-only-upstream` | our streams client against real packet-only `tsubasa-server`: it must exit non-zero before listening, negotiate only `CapPq` (no CapStream), deliver no echo, and no legacy fallback markers may appear |
 
-The upstream drivers print one machine-readable `RESULT ... equal=true` line and `INTEROP PASS`;
-the relay server driver prints `READY udp=<addr> streams=true`. Thread emitters, a TCP echo
-server, a UDP echo server and a small SOCKS5 client (CONNECT and UDP ASSOCIATE) are implemented
-in `run.py` with the standard library.
+The stream and raw-IP drivers print machine-readable `RESULT ...` lines and `INTEROP PASS`; the
+relay server driver prints `READY udp=<addr> streams=true`; the raw-IP responder prints
+`READY responder=<ip>`. Thread emitters, a TCP echo server, a UDP echo server and a small SOCKS5
+client (CONNECT and UDP ASSOCIATE) are implemented in `run.py` with the standard library.
 
-`drivers.py` holds the two generated Go drivers. They import the pinned module by path:
+`drivers.py` holds the three generated Go drivers. They import the pinned module by path:
 `interop-stream-client` uses `relay.NewClient` plus `StreamsAvailable`, `OpenStream` and
-`OpenUDP`; `interop-relay-server` uses `relay.NewServer` with `Streams: true` and a loopback
-dialer. Multi-datagram UDP payloads are capped at 1200 bytes because upstream allows one
-datagram per packet.
+`OpenUDP`; `interop-relay-server` uses `relay.NewServer` with `Streams: true`, a loopback dialer
+and `relay.ListenWire` (UDP or fake-TCP); `interop-rawip-client` uses
+`relay.NewPacketClient` with its own raw-IP `PacketIO`, declaring its inner prefix so our gateway
+accepts the packets. Multi-datagram UDP payloads are capped at 1200 bytes because upstream allows
+one datagram per packet.
 
 ## Self-tests
 
@@ -141,13 +147,14 @@ python -m py_compile scripts/interop/upstream/run.py scripts/interop/upstream/pa
 ```
 
 The pure-Python tests cover capability parsing and mask validation, role argv construction and
-help-option matching, generated driver sources, scenario selection, SOCKS5/UDP/TCP helper
-behaviour on loopback, result parsing and summary/exit-code logic. They need no upstream checkout
-and start no Go/dotnet process.
+help-option matching, generated driver sources, gateway config and client profile builders, tun
+control-event checks, raw-IP evidence parsing, netns setup commands and the tun netns wrapper,
+scenario selection, SOCKS5/UDP/TCP helper behaviour on loopback, result parsing and
+summary/exit-code logic. They need no upstream checkout and start no Go/dotnet process.
 
 ## Boundaries
 
-Results cover only loopback with the settings each scenario records. Unavailable privileges are
-reported as SKIP, and features our CLI does not implement are reported as FAIL: neither is a
-pass. The harness does not measure lossy/high-latency behaviour, throughput, or upstream
-WinDivert/WinTun capture.
+Results cover only loopback and the local host with the settings each scenario records.
+Unavailable privileges are reported as SKIP, and features our CLI does not implement are reported
+as FAIL: neither is a pass. The harness does not measure lossy/high-latency behaviour, throughput,
+or upstream WinDivert/WinTun capture.

@@ -12,6 +12,7 @@ import tempfile
 import threading
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,7 +26,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(run.PINNED_YAMABIKO, "f1d997df287856a0b1fd35ba2fb879c212d7e290")
 
     def test_scenario_table_is_well_formed(self):
-        self.assertEqual(len(run.SCENARIOS), 19)
+        self.assertEqual(len(run.SCENARIOS), 16)
         names = [scenario.name for scenario in run.SCENARIOS]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), set(run.SCENARIO_BY_NAME))
@@ -45,47 +46,72 @@ class RegistryTests(unittest.TestCase):
     def test_expected_scenario_families_exist(self):
         names = set(run.SCENARIO_BY_NAME)
         for expected in (
-            "echo-upstream-client-to-our-server",
-            "echo-our-client-to-upstream-server",
-            "streams-driver-tcp-upstream-to-our-server",
-            "streams-driver-udp-upstream-to-our-server",
-            "streams-yamabiko-tcp-upstream-to-our-server",
-            "streams-yamabiko-udp-upstream-to-our-server",
-            "streams-our-client-tcp-to-upstream-server",
-            "streams-our-client-udp-to-upstream-server",
-            "vpn-upstream-tun-client-to-our-gateway",
-            "vpn-our-tun-client-to-upstream-tun-server",
-            "vpn-multi-client-upstream-to-our-gateway",
-            "faketcp-ipv6-upstream-client-to-our-server",
-            "faketcp-ipv6-our-client-to-upstream-server",
-            "negative-streams-client-against-packet-only-upstream",
+            'streams-driver-tcp-upstream-to-our-server',
+            'streams-driver-udp-upstream-to-our-server',
+            'streams-yamabiko-tcp-upstream-to-our-server',
+            'streams-yamabiko-udp-upstream-to-our-server',
+            'streams-our-client-tcp-to-upstream-server',
+            'streams-our-client-udp-to-upstream-server',
+            'faketcp-ipv6-streams-upstream-to-our-relay',
+            'faketcp-ipv6-streams-our-client-to-upstream-relay',
+            'vpn-rawip-driver-icmpv4-to-our-gateway',
+            'vpn-rawip-driver-icmpv6-to-our-gateway',
+            'vpn-rawip-driver-udp-to-our-gateway',
+            'vpn-rawip-driver-two-clients-to-our-gateway',
+            'vpn-upstream-tun-client-to-our-gateway',
+            'vpn-our-tun-client-to-upstream-tun-server',
+            'vpn-multi-client-upstream-to-our-gateway',
+            'negative-streams-client-against-packet-only-upstream',
         ):
             self.assertIn(expected, names)
 
-    def test_wrapper_scenarios_carry_upstream_flags(self):
-        sc = run.SCENARIO_BY_NAME["wrapper-look-quic-upstream-client-to-our-server"]
-        self.assertEqual(sc.params["upstream_flags"], ["-look", "quic", "-look-name", "cloudflare.com"])
-        sc = run.SCENARIO_BY_NAME["wrapper-obfs-tls-prefix-upstream-client-to-our-server"]
-        self.assertEqual(sc.params["upstream_flags"], ["-obfs", "-obfs-prefix", "tls"])
-        sc = run.SCENARIO_BY_NAME["streams-our-client-udp-to-upstream-server"]
-        self.assertEqual(sc.params["mode"], "udp")
+    def test_stream_modes_are_explicit(self):
+        for mode in ('tcp', 'udp'):
+            self.assertEqual(run.SCENARIO_BY_NAME[f'streams-driver-{mode}-upstream-to-our-server'].params['mode'], mode)
+            self.assertEqual(run.SCENARIO_BY_NAME[f'streams-our-client-{mode}-to-upstream-server'].params['mode'], mode)
+            self.assertEqual(run.SCENARIO_BY_NAME[f'streams-yamabiko-{mode}-upstream-to-our-server'].params['mode'], mode)
+        self.assertEqual(run.SCENARIO_BY_NAME['streams-yamabiko-udp-upstream-to-our-server'].params, {'mode': 'udp'})
 
-    def test_vpn_scenarios_are_gated_and_streams_are_not(self):
-        for name in (
-            "vpn-upstream-tun-client-to-our-gateway",
-            "vpn-our-tun-client-to-upstream-tun-server",
-            "vpn-multi-client-upstream-to-our-gateway",
-        ):
-            self.assertEqual(run.SCENARIO_BY_NAME[name].gates, ("vpn-netns",))
-        for name in ("streams-driver-tcp-upstream-to-our-server", "negative-streams-client-against-packet-only-upstream"):
+    def test_privilege_gates_only_on_real_tun_and_faketcp(self):
+        for name in ('faketcp-ipv6-streams-upstream-to-our-relay', 'faketcp-ipv6-streams-our-client-to-upstream-relay'):
+            self.assertEqual(run.SCENARIO_BY_NAME[name].gates, ('faketcp-ipv6',))
+        for name in ('vpn-upstream-tun-client-to-our-gateway', 'vpn-multi-client-upstream-to-our-gateway'):
+            self.assertEqual(run.SCENARIO_BY_NAME[name].gates, ('vpn-netns',))
+        self.assertEqual(run.SCENARIO_BY_NAME['vpn-our-tun-client-to-upstream-tun-server'].gates, ('vpn-tun-netns',))
+        self.assertEqual(run.SCENARIO_BY_NAME['vpn-rawip-driver-icmpv4-to-our-gateway'].gates, ())
+        self.assertEqual(run.SCENARIO_BY_NAME['vpn-rawip-driver-icmpv6-to-our-gateway'].gates, ())
+        self.assertEqual(run.SCENARIO_BY_NAME['vpn-rawip-driver-two-clients-to-our-gateway'].gates, ())
+        self.assertEqual(run.SCENARIO_BY_NAME['vpn-rawip-driver-udp-to-our-gateway'].gates, ('host-ipv4',))
+        for name in ('streams-driver-tcp-upstream-to-our-server', 'negative-streams-client-against-packet-only-upstream'):
             self.assertEqual(run.SCENARIO_BY_NAME[name].gates, ())
+
+    def test_scenario_tools_are_upstream_binaries_or_generated_drivers(self):
+        for scenario in run.SCENARIOS:
+            for gate in scenario.gates:
+                self.assertIn(gate, run.GATES, scenario.name)
+            for tool in scenario.tools:
+                self.assertTrue(
+                    tool.startswith('tsubasa-') or tool == 'yamabiko' or tool in run.drivers.DRIVER_SOURCES,
+                    (scenario.name, tool),
+                )
+
+    def test_rawip_scenarios_use_the_packet_client_driver(self):
+        for name in ('vpn-rawip-driver-icmpv4-to-our-gateway', 'vpn-rawip-driver-icmpv6-to-our-gateway',
+                     'vpn-rawip-driver-udp-to-our-gateway', 'vpn-rawip-driver-two-clients-to-our-gateway'):
+            scenario = run.SCENARIO_BY_NAME[name]
+            self.assertEqual(scenario.roles, ('vpn-gateway',), name)
+            self.assertEqual(scenario.tools, ('interop-rawip-client',), name)
 
     def test_select_scenarios_all_subset_order_and_dedupe(self):
         self.assertEqual(len(run.select_scenarios([])), len(run.SCENARIOS))
-        chosen = run.select_scenarios(["echo-our-client-to-upstream-server", "echo-upstream-client-to-our-server", "echo-our-client-to-upstream-server"])
+        chosen = run.select_scenarios([
+            'streams-driver-udp-upstream-to-our-server',
+            'streams-driver-tcp-upstream-to-our-server',
+            'streams-driver-udp-upstream-to-our-server',
+        ])
         self.assertEqual(
             [scenario.name for scenario in chosen],
-            ["echo-our-client-to-upstream-server", "echo-upstream-client-to-our-server"],
+            ['streams-driver-udp-upstream-to-our-server', 'streams-driver-tcp-upstream-to-our-server'],
         )
 
     def test_select_scenarios_rejects_unknown(self):
@@ -130,8 +156,9 @@ class ArgumentTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(run.main(["--list"]), 0)
         text = out.getvalue()
-        self.assertIn("echo-upstream-client-to-our-server", text)
+        self.assertIn("vpn-rawip-driver-icmpv4-to-our-gateway", text)
         self.assertIn("streams-yamabiko-udp-upstream-to-our-server", text)
+        self.assertIn("faketcp-ipv6-streams-upstream-to-our-relay", text)
         self.assertIn("vpn-multi-client-upstream-to-our-gateway", text)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -459,17 +486,24 @@ class HarnessLogicTests(unittest.TestCase):
 
     def test_missing_role_is_a_fail_not_a_skip(self):
         h = self.bare_harness()
-        h.run_scenario(Scenario(name="blocked-vpn", summary="", roles=("vpn-client",)))
+        R = run.cli_contract
+        spec = R.RoleSpec('sim-missing', R.RoleStatus.MISSING, None, (), 'removed feature', 'no CLI path')
+        with mock.patch.dict(R.ROLES, {'sim-missing': spec}):
+            h.run_scenario(Scenario(name='blocked-vpn', summary='', roles=('sim-missing',)))
         result = h.results[-1]
-        self.assertEqual(result["status"], "FAIL")
-        self.assertTrue(result["detail"].startswith("blocked: missing-feature [vpn-client]"), result["detail"])
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertTrue(result['detail'].startswith('blocked: missing-feature [sim-missing]'), result['detail'])
 
     def test_awaiting_contract_role_is_a_fail(self):
         h = self.bare_harness()
-        h.run_scenario(Scenario(name="blocked-streams", summary="", roles=("streams-client",)))
+        R = run.cli_contract
+        spec = R.RoleSpec('sim-awaiting', R.RoleStatus.AWAITING_CONTRACT, 'relay', ('relay', '--x'),
+                          'unfinished feature', 'flag not wired')
+        with mock.patch.dict(R.ROLES, {'sim-awaiting': spec}):
+            h.run_scenario(Scenario(name='blocked-streams', summary='', roles=('sim-awaiting',)))
         result = h.results[-1]
-        self.assertEqual(result["status"], "FAIL")
-        self.assertIn("awaiting-contract [streams-client]", result["detail"])
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertIn('awaiting-contract [sim-awaiting]', result['detail'])
 
     def test_unknown_gate_is_a_harness_failure(self):
         h = self.bare_harness()
@@ -535,5 +569,192 @@ class NetnsNameTests(unittest.TestCase):
         self.assertEqual(ns.exec_command(["prog", "arg"]), ["ip", "netns", "exec", ns.name, "prog", "arg"])
 
 
-if __name__ == "__main__":
+class GatewayConfigAndProfileTests(unittest.TestCase):
+    def test_gateway_config_is_the_strict_v2_document(self):
+        doc = run.gateway_config('127.0.0.1', 15300, 'p' * 32, client_networks=['10.9.0.0/24'], local_addresses=['10.9.0.1'])
+        self.assertEqual(doc['schema'], 'tsubasa-sharp.server.config')
+        self.assertEqual(doc['version'], 2)
+        self.assertEqual(doc['mode'], 'gateway')
+        self.assertEqual(doc['transport'], 'udp')
+        self.assertEqual(doc['listen'], {'host': '127.0.0.1', 'port': 15300})
+        self.assertEqual(doc['advertise'], {'host': '127.0.0.1', 'port': 15300})
+        self.assertEqual(doc['password'], 'p' * 32)
+        self.assertEqual((doc['fecGeneration'], doc['fecRepairs'], doc['harq'], doc['reorder']), (16, 0, False, False))
+        gw = doc['gateway']
+        self.assertEqual(gw['clientNetworks'], ['10.9.0.0/24'])
+        self.assertEqual(gw['localAddresses'], ['10.9.0.1'])
+        self.assertEqual(gw['allowedNetworks'], ['0.0.0.0/0', '::/0'])
+        self.assertEqual(gw['dnsUpstream'], ['1.1.1.1', '9.9.9.9'])
+        self.assertEqual(gw['maxPacketBytes'], 1500)
+        self.assertIs(gw['enableIpv6'], False)
+        self.assertIs(gw['clientToClient'], False)
+        self.assertEqual(gw['maxSessions'], 16)
+        self.assertEqual(gw['maxDeclaredPrefixesPerClient'], 4)
+        self.assertEqual(set(doc), {'schema', 'version', 'mode', 'transport', 'listen', 'advertise', 'name', 'password', 'fecGeneration', 'fecRepairs', 'harq', 'reorder', 'gateway'})
+
+    def test_gateway_config_overrides_are_propagated(self):
+        doc = run.gateway_config('0.0.0.0', '15301', 'pw', client_networks=['10.9.0.0/24', '10.10.0.0/24'],
+                                 local_addresses=['10.9.0.1'], enable_ipv6=True, client_to_client=True,
+                                 max_sessions=8, allowed_networks=['10.9.0.0/24'])
+        gw = doc['gateway']
+        self.assertEqual(gw['maxSessions'], 8)
+        self.assertIs(gw['clientToClient'], True)
+        self.assertIs(gw['enableIpv6'], True)
+        self.assertEqual(gw['allowedNetworks'], ['10.9.0.0/24'])
+        self.assertEqual(doc['listen']['port'], 15301)
+        self.assertEqual(doc['advertise']['host'], '0.0.0.0')
+
+    def test_client_profile_is_the_strict_v1_document(self):
+        doc = run.client_profile('10.250.0.1', '15300')
+        self.assertEqual(doc['schema'], 'tsubasa-sharp.client-profile')
+        self.assertEqual(doc['version'], 1)
+        self.assertEqual(set(doc), {'schema', 'version', 'profile'})
+        profile = doc['profile']
+        self.assertEqual(profile['serverHost'], '10.250.0.1')
+        self.assertEqual(profile['serverPort'], 15300)
+        self.assertEqual(profile['passwordEnvironmentVariable'], 'TSUBASA_INTEROP_PASSWORD')
+        self.assertEqual(profile['obfsPrefix'], 'off')
+        self.assertEqual((profile['fecGeneration'], profile['fecRepairs'], profile['harq'], profile['reorder']), (16, 0, False, False))
+        self.assertEqual(set(profile), {'name', 'serverHost', 'serverPort', 'passwordEnvironmentVariable', 'fecGeneration', 'fecRepairs', 'harq', 'reorder', 'obfsPrefix'})
+
+
+class TunControlParsingTests(unittest.TestCase):
+    READY = {'v': 1, 'event': 'ready', 'command': 'tun', 'interface': 'ti1oa', 'ipv6': False, 'ipv6Mode': 'off',
+             'ipv6Status': 'disabled', 'mtu': 1400, 'l3': True, 'backend': 'raw-ip-udp', 'transport': 'udp',
+             'postQuantum': True, 'server': '10.250.0.1:15300'}
+
+    def test_parse_tun_ready_finds_the_json_event_between_log_lines(self):
+        import json
+        text = 'starting tun\n' + json.dumps({'v': 1, 'event': 'stats', 'rx': 0}) + '\n' + json.dumps(self.READY) + '\nnot json\n'
+        self.assertEqual(run.parse_tun_ready(text), self.READY)
+        self.assertIsNone(run.parse_tun_ready('starting tun\nno control events'))
+        self.assertIsNone(run.parse_tun_ready('{broken json}\n'))
+
+    def test_tun_ready_problems_accepts_raw_ip_udp_post_quantum(self):
+        problems, event = run.tun_ready_problems('log\n' + __import__('json').dumps(self.READY) + '\n')
+        self.assertEqual(problems, [])
+        self.assertEqual(event, self.READY)
+
+    def test_tun_ready_problems_rejects_incomplete_or_wrong_events(self):
+        import json
+        problems, event = run.tun_ready_problems('no events')
+        self.assertTrue(problems)
+        self.assertIsNone(event)
+        for key, value, needle in (('l3', False, 'l3=true'), ('backend', 'tcp', 'raw-ip-udp'),
+                                   ('postQuantum', False, 'postQuantum=true'), ('transport', 'fake-tcp', 'transport'),
+                                   ('command', 'serve', 'command')):
+            ready = dict(self.READY)
+            ready[key] = value
+            problems, event = run.tun_ready_problems(json.dumps(ready))
+            self.assertTrue(any(needle in p for p in problems), (key, problems))
+            self.assertEqual(event, ready)
+
+
+class RawIPDriverEvidenceTests(unittest.TestCase):
+    GOOD = ('interop-rawip-client session 1: handshake round trip 1ms, post-quantum keys 2ms after it\n'
+            'interop-rawip-client tunnel up, session 1 -> 127.0.0.1:15300\n'
+            'HANDSHAKE start_ms=10 streams=false datagrams=false inner=10.9.0.2/32,fd09::2/128\n'
+            'RESULT icmp4=ok gateway=10.9.0.1 client=10.9.0.2 bytes=40\n'
+            'RESULT icmp6=ok gateway=fd09::1 client=fd09::2 bytes=40\n'
+            'RESULT udp=ok target=172.16.0.221:9 client=10.9.0.2 datagrams=4 payload_bytes=256 sha256=ab\n'
+            'INTEROP PASS (pinned upstream relay.NewPacketClient raw-IP PacketIO <-> gateway)\n')
+
+    def test_good_evidence_passes_and_summarizes_lines(self):
+        problems, details = run._rawip_driver_problems(self.GOOD, ('RESULT icmp4=ok',))
+        self.assertEqual(problems, [])
+        self.assertTrue(any(line.startswith('HANDSHAKE ') for line in details))
+        self.assertTrue(any(line.startswith('RESULT icmp4=ok') for line in details))
+        problems, details = run._rawip_driver_problems(self.GOOD, ('RESULT udp=ok',))
+        self.assertEqual(problems, [])
+        self.assertTrue(any('datagrams=4' in line for line in details))
+
+    def test_streams_negotiated_with_packet_client_is_rejected(self):
+        problems, _ = run._rawip_driver_problems(self.GOOD.replace('streams=false', 'streams=true'), ('RESULT icmp4=ok',))
+        self.assertTrue(any('streams=false' in p for p in problems), problems)
+        problems, _ = run._rawip_driver_problems(self.GOOD.replace('datagrams=false', 'datagrams=true'), ('RESULT icmp4=ok',))
+        self.assertTrue(any('datagrams=false' in p for p in problems), problems)
+
+    def test_missing_handshake_result_or_upstream_markers_are_reported(self):
+        problems, _ = run._rawip_driver_problems(self.GOOD.replace('HANDSHAKE ', 'handshake '), ('RESULT icmp4=ok',))
+        self.assertTrue(any('HANDSHAKE' in p for p in problems), problems)
+        problems, _ = run._rawip_driver_problems(self.GOOD, ('RESULT icmp6=ok', 'RESULT udp_responder=ok'))
+        self.assertTrue(any('RESULT udp_responder=ok' in p for p in problems), problems)
+        problems, _ = run._rawip_driver_problems(self.GOOD.replace('post-quantum keys', 'plain keys'), ('RESULT icmp4=ok',))
+        self.assertTrue(any('post-quantum keys' in p for p in problems), problems)
+        problems, _ = run._rawip_driver_problems(self.GOOD.replace('tunnel up', 'session starting'), ('RESULT icmp4=ok',))
+        self.assertTrue(any('tunnel up' in p for p in problems), problems)
+
+    def test_gateway_log_evidence(self):
+        good = 'tsubasa-sharp serve: ' + run.GATEWAY_READY_MARKER + ' listen=127.0.0.1:15300 state=s.json\n'
+        self.assertEqual(run._gateway_log_problems(good), [])
+        self.assertTrue(any(run.GATEWAY_READY_MARKER in p for p in run._gateway_log_problems('tsubasa-sharp serve: ready')))
+        legacy = run._gateway_log_problems(good + 'negotiated TSMS/1\n')
+        self.assertTrue(any('tsms' in p for p in legacy), legacy)
+
+
+class NetnsSetupAndWrapperTests(unittest.TestCase):
+    def test_default_route_and_host_alias_become_ip_commands(self):
+        ns = Netns(types.SimpleNamespace(ip='ip'), 'a', '10.250.0.1', '10.250.0.2', host_alias='10.252.0.1/24', default_route=True)
+        calls = []
+        ns._ip = lambda *args, **kwargs: calls.append(list(args))
+        ns.setup()
+        self.assertTrue(ns.created)
+        self.assertIn(['addr', 'add', '10.252.0.1/24', 'dev', ns.host_if], calls)
+        self.assertIn(['netns', 'exec', ns.name, 'ip', 'route', 'add', 'default', 'via', '10.250.0.1', 'dev', ns.ns_if], calls)
+        self.assertIn(['netns', 'exec', ns.name, 'ip', 'addr', 'add', '10.250.0.2/24', 'dev', ns.ns_if], calls)
+        ns.created = False
+
+    def test_netns_without_flags_omits_alias_and_default_route(self):
+        ns = Netns(types.SimpleNamespace(ip='ip'), 'b', '10.250.0.1', '10.250.0.2')
+        calls = []
+        ns._ip = lambda *args, **kwargs: calls.append(list(args))
+        ns.setup()
+        self.assertFalse(any('default' in call for call in calls), calls)
+        self.assertFalse(any('10.252.0.1/24' in call for call in calls), calls)
+        ns.created = False
+
+    def test_ifname_is_short_enough_for_linux_interfaces(self):
+        name = run._ifname('aa')
+        self.assertTrue(name.startswith('ti'))
+        self.assertLessEqual(len(name), 15)
+        self.assertNotEqual(run._ifname('aa'), run._ifname('ab'))
+
+    def test_our_tun_in_netns_wraps_with_private_resolvconf_mount(self):
+        h = Harness.__new__(Harness)
+        h.allow_provisional = False
+        h.dotnet = 'dotnet'
+        h.cli_dll = Path('TsubasaSharp.Cli.dll')
+        captured = {}
+        with tempfile.TemporaryDirectory() as td:
+            h.run_dir = Path(td)
+            h.current = 'vpn-our-tun'
+            ns = types.SimpleNamespace(exec_command=lambda argv: ['ip', 'netns', 'exec', 'ns1', *argv])
+            def fake_start(label, args, cwd=None):
+                captured['label'] = label
+                captured['args'] = [str(a) for a in args]
+                captured['cwd'] = cwd
+                return 'proc'
+            h.start_proc = fake_start
+            result = h.our_tun_in_netns(
+                ns, 'our-tun', profile=Path(td) / 'profile.json', interface='ti1oa',
+                address='10.9.0.2', password='pw', ipv6='off', run_seconds='90',
+            )
+            self.assertEqual(result, 'proc')
+            args = captured['args']
+            self.assertEqual(args[:6], ['ip', 'netns', 'exec', 'ns1', 'unshare', '--mount'])
+            self.assertEqual(args[6:8], ['sh', '-c'])
+            script = args[8]
+            self.assertIn('mount --bind "$1" "$target"', script)
+            resolv = Path(td) / 'vpn-our-tun--resolv.conf'
+            self.assertEqual(args[10], str(resolv))
+            self.assertEqual(resolv.read_text(encoding='utf-8'), 'nameserver 1.1.1.1\n')
+            tail = args[11:]
+            self.assertEqual(tail[:3], ['dotnet', 'TsubasaSharp.Cli.dll', 'tun'])
+            for needle in ('--profile', str(Path(td) / 'profile.json'), '--interface', 'ti1oa', '--address', '10.9.0.2',
+                           '--ipv6', 'off', '--linux-dns-backend', 'resolvconf', '--control', '--run-seconds', '90'):
+                self.assertIn(needle, tail)
+            self.assertEqual(captured['cwd'], run.REPO_ROOT)
+
+
+if __name__ == '__main__':
     unittest.main()
