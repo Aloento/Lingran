@@ -254,7 +254,7 @@ public sealed record TallyFrame(ulong Largest, ulong Settled, ulong Next, IReadO
         ulong nextFromTop = reader.ReadUvarint();
         ulong nAndMore = reader.ReadUvarint();
         ulong top = unchecked(largest + 1);
-        if (settledFromTop > top || nextFromTop > top || (nAndMore >> 1) > (ulong)StreamProtocol.MaxTallyStripesNamed)
+        if (settledFromTop > top || nextFromTop > top || (nAndMore >> 1) > (ulong)StreamProtocol.MaxTallyStripesAll)
             throw WireReader.Truncated();
         int n = (int)(nAndMore >> 1);
         bool more = (nAndMore & 1) != 0;
@@ -325,8 +325,8 @@ public sealed record TallyFrame(ulong Largest, ulong Settled, ulong Next, IReadO
         ulong top = unchecked(Largest + 1);
         if (unchecked(top - Settled) > top || unchecked(top - Next) > top)
             throw new ArgumentOutOfRangeException(nameof(Settled), "settled and next must be at or below largest+1");
-        if (Stripes.Count > StreamProtocol.MaxTallyStripesNamed)
-            throw new ArgumentOutOfRangeException(nameof(Stripes), "a TALLY names at most 32 stripes");
+        if (Stripes.Count > StreamProtocol.MaxTallyStripesAll)
+            throw new ArgumentOutOfRangeException(nameof(Stripes), "a TALLY names at most 400 stripes");
         ulong prev = Largest;
         for (int i = 0; i < Stripes.Count; i++)
         {

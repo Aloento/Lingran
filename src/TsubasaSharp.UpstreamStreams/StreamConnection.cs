@@ -154,6 +154,15 @@ public sealed class StreamConnection
     private long _briefDueAtMilliseconds;
     private bool _hasTally;
     private long _lastTallyAtMilliseconds;
+    private bool _hasExpandedTally;
+    private long _lastExpandedTallyAtMilliseconds;
+    private ulong _recvHistorySettled = 1;
+    private ulong _recvHistoryPassed;
+    private ulong _recvHistoryGone;
+    private double _recvHistoryAfter;
+    private double _recvHistoryAgain;
+    private bool _recvHistoryWasGone;
+    private double _peerLossAgainProbability;
 
     private readonly PathCongestionEstimator _congestion;
     private readonly PacingShaper _pacer;
@@ -366,6 +375,9 @@ public sealed class StreamConnection
     /// <summary>True when the peer's negotiated capabilities allow the compact Cap312 stream-layer forms.</summary>
     public bool PeerReadsCompactStream { get => _reads312; }
 
+    /// <summary>The peer's latest AGAIN report, clamped to 0..1: its estimated chance of another loss after a loss.</summary>
+    public double PeerLossAgainProbability { get { lock (_gate) return _peerLossAgainProbability; } }
+
     /// <summary>Datagram frames placed into sent packets; queued frames that expired or were displaced are not included.</summary>
     public long DatagramsSent { get { lock (_gate) return _datagramsSent; } }
 
@@ -549,6 +561,13 @@ public sealed class StreamConnection
             if (_closed) return;
             if (packet.Below > packet.PacketNumber) return;
 
+            // AGAIN follows TALLY on the wire, but its estimate belongs to that same report:
+            // take it before the TALLY handler plans any further repair tail.
+            foreach (StreamFrame report in packet.ReportFrames)
+            {
+                if (report is AgainFrame again)
+                    _peerLossAgainProbability = Math.Min(again.Permille / 1000.0, 1.0);
+            }
             foreach (StreamFrame report in packet.ReportFrames)
             {
                 if (report is TallyFrame tally) OnTallyLocked(tally, outbox);
@@ -566,7 +585,7 @@ public sealed class StreamConnection
             {
                 FlushPendingLocked(outbox);
                 if (_recvLargest > 0 && packet.PacketNumber != 0)
-                    outbox.Add(StreamPacket.ReportOnly(BuildTallyLocked()).Encode());
+                    outbox.Add(StreamPacket.ReportOnly(BuildReportFramesLocked()).Encode());
             }
         }
         Dispatch(outbox);
@@ -920,18 +939,140 @@ public sealed class StreamConnection
         AdvanceRecvNextLocked();
     }
 
+    private void UpdateReceiverLossHistoryLocked(ulong throughInclusive)
+    {
+        ulong start = _recvHistorySettled;
+        if (throughInclusive < start) return;
+        List<ulong>? ahead = null;
+        if (_recvAhead.Count > 0)
+        {
+            foreach (ulong pn in _recvAhead)
+                if (pn >= start && pn <= throughInclusive) (ahead ??= new List<ulong>()).Add(pn);
+            ahead?.Sort();
+        }
+        ulong cursor = start;
+        if (cursor < _recvNext)
+        {
+            ulong contiguousEnd = Math.Min(throughInclusive, _recvNext - 1);
+            AccountArrivedRunLocked(contiguousEnd - cursor + 1);
+            if (contiguousEnd == throughInclusive)
+            {
+                _recvHistorySettled = throughInclusive == ulong.MaxValue ? ulong.MaxValue : throughInclusive + 1;
+                return;
+            }
+            cursor = contiguousEnd + 1;
+        }
+        if (ahead is not null)
+        {
+            foreach (ulong pn in ahead)
+            {
+                if (pn < cursor) continue;
+                if (pn > throughInclusive) break;
+                if (pn > cursor) AccountLostRunLocked(pn - cursor);
+                AccountArrivedRunLocked(1);
+                cursor = pn + 1;
+                if (cursor == 0)
+                {
+                    _recvHistorySettled = ulong.MaxValue;
+                    return;
+                }
+            }
+        }
+        if (cursor <= throughInclusive) AccountLostRunLocked(throughInclusive - cursor + 1);
+        _recvHistorySettled = throughInclusive == ulong.MaxValue ? ulong.MaxValue : throughInclusive + 1;
+    }
+
+    private void AccountArrivedRunLocked(ulong count)
+    {
+        if (count == 0) return;
+        if (_recvHistoryWasGone)
+        {
+            _recvHistoryAfter += 1.0;
+            if (_recvHistoryAfter >= 128.0)
+            {
+                _recvHistoryAfter /= 2.0;
+                _recvHistoryAgain /= 2.0;
+            }
+            _recvHistoryWasGone = false;
+        }
+        _recvHistoryPassed += count;
+    }
+
+    private void AccountLostRunLocked(ulong count)
+    {
+        if (count == 0) return;
+        if (!_recvHistoryWasGone)
+        {
+            _recvHistoryWasGone = true;
+            _recvHistoryPassed++;
+            _recvHistoryGone++;
+            count--;
+            if (count == 0) return;
+        }
+        // A malicious packet number can leave an enormous settled gap. Simulating enough lost
+        // successors reaches the sliding statistic's steady state; add the remaining totals in
+        // bulk instead of letting that gap dictate CPU time.
+        if (count > 4096)
+        {
+            ulong extra = count - 4096;
+            _recvHistoryPassed += extra;
+            _recvHistoryGone += extra;
+            count = 4096;
+        }
+        while (count-- > 0)
+        {
+            _recvHistoryAfter += 1.0;
+            _recvHistoryAgain += 1.0;
+            _recvHistoryPassed++;
+            _recvHistoryGone++;
+            if (_recvHistoryAfter >= 128.0)
+            {
+                _recvHistoryAfter /= 2.0;
+                _recvHistoryAgain /= 2.0;
+            }
+        }
+    }
+
+    private double ReceiveLossAgainProbabilityLocked()
+    {
+        if (_recvHistoryPassed == 0 || _recvHistoryGone == 0) return 0.0;
+        double loss = (double)_recvHistoryGone / _recvHistoryPassed;
+        return Math.Max((_recvHistoryAgain + 8.0 * loss) / (_recvHistoryAfter + 8.0), loss);
+    }
+
     private TallyFrame BuildTallyLocked()
     {
         ulong top = _recvLargest;
         ulong topPlusOne = top == ulong.MaxValue ? ulong.MaxValue : top + 1;
+        if (_reads310) UpdateReceiverLossHistoryLocked(top);
         ulong next = Math.Min(_recvNext, topPlusOne);
         SetsBelowLocked(next);
 
         int count = Math.Min(_recvSets.Count, StreamProtocol.MaxTallyStripesNamed);
-        List<TallyStripe> stripes = new(count);
-        for (int i = 0; i < count; i++)
+        bool tellAll = false;
+        int room = 0;
+        long now = 0;
+        if (_reads310 && _recvSets.Count > count)
+        {
+            now = _now();
+            long spacing = (long)Math.Ceiling(Math.Max(0.0, _congestion.SmoothedRoundTripMilliseconds) / 8.0);
+            if (!_hasExpandedTally || now - _lastExpandedTallyAtMilliseconds >= spacing)
+            {
+                tellAll = true;
+                room = Math.Max(0, _options.MaxPacketSize - 84);
+            }
+        }
+        int limit = Math.Min(_recvSets.Count, StreamProtocol.MaxTallyStripesAll);
+        List<TallyStripe> stripes = new(limit);
+        for (int i = 0; i < limit; i++)
         {
             RecvStripe set = _recvSets[i];
+            if (tellAll)
+            {
+                room -= 6;
+                if (set.Whole) room += 3;
+            }
+            if (i >= count && (!tellAll || room < 0)) break;
             if (set.Whole) stripes.Add(TallyStripe.WholeStripe(set.First));
             else
             {
@@ -939,9 +1080,23 @@ public sealed class StreamConnection
                 stripes.Add(new TallyStripe(set.First, false, packets, Math.Min(set.Repairs.Count, StreamProtocol.StripeRepairsMax)));
             }
         }
+        if (tellAll)
+        {
+            _hasExpandedTally = true;
+            _lastExpandedTallyAtMilliseconds = now;
+        }
         // Packets below the settled mark are no longer kept: settling is immediate here, which is
         // more aggressive than the upstream lateness estimate but is a valid TALLY snapshot.
-        return new TallyFrame(top, topPlusOne, next, stripes, _recvSets.Count > count);
+        return new TallyFrame(top, topPlusOne, next, stripes, _recvSets.Count > stripes.Count);
+    }
+
+    private StreamFrame[] BuildReportFramesLocked()
+    {
+        TallyFrame tally = BuildTallyLocked();
+        if (!_reads310) return new StreamFrame[] { tally };
+        ulong permille = (ulong)(ReceiveLossAgainProbabilityLocked() * 1000.0 + 0.5);
+        if (permille > 1000) permille = 1000;
+        return new StreamFrame[] { tally, new AgainFrame(permille) };
     }
 
     private void SetsBelowLocked(ulong next)
@@ -1343,7 +1498,10 @@ public sealed class StreamConnection
         double confidence = stripe.Brief
             ? (crowded ? 0.5 : 0.999)
             : stripe.Beside ? (crowded ? 0.97 : 0.999) : 0.97;
-        int tail = BinomialLossQuantile(stripe.K, lossRate, confidence);
+        double tailLoss = stripe.Brief || stripe.Beside
+            ? Math.Max(lossRate, _peerLossAgainProbability)
+            : lossRate;
+        int tail = BinomialLossQuantile(stripe.K, tailLoss, confidence);
         if (tail == 0 && stripe.K >= 2 && (!stripe.Priority || lossRate >= 0.01)) tail = 1;
         int want = Math.Min(cap, Math.Max(0, missing) + tail);
         if (want <= 0) return;

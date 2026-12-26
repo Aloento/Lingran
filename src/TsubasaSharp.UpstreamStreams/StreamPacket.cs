@@ -2,8 +2,9 @@ namespace TsubasaSharp.UpstreamStreams;
 
 /// <summary>
 /// One upstream stream-layer packet: an optional report part followed by an optional numbered own part.
-/// Report-only packets have PacketNumber 0 and no Below. Reports are TALLY or GONE only; the own part
-/// never carries either. Parsing enforces exactly the checks of upstream parsePacketInto.
+/// Report-only packets have PacketNumber 0 and no Below. Reports (TALLY, GONE, AGAIN, WAYS, COPY)
+/// belong to the report part only; the own part never carries one. Parsing enforces the upstream
+/// structural checks.
 /// </summary>
 public sealed class StreamPacket
 {
@@ -21,7 +22,7 @@ public sealed class StreamPacket
             throw new ArgumentException("a report-only packet cannot carry own frames", nameof(frames));
         foreach (StreamFrame report in reportFrames)
         {
-            if (!report.IsReport) throw new ArgumentException("the report part only carries TALLY or GONE", nameof(reportFrames));
+            if (!report.IsReport) throw new ArgumentException("the report part only carries report frames", nameof(reportFrames));
         }
         foreach (StreamFrame frame in frames)
         {
