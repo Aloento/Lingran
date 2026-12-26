@@ -1128,12 +1128,16 @@ public sealed class StreamConnection
                 OnWindowsLocked(windows);
                 break;
             case DatagramFrame datagram:
-                if (_channels.TryGetValue(datagram.StreamId, out StreamChannel? datagramChannel))
-                {
-                    if (datagramChannel.PushDatagramLocked(datagram.Data.ToArray())) _datagramsOverrun++;
-                    _datagramsReceived++;
-                }
+            {
+                // Peers may send a datagram before the OPEN that names its stream. Create the
+                // same unaccepted peer channel that stream data would, so the payload waits
+                // for AcceptAsync instead of being dropped. OPEN later announces that channel.
+                StreamChannel? datagramChannel = GetPeerChannelLocked(datagram.StreamId);
+                if (datagramChannel is null) break;
+                if (datagramChannel.PushDatagramLocked(datagram.Data.ToArray())) _datagramsOverrun++;
+                _datagramsReceived++;
                 break;
+            }
             case AckFrequencyFrame frequency:
                 if (frequency.Sequence > _peerAckFrequencySequence)
                 {
