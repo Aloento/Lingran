@@ -384,6 +384,42 @@ public sealed class StreamConnectionMultipathTests
     }
 
     [Fact]
+    public void PathOutageDuringAGapKeepsDeferredSettlement()
+    {
+        TestClock clock = new();
+        (StreamConnection receiver, List<(byte Path, byte[] Bytes)> sent, List<StreamPathEndpoint> endpoints) =
+            CreateManual(clock, scheduler: null, maxCopies: 0, isClient: false);
+        StreamPathEndpoint original0 = endpoints[0];
+        receiver.ReceivePacket(0, StreamPacket.Create(1, 0, new StreamFrame[] { new PingFrame() }).Encode());
+        clock.Now = 10;
+        receiver.ReceivePacket(1, StreamPacket.Create(3, 2, new StreamFrame[] { new PingFrame() }).Encode());
+        sent.Clear();
+
+        // Path 1 goes away while number 2 is still missing. Number 4 arriving on path 0 must
+        // not make the receiver eagerly settle the common cursor past that hole.
+        endpoints.Clear();
+        endpoints.Add(original0);
+        clock.Now = 20;
+        receiver.ReceivePacket(0, StreamPacket.Create(4, 3, new StreamFrame[] { new PingFrame() }).Encode());
+        StreamPacket report = StreamPacket.Parse(sent[^1].Bytes);
+        TallyFrame tally = Assert.IsType<TallyFrame>(report.ReportFrames[0]);
+        Assert.Equal(4UL, tally.Largest);
+        Assert.Equal(2UL, tally.Settled);
+        Assert.Equal(2UL, tally.Next);
+        WaysFrame ways = Assert.IsType<WaysFrame>(Assert.Single(report.ReportFrames.OfType<WaysFrame>()));
+        Assert.Contains(ways.Paths, item => item.PathId == 0 && item.OldestOutstanding == 0);
+        Assert.Contains(ways.Paths, item => item.PathId == 1 && item.OldestOutstanding == 1);
+
+        // After the grace window the gap is still settled by the timer and reported.
+        clock.Now = 100;
+        sent.Clear();
+        receiver.Tick();
+        TallyFrame settled = Assert.IsType<TallyFrame>(StreamPacket.Parse(Assert.Single(sent).Bytes).ReportFrames[0]);
+        Assert.Equal(5UL, settled.Settled);
+        Assert.Equal(2UL, settled.Next);
+    }
+
+    [Fact]
     public async Task WaysProgressRetiresOnlyPacketsThatWereSentOnThatPath()
     {
         TestClock clock = new();
