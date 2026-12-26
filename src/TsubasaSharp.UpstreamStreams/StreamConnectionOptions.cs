@@ -50,6 +50,12 @@ public sealed class StreamConnectionOptions
     /// <summary>Maximum alternative paths that may carry a COPY of a short-lived numbered packet. Zero disables copying.</summary>
     public int MaxPacketCopies { get; init; } = 2;
 
+    /// <summary>Previously captured adaptive path roles and restart rates for resuming a path set.</summary>
+    public StreamPathMemory? PathMemory { get; init; }
+
+    /// <summary>Tuning for adaptive main-path selection, trials, shared-line yield, and restart learning.</summary>
+    public AdaptivePathPolicyOptions? AdaptivePathPolicy { get; init; }
+
     internal void Validate()
     {
         if (StreamWindow == 0) throw new ArgumentOutOfRangeException(nameof(StreamWindow), "the stream window must be positive");

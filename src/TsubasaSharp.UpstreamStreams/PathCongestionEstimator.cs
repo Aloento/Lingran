@@ -249,6 +249,9 @@ public sealed class PathCongestionEstimator
         }
     }
 
+    /// <summary>Total application-visible bytes acknowledged by delivery samples on this path.</summary>
+    public long DeliveredBytes => _deliveredBytes;
+
     public double BdpBytes
     {
         get

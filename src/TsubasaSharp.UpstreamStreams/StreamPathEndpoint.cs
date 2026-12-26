@@ -32,4 +32,20 @@ public sealed record StreamPathStatistics(
     long UrgentInFlightBytes,
     long PacketsSent,
     long WireBytesSent,
-    long CopiesSent);
+    long CopiesSent)
+{
+    /// <summary>True while this lane is the currently preferred main route.</summary>
+    public bool IsMainPath { get; init; }
+
+    /// <summary>True once a trial showed this lane as a useful helper beside the main route.</summary>
+    public bool IsHelpingPath { get; init; }
+
+    /// <summary>True while the lane may receive a bounded trial as a secondary route.</summary>
+    public bool IsTrialPath { get; init; }
+
+    /// <summary>Pacing share after subtracting queue shared with the main route (1 means full rate).</summary>
+    public double YieldFraction { get; init; } = 1.0;
+
+    /// <summary>True when queue-delay samples indicate this helper waits in the main route's line.</summary>
+    public bool SharedLine { get; init; }
+}

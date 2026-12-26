@@ -218,6 +218,7 @@ public sealed class StreamConnection
     private readonly List<StreamLane> _lanes = new();
     private readonly Dictionary<byte, StreamLane> _laneById = new();
     private readonly StreamLane _primaryLane;
+    private readonly AdaptivePathPolicy _pathPolicy;
     private readonly Dictionary<byte, ulong> _recvPathBelow = new();
     private readonly Dictionary<byte, ulong> _peerPathProgress = new();
     private readonly IStreamSendScheduler _scheduler;
@@ -267,6 +268,7 @@ public sealed class StreamConnection
         _lanes.Add(_primaryLane);
         _laneById.Add(0, _primaryLane);
         _scheduler = options.SendScheduler ?? new PriorityLatencyScheduler();
+        _pathPolicy = new AdaptivePathPolicy(options.AdaptivePathPolicy, options.PathMemory);
     }
 
     /// <summary>Reads the provider's current route snapshot, retaining estimator state by path id.</summary>
@@ -339,6 +341,7 @@ public sealed class StreamConnection
             List<StreamPathStatistics> result = new(_lanes.Count);
             foreach (StreamLane lane in _lanes)
             {
+                AdaptiveLaneDecision decision = LaneDecisionLocked(lane);
                 result.Add(new StreamPathStatistics(
                     lane.Id,
                     lane.Available,
@@ -355,10 +358,60 @@ public sealed class StreamConnection
                     UrgentInFlightBytesLocked(lane),
                     lane.PacketsSent,
                     lane.WireBytesSent,
-                    lane.CopiesSent));
+                    lane.CopiesSent)
+                {
+                    IsMainPath = decision.IsMain,
+                    IsHelpingPath = decision.Helps,
+                    IsTrialPath = decision.IsTrial,
+                    YieldFraction = decision.YieldFraction,
+                    SharedLine = decision.SharedLine,
+                });
             }
             return result;
         }
+    }
+
+    private AdaptiveLaneDecision LaneDecisionLocked(StreamLane lane)
+    {
+        return _pathPolicy.TryGetDecision(lane.Id, out AdaptiveLaneDecision decision)
+            ? decision
+            : new AdaptiveLaneDecision(lane.Id, ReferenceEquals(lane, _primaryLane), false, false, 1.0, false);
+    }
+
+    private double EffectivePacingRateLocked(StreamLane lane)
+    {
+        AdaptiveLaneDecision decision = LaneDecisionLocked(lane);
+        double yield = decision.YieldFraction > 0 ? Math.Min(1.0, decision.YieldFraction) : 1.0;
+        return lane.Congestion.PacingRateBytesPerSecond * yield;
+    }
+
+    /// <summary>Recomputes adaptive lane roles from current path observations under the connection gate.</summary>
+    private void RefreshLanePolicyLocked(long now)
+    {
+        List<StreamPathObservation> observations = new(_lanes.Count);
+        foreach (StreamLane lane in _lanes)
+        {
+            double queueDelay = Math.Max(0.0, lane.Congestion.SmoothedRoundTripMilliseconds
+                - lane.Congestion.MinRoundTripMilliseconds);
+            observations.Add(new StreamPathObservation(
+                lane.Id, lane.Available, lane.Doubt,
+                lane.Congestion.SmoothedRoundTripMilliseconds,
+                lane.Congestion.MinRoundTripMilliseconds,
+                lane.Congestion.EstimatedBandwidthBytesPerSecond,
+                lane.Congestion.CongestionWindow,
+                InFlightBytesLocked(lane),
+                lane.Congestion.SmoothedLossFraction,
+                lane.PacketsSent,
+                lane.Congestion.DeliveredBytes,
+                queueDelay));
+        }
+        _pathPolicy.Observe(observations, now);
+    }
+
+    /// <summary>Returns learned main/helping roles, trial cooldowns, and restart burst rates.</summary>
+    public StreamPathMemory CapturePathMemory()
+    {
+        lock (_gate) return _pathPolicy.CaptureMemory();
     }
 
     /// <summary>Chooses the usable path with the earliest predicted delivery for a standalone report.</summary>
@@ -369,7 +422,7 @@ public sealed class StreamConnection
         foreach (StreamLane lane in _lanes)
         {
             if (!lane.EffectiveAvailable) continue;
-            double rate = Math.Max(1.0, lane.Congestion.PacingRateBytesPerSecond);
+            double rate = Math.Max(1.0, EffectivePacingRateLocked(lane));
             double cost = lane.Congestion.SmoothedRoundTripMilliseconds
                 + InFlightBytesLocked(lane) * 1000.0 / rate;
             if (cost < bestCost)
@@ -521,7 +574,7 @@ public sealed class StreamConnection
     /// <summary>Current pacer rate in bytes per second (BDP bandwidth times pacing gain).</summary>
     public double PacingRateBytesPerSecond
     {
-        get { lock (_gate) return _congestion.PacingRateBytesPerSecond; }
+        get { lock (_gate) return EffectivePacingRateLocked(_primaryLane); }
     }
 
     /// <summary>True while the latest report says the sender ran out of application data below its window.</summary>
@@ -862,6 +915,7 @@ public sealed class StreamConnection
             if (_closed) return;
             RefreshPathsLocked();
             long now = _now();
+            RefreshLanePolicyLocked(now);
             ulong settledBefore = _recvSettled;
             RefreshReceiverSettlementLocked(now);
             ExpireBriefStripesLocked(now);
@@ -1695,7 +1749,13 @@ public sealed class StreamConnection
                 if (lane.Congestion.HasRoundTripSample && !lane.Pacer.IsPrimed) lane.Pacer.Prime(now);
                 if (decision.EnteredRecovery || (decision.Phase == CongestionControlPhase.Recovery && decision.LossKind == PathLossKind.Burst))
                     lane.Pacer.Pause(now);
+                double delay = Math.Max(0.0, lane.Congestion.SmoothedRoundTripMilliseconds
+                    - lane.Congestion.MinRoundTripMilliseconds);
+                _pathPolicy.OnAck(lane.Id, now,
+                    (int)Math.Min(int.MaxValue, sample.AckedBytes), sample.Lost,
+                    delay, lane.Congestion.EstimatedBandwidthBytesPerSecond);
             }
+            RefreshLanePolicyLocked(now);
             UpdateStreamActivityLocked(now);
             MaybeQueueAckFrequencyLocked();
             _hasTally = true;
@@ -2020,7 +2080,13 @@ public sealed class StreamConnection
             InFlightBytesLocked(lane),
             UrgentInFlightPacketsLocked(lane),
             UrgentInFlightBytesLocked(lane),
-            now);
+            now)
+        {
+            IsMainPath = LaneDecisionLocked(lane).IsMain,
+            IsHelpingPath = LaneDecisionLocked(lane).Helps,
+            IsTrialPath = LaneDecisionLocked(lane).IsTrial,
+            YieldFraction = LaneDecisionLocked(lane).YieldFraction,
+        };
     }
 
     private StreamPathView[] BuildPathViewsLocked(long now)
@@ -2220,7 +2286,7 @@ public sealed class StreamConnection
             if (ReferenceEquals(lane, original) || !lane.EffectiveAvailable) continue;
             long inflight = InFlightBytesLocked(lane);
             if (inflight + copyWireBytes > lane.Congestion.CongestionWindow) continue;
-            double rate = Math.Max(1.0, lane.Congestion.PacingRateBytesPerSecond);
+            double rate = Math.Max(1.0, EffectivePacingRateLocked(lane));
             double queue = lane.Congestion.SmoothedRoundTripMilliseconds
                 + (inflight + copyWireBytes) * 1000.0 / rate;
             candidates.Add((lane, queue));
@@ -2232,9 +2298,10 @@ public sealed class StreamConnection
             StreamLane lane = candidates[i].Lane;
             if (lane.Pacer.IsPrimed)
             {
-                lane.Pacer.Refill(now, lane.Congestion.PacingRateBytesPerSecond);
+                double copyRate = EffectivePacingRateLocked(lane);
+                lane.Pacer.Refill(now, copyRate);
                 if (lane.Pacer.Tokens < copyWireBytes) continue;
-                if (!lane.Pacer.TryReserve(now, lane.Congestion.PacingRateBytesPerSecond, copyWireBytes))
+                if (!lane.Pacer.TryReserve(now, copyRate, copyWireBytes))
                     continue;
             }
             lane.CopiesSent++;
@@ -2260,11 +2327,18 @@ public sealed class StreamConnection
         if (_closed) return;
         RefreshPathsLocked();
         long now = _now();
+        RefreshLanePolicyLocked(now);
         bool hasWork = HasWorkLocked();
         foreach (StreamLane lane in _lanes)
         {
             if (!hasWork || !lane.EffectiveAvailable) continue;
             long restartBurst = lane.Congestion.TryRestart(now);
+            if (restartBurst > 0)
+            {
+                long learned = _pathPolicy.OnRestart(lane.Id, now,
+                    lane.Congestion.MinRoundTripMilliseconds, lane.Congestion.PacingRateBytesPerSecond);
+                restartBurst = Math.Max(restartBurst, learned);
+            }
             if (restartBurst > 0)
             {
                 if (!lane.Pacer.IsPrimed) lane.Pacer.Prime(now);
@@ -2274,7 +2348,7 @@ public sealed class StreamConnection
                     _lastRestartBurstBytes = restartBurst;
             }
             if (lane.Pacer.IsPrimed)
-                lane.Pacer.Refill(now, lane.Congestion.PacingRateBytesPerSecond);
+                lane.Pacer.Refill(now, EffectivePacingRateLocked(lane));
         }
         while (true)
         {
@@ -2320,7 +2394,7 @@ public sealed class StreamConnection
             if (!pathFound) break;
             long inflight = path.InFlightBytes;
             bool paced = lane.Pacer.IsPrimed;
-            double pacingRate = lane.Congestion.PacingRateBytesPerSecond;
+            double pacingRate = EffectivePacingRateLocked(lane);
             bool urgent = decision.Class == StreamSendClass.Urgent;
             bool repair = decision.Class is StreamSendClass.Repair or StreamSendClass.BriefRepair;
             if (!decision.BypassCongestionWindow && inflight + PacketOverhead + 1 > lane.Congestion.CongestionWindow) break;
@@ -2630,7 +2704,10 @@ public sealed class StreamConnection
             _scheduler.OnSent(path, decision.Class, wireBytes);
             outbox.Add(new OutgoingStreamPacket(lane.Id, bytes, lane.Send));
             if (!repair && !brief && !beside && decision.Class == StreamSendClass.Bulk)
+            {
+                if (packetHasBulkFrame) _pathPolicy.OnBulkPacketSent(lane.Id, now);
                 TryQueueCopiesLocked(lane, bytes, pn, now, outbox);
+            }
         }
     }
     internal void Dispatch(List<OutgoingStreamPacket> outbox)

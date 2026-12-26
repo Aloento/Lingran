@@ -37,7 +37,20 @@ public readonly record struct StreamPathView(
     long InFlightBytes,
     int UrgentInFlightPackets,
     long UrgentInFlightBytes,
-    long NowMilliseconds);
+    long NowMilliseconds)
+{
+    /// <summary>True while the adaptive path policy treats this as the main route.</summary>
+    public bool IsMainPath { get; init; }
+
+    /// <summary>True when a trial established this route as a useful helper.</summary>
+    public bool IsHelpingPath { get; init; }
+
+    /// <summary>True while this secondary route may take overflow bulk work as a trial.</summary>
+    public bool IsTrialPath { get; init; }
+
+    /// <summary>Share of the lane's rate after accounting for a queue shared with the main path.</summary>
+    public double YieldFraction { get; init; } = 1.0;
+}
 
 /// <summary>Admission decision for the next packet, including any bounded urgent override.</summary>
 public readonly record struct StreamSendDecision(
@@ -94,34 +107,59 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
     {
         ArgumentNullException.ThrowIfNull(paths);
         int required = Math.Max(1, demand.RequiredWireBytes);
-        StreamSendDecision best = new(StreamSendClass.None, -1, false, 0);
-        double bestCost = double.PositiveInfinity;
+        bool anyRoles = false;
+        for (int i = 0; i < paths.Count; i++)
+            if (paths[i].IsMainPath || paths[i].IsHelpingPath || paths[i].IsTrialPath) { anyRoles = true; break; }
+        List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> candidates = new();
         for (int i = 0; i < paths.Count; i++)
         {
             StreamPathView path = paths[i];
-            StreamSendDecision decision = DecidePath(demand, path, required);
+            StreamSendDecision decision = DecidePath(demand, path, required, anyRoles);
             if (decision.Class == StreamSendClass.None) continue;
-            double rate = Math.Max(0, path.PacingRateBytesPerSecond);
+            double rate = EffectiveRate(path);
             double serialization = rate > 0 ? 1000.0 * (required + (decision.Class == StreamSendClass.Urgent ? 0 : path.InFlightBytes)) / rate : 0;
             double cost = Math.Max(0, path.SmoothedRoundTripMilliseconds) + serialization;
-            if (cost < bestCost)
-            {
-                bestCost = cost;
-                best = decision;
-            }
+            candidates.Add((decision, cost, ClassRank(decision.Class), i));
         }
-        return best;
+        if (candidates.Count == 0) return new StreamSendDecision(StreamSendClass.None, -1, false, 0);
+        int rank = candidates.Min(item => item.Rank);
+        List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> atRank = candidates.Where(item => item.Rank == rank).ToList();
+        if (rank == 3 && anyRoles)
+        {
+            // The main route keeps ordinary bulk traffic while it can admit it. A helper or a
+            // trial receives the overflow; a trial does not displace an incumbent just by cost.
+            List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> mainBulk = atRank
+                .Where(item => paths[item.Order].IsMainPath).ToList();
+            if (mainBulk.Count > 0) atRank = mainBulk;
+        }
+        return atRank.OrderBy(item => item.Cost).ThenBy(item => item.Order).First().Decision;
     }
 
-    private StreamSendDecision DecidePath(StreamSendDemand demand, StreamPathView path, int required)
+    private static int ClassRank(StreamSendClass trafficClass) => trafficClass switch
+    {
+        StreamSendClass.Urgent => 0,
+        StreamSendClass.BriefRepair => 1,
+        StreamSendClass.Repair => 2,
+        StreamSendClass.Bulk => 3,
+        _ => 4,
+    };
+
+    private static double EffectiveRate(StreamPathView path)
+    {
+        double yield = path.YieldFraction > 0 ? Math.Min(1.0, path.YieldFraction) : 1.0;
+        return Math.Max(0, path.PacingRateBytesPerSecond) * yield;
+    }
+
+    private StreamSendDecision DecidePath(StreamSendDemand demand, StreamPathView path, int required, bool anyRoles)
     {
         if (!path.Available) return new(StreamSendClass.None, -1, false, 0);
+        double effectiveRate = EffectiveRate(path);
         bool enoughTokens = !path.PacingActive || path.PacingTokens >= required;
-        double borrowBytes = path.PacingRateBytesPerSecond > 0
-            ? path.PacingRateBytesPerSecond * _options.UrgentPacingBorrowMilliseconds / 1000.0
+        double borrowBytes = effectiveRate > 0
+            ? effectiveRate * _options.UrgentPacingBorrowMilliseconds / 1000.0
             : 0;
         bool canBorrowUrgent = !path.PacingActive || enoughTokens
-            || (path.PacingRateBytesPerSecond > 0 && path.PacingTokens + borrowBytes >= required);
+            || (effectiveRate > 0 && path.PacingTokens + borrowBytes >= required);
         int allowance = enoughTokens ? 0 : (int)Math.Min(int.MaxValue, Math.Ceiling(Math.Max(0, required - path.PacingTokens)));
         int windowRequired = Math.Max(1, demand.RequiredWindowBytes);
         bool windowRoom = path.CongestionWindowBytes > 0 && path.InFlightBytes + windowRequired <= path.CongestionWindowBytes;
@@ -130,7 +168,8 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
         bool briefRepair = demand.BriefRepairReady && canBorrowUrgent
             && path.UrgentInFlightPackets < _options.MaxUrgentInFlightPackets;
         bool repair = demand.RepairReady && windowRoom && enoughTokens;
-        bool bulk = demand.BulkReady && windowRoom && enoughTokens;
+        bool roleAllowsBulk = !anyRoles || path.IsMainPath || path.IsHelpingPath || path.IsTrialPath;
+        bool bulk = demand.BulkReady && windowRoom && enoughTokens && roleAllowsBulk;
 
         int streak;
         lock (_gate) streak = _priorityStreak.GetValueOrDefault(path.PathId);
