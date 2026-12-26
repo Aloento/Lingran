@@ -61,6 +61,7 @@ internal sealed class LatestSession : IDisposable
     private sealed class Declaration
     {
         public required byte[] Value { get; init; }
+        public ushort Version { get; init; } = FieldCodec.DeclarationVersion;
         public bool Acked { get; set; }
     }
 
@@ -73,6 +74,7 @@ internal sealed class LatestSession : IDisposable
     private readonly PqExchange _pq;
     private readonly FecSender? _fecSender;
     private readonly FecReceiver? _fecReceiver;
+    private readonly AdaptiveFecController? _adaptiveFec;
     private readonly ReorderQueue? _reorder;
     private readonly FragmentBuffer _fragments = new();
     private readonly DateTime _epoch;
@@ -94,6 +96,7 @@ internal sealed class LatestSession : IDisposable
     private bool _hasFecAnchor;
     private uint _peerSent;
     private bool _peerHarq;
+    private ushort _fecVersion = FieldCodec.DeclarationVersion;
     private uint _peerEveryMicros;
     private DateTime _pqStartedAt;
     private DateTime _pqNextTickAt;
@@ -137,6 +140,7 @@ internal sealed class LatestSession : IDisposable
         _pq = new PqExchange(isClient);
         _fecSender = options.FecEnabled ? new FecSender(options.FecGeneration, options.FecRepairs, options.FecFlushInterval, options.HarqEnabled) : null;
         _fecReceiver = options.FecEnabled ? new FecReceiver(options.HarqEnabled) : null;
+        if (options.FecEnabled) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions(), options.FecGeneration, options.FecFlushInterval, options.HarqEnabled);
         _reorder = options.ReorderEnabled ? new ReorderQueue(options.ReorderDepth, options.ReorderHold, TimeSpan.FromSeconds(1)) : null;
     }
 
@@ -318,7 +322,13 @@ internal sealed class LatestSession : IDisposable
             return;
         }
         int before = sender.NextGeneration;
-        List<FecRepairItem> repairs = sender.AddSource(innerLongFrame, now, out uint generation, out int index);
+        List<FecRepairItem> repairs = sender.AddSource(innerLongFrame, now, out uint generation, out int index, out bool plain);
+        if (plain)
+        {
+            // The peer said its path earned Rest: a little traffic goes as plain DATA.
+            SendPhase1Frame(innerLongFrame, now);
+            return;
+        }
         int sealedCount = sender.NextGeneration - before;
         if (sealedCount > 0) Counters.Add(ref _counters.FecFlushes, sealedCount);
         byte[] frame = FrameCodec.BuildFecData(generation, index, innerLongFrame, shortForm: _layer.ShortHeaders);
@@ -379,6 +389,11 @@ internal sealed class LatestSession : IDisposable
                     Counters.Add(ref _counters.NacksSent, count);
                     SendPhase1Frame(frame, now);
                 }
+            }
+            if (_adaptiveFec != null && _fecReceiver != null)
+            {
+                FecDeclarationUpdate? update = _adaptiveFec.Tick(now, _fecReceiver.InboundStats);
+                if (update is FecDeclarationUpdate decision) DeclareFec(decision);
             }
             if (_reorder != null) _reorder.Release(now - _epoch, EmitAfterReorder);
             if ((_seenToAck.Count > 0 || HasUnackedDeclarations()) && now - _lastFieldsSent >= TimeSpan.FromMilliseconds(25))
@@ -825,7 +840,7 @@ internal sealed class LatestSession : IDisposable
                 {
                     if (_declarations.TryGetValue(tag, out Declaration? declaration))
                     {
-                        if (version >= FieldCodec.DeclarationVersion) declaration.Acked = true;
+                        if (version >= declaration.Version) declaration.Acked = true;
                     }
                 }
                 continue;
@@ -880,15 +895,19 @@ internal sealed class LatestSession : IDisposable
         bool harq = (flags & FieldCodec.FecFlagHarq) != 0;
         _peerHarq = harq;
         if (_fecSender == null) return;
-        if ((flags & FieldCodec.FecFlagKeep) != 0)
-        {
-            int clamped = Math.Min(redundancy, _options.FecGeneration);
-            _fecSender.SetPeerRedundancy(Math.Max(_fecSender.RequestedRedundancy, clamped), harq);
-        }
-        else
-        {
-            _fecSender.SetPeerRedundancy(redundancy, harq);
-        }
+        bool keep = (flags & FieldCodec.FecFlagKeep) != 0;
+        bool rest = (flags & FieldCodec.FecFlagRest) != 0;
+        bool wide = (flags & (FieldCodec.FecFlagRest | FieldCodec.FecFlagWide)) != 0;
+        _fecSender.ApplyPeerFecDeclaration(redundancy, harq, keep, rest, wide);
+    }
+
+    /// <summary>Re-declares the peer's asked redundancy under the next declaration version.</summary>
+    private void DeclareFec(FecDeclarationUpdate decision)
+    {
+        _fecVersion++;
+        if (_fecVersion == 0) _fecVersion = 1;
+        byte[] value = FieldCodec.BuildFecValue(decision.Redundancy, decision.LossPpm, decision.Flags, _fecVersion);
+        _declarations[FieldTags.Fec] = new Declaration { Value = value, Version = _fecVersion };
     }
 
     private void ApplyAddressDeclaration(ReadOnlySpan<byte> value, AddressFamily family)
