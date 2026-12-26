@@ -226,13 +226,7 @@ public sealed class QuicLookServerFront : IDisposable
     private QuicLookServerAnswer? BuildReplyLocked(Flight flight, LookParsedClientHello hello, ushort suite, long nowMs)
     {
         bool returns = hello.Extensions.ContainsKey(0x0029);
-        LookFirstFlightShape shape = _shape;
-        if (returns)
-        {
-            if (!ReferenceEquals(_shape, QuicLookServerShapes.Default))
-                return null;
-            shape = CreateReturningShape(60 + _random.NextInt(320));
-        }
+        LookFirstFlightShape shape = returns ? LookReturningFlight.Apply(_shape, _random) : _shape;
         int hsHeaderLength = QuicPacketLayout.HandshakeHeaderLength(flight.ClientSourceConnectionId.Length, ServerConnectionIdLength);
         int slotSize = -1;
         foreach (LookDatagramShape datagram in shape.Datagrams)
@@ -403,15 +397,6 @@ public sealed class QuicLookServerFront : IDisposable
         return true;
     }
 
-    private static LookFirstFlightShape CreateReturningShape(int otherSize) => new([
-        new LookDatagramShape(1250, [
-            LookPacketShape.Of(QuicPacketClass.Initial, 1250, acknowledges: true, new CryptoRange(0, 0)),
-        ]),
-        new LookDatagramShape(235 + otherSize, [
-            LookPacketShape.Of(QuicPacketClass.Handshake, 235),
-            LookPacketShape.Of(QuicPacketClass.ShortHeader, otherSize),
-        ]),
-    ]);
 
     private static bool TryReadFirstInitialDestinationConnectionId(ReadOnlySpan<byte> datagram, out byte[] dcid)
     {
