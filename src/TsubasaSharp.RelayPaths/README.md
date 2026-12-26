@@ -13,7 +13,7 @@ The behavioural reference is the pinned upstream `tsubasa` tree at commit `0fcb1
 | Control | `Control/RelayControlModels.cs`, `RelayFieldController.cs`, `RelayHopChain.cs` | Declaration versions/retries/Seen acks, Every interval, report policy, hop ask/reply and cached hop chain. |
 | Paths | `Paths/RelayEndpoint.cs`, `RelayPathTable.cs`, `RelayPathLedger.cs`, `RelayPortDirectory.cs`, `RelayPortRange.cs`, `RelayExplorationPlan.cs` | Authenticated source learning, receive/report counters, port-set memory, port ranges, static discovery catalogue and timings. |
 | Carry | `Carry/CarryPort.cs`, `CarriedSessionSizes.cs` | Latest channel allocation, 1024-entry queues, prefixed/bare demux and carried-session size arithmetic. |
-| Tests | `tests/TsubasaSharp.RelayPaths.Tests` | 64 xUnit test methods (76 cases), deterministic clocks and wire vectors. |
+| Tests | `tests/TsubasaSharp.RelayPaths.Tests` | 78 xUnit cases, deterministic clocks, wire vectors and relay-chain composition checks. |
 
 ## Implemented behaviour
 
@@ -95,5 +95,4 @@ This is a coherent first protocol slice, not complete parity with every latest u
 * **Port range text.** Only `FIRST-LAST` is parsed; host binder parsing, IPv6 bracket addresses and multiple injection rules are outside this library.
 
 Until the missing lifecycle, field consumers, explorer/trial machine, replacement proof path and runtime hooks are supplied, this library should be integrated only as protocol components behind the latest relay/runtime, not exposed as a working relay or network stack.
-
 
