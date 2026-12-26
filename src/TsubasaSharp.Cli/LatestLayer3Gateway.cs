@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using TsubasaSharp.Carrier;
+using TsubasaSharp.DatagramCarrier;
+using TsubasaSharp.FakeTcp;
 using TsubasaSharp.L3Vpn;
 using TsubasaSharp.Transport;
 using TsubasaSharp.Tun.Runtime;
@@ -33,6 +36,9 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 {
     private const int QueueCapacity = 512;
     private readonly UdpTransportServer _server;
+    private readonly List<FakeTcpDatagramCarrierListener> _fakeTcpListeners = new();
+    private readonly List<Task> _carrierAcceptLoops = new();
+    private readonly TaskCompletionSource<Exception> _runtimeFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly L3VpnUserspaceForwarder _forwarder;
     private readonly ServerGatewayConfigFile _config;
     private readonly L3VpnCidr[] _allowedNetworks;
@@ -70,14 +76,27 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         L3VpnUserspaceForwarderOptions forwarderOptions = _config.ToForwarderOptions();
         _allowedNetworks = forwarderOptions.AllowedNetworks.ToArray();
         _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
+        CarrierSelectionMode carrierMode = config.CarrierMode;
         TransportOptions transportOptions = config.ToTransportOptions();
-        _server = new UdpTransportServer(listenEndPoint, transportOptions, credentials.Keyring);
+        _server = carrierMode == CarrierSelectionMode.FakeTcp
+            ? new UdpTransportServer(transportOptions, credentials.Keyring)
+            : new UdpTransportServer(listenEndPoint, transportOptions, credentials.Keyring);
         try
         {
             _forwarder = new L3VpnUserspaceForwarder(forwarderOptions);
+            if (carrierMode != CarrierSelectionMode.Udp)
+            {
+                int port = carrierMode == CarrierSelectionMode.Auto && _server.LocalEndPoint.Port > 0
+                    ? _server.LocalEndPoint.Port
+                    : listenEndPoint.Port;
+                if (port is < 1 or > 65535)
+                    throw new ArgumentOutOfRangeException(nameof(listenEndPoint), "a fake-TCP listener requires an explicit port in 1..65535.");
+                BindFakeTcpListeners(listenEndPoint.Address, port, credentials.DerivedPsks);
+            }
         }
         catch
         {
+            DisposeBoundFakeTcpListenersAsync().AsTask().GetAwaiter().GetResult();
             _server.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
@@ -94,8 +113,17 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _server.SessionClosed += OnSessionClosed;
     }
 
-    /// <summary>The bound UDP listener, including the assigned ephemeral port when one was requested.</summary>
-    public IPEndPoint LocalEndPoint => _server.LocalEndPoint;
+    /// <summary>The bound UDP or fake-TCP listener, including the assigned ephemeral port when one was requested.</summary>
+    public IPEndPoint LocalEndPoint
+    {
+        get
+        {
+            if (_server.UdpListenerEnabled) return _server.LocalEndPoint;
+            return _fakeTcpListeners.Count > 0 ? _fakeTcpListeners[0].LocalEndPoint : _server.LocalEndPoint;
+        }
+    }
+    /// <summary>Completes with the listener fault that stopped a running gateway.</summary>
+    public Task<Exception> RuntimeFailure => _runtimeFailure.Task;
     public int ActiveSessionCount => _server.ActiveSessionCount;
     public IReadOnlyList<ServerSessionInfo> Sessions => _server.Sessions;
 
@@ -108,6 +136,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         {
             await _server.StartAsync(cancellationToken).ConfigureAwait(false);
             _worker = Task.Run(WorkerAsync, CancellationToken.None);
+            foreach (FakeTcpDatagramCarrierListener listener in _fakeTcpListeners)
+            {
+                FakeTcpDatagramCarrierListener accepted = listener;
+                _carrierAcceptLoops.Add(Task.Run(() => RunCarrierAcceptLoopAsync(accepted)));
+            }
         }
         catch
         {
@@ -131,6 +164,53 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         Interlocked.Read(ref _unauthorizedSources),
         _server.ActiveSessionCount,
         _server.Statistics);
+
+    private void BindFakeTcpListeners(IPAddress address, int port, IReadOnlyList<byte[]> psks)
+    {
+        if (psks.Count == 0) throw new InvalidOperationException("fake-TCP requires at least one configured credential.");
+        var gate = new FakeTcpSynGate(psks);
+        uint baseInitialSequenceNumber = FakeTcpSynToken.CreateInitialSequenceNumber(psks[0]);
+        var options = new FakeTcpDatagramCarrierListenerOptions { Listener = new DatagramTcpListenerOptions() };
+        void Bind(IPAddress localAddress)
+        {
+            _fakeTcpListeners.Add(FakeTcpDatagramCarrierListener.Bind((ushort)port, baseInitialSequenceNumber,
+                gate, options, localAddress));
+        }
+        if (address.Equals(IPAddress.IPv6Any))
+        {
+            Bind(IPAddress.IPv6Any);
+            Bind(IPAddress.Any);
+        }
+        else
+        {
+            Bind(address);
+        }
+    }
+
+    private async Task RunCarrierAcceptLoopAsync(FakeTcpDatagramCarrierListener listener)
+    {
+        try
+        {
+            await listener.AcceptIntoAsync(_server, _cts.Token).ConfigureAwait(false);
+            if (!_cts.IsCancellationRequested)
+                _runtimeFailure.TrySetResult(new InvalidOperationException("fake-TCP carrier acceptance stopped unexpectedly."));
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (!_cts.IsCancellationRequested) _runtimeFailure.TrySetResult(ex);
+        }
+    }
+
+    private async ValueTask DisposeBoundFakeTcpListenersAsync()
+    {
+        FakeTcpDatagramCarrierListener[] listeners = _fakeTcpListeners.ToArray();
+        _fakeTcpListeners.Clear();
+        foreach (FakeTcpDatagramCarrierListener listener in listeners)
+            await listener.DisposeAsync().ConfigureAwait(false);
+    }
 
     private void OnDatagramReceived(ServerDatagram datagram)
     {
@@ -380,6 +460,10 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             {
             }
         }
+        if (_carrierAcceptLoops.Count > 0)
+            await Task.WhenAll(_carrierAcceptLoops).ConfigureAwait(false);
+        _carrierAcceptLoops.Clear();
+        await DisposeBoundFakeTcpListenersAsync().ConfigureAwait(false);
         await _forwarder.DisposeAsync().ConfigureAwait(false);
         await _server.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();

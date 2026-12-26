@@ -5,9 +5,9 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServeOptions(string ConfigPath, string StateFile, bool WindowsService = false);
 
 /// <summary>
-/// Runs the latest raw-IP UDP gateway from a strict v3 server config. The running state file is
-/// written only after the UDP listener is bound, refreshed every five seconds, and replaced by
-/// stopped on cancellation or fault. On Windows, --windows-service hands the same loop to the
+/// Runs the latest raw-IP gateway from a strict v3 server config over UDP, unreliable fake-TCP, or both.
+/// The running state file is written only after the configured listeners are bound, refreshed every
+/// five seconds, and replaced by stopped on cancellation or fault. On Windows, --windows-service hands the same loop to the
 /// Service Control Manager through <see cref="WindowsServiceHost"/>.
 /// </summary>
 internal static class ServeCommand
@@ -75,15 +75,28 @@ internal static class ServeCommand
                     $"gateway listener was stopped because the service state could not be written: {ex.Message}");
             }
 
-            CliLog.Info("serve", $"running protocol=latest-l3 transport=udp listen={config.ListenText} state={options.StateFile}");
+            CliLog.Info("serve", $"running protocol=latest-l3 transport={config.TransportText} listen={config.ListenText} state={options.StateFile}");
             onRunning?.Invoke();
 
             Exception? heartbeatFailure = null;
             Task heartbeat = RunHeartbeatAsync(options.StateFile, config.ListenText, linked.Token,
                 ex => { heartbeatFailure = ex; linked.Cancel(); });
+            Exception? runtimeFailure = null;
             try
             {
-                await Task.Delay(Timeout.InfiniteTimeSpan, linked.Token).ConfigureAwait(false);
+                Task delay = Task.Delay(Timeout.InfiniteTimeSpan, linked.Token);
+                Task finished = await Task.WhenAny(delay, gateway.RuntimeFailure).ConfigureAwait(false);
+                if (finished == gateway.RuntimeFailure)
+                {
+                    runtimeFailure = await gateway.RuntimeFailure.ConfigureAwait(false);
+                    linked.Cancel();
+                    try { await delay.ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+                }
+                else
+                {
+                    await finished.ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException) when (linked.IsCancellationRequested)
             {
@@ -92,14 +105,13 @@ internal static class ServeCommand
             linked.Cancel();
             await heartbeat.ConfigureAwait(false);
 
-            Exception? runtimeFailure = null;
             try
             {
                 await gateway.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                runtimeFailure = ex;
+                runtimeFailure ??= ex;
             }
             gateway = null;
 
@@ -194,8 +206,9 @@ internal static class ServeCommand
     {
         writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]");
         writer.WriteLine("");
-        writer.WriteLine("Serves the latest-only Layer 3 VPN gateway over authenticated UDP raw-IP sessions. It forwards allowed");
-        writer.WriteLine("IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
+        writer.WriteLine("Serves the latest-only Layer 3 VPN gateway over authenticated raw-IP sessions. Its configured transport is");
+        writer.WriteLine("udp (default), faketcp (the unreliable DatagramTcp raw-TCP-shaped carrier), or auto (both on one port).");
+        writer.WriteLine("It forwards allowed IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
         writer.WriteLine("requests, and routes replies to the client and declared source address that sent the request.");
         writer.WriteLine("");
         writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 3 and mode 'gateway'. Unrecognized,");
@@ -203,7 +216,11 @@ internal static class ServeCommand
         writer.WriteLine("schema, version, mode, transport, listen{host,port}, advertise{host,port}, name, password,");
         writer.WriteLine("fecGeneration, fecRepairs, harq, reorder, and gateway{allowedNetworks,clientNetworks,localAddresses,");
         writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient}.");
-        writer.WriteLine("transport must be 'udp'. Generate a matching strict v3 config with 'tsubasa-sharp setup server'.");
+        writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'. Generate a matching strict v3 config with 'tsubasa-sharp setup server'.");
+        writer.WriteLine("Fake-TCP requires Linux raw sockets with RST suppression (CAP_NET_RAW/CAP_NET_ADMIN) or Windows x64");
+        writer.WriteLine("WinDivert as Administrator; unsupported hosts fail at bind with E_SERVE_LISTEN_FAILED. Its SYNs are");
+        writer.WriteLine("admitted under the configured shared and named peer passwords, and the same keyring authorizes each");
+        writer.WriteLine("session. Auto serves UDP and fake-TCP on the same numeric port. IPv4/IPv6 wildcard listens bind both");
         writer.WriteLine("");
         writer.WriteLine("The profile password is derived into the transport PSK with Argon2id. Outer FEC (fecRepairs > 0 with");
         writer.WriteLine("fecGeneration in 1..256), HARQ and reorder are applied by the latest transport; harq requires positive");
@@ -219,7 +236,7 @@ internal static class ServeCommand
         writer.WriteLine("On Linux, the packaged systemd unit invokes the same 'serve --config PATH' form.");
         writer.WriteLine("");
         writer.WriteLine("State uses schema tsubasa-sharp.service-state v1 at --state-file (default: platform default for status).");
-        writer.WriteLine("Running state is written only after the UDP socket is bound, includes pid, processStartTimeUtc and");
+        writer.WriteLine("Running state is written only after all configured listeners are bound, includes pid, processStartTimeUtc and");
         writer.WriteLine("listen with health=unknown, is refreshed every 5 seconds, and is replaced by stopped on Ctrl+C,");
         writer.WriteLine("service stop or failure. A state write failure stops the gateway. Diagnostics go to serve.log beside");
         writer.WriteLine("the state file. No password or share URI is logged. Exit codes: 0 normal shutdown, 1 config/listen/");
@@ -245,7 +262,7 @@ internal static class ServeCommand
 
     private static CliOperationException ListenFailure(ServerConfigFile config, Exception exception) =>
         exception is CliOperationException operation ? operation :
-        new("E_SERVE_LISTEN_FAILED", $"could not bind or start gateway listener {config.ListenText} (udp): {exception.GetType().Name}: {exception.Message}");
+        new("E_SERVE_LISTEN_FAILED", $"could not bind or start gateway listener {config.ListenText} ({config.TransportText}): {exception.GetType().Name}: {exception.Message}");
 
     private static string FullPath(string value, string option)
     {

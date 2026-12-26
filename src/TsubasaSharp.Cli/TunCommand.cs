@@ -60,8 +60,9 @@ internal sealed class TunPreparedOptions : IDisposable
 /// <summary>
 /// Foreground latest-only desktop TUN command. It opens a real OS TUN adapter through
 /// <see cref="RawIpTunnelHost"/>, owns OS routes/DNS/journal restoration, and exchanges complete raw
-/// IPv4/IPv6 packets (TCP, UDP and ICMP) with a server over <see cref="UdpTransportClient"/>. There is
-/// no local TCP stack, no fake-TCP, no TSLV/TSMS path and no server capability negotiation. IPv6 Auto
+/// IPv4/IPv6 packets (TCP, UDP and ICMP) with a server over <see cref="UdpTransportClient"/> using UDP, the
+/// unreliable fake-TCP DatagramTcp carrier, or measured auto selection. There is no local TCP stack, no
+/// reliable legacy fake-TCP, no TSLV/TSMS path and no server capability negotiation. IPv6 Auto
 /// is activated only by an actual gateway-local ICMPv6 echo reply; otherwise the OS IPv6 identity,
 /// routes and DNS are rolled back to leak-block routes and reported as blocked.
 /// </summary>
@@ -80,18 +81,23 @@ internal static class TunCommand
         writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
         writer.WriteLine("");
         writer.WriteLine("Opens a real OS TUN adapter and pumps complete raw IPv4/IPv6 packets (TCP, UDP, ICMP) over");
-        writer.WriteLine("the latest authenticated UDP transport. This is a Layer 3 VPN, not a local TCP stack or proxy.");
+        writer.WriteLine("the latest authenticated raw-IP transport over UDP or the unreliable fake-TCP DatagramTcp carrier.");
+        writer.WriteLine("This is a Layer 3 VPN, not a local TCP stack or proxy.");
         writer.WriteLine("The server resolves once from the profile server host, preferring IPv4 and using IPv6 when that");
         writer.WriteLine("is the only resolved family, then stays fixed for the session. A route bypass for that relay");
         writer.WriteLine("address is captured with the other OS state. The profile password comes from its environment");
         writer.WriteLine("variable or --password and is derived into the transport PSK with Argon2id. Profile FEC/HARQ/");
         writer.WriteLine("reorder values configure the latest transport; FEC repair counts above 64 are rejected. Every");
         writer.WriteLine("session uses hybrid post-quantum key establishment; there is no policy switch to disable it.");
-        writer.WriteLine("--transport selects the latest carrier policy (default: the profile carrier). udp uses only UDP,");
-        writer.WriteLine("faketcp uses only the raw-TCP-shaped fake-TCP carrier, and auto tries UDP then fake-TCP within the");
-        writer.WriteLine("connect timeout. This build wires only the UDP carrier: explicitly selecting faketcp or auto fails");
-        writer.WriteLine("with an unsupported-carrier error before any device or OS route is opened. --paths N adds N-1");
+        writer.WriteLine("--transport selects the latest carrier policy (default: the profile carrier). udp uses only UDP.");
+        writer.WriteLine("faketcp uses only the raw-TCP-shaped fake-TCP carrier and requires Linux raw sockets with RST");
+        writer.WriteLine("suppression (CAP_NET_RAW/CAP_NET_ADMIN) or Windows x64 WinDivert as Administrator. auto prefers UDP");
+        writer.WriteLine("and, when fake-TCP is available, attaches it and enables measured carrier selection. Auto tries UDP");
+        writer.WriteLine("for half of --connect-timeout-ms, then falls back to a fake-TCP primary within the same budget and");
+        writer.WriteLine("keeps probing UDP; auto stays UDP-only when fake-TCP is unavailable. Explicit unsupported fake-TCP");
+        writer.WriteLine("fails with the capability reason before any device or OS route is opened. --paths N adds N-1");
         writer.WriteLine("extra local UDP paths to the same session (1..16, default 1); all use the resolved server endpoint.");
+        writer.WriteLine("Extra paths require a server UDP listener; the selected carrier policy remains unchanged.");
         writer.WriteLine("--fec-repairs, --fec-generation and --fec-flush-ms override the profile transport FEC settings.");
         writer.WriteLine("FEC is adaptive whenever enabled and there is no fixed-mode switch. --fec auto keeps the profile");
         writer.WriteLine("repairs and --fec off disables FEC (and HARQ unless --harq on is rejected explicitly). --harq");
@@ -125,10 +131,11 @@ internal static class TunCommand
         writer.WriteLine("creates the adapter automatically, and opens an existing adapter when it already exists.");
         writer.WriteLine("");
         writer.WriteLine("--control writes newline-delimited JSON on stdout: ready (command=tun, interface, ipv6,");
-        writer.WriteLine("ipv6Mode, ipv6Status=active|blocked|disabled, mtu, l3=true, backend=raw-ip-udp, transport=udp,");
-        writer.WriteLine("activePaths, postQuantum=true, server), stats every 500 ms (timestampMs, activeConnections,");
-        writer.WriteLine("totalConnections, bytesUp, bytesDown, packetsUp, packetsDown, ipv6BlockedPackets, droppedPackets,");
-        writer.WriteLine("activePaths and selected Transport counters and per-path delivery/loss/RTT measurements), and stopped.");
+        writer.WriteLine("ipv6Mode, ipv6Status=active|blocked|disabled, mtu, l3=true, backend=raw-ip-udp|raw-ip-faketcp|");
+        writer.WriteLine("raw-ip-auto, transport=udp|faketcp|auto, activePaths, postQuantum=true, server), stats every 500 ms");
+        writer.WriteLine("(timestampMs, activeConnections, totalConnections, bytesUp, bytesDown, packetsUp, packetsDown,");
+        writer.WriteLine("ipv6BlockedPackets, droppedPackets, activePaths, effective transport and measured carrier auto state,");
+        writer.WriteLine("selected Transport counters and per-path carrier/delivery/loss/RTT measurements), and stopped.");
         writer.WriteLine("Human status lines are used without --control; logs and errors stay on stderr.");
         writer.WriteLine("--run-seconds N (1..86400) stops cleanly after N seconds. Without it tun runs until Ctrl+C;");
         writer.WriteLine("--stop-on-stdin-eof also treats stdin EOF as a graceful stop. No firewall rules are changed.");
@@ -159,22 +166,10 @@ internal static class TunCommand
             platform, deviceFactory, ipv6ProbeTimeout).ConfigureAwait(false);
         using CancellationTokenSource? runCancellation = CreateRunCancellation(operationToken, parsed.RunSeconds);
         CancellationToken runToken = runCancellation?.Token ?? operationToken;
-        if (parsed.Transport is CarrierSelectionMode.FakeTcp or CarrierSelectionMode.Auto)
-            throw new CommandLineException($"--transport {(parsed.Transport.Value == CarrierSelectionMode.FakeTcp ? "faketcp" : "auto")} is not supported by this build: the latest external fake-TCP carrier binding is not available. Use --transport udp. No tunnel was started.");
-
-        UdpTransportClient client;
+        TunCarrierSession connected;
         try
         {
-            client = new UdpTransportClient(prepared.ServerEndPoint, prepared.TransportOptions);
-        }
-        catch (ArgumentException ex)
-        {
-            throw new CommandLineException("invalid profile transport settings: " + ex.Message);
-        }
-        await using UdpTransportClient transport = client;
-        try
-        {
-            await transport.StartAsync(runToken).ConfigureAwait(false);
+            connected = await TunCarrierSession.ConnectAsync(prepared, runToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
         {
@@ -182,9 +177,11 @@ internal static class TunCommand
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"tsubasa-sharp: E_TUN_CONNECT_FAILED: {prepared.ServerEndPoint}: {ex.GetType().Name}: {ex.Message}");
+            stderr.WriteLine($"tsubasa-sharp: E_TUN_CONNECT_FAILED: {ServerText(prepared.ServerEndPoint)}: {ex.GetType().Name}: {ex.Message}");
             return 1;
         }
+        await using TunCarrierSession carried = connected;
+        UdpTransportClient transport = carried.Client;
         if (parsed.Paths > 1)
         {
             try
@@ -218,11 +215,11 @@ internal static class TunCommand
             if (control is not null)
             {
                 control.WriteReady(activeInterface, host.Ipv6Active, server, ipv6Mode, ipv6Status, prepared.HostOptions.Mtu,
-                    activePaths: transport.GetActivePaths().Count);
+                    transport: carried.Transport, backend: carried.Backend, activePaths: transport.GetActivePaths().Count);
             }
             else
             {
-                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend=raw-ip-udp transport=udp activePaths={transport.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
+                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend={carried.Backend} transport={carried.Transport} activePaths={transport.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
             }
 
             if (parsed.Ipv6Policy == TunnelIpv6Policy.Auto && host.Ipv6Status == TunnelIpv6Status.Blocked &&
@@ -234,7 +231,7 @@ internal static class TunCommand
             else
             {
                 using var statsCancellation = CancellationTokenSource.CreateLinkedTokenSource(runToken);
-                Task stats = control is null ? Task.CompletedTask : PumpControlStatsAsync(host, transport, control, statsCancellation.Token);
+                Task stats = control is null ? Task.CompletedTask : PumpControlStatsAsync(host, carried, control, statsCancellation.Token);
                 try
                 {
                     bool stoppedUnexpectedly = await WaitForHostExitAsync(host, runToken).ConfigureAwait(false);
@@ -339,8 +336,9 @@ internal static class TunCommand
         return (host.State == TunnelHostState.Running ? 1 : 0, 1, stats.BytesUp, stats.BytesDown);
     }
 
-    private static async Task PumpControlStatsAsync(RawIpTunnelHost host, UdpTransportClient transport, TunControlStream control, CancellationToken cancellationToken)
+    private static async Task PumpControlStatsAsync(RawIpTunnelHost host, TunCarrierSession carried, TunControlStream control, CancellationToken cancellationToken)
     {
+        UdpTransportClient transport = carried.Client;
         while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
@@ -350,7 +348,7 @@ internal static class TunCommand
             control.WriteStats(
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), active, total, bytesUp, bytesDown,
                 stats.PacketsUp, stats.PacketsDown, stats.Ipv6BlockedPackets, stats.DroppedPackets,
-                activePaths, transport.Statistics, transport.PathStatistics);
+                activePaths, transport.Statistics, transport.PathStatistics, carried.GetMetrics());
         }
     }
 

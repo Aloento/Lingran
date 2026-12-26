@@ -21,13 +21,15 @@ internal sealed record ServerConfigFile
     public const int Version = 3;
     public const int MaxBytes = 64 * 1024;
     public const string GatewayMode = "gateway";
-    public const string TransportText = "udp";
+    public const string DefaultTransportText = "udp";
 
     public required string Name { get; init; }
     /// <summary>Optional shared-profile password; null is valid when named <see cref="Peers"/> exist.</summary>
     public required string? Password { get; init; }
     /// <summary>Named peer credentials; each binds a distinct client prefix set and password-derived PSK.</summary>
     public required IReadOnlyList<ServerPeerConfigFile> Peers { get; init; }
+    /// <summary>Canonical carrier policy: udp, faketcp (fake-TCP listener only), or auto (UDP and fake-TCP on one port).</summary>
+    public required string TransportText { get; init; }
     public required string AdvertiseHost { get; init; }
     public required int AdvertisePort { get; init; }
     public required IPAddress ListenAddress { get; init; }
@@ -53,10 +55,12 @@ internal sealed record ServerConfigFile
         int fecRepairs = 2,
         bool harq = true,
         bool reorder = true,
-        IReadOnlyList<ServerPeerConfigFile>? peers = null)
+        IReadOnlyList<ServerPeerConfigFile>? peers = null,
+        string transport = DefaultTransportText)
     {
         var config = new ServerConfigFile
         {
+            TransportText = transport,
             Name = name,
             Password = password,
             AdvertiseHost = advertiseHost,
@@ -74,7 +78,16 @@ internal sealed record ServerConfigFile
         return config;
     }
 
-    /// <summary>Produces the share-URI identity for this server: UDP transport, no outer obfuscation, no look name.</summary>
+    /// <summary>Maps the configured server carrier policy to the share-profile carrier vocabulary.</summary>
+    internal CarrierSelectionMode CarrierMode => TransportText switch
+    {
+        "udp" => CarrierSelectionMode.Udp,
+        "faketcp" => CarrierSelectionMode.FakeTcp,
+        "auto" => CarrierSelectionMode.Auto,
+        _ => throw Invalid("server config transport must be 'udp', 'faketcp', or 'auto'."),
+    };
+
+    /// <summary>Produces the share-URI identity for this server: configured transport, no outer obfuscation, no look name.</summary>
     public ShareProfile ToShareProfile() => new()
     {
         Name = Name,
@@ -85,7 +98,7 @@ internal sealed record ServerConfigFile
         Harq = Harq,
         Reorder = Reorder,
         ObfsPrefix = ObfsPrefix.Off,
-        Carrier = CarrierSelectionMode.Udp,
+        Carrier = CarrierMode,
         UpstreamStreams = false,
         LookName = null,
         Password = Password ?? throw new InvalidOperationException("server config has no shared password; use ToShareProfile(peer) for a named peer"),
@@ -102,7 +115,7 @@ internal sealed record ServerConfigFile
         Harq = Harq,
         Reorder = Reorder,
         ObfsPrefix = ObfsPrefix.Off,
-        Carrier = CarrierSelectionMode.Udp,
+        Carrier = CarrierMode,
         UpstreamStreams = false,
         LookName = null,
         Password = peer.Password,
@@ -122,6 +135,7 @@ internal sealed record ServerConfigFile
         MaxSessions = Gateway.MaxSessions,
         IPv6Enabled = Gateway.EnableIpv6,
         MaxDeclaredPrefixesPerClient = Gateway.MaxDeclaredPrefixesPerClient,
+        UdpListenerEnabled = CarrierMode != CarrierSelectionMode.FakeTcp,
     };
 
     internal void Validate()
@@ -132,6 +146,7 @@ internal sealed record ServerConfigFile
             throw Invalid($"peers may contain at most {TransportPeerKeyring.MaxPeers} named credentials.");
         if (Password is null && Peers.Count == 0)
             throw Invalid("server config needs password or at least one named peer.");
+        _ = CarrierMode;
         ArgumentNullException.ThrowIfNull(Gateway);
         Gateway.Validate();
         var passwords = new HashSet<string>(StringComparer.Ordinal);
@@ -348,8 +363,9 @@ internal sealed record ServerConfigFile
             throw Invalid("server config version must be 3.");
         if (RequireString(values, "mode", "mode") != GatewayMode)
             throw Invalid("server config mode must be 'gateway'.");
-        if (RequireString(values, "transport", "transport") != TransportText)
-            throw Invalid("server config transport must be 'udp'.");
+        string transport = RequireString(values, "transport", "transport");
+        if (transport is not ("udp" or "faketcp" or "auto"))
+            throw Invalid("server config transport must be 'udp', 'faketcp', or 'auto'.");
 
         string[] endpointProperties = ["host", "port"];
         Dictionary<string, JsonElement> listenValues = ReadObject(values["listen"], endpointProperties, "listen");
@@ -373,7 +389,7 @@ internal sealed record ServerConfigFile
         bool reorder = RequireBool(values, "reorder", "reorder");
         ServerGatewayConfigFile gateway = ParseGateway(values["gateway"]);
         return Create(name, password, advertiseHost, advertisePort, new IPEndPoint(listenAddress, listenPort),
-            gateway, fecGeneration, fecRepairs, harq, reorder, peers);
+            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport);
     }
 
     private static ServerPeerConfigFile[] ParsePeers(JsonElement element)
@@ -524,6 +540,8 @@ internal sealed class ServerCredentialSet : IDisposable
     public TransportPeerKeyring Keyring { get; }
     public int PeerCount => Keyring.Peers.Count;
     public bool HasSharedKey => Keyring.HasSharedKey;
+    /// <summary>Derived PSKs for the configured shared and named credentials, used only to admit fake-TCP SYNs.</summary>
+    internal IReadOnlyList<byte[]> DerivedPsks => _derived;
 
     private ServerCredentialSet(TransportPeerKeyring keyring, List<byte[]> derived)
     {

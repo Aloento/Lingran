@@ -17,7 +17,8 @@ internal sealed record SetupServerOptions(
     string? QrPng,
     bool Force,
     bool Json,
-    IReadOnlyList<SetupPeerOption>? Peers = null);
+    IReadOnlyList<SetupPeerOption>? Peers = null,
+    string Transport = "udp");
 
 /// <summary>A repeatable setup peer request; password and URI are generated per peer.</summary>
 internal sealed record SetupPeerOption(string Name, string[] AllowedClientPrefixes);
@@ -70,13 +71,14 @@ internal static class SetupCommand
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, null, advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    peers: configuredPeers);
+                    peers: configuredPeers, transport: options.Transport);
             }
             else
             {
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, SharePassword.Generate(32), advertisedHost, options.Port, listen,
-                    fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true);
+                    fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
+                    transport: options.Transport);
             }
         }
         catch (CliOperationException ex) when (ex.Code == "E_SERVER_CONFIG_INVALID")
@@ -301,7 +303,7 @@ internal static class SetupCommand
                 writer.WriteString("credentialMode", config.Password is null ? "peers" : "shared");
                 writer.WriteString("advertise", config.AdvertiseText);
                 writer.WriteString("listen", config.ListenText);
-                writer.WriteString("transport", ServerConfigFile.TransportText);
+                writer.WriteString("transport", config.TransportText);
                 writer.WriteNumber("fecGeneration", config.FecGeneration);
                 writer.WriteNumber("fecRepairs", config.FecRepairs);
                 writer.WriteBoolean("harq", config.Harq);
@@ -361,7 +363,7 @@ internal static class SetupCommand
                 stdout.WriteLine("name: " + config.Name);
                 stdout.WriteLine("advertise: " + config.AdvertiseText);
                 stdout.WriteLine("listen: " + config.ListenText);
-                stdout.WriteLine("transport: " + ServerConfigFile.TransportText);
+                stdout.WriteLine("transport: " + config.TransportText);
                 stdout.WriteLine("fecGeneration: " + config.FecGeneration.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("fecRepairs: " + config.FecRepairs.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("harq: " + (config.Harq ? "true" : "false"));
@@ -398,7 +400,7 @@ internal static class SetupCommand
                 stdout.WriteLine("credentialMode: peers");
                 stdout.WriteLine("advertise: " + config.AdvertiseText);
                 stdout.WriteLine("listen: " + config.ListenText);
-                stdout.WriteLine("transport: " + ServerConfigFile.TransportText);
+                stdout.WriteLine("transport: " + config.TransportText);
                 stdout.WriteLine("fecGeneration: " + config.FecGeneration.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("fecRepairs: " + config.FecRepairs.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("harq: " + (config.Harq ? "true" : "false"));
@@ -456,6 +458,7 @@ internal static class SetupCommand
         string? qrPng = null;
         bool force = false;
         bool json = false;
+        string transport = ServerConfigFile.DefaultTransportText;
         var peers = new List<SetupPeerOption>();
         var peerNames = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 1; i < args.Length; i++)
@@ -524,6 +527,16 @@ internal static class SetupCommand
                         throw new CommandLineException("--peer prefixes must be a comma-separated list of 1..64 CIDR IPv4/IPv6 prefixes.");
                     peers.Add(new SetupPeerOption(peerName, peerCidrs));
                     break;
+                case "--transport":
+                    string transportText = TakeValue();
+                    transport = transportText switch
+                    {
+                        "udp" => "udp",
+                        "faketcp" or "fake-tcp" => "faketcp",
+                        "auto" => "auto",
+                        _ => throw new CommandLineException("--transport must be udp, faketcp, or auto"),
+                    };
+                    break;
                 case "--force":
                     if (inline is not null) throw new CommandLineException("--force takes no value");
                     force = true;
@@ -541,12 +554,14 @@ internal static class SetupCommand
 
         if (port is null) throw new CommandLineException("missing required option --port PORT");
         return new SetupServerOptions(Port: port.Value, Host: host, Listen: listen, Name: name, ConfigPath: configPath,
-            UriFile: uriFile, QrPng: qrPng, Force: force, Json: json, Peers: peers.Count == 0 ? null : peers.ToArray());
+            UriFile: uriFile, QrPng: qrPng, Force: force, Json: json, Peers: peers.Count == 0 ? null : peers.ToArray(),
+            Transport: transport);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
         writer.WriteLine("Usage: tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME]");
+        writer.WriteLine("                                    [--transport udp|faketcp|auto]");
         writer.WriteLine("                                    [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
         writer.WriteLine("                                    [--peer NAME:CIDR[,CIDR...]]...");
         writer.WriteLine("");
@@ -554,9 +569,11 @@ internal static class SetupCommand
         writer.WriteLine("and latest-compatible share URIs. Default name: latest-v1. Default listen: *:PORT on IPv4 and IPv6.");
         writer.WriteLine("Default host: the first usable advertised IPv4 address from an up, non-loopback, non-tunnel");
         writer.WriteLine("interface, excluding loopback and 169.254.0.0/16, falling back to 127.0.0.1. Loopback endpoints warn.");
-        writer.WriteLine("Transport is authenticated UDP with hybrid post-quantum session establishment. Defaults: fecGeneration=16,");
-        writer.WriteLine("fecRepairs=2, harq=true, reorder=true, no outer obfuscation. The shared profile carries only these current");
-        writer.WriteLine("settings. No legacy transport, preset, post-quantum policy, obfuscation, or look-site switches exist.");
+        writer.WriteLine("Transport is the latest authenticated raw-IP session with hybrid post-quantum session establishment.");
+        writer.WriteLine("--transport udp (default) uses UDP only, faketcp uses the unreliable DatagramTcp carrier only, and auto");
+        writer.WriteLine("serves both carriers on the same port with the same TransportPeerKeyring credentials. Defaults:");
+        writer.WriteLine("fecGeneration=16, fecRepairs=2, harq=true, reorder=true, no outer obfuscation. The share profile carries");
+        writer.WriteLine("this carrier policy and current settings. No legacy transport, post-quantum policy, obfuscation, or look-site switches exist.");
         writer.WriteLine("");
         writer.WriteLine("Without --peer, the config has one shared password and one share URI/QR. Each repeatable --peer");
         writer.WriteLine("NAME:CIDR[,CIDR...] creates a named client credential with its own random password and explicit allowed");

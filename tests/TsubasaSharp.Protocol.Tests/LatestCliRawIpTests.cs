@@ -39,6 +39,10 @@ public sealed partial class CliServerProductTests
         Assert.Contains("--ipv6-address IPv6", tun.Stdout, StringComparison.Ordinal);
         Assert.Contains("--control", tun.Stdout, StringComparison.Ordinal);
         Assert.Contains("--run-seconds", tun.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--transport udp|faketcp|auto", tun.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--paths N", tun.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--keepalive-ms", tun.Stdout, StringComparison.Ordinal);
+        Assert.Contains("measured carrier", tun.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--relay-ip", tun.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--pq", tun.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--create-adapter", tun.Stdout, StringComparison.Ordinal);
@@ -54,13 +58,16 @@ public sealed partial class CliServerProductTests
         CliResult setup = await RunCliAsync(new[] { "setup", "server", "--help" });
         Assert.Contains("version 3 gateway config", setup.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--preset", setup.Stdout, StringComparison.Ordinal);
-        Assert.DoesNotContain("--transport", setup.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--transport udp|faketcp|auto", setup.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--peer NAME:CIDR", setup.Stdout, StringComparison.Ordinal);
 
         CliResult serve = await RunCliAsync(new[] { "serve", "--help" });
         Assert.Contains("latest-only Layer 3 VPN gateway", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("version 3", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("--windows-service", serve.Stdout, StringComparison.Ordinal);
-        Assert.DoesNotContain("fake-TCP", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("faketcp", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("DatagramTcp", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("same numeric port", serve.Stdout, StringComparison.Ordinal);
 
         foreach (string removed in new[] { "client", "server" })
         {
@@ -73,8 +80,9 @@ public sealed partial class CliServerProductTests
         CliResult oldTun = await RunCliAsync(new[] { "tun", "--l3", "require" });
         Assert.Equal(2, oldTun.ExitCode);
         Assert.Contains("--l3 is not supported", oldTun.Stderr, StringComparison.Ordinal);
-        CliResult oldTransport = await RunCliAsync(new[] { "setup", "server", "--transport", "fake-tcp" });
+        CliResult oldTransport = await RunCliAsync(new[] { "setup", "server", "--transport", "quic" });
         Assert.Equal(2, oldTransport.ExitCode);
+        Assert.Contains("--transport must be udp, faketcp, or auto", oldTransport.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -531,7 +539,7 @@ public sealed partial class CliServerProductTests
             var stderr = new CapturingTextWriter();
             using var runCts = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             Task<int> run = TunCommand.RunAsync(
-                new[] { "--profile", profilePath, "--interface", "tsutest0", "--mtu", "1380", "--journal", journalPath, "--control", "--ipv6", "auto" },
+                new[] { "--profile", profilePath, "--transport", "udp", "--interface", "tsutest0", "--mtu", "1380", "--journal", journalPath, "--control", "--ipv6", "auto" },
                 stdout, stderr, runCts.Token,
                 environment: name => name == environmentName ? LatestTestPassword : null,
                 resolveHost: _ => throw new InvalidOperationException("a literal profile endpoint must not be resolved"),
@@ -618,7 +626,7 @@ public sealed partial class CliServerProductTests
             var stderr = new CapturingTextWriter();
             using var runCts = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             Task<int> run = TunCommand.RunAsync(
-                new[] { "--profile", profilePath, "--interface", "tsutest0", "--journal", journalPath, "--control", "--ipv6", "auto" },
+                new[] { "--profile", profilePath, "--transport", "udp", "--interface", "tsutest0", "--journal", journalPath, "--control", "--ipv6", "auto" },
                 stdout, stderr, runCts.Token,
                 environment: name => name == environmentName ? LatestTestPassword : null,
                 standardInput: TextReader.Null,
@@ -705,7 +713,7 @@ public sealed partial class CliServerProductTests
             var stdout = new CapturingTextWriter();
             var stderr = new CapturingTextWriter();
             int exitCode = await TunCommand.RunAsync(
-                new[] { "--profile", profilePath, "--interface", "tsutest0", "--journal", journalPath, "--control", "--ipv6", "require" },
+                new[] { "--profile", profilePath, "--transport", "udp", "--interface", "tsutest0", "--journal", journalPath, "--control", "--ipv6", "require" },
                 stdout, stderr, timeout.Token,
                 environment: name => name == environmentName ? LatestTestPassword : null,
                 standardInput: TextReader.Null,
@@ -751,7 +759,7 @@ public sealed partial class CliServerProductTests
             var stderr = new CapturingTextWriter();
             using var runCts = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
             Task<int> run = TunCommand.RunAsync(
-                new[] { "--profile", profilePath, "--interface", "tsutest0", "--mtu", "1280", "--journal", journalPath, "--control", "--ipv6", "off" },
+                new[] { "--profile", profilePath, "--transport", "udp", "--interface", "tsutest0", "--mtu", "1280", "--journal", journalPath, "--control", "--ipv6", "off" },
                 stdout, stderr, runCts.Token,
                 environment: name => name == environmentName ? LatestTestPassword : null,
                 standardInput: TextReader.Null,
@@ -818,12 +826,13 @@ public sealed partial class CliServerProductTests
 
     private static ServerConfigFile LatestTestConfig(
         ServerGatewayConfigFile? gateway = null, int fecRepairs = 2, bool harq = true,
-        IReadOnlyList<ServerPeerConfigFile>? peers = null, string? password = LatestTestPassword)
+        IReadOnlyList<ServerPeerConfigFile>? peers = null, string? password = LatestTestPassword,
+        string transport = "udp", int listenPort = 443)
     {
         return ServerConfigFile.Create(
             "latest-cli-test", password, "127.0.0.1", 443,
-            new IPEndPoint(IPAddress.Loopback, 443), gateway, fecGeneration: 16, fecRepairs: fecRepairs,
-            harq: harq, reorder: true, peers: peers);
+            new IPEndPoint(IPAddress.Loopback, listenPort), gateway, fecGeneration: 16, fecRepairs: fecRepairs,
+            harq: harq, reorder: true, peers: peers, transport: transport);
     }
 
     private static TransportOptions RawClientOptions(byte[] psk, ServerConfigFile server, params InnerPrefix[] prefixes)
