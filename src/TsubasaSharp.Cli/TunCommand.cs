@@ -459,7 +459,6 @@ internal static class TunCommand
             var relayOptions = new RelayStreamClientOptions
             {
                 Carrier = profile.Carrier,
-                UseUpstreamStreams = profile.UpstreamStreams,
                 LookName = profile.LookName,
                 PostQuantum = parsed.PostQuantum,
                 // Upstream-stream profiles use CapStream instead of TSMS/1, so they cannot open

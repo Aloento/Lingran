@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using TsubasaSharp.Protocol;
+using TsubasaSharp.UpstreamStreams;
 
 namespace TsubasaSharp.Client.Relay;
 
@@ -23,10 +24,13 @@ public readonly struct RelayUdpDatagram
 /// </summary>
 public sealed class RelayUdpFlow : IAsyncDisposable
 {
-    /// <summary>Maximum UDP payload accepted by <see cref="SendAsync"/> (65,000 bytes).</summary>
+    /// <summary>Maximum UDP payload of the private relay UDP extension (65,000 bytes). Upstream datagram streams use per-flow packet-size limits; see <see cref="MaximumDatagramPayload"/>.</summary>
     public const int MaxDatagramPayload = RelayDatagramProtocol.MaxDatagramPayload;
 
-    private readonly RelayDatagramClient _owner;
+    private readonly RelayDatagramClient? _owner;
+    private readonly StreamChannel? _channel;
+    private readonly int _maximumDatagramPayload;
+    private readonly CancellationTokenSource _pumpCancellation = new();
     private readonly Channel<byte[]> _received;
     private readonly TaskCompletionSource _opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TimeProvider _timeProvider;
@@ -42,6 +46,7 @@ public sealed class RelayUdpFlow : IAsyncDisposable
     internal RelayUdpFlow(RelayDatagramClient owner, uint flowId, string targetHost, int targetPort, int maxQueuedDatagrams, TimeProvider timeProvider)
     {
         _owner = owner;
+        _maximumDatagramPayload = RelayDatagramProtocol.MaxDatagramPayload;
         FlowId = flowId;
         TargetHost = targetHost;
         TargetPort = targetPort;
@@ -59,6 +64,27 @@ public sealed class RelayUdpFlow : IAsyncDisposable
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+    }
+
+    internal RelayUdpFlow(StreamChannel channel, string targetHost, int targetPort, int maxDatagramPayload, TimeProvider timeProvider)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        if (maxDatagramPayload < 0) throw new ArgumentOutOfRangeException(nameof(maxDatagramPayload));
+        _channel = channel;
+        _maximumDatagramPayload = maxDatagramPayload;
+        FlowId = checked((uint)channel.Id);
+        TargetHost = targetHost;
+        TargetPort = targetPort;
+        _timeProvider = timeProvider;
+        _received = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
+        {
+            SingleReader = false,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.Wait,
+            AllowSynchronousContinuations = false,
+        });
+        _opened.TrySetResult();
+        _ = PumpUpstreamAsync();
     }
 
     /// <summary>Non-zero flow identifier allocated by the client; echoed by the relay in every reply.</summary>
@@ -85,10 +111,13 @@ public sealed class RelayUdpFlow : IAsyncDisposable
     /// <summary>Datagrams accepted by <see cref="SendAsync"/> and sealed for transmission.</summary>
     public long SentDatagrams => Interlocked.Read(ref _sentDatagrams);
 
+    /// <summary>Largest datagram payload accepted by this flow. An upstream datagram stream is limited by its connection packet size; the private relay extension allows 65,000 bytes.</summary>
+    public int MaximumDatagramPayload => _maximumDatagramPayload;
+
     internal Task OpenCompletion => _opened.Task;
 
-    /// <summary>Sends one datagram on this flow. A payload larger than <see cref="MaxDatagramPayload"/> is rejected before anything is sent.</summary>
-    /// <exception cref="ArgumentException">The payload exceeds <see cref="MaxDatagramPayload"/>.</exception>
+    /// <summary>Sends one datagram on this flow. A payload larger than <see cref="MaximumDatagramPayload"/> is rejected before anything is sent.</summary>
+    /// <exception cref="ArgumentException">The payload exceeds <see cref="MaximumDatagramPayload"/>.</exception>
     /// <exception cref="ObjectDisposedException">The flow was disposed.</exception>
     /// <exception cref="InvalidOperationException">The flow is closed after a relay close or session failure.</exception>
     public ValueTask SendAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
@@ -101,9 +130,27 @@ public sealed class RelayUdpFlow : IAsyncDisposable
             lock (_gate) failure = _failure;
             throw new InvalidOperationException($"Relay UDP flow {FlowId} is closed.", failure);
         }
-        if (payload.Length > RelayDatagramProtocol.MaxDatagramPayload)
-            throw new ArgumentException($"The datagram payload exceeds the relay UDP maximum of {RelayDatagramProtocol.MaxDatagramPayload} bytes.", nameof(payload));
-        _owner.SendData(this, payload.Span);
+        if (payload.Length > _maximumDatagramPayload)
+            throw new ArgumentException($"The datagram payload exceeds the relay UDP maximum of {_maximumDatagramPayload} bytes.", nameof(payload));
+        if (_channel is not null)
+        {
+            try
+            {
+                _channel.SendDatagram(payload);
+            }
+            catch (ObjectDisposedException ex)
+            {
+                throw new ObjectDisposedException(nameof(RelayUdpFlow), ex.Message);
+            }
+            catch (IOException ex)
+            {
+                throw new InvalidOperationException($"Relay UDP flow {FlowId} is closed.", ex);
+            }
+        }
+        else
+        {
+            _owner!.SendData(this, payload.Span);
+        }
         Interlocked.Increment(ref _sentDatagrams);
         return ValueTask.CompletedTask;
     }
@@ -175,8 +222,47 @@ public sealed class RelayUdpFlow : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return ValueTask.CompletedTask;
-        _owner.CloseFlow(this, notifyRelay: true);
+        if (_channel is not null)
+        {
+            Terminate(new ObjectDisposedException(nameof(RelayUdpFlow)), null);
+            try { _channel.Reset(StreamResetCodes.Stopped); }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+            try { _pumpCancellation.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        else
+        {
+            _owner!.CloseFlow(this, notifyRelay: true);
+        }
         return ValueTask.CompletedTask;
+    }
+
+    private async Task PumpUpstreamAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                byte[]? payload = await _channel!.ReadDatagramAsync(_pumpCancellation.Token).ConfigureAwait(false);
+                if (payload is null)
+                {
+                    Terminate(new InvalidOperationException($"The relay closed UDP flow {FlowId}."), null);
+                    return;
+                }
+                OnData(payload);
+            }
+        }
+        catch (OperationCanceledException) when (_pumpCancellation.IsCancellationRequested)
+        {
+            Terminate(new ObjectDisposedException(nameof(RelayUdpFlow)), null);
+        }
+        catch (StreamConnectionClosedException)
+        {
+            Terminate(new ObjectDisposedException(nameof(RelayStreamClient)), null);
+        }
+        catch (Exception ex)
+        {
+            Fail(ex);
+        }
     }
 
     internal void MarkOpened()

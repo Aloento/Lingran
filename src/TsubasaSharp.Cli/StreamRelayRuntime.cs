@@ -21,17 +21,17 @@ using UpstreamStreamResetException = TsubasaSharp.UpstreamStreams.StreamResetExc
 namespace TsubasaSharp.Cli;
 
 /// <summary>
-/// Local mixed SOCKS5 + HTTP proxy over a v2 UDP session carrying reliable streams in
-/// STREAM (0x0F) frames. The relay server accepts both the upstream Tsubasa stream
-/// protocol (<see cref="ProtocolV2.CapStream"/>) and TsubasaSharp TSMS/1
-/// (<see cref="ProtocolV2.CapTsm"/>); the client selects the upstream protocol with
-/// <see cref="RelayStreamClientOptions.UseUpstreamStreams"/> and defaults to TSMS/1.
-/// Datagrams are encrypted/authenticated by the tunnel Session, which is mandatory.
+/// Local mixed SOCKS5 + HTTP proxy over a v2 session carrying upstream Tsubasa reliable
+/// streams (<see cref="ProtocolV2.CapStream"/>) and datagram streams (<see cref="ProtocolV2.CapDatagram"/>).
+/// Ordinary relay and proxy sessions negotiate public capabilities only. The explicit Layer 3
+/// datagram mode separately uses TSMS/1 and private capabilities. Datagrams are encrypted and
+/// authenticated by the tunnel Session, which is mandatory.
 /// </summary>
 internal static class StreamRelayRuntime
 {
-    private const ulong StreamCapabilities = ProtocolV2.CapTsm | ProtocolV2.Cap312;
-    private const ulong RelayCapabilities = ProtocolV2.CapTsm | ProtocolV2.CapStream | RelayDatagramProtocol.Capability | ProtocolV2.Cap312;
+    private const ulong PublicRelayCapabilities = ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap312;
+    private const ulong PublicClientCapabilities = ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap312;
+    private const ulong PrivateL3Capabilities = ProtocolV2.CapTsm | RelayDatagramProtocol.Capability | L3VpnProtocol.Capability;
     private const int StreamHeaderSize = 7;
     private const int MaxStreamPacket = 1000;
     internal const int DefaultMaxPeers = 64;
@@ -42,7 +42,7 @@ internal static class StreamRelayRuntime
     private static readonly TimeSpan HealthProbeInterval = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, bool useUpstreamStreams = false, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null)
+    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null)
     {
         string scope = string.IsNullOrEmpty(commandName) ? "socks5" : commandName;
         if (protocol == ProxyProtocolMode.Socks5Only && systemProxy)
@@ -68,19 +68,19 @@ internal static class StreamRelayRuntime
         bool systemProxyCleanupFailed = false;
         try
         {
-            string streamMode = useUpstreamStreams ? "upstream" : "TSMS/1";
-            ulong offeredStream = useUpstreamStreams ? ProtocolV2.CapStream : StreamCapabilities;
-            ulong advertisedCapabilities = PostQuantumNegotiation.AdvertisedCapabilities(offeredStream | ProtocolV2.CapPq | ProtocolV2.Cap312, postQuantum);
-            CliLog.Info(scope, $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{advertisedCapabilities:x} stream={streamMode} provisional obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
+            ulong advertisedCapabilities = PostQuantumNegotiation.AdvertisedCapabilities(PublicClientCapabilities | ProtocolV2.CapPq, postQuantum);
+            CliLog.Info(scope, $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{advertisedCapabilities:x} stream=upstream udp=stream provisional obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
             try
             {
-                client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, UseUpstreamStreams = useUpstreamStreams, PostQuantum = postQuantum, LookName = lookName }, ct).ConfigureAwait(false);
+                client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName }, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is PlatformNotSupportedException or NotSupportedException)
             {
                 throw new CliOperationException("E_TRANSPORT_UNSUPPORTED", ex.Message);
             }
             CliLog.Info(scope, $"session sid={client.SessionId:x8} carrier={CarrierText(client.SelectedCarrier)} version={ProtocolConstants.Version} caps=0x{client.NegotiatedCapabilities:x} stream={StreamModeText(client)}");
+            if ((client.NegotiatedCapabilities & ProtocolV2.CapPq) != 0)
+                CliLog.Info(scope, $"session sid={client.SessionId:x8}: post-quantum exchange complete; keys installed");
             RelayStreamClient activeClient = client;
             listener = new MixedProxyServer(
                 listen,
@@ -92,7 +92,7 @@ internal static class StreamRelayRuntime
                 ProtocolMode = protocol,
                 ProxyUsername = proxyUsername,
                 ProxyPassphrase = proxyPassphrase,
-                UdpConnector = activeClient.SupportsRelayDatagram
+                UdpConnector = activeClient.SupportsCapDatagram || activeClient.SupportsRelayDatagram
                     ? (target, token) => OpenSocks5UdpFlowAsync(activeClient, target, token)
                     : null,
             };
@@ -393,7 +393,7 @@ internal static class StreamRelayRuntime
         }
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct);
         bool l3DatagramEnabled = vpnGateway is not null && l3DatagramHandler is not null;
-        ulong relayCapabilities = RelayCapabilities | (vpnGateway is null ? 0 : L3VpnProtocol.Capability) |
+        ulong relayCapabilities = PublicRelayCapabilities | (vpnGateway is null ? 0 : PrivateL3Capabilities) |
             (l3DatagramEnabled ? TunnelDatagramProtocol.Capability : 0);
         HandshakeResponder? responder = null;
         var responderGate = new object();
@@ -705,7 +705,7 @@ internal static class StreamRelayRuntime
                 (null, not null) => "fake-tcp",
                 _ => "udp",
             };
-            CliLog.Info("relay", $"ready listen={boundEndPoint} carriers={carrierText} capabilities=0x{responder.Capabilities:x} streams=TSMS/1+upstream udp=ext-0x10/v1/no-token l3vpn={(vpnGateway is null ? "off" : "on")} obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}{(lookSite is null ? "" : $" look=quic lookSite={lookSite}")}");
+            CliLog.Info("relay", $"ready listen={boundEndPoint} carriers={carrierText} capabilities=0x{responder.Capabilities:x} streams=upstream udp=stream{(vpnGateway is null ? "" : "+private-ext-0x10/v1/no-token")} l3vpn={(vpnGateway is null ? "off" : "on")} obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}{(lookSite is null ? "" : $" look=quic lookSite={lookSite}")}");
 
             if (wire is not null)
             {
@@ -1180,15 +1180,21 @@ internal static class StreamRelayRuntime
                     while (true)
                     {
                         StreamChannel channel = await _upstream.AcceptAsync(pair.Token).ConfigureAwait(false);
-                        Stream stream = new StreamChannelStream(channel);
-                        if (!TryParseUpstreamAddress(channel.Address, out string targetHost, out int targetPort))
+                        if (!TryParseUpstreamAddress(channel.Address, out string targetHost, out int targetPort, out bool datagram))
                         {
                             try { channel.Reset(StreamResetCodes.DialFailed); } catch (Exception) { }
-                            try { await stream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
                             CliLog.Info("relay", $"stream id={channel.Id} rejected malformed target address");
                             continue;
                         }
-                        Track(ServeAcceptedAsync(stream, targetHost, targetPort, channel.Id, pair.Token));
+                        if (datagram)
+                        {
+                            Track(ServeAcceptedDatagramAsync(channel, targetHost, targetPort, pair.Token));
+                        }
+                        else
+                        {
+                            Stream stream = new StreamChannelStream(channel);
+                            Track(ServeAcceptedAsync(stream, targetHost, targetPort, channel.Id, pair.Token));
+                        }
                     }
                 }
                 else
@@ -1295,6 +1301,17 @@ internal static class StreamRelayRuntime
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
+        }
+
+        private async Task ServeAcceptedDatagramAsync(StreamChannel channel, string targetHost, int targetPort, CancellationToken ct)
+        {
+            if (!_session.Has(ProtocolV2.CapDatagram) || !_session.Has(ProtocolV2.CapStream))
+            {
+                try { channel.Reset(StreamResetCodes.DialFailed); } catch (Exception) { }
+                CliLog.Info("relay", $"stream id={channel.Id} rejected udp: target without CapDatagram");
+                return;
+            }
+            await UpstreamDatagramRelay.RunAsync(channel, targetHost, targetPort, _upstream!.MaxDatagramSize, ct).ConfigureAwait(false);
         }
 
         private async Task ServeAcceptedAsync(Stream stream, string targetHost, int targetPort, ulong streamId, CancellationToken ct)
@@ -1493,11 +1510,19 @@ internal static class StreamRelayRuntime
         }
     }
 
-    private static bool TryParseUpstreamAddress(string address, out string host, out int port)
+    private static bool TryParseUpstreamAddress(string address, out string host, out int port, out bool datagram)
     {
         host = string.Empty;
         port = 0;
+        datagram = false;
         if (string.IsNullOrEmpty(address)) return false;
+        const string udpPrefix = "udp:";
+        if (address.StartsWith(udpPrefix, StringComparison.Ordinal))
+        {
+            datagram = true;
+            address = address.Substring(udpPrefix.Length);
+            if (address.Length == 0) return false;
+        }
         string hostPart;
         string portPart;
         if (address[0] == '[')
