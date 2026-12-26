@@ -140,7 +140,8 @@ public sealed class LookHandshakeTests
             byte[] serverInner = serverSession.Send(serverPayload);
             byte[] serverWire = serverShaper.Wrap(serverInner);
             Assert.Equal(serverInner.Length + QuicLookDataShaper.ServerOverhead, serverWire.Length);
-            Assert.False(clientShaper.TryPeekSessionId(serverWire, out _));
+            Assert.True(clientShaper.TryPeekSessionId(serverWire, out uint serverPeeked));
+            Assert.Equal(serverSession.SessionId, serverPeeked);
             Assert.True(clientShaper.TryUnwrap(serverWire, out byte[] serverUnwrapped));
             Assert.Equal(serverInner, serverUnwrapped);
             SessionOpenResult serverOpened = clientSession.Open(serverUnwrapped);
@@ -414,5 +415,184 @@ public sealed class LookHandshakeTests
         // A syntactically valid hello with a truncated ECH extension is rejected by the parser.
         byte[] truncated = init.ClientHello.AsSpan(0, init.ClientHello.Length - 1).ToArray();
         Assert.False(LookClientHelloParser.TryParse(truncated, out _, out _));
+    }
+    [Fact]
+    public void ReturningVisitor_OffersSiteSizedTicket_AndGetsShortHandshakeFlight()
+    {
+        byte[] psk = Psk();
+        byte[] ticket = QuicLookTickets.CreateTicket("www.google.com", new SequenceRandom(0x71, 4));
+        Assert.Equal(416 + "www.google.com".Length, ticket.Length);
+        Assert.Equal((192, 0), QuicLookTickets.GivenBefore("example.test"));
+        Assert.Equal((416 + "www.google.com".Length, 70), QuicLookTickets.GivenBefore("www.google.com"));
+        Assert.Equal((416 + "www.youtube.com".Length, 70), QuicLookTickets.GivenBefore("www.youtube.com"));
+        Assert.Equal((192, 0), QuicLookTickets.GivenBefore("notgoogle.com"));
+        var clock = new FixedTimeProvider(BaseTime);
+        using var front = new QuicLookServerFront(psk, Caps, new SequenceRandom(0x33, 1), clock);
+        using var client = new QuicLookClientHandshake(psk, "www.google.com", Caps, 1250, new SequenceRandom(0x11, 0), clock, ticket);
+        Assert.True(client.Returns);
+        Assert.Equal(ticket, client.Ticket.ToArray());
+        Assert.False(client.EarlyData);
+        Assert.True(LookClientHelloParser.TryParse(client.ClientHello, out LookParsedClientHello? hello, out string? error), error);
+        Assert.NotNull(hello);
+        Assert.Contains((ushort)0x0029, hello.ExtensionTypes);
+        Assert.Equal(0x0029, hello.ExtensionTypes[^1]);
+        Assert.DoesNotContain((ushort)0x002a, hello.ExtensionTypes);
+        byte[][] flight = client.Resend();
+        Assert.Equal(QuicLookServerVerdict.Incomplete, front.Offer(Remote, flight[0]).Verdict);
+        QuicLookServerAnswer answer = front.Offer(Remote, flight[1]);
+        Assert.Equal(QuicLookServerVerdict.Replied, answer.Verdict);
+        Assert.NotNull(answer.Session);
+        Assert.Null(answer.Path);
+        Assert.Equal(2, answer.Datagrams.Count);
+        Assert.Equal(1250, answer.Datagrams[0].Length);
+        Assert.InRange(answer.Datagrams[1].Length, 235 + 60, 235 + 379);
+        Assert.True(QuicLookWire.TryParseLongHeader(answer.Datagrams[1], 0, out QuicLongHeaderInfo? handshakeInfo));
+        Assert.NotNull(handshakeInfo);
+        Assert.True(handshakeInfo.IsHandshake);
+        Assert.Equal(0xc0, answer.Datagrams[1][handshakeInfo.Offset] & 0xc0);
+        // The server's Initial ServerHello carries the six-byte ticket PSK extension.
+        Assert.True(QuicLookWire.TryParseLongHeader(answer.Datagrams[0], 0, out QuicLongHeaderInfo? initialInfo));
+        Assert.NotNull(initialInfo);
+        var serverKeys = QuicInitialKeys.Derive(client.DestinationConnectionId).Server;
+        long largest = -1;
+        Assert.True(serverKeys.TryOpen(answer.Datagrams[0], initialInfo.PacketNumberOffset, ref largest, out byte[] payload, out _));
+        var ranges = new List<CryptoRange>();
+        var data = new List<(int Offset, byte[] Data)>();
+        Assert.True(QuicFrameParser.TryParse(payload, ranges, data, out _));
+        Assert.Equal(1184, data.Sum(item => item.Data.Length));
+        foreach (byte[] datagram in answer.Datagrams)
+        {
+            QuicLookHandshakeStatus status = client.Receive(datagram);
+            if (status == QuicLookHandshakeStatus.Failed) throw new Xunit.Sdk.XunitException(client.Error + " " + client.ErrorMessage);
+            if (status == QuicLookHandshakeStatus.Completed) break;
+        }
+        Assert.Equal(QuicLookHandshakeStatus.Completed, client.Receive([]));
+        Assert.Equal(answer.SessionId, client.SessionId);
+        // A repeated hello from the issued server SCID gets no upstream response.
+        IReadOnlyList<byte[]> cover = client.BuildSecondFlight();
+        QuicLookServerAnswer repeated = front.Offer(Remote, cover[0]);
+        Assert.Equal(QuicLookServerVerdict.Incomplete, repeated.Verdict);
+        Assert.Empty(repeated.Datagrams);
+        answer.Session!.Dispose();
+        client.Session!.Dispose();
+    }
+
+    [Fact]
+    public void ReturnedPath_ReportsHereRefusal_AndClearsSession()
+    {
+        byte[] psk = Psk();
+        var clock = new FixedTimeProvider(BaseTime);
+        uint requested = 0x01020304;
+        using var front = new QuicLookServerFront(psk, Caps, new SequenceRandom(0x33, 1), clock, here: _ => false);
+        using var client = new QuicLookClientHandshake(psk, "path.test", Caps, 1250, new SequenceRandom(0x11, 0), clock, path: new QuicLookPathJoin(requested, 9, Back: true));
+        Assert.True(client.UsesFlowConnectionId);
+        Assert.Equal(new QuicLookPathJoin(requested, 9, true), client.Path);
+        byte[][] flight = client.Resend();
+        Assert.Equal(QuicLookServerVerdict.Incomplete, front.Offer(Remote, flight[0]).Verdict);
+        QuicLookServerAnswer answer = front.Offer(Remote, flight[1]);
+        Assert.Equal(QuicLookServerVerdict.Replied, answer.Verdict);
+        Assert.Null(answer.Session);
+        Assert.Equal(0u, answer.SessionId);
+        Assert.Equal(new QuicLookPathJoin(requested, 9, true), answer.Path);
+        Assert.Equal(2, answer.Datagrams.Count);
+        Assert.All(answer.Datagrams, datagram => Assert.Equal(1250, datagram.Length));
+        foreach (byte[] datagram in answer.Datagrams)
+        {
+            QuicLookHandshakeStatus status = client.Receive(datagram);
+            if (status == QuicLookHandshakeStatus.Completed) break;
+        }
+        Assert.Equal(QuicLookHandshakeStatus.Completed, client.Receive([]));
+        Assert.True(client.Gone);
+        Assert.NotNull(client.Session);
+        Assert.Equal(new QuicLookPathJoin(requested, 9, true), client.Path);
+        Assert.Equal(QuicLookDataShaper.DeriveFlowConnectionId(psk, client.EphemeralClientPublicKey, requested, 9), client.ServerSourceConnectionId.ToArray());
+        // An early packet after an answered hello is swallowed, not passed to the site.
+        byte[] inner = new byte[48];
+        BinaryPrimitives.WriteUInt32BigEndian(inner, requested);
+        inner[4] = 9;
+        byte[] early = client.Early(client.Shaper(), inner);
+        Assert.True(QuicLookDataShaper.IsEarly(early));
+        QuicLookServerAnswer suppressed = front.Offer(Remote, early);
+        Assert.Equal(QuicLookServerVerdict.Incomplete, suppressed.Verdict);
+        Assert.Empty(suppressed.Datagrams);
+        Assert.Empty(suppressed.SiteDatagrams);
+        byte[] unknownEarly = early.ToArray();
+        unknownEarly[6] ^= 1;
+        QuicLookServerAnswer site = front.Offer(new IPEndPoint(IPAddress.Parse("198.51.100.4"), 443), unknownEarly);
+        Assert.Equal(QuicLookServerVerdict.NotOurs, site.Verdict);
+        Assert.Single(site.SiteDatagrams);
+        Assert.Equal(unknownEarly, site.SiteDatagrams[0]);
+        client.Session!.Dispose();
+    }
+    [Fact]
+    public void ReturningVisitor_WithCustomSiteShape_UsesSameDatagramReply()
+    {
+        byte[] psk = Psk();
+        var clock = new FixedTimeProvider(BaseTime);
+        var shape = new LookFirstFlightShape([
+            new LookDatagramShape(1250, [
+                LookPacketShape.Of(QuicPacketClass.Initial, 1250, acknowledges: true, new CryptoRange(0, 1178)),
+            ]),
+            new LookDatagramShape(1250, [
+                LookPacketShape.Of(QuicPacketClass.Handshake, 1250),
+            ]),
+        ]);
+        using var front = new QuicLookServerFront(psk, Caps, new SequenceRandom(0x37, 2), clock, flightShape: shape);
+        using var client = new QuicLookClientHandshake(psk, "shape.test", Caps, 1250, new SequenceRandom(0x19, 1), clock, ticket: new byte[192]);
+        byte[][] flight = client.Resend();
+        Assert.Equal(QuicLookServerVerdict.Incomplete, front.Offer(Remote, flight[0]).Verdict);
+        QuicLookServerAnswer answer = front.Offer(Remote, flight[1]);
+        Assert.Equal(QuicLookServerVerdict.Replied, answer.Verdict);
+        Assert.NotNull(answer.Session);
+        Assert.Equal(2, answer.Datagrams.Count);
+        Assert.Equal(1256, answer.Datagrams[0].Length);
+        Assert.InRange(answer.Datagrams[1].Length, 295, 614);
+        foreach (byte[] datagram in answer.Datagrams)
+        {
+            QuicLookHandshakeStatus status = client.Receive(datagram);
+            if (status == QuicLookHandshakeStatus.Completed) break;
+        }
+        Assert.Equal(QuicLookHandshakeStatus.Completed, client.Receive([]));
+        Assert.Equal(answer.SessionId, client.SessionId);
+        Assert.Equal(1184, client.ServerHello.Length);
+        answer.Session!.Dispose();
+        client.Session!.Dispose();
+    }
+
+    [Fact]
+    public void ReturningVisitor_FreedRoomShape_CompletesWithSameLengthFlight()
+    {
+        byte[] psk = Psk();
+        var clock = new FixedTimeProvider(BaseTime);
+        var shape = new LookFirstFlightShape([
+            new LookDatagramShape(1250, [
+                LookPacketShape.Of(QuicPacketClass.Initial, 1250, acknowledges: true, new CryptoRange(0, 600)),
+            ]),
+            new LookDatagramShape(1250, [
+                LookPacketShape.Of(QuicPacketClass.Initial, 800, crypto: new CryptoRange(600, 578)),
+                LookPacketShape.Of(QuicPacketClass.Handshake, 450),
+            ]),
+            new LookDatagramShape(1250, [
+                LookPacketShape.Of(QuicPacketClass.Handshake, 1250),
+            ]),
+        ]);
+        using var front = new QuicLookServerFront(psk, Caps, new SequenceRandom(0x39, 2), clock, flightShape: shape);
+        using var client = new QuicLookClientHandshake(psk, "room.test", Caps, 1250, new SequenceRandom(0x1b, 1), clock, ticket: new byte[192]);
+        byte[][] flight = client.Resend();
+        Assert.Equal(QuicLookServerVerdict.Incomplete, front.Offer(Remote, flight[0]).Verdict);
+        QuicLookServerAnswer answer = front.Offer(Remote, flight[1]);
+        Assert.Equal(QuicLookServerVerdict.Replied, answer.Verdict);
+        Assert.NotNull(answer.Session);
+        Assert.Equal(2, answer.Datagrams.Count);
+        Assert.All(answer.Datagrams, datagram => Assert.Equal(1250, datagram.Length));
+        foreach (byte[] datagram in answer.Datagrams)
+        {
+            QuicLookHandshakeStatus status = client.Receive(datagram);
+            if (status == QuicLookHandshakeStatus.Completed) break;
+        }
+        Assert.Equal(QuicLookHandshakeStatus.Completed, client.Receive([]));
+        Assert.Equal(1184, client.ServerHello.Length);
+        answer.Session!.Dispose();
+        client.Session!.Dispose();
     }
 }

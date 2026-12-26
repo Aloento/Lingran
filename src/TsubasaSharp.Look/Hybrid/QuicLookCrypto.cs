@@ -21,6 +21,12 @@ public enum QuicLookHandshakeError
     InvalidState,
 }
 
+/// <summary>A look handshake that opens another path of an existing session.</summary>
+/// <param name="SessionId">The session whose further path is opened.</param>
+/// <param name="Path">Path number below 128.</param>
+/// <param name="Back">The flow replaces one that closed; the answer reports whether the session remains.</param>
+public sealed record QuicLookPathJoin(uint SessionId, byte Path, bool Back = false);
+
 /// <summary>
 /// Wire cryptography of the QUIC look handshake: HKDF labels, one-round-trip
 /// X25519 + ML-KEM-768 hybrid messages, and the 64-byte ServerHello tail mask.
@@ -119,6 +125,45 @@ public static class QuicLookCrypto
             p += length;
         }
         return sawVersions;
+    }
+
+    /// <summary>Reads one optional type/length/value field from handshake field bytes.</summary>
+    public static bool TryGetField(ReadOnlySpan<byte> fields, byte type, out byte[] value)
+    {
+        value = [];
+        while (fields.Length >= 2 && fields[0] != 0)
+        {
+            int length = fields[1];
+            if (2 + length > fields.Length) return false;
+            if (fields[0] == type)
+            {
+                value = fields.Slice(0, 0).ToArray();
+                value = fields.Slice(2, length).ToArray();
+                return true;
+            }
+            fields = fields[(2 + length)..];
+        }
+        return false;
+    }
+
+    /// <summary>Reads a path field (type 3) from handshake fields.</summary>
+    public static QuicLookPathJoin? TryGetPath(ReadOnlySpan<byte> fields)
+    {
+        if (!TryGetField(fields, 3, out byte[] value)) return null;
+        bool back = value.Length == 6 && value[5] == 1;
+        if (value.Length != 5 && !back) return null;
+        return new QuicLookPathJoin(BinaryPrimitives.ReadUInt32BigEndian(value), value[4], back);
+    }
+
+    internal static byte[] EncodePathField(QuicLookPathJoin path)
+    {
+        byte[] field = new byte[path.Back ? 8 : 7];
+        field[0] = 3;
+        field[1] = (byte)(path.Back ? 6 : 5);
+        BinaryPrimitives.WriteUInt32BigEndian(field.AsSpan(2), path.SessionId);
+        field[6] = path.Path;
+        if (path.Back) field[7] = 1;
+        return field;
     }
 
     /// <summary>Whether a timestamp is within the accepted ±120 second handshake window.</summary>
@@ -272,6 +317,10 @@ internal sealed class QuicLookHybridInit
     public required byte[] ClientRandom { get; init; }
     public required byte[] HybridShare { get; init; }
     public required byte[] ClientHello { get; init; }
+    public QuicLookPathJoin? Path { get; init; }
+    public byte[] Ticket { get; init; } = [];
+    public bool EarlyData { get; init; }
+    public bool Gone { get; private set; }
 
     public static QuicLookHybridInit Create(
         ReadOnlySpan<byte> psk,
@@ -280,7 +329,10 @@ internal sealed class QuicLookHybridInit
         int echPayloadLength,
         ILookRandom random,
         long nowSeconds,
-        byte[]? versionsOverride = null)
+        byte[]? versionsOverride = null,
+        QuicLookPathJoin? path = null,
+        ReadOnlySpan<byte> ticket = default,
+        bool earlyData = false)
     {
         QuicLookCrypto.RequirePsk(psk);
         if (!LookEch.IsValidPayloadLength(echPayloadLength))
@@ -295,7 +347,8 @@ internal sealed class QuicLookHybridInit
         random.Fill(nonce);
 
         ReadOnlySpan<byte> versions = versionsOverride is { Length: > 0 } ? versionsOverride : [ProtocolV2.Version, ProtocolV2.Version];
-        byte[] fields = QuicLookCrypto.BuildFields(versions, advertisedCapabilities);
+        byte[] extraFields = path == null ? [] : QuicLookCrypto.EncodePathField(path);
+        byte[] fields = QuicLookCrypto.BuildFields(versions, advertisedCapabilities, extraFields);
         int plaintextLength = echPayloadLength - QuicLookCrypto.EchNonceLength - 16;
         if (plaintextLength < 8 + fields.Length)
             throw new InvalidOperationException("ECH payload length leaves no room for the handshake plaintext.");
@@ -312,7 +365,7 @@ internal sealed class QuicLookHybridInit
         byte[] clientRandom = new byte[32];
         random.Fill(clientRandom);
         byte[] hybridShare = QuicLookCrypto.Concat(ek, ephPublic);
-        byte[] clientHello = QuicHybridClientHello.BuildLook(serverName, clientRandom, hybridShare, ephPublic, outer);
+        byte[] clientHello = QuicHybridClientHello.BuildLook(serverName, clientRandom, hybridShare, ephPublic, outer, ticket, earlyData && ticket.Length > 0);
         if (!LookClientHelloParser.TryParse(clientHello, out _, out string? parseError))
             throw new InvalidOperationException("Generated look ClientHello does not parse: " + parseError);
 
@@ -329,6 +382,9 @@ internal sealed class QuicLookHybridInit
             ClientRandom = clientRandom,
             HybridShare = hybridShare,
             ClientHello = clientHello,
+            Path = path,
+            Ticket = ticket.ToArray(),
+            EarlyData = earlyData && ticket.Length > 0,
         };
     }
 
@@ -357,6 +413,7 @@ internal sealed class QuicLookHybridInit
         peerCapabilities = 0;
         error = QuicLookHandshakeError.None;
         message = null;
+        Gone = false;
 
         if (serverEphemeralPublicKey.Length != 32 || kemCiphertext.Length != 1088 || serverNonce.Length != 12 || serverSealed.Length < QuicLookCrypto.MinReplySealedLength)
         {
@@ -415,6 +472,8 @@ internal sealed class QuicLookHybridInit
             message = "Responder selected an unsupported protocol version.";
             return false;
         }
+        Gone = QuicLookCrypto.TryGetField(plaintext.AsSpan(12), 4, out byte[] here)
+            && here.Length == 1 && here[0] == 0;
         byte version = versions[0];
 
         byte[] dh = X25519Agreement.DeriveSharedSecret(ClientEphemeralPrivateKey, serverEphemeralPublicKey);
@@ -465,6 +524,7 @@ internal sealed class QuicLookHandshakeReply
     public uint SessionId { get; init; }
     public QuicLookHandshakeError Error { get; init; }
     public string? Message { get; init; }
+    public QuicLookPathJoin? Path { get; init; }
 }
 
 /// <summary>
@@ -481,14 +541,16 @@ internal sealed class QuicLookServerHandshake
     private readonly SecureRandom _secureRandom;
     private readonly object _gate = new();
     private readonly Dictionary<(ulong, ulong, ulong, ulong), long> _replay = new();
+    private readonly Func<uint, bool>? _here;
 
-    public QuicLookServerHandshake(ReadOnlySpan<byte> psk, ulong advertisedCapabilities, ILookRandom? random = null, SecureRandom? secureRandom = null)
+    public QuicLookServerHandshake(ReadOnlySpan<byte> psk, ulong advertisedCapabilities, ILookRandom? random = null, SecureRandom? secureRandom = null, Func<uint, bool>? here = null)
     {
         QuicLookCrypto.RequirePsk(psk);
         _psk = psk.ToArray();
         _advertisedCapabilities = advertisedCapabilities;
         _random = random ?? SystemLookRandom.Shared;
         _secureRandom = secureRandom ?? new SecureRandom();
+        _here = here;
     }
 
     public int ReplayCount
@@ -520,6 +582,7 @@ internal sealed class QuicLookServerHandshake
             return Failure(QuicLookHandshakeError.StaleTimestamp, "Hybrid init timestamp is outside the accepted window.");
         if (!QuicLookCrypto.TryParseFields(plaintext.AsSpan(8), out byte[] versions, out ulong peerAdvertisedCapabilities) || versions.Length != 2 || versions[0] > versions[1])
             return Failure(QuicLookHandshakeError.InvalidHandshake, "Hybrid init carries malformed version or capability fields.");
+        QuicLookPathJoin? path = QuicLookCrypto.TryGetPath(plaintext.AsSpan(8));
         byte peerMin = versions[0];
         byte peerMax = versions[1];
 
@@ -574,7 +637,7 @@ internal sealed class QuicLookServerHandshake
         session.InstallPhaseOneKeys(upgraded);
         session.DiscardPhaseZeroKeys();
 
-        QuicLookHandshakeReply reply = BuildSealedReply(clientEphemeralPublicKey, serverEphemeralPublic, kemCiphertext, replySealedLength, timestamp, sid, [version], session);
+        QuicLookHandshakeReply reply = BuildSealedReply(clientEphemeralPublicKey, serverEphemeralPublic, kemCiphertext, replySealedLength, timestamp, sid, [version], session, path);
         return reply;
     }
 
@@ -608,7 +671,8 @@ internal sealed class QuicLookServerHandshake
         ulong timestamp,
         uint sid,
         ReadOnlySpan<byte> versions,
-        Session? session)
+        Session? session,
+        QuicLookPathJoin? path = null)
     {
         int plaintextLength = replySealedLength - 16;
         byte[] plaintext = new byte[plaintextLength];
@@ -616,6 +680,17 @@ internal sealed class QuicLookServerHandshake
         BinaryPrimitives.WriteUInt32BigEndian(plaintext.AsSpan(8), sid);
         byte[] fields = QuicLookCrypto.BuildFields(versions, _advertisedCapabilities);
         fields.CopyTo(plaintext.AsSpan(12));
+        if (path is { Back: true })
+        {
+            int at = 12 + 2 + versions.Length + 2 + 8;
+            if (plaintext.Length >= at + 3)
+            {
+                bool present = _here == null || _here(path.SessionId);
+                plaintext[at] = 4;
+                plaintext[at + 1] = 1;
+                plaintext[at + 2] = (byte)(present ? 1 : 0);
+            }
+        }
         byte[] nonce = new byte[12];
         _random.Fill(nonce);
         byte[] replyKey = QuicLookCrypto.DeriveHandshakeLayerKey(
@@ -631,6 +706,7 @@ internal sealed class QuicLookServerHandshake
             SessionId = sid,
             Error = QuicLookHandshakeError.None,
             Message = null,
+            Path = path,
         };
     }
 

@@ -228,7 +228,7 @@ public sealed class TlsLookServer
             byte[]? here = null;
             if (path is not null && path.Back)
             {
-                bool exists = _here is null || _here(sessionId);
+                bool exists = _here is null || _here(path.SessionId);
                 here = [(byte)(exists ? 1 : 0)];
             }
             (byte[] replyNonce, byte[] replySealed) = BuildReply(psk, ephClient, ephServer, kem.Ciphertext, now,

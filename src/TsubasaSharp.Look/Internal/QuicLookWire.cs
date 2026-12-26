@@ -301,13 +301,15 @@ internal sealed class LookParsedServerHello
 
 internal static class LookServerHelloBuilder
 {
+    public const int BaseLength = 1178;
+    public const int TicketExtensionLength = 6;
     private static ReadOnlySpan<byte> HelloRetryRequestRandom => [
         0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
         0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
     ];
 
     /// <summary>Builds a TLS 1.3 ServerHello selecting the hybrid group and the given suite.</summary>
-    public static byte[] Build(ReadOnlySpan<byte> random32, ReadOnlySpan<byte> legacySessionId, ushort suite, ReadOnlySpan<byte> keyShare)
+    public static byte[] Build(ReadOnlySpan<byte> random32, ReadOnlySpan<byte> legacySessionId, ushort suite, ReadOnlySpan<byte> keyShare, bool ticket = false)
     {
         if (random32.Length != 32) throw new ArgumentException("ServerHello random must be 32 bytes.", nameof(random32));
         if (legacySessionId.Length > 32) throw new ArgumentException("legacy_session_id is at most 32 bytes.", nameof(legacySessionId));
@@ -323,6 +325,12 @@ internal static class LookServerHelloBuilder
         extensions.WriteUInt16(QuicHybridClientHello.GroupX25519MlKem768);
         extensions.WriteUInt16((ushort)keyShare.Length);
         extensions.WriteBytes(keyShare);
+        if (ticket)
+        {
+            extensions.WriteUInt16(0x0029);
+            extensions.WriteUInt16(2);
+            extensions.WriteUInt16(0);
+        }
 
         var body = new ByteBuffer(64 + keyShare.Length);
         body.WriteUInt16(0x0303);

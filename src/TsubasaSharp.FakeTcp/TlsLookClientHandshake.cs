@@ -43,8 +43,7 @@ public sealed class TlsLookClientHandshake
             throw new ArgumentOutOfRangeException(nameof(options), "invalid protocol version range");
         if (_options.EchPayloadLength is not (144 or 176 or 208 or 240))
             throw new ArgumentOutOfRangeException(nameof(options), "ECH payload length must be 144, 176, 208 or 240");
-        if (_options.TicketLength is < 0 or > 60000)
-            throw new ArgumentOutOfRangeException(nameof(options), "ticket length must fit a TLS extension");
+
         _timeProvider = _options.TimeProvider ?? TimeProvider.System;
         _serverName = serverName;
         byte[] serverNameBytes = Encoding.ASCII.GetBytes(serverName);
@@ -187,8 +186,10 @@ public sealed class TlsLookClientHandshake
         Add(extensions, 5, [1, 0, 0, 0, 0]); // status_request
         Add(extensions, 18, []); // signed_certificate_timestamp
         Add(extensions, TlsLookWire.ExtensionEncryptedClientHello, ech);
-        if (_options.TicketLength is int ticketLength)
+        if (_options.Returns)
         {
+            int ticketLength = TlsLookTickets.GivenBeforeTicketLength(_serverName);
+            if (ticketLength > 60000) throw new ArgumentOutOfRangeException(nameof(serverNameBytes), "ticket length must fit a TLS extension");
             byte[] ticket = RandomBytes(ticketLength);
             TlsLookWriter pskData = new();
             pskData.U16((ushort)(2 + ticket.Length + 4));

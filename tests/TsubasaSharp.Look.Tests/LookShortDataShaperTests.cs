@@ -35,7 +35,8 @@ public sealed class LookShortDataShaperTests
         Assert.Equal(1 + size, fromServer.Length);
         Assert.True(client.TryUnwrap(fromServer, out byte[] clientRead));
         Assert.Equal(inner, clientRead);
-        Assert.False(client.TryPeekSessionId(fromServer, out _));
+        Assert.True(client.TryPeekSessionId(fromServer, out uint clientSid));
+        Assert.Equal(BinaryPrimitives.ReadUInt32BigEndian(inner), clientSid);
     }
 
     [Fact]
@@ -118,6 +119,74 @@ public sealed class LookShortDataShaperTests
         Assert.Equal((byte)(0x40 | (mask[12] & 0x3f)), wire[0]);
     }
 
+    [Fact]
+    public void FlowConnectionId_IdentifiesReturnedPath_AndRoundTrips()
+    {
+        byte[] inner = Pattern(48);
+        const uint session = 0x55667788;
+        BinaryPrimitives.WriteUInt32BigEndian(inner, session);
+        inner[4] = 0x82;
+        byte[] helloX25519 = Enumerable.Range(0, 32).Select(i => (byte)(i * 5 + 9)).ToArray();
+        var client = new QuicLookDataShaper(Psk, client: true).WithFlow(helloX25519);
+        var server = new QuicLookDataShaper(Psk, client: false);
+        Assert.True(client.UsesFlowConnectionId);
+        Assert.False(server.UsesFlowConnectionId);
+        Assert.Equal(QuicLookDataShaper.DeriveFlowId(Psk, helloX25519), client.Wrap(inner).AsSpan(1, 4).ToArray());
+        byte[] wire = client.Wrap(inner);
+        Assert.Equal(QuicLookDataShaper.DeriveFlowId(Psk, helloX25519), wire.AsSpan(1, 4).ToArray());
+        Assert.Equal(QuicLookDataShaper.DeriveFlowConnectionId(Psk, helloX25519, session, 2), wire.AsSpan(1, 8).ToArray());
+        Assert.True(server.TryUnwrap(wire, out byte[] read));
+        Assert.Equal(inner, read);
+        Assert.True(server.TryPeekSessionId(wire, out uint sid, out byte path));
+        Assert.Equal(session, sid);
+        Assert.Equal(2, path);
+        wire[3] ^= 1;
+        Assert.False(server.TryUnwrap(wire, out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EarlyData_UsesDedicatedEnvelope_AndIsReadOnlyByServer(bool shortHeaders)
+    {
+        byte[] inner = Pattern(shortHeaders ? 32 : 48);
+        BinaryPrimitives.WriteUInt32BigEndian(inner, 0x01020304);
+        inner[4] = 5;
+        byte[] helloDcid = Enumerable.Range(0, 8).Select(i => (byte)(0xa0 + i)).ToArray();
+        var client = new QuicLookDataShaper(Psk, client: true, shortHeaders: shortHeaders);
+        var server = new QuicLookDataShaper(Psk, client: false, shortHeaders: shortHeaders);
+        byte[] wire = client.WrapEarly(helloDcid, inner);
+        Assert.Equal(17 + inner.Length, wire.Length);
+        Assert.True(QuicLookDataShaper.IsEarly(wire));
+        Assert.Equal(1u, BinaryPrimitives.ReadUInt32BigEndian(wire.AsSpan(1)));
+        Assert.Equal(helloDcid, wire.AsSpan(6, 8).ToArray());
+        Assert.Equal((ushort)(0x4000 | inner.Length), BinaryPrimitives.ReadUInt16BigEndian(wire.AsSpan(15)));
+        Assert.Equal((byte)0xd0, (byte)(wire[0] & 0xf0));
+        Assert.True(server.TryUnwrap(wire, out byte[] received));
+        Assert.Equal(inner, received);
+        Assert.False(client.TryUnwrap(wire, out _));
+        Assert.True(server.TryPeekSessionId(wire, out uint sid, out byte path));
+        Assert.Equal(0x01020304u, sid);
+        Assert.Equal(5, path);
+        byte[] wrongLength = wire.ToArray();
+        wrongLength[16] ^= 1;
+        Assert.False(QuicLookDataShaper.IsEarly(wrongLength));
+        Assert.False(server.TryUnwrap(wrongLength, out _));
+        byte[] wrongInner = wire.ToArray();
+        wrongInner[0] ^= 0x20;
+        Assert.False(server.TryUnwrap(wrongInner, out _));
+    }
+
+    [Fact]
+    public void EarlyData_RequiresClientShaperAndEightByteDestination()
+    {
+        var client = new QuicLookDataShaper(Psk, client: true);
+        var server = new QuicLookDataShaper(Psk, client: false);
+        byte[] inner = Pattern(48);
+        Assert.Throws<InvalidOperationException>(() => server.WrapEarly(new byte[8], inner));
+        Assert.Throws<ArgumentException>(() => client.WrapEarly(new byte[7], inner));
+        Assert.Throws<ArgumentException>(() => client.WrapEarly(new byte[8], new byte[27]));
+    }
     private static byte[] Pattern(int length)
     {
         var result = new byte[length];

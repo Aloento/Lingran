@@ -28,9 +28,10 @@ internal static class QuicClientInitial
         ReadOnlySpan<byte> scid,
         byte packetNumber,
         ReadOnlySpan<byte> frames,
-        int targetSize)
+        int targetSize,
+        ReadOnlySpan<byte> token = default)
     {
-        int overhead = QuicPacketLayout.InitialHeaderLength(dcid.Length, scid.Length);
+        int overhead = QuicPacketLayout.InitialHeaderLength(dcid.Length, scid.Length) + token.Length + QuicVarInt.EncodedSize((ulong)token.Length) - 1;
         int room = targetSize - overhead - LookShapeLimits.TagLength;
         if (room < 4 || frames.Length > room)
             throw new ArgumentException($"Initial target size {targetSize} cannot hold {frames.Length} frame bytes.", nameof(targetSize));
@@ -48,11 +49,10 @@ internal static class QuicClientInitial
         header.WriteBytes(dcid);
         header.WriteByte((byte)scid.Length);
         header.WriteBytes(scid);
-        header.WriteByte(0); // token length
+        header.WriteVarInt((ulong)token.Length);
+        header.WriteBytes(token);
         header.WriteVarInt((ulong)(1 + payload.Length + LookShapeLimits.TagLength), 2);
         header.WriteByte(packetNumber);
-        if (header.Length != overhead)
-            throw new InvalidOperationException("Client Initial header length mismatch.");
 
         byte[] packet = clientKeys.Seal(header.WrittenSpan, 1, packetNumber, payload.WrittenSpan);
         if (packet.Length != targetSize)
@@ -61,10 +61,10 @@ internal static class QuicClientInitial
     }
 
     public static byte[][] Assemble(ReadOnlySpan<byte> hello, ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid, int datagramSize)
-        => Assemble(hello, dcid, scid, datagramSize, 0);
+        => Assemble(hello, dcid, scid, datagramSize, 0, default);
 
     /// <summary>Builds a fresh Initial flight for the same ClientHello starting at <paramref name="firstPacketNumber"/>.</summary>
-    public static byte[][] Assemble(ReadOnlySpan<byte> hello, ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid, int datagramSize, int firstPacketNumber)
+    public static byte[][] Assemble(ReadOnlySpan<byte> hello, ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid, int datagramSize, int firstPacketNumber, ReadOnlySpan<byte> token = default)
     {
         if (datagramSize < LookShapeLimits.MinClientDatagramSize)
             throw new ArgumentOutOfRangeException(nameof(datagramSize), datagramSize, "A client Initial datagram must be at least 1200 bytes.");
@@ -73,7 +73,7 @@ internal static class QuicClientInitial
         if (hello.Length == 0 || hello.Length > LookShapeLimits.MaxCryptoStreamBytes)
             throw new ArgumentException("ClientHello length is outside the supported range.", nameof(hello));
 
-        int overhead = QuicPacketLayout.InitialHeaderLength(dcid.Length, scid.Length);
+        int overhead = QuicPacketLayout.InitialHeaderLength(dcid.Length, scid.Length) + token.Length + QuicVarInt.EncodedSize((ulong)token.Length) - 1;
         int room = datagramSize - overhead - LookShapeLimits.TagLength;
         if (room < 64)
             throw new ArgumentException("Datagram size leaves too little room for Initial frames.", nameof(datagramSize));
@@ -108,7 +108,7 @@ internal static class QuicClientInitial
                 throw new InvalidOperationException("CRYPTO frame exceeds Initial room.");
             offset += take;
 
-            output.Add(SealClientInitial(clientKeys, dcid, scid, (byte)packetNumber, frames.WrittenSpan, datagramSize));
+            output.Add(SealClientInitial(clientKeys, dcid, scid, (byte)packetNumber, frames.WrittenSpan, datagramSize, token));
             packetNumber++;
         }
 

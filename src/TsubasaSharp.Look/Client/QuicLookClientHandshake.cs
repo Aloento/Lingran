@@ -33,6 +33,12 @@ public sealed class QuicLookClientHandshake : IDisposable
     private readonly int _datagramSize;
     private readonly byte[] _dcid = new byte[ConnectionIdLength];
     private readonly byte[] _scid = [];
+    private readonly string _serverName;
+    private readonly byte[] _ticket;
+    private readonly byte[] _token;
+    private readonly QuicLookPathJoin? _path;
+    private readonly bool _earlyData;
+    private readonly bool _shortHeaders;
     private readonly QuicInitialKeys _serverInitialKeys;
     private readonly QuicLookHybridInit _init;
     private readonly ushort[] _offeredSuites;
@@ -57,7 +63,11 @@ public sealed class QuicLookClientHandshake : IDisposable
         ulong advertisedCapabilities,
         int datagramSize = DefaultDatagramSize,
         ILookRandom? random = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        byte[]? ticket = null,
+        QuicLookPathJoin? path = null,
+        bool earlyData = false,
+        bool shortHeaders = false)
     {
         QuicLookCrypto.RequirePsk(psk);
         if (datagramSize < MinDatagramSize || datagramSize > MaxDatagramSize)
@@ -67,9 +77,15 @@ public sealed class QuicLookClientHandshake : IDisposable
         _datagramSize = datagramSize;
         _random = random ?? SystemLookRandom.Shared;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _serverName = serverName;
+        _ticket = ticket?.ToArray() ?? [];
+        _path = path;
+        _earlyData = earlyData && _ticket.Length > 0;
+        _shortHeaders = shortHeaders;
+        _token = _ticket.Length > 0 ? QuicLookTickets.CreateToken(serverName, _random) : [];
         long now = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
         int echPayloadLength = LookEch.PayloadLengths[_random.NextInt(LookEch.PayloadLengths.Length)];
-        _init = QuicLookHybridInit.Create(_psk, serverName, advertisedCapabilities, echPayloadLength, _random, now);
+        _init = QuicLookHybridInit.Create(_psk, serverName, advertisedCapabilities, echPayloadLength, _random, now, null, path, _ticket, _earlyData);
         _random.Fill(_dcid);
 
         if (!LookClientHelloParser.TryParse(_init.ClientHello, out LookParsedClientHello? parsed, out string? parseError) || parsed == null)
@@ -87,6 +103,18 @@ public sealed class QuicLookClientHandshake : IDisposable
     public int EchPayloadLength => _init.EchPayload.Length;
     public byte[] EchPayload => _init.EchPayload.ToArray();
     public ReadOnlySpan<byte> EphemeralClientPublicKey => _init.ClientEphemeralPublicKey;
+    /// <summary>Session ticket offered by this hello, empty on a first visit.</summary>
+    public ReadOnlySpan<byte> Ticket => _ticket;
+    /// <summary>Whether this hello offers a resumed session ticket.</summary>
+    public bool Returns => _ticket.Length > 0;
+    /// <summary>Further path this handshake opens, or null for a new session.</summary>
+    public QuicLookPathJoin? Path => _path;
+    /// <summary>Whether early data follows the hello on the wire.</summary>
+    public bool EarlyData => _earlyData;
+    /// <summary>Whether a returned-path flow uses the flow-specific client connection ID.</summary>
+    public bool UsesFlowConnectionId => _path is { Back: true };
+    /// <summary>Set after a returned-path handshake reports that the session is gone.</summary>
+    public bool Gone => _init.Gone;
     /// <summary>Next Initial packet number to be used by the next <see cref="Resend"/>.</summary>
     public int NextPacketNumber => _nextPacketNumber;
     public bool IsCompleted { get; private set; }
@@ -115,7 +143,7 @@ public sealed class QuicLookClientHandshake : IDisposable
         byte[][] flight;
         try
         {
-            flight = QuicClientInitial.Assemble(_init.ClientHello, _dcid, _scid, _datagramSize, _nextPacketNumber);
+            flight = QuicClientInitial.Assemble(_init.ClientHello, _dcid, _scid, _datagramSize, _nextPacketNumber, _token);
         }
         catch (InvalidOperationException ex)
         {
@@ -172,6 +200,23 @@ public sealed class QuicLookClientHandshake : IDisposable
             DatagramSize = _datagramSize,
         };
         return QuicCoverFlight.Build(context, _random);
+    }
+
+    /// <summary>Wraps an inner data packet as early data behind this hello.</summary>
+    public byte[] Early(QuicLookDataShaper shaper, ReadOnlySpan<byte> inner)
+    {
+        ArgumentNullException.ThrowIfNull(shaper);
+        return shaper.WrapEarly(_dcid, inner);
+    }
+
+    /// <summary>
+    /// Data shaper for this flow after the handshake. A flow that replaces one
+    /// that closed uses connection IDs specific to this hello's X25519 key.
+    /// </summary>
+    public QuicLookDataShaper Shaper()
+    {
+        QuicLookDataShaper shaper = new(_psk, client: true, shortHeaders: _shortHeaders);
+        return shaper.WithFlow(_init.ClientEphemeralPublicKey);
     }
 
     /// <summary>
