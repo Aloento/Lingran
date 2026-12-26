@@ -21,6 +21,8 @@ internal sealed class PacketInbox
     private readonly SemaphoreSlim _readGate = new(1, 1);
     private Exception? _failure;
     private int _aborted;
+    private readonly object _blockSignal = new();
+    private long _posted;
 
     public PacketInbox(int capacity)
     {
@@ -82,6 +84,7 @@ internal sealed class PacketInbox
             return false;
         }
 
+        Signal();
         return true;
     }
 
@@ -148,6 +151,7 @@ internal sealed class PacketInbox
         }
 
         _ = _writer.TryComplete();
+        Signal();
     }
 
     /// <summary>Device is being disposed: drop queued packets and release every blocked reader with 0.</summary>
@@ -158,6 +162,79 @@ internal sealed class PacketInbox
         while (_reader.TryRead(out PacketLease packet))
         {
             ArrayPool<byte>.Shared.Return(packet.Buffer);
+        }
+
+        Signal();
+    }
+
+    /// <summary>
+    /// Blocking equivalent of <see cref="ReadAsync"/> for a dedicated reader thread. It shares the
+    /// same channel and read gate, so asynchronous readers keep their exact contract.
+    /// </summary>
+    public int ReadBlocking(Memory<byte> destination, CancellationToken cancellationToken)
+    {
+        _readGate.Wait(cancellationToken);
+        try
+        {
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _aborted) != 0)
+                {
+                    return 0;
+                }
+
+                long seen = Volatile.Read(ref _posted);
+                if (_reader.TryRead(out PacketLease packet))
+                {
+                    try
+                    {
+                        if (packet.Length > destination.Length)
+                        {
+                            return -1;
+                        }
+
+                        packet.Buffer.AsSpan(0, packet.Length).CopyTo(destination.Span);
+                        return packet.Length;
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(packet.Buffer);
+                    }
+                }
+
+                if (_reader.Completion.IsCompleted)
+                {
+                    Exception? failure = Volatile.Read(ref _failure);
+                    if (failure is not null && Volatile.Read(ref _aborted) == 0)
+                    {
+                        ExceptionDispatchInfo.Throw(failure);
+                    }
+
+                    return 0;
+                }
+
+                lock (_blockSignal)
+                {
+                    if (Volatile.Read(ref _posted) == seen && !cancellationToken.IsCancellationRequested)
+                    {
+                        Monitor.Wait(_blockSignal, 20);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            _readGate.Release();
+        }
+    }
+
+    private void Signal()
+    {
+        Interlocked.Increment(ref _posted);
+        lock (_blockSignal)
+        {
+            Monitor.PulseAll(_blockSignal);
         }
     }
 }

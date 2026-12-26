@@ -44,7 +44,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     private TunnelPlatformRequest? _sessionRequest;
     private ITunDevice? _device;
     private CancellationTokenSource? _runCts;
-    private Channel<RawIpDatagram>? _downloadQueue;
+    private DownloadQueue? _downloadQueue;
     private Task? _uploadTask;
     private Task? _downloadTask;
     private Task? _pumpMonitor;
@@ -632,37 +632,42 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
 
     private void StartPumps(ITunDevice device, bool allowIpv6)
     {
-        var queue = Channel.CreateBounded<RawIpDatagram>(new BoundedChannelOptions(_options.DownloadQueueCapacity)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropOldest,
-        });
+        var queue = new DownloadQueue(_options.DownloadQueueCapacity);
         _downloadQueue = queue;
         _runCts = new CancellationTokenSource();
         CancellationToken token = _runCts.Token;
         _transport.DatagramReceived += OnDatagram;
         _pumpHandlerAttached = true;
-        _uploadTask = PumpUploadAsync(device, allowIpv6, token);
-        _downloadTask = PumpDownloadAsync(device, queue.Reader, allowIpv6, token);
+        _uploadTask = Task.Factory.StartNew(() => PumpUpload(device, allowIpv6, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        _downloadTask = Task.Factory.StartNew(() => PumpDownload(device, queue, allowIpv6, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _pumpMonitor = ObservePumpsAsync(_uploadTask, _downloadTask);
     }
 
     private void OnDatagram(RawIpDatagram datagram)
     {
-        Channel<RawIpDatagram>? queue = Volatile.Read(ref _downloadQueue);
+        DownloadQueue? queue = Volatile.Read(ref _downloadQueue);
         if (queue is null) return;
-        if (!queue.Writer.TryWrite(datagram)) Interlocked.Increment(ref _droppedPackets);
+        if (!queue.TryAdd(datagram)) Interlocked.Increment(ref _droppedPackets);
     }
 
-    private async Task PumpUploadAsync(ITunDevice device, bool allowIpv6, CancellationToken cancellationToken)
+    private void PumpUpload(ITunDevice device, bool allowIpv6, CancellationToken cancellationToken)
     {
         byte[] buffer = new byte[PacketBufferSize];
+        IBlockingTunReader? blocking = device as IBlockingTunReader;
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                int length = await device.ReadPacketAsync(buffer, cancellationToken).ConfigureAwait(false);
+                int length;
+                if (blocking is not null)
+                {
+                    length = blocking.ReadPacketBlocking(buffer, cancellationToken);
+                }
+                else
+                {
+                    ValueTask<int> read = device.ReadPacketAsync(buffer, cancellationToken);
+                    length = read.IsCompletedSuccessfully ? read.Result : read.AsTask().GetAwaiter().GetResult();
+                }
                 if (length == 0) return;
                 if (length < 20 || length > buffer.Length)
                 {
@@ -680,7 +685,8 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
                     Interlocked.Increment(ref _droppedPackets);
                     continue;
                 }
-                await _transport.SendAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                Task send = _transport.SendAsync(buffer.AsMemory(0, length), cancellationToken);
+                if (!send.IsCompletedSuccessfully) send.GetAwaiter().GetResult();
                 Interlocked.Increment(ref _packetsUp);
                 Interlocked.Add(ref _bytesUp, length);
             }
@@ -690,39 +696,41 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         }
     }
 
-    private async Task PumpDownloadAsync(ITunDevice device, ChannelReader<RawIpDatagram> reader, bool allowIpv6, CancellationToken cancellationToken)
+    private void PumpDownload(ITunDevice device, DownloadQueue queue, bool allowIpv6, CancellationToken cancellationToken)
     {
         try
         {
-            while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            while (queue.TryTake(out RawIpDatagram? datagram, cancellationToken))
             {
-                while (reader.TryRead(out RawIpDatagram? datagram))
+                byte[] payload = datagram.Payload;
+                if (payload.Length < 20)
                 {
-                    byte[] payload = datagram.Payload;
-                    if (payload.Length < 20)
-                    {
-                        Interlocked.Increment(ref _droppedPackets);
-                        continue;
-                    }
-                    int version = payload[0] >> 4;
-                    if (version == 6 && !allowIpv6)
-                    {
-                        Interlocked.Increment(ref _ipv6BlockedPackets);
-                        continue;
-                    }
-                    if (version is not (4 or 6))
-                    {
-                        Interlocked.Increment(ref _droppedPackets);
-                        continue;
-                    }
-                    await device.WritePacketAsync(payload, cancellationToken).ConfigureAwait(false);
-                    Interlocked.Increment(ref _packetsDown);
-                    Interlocked.Add(ref _bytesDown, payload.Length);
+                    Interlocked.Increment(ref _droppedPackets);
+                    continue;
                 }
+                int version = payload[0] >> 4;
+                if (version == 6 && !allowIpv6)
+                {
+                    Interlocked.Increment(ref _ipv6BlockedPackets);
+                    continue;
+                }
+                if (version is not (4 or 6))
+                {
+                    Interlocked.Increment(ref _droppedPackets);
+                    continue;
+                }
+                ValueTask write = device.WritePacketAsync(payload, cancellationToken);
+                if (!write.IsCompletedSuccessfully) write.AsTask().GetAwaiter().GetResult();
+                Interlocked.Increment(ref _packetsDown);
+                Interlocked.Add(ref _bytesDown, payload.Length);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+        }
+        finally
+        {
+            queue.Complete();
         }
     }
 
@@ -802,6 +810,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             _transport.DatagramReceived -= OnDatagram;
             _pumpHandlerAttached = false;
         }
+        Volatile.Read(ref _downloadQueue)?.Complete();
         CancellationTokenSource? cts = _runCts;
         if (cts is not null)
         {
@@ -841,6 +850,65 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         _downloadTask = null;
         _pumpMonitor = null;
         Volatile.Write(ref _downloadQueue, null);
+    }
+
+    /// <summary>
+    /// Bounded, oldest-drop handoff from the transport receive callback to the dedicated download
+    /// pump. Waiting on a monitor avoids thread-pool continuations for every received packet.
+    /// </summary>
+    private sealed class DownloadQueue
+    {
+        private readonly object _gate = new();
+        private readonly Queue<RawIpDatagram> _items;
+        private readonly int _capacity;
+        private bool _completed;
+
+        public DownloadQueue(int capacity)
+        {
+            _capacity = capacity;
+            _items = new Queue<RawIpDatagram>(Math.Min(capacity, 256));
+        }
+
+        public bool TryAdd(RawIpDatagram datagram)
+        {
+            lock (_gate)
+            {
+                if (_completed) return false;
+                if (_items.Count >= _capacity) _items.Dequeue();
+                _items.Enqueue(datagram);
+                Monitor.Pulse(_gate);
+                return true;
+            }
+        }
+
+        public bool TryTake(out RawIpDatagram datagram, CancellationToken cancellationToken)
+        {
+            lock (_gate)
+            {
+                while (_items.Count == 0)
+                {
+                    if (_completed || cancellationToken.IsCancellationRequested)
+                    {
+                        datagram = null!;
+                        return false;
+                    }
+
+                    Monitor.Wait(_gate, 50);
+                }
+
+                datagram = _items.Dequeue();
+                return true;
+            }
+        }
+
+        public void Complete()
+        {
+            lock (_gate)
+            {
+                _completed = true;
+                Monitor.PulseAll(_gate);
+            }
+        }
     }
 
     private async Task DisposeDeviceBestEffortAsync()

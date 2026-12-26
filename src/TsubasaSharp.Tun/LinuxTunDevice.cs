@@ -14,7 +14,7 @@ namespace TsubasaSharp.Tun;
 /// pooled inbox, and is woken through an eventfd so Dispose never has to wait for poll to time out.
 /// </summary>
 [SupportedOSPlatform("linux")]
-public sealed class LinuxTunDevice : ITunDevice, IDisposable
+public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
 {
     private const int InboxCapacity = 64;
 
@@ -289,6 +289,18 @@ public sealed class LinuxTunDevice : ITunDevice, IDisposable
         }
 
         return _packets.ReadAsync(buffer, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public int ReadPacketBlocking(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return 0;
+        }
+
+        return _packets.ReadBlocking(buffer, cancellationToken);
     }
 
     /// <inheritdoc />

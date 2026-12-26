@@ -262,4 +262,54 @@ public sealed class PacketInboxTests
         int[] results = await Task.WhenAll(readers);
         Assert.Equal(lengths, results.OrderBy(x => x).ToArray());
     }
+
+    [Fact]
+    public async Task BlockingRead_WaitsForPostFromAnotherThread()
+    {
+        var inbox = new PacketInbox(4);
+        byte[] packet = [4, 5, 6, 7, 8];
+        byte[] buffer = new byte[32];
+        Task<int> reader = Task.Run(() => inbox.ReadBlocking(buffer, default));
+        await Task.Delay(50);
+        Assert.False(reader.IsCompleted);
+
+        Assert.True(await inbox.PostAsync(RentCopy(packet), packet.Length, default));
+        int count = await reader.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(packet.Length, count);
+        Assert.Equal(packet, buffer.AsSpan(0, count).ToArray());
+    }
+
+    [Fact]
+    public async Task BlockingRead_OversizedPacketReturnsMinusOne_AndDiscardsOnlyThatPacket()
+    {
+        var inbox = new PacketInbox(4);
+        Assert.True(await inbox.PostAsync(RentCopy([10, 11, 12, 13, 14, 15]), 6, default));
+        Assert.True(await inbox.PostAsync(RentCopy([1, 2, 3]), 3, default));
+        byte[] buffer = new byte[4];
+        Assert.Equal(-1, inbox.ReadBlocking(buffer, default));
+        Assert.Equal(3, inbox.ReadBlocking(buffer, default));
+        Assert.Equal(new byte[] { 1, 2, 3 }, buffer.AsSpan(0, 3).ToArray());
+    }
+
+    [Fact]
+    public async Task BlockingRead_DrainsQueuedPacketsBeforeThrowingRecordedFailure()
+    {
+        var inbox = new PacketInbox(4);
+        Assert.True(await inbox.PostAsync(RentCopy([9, 8, 7]), 3, default));
+        inbox.Complete(new IOException("device fault"));
+        byte[] buffer = new byte[8];
+        Assert.Equal(3, inbox.ReadBlocking(buffer, default));
+        Assert.Throws<IOException>(() => inbox.ReadBlocking(buffer, default));
+    }
+
+    [Fact]
+    public async Task BlockingRead_AbortReleasesWaitingReaderWithZero()
+    {
+        var inbox = new PacketInbox(4);
+        byte[] buffer = new byte[32];
+        Task<int> reader = Task.Run(() => inbox.ReadBlocking(buffer, default));
+        await Task.Delay(50);
+        inbox.Abort();
+        Assert.Equal(0, await reader.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
 }

@@ -26,6 +26,16 @@ public interface ITunDevice : IAsyncDisposable
     ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Optional capability of a TUN device: a synchronous read that blocks the calling thread so a
+/// dedicated pump thread can move packets without thread-pool wakeups.
+/// </summary>
+public interface IBlockingTunReader
+{
+    /// <summary>Same contract as <see cref="ITunDevice.ReadPacketAsync"/>, blocking the current thread.</summary>
+    int ReadPacketBlocking(Memory<byte> buffer, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Writes complete IP packets to the TUN side (used for synthesized replies).</summary>
 public interface IPacketWriter
 {
