@@ -56,7 +56,7 @@ public readonly record struct DirectUdpTransportSnapshot
 /// bounded by <see cref="DirectUdpTransportOptions.MaxSessions"/>. With no protector, direct sockets
 /// follow the host routing table and can loop back into the TUN.
 /// </summary>
-public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDisposable
+public sealed class DirectUdpDatagramTransport : IDatagramTransport, ISynchronousDatagramReplySink, IAsyncDisposable
 {
     private const int MaximumUdpPayloadBytes = 65535;
 
@@ -64,9 +64,11 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
     private readonly ISocketProtector? _protector;
     private readonly Channel<UpstreamDatagram> _received;
     private readonly object _gate = new();
+    private readonly object _sinkGate = new();
+    private volatile Action<UpstreamDatagram>? _replySink;
     private readonly Dictionary<int, Session> _sessions = new();
     private int _disposed;
-    private Task? _disposeTask;
+    private TaskCompletionSource? _disposeSignal;
     private int _activeSessions;
     private int _peakSessions;
     private long _sessionsCreated;
@@ -117,12 +119,16 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
         CleanupFailures = Interlocked.Read(ref _cleanupFailures),
     };
 
-    public async ValueTask SendAsync(int localPort, DatagramEndpoint remote, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+    public ValueTask SendAsync(int localPort, DatagramEndpoint remote, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
     {
         if ((uint)localPort > ushort.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(localPort));
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            Interlocked.Increment(ref _sendCancellations);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         Interlocked.Increment(ref _sendRequests);
         if (payload.Length > MaximumUdpPayloadBytes)
         {
@@ -169,29 +175,52 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
 
         try
         {
-            int sent = await session.Socket.SendAsync(payload, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+            // A connected UDP send is a single non-blocking copy into the kernel socket buffer on the
+            // normal path; completing it inline avoids a thread-pool continuation per forwarded packet.
+            int sent = session.Socket.Send(payload.Span, SocketFlags.None);
             Interlocked.Increment(ref _sendSuccesses);
             Interlocked.Add(ref _sendBytes, sent);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            Interlocked.Increment(ref _sendCancellations);
-            throw;
         }
         catch (Exception)
         {
             Interlocked.Increment(ref _sendFailures);
             RetireSession(session);
-            try
-            {
-                await session.ReceiveTask.ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                Interlocked.Increment(ref _cleanupFailures);
-            }
             throw;
         }
+        return default;
+    }
+
+    /// <summary>Hands replies to <paramref name="sink"/> on the receive path from now on; see <see cref="ISynchronousDatagramReplySink"/>.</summary>
+    public bool TryAttachReplySink(Action<UpstreamDatagram> sink)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        List<UpstreamDatagram>? pending = null;
+        lock (_sinkGate)
+        {
+            if (_replySink is not null) return false;
+            while (_received.Reader.TryRead(out UpstreamDatagram queued))
+                (pending ??= new List<UpstreamDatagram>()).Add(queued);
+            _replySink = sink;
+        }
+        if (pending is not null)
+            foreach (UpstreamDatagram queued in pending) sink(queued);
+        return true;
+    }
+
+    private void DeliverReply(UpstreamDatagram datagram)
+    {
+        Action<UpstreamDatagram>? sink;
+        lock (_sinkGate)
+        {
+            sink = _replySink;
+            if (sink is null)
+            {
+                if (!_received.Writer.TryWrite(datagram) && Volatile.Read(ref _disposed) == 0)
+                    Interlocked.Increment(ref _receiveDropped);
+                return;
+            }
+        }
+        sink(datagram);
     }
 
     public async ValueTask<UpstreamDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
@@ -227,41 +256,35 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
         session.Close();
     }
 
-    /// <summary>Closes every session socket, completes the reply channel and awaits receive pumps (bounded wait). Idempotent.</summary>
+    /// <summary>Closes every session socket, completes the reply channel and joins receive threads (bounded wait). Idempotent.</summary>
     public ValueTask DisposeAsync()
     {
+        TaskCompletionSource signal;
+        Session[] sessions;
         lock (_gate)
         {
-            if (_disposeTask is not null)
-                return new ValueTask(_disposeTask);
+            if (_disposeSignal is not null)
+                return new ValueTask(_disposeSignal.Task);
             _disposed = 1;
-            Session[] sessions = _sessions.Values.ToArray();
+            sessions = _sessions.Values.ToArray();
             _sessions.Clear();
-            _disposeTask = DisposeCoreAsync(sessions);
-            return new ValueTask(_disposeTask);
+            _disposeSignal = signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
-    }
-
-    private async Task DisposeCoreAsync(Session[] sessions)
-    {
         foreach (Session session in sessions)
             session.Close();
         _received.Writer.TryComplete();
-        if (sessions.Length == 0)
-            return;
-        try
+        long deadline = Environment.TickCount64 + 5000;
+        foreach (Session session in sessions)
         {
-            await Task.WhenAll(sessions.Select(static session => session.ReceiveTask))
-                .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            long remaining = deadline - Environment.TickCount64;
+            if (remaining <= 0 || !session.ReceiveThread.Join((int)remaining))
+            {
+                Interlocked.Increment(ref _cleanupFailures);
+                break;
+            }
         }
-        catch (TimeoutException)
-        {
-            Interlocked.Increment(ref _cleanupFailures);
-        }
-        catch (Exception)
-        {
-            Interlocked.Increment(ref _cleanupFailures);
-        }
+        signal.TrySetResult();
+        return new ValueTask(signal.Task);
     }
 
     private Session CreateSession(int localPort, DatagramEndpoint remote)
@@ -281,6 +304,8 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
                 socket.Bind(new IPEndPoint(any, 0));
             }
             socket.Connect(new IPEndPoint(address, remotePort));
+            // Bounded receive timeout lets the dedicated receive thread observe session close on every OS.
+            socket.ReceiveTimeout = 250;
             return new Session(this, localPort, remote, socket);
         }
         catch
@@ -290,21 +315,21 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
         }
     }
 
-    private async Task ReceiveLoopAsync(Session session)
+    private void ReceiveLoop(Session session)
     {
         var buffer = new byte[MaximumUdpPayloadBytes];
         try
         {
-            while (true)
+            while (!session.IsClosed)
             {
                 int received;
                 try
                 {
-                    received = await session.Socket.ReceiveAsync(buffer, SocketFlags.None, session.Token).ConfigureAwait(false);
+                    received = session.Socket.Receive(buffer, SocketFlags.None);
                 }
-                catch (OperationCanceledException) when (session.Token.IsCancellationRequested)
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.TimedOut)
                 {
-                    break;
+                    continue;
                 }
                 catch (ObjectDisposedException) when (session.IsClosed)
                 {
@@ -325,12 +350,10 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
                     break;
                 Interlocked.Increment(ref _receiveDatagrams);
                 Interlocked.Add(ref _receiveBytes, received);
-                var datagram = new UpstreamDatagram(
+                DeliverReply(new UpstreamDatagram(
                     session.LocalPort,
                     session.Remote,
-                    buffer.AsMemory(0, received).ToArray());
-                if (!_received.Writer.TryWrite(datagram) && Volatile.Read(ref _disposed) == 0)
-                    Interlocked.Increment(ref _receiveDropped);
+                    buffer.AsMemory(0, received).ToArray()));
             }
         }
         catch (Exception)
@@ -367,7 +390,12 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
             LocalPort = localPort;
             Remote = remote;
             _socket = socket;
-            ReceiveTask = owner.ReceiveLoopAsync(this);
+            ReceiveThread = new Thread(() => owner.ReceiveLoop(this), 256 * 1024)
+            {
+                IsBackground = true,
+                Name = "direct-udp-receive",
+            };
+            ReceiveThread.Start();
         }
 
         public int LocalPort { get; }
@@ -375,7 +403,7 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, IAsyncDispo
         public Socket Socket => _socket;
         public CancellationToken Token => _cts.Token;
         public bool IsClosed => Volatile.Read(ref _closed) != 0;
-        public Task ReceiveTask { get; }
+        public Thread ReceiveThread { get; }
 
         public void Close()
         {

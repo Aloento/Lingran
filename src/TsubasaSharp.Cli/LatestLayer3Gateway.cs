@@ -43,7 +43,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private readonly ServerGatewayConfigFile _config;
     private readonly L3VpnCidr[] _allowedNetworks;
     private readonly HashSet<IPAddress> _localAddresses;
-    private readonly Channel<ServerDatagram> _queue;
+    private readonly DatagramQueue _queue;
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<(uint SessionId, IPAddress Source), GatewayReturnPath> _returnPaths = new();
     private readonly object _ownershipGate = new();
@@ -101,13 +101,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             _server.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
-        _queue = Channel.CreateBounded<ServerDatagram>(new BoundedChannelOptions(QueueCapacity)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.DropWrite,
-            AllowSynchronousContinuations = false,
-        });
+        _queue = new DatagramQueue(QueueCapacity);
         _server.DatagramReceived += OnDatagramReceived;
         _server.SessionOpened += OnSessionChanged;
         _server.SessionUpdated += OnSessionChanged;
@@ -145,7 +139,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         try
         {
             await _server.StartAsync(cancellationToken).ConfigureAwait(false);
-            _worker = Task.Run(WorkerAsync, CancellationToken.None);
+            _worker = Task.Factory.StartNew(WorkerLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             foreach (FakeTcpDatagramCarrierListener listener in _fakeTcpListeners)
             {
                 FakeTcpDatagramCarrierListener accepted = listener;
@@ -225,7 +219,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private void OnDatagramReceived(ServerDatagram datagram)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        if (!_queue.Writer.TryWrite(datagram)) Interlocked.Increment(ref _queueDropped);
+        if (!_queue.TryAdd(datagram)) Interlocked.Increment(ref _queueDropped);
     }
 
     private void OnSessionChanged(ServerSessionInfo session)
@@ -360,29 +354,74 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         }
     }
 
-    private async Task WorkerAsync()
+    private void WorkerLoop()
     {
         CancellationToken cancellationToken = _cts.Token;
-        try
+        while (!cancellationToken.IsCancellationRequested && _queue.TryTake(out ServerDatagram datagram, cancellationToken))
         {
-            await foreach (ServerDatagram datagram in _queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            try
             {
-                try
-                {
-                    await ProcessDatagramAsync(datagram, cancellationToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    break;
-                }
-                catch (Exception)
-                {
-                    Interlocked.Increment(ref _forwarderErrors);
-                }
+                Task processing = ProcessDatagramAsync(datagram, cancellationToken);
+                if (!processing.IsCompletedSuccessfully)
+                    processing.GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref _forwarderErrors);
             }
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+    }
+
+    /// <summary>Single-consumer bounded queue that parks its worker thread instead of the thread pool.</summary>
+    private sealed class DatagramQueue
+    {
+        private readonly object _gate = new();
+        private readonly Queue<ServerDatagram> _items = new();
+        private readonly int _capacity;
+        private bool _completed;
+
+        public DatagramQueue(int capacity) => _capacity = capacity;
+
+        public bool TryAdd(ServerDatagram datagram)
         {
+            lock (_gate)
+            {
+                if (_completed || _items.Count >= _capacity) return false;
+                _items.Enqueue(datagram);
+                Monitor.Pulse(_gate);
+                return true;
+            }
+        }
+
+        public void Complete()
+        {
+            lock (_gate)
+            {
+                _completed = true;
+                Monitor.PulseAll(_gate);
+            }
+        }
+
+        public bool TryTake(out ServerDatagram datagram, CancellationToken cancellationToken)
+        {
+            lock (_gate)
+            {
+                while (_items.Count == 0)
+                {
+                    if (_completed || cancellationToken.IsCancellationRequested)
+                    {
+                        datagram = null!;
+                        return false;
+                    }
+                    Monitor.Wait(_gate, 50);
+                }
+                datagram = _items.Dequeue();
+                return true;
+            }
         }
     }
 
@@ -537,7 +576,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         SessionChanged = null;
         SessionEnded = null;
         _cts.Cancel();
-        _queue.Writer.TryComplete();
+        _queue.Complete();
         Task? worker = _worker;
         if (worker is not null)
         {

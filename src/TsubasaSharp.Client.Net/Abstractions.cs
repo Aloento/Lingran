@@ -122,3 +122,17 @@ public interface IDatagramTransport : IAsyncDisposable
     /// </summary>
     void Release(int localPort) { }
 }
+
+/// <summary>
+/// Optional capability of a datagram transport: replies can be handed to a caller-provided sink on
+/// the receive path instead of being queued for <see cref="IDatagramTransport.ReceiveAsync"/>.
+/// </summary>
+public interface ISynchronousDatagramReplySink
+{
+    /// <summary>
+    /// Installs <paramref name="sink"/> for every reply received from now on and delivers replies
+    /// that were already queued. Returns false when the transport cannot switch; ReceiveAsync stays
+    /// the delivery path in that case.
+    /// </summary>
+    bool TryAttachReplySink(Action<UpstreamDatagram> sink);
+}

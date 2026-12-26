@@ -385,6 +385,21 @@ public sealed class UdpNat : IAsyncDisposable
 
     private async Task PumpAsync(IDatagramTransport transport, FlowAction route, CancellationToken cancellationToken)
     {
+        // A transport that can push replies synchronously keeps the whole reply path on its own
+        // receive context instead of waking the thread pool once per datagram.
+        if (transport is ISynchronousDatagramReplySink push
+            && push.TryAttachReplySink(datagram => HandleReplyInline(route, datagram, cancellationToken)))
+        {
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+            return;
+        }
+
         while (!cancellationToken.IsCancellationRequested)
         {
             UpstreamDatagram? datagram;
@@ -415,6 +430,22 @@ public sealed class UdpNat : IAsyncDisposable
             {
                 Interlocked.Increment(ref _repliesDropped);
             }
+        }
+    }
+
+    private void HandleReplyInline(FlowAction route, UpstreamDatagram datagram, CancellationToken cancellationToken)
+    {
+        try
+        {
+            ValueTask pending = HandleReplyAsync(route, datagram, cancellationToken);
+            if (!pending.IsCompletedSuccessfully) pending.AsTask().GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _repliesDropped);
         }
     }
 
