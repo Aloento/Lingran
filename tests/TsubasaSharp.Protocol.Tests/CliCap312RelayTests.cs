@@ -32,7 +32,9 @@ public sealed class CliCap312RelayTests
         Assert.True(result.UsesUpstreamStreams);
         Assert.NotEqual(0UL, result.NegotiatedCapabilities & ProtocolV2.CapStream);
         Assert.NotEqual(0UL, result.NegotiatedCapabilities & ProtocolV2.CapDatagram);
+        Assert.NotEqual(0UL, result.NegotiatedCapabilities & ProtocolV2.Cap310);
         Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.CapTsm);
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312, result.NegotiatedCapabilities);
     }
 
     [Fact]
@@ -44,38 +46,20 @@ public sealed class CliCap312RelayTests
         Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.CapTsm);
     }
 
-    [Theory]
-    [InlineData(ObfsPrefixStyle.Random)]
-    [InlineData(ObfsPrefixStyle.TlsRecord)]
-    public async Task ObfsRelay_Cap312_SwitchesToShortObfsAfterOldHandshake(ObfsPrefixStyle style)
-    {
-        var result = await RoundTripAsync(obfsStyle: style);
-        Assert.True(result.SupportsCap312);
-        Assert.True(result.UsesUpstreamStreams);
-    }
+
+
 
     [Fact]
-    public async Task LookRelay_Cap312_SwitchesToShortLookDataAfterLookHandshake()
+    public async Task UnwiredCarriersAndWrappers_AreRejectedBeforeListening()
     {
-        var result = await RoundTripAsync(useLook: true);
-        Assert.True(result.SupportsCap312);
-        Assert.Equal(CarrierKind.Udp, result.SelectedCarrier);
-        Assert.True(result.UsesUpstreamStreams);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData(ObfsPrefixStyle.Random)]
-    [InlineData(ObfsPrefixStyle.TlsRecord)]
-    public async Task FakeTcpRelay_Cap312_ShortSessionAndObfsDataRoundTripWhenCarrierAvailable(ObfsPrefixStyle? style)
-    {
-        if (!FakeTcpCapabilities.Probe().Supported) return;
-
-        var result = await RoundTripAsync(
-            obfsStyle: style, transport: CarrierSelectionMode.FakeTcp);
-        Assert.True(result.SupportsCap312);
-        Assert.Equal(CarrierKind.FakeTcp, result.SelectedCarrier);
-        Assert.True(result.UsesUpstreamStreams);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        var listen = new IPEndPoint(IPAddress.Loopback, GetFreeUdpPort());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var obfs = new ObfsCodec(psk, ObfsPrefixStyle.Random);
+        await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, obfs: obfs));
+        await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp));
+        await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, lookSite: new IPEndPoint(IPAddress.Loopback, 50000)));
+        Assert.False(cts.IsCancellationRequested);
     }
 
     private static async Task<RoundTripResult> RoundTripAsync(

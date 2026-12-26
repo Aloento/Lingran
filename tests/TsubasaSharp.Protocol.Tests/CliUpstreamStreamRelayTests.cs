@@ -115,7 +115,7 @@ public sealed class CliUpstreamStreamRelayTests
             Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapStream);
             Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapDatagram);
             Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapTsm);
-            await Assert.ThrowsAsync<InvalidOperationException>(() => client.OpenTcpAsync("127.0.0.1", echo.Port, ct).AsTask());
+            await Assert.ThrowsAsync<NotSupportedException>(() => client.OpenTcpAsync("127.0.0.1", echo.Port, ct).AsTask());
 
             byte[] payload = new byte[262_144];
             new Random(42).NextBytes(payload);

@@ -11,11 +11,11 @@ public static class ProtocolV2
     public const ulong CapDatagram = 1UL << 4;
     public const ulong CapCarry = 1UL << 5;
     public const ulong CapHops = 1UL << 6;
-    /// <summary>Upstream Cap310: bit 7 (reports for every stripe, including generations above 32) and bit 8 (datagram stripes 0x10–0x12). Both bits are one suite and must be set together. Recognized only; TsubasaSharp does not implement or advertise it.</summary>
+    /// <summary>Upstream Cap310: bit 7 (expanded TALLY / AGAIN reports for every stripe) and bit 8 (datagram stripes). Both bits are one suite and must be set together. Implemented by the latest stream runtime and negotiated only when explicitly offered.</summary>
     public const ulong Cap310 = (1UL << 7) | (1UL << 8);
     /// <summary>Upstream CapBack: flows that come back under the QUIC look. Recognized only; not implemented or advertised.</summary>
     public const ulong CapBack = 1UL << 12;
-    /// <summary>Upstream Cap312: short headers on every packet of a session with simultaneous bit 15, short frame forms 0x13–0x16, and the related stream-layer behavior. Recognized only; TsubasaSharp must not advertise it until the short wire path is fully interoperable.</summary>
+    /// <summary>Upstream Cap312: short headers on every latest session packet, short frame forms 0x13–0x16, and the related stream-layer behavior. Implemented and required by the latest session, relay stream client and host.</summary>
     public const ulong Cap312 = 1UL << 15;
 
     /// <summary>Upstream bits that were given up and must never be reused: 1, 2 (v1 streams) and 9, 10, 11, 13, 14 (pre-release forms of 312).</summary>
@@ -25,10 +25,10 @@ public static class ProtocolV2
     public const ulong UpstreamDefinedCapabilities =
         CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312;
 
-    /// <summary>Upstream capability positions this implementation implements end-to-end and may advertise by default. The Cap312 wire foundation is dormant and is deliberately excluded.</summary>
-    public const ulong UpstreamImplementedCapabilities = CapPq | CapStream;
+    /// <summary>Upstream capability positions this implementation implements end-to-end and may advertise with the latest session. CapCarry, CapHops and CapBack remain recognition-only.</summary>
+    public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
 
-    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here; none may appear in default advertisements.</summary>
+    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here; none may appear in any advertisement.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
         UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~UpstreamImplementedCapabilities;
 
@@ -60,7 +60,7 @@ public static class ProtocolV2
     /// <summary>Bits with a defined meaning on this wire: upstream defined (including given-up) plus our assigned private bits.</summary>
     public const ulong RecognizedCapabilitiesMask = UpstreamDefinedCapabilities | LocalPrivateCapabilities;
 
-    /// <summary>Smallest implemented v2 feature set. Datagram-on-streams, Cap310, CapBack, Cap312, CapCarry and CapHops are not part of it.</summary>
+    /// <summary>Smallest implemented v2 feature set used by the baseline legacy-compatible Session and raw-IP defaults. Datagram-on-streams, Cap310, Cap312, CapCarry and CapHops are not part of that baseline; the latest transport opts into the implemented subset explicitly.</summary>
     public const ulong BaselineCapabilities = CapPq | CapStream;
 
     public const int PskSize = 32;

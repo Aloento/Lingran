@@ -24,8 +24,7 @@ public sealed class CliSocks5UdpTests
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
             new IPEndPoint(IPAddress.Loopback, relayPort),
             psk,
-            relayCts.Token,
-            relayDatagramOptions: new RelayDatagramServerOptions { AllowLoopbackTargets = true }));
+            relayCts.Token));
         await using UdpEchoTarget echo4 = UdpEchoTarget.Start(AddressFamily.InterNetwork);
         await using UdpEchoTarget? echo6 = Socket.OSSupportsIPv6 ? UdpEchoTarget.Start(AddressFamily.InterNetworkV6) : null;
         using var proxyCts = new CancellationTokenSource();

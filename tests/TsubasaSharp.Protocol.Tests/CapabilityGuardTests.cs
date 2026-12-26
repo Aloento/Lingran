@@ -6,8 +6,7 @@ namespace TsubasaSharp.Protocol.Tests;
 public sealed class CapabilityGuardTests
 {
     private const ulong RecognitionOnlyOrUnimplemented =
-        ProtocolV2.Cap310 | ProtocolV2.CapBack | ProtocolV2.Cap312 |
-        ProtocolV2.CapDatagram | ProtocolV2.CapCarry | ProtocolV2.CapHops;
+        ProtocolV2.CapBack | ProtocolV2.CapCarry | ProtocolV2.CapHops;
 
     [Fact]
     public void UpstreamCapabilityConstants_MatchProtocol310To312()
@@ -38,11 +37,13 @@ public sealed class CapabilityGuardTests
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.UnimplementedUpstreamCapabilities);
         Assert.Equal(ProtocolV2.UpstreamDefinedCapabilities,
             ProtocolV2.GivenUpCapabilities | ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream, ProtocolV2.UpstreamImplementedCapabilities);
-        Assert.Equal(0x91F0UL, ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.Cap310 | ProtocolV2.CapBack | ProtocolV2.Cap312 | ProtocolV2.CapDatagram | ProtocolV2.CapCarry | ProtocolV2.CapHops,
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312,
+            ProtocolV2.UpstreamImplementedCapabilities);
+        Assert.Equal(0x1060UL, ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(ProtocolV2.CapBack | ProtocolV2.CapCarry | ProtocolV2.CapHops,
             ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, ProtocolV2.BaselineCapabilities);
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream, ProtocolV2.BaselineCapabilities);
+        Assert.NotEqual(ProtocolV2.UpstreamImplementedCapabilities, ProtocolV2.BaselineCapabilities);
         Assert.Equal(0UL, ProtocolV2.BaselineCapabilities & RecognitionOnlyOrUnimplemented);
     }
 
@@ -93,10 +94,12 @@ public sealed class CapabilityGuardTests
         Assert.Equal(ProtocolV2.CapDatagram, TsubasaCapabilities.DatagramsOnStreams);
         Assert.Equal(ProtocolV2.CapCarry, TsubasaCapabilities.BareRelayCarry);
         Assert.Equal(ProtocolV2.CapHops, TsubasaCapabilities.Hops);
-        // Recognition-only Cap312 is not in the implemented allow-list.
-        Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap312);
-        Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap310);
+        // Cap312, Cap310 and datagram-on-streams are implemented; CapBack and CapCarry/Hops remain off.
+        Assert.Equal(ProtocolV2.Cap312, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap312);
+        Assert.Equal(ProtocolV2.Cap310, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap310);
+        Assert.Equal(ProtocolV2.CapDatagram, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapDatagram);
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapBack);
+        Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
     }
 
     [Fact]
