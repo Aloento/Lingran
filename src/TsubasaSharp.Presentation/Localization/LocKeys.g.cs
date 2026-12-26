@@ -904,10 +904,6 @@ public static class LocKeys
     public const string ProfileExportShareCopyFailure = "Nodes.Export.ShareCopyFailure";
     /// <summary><c>Nodes.Export.ShareSaveSuccess</c></summary>
     public const string ProfileExportShareSaveSuccess = "Nodes.Export.ShareSaveSuccess";
-    /// <summary><c>Settings.Capture.CreateWintunAdapter</c></summary>
-    public const string SettingsCaptureCreateWintunAdapter = "Settings.Capture.CreateWintunAdapter";
-    /// <summary><c>Settings.Capture.CreateWintunAdapterHint</c></summary>
-    public const string SettingsCaptureCreateWintunAdapterHint = "Settings.Capture.CreateWintunAdapterHint";
     /// <summary><c>Settings.Capture.TunnelSection</c></summary>
     public const string SettingsCaptureTunnelSection = "Settings.Capture.TunnelSection";
     /// <summary><c>Settings.Capture.InterfaceName</c></summary>
@@ -938,12 +934,22 @@ public static class LocKeys
     public const string SettingsCaptureAdvancedHint = "Settings.Capture.AdvancedHint";
     /// <summary><c>Settings.Capture.TunStatus</c></summary>
     public const string SettingsCaptureTunStatus = "Settings.Capture.TunStatus";
-    /// <summary><c>Settings.Capture.TunIpv6Negotiated</c></summary>
-    public const string SettingsCaptureTunIpv6Negotiated = "Settings.Capture.TunIpv6Negotiated";
-    /// <summary><c>Settings.Capture.TunIpv6NotOffered</c></summary>
-    public const string SettingsCaptureTunIpv6NotOffered = "Settings.Capture.TunIpv6NotOffered";
+    /// <summary><c>Settings.Capture.TunIpv6Active</c></summary>
+    public const string SettingsCaptureTunIpv6Active = "Settings.Capture.TunIpv6Active";
+    /// <summary><c>Settings.Capture.TunIpv6Blocked</c></summary>
+    public const string SettingsCaptureTunIpv6Blocked = "Settings.Capture.TunIpv6Blocked";
     /// <summary><c>Settings.Capture.TunIpv6Disabled</c></summary>
     public const string SettingsCaptureTunIpv6Disabled = "Settings.Capture.TunIpv6Disabled";
+    /// <summary><c>Settings.Capture.TunBackendLabel</c></summary>
+    public const string SettingsCaptureTunBackendLabel = "Settings.Capture.TunBackendLabel";
+    /// <summary><c>Settings.Capture.TunTransportLabel</c></summary>
+    public const string SettingsCaptureTunTransportLabel = "Settings.Capture.TunTransportLabel";
+    /// <summary><c>Settings.Capture.TunPostQuantum</c></summary>
+    public const string SettingsCaptureTunPostQuantum = "Settings.Capture.TunPostQuantum";
+    /// <summary><c>Settings.Capture.TunServerLabel</c></summary>
+    public const string SettingsCaptureTunServerLabel = "Settings.Capture.TunServerLabel";
+    /// <summary><c>Settings.Capture.TunCounters</c></summary>
+    public const string SettingsCaptureTunCounters = "Settings.Capture.TunCounters";
     /// <summary><c>Share.Overwrite.Copy</c></summary>
     public const string ShareOverwriteCopy = "Share.Overwrite.Copy";
     /// <summary><c>Share.Overwrite.CopyHint</c></summary>

@@ -8,11 +8,12 @@ namespace TsubasaSharp.Presentation;
 
 /// <summary>
 /// Persisted capture preferences. <see cref="Mode"/> defaults to TUN on Windows, Linux and macOS: TUN is one
-/// complete Layer 3 VPN and takes its IPv6 and DNS policy from the server handshake. System proxy uses the
-/// ordinary proxy with the OS-supported proxy roles at one loopback mixed listener; none runs the ordinary
-/// proxy on loopback without changing the system configuration. <see cref="ProxyProtocol"/> selects the
-/// local listener role where the capture mode and OS can honour it.
-/// The remaining fields only name and size the desktop TUN interface. No credential, token or password is
+/// complete Layer 3 VPN over the latest raw-IP UDP transport; its host probes IPv6 automatically and installs
+/// local leak-block routes when IPv6 is unavailable. System proxy uses the ordinary proxy with the
+/// OS-supported proxy roles at one loopback mixed listener; none runs the ordinary proxy on loopback without
+/// changing the system configuration. <see cref="ProxyProtocol"/> selects the local listener role where the
+/// capture mode and OS can honour it. The remaining fields only name and size the desktop TUN interface; the
+/// tun command always creates and removes its own adapter on Windows. No credential, token or password is
 /// ever stored here.
 /// </summary>
 public sealed record CapturePreferences
@@ -29,12 +30,10 @@ public sealed record CapturePreferences
     public ClientProxyProtocol ProxyProtocol { get; init; } = ClientProxyProtocol.Mixed;
 
     /// <summary>
-    /// Ask the Windows TUN host to create its own Wintun adapter and remove it when the device is
-    /// disposed. Defaults to true on Windows and is cleared for other platforms; CLI flag <c>--create-adapter</c>.
+    /// TUN interface MTU passed as <c>--mtu</c> when it differs from the raw-IP host default of 1380. Must be
+    /// in <see cref="TunOptionValidation.MinimumMtu"/>..<see cref="TunOptionValidation.MaximumMtu"/> because
+    /// the GUI leaves IPv6 probing enabled. The host reports the MTU it applied in its ready event.
     /// </summary>
-    public bool CreateWintunAdapter { get; init; } = true;
-
-    /// <summary>TUN interface MTU passed as <c>--mtu</c> when it differs from 1400.</summary>
     public int Mtu { get; init; } = TunOptionValidation.DefaultMtu;
 
     /// <summary>TUN interface name passed as <c>--interface</c> when it differs from this platform's default (tsubasa0 on Windows/Linux, utun on macOS).</summary>
@@ -60,12 +59,11 @@ public sealed record CapturePreferences
         return mode != ClientCaptureMode.Tun || platform == OSPlatform.Windows || platform == OSPlatform.Linux || platform == OSPlatform.OSX;
     }
 
-    /// <summary>Fresh-install default: TUN where a host exists; adapter creation is enabled only on Windows.</summary>
+    /// <summary>Fresh-install default: TUN where a host exists, otherwise system proxy.</summary>
     public static CapturePreferences DefaultForPlatform(OSPlatform platform) =>
         new()
         {
             Mode = IsModeSupported(ClientCaptureMode.Tun, platform) ? ClientCaptureMode.Tun : ClientCaptureMode.SystemProxy,
-            CreateWintunAdapter = platform == OSPlatform.Windows,
             InterfaceName = TunOptionValidation.DefaultInterfaceNameFor(platform),
         };
 
@@ -88,7 +86,7 @@ public sealed record CapturePreferences
 
     /// <summary>
     /// Validates and normalizes stored preferences for a platform, replacing an unsupported mode with
-    /// the platform default and clearing Windows-only options on other platforms.
+    /// the platform default and migrating the generic interface default on macOS.
     /// </summary>
     public CapturePreferences NormalizeForPlatform(OSPlatform platform)
     {
@@ -108,7 +106,6 @@ public sealed record CapturePreferences
         return normalized with
         {
             Mode = IsModeSupported(normalized.Mode, platform) ? normalized.Mode : DefaultForPlatform(platform).Mode,
-            CreateWintunAdapter = platform == OSPlatform.Windows && normalized.CreateWintunAdapter,
             InterfaceName = interfaceName,
         };
     }
@@ -275,6 +272,9 @@ public sealed class FileCapturePreferencesStore : ICapturePreferencesStore
 public static class CapturePreferencesJson
 {
     public const int FormatVersion = 1;
+    // Every file saved by the earlier normal-TUN GUI stored this MTU, even when the user never changed it.
+    // The latest raw-IP host caps automatic-IPv6 sessions at 1380, so exactly that old default is migrated.
+    private const int LegacyDefaultMtu = 1400;
 
     public static string Serialize(CapturePreferences preferences)
     {
@@ -287,7 +287,6 @@ public static class CapturePreferencesJson
             writer.WriteNumber("version", FormatVersion);
             writer.WriteString("mode", ToToken(normalized.Mode));
             writer.WriteString("proxyProtocol", ClientProxyProtocolRules.ToPreferenceToken(normalized.ProxyProtocol));
-            writer.WriteBoolean("createWintunAdapter", normalized.CreateWintunAdapter);
             writer.WriteNumber("mtu", normalized.Mtu);
             writer.WriteString("interfaceName", normalized.InterfaceName);
             writer.WriteString("wintunDllPath", normalized.WintunDllPath);
@@ -298,7 +297,9 @@ public static class CapturePreferencesJson
 
     /// <summary>
     /// Parses and validates a stored document; returns null when the document must be ignored.
-    /// Unknown properties are ignored; only the current capture, routing and interface fields are read.
+    /// Unknown properties are ignored; that includes the retired <c>createWintunAdapter</c> switch, which the
+    /// latest tun command no longer accepts. A legacy file whose MTU is exactly the old default 1400 is
+    /// migrated to the raw-IP host default 1380; any other value outside the current range fails validation.
     /// </summary>
     public static CapturePreferences? TryDeserialize(string json)
     {
@@ -342,15 +343,13 @@ public static class CapturePreferencesJson
                     _ => throw new FormatException("Unknown local proxy protocol."),
                 };
             }
-            // Version 1 files from before adapter creation omit this flag. New sessions on Windows
-            // create their own adapter; other platforms never use it.
-            bool createAdapter = ReadBoolean(root, "createWintunAdapter", CapturePreferences.DefaultForPlatform(CapturePreferences.CurrentPlatform).CreateWintunAdapter);
+            int mtu = ReadInt32(root, "mtu", TunOptionValidation.DefaultMtu);
+            if (mtu == LegacyDefaultMtu) mtu = TunOptionValidation.DefaultMtu;
             return new CapturePreferences
             {
                 Mode = mode,
                 ProxyProtocol = proxyProtocol,
-                CreateWintunAdapter = createAdapter,
-                Mtu = ReadInt32(root, "mtu", TunOptionValidation.DefaultMtu),
+                Mtu = mtu,
                 InterfaceName = ReadString(root, "interfaceName", TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform)),
                 WintunDllPath = ReadString(root, "wintunDllPath", string.Empty),
             }.Normalize();
@@ -363,14 +362,6 @@ public static class CapturePreferencesJson
 
     // A missing property keeps its default. A property that is present with the wrong JSON type is
     // corrupt input, not an omission. Properties this build does not know are ignored on purpose.
-    private static bool ReadBoolean(JsonElement root, string name, bool fallback)
-    {
-        if (!root.TryGetProperty(name, out JsonElement element)) return fallback;
-        if (element.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-            throw new FormatException($"Property '{name}' must be a boolean.");
-        return element.GetBoolean();
-    }
-
     private static string ReadString(JsonElement root, string name, string fallback)
     {
         if (!root.TryGetProperty(name, out JsonElement element)) return fallback;
@@ -441,14 +432,56 @@ public interface ICaptureModeSessionControl
     Task<ElevationRequestResult> RequestElevationAsync(CancellationToken ct = default);
 }
 
-/// <summary>Negotiated facts about the running desktop Layer 3 TUN session, reported by the child control stream.</summary>
-/// <param name="InterfaceName">The TUN interface the host created (for example tsubasa0 or utun3).</param>
-/// <param name="Ipv6Negotiated">Whether the server granted IPv6 for this session. When false the host blocks IPv6 locally.</param>
-/// <param name="Ipv6Mode">The requested mode reported by the host: auto (the only mode the GUI requests), off or require.</param>
-/// <param name="Mtu">The MTU negotiated with the server for the TUN interface.</param>
-public sealed record TunSessionStatus(string InterfaceName, bool Ipv6Negotiated, string Ipv6Mode, int Mtu);
+/// <summary>How the active raw-IP TUN session handles IPv6, as reported by the child control stream.</summary>
+public enum TunIpv6Status
+{
+    /// <summary>IPv6 is active inside the tunnel: the host reached the gateway with a local ICMPv6 echo probe.</summary>
+    Active,
+    /// <summary>IPv6 is blocked with local leak-block routes because automatic probing did not confirm reachability.</summary>
+    Blocked,
+    /// <summary>IPv6 probing is off and the host installed local leak-block routes.</summary>
+    Disabled,
+}
 
-/// <summary>Optional control-surface extension exposing negotiated TUN facts beyond the common capture snapshot.</summary>
+/// <summary>
+/// Facts reported by the running desktop raw-IP TUN session. The ready event supplies the interface, IPv6
+/// outcome, MTU, backend, carrier transport, post-quantum marker, server endpoint and Layer 3 marker; each
+/// stats event refreshes the packet counters. This is the child's own report: the host probes IPv6 through
+/// the tunnel gateway itself and does not negotiate IPv6 capabilities with the server.
+/// </summary>
+/// <param name="InterfaceName">The TUN interface the host created (for example tsubasa0 or utun3).</param>
+/// <param name="Ipv6Active">True only when the host reports IPv6 active after a successful gateway probe; otherwise the host blocks IPv6 locally.</param>
+/// <param name="Ipv6Mode">The IPv6 policy reported by the host: auto (the only mode the GUI requests), off or require.</param>
+/// <param name="Ipv6Status">Whether the host reports IPv6 active, blocked locally, or disabled.</param>
+/// <param name="Mtu">The MTU the host applied to the TUN interface.</param>
+/// <param name="Backend">Data-plane backend token from the ready event (the latest tun command reports raw-ip-udp).</param>
+/// <param name="Transport">Carrier transport token from the ready event (for example udp).</param>
+/// <param name="PostQuantum">Whether the host reported post-quantum key exchange.</param>
+/// <param name="Server">Server endpoint the host connected to, or empty when it did not report one.</param>
+/// <param name="IsLayer3">Whether the host explicitly reported a Layer 3 tunnel as active.</param>
+public sealed record TunSessionStatus(
+    string InterfaceName,
+    bool Ipv6Active,
+    string Ipv6Mode,
+    TunIpv6Status Ipv6Status,
+    int Mtu,
+    string Backend,
+    string Transport,
+    bool PostQuantum,
+    string Server,
+    bool IsLayer3)
+{
+    /// <summary>IPv4/IPv6-agnostic packets delivered from the TUN interface to the tunnel by the latest stats event.</summary>
+    public long PacketsUp { get; init; }
+    /// <summary>Packets delivered from the tunnel to the TUN interface by the latest stats event.</summary>
+    public long PacketsDown { get; init; }
+    /// <summary>IPv6 packets dropped by the local leak-block routes and reported by the latest stats event.</summary>
+    public long Ipv6BlockedPackets { get; init; }
+    /// <summary>Packets dropped by the tunnel host and reported by the latest stats event.</summary>
+    public long DroppedPackets { get; init; }
+}
+
+/// <summary>Optional control-surface extension exposing raw-IP TUN facts beyond the common capture snapshot.</summary>
 public interface ITunSessionStatusSource
 {
     /// <summary>Details of the active Layer 3 session, or null while no tunnel is connected.</summary>

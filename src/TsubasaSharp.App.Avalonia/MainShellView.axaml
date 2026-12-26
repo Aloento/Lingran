@@ -750,7 +750,11 @@
 
                         <StackPanel Spacing="10" IsVisible="{Binding IsCaptureTunSelected}">
                             <Border Classes="notice" IsVisible="{Binding HasTunStatus}">
-                                <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding TunStatusText}" />
+                                <StackPanel Spacing="4">
+                                    <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding TunStatusText}" />
+                                    <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding TunStatusDetailText}" IsVisible="{Binding HasTunStatusDetail}" />
+                                    <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding TunPacketCountersText}" />
+                                </StackPanel>
                             </Border>
                             <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding CaptureAdvancedHint}" />
                             <Button Classes="ghost" HorizontalAlignment="Left" Content="{Binding CaptureAdvancedToggleLabel}"
@@ -769,8 +773,6 @@
                                 </StackPanel>
                                 <StackPanel Spacing="4" IsVisible="{Binding IsWindowsHost}">
                                     <TextBlock Classes="section" TextWrapping="Wrap" Text="{ui:Loc Settings.Capture.WintunTitle}" />
-                                    <CheckBox IsChecked="{Binding CreateWintunAdapter, Mode=TwoWay}" IsEnabled="{Binding CanChangeCaptureOptions}" Content="{ui:Loc Settings.Capture.CreateWintunAdapter}" />
-                                    <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Settings.Capture.CreateWintunAdapterHint}" />
                                     <TextBlock Classes="label" Text="{ui:Loc Settings.Capture.WintunDllPath}" />
                                     <TextBox Text="{Binding WintunDllPath, Mode=TwoWay}" PlaceholderText="{ui:Loc Settings.Capture.WintunDllWatermark}" IsEnabled="{Binding CanChangeCaptureOptions}" AutomationProperties.Name="{ui:Loc Settings.Capture.WintunDllPath}" />
                                     <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Settings.Capture.WintunDllHint}" />

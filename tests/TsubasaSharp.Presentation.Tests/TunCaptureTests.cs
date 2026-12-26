@@ -19,10 +19,9 @@ public sealed class CapturePreferencesTests : IDisposable
     {
         CapturePreferences loaded = Store.Load();
         Assert.Equal(ClientCaptureMode.Tun, loaded.Mode);
-        Assert.Equal(1400, loaded.Mtu);
+        Assert.Equal(1380, loaded.Mtu);
         Assert.Equal(TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform), loaded.InterfaceName);
         Assert.Equal(string.Empty, loaded.WintunDllPath);
-        Assert.Equal(OperatingSystem.IsWindows(), loaded.CreateWintunAdapter);
     }
 
     [Fact]
@@ -31,7 +30,6 @@ public sealed class CapturePreferencesTests : IDisposable
         var saved = new CapturePreferences
         {
             Mode = ClientCaptureMode.SystemProxy,
-            CreateWintunAdapter = OperatingSystem.IsWindows(),
             Mtu = 1380,
             InterfaceName = " tsubasa7 ",
             WintunDllPath = "  C:/Apps/wintun.dll  ",
@@ -43,10 +41,10 @@ public sealed class CapturePreferencesTests : IDisposable
         Assert.Equal(1380, loaded.Mtu);
         Assert.Equal("tsubasa7", loaded.InterfaceName);
         Assert.Equal("C:/Apps/wintun.dll", loaded.WintunDllPath);
-        Assert.Equal(OperatingSystem.IsWindows(), loaded.CreateWintunAdapter);
 
         string json = File.ReadAllText(Store.FilePath);
         Assert.Contains("\"version\":1", json);
+        Assert.DoesNotContain("\"createWintunAdapter\"", json, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("\"interfaceName\":\"tsubasa7\"", json);
         Assert.Contains("\"wintunDllPath\":\"C:/Apps/wintun.dll\"", json);
         Assert.DoesNotContain("dns", json, StringComparison.OrdinalIgnoreCase);
@@ -55,23 +53,33 @@ public sealed class CapturePreferencesTests : IDisposable
     }
 
     [Fact]
-    public void CreateWintunAdapter_DefaultsOnWindowsOnly_AndCanBeDisabled()
+    public void LegacyAdapterSwitch_IsIgnored_AndNeverSerialized()
     {
-        Assert.True(CapturePreferences.DefaultForPlatform(OSPlatform.Windows).CreateWintunAdapter);
-        Assert.False(CapturePreferences.DefaultForPlatform(OSPlatform.Linux).CreateWintunAdapter);
-        Assert.False(CapturePreferences.DefaultForPlatform(OSPlatform.OSX).CreateWintunAdapter);
-        Assert.True(CapturePreferences.DefaultForPlatform(OSPlatform.Windows).NormalizeForPlatform(OSPlatform.Windows).CreateWintunAdapter);
-        Assert.False(CapturePreferences.DefaultForPlatform(OSPlatform.Windows).NormalizeForPlatform(OSPlatform.Linux).CreateWintunAdapter);
-        Assert.False(CapturePreferences.DefaultForPlatform(OSPlatform.Windows).NormalizeForPlatform(OSPlatform.OSX).CreateWintunAdapter);
-        Assert.Equal(ClientCaptureMode.Tun, CapturePreferences.DefaultForPlatform(OSPlatform.Windows).NormalizeForPlatform(OSPlatform.OSX).Mode);
+        CapturePreferences? legacySwitch = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"createWintunAdapter\":false}");
+        Assert.NotNull(legacySwitch);
+        Assert.Equal(ClientCaptureMode.Tun, legacySwitch!.Mode);
+        Assert.Equal(1380, legacySwitch.Mtu);
+        string serialized = CapturePreferencesJson.Serialize(legacySwitch);
+        Assert.DoesNotContain("createWintunAdapter", serialized, StringComparison.OrdinalIgnoreCase);
 
-        CapturePreferences? disabled = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"createWintunAdapter\":false}");
-        Assert.NotNull(disabled);
-        Assert.False(disabled!.CreateWintunAdapter);
+        CapturePreferences? plain = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\"}");
+        Assert.NotNull(plain);
+        Assert.Equal(1380, plain!.Mtu);
+        Assert.Equal(ClientCaptureMode.Tun, CapturePreferences.DefaultForPlatform(OSPlatform.OSX).NormalizeForPlatform(OSPlatform.Windows).Mode);
+    }
 
-        CapturePreferences? legacy = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\"}");
+    [Fact]
+    public void LegacyDefaultMtu_MigratesToRawIpDefault_AndOutOfRangeValuesFailClosed()
+    {
+        CapturePreferences? legacy = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"mtu\":1400}");
         Assert.NotNull(legacy);
-        Assert.Equal(OperatingSystem.IsWindows(), legacy!.CreateWintunAdapter);
+        Assert.Equal(1380, legacy!.Mtu);
+
+        foreach (int mtu in new[] { 1279, 1381, 65535 })
+        {
+            Assert.Null(CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"mtu\":" + mtu + "}"));
+            Assert.Throws<ArgumentException>(() => new CapturePreferences { Mtu = mtu }.Normalize());
+        }
     }
 
     [Theory]
@@ -113,10 +121,11 @@ public sealed class CapturePreferencesTests : IDisposable
     [InlineData("{\"version\":1,\"mode\":\"observe\"}")]
     [InlineData("{\"version\":1,\"mode\":3}")]
     [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":\"1400\"}")]
+    [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":1279}")]
+    [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":1381}")]
+    [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":1400.5}")]
     [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":575}")]
     [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":65536}")]
-    [InlineData("{\"version\":1,\"mode\":\"tun\",\"mtu\":1400.5}")]
-    [InlineData("{\"version\":1,\"mode\":\"tun\",\"createWintunAdapter\":\"true\"}")]
     [InlineData("{\"version\":1,\"mode\":\"tun\",\"interfaceName\":42}")]
     [InlineData("{\"version\":1,\"mode\":\"tun\",\"interfaceName\":\"bad name\"}")]
     [InlineData("{\"version\":1,\"mode\":\"tun\",\"interfaceName\":\"a234567890123456\"}")]
@@ -130,26 +139,26 @@ public sealed class CapturePreferencesTests : IDisposable
     [Fact]
     public void TryDeserialize_AcceptsMtuBounds_AndTrimsSurvivingOptions()
     {
-        CapturePreferences? low = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"mtu\":576,\"interfaceName\":\" tsubasa0 \",\"wintunDllPath\":\"  \"}");
+        CapturePreferences? low = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"mtu\":1280,\"interfaceName\":\" tsubasa0 \",\"wintunDllPath\":\"  \"}");
         Assert.NotNull(low);
-        Assert.Equal(576, low!.Mtu);
+        Assert.Equal(1280, low!.Mtu);
         Assert.Equal("tsubasa0", low.InterfaceName);
         Assert.Equal(string.Empty, low.WintunDllPath);
 
-        CapturePreferences? high = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"none\",\"mtu\":65535}");
+        CapturePreferences? high = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"none\",\"mtu\":1380}");
         Assert.NotNull(high);
         Assert.Equal(ClientCaptureMode.None, high!.Mode);
-        Assert.Equal(65535, high.Mtu);
+        Assert.Equal(1380, high.Mtu);
     }
 
     [Fact]
     public void Normalize_ValidatesMtuInterfaceAndWintunPath()
     {
-        Assert.Equal(576, new CapturePreferences { Mtu = 576 }.Normalize().Mtu);
-        Assert.Equal(65535, new CapturePreferences { Mtu = 65535 }.Normalize().Mtu);
-        ArgumentException low = Assert.Throws<ArgumentException>(() => new CapturePreferences { Mtu = 575 }.Normalize());
+        Assert.Equal(1280, new CapturePreferences { Mtu = 1280 }.Normalize().Mtu);
+        Assert.Equal(1380, new CapturePreferences { Mtu = 1380 }.Normalize().Mtu);
+        ArgumentException low = Assert.Throws<ArgumentException>(() => new CapturePreferences { Mtu = 1279 }.Normalize());
         Assert.Contains("MTU", low.Message);
-        Assert.Throws<ArgumentException>(() => new CapturePreferences { Mtu = 65536 }.Normalize());
+        Assert.Throws<ArgumentException>(() => new CapturePreferences { Mtu = 1381 }.Normalize());
 
         Assert.Equal("tsubasa0", new CapturePreferences { InterfaceName = "  tsubasa0  " }.Normalize().InterfaceName);
         Assert.Equal("eth0.100", new CapturePreferences { InterfaceName = "eth0.100" }.Normalize().InterfaceName);
@@ -197,10 +206,10 @@ public sealed class CapturePreferencesTests : IDisposable
     [Fact]
     public void ParseMtu_TrimsAndValidatesWholeNumbers()
     {
-        Assert.Equal(1400, TunOptionValidation.ParseMtu(" 1400 "));
-        Assert.Equal(576, TunOptionValidation.ParseMtu("576"));
-        Assert.Equal(65535, TunOptionValidation.ParseMtu("65535"));
-        foreach (string invalid in new[] { "", "abc", "575", "65536", "-1400", "1400.0", "+1400" })
+        Assert.Equal(1380, TunOptionValidation.ParseMtu(" 1380 "));
+        Assert.Equal(1280, TunOptionValidation.ParseMtu("1280"));
+        Assert.Equal(1350, TunOptionValidation.ParseMtu("1350"));
+        foreach (string invalid in new[] { "", "abc", "1279", "1381", "1400", "-1400", "1400.0", "+1400" })
             Assert.Throws<ArgumentException>(() => TunOptionValidation.ParseMtu(invalid));
     }
 }
@@ -343,7 +352,6 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
             Mtu = 1380,
             InterfaceName = "tsubasa7",
             WintunDllPath = " C:/Apps/wintun.dll ",
-            CreateWintunAdapter = true,
         };
         ClientCaptureControlResult saved = await service.UpdateCapturePreferencesAsync(next);
         Assert.True(saved.Succeeded);
@@ -351,7 +359,6 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         Assert.Equal(1380, loaded.Mtu);
         Assert.Equal("tsubasa7", loaded.InterfaceName);
         Assert.Equal("C:/Apps/wintun.dll", loaded.WintunDllPath);
-        Assert.Equal(OperatingSystem.IsWindows(), loaded.CreateWintunAdapter);
 
         tun.OnStart = (_, _) =>
         {
@@ -388,23 +395,20 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task CapturePreferences_OnNonWindowsPlatforms_ClearAdapterCreation_AndUsePlatformDefaults()
+    public async Task CapturePreferences_FreshDesktopsDefaultToReadyRawIpTun()
     {
         var store = new FileCapturePreferencesStore(Path.Combine(_dir.Path, "capture.json"));
         var control = new ProxyControl();
         var linux = new CaptureModeSessionService(new FakeSession(), control, new FakeSession(), store, new Elevation(), platform: OSPlatform.Linux);
         Assert.Equal(ClientCaptureMode.Tun, linux.Preferences.Mode);
-        Assert.False(linux.Preferences.CreateWintunAdapter);
-        ClientCaptureControlResult saved = await linux.UpdateCapturePreferencesAsync(linux.Preferences with { CreateWintunAdapter = true });
-        Assert.True(saved.Succeeded);
-        Assert.False(linux.Preferences.CreateWintunAdapter);
-        Assert.False(store.Load().CreateWintunAdapter);
+        Assert.Equal(1380, linux.Preferences.Mtu);
+        Assert.DoesNotContain("createWintunAdapter", CapturePreferencesJson.Serialize(linux.Preferences), StringComparison.OrdinalIgnoreCase);
         await linux.DisposeAsync();
 
         var macStore = new FileCapturePreferencesStore(Path.Combine(_dir.Path, "mac-capture.json"));
         var mac = new CaptureModeSessionService(new FakeSession(), control, new FakeSession(), macStore, new Elevation(), platform: OSPlatform.OSX);
         Assert.Equal(ClientCaptureMode.Tun, mac.Preferences.Mode);
-        Assert.False(mac.Preferences.CreateWintunAdapter);
+        Assert.Equal(1380, mac.Preferences.Mtu);
         Assert.Equal("utun", mac.Preferences.InterfaceName);
         await mac.DisposeAsync();
     }
@@ -513,9 +517,6 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         Assert.True(settings.IsCaptureTun);
         Assert.Equal(new[] { true, false }, control.Calls);
 
-        Assert.Equal(service.Preferences.CreateWintunAdapter, settings.CreateWintunAdapter);
-        Assert.Equal(OperatingSystem.IsWindows(), settings.IsWintunAdapterOptionAvailable);
-        settings.CreateWintunAdapter = false;
         settings.MtuText = " 1380 ";
         settings.InterfaceName = " tsubasa7 ";
         settings.WintunDllPath = " C:/Apps/wintun.dll ";
@@ -523,24 +524,11 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         Assert.True(settings.CaptureSaved);
         Assert.False(settings.HasCaptureError);
         CapturePreferences saved = store.Load();
-        Assert.False(saved.CreateWintunAdapter);
         Assert.Equal(1380, saved.Mtu);
         Assert.Equal("tsubasa7", saved.InterfaceName);
         Assert.Equal("C:/Apps/wintun.dll", saved.WintunDllPath);
         Assert.Equal("1380", settings.MtuText);
         Assert.Equal("tsubasa7", settings.InterfaceName);
-        await service.DisposeAsync();
-    }
-
-    [Fact]
-    public async Task Settings_SavesAdapterCreationForWindowsTun()
-    {
-        var (service, _, _, _, _, store) = Create();
-        using var settings = new SettingsViewModel(LocalizationService.Shared, new InMemoryPreferences(), null, service, AppInfo.Unknown);
-        settings.CreateWintunAdapter = true;
-        Assert.True(await settings.SaveCaptureOptionsAsync());
-        Assert.Equal(OperatingSystem.IsWindows(), store.Load().CreateWintunAdapter);
-        Assert.Equal(OperatingSystem.IsWindows(), settings.CreateWintunAdapter);
         await service.DisposeAsync();
     }
 
@@ -583,7 +571,7 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Settings_TunStatus_ShowsNegotiatedIpv6AndMtu()
+    public async Task Settings_TunStatus_ShowsRawIpOutcomeBackendAndCounters()
     {
         var store = new FileCapturePreferencesStore(Path.Combine(_dir.Path, "capture.json"));
         var tun = new FakeSession();
@@ -592,23 +580,44 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         using var settings = new SettingsViewModel(loc, new InMemoryPreferences(), null, service, AppInfo.Unknown);
         Assert.False(settings.HasTunStatus);
         Assert.Equal(string.Empty, settings.TunStatusText);
+        Assert.Equal(string.Empty, settings.TunStatusDetailText);
+        Assert.False(settings.HasTunStatusDetail);
+        Assert.Equal(string.Empty, settings.TunPacketCountersText);
 
-        tun.TunStatus = new TunSessionStatus("tsubasa0", true, "auto", 1420);
+        tun.TunStatus = new TunSessionStatus("tsubasa0", true, "auto", TunIpv6Status.Active, 1380, "raw-ip-udp", "udp", true, "203.0.113.1:443", true)
+        {
+            PacketsUp = 12,
+            PacketsDown = 34,
+            Ipv6BlockedPackets = 5,
+            DroppedPackets = 1,
+        };
         tun.RaiseChanged();
         Assert.True(settings.HasTunStatus);
-        Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunStatus], "tsubasa0", loc[LocKeys.SettingsCaptureTunIpv6Negotiated], 1420), settings.TunStatusText);
+        Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunStatus], "tsubasa0", loc[LocKeys.SettingsCaptureTunIpv6Active], 1380), settings.TunStatusText);
+        Assert.True(settings.HasTunStatusDetail);
+        Assert.Contains("raw-ip-udp", settings.TunStatusDetailText);
+        Assert.Contains("udp", settings.TunStatusDetailText);
+        Assert.Contains(loc[LocKeys.SettingsCaptureTunPostQuantum], settings.TunStatusDetailText);
+        Assert.Contains("203.0.113.1:443", settings.TunStatusDetailText);
+        Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunCounters], 12, 34, 5, 1), settings.TunPacketCountersText);
 
-        tun.TunStatus = new TunSessionStatus("tsubasa0", false, "auto", 1380);
+        tun.TunStatus = new TunSessionStatus("tsubasa0", false, "auto", TunIpv6Status.Blocked, 1280, "", "", false, "", false);
         tun.RaiseChanged();
-        Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunStatus], "tsubasa0", loc[LocKeys.SettingsCaptureTunIpv6NotOffered], 1380), settings.TunStatusText);
+        Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunStatus], "tsubasa0", loc[LocKeys.SettingsCaptureTunIpv6Blocked], 1280), settings.TunStatusText);
+        Assert.False(settings.HasTunStatusDetail);
+        Assert.Equal(string.Empty, settings.TunStatusDetailText);
+        Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunCounters], 0, 0, 0, 0), settings.TunPacketCountersText);
 
-        tun.TunStatus = new TunSessionStatus("tsubasa0", false, "off", 1380);
+        tun.TunStatus = new TunSessionStatus("tsubasa0", false, "off", TunIpv6Status.Disabled, 1380, "raw-ip-udp", "udp", true, "203.0.113.1:443", true);
         tun.RaiseChanged();
         Assert.Equal(string.Format(loc[LocKeys.SettingsCaptureTunStatus], "tsubasa0", loc[LocKeys.SettingsCaptureTunIpv6Disabled], 1380), settings.TunStatusText);
 
         tun.TunStatus = null;
         tun.RaiseChanged();
         Assert.False(settings.HasTunStatus);
+        Assert.Equal(string.Empty, settings.TunStatusDetailText);
+        Assert.False(settings.HasTunStatusDetail);
+        Assert.Equal(string.Empty, settings.TunPacketCountersText);
         await service.DisposeAsync();
     }
 
@@ -644,7 +653,6 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
             Assert.Equal("1380", settings.MtuText);
             Assert.Equal("tsubasa7", settings.InterfaceName);
             Assert.Equal("C:/Apps/wintun.dll", settings.WintunDllPath);
-            Assert.Equal(OperatingSystem.IsWindows(), settings.CreateWintunAdapter);
             settings.MtuText = " 1300 ";
             settings.InterfaceName = " tsubasa9 ";
             settings.WintunDllPath = "  ";
@@ -671,14 +679,14 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         var (service, _, _, _, _, store) = Create();
         var loc = new LocalizationService();
         using var settings = new SettingsViewModel(loc, new InMemoryPreferences(), null, service, AppInfo.Unknown);
-        settings.MtuText = "575";
+        settings.MtuText = "1279";
         Assert.False(await settings.SaveCaptureOptionsAsync());
         Assert.False(settings.CaptureSaved);
         Assert.True(settings.HasCaptureError);
         Assert.Contains("MTU", settings.CaptureErrorText);
-        Assert.Equal(1400, store.Load().Mtu);
+        Assert.Equal(1380, store.Load().Mtu);
 
-        settings.MtuText = "1400";
+        settings.MtuText = "1380";
         settings.InterfaceName = "bad name";
         Assert.False(await settings.SaveCaptureOptionsAsync());
         Assert.True(settings.HasCaptureError);
@@ -881,7 +889,7 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         Assert.True(condition(), "Timed out waiting for: " + what);
     }
 
-    private const string ReadyEvent = "{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"tsubasa0\",\"ipv6\":true,\"ipv6Mode\":\"auto\",\"mtu\":1420,\"l3\":true,\"server\":\"127.0.0.1:443\"}";
+    private const string ReadyEvent = "{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"tsubasa0\",\"ipv6\":true,\"ipv6Mode\":\"auto\",\"ipv6Status\":\"active\",\"mtu\":1380,\"l3\":true,\"backend\":\"raw-ip-udp\",\"transport\":\"udp\",\"postQuantum\":true,\"server\":\"203.0.113.1:443\"}";
 
     private static async Task EmitReadyAsync(RecordingEngineHost host)
     {
@@ -894,21 +902,25 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
     {
         var cli = TestCli;
         IReadOnlyList<string> full = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json",
-            new CapturePreferences { Mtu = 1380, InterfaceName = "tsubasa7", CreateWintunAdapter = true, WintunDllPath = "C:/Apps/wintun.dll" }, OSPlatform.Windows);
-        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof", "--create-adapter", "--mtu", "1380", "--interface", "tsubasa7", "--wintun-dll", "C:/Apps/wintun.dll" }, full);
+            new CapturePreferences { Mtu = 1380, InterfaceName = "tsubasa7", WintunDllPath = "C:/Apps/wintun.dll" }, OSPlatform.Windows);
+        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof", "--interface", "tsubasa7", "--wintun-dll", "C:/Apps/wintun.dll" }, full);
+        Assert.DoesNotContain("--mtu", full);
+        Assert.DoesNotContain("--create-adapter", full);
+        IReadOnlyList<string> customMtu = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { Mtu = 1300 }, OSPlatform.Windows);
+        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof", "--mtu", "1300" }, customMtu);
         foreach (string removed in RemovedNormalTunArguments) Assert.DoesNotContain(removed, full);
 
-        IReadOnlyList<string> windowsMinimal = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { CreateWintunAdapter = true }, OSPlatform.Windows);
-        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof", "--create-adapter" }, windowsMinimal);
+        string[] minimal = { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof" };
+        IReadOnlyList<string> windowsMinimal = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences(), OSPlatform.Windows);
+        Assert.Equal(minimal, windowsMinimal);
 
-        IReadOnlyList<string> existingAdapter = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { CreateWintunAdapter = false }, OSPlatform.Windows);
-        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof" }, existingAdapter);
-
-        IReadOnlyList<string> linux = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { CreateWintunAdapter = true, WintunDllPath = "C:/wintun.dll" }, OSPlatform.Linux);
-        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof" }, linux);
+        IReadOnlyList<string> linux = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { WintunDllPath = "C:/wintun.dll" }, OSPlatform.Linux);
+        Assert.Equal(minimal, linux);
+        Assert.DoesNotContain("--create-adapter", linux);
 
         IReadOnlyList<string> defaults = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", CapturePreferences.Default, CapturePreferences.CurrentPlatform);
-        Assert.Equal(OperatingSystem.IsWindows(), defaults.Contains("--create-adapter"));
+        Assert.Equal(minimal, defaults);
+        Assert.DoesNotContain("--create-adapter", defaults);
         foreach (string removed in RemovedNormalTunArguments) Assert.DoesNotContain(removed, defaults);
     }
 
@@ -938,7 +950,8 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
     [Fact]
     public void BuildArguments_RejectsInvalidPreferences()
     {
-        Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", new CapturePreferences { Mtu = 575 }, OSPlatform.Linux));
+        Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", new CapturePreferences { Mtu = 1279 }, OSPlatform.Linux));
+        Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", new CapturePreferences { Mtu = 1381 }, OSPlatform.Linux));
         Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", new CapturePreferences { InterfaceName = "bad name" }, OSPlatform.Linux));
     }
 
@@ -978,9 +991,15 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         TunSessionStatus? status = service.TunStatus;
         Assert.NotNull(status);
         Assert.Equal("tsubasa0", status!.InterfaceName);
-        Assert.True(status.Ipv6Negotiated);
+        Assert.True(status.Ipv6Active);
+        Assert.Equal(TunIpv6Status.Active, status.Ipv6Status);
         Assert.Equal("auto", status.Ipv6Mode);
-        Assert.Equal(1420, status.Mtu);
+        Assert.Equal(1380, status.Mtu);
+        Assert.Equal("raw-ip-udp", status.Backend);
+        Assert.Equal("udp", status.Transport);
+        Assert.True(status.PostQuantum);
+        Assert.Equal("203.0.113.1:443", status.Server);
+        Assert.True(status.IsLayer3);
 
         ClientEngineStartInfo start = host.LastStart!;
         Assert.Equal(Path.GetFullPath(FakeCliPath), Path.GetFullPath(start.FileName));
@@ -989,7 +1008,7 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         Assert.Equal(start.ProfilePath, start.Arguments[2]);
         Assert.Contains("--control", start.Arguments);
         Assert.Contains("--stop-on-stdin-eof", start.Arguments);
-        Assert.Equal(OperatingSystem.IsWindows(), start.Arguments.Contains("--create-adapter"));
+        Assert.DoesNotContain("--create-adapter", start.Arguments);
         foreach (string removed in RemovedNormalTunArguments) Assert.DoesNotContain(removed, start.Arguments);
         string passwordVariable = start.PasswordEnvironmentVariable;
         Assert.False(string.IsNullOrWhiteSpace(passwordVariable));
@@ -998,14 +1017,18 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         Assert.True(File.Exists(start.ProfilePath));
         Assert.StartsWith(Path.Combine(_dir.Path, "tun-temp"), start.ProfilePath);
 
-        host.Process!.Emit("{\"v\":1,\"event\":\"stats\",\"timestampMs\":1,\"activeConnections\":0,\"totalConnections\":0,\"bytesUp\":1024,\"bytesDown\":2048,\"packetsUp\":4,\"packetsDown\":8,\"localDrops\":0}");
-        await WaitUntilAsync(() => service.Snapshot.Lifecycle == ClientLifecycleState.Running && service.Snapshot.BytesDown == 2048, "stats mapping");
+        host.Process!.Emit("{\"v\":1,\"event\":\"stats\",\"timestampMs\":1,\"activeConnections\":0,\"totalConnections\":0,\"bytesUp\":1024,\"bytesDown\":2048,\"packetsUp\":40,\"packetsDown\":80,\"ipv6BlockedPackets\":3,\"droppedPackets\":2}");
+        await WaitUntilAsync(() => service.Snapshot.Lifecycle == ClientLifecycleState.Running && service.Snapshot.BytesDown == 2048 && service.TunStatus?.PacketsDown == 80, "stats mapping");
         ClientSessionSnapshot stats = service.Snapshot;
         Assert.Equal(0, stats.ActiveConnections);
         Assert.Equal(0, stats.TotalConnections);
         Assert.Equal(1024, stats.BytesUp);
         Assert.Equal(2048, stats.BytesDown);
         Assert.True(stats.IsProtected);
+        Assert.Equal(40, service.TunStatus!.PacketsUp);
+        Assert.Equal(80, service.TunStatus.PacketsDown);
+        Assert.Equal(3, service.TunStatus.Ipv6BlockedPackets);
+        Assert.Equal(2, service.TunStatus.DroppedPackets);
 
         ClientSessionSnapshot stopped = await service.StopAsync();
         Assert.Equal(ClientConnectionState.Disconnected, stopped.State);
@@ -1021,21 +1044,24 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Start_ReportsNotOfferedIpv6AndDeniedMode()
+    public async Task Start_ReportsBlockedIpv6FromGatewayProbeFailure()
     {
         var (service, host) = Create();
         await service.StartAsync(Profile);
         await WaitUntilAsync(() => host.Process is not null, "engine process launch");
-        host.Process!.Emit("{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"tsubasa0\",\"ipv6\":false,\"ipv6Mode\":\"auto\",\"mtu\":1380,\"l3\":true,\"server\":\"127.0.0.1:443\"}");
+        host.Process!.Emit("{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"tsubasa0\",\"ipv6\":false,\"ipv6Mode\":\"auto\",\"ipv6Status\":\"blocked\",\"mtu\":1280,\"l3\":true,\"backend\":\"raw-ip-udp\",\"transport\":\"udp\",\"postQuantum\":true,\"server\":\"203.0.113.1:443\"}");
         await WaitUntilAsync(() => service.Snapshot.State == ClientConnectionState.Connected, "ready event mapping");
 
         TunSessionStatus? status = service.TunStatus;
         Assert.NotNull(status);
-        Assert.False(status!.Ipv6Negotiated);
+        Assert.False(status!.Ipv6Active);
+        Assert.Equal(TunIpv6Status.Blocked, status.Ipv6Status);
         Assert.Equal("auto", status.Ipv6Mode);
-        Assert.Equal(1380, status.Mtu);
+        Assert.Equal(1280, status.Mtu);
+        Assert.True(status.IsLayer3);
         Assert.True(service.Snapshot.IsProtected);
-        Assert.Contains(service.Logs, entry => entry.Message.Contains("not offered by the server", StringComparison.Ordinal));
+        Assert.Contains(service.Logs, entry => entry.Message.Contains("blocked locally to prevent leaks", StringComparison.Ordinal));
+        Assert.DoesNotContain(service.Logs, entry => entry.Message.Contains("negotiat", StringComparison.OrdinalIgnoreCase));
 
         await service.StopAsync();
         Assert.Null(service.TunStatus);
@@ -1043,7 +1069,36 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Start_ReadyWithoutNegotiatedFields_UsesSafeDefaults()
+    public async Task Start_ReportsDisabledIpv6()
+    {
+        var (service, host) = Create();
+        await service.StartAsync(Profile);
+        await WaitUntilAsync(() => host.Process is not null, "engine process launch");
+        host.Process!.Emit("{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"tsubasa0\",\"ipv6\":false,\"ipv6Mode\":\"off\",\"ipv6Status\":\"disabled\",\"mtu\":1380,\"l3\":true}");
+        await WaitUntilAsync(() => service.Snapshot.State == ClientConnectionState.Connected, "disabled ready mapping");
+        Assert.Equal(TunIpv6Status.Disabled, service.TunStatus!.Ipv6Status);
+        Assert.False(service.TunStatus.Ipv6Active);
+        Assert.Equal("off", service.TunStatus.Ipv6Mode);
+        await service.StopAsync();
+        await service.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Start_ContradictoryActiveIpv6Status_FallsBackToBlocked()
+    {
+        var (service, host) = Create();
+        await service.StartAsync(Profile);
+        await WaitUntilAsync(() => host.Process is not null, "engine process launch");
+        host.Process!.Emit("{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"tsubasa0\",\"ipv6\":false,\"ipv6Mode\":\"auto\",\"ipv6Status\":\"active\",\"mtu\":1380}");
+        await WaitUntilAsync(() => service.Snapshot.State == ClientConnectionState.Connected && service.TunStatus is not null, "contradictory ready mapping");
+        Assert.False(service.TunStatus!.Ipv6Active);
+        Assert.Equal(TunIpv6Status.Blocked, service.TunStatus.Ipv6Status);
+        await service.StopAsync();
+        await service.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Start_ReadyWithoutRawIpFields_UsesSafeDefaults()
     {
         var (service, host) = Create(preferences: new CapturePreferences());
         await service.StartAsync(Profile);
@@ -1054,9 +1109,15 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         TunSessionStatus? status = service.TunStatus;
         Assert.NotNull(status);
         Assert.Equal(TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform), status!.InterfaceName);
-        Assert.False(status.Ipv6Negotiated);
+        Assert.False(status.Ipv6Active);
+        Assert.Equal(TunIpv6Status.Blocked, status.Ipv6Status);
         Assert.Equal("auto", status.Ipv6Mode);
-        Assert.Equal(1400, status.Mtu);
+        Assert.Equal(1380, status.Mtu);
+        Assert.Equal(string.Empty, status.Backend);
+        Assert.Equal(string.Empty, status.Transport);
+        Assert.False(status.PostQuantum);
+        Assert.False(status.IsLayer3);
+        Assert.Equal(0, status.PacketsUp);
         await service.StopAsync();
         await service.DisposeAsync();
     }
@@ -1066,26 +1127,24 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
     {
         var prefs = new CapturePreferences
         {
-            Mtu = 1380,
+            Mtu = 1300,
             InterfaceName = "tsubasa7",
-            CreateWintunAdapter = true,
             WintunDllPath = "C:/Apps/wintun.dll",
         };
         var (service, host) = Create(preferences: prefs);
         await service.StartAsync(Profile);
         await EmitReadyAsync(host);
         ClientEngineStartInfo start = host.LastStart!;
-        Assert.Equal("1380", start.Arguments[start.Arguments.ToList().IndexOf("--mtu") + 1]);
+        Assert.Equal("1300", start.Arguments[start.Arguments.ToList().IndexOf("--mtu") + 1]);
         Assert.Equal("tsubasa7", start.Arguments[start.Arguments.ToList().IndexOf("--interface") + 1]);
+        Assert.DoesNotContain("--create-adapter", start.Arguments);
         if (OperatingSystem.IsWindows())
         {
-            Assert.Contains("--create-adapter", start.Arguments);
             Assert.Equal("C:/Apps/wintun.dll", start.Arguments[start.Arguments.ToList().IndexOf("--wintun-dll") + 1]);
         }
         else
         {
-            // The saved Windows-only options are never passed to the CLI on other hosts.
-            Assert.DoesNotContain("--create-adapter", start.Arguments);
+            // The saved Windows-only wintun.dll path is never passed to the CLI on other hosts.
             Assert.DoesNotContain("--wintun-dll", start.Arguments);
         }
         foreach (string removed in RemovedNormalTunArguments) Assert.DoesNotContain(removed, start.Arguments);

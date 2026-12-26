@@ -39,7 +39,6 @@ public sealed class CapturePlatformTests
         var stored = new CapturePreferences
         {
             Mode = ClientCaptureMode.Tun,
-            CreateWintunAdapter = true,
             Mtu = 1380,
             InterfaceName = "utun7",
             WintunDllPath = "  /opt/wintun.dll  ",
@@ -52,10 +51,8 @@ public sealed class CapturePlatformTests
         Assert.Equal(1380, mac.Mtu);
         Assert.Equal("utun7", mac.InterfaceName);
         Assert.Equal("/opt/wintun.dll", mac.WintunDllPath);
-        Assert.False(mac.CreateWintunAdapter);
         Assert.Equal(ClientCaptureMode.Tun, linux.Mode);
         Assert.Equal(1380, linux.Mtu);
-        Assert.False(linux.CreateWintunAdapter);
     }
 
     [Fact]

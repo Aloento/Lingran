@@ -138,7 +138,6 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         if (_captureControl is not null)
         {
             CapturePreferences capture = _captureControl.Preferences;
-            _createWintunAdapter = capture.CreateWintunAdapter;
             _mtuText = (capture.Mtu is >= TunOptionValidation.MinimumMtu and <= TunOptionValidation.MaximumMtu
                 ? capture.Mtu : TunOptionValidation.DefaultMtu).ToString(CultureInfo.InvariantCulture);
             _interfaceName = string.IsNullOrWhiteSpace(capture.InterfaceName) ? TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform) : capture.InterfaceName;
@@ -260,7 +259,6 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
     private string? _captureError;
     private string? _elevationError;
     private bool _captureSaved;
-    private bool _createWintunAdapter;
     private string _mtuText = TunOptionValidation.DefaultMtu.ToString(CultureInfo.InvariantCulture);
     private string _interfaceName = TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform);
     private string _wintunDllPath = string.Empty;
@@ -349,42 +347,62 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
     public string CaptureAdvancedToggleLabel => _loc[_isCaptureAdvancedOpen ? LocKeys.SettingsCaptureAdvancedHide : LocKeys.SettingsCaptureAdvancedShow];
     public string CaptureAdvancedHint => _loc[LocKeys.SettingsCaptureAdvancedHint];
 
-    /// <summary>Whether the running Layer 3 session reported negotiated interface facts.</summary>
+    /// <summary>Whether the running raw-IP session reported its interface and data-plane facts.</summary>
     public bool HasTunStatus => (_captureControl as ITunSessionStatusSource)?.TunStatus is not null;
 
-    /// <summary>Interface, negotiated IPv6 outcome and MTU of the active Layer 3 session.</summary>
+    /// <summary>Interface, IPv6 outcome (gateway probe or local leak block) and MTU of the active session.</summary>
     public string TunStatusText
     {
         get
         {
             TunSessionStatus? status = (_captureControl as ITunSessionStatusSource)?.TunStatus;
             if (status is null) return string.Empty;
-            string ipv6 = _loc[status.Ipv6Negotiated
-                ? LocKeys.SettingsCaptureTunIpv6Negotiated
-                : string.Equals(status.Ipv6Mode, "auto", StringComparison.Ordinal)
-                    ? LocKeys.SettingsCaptureTunIpv6NotOffered
-                    : LocKeys.SettingsCaptureTunIpv6Disabled];
+            string ipv6 = _loc[status.Ipv6Status switch
+            {
+                TunIpv6Status.Active => LocKeys.SettingsCaptureTunIpv6Active,
+                TunIpv6Status.Disabled => LocKeys.SettingsCaptureTunIpv6Disabled,
+                _ => LocKeys.SettingsCaptureTunIpv6Blocked,
+            }];
             return string.Format(CultureInfo.CurrentCulture, _loc[LocKeys.SettingsCaptureTunStatus], status.InterfaceName, ipv6, status.Mtu);
         }
     }
 
-    public bool IsWindowsHost => OperatingSystem.IsWindows();
-    public bool IsWintunAdapterOptionAvailable => IsTunAvailable && OperatingSystem.IsWindows();
-
-    public bool CreateWintunAdapter
+    /// <summary>Backend, carrier transport, post-quantum marker and server endpoint reported by the host.</summary>
+    public string TunStatusDetailText
     {
-        get => _createWintunAdapter;
-        set
+        get
         {
-            if (_createWintunAdapter == value) return;
-            _createWintunAdapter = value;
-            _captureSaved = false;
-            RaisePropertyChanged();
-            RaisePropertyChanged(nameof(CaptureSaved));
+            TunSessionStatus? status = (_captureControl as ITunSessionStatusSource)?.TunStatus;
+            if (status is null) return string.Empty;
+            var parts = new List<string>();
+            if (status.Backend.Length > 0)
+                parts.Add(string.Format(CultureInfo.CurrentCulture, _loc[LocKeys.SettingsCaptureTunBackendLabel], status.Backend));
+            if (status.Transport.Length > 0)
+                parts.Add(string.Format(CultureInfo.CurrentCulture, _loc[LocKeys.SettingsCaptureTunTransportLabel], status.Transport));
+            if (status.PostQuantum) parts.Add(_loc[LocKeys.SettingsCaptureTunPostQuantum]);
+            if (status.Server.Length > 0)
+                parts.Add(string.Format(CultureInfo.CurrentCulture, _loc[LocKeys.SettingsCaptureTunServerLabel], status.Server));
+            return string.Join(" · ", parts);
         }
     }
 
-    /// <summary>Interface MTU draft; the server may negotiate a smaller value during the handshake.</summary>
+    public bool HasTunStatusDetail => TunStatusDetailText.Length > 0;
+
+    /// <summary>Packet counters from the latest stats event of the active raw-IP session.</summary>
+    public string TunPacketCountersText
+    {
+        get
+        {
+            TunSessionStatus? status = (_captureControl as ITunSessionStatusSource)?.TunStatus;
+            if (status is null) return string.Empty;
+            return string.Format(CultureInfo.CurrentCulture, _loc[LocKeys.SettingsCaptureTunCounters],
+                status.PacketsUp, status.PacketsDown, status.Ipv6BlockedPackets, status.DroppedPackets);
+        }
+    }
+
+    public bool IsWindowsHost => OperatingSystem.IsWindows();
+
+    /// <summary>Interface MTU draft in 1280..1380 (automatic IPv6 probing); the host reports the applied value.</summary>
     public string MtuText { get => _mtuText; set => SetCaptureField(ref _mtuText, value ?? string.Empty); }
     public string InterfaceName { get => _interfaceName; set => SetCaptureField(ref _interfaceName, value ?? string.Empty); }
     public string WintunDllPath { get => _wintunDllPath; set => SetCaptureField(ref _wintunDllPath, value ?? string.Empty); }
@@ -495,7 +513,6 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
         {
             CapturePreferences next = _captureControl.Preferences with
             {
-                CreateWintunAdapter = _createWintunAdapter,
                 Mtu = TunOptionValidation.ParseMtu(_mtuText),
                 InterfaceName = _interfaceName.Trim(),
                 WintunDllPath = _wintunDllPath.Trim(),
@@ -520,7 +537,6 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             // platform-specific interface name) without marking the form dirty. Read the persisted
             // copy: the service may have applied the legacy macOS tsubasa0 -> utun migration.
             CapturePreferences persisted = _captureControl.Preferences;
-            _createWintunAdapter = persisted.CreateWintunAdapter;
             _mtuText = persisted.Mtu.ToString(CultureInfo.InvariantCulture);
             _interfaceName = persisted.InterfaceName;
             _wintunDllPath = persisted.WintunDllPath;

@@ -544,7 +544,7 @@ public sealed class CaptureModeSessionRevisionTests
             return snapshot;
         };
         CapturePreferences before = service.Preferences;
-        CapturePreferences next = before with { Mtu = before.Mtu == 1400 ? 1380 : 1400, InterfaceName = "tsubasa9" };
+        CapturePreferences next = before with { Mtu = before.Mtu == 1380 ? 1280 : 1380, InterfaceName = "tsubasa9" };
 
         Task<ClientSessionSnapshot> startTask = service.StartAsync(ClientProfile.Basic);
         await startEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));

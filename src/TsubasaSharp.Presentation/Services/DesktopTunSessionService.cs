@@ -15,7 +15,7 @@ public sealed class DesktopTunSessionOptions
     /// <summary>Overrides <see cref="ClientSessionOptions.EngineHost"/> when set.</summary>
     public IClientEngineHost? EngineHost { get; init; }
 
-    /// <summary>Current capture preferences; read at every launch. Defaults to TUN on supported desktop platforms; IPv6 is negotiated automatically.</summary>
+    /// <summary>Current capture preferences; read at every launch. Defaults to TUN on supported desktop platforms; IPv6 is probed automatically with local leak blocking.</summary>
     public Func<CapturePreferences>? PreferencesProvider { get; init; }
 
     /// <summary>Privilege probe. It fails closed (not elevated) when omitted.</summary>
@@ -38,15 +38,15 @@ public sealed class DesktopTunSessionOptions
 }
 
 /// <summary>
-/// Desktop TUN session backend. It launches the same <c>tsubasa-sharp tun</c> command the CLI exposes, with
-/// <c>--control</c>, so GUI and CLI share the single Layer 3 VPN data plane, the server-negotiated IPv6 and MTU
-/// policy, and the OS state restoration path. The child inherits elevation from this process: callers must
-/// ensure the GUI runs elevated. While stopped, the snapshot reports TUN capture inactive; once the child
-/// reports ready (OS routes applied after the handshake), capture is active for all traffic roles and the
-/// session becomes protected only while fresh stats evidence exists. IPv6 is negotiated automatically: the
-/// host enables it when the server grants it and otherwise blocks IPv6 locally to prevent leaks. Connections
-/// and bytes are aggregate L3 data-plane counters. Passwords are handed only through the child environment
-/// and never appear in arguments or logs.
+/// Desktop TUN session backend. It launches the latest raw-IP <c>tsubasa-sharp tun</c> command the CLI exposes,
+/// with <c>--control</c>, so GUI and CLI share the single Layer 3 VPN data plane and the OS state restoration
+/// path. The child inherits elevation from this process: callers must ensure the GUI runs elevated. While
+/// stopped, the snapshot reports TUN capture inactive; once the child reports ready (adapter, routes and DNS
+/// applied), capture is active for all traffic roles and the session becomes protected only while fresh stats
+/// evidence exists. The host probes IPv6 automatically: when its gateway-local probe fails IPv6 is blocked
+/// with local leak-block routes and the ready event reports ipv6Status=blocked. Connections, bytes and packet
+/// counters are aggregate data-plane statistics. Passwords are handed only through the child environment and
+/// never appear in arguments or logs.
 /// </summary>
 public sealed class DesktopTunSessionService : IClientSessionService, ITunSessionStatusSource, IAsyncDisposable
 {
@@ -141,7 +141,7 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
                 CaptureRoles = SystemProxyEndpointRole.All,
                 Health = ClientSessionHealth.Unknown,
                 SessionGeneration = generation,
-            }, $"Starting Layer 3 TUN engine for profile '{profile.Name}' (IPv6 negotiated automatically).");
+            }, $"Starting Layer 3 TUN engine for profile '{profile.Name}' (IPv6 probed automatically).");
 
             string? directory = null;
             IClientEngineProcess? process = null;
@@ -247,10 +247,10 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
 
     /// <summary>
     /// Builds the literal <c>tun --control</c> argument list shared by the GUI launch path. The command is
-    /// always the Layer 3 VPN: only interface options are forwarded and IPv6 stays on the CLI's automatic
-    /// negotiation path. <paramref name="platform"/> defaults to the current desktop OS. On Windows,
-    /// <see cref="CapturePreferences.CreateWintunAdapter"/> forwards <c>--create-adapter</c>; the CLI
-    /// resolves the bundled wintun.dll next to itself unless a path is configured separately.
+    /// always the latest raw-IP Layer 3 VPN: only interface options the command accepts are forwarded and
+    /// IPv6 stays on its automatic probe/leak-block path. <paramref name="platform"/> defaults to the current
+    /// desktop OS. The command always creates and removes its own adapter on Windows, so no adapter-creation
+    /// switch exists; the CLI resolves the bundled wintun.dll next to itself unless a path is configured.
     /// </summary>
     public static IReadOnlyList<string> BuildArguments(
         ClientCliExecutable executable,
@@ -271,10 +271,9 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         arguments.Add("--control");
         // ProcessClientEngineHost closes stdin to ask the child to stop before it escalates to a kill.
         arguments.Add("--stop-on-stdin-eof");
-        // TUN is always the single Layer 3 VPN. IPv6 is negotiated automatically, so no --ipv6 flag is
-        // sent (the CLI never sees an explicit off or require). DNS policy also comes from the server
-        // handshake; no capture DNS or routing options are forwarded.
-        if (targetPlatform == OSPlatform.Windows && normalized.CreateWintunAdapter) arguments.Add("--create-adapter");
+        // TUN is always the single raw-IP Layer 3 VPN. IPv6 is probed automatically, so no --ipv6 flag is
+        // sent (the CLI never sees an explicit off or require). DNS and routing policy are applied by the
+        // host itself; no capture DNS, routing or adapter-creation options exist in the current CLI.
         if (normalized.Mtu != TunOptionValidation.DefaultMtu)
         {
             arguments.Add("--mtu");
@@ -460,14 +459,28 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         {
             return;
         }
-        string interfaceName = ReadString(root, "interface") ?? TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform);
-        // ready.ipv6 is the NEGOTIATED result: true only when the server granted IPv6. When the server
-        // does not offer it, the host installs a local IPv6 leak block and reports false here.
+        string interfaceName = ReadString(root, "interface") is { Length: > 0 } reportedInterface
+            ? reportedInterface
+            : TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform);
+        // ready.ipv6 is the host's own outcome: true only after its gateway-local ICMPv6 echo probe
+        // succeeded. Otherwise the latest host rolls IPv6 back and installs local leak-block routes.
         bool ipv6 = root.TryGetProperty("ipv6", out JsonElement ipv6Element) && ipv6Element.ValueKind == JsonValueKind.True;
-        string ipv6Mode = ReadString(root, "ipv6Mode") is { Length: > 0 } mode ? mode : "auto";
+        string ipv6Mode = ReadString(root, "ipv6Mode") is { Length: > 0 } mode ? mode.ToLowerInvariant() : "auto";
+        TunIpv6Status ipv6Status = ReadIpv6Status(root) ?? (ipv6
+            ? TunIpv6Status.Active
+            : string.Equals(ipv6Mode, "off", StringComparison.Ordinal) ? TunIpv6Status.Disabled : TunIpv6Status.Blocked);
+        // An explicit "active" status is only credible together with the host's ipv6 boolean; a
+        // contradictory report falls back to leak-block reporting instead of claiming IPv6 works.
+        if (ipv6Status == TunIpv6Status.Active && !ipv6) ipv6Status = TunIpv6Status.Blocked;
+        bool ipv6Active = ipv6Status == TunIpv6Status.Active;
         int mtu = TryReadNonNegative(root, "mtu", out long reportedMtu) && reportedMtu is >= TunOptionValidation.MinimumMtu and <= TunOptionValidation.MaximumMtu
             ? (int)reportedMtu
             : TunOptionValidation.DefaultMtu;
+        string backend = ReadString(root, "backend") ?? string.Empty;
+        string transport = ReadString(root, "transport") ?? string.Empty;
+        bool postQuantum = root.TryGetProperty("postQuantum", out JsonElement postQuantumElement) && postQuantumElement.ValueKind == JsonValueKind.True;
+        string server = ReadString(root, "server") ?? string.Empty;
+        bool layer3 = root.TryGetProperty("l3", out JsonElement layer3Element) && layer3Element.ValueKind == JsonValueKind.True;
         bool changed = false;
         lock (_stateLock)
         {
@@ -488,18 +501,30 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
                 CaptureError = null,
                 ErrorMessage = null,
             };
-            _tunStatus = new TunSessionStatus(interfaceName, ipv6, ipv6Mode, mtu);
-            string ipv6Text = ipv6
-                ? "IPv6 enabled (negotiated with the server)"
-                : string.Equals(ipv6Mode, "off", StringComparison.Ordinal)
-                    ? "IPv6 disabled"
-                    : "IPv6 not offered by the server; blocked locally to prevent leaks";
+            _tunStatus = new TunSessionStatus(interfaceName, ipv6Active, ipv6Mode, ipv6Status, mtu, backend, transport, postQuantum, server, layer3);
+            string ipv6Text = ipv6Status switch
+            {
+                TunIpv6Status.Active => "IPv6 active inside the tunnel (gateway probe succeeded)",
+                TunIpv6Status.Disabled => "IPv6 disabled; blocked locally",
+                _ => "IPv6 blocked locally to prevent leaks (gateway probe did not confirm IPv6)",
+            };
+            string backendText = backend.Length > 0 ? backend : "unknown backend";
+            string transportText = transport.Length > 0 ? transport : "unknown transport";
+            string serverText = server.Length > 0 ? server : "unknown server";
             AppendLogLocked(ClientSessionLogLevel.Info,
-                $"Layer 3 VPN is active on TUN interface '{interfaceName}' ({ipv6Text}, MTU {mtu.ToString(CultureInfo.InvariantCulture)}).");
+                $"Layer 3 VPN is active on TUN interface '{interfaceName}' via {backendText}/{transportText} (post-quantum: {(postQuantum ? "yes" : "no")}, server: {serverText}, {ipv6Text}, MTU {mtu.ToString(CultureInfo.InvariantCulture)}).");
             changed = true;
         }
         if (changed) RaiseChanged();
     }
+
+    private static TunIpv6Status? ReadIpv6Status(JsonElement root) => ReadString(root, "ipv6Status")?.ToLowerInvariant() switch
+    {
+        "active" => TunIpv6Status.Active,
+        "blocked" => TunIpv6Status.Blocked,
+        "disabled" => TunIpv6Status.Disabled,
+        _ => null,
+    };
 
     private void HandleStats(EngineRun run, JsonElement root)
     {
@@ -507,6 +532,15 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
             !TryReadNonNegative(root, "totalConnections", out long total) ||
             !TryReadNonNegative(root, "bytesUp", out long bytesUp) ||
             !TryReadNonNegative(root, "bytesDown", out long bytesDown))
+        {
+            return;
+        }
+        // Latest stats events also carry TUN packet counters. They are optional for a tolerant reader
+        // (earlier events omitted them) but must be non-negative whenever they are present.
+        if (!TryReadOptionalNonNegative(root, "packetsUp", out long packetsUp) ||
+            !TryReadOptionalNonNegative(root, "packetsDown", out long packetsDown) ||
+            !TryReadOptionalNonNegative(root, "ipv6BlockedPackets", out long ipv6BlockedPackets) ||
+            !TryReadOptionalNonNegative(root, "droppedPackets", out long droppedPackets))
         {
             return;
         }
@@ -530,6 +564,13 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
                 CaptureState = ClientCaptureState.Active,
                 CaptureRoles = SystemProxyEndpointRole.All,
                 CaptureError = null,
+            };
+            _tunStatus = _tunStatus is null ? null : _tunStatus with
+            {
+                PacketsUp = packetsUp,
+                PacketsDown = packetsDown,
+                Ipv6BlockedPackets = ipv6BlockedPackets,
+                DroppedPackets = droppedPackets,
             };
             changed = true;
         }
@@ -809,6 +850,17 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         {
             return false;
         }
+        value = parsed;
+        return true;
+    }
+
+    // Missing optional counters read as zero; a present counter of the wrong type or negative value
+    // makes the whole stats event malformed so stale or optimistic numbers are never published.
+    private static bool TryReadOptionalNonNegative(JsonElement root, string name, out long value)
+    {
+        value = 0;
+        if (!root.TryGetProperty(name, out JsonElement element)) return true;
+        if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt64(out long parsed) || parsed < 0) return false;
         value = parsed;
         return true;
     }

@@ -184,7 +184,6 @@ public sealed class CapturePreferenceTrustTests : IDisposable
     }
 
     [Theory]
-    [InlineData("{\"version\":1,\"mode\":\"systemProxy\",\"createWintunAdapter\":null}")]
     [InlineData("{\"version\":1,\"mode\":\"systemProxy\",\"mtu\":\"1400\"}")]
     [InlineData("{\"version\":1,\"mode\":\"systemProxy\",\"mtu\":1400.5}")]
     [InlineData("{\"version\":1,\"mode\":\"systemProxy\",\"interfaceName\":true}")]
@@ -214,7 +213,7 @@ public sealed class CapturePreferenceTrustTests : IDisposable
     [Fact]
     public void LegacyFields_AreIgnored_AndDefaultsRoundTrip()
     {
-        const string stored = "{\"version\":1,\"mode\":\"tun\",\"dotPort\":null,\"rulesPath\":123,\"dnsProtocol\":\"doh\",\"dnsBootstrap\":true}";
+        const string stored = "{\"version\":1,\"mode\":\"tun\",\"createWintunAdapter\":true,\"dotPort\":null,\"rulesPath\":123,\"dnsProtocol\":\"doh\",\"dnsBootstrap\":true}";
         Assert.Equal(CapturePreferences.Default, CapturePreferencesJson.TryDeserialize(stored));
         CapturePreferences roundTrip = CapturePreferencesJson.TryDeserialize(CapturePreferencesJson.Serialize(CapturePreferences.Default))!;
         Assert.Equal(CapturePreferences.Default, roundTrip);

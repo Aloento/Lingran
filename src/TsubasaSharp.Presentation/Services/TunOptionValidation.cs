@@ -5,15 +5,20 @@ namespace TsubasaSharp.Presentation;
 
 /// <summary>
 /// Validation and normalization helpers for the desktop Layer 3 TUN interface options persisted in
-/// <see cref="CapturePreferences"/>. They mirror the input rules the TUN command applies so that invalid
-/// values are reported while editing instead of failing a later start. IPv6, DNS and routing policy are
-/// negotiated with the server and have no client-side settings.
+/// <see cref="CapturePreferences"/>. They mirror the input rules of the latest raw-IP <c>tun</c> command so
+/// that invalid values are reported while editing instead of failing a later start. The GUI always lets the
+/// command probe IPv6 automatically (which also installs local leak-block routes when IPv6 is unavailable);
+/// the command requires an MTU of at least 1280 in that mode and caps it at 1380. IPv6, DNS and routing
+/// policy are automatic and have no client-side settings.
 /// </summary>
 public static class TunOptionValidation
 {
-    public const int MinimumMtu = 576;
-    public const int MaximumMtu = 65535;
-    public const int DefaultMtu = 1400;
+    /// <summary>Lowest MTU accepted while IPv6 is probed automatically (the GUI never asks for IPv6 off).</summary>
+    public const int MinimumMtu = 1280;
+    /// <summary>Upper bound enforced by the latest raw-IP tunnel host.</summary>
+    public const int MaximumMtu = 1380;
+    /// <summary>Default MTU of the latest raw-IP tunnel host.</summary>
+    public const int DefaultMtu = 1380;
     public const string DefaultInterfaceName = "tsubasa0";
     public const string DefaultMacInterfaceName = "utun";
 
