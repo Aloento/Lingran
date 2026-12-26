@@ -635,6 +635,45 @@ public sealed partial class CliServerProductTests
         => FakeTcpDatagramCarrier.ConnectAsync(endpoint, psk,
             new FakeTcpDatagramCarrierOptions { DialTimeout = TimeSpan.FromSeconds(8) }, cancellationToken).AsTask();
 
+    [Fact]
+    public async Task Gateway_WildcardUdpListener_AcceptsIpv4AndIpv6Clients()
+    {
+        int port = GetUnusedUdpPort();
+        ServerConfigFile config = ServerConfigFile.Create(
+            "wildcard-gateway-test", LatestTestPassword, "127.0.0.1", port,
+            new IPEndPoint(IPAddress.IPv6Any, port));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+        await using var gateway = new LatestLayer3Gateway(config.ListenEndpoint, config, credentials);
+        await gateway.StartAsync(timeout.Token);
+        Assert.Equal(AddressFamily.InterNetworkV6, gateway.LocalEndPoint.AddressFamily);
+        Assert.Equal(port, gateway.LocalEndPoint.Port);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(LatestTestPassword);
+        IPAddress clientV4 = IPAddress.Parse("10.111.222.1");
+        IPAddress clientV6 = IPAddress.Parse("fd74:7375:6261::1");
+        IPAddress gatewayV4 = IPAddress.Parse("10.111.222.2");
+        IPAddress gatewayV6 = IPAddress.Parse("fd74:7375:6261::2");
+        try
+        {
+            IPEndPoint v4Endpoint = new(IPAddress.Loopback, port);
+            await using var v4 = new UdpTransportClient(v4Endpoint,
+                RawClientOptions(psk, config, new InnerPrefix(clientV4, 32)));
+            await v4.StartAsync(timeout.Token);
+            await AssertEchoRoundTripAsync(v4, clientV4, gatewayV4, "wildcard-v4", timeout.Token);
+
+            IPEndPoint v6Endpoint = new(IPAddress.IPv6Loopback, port);
+            await using var v6 = new UdpTransportClient(v6Endpoint,
+                RawClientOptions(psk, config, new InnerPrefix(clientV6, 128)));
+            await v6.StartAsync(timeout.Token);
+            await AssertEchoRoundTripAsync(v6, clientV6, gatewayV6, "wildcard-v6", timeout.Token);
+            await WaitUntilCliAsync(() => gateway.ActiveSessionCount == 2, "wildcard IPv4 and IPv6 sessions");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(psk);
+        }
+    }
+
     private static void AssertConfigInvalid(ServerConfigFile config)
     {
         CliOperationException error = Assert.Throws<CliOperationException>(() => config.Validate());
