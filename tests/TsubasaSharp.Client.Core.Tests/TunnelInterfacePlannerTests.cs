@@ -120,6 +120,36 @@ public sealed class TunnelInterfacePlannerTests
     }
 
     [Fact]
+    public void WithoutIpv6_ProjectsReachabilityFailureWhileKeepingCaptureRoutesAndDroppingV6Dns()
+    {
+        var request = Request() with
+        {
+            DnsServers = new[] { IPAddress.Parse("10.9.0.53"), IPAddress.Parse("fd09::53") },
+        };
+        TunnelInterfacePlan enabled = TunnelInterfacePlanner.Create(request);
+
+        TunnelInterfacePlan disabled = TunnelInterfacePlanner.WithoutIpv6(enabled);
+
+        Assert.True(enabled.Ipv6Enabled);
+        Assert.Null(enabled.Ipv6BlockAddress);
+        Assert.False(disabled.Ipv6Enabled);
+        Assert.True(disabled.Ipv6BlockedLocally);
+        Assert.Null(disabled.Ipv6Address);
+        Assert.Equal(new TunnelIpAssignment(TunnelInterfacePlanner.Ipv6BlockAddress, 64), disabled.Ipv6BlockAddress);
+        Assert.Equal(enabled.IncludedRoutes, disabled.IncludedRoutes);
+        Assert.Equal(enabled.ExcludedRoutes, disabled.ExcludedRoutes);
+        Assert.Equal(new[] { IPAddress.Parse("10.9.0.53") }, disabled.DnsServers);
+        Assert.Equal(new[] { TunnelCidr.Parse("10.9.0.2/32") }, disabled.InnerAddresses);
+        ClientTunnelStatus status = disabled.ToClientStatus(default, active: true);
+        Assert.False(status.Ipv6Enabled);
+        Assert.False(status.Ipv6Active);
+        Assert.True(status.Ipv6BlockedLocally);
+        Assert.Null(status.Ipv6Address);
+        Assert.Equal(0, status.Ipv6PrefixLength);
+        Assert.Same(disabled, TunnelInterfacePlanner.WithoutIpv6(disabled));
+    }
+
+    [Fact]
     public void Create_ExplicitRoutesReplaceDefaultsAndIncludeConnectedSubnets()
     {
         var request = Request() with

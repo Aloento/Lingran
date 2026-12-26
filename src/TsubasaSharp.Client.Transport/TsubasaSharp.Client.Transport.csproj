@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Client.Transport</RootNamespace>
+    <AssemblyName>TsubasaSharp.Client.Transport</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.Client.Core/TsubasaSharp.Client.Core.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Transport/TsubasaSharp.Transport.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.Client.Transport.Tests" />
+  </ItemGroup>
+</Project>
+

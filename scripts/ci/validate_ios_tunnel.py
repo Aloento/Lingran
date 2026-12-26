@@ -358,6 +358,14 @@ def check_extension_csproj(checker: Checker, supported_os: str) -> None:
     if core_reference:
         resolved = (checker.path(EXT_DIR) / core_reference[0].attrib["Include"].replace("\\", "/")).resolve()
         checker.check(resolved.is_file(), "extension Client.Core ProjectReference path does not resolve")
+    transport_reference = [
+        item for item in items(csproj, "ProjectReference")
+        if item.attrib.get("Include", "").replace("\\", "/").endswith("TsubasaSharp.Client.Transport/TsubasaSharp.Client.Transport.csproj")
+    ]
+    checker.check(len(transport_reference) == 1, "extension csproj must reference the latest raw-IP adapter")
+    if transport_reference:
+        resolved = (checker.path(EXT_DIR) / transport_reference[0].attrib["Include"].replace("\\", "/")).resolve()
+        checker.check(resolved.is_file(), "extension Client.Transport ProjectReference path does not resolve")
     checker.check(not any("Tun.Runtime" in item.attrib.get("Include", "")
                           for item in items(csproj, "ProjectReference")),
                   "extension csproj must not reference the retired desktop TUN runtime")
@@ -368,7 +376,9 @@ def check_sources(checker: Checker) -> None:
     for token in ("NEPacketTunnelProvider", "StartTunnel(", "StopTunnel(", "SetTunnelNetworkSettingsAsync",
                   "PacketFlow", "CancelTunnel(", "IosTunnelSession.Create(", "IosTunnelSecretStore.TryRead(",
                   "IosTunnelConfiguration.TryParse(", "IosTunnelClientRegistry.ResolveFactory(",
-                  "session.StartAsync(", "session.StartForwarding(", "IosTunnelStatusDefaults.Clear()",
+                  "IosTunnelClientRegistry.RegisterFactoryOnce(", "LatestRawIpTunnelClientFactory",
+                  "session.StartAsync(", "session.StartForwarding(", "session.ProbeIpv6ReachabilityAsync(",
+                  "IosTunnelStatusDefaults.Clear()",
                   "IosTunnelStatusDefaults.Publish(", "RuntimeUnavailable", "Preserve(AllMembers = true)"):
         checker.check(token in provider, "packet tunnel provider is missing " + token)
     checker.check("AddressFamily.InterNetworkV6" in provider,
@@ -377,6 +387,7 @@ def check_sources(checker: Checker) -> None:
     tunnel_session = checker.text(TUNNEL_SESSION)
     for token in ("IRawIpTunnelClient", "IRawIpTunnelClientFactory", "configuration.CreatePlan(",
                   "RawIpTunnelClientOptions.FromPlan(", "factory.Create(", "client.StartAsync(",
+                  "IRawIpTunnelClientIpv6Probe", "ProbeIpv6GatewayAsync(", "_ipv6Forwarding",
                   "NEIPv4Settings", "NEIPv6Settings", "NEIPv4Route", "NEIPv6Route", "Mtu = NSNumber.FromInt32",
                   "plan.Ipv6BlockAddress", "ShouldForward(", "Plan.ToClientStatus(", "_localDrops",
                   "Interlocked."):

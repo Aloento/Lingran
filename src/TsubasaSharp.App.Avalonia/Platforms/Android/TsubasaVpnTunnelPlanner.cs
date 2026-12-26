@@ -66,13 +66,20 @@ internal static class TsubasaVpnTunnelPlanner
     public static bool ShouldForwardPacket(TunnelInterfacePlan plan, ReadOnlySpan<byte> packet)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        return ShouldForwardPacket(plan, packet, plan.Ipv6Enabled);
+    }
+
+    /// <summary>Adds the runtime IPv6 reachability gate to the planner's local drop policy.</summary>
+    public static bool ShouldForwardPacket(TunnelInterfacePlan plan, ReadOnlySpan<byte> packet, bool ipv6Active)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
         if (packet.Length == 0)
             return false;
         int version = packet[0] >> 4;
         if (version == 4)
             return packet.Length >= 20;
         if (version == 6)
-            return plan.Ipv6Enabled && packet.Length >= 40;
+            return plan.Ipv6Enabled && ipv6Active && packet.Length >= 40;
         return false;
     }
 }

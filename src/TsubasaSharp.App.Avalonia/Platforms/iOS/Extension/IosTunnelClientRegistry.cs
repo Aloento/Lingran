@@ -33,6 +33,23 @@ internal static class IosTunnelClientRegistry
         return RegisterFactory(_ => factory);
     }
 
+    /// <summary>
+    /// Installs the extension's built-in factory only while no explicit or earlier production registration
+    /// exists. Disposing the returned registration removes only the registration installed by this call.
+    /// </summary>
+    internal static IDisposable RegisterFactoryOnce(IRawIpTunnelClientFactory factory)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        Func<IosTunnelConfiguration, IRawIpTunnelClientFactory?> provider = _ => factory;
+        lock (Gate)
+        {
+            if (_provider is not null)
+                return NoopRegistration.Instance;
+            _provider = provider;
+            return new Registration(provider);
+        }
+    }
+
     internal static IRawIpTunnelClientFactory? ResolveFactory(IosTunnelConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
@@ -63,6 +80,15 @@ internal static class IosTunnelClientRegistry
         {
             if (Interlocked.Exchange(ref _disposed, 1) == 0)
                 Unregister(_provider);
+        }
+    }
+
+    private sealed class NoopRegistration : IDisposable
+    {
+        internal static readonly NoopRegistration Instance = new();
+
+        public void Dispose()
+        {
         }
     }
 }

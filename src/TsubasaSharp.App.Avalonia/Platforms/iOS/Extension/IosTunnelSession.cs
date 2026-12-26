@@ -46,6 +46,7 @@ internal sealed class IosTunnelSession : IAsyncDisposable
     private NEPacketTunnelNetworkSettings? _settings;
     private IRawIpTunnelClient? _client;
     private TunnelInterfacePlan? _plan;
+    private TunnelInterfacePlan? _effectivePlan;
     private byte[]? _psk;
     private string? _profileId;
     private readonly TaskCompletionSource<bool> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -60,6 +61,8 @@ internal sealed class IosTunnelSession : IAsyncDisposable
     private int _started;
     private int _monitorStarted;
     private int _forwarding;
+    private int _ipv6Forwarding;
+    private int _probeStarted;
     private int _disposed;
 
     private IosTunnelSession()
@@ -73,7 +76,7 @@ internal sealed class IosTunnelSession : IAsyncDisposable
         _profileId ?? throw new InvalidOperationException("The tunnel session is not built.");
 
     internal TunnelInterfacePlan Plan =>
-        _plan ?? throw new InvalidOperationException("The tunnel session is not built.");
+        _effectivePlan ?? throw new InvalidOperationException("The tunnel session is not built.");
 
     /// <summary>Completes when the client session ends or a local packet pump fails.</summary>
     internal Task Completion => _completion.Task;
@@ -135,6 +138,7 @@ internal sealed class IosTunnelSession : IAsyncDisposable
                 throw new IosTunnelSetupException(IosTunnelErrorCodes.DataPlane, "The Layer 3 tunnel client could not be created.");
             }
             session._plan = plan;
+            session._effectivePlan = plan;
             session._client = client;
             session._settings = CreateSettings(plan, relayAddress);
             session._device = new IosPacketTunnelDevice(flow);
@@ -272,6 +276,38 @@ internal sealed class IosTunnelSession : IAsyncDisposable
         _fromTunnelPump = Task.Run(() => RunPumpAsync(token => PumpFromTunnelAsync(device, client, token), cancellationToken));
     }
 
+    /// <summary>
+    /// Holds application IPv6 packets while the latest runtime asks the overlay gateway for a valid echo
+    /// reply. IPv4 keeps flowing during the probe. A timeout keeps IPv6 captured by the installed routes
+    /// but locally dropped and projects that reachability failure into the effective plan and status.
+    /// </summary>
+    internal async Task ProbeIpv6ReachabilityAsync(CancellationToken cancellationToken)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (Volatile.Read(ref _forwarding) == 0)
+            throw new InvalidOperationException("The tunnel packet flow is not being forwarded.");
+        if (Interlocked.Exchange(ref _probeStarted, 1) != 0)
+            return;
+        IRawIpTunnelClient client = _client ?? throw new InvalidOperationException("The tunnel session is not built.");
+        TunnelInterfacePlan plan = _plan ?? throw new InvalidOperationException("The tunnel session is not built.");
+        if (!plan.Ipv6Enabled)
+            return;
+        if (client is not IRawIpTunnelClientIpv6Probe probe)
+        {
+            Volatile.Write(ref _effectivePlan, TunnelInterfacePlanner.WithoutIpv6(plan));
+            return;
+        }
+
+        bool reachable = await probe.ProbeIpv6GatewayAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!client.IsActive || _completion.Task.IsCompleted)
+            throw new IosTunnelSetupException(IosTunnelErrorCodes.DataPlane, "The Layer 3 tunnel data plane stopped during startup.");
+        if (reachable)
+            Volatile.Write(ref _ipv6Forwarding, 1);
+        else
+            Volatile.Write(ref _effectivePlan, TunnelInterfacePlanner.WithoutIpv6(plan));
+    }
+
     private async Task MonitorClientCompletionAsync(IRawIpTunnelClient client)
     {
         try
@@ -314,7 +350,7 @@ internal sealed class IosTunnelSession : IAsyncDisposable
                 _completion.TrySetException(new IOException("The packet tunnel flow ended before the session completed."));
                 return;
             }
-            if (length < 0 || !ShouldForward(plan, buffer.AsSpan(0, length)))
+            if (length < 0 || !ShouldForward(plan, buffer.AsSpan(0, length), Volatile.Read(ref _ipv6Forwarding) == 1))
             {
                 Interlocked.Increment(ref _localDrops);
                 continue;
@@ -347,7 +383,7 @@ internal sealed class IosTunnelSession : IAsyncDisposable
                 _completion.TrySetException(new IOException("The raw-IP tunnel client returned an invalid packet length."));
                 return;
             }
-            if (!ShouldForward(plan, buffer.AsSpan(0, length)))
+            if (!ShouldForward(plan, buffer.AsSpan(0, length), Volatile.Read(ref _ipv6Forwarding) == 1))
             {
                 Interlocked.Increment(ref _localDrops);
                 continue;
@@ -359,14 +395,14 @@ internal sealed class IosTunnelSession : IAsyncDisposable
         }
     }
 
-    private static bool ShouldForward(TunnelInterfacePlan plan, ReadOnlySpan<byte> packet)
+    private static bool ShouldForward(TunnelInterfacePlan plan, ReadOnlySpan<byte> packet, bool ipv6Active)
     {
         if (packet.IsEmpty)
             return false;
         return (packet[0] >> 4) switch
         {
             4 => packet.Length >= 20,
-            6 => plan.Ipv6Enabled && packet.Length >= 40,
+            6 => plan.Ipv6Enabled && ipv6Active && packet.Length >= 40,
             _ => false,
         };
     }
@@ -377,6 +413,7 @@ internal sealed class IosTunnelSession : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         Interlocked.Exchange(ref _forwarding, 0);
+        Volatile.Write(ref _ipv6Forwarding, 0);
         try { _pumpCancellation.Cancel(); } catch (ObjectDisposedException) { }
 
         IRawIpTunnelClient? client = _client;

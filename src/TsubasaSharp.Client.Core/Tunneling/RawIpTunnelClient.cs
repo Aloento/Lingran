@@ -128,3 +128,27 @@ public interface IRawIpTunnelClientFactory
     /// <summary>Creates a session that is not started until <see cref="IRawIpTunnelClient.StartAsync"/> is called.</summary>
     IRawIpTunnelClient Create(RawIpTunnelClientOptions options);
 }
+
+/// <summary>
+/// Optional latest-only capability for deciding whether IPv6 can be used after a session is established.
+/// The wire session has no server acceptance bit, so reachability is checked by a gateway-local ICMPv6
+/// echo exchange through the authenticated session. Applications must not claim IPv6 is negotiated before
+/// <see cref="ProbeIpv6GatewayAsync"/> observes a valid echo reply.
+/// </summary>
+public interface IRawIpTunnelClientIpv6Probe
+{
+    /// <summary>Host prefixes usable for application traffic under the current reachability state.</summary>
+    IReadOnlyList<TunnelCidr> EffectiveInnerAddresses { get; }
+
+    /// <summary>Session options projected from <see cref="EffectiveInnerAddresses"/> and the other unchanged inputs.</summary>
+    RawIpTunnelClientOptions EffectiveOptions { get; }
+
+    /// <summary>
+    /// Sends standard unfragmented ICMPv6 echo requests from this client's configured IPv6 inner host address
+    /// and returns true only after a checksum-valid echo reply from the gateway with a matching identifier,
+    /// sequence and nonce. A null gateway or timeout selects the implementation's overlay defaults. The probe
+    /// observes transport datagrams before they reach the application receive queue and never consumes that queue.
+    /// While a probe is pending and after a timeout, application IPv6 packets are dropped locally; IPv4 is unaffected.
+    /// </summary>
+    ValueTask<bool> ProbeIpv6GatewayAsync(IPAddress? gateway = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default);
+}

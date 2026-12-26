@@ -152,6 +152,8 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
 {
     private readonly TsubasaVpnEngineContext _context;
     private readonly TunnelInterfacePlan _plan;
+    private TunnelInterfacePlan _effectivePlan;
+    private int _ipv6Forwarding;
     private IRawIpTunnelClient? _client;
     private byte[]? _psk;
     private TsubasaVpnAndroidTunDevice? _device;
@@ -172,11 +174,13 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _plan = plan ?? throw new ArgumentNullException(nameof(plan));
+        _effectivePlan = plan;
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _psk = psk ?? throw new ArgumentNullException(nameof(psk));
     }
 
-    public TunnelInterfacePlan Plan => _plan;
+    /// <summary>The local plan, with IPv6 removed once gateway reachability probing fails.</summary>
+    public TunnelInterfacePlan Plan => Volatile.Read(ref _effectivePlan);
 
     public bool IsReady => Volatile.Read(ref _ready) == 1 && Volatile.Read(ref _disposed) == 0;
 
@@ -188,7 +192,12 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
             if (client is null)
                 return null;
             bool active = IsReady && client.IsActive;
-            return _plan.ToClientStatus(CurrentCounters(), active);
+            // The installed interface captures IPv6 provisionally, but the status must not claim IPv6
+            // is offered until a valid gateway echo reply has opened the forwarding gate.
+            TunnelInterfacePlan plan = Volatile.Read(ref _effectivePlan);
+            if (plan.Ipv6Enabled && Volatile.Read(ref _ipv6Forwarding) == 0)
+                plan = TunnelInterfacePlanner.WithoutIpv6(plan);
+            return plan.ToClientStatus(CurrentCounters(), active);
         }
     }
 
@@ -227,6 +236,18 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
             _clientPump = Task.Run(() => PumpClientToDeviceAsync(device, client, token), CancellationToken.None);
             _statusPump = Task.Run(() => PublishStatusAsync(token), CancellationToken.None);
             cancellationToken.ThrowIfCancellationRequested();
+            // The adapter holds application IPv6 packets while its echo probe runs. Keep the same
+            // fail-closed gate here, including for a runtime that predates the reachability probe.
+            bool ipv6Reachable = false;
+            if (_plan.Ipv6Enabled && client is IRawIpTunnelClientIpv6Probe probe)
+            {
+                ipv6Reachable = await probe.ProbeIpv6GatewayAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!client.IsActive || client.Completion.IsCompleted)
+                    throw new IOException("The native raw-IP tunnel session stopped during IPv6 reachability probing.");
+            }
+            Volatile.Write(ref _effectivePlan, ipv6Reachable ? _plan : TunnelInterfacePlanner.WithoutIpv6(_plan));
+            Volatile.Write(ref _ipv6Forwarding, ipv6Reachable ? 1 : 0);
             Volatile.Write(ref _ready, 1);
             if (TunnelStatus is { } status)
                 _context.ReportTunnelStatus(status);
@@ -235,6 +256,8 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
         catch
         {
             Volatile.Write(ref _ready, 0);
+            Volatile.Write(ref _ipv6Forwarding, 0);
+            Volatile.Write(ref _effectivePlan, TunnelInterfacePlanner.WithoutIpv6(_plan));
             try
             {
                 readDescriptor?.Close();
@@ -258,6 +281,7 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         Volatile.Write(ref _ready, 0);
+        Volatile.Write(ref _ipv6Forwarding, 0);
         try
         {
             // Run async shutdown on a free thread so a UI-thread caller cannot deadlock on captured context.
@@ -294,7 +318,7 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
                     continue;
                 }
                 ReadOnlyMemory<byte> packet = buffer.AsMemory(0, count);
-                if (!TsubasaVpnTunnelPlanner.ShouldForwardPacket(_plan, packet.Span))
+                if (!TsubasaVpnTunnelPlanner.ShouldForwardPacket(_plan, packet.Span, Volatile.Read(ref _ipv6Forwarding) == 1))
                 {
                     Interlocked.Increment(ref _localDrops);
                     continue;
@@ -331,7 +355,7 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
                     return;
                 }
                 ReadOnlyMemory<byte> packet = buffer.AsMemory(0, count);
-                if (!TsubasaVpnTunnelPlanner.ShouldForwardPacket(_plan, packet.Span))
+                if (!TsubasaVpnTunnelPlanner.ShouldForwardPacket(_plan, packet.Span, Volatile.Read(ref _ipv6Forwarding) == 1))
                 {
                     Interlocked.Increment(ref _localDrops);
                     continue;
@@ -380,12 +404,14 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
 
     private void ReportUnexpectedStop()
     {
+        Volatile.Write(ref _ipv6Forwarding, 0);
         if (Volatile.Read(ref _disposed) == 0)
             _context.ReportFault();
     }
 
     private async Task DisposeCoreAsync()
     {
+        Volatile.Write(ref _ipv6Forwarding, 0);
         CancellationTokenSource? cancellation = Interlocked.Exchange(ref _pumpCancellation, null);
         if (cancellation is not null)
         {
