@@ -455,4 +455,114 @@ public sealed class CongestionControlTests
         Assert.Equal(TimeSpan.Zero, b.Estimator.MinRtt);
         Assert.False(b.Estimator.View().HaveReport);
     }
+
+    [Fact]
+    public void Rate_CarefulResume_WaitsForAFullWindowAndJumpsOnlyWithinTheRememberedRoundTrip()
+    {
+        static CongestionRateSample CleanSample(DateTime time) => new(200_000, 0, 1200, false, Ms(40), Ms(40), TimeSpan.Zero, time, false);
+        var now = BaseTime;
+        var wrongPath = new CongestionRateController(Mss, new Random(1));
+        wrongPath.ObserveAck(now, CleanSample(now), 0);
+        Assert.Equal(Ms(40), wrongPath.MinRtt);
+        wrongPath.StartResume(new CongestionResumeHint(500_000, Ms(10), 0, 0, false));
+        Assert.Equal(CongestionResumeState.Reconnaissance, wrongPath.ResumeState);
+        wrongPath.CheckResume(now + Ms(1), wrongPath.InitialWindow);
+        Assert.Equal(CongestionResumeState.Reconnaissance, wrongPath.ResumeState);
+        wrongPath.CheckResume(now + Ms(2), wrongPath.InitialWindow + 1);
+        Assert.Equal(CongestionResumeState.Done, wrongPath.ResumeState);
+        Assert.Contains("differ", wrongPath.ResumeOutcome);
+        Assert.Equal(CongestionRateMode.Startup, wrongPath.Mode);
+        Assert.NotEqual(4, wrongPath.SendPhase(false));
+
+        var correct = new CongestionRateController(Mss, new Random(2));
+        correct.ObserveAck(now, CleanSample(now), 0);
+        correct.StartResume(new CongestionResumeHint(500_000, Ms(40), 0.01, 0.01, false));
+        correct.CheckResume(now + Ms(1), correct.InitialWindow + 1);
+        Assert.Equal(CongestionResumeState.Unvalidated, correct.ResumeState);
+        Assert.Equal("jumped", correct.ResumeOutcome);
+        Assert.InRange(correct.Bandwidth, 250_000, 250_001);
+        var jumped = correct.Snapshot(Ms(40));
+        Assert.Equal(CongestionRateMode.Startup, jumped.Mode);
+        Assert.Equal(1.0, jumped.PacingGain);
+        Assert.Equal(4, correct.SendPhase(false));
+
+        correct.NoteResumeSend(1200);
+        correct.CheckResume(now + Ms(50), 0);
+        Assert.Equal(CongestionResumeState.Validating, correct.ResumeState);
+        correct.NoteResumeFate(1200, 0);
+        Assert.Equal(CongestionResumeState.Done, correct.ResumeState);
+        Assert.Equal("validated", correct.ResumeOutcome);
+        Assert.Equal(CongestionRateMode.Startup, correct.Mode);
+        Assert.Equal(CongestionRateController.StartupGain, correct.Snapshot(Ms(40)).PacingGain);
+        Assert.NotEqual(4, correct.SendPhase(false));
+    }
+
+    [Fact]
+    public void Rate_CarefulResume_RetreatsOnExcessLossOrQueueAndOutage()
+    {
+        static CongestionRateController Jumped(out DateTime now)
+        {
+            now = BaseTime;
+            var rate = new CongestionRateController(Mss, new Random(3));
+            rate.ObserveAck(now, new CongestionRateSample(200_000, 0, 1200, false, Ms(40), Ms(40), TimeSpan.Zero, now, false), 0);
+            rate.StartResume(new CongestionResumeHint(500_000, Ms(40), 0, 0, false));
+            rate.CheckResume(now + Ms(1), rate.InitialWindow + 1);
+            rate.NoteResumeSend(1200);
+            return rate;
+        }
+
+        var lossy = Jumped(out DateTime at);
+        lossy.CheckResume(at + Ms(50), 0);
+        Assert.Equal(CongestionResumeState.Validating, lossy.ResumeState);
+        lossy.NoteResumeFate(1000, 200);
+        Assert.Equal(CongestionResumeState.Done, lossy.ResumeState);
+        Assert.Equal("retreated", lossy.ResumeOutcome);
+        Assert.Equal(CongestionRateMode.Startup, lossy.Mode);
+        Assert.Equal(CongestionRateController.StartupGain, lossy.Snapshot(Ms(40)).PacingGain);
+        Assert.InRange(lossy.Bandwidth, 10_000, 20_000);
+
+        var queued = Jumped(out at);
+        queued.CheckResume(at + Ms(50), 0);
+        queued.NoteResumeRtt(Ms(80));
+        queued.NoteResumeFate(1200, 0);
+        Assert.Equal(CongestionResumeState.Done, queued.ResumeState);
+        Assert.Equal("retreated", queued.ResumeOutcome);
+
+        var silent = Jumped(out at);
+        silent.AbandonResumeOnOutage();
+        Assert.Equal(CongestionResumeState.Done, silent.ResumeState);
+        Assert.Equal("retreated", silent.ResumeOutcome);
+        Assert.Equal(CongestionRateController.StartupGain, silent.Snapshot(Ms(40)).PacingGain);
+    }
+
+    [Fact]
+    public void Estimator_RetainsAResumeHint_ThenValidatesAnUnvalidatedRoundFromReports()
+    {
+        var first = new SimPath(new Random(7));
+        first.Flow(1, 80, 1000, TimeSpan.Zero, Ms(10), Ms(25), _ => Ms(25));
+        Assert.True(first.Estimator.TryRetainResume(out CongestionResumeHint hint));
+        Assert.True(hint.Bandwidth > 0);
+        Assert.Equal(Ms(50), hint.MinRtt);
+        Assert.False(hint.More);
+
+        var next = new SimPath(new Random(8));
+        next.Estimator.Resume(hint);
+        next.Send(1, 1200, TimeSpan.Zero);
+        next.Ack(1, Ms(25), TimeSpan.Zero, Ms(25));
+        Assert.False(next.Estimator.Offer(next.Estimator.InitialWindow + 1, next.Base + Ms(50)));
+        CongestionView view = next.Estimator.View();
+        Assert.Equal(CongestionResumeState.Unvalidated, view.Rate.ResumeState);
+        Assert.Equal("jumped", view.Rate.ResumeOutcome);
+        Assert.Equal(1.0, view.Rate.PacingGain);
+
+        next.Send(2, 1200, Ms(50));
+        next.Ack(2, Ms(25), TimeSpan.Zero, Ms(25));
+        Assert.Equal(CongestionResumeState.Unvalidated, next.Estimator.View().Rate.ResumeState);
+        next.Estimator.Offer(1, next.Base + Ms(100));
+        view = next.Estimator.View();
+        Assert.Equal(CongestionResumeState.Done, view.Rate.ResumeState);
+        Assert.Equal("validated", view.Rate.ResumeOutcome);
+        Assert.Equal(CongestionRateMode.Startup, view.Rate.Mode);
+        Assert.Equal(CongestionRateController.StartupGain, view.Rate.PacingGain);
+    }
 }

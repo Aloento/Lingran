@@ -168,6 +168,7 @@ internal sealed class CongestionEstimator
                 _wentAt = at;
             }
             if (still) phase = 3;
+            if (phase == 4) _rate.NoteResumeSend(wireBytes);
             bool pushed = still || (_told && _limitedUntil == 0 && !idle && _rate.SendPhase(false) > 1);
             SentTag tag = _currentTag;
             if (_retag || idle || tag.N == 0 || tag.Limited != limited || tag.Pushed != pushed || tag.Phase != phase)
@@ -417,7 +418,7 @@ internal sealed class CongestionEstimator
         SendInfo previousSend = default;
         bool haveTold = _haveLast && TryGetSent(_last.Counter, out previousSend);
         if (haveTold) told = previousSend.At + TimeSpan.FromTicks((long)_last.HoldMicros * 10) + _rttVar;
-        double[] phaseBytes = new double[4];
+        double[] phaseBytes = new double[5];
         for (ulong n = from + 1; n <= to; n++)
         {
             ulong ctr = unchecked(baseCounter + n);
@@ -444,7 +445,9 @@ internal sealed class CongestionEstimator
         for (int phase = 0; phase < phaseBytes.Length; phase++)
         {
             double delivered = phaseBytes[phase] * share;
-            _rate.ObserveFate((byte)phase, delivered, phaseBytes[phase] - delivered);
+            double lostShare = phaseBytes[phase] - delivered;
+            _rate.ObserveFate((byte)phase, delivered, lostShare);
+            if (phase == 4) _rate.NoteResumeFate(delivered, lostShare);
         }
         return own;
     }
@@ -525,12 +528,15 @@ internal sealed class CongestionEstimator
     {
         lock (_gate)
         {
+            _changes++;
             _told = true;
             int inflight = (int)Math.Min(int.MaxValue, _sum - _ackSum);
             if (waitingBytes < 0)
             {
                 TimeSpan srtt = _srtt > TimeSpan.Zero ? _srtt : TimeSpan.FromMilliseconds(300);
                 bool held = _heldAt != default && now - _heldAt < srtt;
+                if (held) _rate.CheckResume(now, _rate.InitialWindow + 1);
+                else if (_rate.ResumeState == CongestionResumeState.Unvalidated) _rate.CheckResume(now, 0);
                 bool queued = _rate.MinRtt > TimeSpan.Zero && _queue > TimeSpan.FromSeconds(_rate.MinRtt.TotalSeconds * 0.25) + TimeSpan.FromMilliseconds(2);
                 if (held || queued || _rate.MinRtt == TimeSpan.Zero) _limitedUntil = 0;
                 else _limitedUntil = Math.Max(_limitedUntil, _last.Bytes + (ulong)Math.Max(0, inflight) + 1);
@@ -538,6 +544,7 @@ internal sealed class CongestionEstimator
             else
             {
                 ulong waiting = (ulong)Math.Max(0, waitingBytes);
+                _rate.CheckResume(now, waitingBytes);
                 double bw = _rate.Bandwidth;
                 if ((bw > 0 && (ulong)Math.Max(0, inflight) + waiting < (ulong)Math.Max(0, _rate.Bdp)) ||
                     (bw <= 0 && waiting < (ulong)_mss && inflight < _rate.Cwnd))
@@ -553,8 +560,38 @@ internal sealed class CongestionEstimator
     {
         lock (_gate)
         {
+            _changes++;
             _heldAt = now;
             _limitedUntil = 0;
+        }
+    }
+
+    /// <summary>Returns what this path measured so a later session can resume carefully, if bandwidth and a round trip are known.</summary>
+    public bool TryRetainResume(out CongestionResumeHint hint)
+    {
+        lock (_gate)
+        {
+            double bandwidth = _rate.Bandwidth;
+            TimeSpan minRtt = _rate.LeastRtt;
+            if (bandwidth <= 0 || minRtt <= TimeSpan.Zero)
+            {
+                hint = default;
+                return false;
+            }
+            hint = new CongestionResumeHint(
+                bandwidth, minRtt, _rate.FateRuns > 0 ? _rate.LossDown : 0,
+                FractionLost(_lossSent, _lossRecv), !_rate.Filled);
+            return true;
+        }
+    }
+
+    /// <summary>Seeds careful resume from an earlier session's measurement; only a new controller without a prior hint accepts it.</summary>
+    public void Resume(CongestionResumeHint hint)
+    {
+        lock (_gate)
+        {
+            _changes++;
+            _rate.StartResume(hint);
         }
     }
 
@@ -562,6 +599,7 @@ internal sealed class CongestionEstimator
     {
         lock (_gate)
         {
+            _changes++;
             int inflight = (int)Math.Min(int.MaxValue, _sum - _ackSum);
             _limitedUntil = _last.Bytes + (ulong)Math.Max(0, inflight) + 1;
         }
@@ -569,18 +607,27 @@ internal sealed class CongestionEstimator
 
     public void Gap(TimeSpan duration)
     {
-        lock (_gate) _rate.Gap(duration);
+        lock (_gate)
+        {
+            _changes++;
+            _rate.Gap(duration);
+        }
     }
 
     public void Still(DateTime until)
     {
-        lock (_gate) _rate.Still(until);
+        lock (_gate)
+        {
+            _changes++;
+            _rate.Still(until);
+        }
     }
 
     public void Seed(TimeSpan rtt)
     {
         lock (_gate)
         {
+            _changes++;
             if (_srtt != TimeSpan.Zero) return;
             _srtt = rtt;
             _rttVar = rtt / 2;
@@ -596,6 +643,7 @@ internal sealed class CongestionEstimator
             _first = false;
             _retag = true;
             _changes++;
+            _rate.AbandonResumeOnOutage();
         }
     }
 
