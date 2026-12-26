@@ -168,6 +168,7 @@ internal sealed class SessionPaths
         state.Enabled = false;
         state.OperatorDisabled = true;
         state.ProbeOutstanding = false;
+        _wanted.Remove(path);
         return true;
     }
 
@@ -201,6 +202,7 @@ internal sealed class SessionPaths
 
     public void MarkWant(byte path)
     {
+        if ((uint)path >= PacketLayer.MaxPaths || !_states[path].Enabled) return;
         if (!_wanted.Contains(path)) _wanted.Add(path);
     }
 
@@ -216,7 +218,9 @@ internal sealed class SessionPaths
 
     public List<byte> TakeWanted()
     {
-        var result = new List<byte>(_wanted);
+        var result = new List<byte>(_wanted.Count);
+        foreach (byte path in _wanted)
+            if (_states[path].Enabled) result.Add(path);
         _wanted.Clear();
         return result;
     }

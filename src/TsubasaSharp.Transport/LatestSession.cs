@@ -963,12 +963,18 @@ internal sealed class LatestSession : IDisposable
         var fields = new List<byte>(FieldCodec.ReportLength + 2);
         FieldCodec.Append(fields, FieldTags.Report, value);
         byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fields.ToArray());
-        ulong number = _layer.NextSendNumber(1, path);
-        byte[] wire = _layer.Seal(1, joined, path);
+        // The report describes the requested path, but an operator-preferred path pins the
+        // outgoing carrier too. A queued answer must not escape on an otherwise pinned or
+        // disabled data path.
+        byte wirePath = path;
+        if (_paths.PreferredPath is byte preferred && _paths[preferred].Enabled && !_paths[preferred].Dead)
+            wirePath = preferred;
+        ulong number = _layer.NextSendNumber(1, wirePath);
+        byte[] wire = _layer.Seal(1, joined, wirePath);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
         Counters.Inc(ref _counters.PathReportsSent);
-        _paths.NoteSent(path, number, wire.Length, now, rotate: false);
+        _paths.NoteSent(wirePath, number, wire.Length, now, rotate: false);
         _paths.NoteReportSent(path, now);
         _sink!.Add(wire);
         _lastSendAt = now;
