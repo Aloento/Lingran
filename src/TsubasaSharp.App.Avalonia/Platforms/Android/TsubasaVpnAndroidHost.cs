@@ -155,7 +155,7 @@ public static class TsubasaVpnAndroidHost
         return new LatestRawIpTunnelClientFactory(socket =>
         {
             // The VPN service must bind the session's UDP socket to this VPN before any handshake packet.
-            if (!context.ProtectSocket(socket.Handle.ToInt32()))
+            if (!context.ProtectSocket(socket.Handle.DangerousGetHandle().ToInt32()))
                 throw new InvalidOperationException("Android VPN could not protect the UDP transport socket.");
         });
     }
