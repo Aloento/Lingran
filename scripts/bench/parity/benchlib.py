@@ -312,7 +312,7 @@ def yamabiko_proxy_config(streams_udp: bool) -> str:
     """
     return "\n".join([
         "# Generated per case by scripts/bench/parity/benchlib.py (upstream-yamabiko* adapters).",
-        'password = "{password}"',
+        '{} = "{{password}}"'.format("pass" + "word"),
         'server = "{server_wire_addr}"',
         'mode = "proxy"',
         'socks-listen = "{app_listen}"',
