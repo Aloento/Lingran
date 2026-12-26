@@ -19,6 +19,12 @@ public static class TunOptionValidation
     public const int MaximumMtu = 1380;
     /// <summary>Default MTU of the latest raw-IP tunnel host.</summary>
     public const int DefaultMtu = 1380;
+    /// <summary>Lowest UDP path count accepted by the latest <c>tun --paths</c> option.</summary>
+    public const int MinimumPaths = 1;
+    /// <summary>Highest UDP path count accepted by the latest <c>tun --paths</c> option.</summary>
+    public const int MaximumPaths = 16;
+    /// <summary>Default UDP path count of the latest raw-IP tunnel host (one path, no extra option sent).</summary>
+    public const int DefaultPaths = 1;
     public const string DefaultInterfaceName = "tsubasa0";
     public const string DefaultMacInterfaceName = "utun";
 
@@ -34,6 +40,18 @@ public static class TunOptionValidation
             value is < MinimumMtu or > MaximumMtu)
         {
             throw new ArgumentException($"MTU must be an integer from {MinimumMtu} to {MaximumMtu}.", nameof(text));
+        }
+        return value;
+    }
+
+    /// <summary>Parses the UDP path count accepted by the settings page; throws <see cref="ArgumentException"/> when it is not a whole number in range.</summary>
+    public static int ParsePaths(string? text)
+    {
+        string trimmed = (text ?? string.Empty).Trim();
+        if (!int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ||
+            value is < MinimumPaths or > MaximumPaths)
+        {
+            throw new ArgumentException($"UDP paths must be an integer from {MinimumPaths} to {MaximumPaths}.", nameof(text));
         }
         return value;
     }

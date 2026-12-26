@@ -20,6 +20,7 @@ public sealed class CapturePreferencesTests : IDisposable
         CapturePreferences loaded = Store.Load();
         Assert.Equal(ClientCaptureMode.Tun, loaded.Mode);
         Assert.Equal(1380, loaded.Mtu);
+        Assert.Equal(1, loaded.Paths);
         Assert.Equal(TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform), loaded.InterfaceName);
         Assert.Equal(string.Empty, loaded.WintunDllPath);
     }
@@ -31,6 +32,7 @@ public sealed class CapturePreferencesTests : IDisposable
         {
             Mode = ClientCaptureMode.SystemProxy,
             Mtu = 1380,
+            Paths = 4,
             InterfaceName = " tsubasa7 ",
             WintunDllPath = "  C:/Apps/wintun.dll  ",
         };
@@ -39,6 +41,7 @@ public sealed class CapturePreferencesTests : IDisposable
         CapturePreferences loaded = new FileCapturePreferencesStore(Path.Combine(_dir.Path, "capture.json")).Load();
         Assert.Equal(ClientCaptureMode.SystemProxy, loaded.Mode);
         Assert.Equal(1380, loaded.Mtu);
+        Assert.Equal(4, loaded.Paths);
         Assert.Equal("tsubasa7", loaded.InterfaceName);
         Assert.Equal("C:/Apps/wintun.dll", loaded.WintunDllPath);
 
@@ -47,6 +50,7 @@ public sealed class CapturePreferencesTests : IDisposable
         Assert.DoesNotContain("\"createWintunAdapter\"", json, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("\"interfaceName\":\"tsubasa7\"", json);
         Assert.Contains("\"wintunDllPath\":\"C:/Apps/wintun.dll\"", json);
+        Assert.Contains("\"paths\":4", json);
         Assert.DoesNotContain("dns", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("rules", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ipv6", json, StringComparison.OrdinalIgnoreCase);
@@ -65,7 +69,30 @@ public sealed class CapturePreferencesTests : IDisposable
         CapturePreferences? plain = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\"}");
         Assert.NotNull(plain);
         Assert.Equal(1380, plain!.Mtu);
+        Assert.Equal(1, plain.Paths);
         Assert.Equal(ClientCaptureMode.Tun, CapturePreferences.DefaultForPlatform(OSPlatform.OSX).NormalizeForPlatform(OSPlatform.Windows).Mode);
+    }
+
+    [Fact]
+    public void Paths_MissingDefaultsToOne_AndOutOfRangeOrWrongTypesFailClosed()
+    {
+        CapturePreferences? missing = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\"}");
+        Assert.NotNull(missing);
+        Assert.Equal(1, missing!.Paths);
+        Assert.Contains("\"paths\":1", CapturePreferencesJson.Serialize(missing));
+
+        CapturePreferences? low = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"paths\":1}");
+        CapturePreferences? high = CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"paths\":16}");
+        Assert.Equal(1, low!.Paths);
+        Assert.Equal(16, high!.Paths);
+
+        foreach (int paths in new[] { 0, 17, -1, 65536 })
+        {
+            Assert.Null(CapturePreferencesJson.TryDeserialize("{\"version\":1,\"mode\":\"tun\",\"paths\":" + paths + "}"));
+            Assert.Throws<ArgumentException>(() => new CapturePreferences { Paths = paths }.Normalize());
+        }
+        foreach (string json in new[] { "{\"version\":1,\"mode\":\"tun\",\"paths\":\"4\"}", "{\"version\":1,\"mode\":\"tun\",\"paths\":1.5}", "{\"version\":1,\"mode\":\"tun\",\"paths\":null}" })
+            Assert.Null(CapturePreferencesJson.TryDeserialize(json));
     }
 
     [Fact]
@@ -211,6 +238,16 @@ public sealed class CapturePreferencesTests : IDisposable
         Assert.Equal(1350, TunOptionValidation.ParseMtu("1350"));
         foreach (string invalid in new[] { "", "abc", "1279", "1381", "1400", "-1400", "1400.0", "+1400" })
             Assert.Throws<ArgumentException>(() => TunOptionValidation.ParseMtu(invalid));
+    }
+
+    [Fact]
+    public void ParsePaths_TrimsAndValidatesWholeNumbersInRange()
+    {
+        Assert.Equal(1, TunOptionValidation.ParsePaths(" 1 "));
+        Assert.Equal(16, TunOptionValidation.ParsePaths("16"));
+        Assert.Equal(4, TunOptionValidation.ParsePaths("4"));
+        foreach (string invalid in new[] { "", "abc", "0", "17", "-1", "4.0", "+4" })
+            Assert.Throws<ArgumentException>(() => TunOptionValidation.ParsePaths(invalid));
     }
 }
 
@@ -518,6 +555,7 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         Assert.Equal(new[] { true, false }, control.Calls);
 
         settings.MtuText = " 1380 ";
+        settings.PathsText = " 4 ";
         settings.InterfaceName = " tsubasa7 ";
         settings.WintunDllPath = " C:/Apps/wintun.dll ";
         Assert.True(await settings.SaveCaptureOptionsAsync());
@@ -525,9 +563,11 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         Assert.False(settings.HasCaptureError);
         CapturePreferences saved = store.Load();
         Assert.Equal(1380, saved.Mtu);
+        Assert.Equal(4, saved.Paths);
         Assert.Equal("tsubasa7", saved.InterfaceName);
         Assert.Equal("C:/Apps/wintun.dll", saved.WintunDllPath);
         Assert.Equal("1380", settings.MtuText);
+        Assert.Equal("4", settings.PathsText);
         Assert.Equal("tsubasa7", settings.InterfaceName);
         await service.DisposeAsync();
     }
@@ -654,12 +694,14 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
             Assert.Equal("tsubasa7", settings.InterfaceName);
             Assert.Equal("C:/Apps/wintun.dll", settings.WintunDllPath);
             settings.MtuText = " 1300 ";
+            settings.PathsText = " 6 ";
             settings.InterfaceName = " tsubasa9 ";
             settings.WintunDllPath = "  ";
             Assert.True(await settings.SaveCaptureOptionsAsync());
             Assert.True(settings.CaptureSaved);
             Assert.False(settings.HasCaptureError);
             Assert.Equal("1300", settings.MtuText);
+            Assert.Equal("6", settings.PathsText);
             Assert.Equal("tsubasa9", settings.InterfaceName);
             Assert.Equal(string.Empty, settings.WintunDllPath);
         }
@@ -668,6 +710,7 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         var restarted = new CaptureModeSessionService(new FakeSession(), new ProxyControl(), new FakeSession(), store, new Elevation());
         using var reloaded = new SettingsViewModel(new LocalizationService(), new InMemoryPreferences(), null, restarted, AppInfo.Unknown);
         Assert.Equal("1300", reloaded.MtuText);
+        Assert.Equal("6", reloaded.PathsText);
         Assert.Equal("tsubasa9", reloaded.InterfaceName);
         Assert.Equal(string.Empty, reloaded.WintunDllPath);
         await restarted.DisposeAsync();
@@ -687,6 +730,13 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
         Assert.Equal(1380, store.Load().Mtu);
 
         settings.MtuText = "1380";
+        settings.PathsText = "17";
+        Assert.False(await settings.SaveCaptureOptionsAsync());
+        Assert.True(settings.HasCaptureError);
+        Assert.Contains("UDP paths", settings.CaptureErrorText);
+        Assert.Equal(1, store.Load().Paths);
+
+        settings.PathsText = "1";
         settings.InterfaceName = "bad name";
         Assert.False(await settings.SaveCaptureOptionsAsync());
         Assert.True(settings.HasCaptureError);
@@ -922,6 +972,21 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         Assert.Equal(minimal, defaults);
         Assert.DoesNotContain("--create-adapter", defaults);
         foreach (string removed in RemovedNormalTunArguments) Assert.DoesNotContain(removed, defaults);
+    }
+
+    [Fact]
+    public void BuildArguments_ForwardsOnlyNonDefaultUdpPaths()
+    {
+        var cli = TestCli;
+        IReadOnlyList<string> defaultPaths = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", CapturePreferences.Default, OSPlatform.Linux);
+        Assert.DoesNotContain("--paths", defaultPaths);
+        IReadOnlyList<string> paths = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { Paths = 4 }, OSPlatform.Linux);
+        Assert.Equal(new[] { "tun", "--profile", "/tmp/profile.json", "--control", "--stop-on-stdin-eof", "--paths", "4" }, paths);
+        IReadOnlyList<string> maxPaths = DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { Paths = 16 }, OSPlatform.Windows);
+        Assert.Equal("16", maxPaths[maxPaths.ToList().IndexOf("--paths") + 1]);
+        Assert.DoesNotContain("--transport", paths);
+        Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { Paths = 0 }, OSPlatform.Linux));
+        Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(cli, "/tmp/profile.json", new CapturePreferences { Paths = 17 }, OSPlatform.Linux));
     }
 
     [Fact]

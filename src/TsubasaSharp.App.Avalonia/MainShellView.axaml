@@ -769,6 +769,9 @@
                                     <TextBlock Classes="label" Text="{ui:Loc Settings.Capture.Mtu}" />
                                     <TextBox Text="{Binding MtuText, Mode=TwoWay}" PlaceholderText="{ui:Loc Settings.Capture.MtuWatermark}" IsEnabled="{Binding CanChangeCaptureOptions}" AutomationProperties.Name="{ui:Loc Settings.Capture.Mtu}" />
                                     <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Settings.Capture.MtuHint}" />
+                                    <TextBlock Classes="label" Text="{ui:Loc Settings.Capture.Paths}" />
+                                    <TextBox Text="{Binding PathsText, Mode=TwoWay}" PlaceholderText="{ui:Loc Settings.Capture.PathsWatermark}" IsEnabled="{Binding CanChangeCaptureOptions}" AutomationProperties.Name="{ui:Loc Settings.Capture.Paths}" />
+                                    <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Settings.Capture.PathsHint}" />
                                     <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Settings.Capture.Ipv6Hint}" />
                                 </StackPanel>
                                 <StackPanel Spacing="4" IsVisible="{Binding IsWindowsHost}">

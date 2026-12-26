@@ -140,6 +140,8 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             CapturePreferences capture = _captureControl.Preferences;
             _mtuText = (capture.Mtu is >= TunOptionValidation.MinimumMtu and <= TunOptionValidation.MaximumMtu
                 ? capture.Mtu : TunOptionValidation.DefaultMtu).ToString(CultureInfo.InvariantCulture);
+            _pathsText = (capture.Paths is >= TunOptionValidation.MinimumPaths and <= TunOptionValidation.MaximumPaths
+                ? capture.Paths : TunOptionValidation.DefaultPaths).ToString(CultureInfo.InvariantCulture);
             _interfaceName = string.IsNullOrWhiteSpace(capture.InterfaceName) ? TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform) : capture.InterfaceName;
             _wintunDllPath = capture.WintunDllPath ?? string.Empty;
             _isCaptureAdvancedOpen = HasInvalidStoredCapturePreferences;
@@ -260,6 +262,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
     private string? _elevationError;
     private bool _captureSaved;
     private string _mtuText = TunOptionValidation.DefaultMtu.ToString(CultureInfo.InvariantCulture);
+    private string _pathsText = TunOptionValidation.DefaultPaths.ToString(CultureInfo.InvariantCulture);
     private string _interfaceName = TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform);
     private string _wintunDllPath = string.Empty;
     private bool _isCaptureAdvancedOpen;
@@ -404,6 +407,8 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
 
     /// <summary>Interface MTU draft in 1280..1380 (automatic IPv6 probing); the host reports the applied value.</summary>
     public string MtuText { get => _mtuText; set => SetCaptureField(ref _mtuText, value ?? string.Empty); }
+    /// <summary>UDP path-count draft in 1..16; 1 leaves the CLI default untouched.</summary>
+    public string PathsText { get => _pathsText; set => SetCaptureField(ref _pathsText, value ?? string.Empty); }
     public string InterfaceName { get => _interfaceName; set => SetCaptureField(ref _interfaceName, value ?? string.Empty); }
     public string WintunDllPath { get => _wintunDllPath; set => SetCaptureField(ref _wintunDllPath, value ?? string.Empty); }
 
@@ -514,6 +519,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             CapturePreferences next = _captureControl.Preferences with
             {
                 Mtu = TunOptionValidation.ParseMtu(_mtuText),
+                Paths = TunOptionValidation.ParsePaths(_pathsText),
                 InterfaceName = _interfaceName.Trim(),
                 WintunDllPath = _wintunDllPath.Trim(),
             };
@@ -538,6 +544,7 @@ public sealed class SettingsViewModel : ObservableObject, IDisposable
             // copy: the service may have applied the legacy macOS tsubasa0 -> utun migration.
             CapturePreferences persisted = _captureControl.Preferences;
             _mtuText = persisted.Mtu.ToString(CultureInfo.InvariantCulture);
+            _pathsText = persisted.Paths.ToString(CultureInfo.InvariantCulture);
             _interfaceName = persisted.InterfaceName;
             _wintunDllPath = persisted.WintunDllPath;
             _captureSaved = true;

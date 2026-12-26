@@ -12,7 +12,7 @@ namespace TsubasaSharp.Presentation;
 /// local leak-block routes when IPv6 is unavailable. System proxy uses the ordinary proxy with the
 /// OS-supported proxy roles at one loopback mixed listener; none runs the ordinary proxy on loopback without
 /// changing the system configuration. <see cref="ProxyProtocol"/> selects the local listener role where the
-/// capture mode and OS can honour it. The remaining fields only name and size the desktop TUN interface; the
+/// capture mode and OS can honour it. The remaining fields name and size the desktop TUN interface and choose its UDP path count; the
 /// tun command always creates and removes its own adapter on Windows. No credential, token or password is
 /// ever stored here.
 /// </summary>
@@ -35,6 +35,12 @@ public sealed record CapturePreferences
     /// the GUI leaves IPv6 probing enabled. The host reports the MTU it applied in its ready event.
     /// </summary>
     public int Mtu { get; init; } = TunOptionValidation.DefaultMtu;
+
+    /// <summary>
+    /// Number of UDP paths <c>tun</c> should open, passed as <c>--paths</c> when it differs from the host
+    /// default of 1. Must be in <see cref="TunOptionValidation.MinimumPaths"/>..<see cref="TunOptionValidation.MaximumPaths"/>.
+    /// </summary>
+    public int Paths { get; init; } = TunOptionValidation.DefaultPaths;
 
     /// <summary>TUN interface name passed as <c>--interface</c> when it differs from this platform's default (tsubasa0 on Windows/Linux, utun on macOS).</summary>
     public string InterfaceName { get; init; } = TunOptionValidation.DefaultInterfaceNameFor(CurrentPlatform);
@@ -129,6 +135,8 @@ public sealed record CapturePreferences
             throw new ArgumentException("A SOCKS5-only listener cannot back system proxy capture. Choose Mixed or keep the proxy local.", nameof(ProxyProtocol));
         if (Mtu is < TunOptionValidation.MinimumMtu or > TunOptionValidation.MaximumMtu)
             throw new ArgumentException($"MTU must be an integer from {TunOptionValidation.MinimumMtu} to {TunOptionValidation.MaximumMtu}.", nameof(Mtu));
+        if (Paths is < TunOptionValidation.MinimumPaths or > TunOptionValidation.MaximumPaths)
+            throw new ArgumentException($"UDP paths must be an integer from {TunOptionValidation.MinimumPaths} to {TunOptionValidation.MaximumPaths}.", nameof(Paths));
         string interfaceName = (InterfaceName ?? string.Empty).Trim();
         if (!TunOptionValidation.IsValidInterfaceName(interfaceName))
             throw new ArgumentException("Interface name must start with an ASCII letter or digit, contain only ASCII letters, digits, '_', '.' or '-', and be at most 15 characters.", nameof(InterfaceName));
@@ -288,6 +296,7 @@ public static class CapturePreferencesJson
             writer.WriteString("mode", ToToken(normalized.Mode));
             writer.WriteString("proxyProtocol", ClientProxyProtocolRules.ToPreferenceToken(normalized.ProxyProtocol));
             writer.WriteNumber("mtu", normalized.Mtu);
+            writer.WriteNumber("paths", normalized.Paths);
             writer.WriteString("interfaceName", normalized.InterfaceName);
             writer.WriteString("wintunDllPath", normalized.WintunDllPath);
             writer.WriteEndObject();
@@ -300,6 +309,7 @@ public static class CapturePreferencesJson
     /// Unknown properties are ignored; that includes the retired <c>createWintunAdapter</c> switch, which the
     /// latest tun command no longer accepts. A legacy file whose MTU is exactly the old default 1400 is
     /// migrated to the raw-IP host default 1380; any other value outside the current range fails validation.
+    /// A missing <c>paths</c> property defaults to one path; values outside 1..16 fail validation.
     /// </summary>
     public static CapturePreferences? TryDeserialize(string json)
     {
@@ -345,11 +355,13 @@ public static class CapturePreferencesJson
             }
             int mtu = ReadInt32(root, "mtu", TunOptionValidation.DefaultMtu);
             if (mtu == LegacyDefaultMtu) mtu = TunOptionValidation.DefaultMtu;
+            int paths = ReadInt32(root, "paths", TunOptionValidation.DefaultPaths);
             return new CapturePreferences
             {
                 Mode = mode,
                 ProxyProtocol = proxyProtocol,
                 Mtu = mtu,
+                Paths = paths,
                 InterfaceName = ReadString(root, "interfaceName", TunOptionValidation.DefaultInterfaceNameFor(CapturePreferences.CurrentPlatform)),
                 WintunDllPath = ReadString(root, "wintunDllPath", string.Empty),
             }.Normalize();

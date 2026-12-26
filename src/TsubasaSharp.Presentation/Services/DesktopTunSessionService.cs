@@ -279,6 +279,13 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
             arguments.Add("--mtu");
             arguments.Add(normalized.Mtu.ToString(CultureInfo.InvariantCulture));
         }
+        // The CLI opens one UDP path by default. Extra paths are a latest transport option; one path is
+        // implicit so a default configuration never sends an option the host would treat as non-default.
+        if (normalized.Paths != TunOptionValidation.DefaultPaths)
+        {
+            arguments.Add("--paths");
+            arguments.Add(normalized.Paths.ToString(CultureInfo.InvariantCulture));
+        }
         if (!string.Equals(normalized.InterfaceName, TunOptionValidation.DefaultInterfaceNameFor(targetPlatform), StringComparison.Ordinal))
         {
             arguments.Add("--interface");

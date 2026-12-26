@@ -918,6 +918,12 @@ public static class LocKeys
     public const string SettingsCaptureMtuHint = "Settings.Capture.MtuHint";
     /// <summary><c>Settings.Capture.MtuWatermark</c></summary>
     public const string SettingsCaptureMtuWatermark = "Settings.Capture.MtuWatermark";
+    /// <summary><c>Settings.Capture.Paths</c></summary>
+    public const string SettingsCapturePaths = "Settings.Capture.Paths";
+    /// <summary><c>Settings.Capture.PathsHint</c></summary>
+    public const string SettingsCapturePathsHint = "Settings.Capture.PathsHint";
+    /// <summary><c>Settings.Capture.PathsWatermark</c></summary>
+    public const string SettingsCapturePathsWatermark = "Settings.Capture.PathsWatermark";
     /// <summary><c>Settings.Capture.WintunTitle</c></summary>
     public const string SettingsCaptureWintunTitle = "Settings.Capture.WintunTitle";
     /// <summary><c>Settings.Capture.WintunDllPath</c></summary>
