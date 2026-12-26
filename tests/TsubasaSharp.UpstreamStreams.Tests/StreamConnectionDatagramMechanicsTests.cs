@@ -208,4 +208,31 @@ public sealed class StreamConnectionDatagramMechanicsTests
         Assert.Equal((byte)0x11, carried.Frames[0].Encode()[0]); // length-delimited non-last brief repair when riding
         Assert.Equal(datagramPn, connection.LastSentPacketNumber - 1); // no separate repair packet was sent
     }
+
+    [Fact]
+    public async Task DatagramBeforeOpenIsBufferedOnAutoCreatedPeerStreamUntilAccepted()
+    {
+        List<byte[]> sent = new();
+        StreamConnection server = new(new StreamConnectionOptions
+        {
+            IsClient = false,
+        }, packet => sent.Add(packet.ToArray()));
+        ValueTask<StreamChannel> accepted = server.AcceptAsync();
+
+        server.ReceivePacket(StreamPacket.Create(1, 0,
+            new StreamFrame[] { new DatagramFrame(1, new byte[] { 9, 8, 7 }) }).Encode());
+        Assert.False(accepted.IsCompleted);
+        Assert.Equal(1, server.DatagramsReceived);
+        Assert.Equal(0, server.DatagramsOverrun);
+
+        server.ReceivePacket(StreamPacket.Create(2, 1,
+            new StreamFrame[] { new OpenFrame(1, "udp:127.0.0.1:9") }).Encode());
+        StreamChannel remote = await accepted.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1UL, remote.Id);
+        Assert.Equal("udp:127.0.0.1:9", remote.Address);
+        Assert.Equal(1, remote.QueuedDatagramCount);
+        byte[]? datagram = await remote.ReadDatagramAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new byte[] { 9, 8, 7 }, datagram);
+        Assert.Equal(1, server.DatagramsReceived);
+    }
 }
