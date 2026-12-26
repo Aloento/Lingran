@@ -1,8 +1,10 @@
 using System.Net;
+using TsubasaSharp.Telemetry;
+using TsubasaSharp.Telemetry.Management;
 
 namespace TsubasaSharp.Cli;
 
-internal sealed record ServeOptions(string ConfigPath, string StateFile, bool WindowsService = false);
+internal sealed record ServeOptions(string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null);
 
 /// <summary>
 /// Runs the latest raw-IP gateway from a strict v3 server config over UDP, unreliable fake-TCP, or both.
@@ -32,6 +34,8 @@ internal static class ServeCommand
         using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         LatestLayer3Gateway? gateway = null;
+        ManagementHost? controlHost = null;
+        ServeObservability? observability = null;
         try
         {
             try
@@ -61,6 +65,36 @@ internal static class ServeCommand
                 gateway = null;
                 ServiceStateFile.WriteStopped(options.StateFile, config.ListenText);
                 return 0;
+            }
+
+            if (options.ControlAddress is not null)
+            {
+                observability = new ServeObservability(gateway, config, options.ConfigPath);
+                ServeObservability controlState = observability;
+                var state = new ManagementState
+                {
+                    Snapshot = controlState.Snapshot,
+                    Hops = controlState.Hops,
+                    Health = controlState.Health,
+                    Users = controlState.Users,
+                    Flows = controlState.Flows,
+                    ReloadAsync = controlState.ReloadAsync,
+                    Status = controlState.Status,
+                };
+                var router = new ManagementRouter(state);
+                router.MapGet("/v1/status", (_, _) => Task.FromResult(ManagementResponse.Json(200, controlState.StatusJson())));
+                try
+                {
+                    controlHost = ManagementHost.Start(router, new ManagementHostOptions { Address = options.ControlAddress });
+                }
+                catch (Exception ex)
+                {
+                    observability.Dispose();
+                    observability = null;
+                    throw new CliOperationException("E_SERVE_CONTROL_FAILED",
+                        $"the control interface could not be bound ({ex.GetType().Name}): {ex.Message.ReplaceLineEndings(" ")}");
+                }
+                CliLog.Info("serve", $"control listening at {controlHost.Where}");
             }
 
             try
@@ -105,6 +139,10 @@ internal static class ServeCommand
             linked.Cancel();
             await heartbeat.ConfigureAwait(false);
 
+            await DisposeControlBestEffortAsync(controlHost, observability).ConfigureAwait(false);
+            controlHost = null;
+            observability = null;
+
             try
             {
                 await gateway.DisposeAsync().ConfigureAwait(false);
@@ -143,8 +181,24 @@ internal static class ServeCommand
         finally
         {
             linked.Cancel();
+            await DisposeControlBestEffortAsync(controlHost, observability).ConfigureAwait(false);
             if (gateway is not null) await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
         }
+    }
+
+    private static async Task DisposeControlBestEffortAsync(ManagementHost? host, ServeObservability? observability)
+    {
+        if (host is not null)
+        {
+            try
+            {
+                await host.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+        observability?.Dispose();
     }
 
     private static async Task DisposeGatewayBestEffortAsync(LatestLayer3Gateway gateway)
@@ -163,6 +217,7 @@ internal static class ServeCommand
         string? configPath = null;
         string? stateFile = null;
         bool windowsService = false;
+        string? controlAddress = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -191,6 +246,11 @@ internal static class ServeCommand
                     if (windowsService) throw new CommandLineException("--windows-service may be specified only once");
                     windowsService = true;
                     break;
+                case "--control":
+                    if (controlAddress is not null) throw new CommandLineException("--control may be specified only once");
+                    controlAddress = TakeValue();
+                    if (string.IsNullOrWhiteSpace(controlAddress)) throw new CommandLineException("--control requires a non-empty ADDRESS");
+                    break;
                 default:
                     throw new CommandLineException(option.StartsWith('-', StringComparison.Ordinal)
                         ? "unknown option for serve"
@@ -199,12 +259,12 @@ internal static class ServeCommand
         }
 
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
-        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService);
+        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only Layer 3 VPN gateway over authenticated raw-IP sessions. Its configured transport is");
         writer.WriteLine("udp (default), faketcp (the unreliable DatagramTcp raw-TCP-shaped carrier), or auto (both on one port).");
@@ -234,6 +294,16 @@ internal static class ServeCommand
         writer.WriteLine("The console command needs no administrator privileges. --windows-service runs the same gateway under");
         writer.WriteLine("the Windows Service Control Manager and must be launched by the SCM (installed by the server installer).");
         writer.WriteLine("On Linux, the packaged systemd unit invokes the same 'serve --config PATH' form.");
+        writer.WriteLine("");
+        writer.WriteLine("--control ADDRESS serves a local management interface on a loopback endpoint (127.0.0.1:PORT,");
+        writer.WriteLine("[::1]:PORT or localhost:PORT) or unix:PATH. GET /v1/users reports each configured client's live");
+        writer.WriteLine("sessions and raw-IP byte totals, GET /v1/flows lists open server-opened connections (empty for");
+        writer.WriteLine("this raw-IP gateway), GET /v1/status reports gateway counters and measured telemetry, and");
+        writer.WriteLine("POST /v1/reload re-reads the config file to apply password and peer changes live. Unchanged");
+        writer.WriteLine("clients keep sessions and counters; changed or removed clients lose sessions. Other config");
+        writer.WriteLine("settings require a restart. Responses never include passwords or derived keys, and the");
+        writer.WriteLine("interface accepts loopback hosts only. The bound address is logged to serve.log; bind failures");
+        writer.WriteLine("report E_SERVE_CONTROL_FAILED and stop the gateway.");
         writer.WriteLine("");
         writer.WriteLine("State uses schema tsubasa-sharp.service-state v1 at --state-file (default: platform default for status).");
         writer.WriteLine("Running state is written only after all configured listeners are bound, includes pid, processStartTimeUtc and");

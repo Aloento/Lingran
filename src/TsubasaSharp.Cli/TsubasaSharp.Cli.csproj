@@ -24,6 +24,7 @@
     <ProjectReference Include="..\TsubasaSharp.Look\TsubasaSharp.Look.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
     <ProjectReference Include="../TsubasaSharp.DatagramCarrier/TsubasaSharp.DatagramCarrier.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Protocol.Tests" />

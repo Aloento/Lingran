@@ -50,6 +50,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private readonly Dictionary<uint, long> _sessionOrder = new();
     private readonly Dictionary<uint, ServerSessionInfo> _sessionSnapshots = new();
     private readonly Dictionary<IPAddress, uint> _sourceOwners = new();
+    private readonly Dictionary<uint, SessionByteCounters> _sessionBytes = new();
     private long _nextSessionOrder;
     private Task? _worker;
     private int _started;
@@ -126,6 +127,15 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     public Task<Exception> RuntimeFailure => _runtimeFailure.Task;
     public int ActiveSessionCount => _server.ActiveSessionCount;
     public IReadOnlyList<ServerSessionInfo> Sessions => _server.Sessions;
+
+    /// <summary>Replaces the transport keyring in place and returns how many sessions were closed.</summary>
+    internal int UpdatePeerKeyring(TransportPeerKeyring keyring) => _server.UpdatePeerKeyring(keyring);
+
+    /// <summary>Raised after a session snapshot changed, outside the ownership lock.</summary>
+    internal event Action<ServerSessionInfo>? SessionChanged;
+
+    /// <summary>Raised once a session ended, outside the ownership lock, with its raw-IP byte totals.</summary>
+    internal event Action<uint, ulong, ulong>? SessionEnded;
 
     /// <summary>Starts the transport receive loops and the single ordered forwarding worker.</summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -224,19 +234,99 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         {
             if (!_sessionOrder.ContainsKey(session.SessionId)) _sessionOrder.Add(session.SessionId, _nextSessionOrder++);
             _sessionSnapshots[session.SessionId] = session;
+            _sessionBytes.TryAdd(session.SessionId, new SessionByteCounters());
             ReconcileOwnersLocked();
         }
+        RaiseSessionChanged(session);
     }
 
     private void OnSessionClosed(SessionEnded session)
     {
+        ulong fromClient;
+        ulong toClient;
         lock (_ownershipGate)
         {
             _sessionSnapshots.Remove(session.SessionId);
             _sessionOrder.Remove(session.SessionId);
+            if (_sessionBytes.Remove(session.SessionId, out SessionByteCounters? counters))
+            {
+                fromClient = ToUnsigned(counters.FromClient);
+                toClient = ToUnsigned(counters.ToClient);
+            }
+            else
+            {
+                fromClient = 0;
+                toClient = 0;
+            }
             ReconcileOwnersLocked();
         }
+        RaiseSessionEnded(session.SessionId, fromClient, toClient);
     }
+
+    /// <summary>Reads the raw-IP bytes moved for a live session; false when the session is no longer tracked.</summary>
+    internal bool TryReadSessionBytes(uint sessionId, out ulong fromClient, out ulong toClient)
+    {
+        lock (_ownershipGate)
+        {
+            if (_sessionBytes.TryGetValue(sessionId, out SessionByteCounters? counters))
+            {
+                fromClient = ToUnsigned(counters.FromClient);
+                toClient = ToUnsigned(counters.ToClient);
+                return true;
+            }
+        }
+        fromClient = 0;
+        toClient = 0;
+        return false;
+    }
+
+    private void RaiseSessionChanged(ServerSessionInfo session)
+    {
+        Action<ServerSessionInfo>? handlers = SessionChanged;
+        if (handlers is null) return;
+        foreach (Action<ServerSessionInfo> handler in handlers.GetInvocationList())
+        {
+            try { handler(session); }
+            catch (Exception) { }
+        }
+    }
+
+    private void RaiseSessionEnded(uint sessionId, ulong fromClient, ulong toClient)
+    {
+        Action<uint, ulong, ulong>? handlers = SessionEnded;
+        if (handlers is null) return;
+        foreach (Action<uint, ulong, ulong> handler in handlers.GetInvocationList())
+        {
+            try { handler(sessionId, fromClient, toClient); }
+            catch (Exception) { }
+        }
+    }
+
+    private void AddFromClient(uint sessionId, int bytes)
+    {
+        if (bytes <= 0) return;
+        lock (_ownershipGate)
+        {
+            if (_sessionBytes.TryGetValue(sessionId, out SessionByteCounters? counters))
+                counters.FromClient = SaturatingAdd(counters.FromClient, bytes);
+        }
+    }
+
+    private async Task SendToSessionAsync(uint sessionId, ReadOnlyMemory<byte> packet)
+    {
+        await _server.SendAsync(sessionId, packet).ConfigureAwait(false);
+        if (packet.Length <= 0) return;
+        lock (_ownershipGate)
+        {
+            if (_sessionBytes.TryGetValue(sessionId, out SessionByteCounters? counters))
+                counters.ToClient = SaturatingAdd(counters.ToClient, packet.Length);
+        }
+    }
+
+    private static long SaturatingAdd(long value, int bytes) =>
+        value > long.MaxValue - bytes ? long.MaxValue : value + bytes;
+
+    private static ulong ToUnsigned(long value) => value > 0 ? (ulong)value : 0;
 
     private void ReconcileOwnersLocked()
     {
@@ -306,6 +396,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         if (sender is null || !sender.IsEstablished) { Interlocked.Increment(ref _dropped); return; }
 
         byte[] packet = delivery.Datagram.Payload;
+        AddFromClient(delivery.SessionId, packet.Length);
         if (packet.Length == 0 || packet.Length > _config.MaxPacketBytes ||
             !L3VpnPacketCodec.TryParse(packet, out L3VpnPacket parsed, out _))
         {
@@ -402,7 +493,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         {
             uint id = sessionId;
             IPAddress ownedSource = source;
-            Func<ReadOnlyMemory<byte>, Task> send = packet => _server.SendAsync(id, packet);
+            Func<ReadOnlyMemory<byte>, Task> send = packet => SendToSessionAsync(id, packet);
             path = source.AddressFamily == AddressFamily.InterNetwork
                 ? new GatewayReturnPath(source, null, () => IsCurrentOwner(id, ownedSource), send)
                 : new GatewayReturnPath(IPAddress.Any, source, () => IsCurrentOwner(id, ownedSource), send);
@@ -447,6 +538,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _server.SessionOpened -= OnSessionChanged;
         _server.SessionUpdated -= OnSessionChanged;
         _server.SessionClosed -= OnSessionClosed;
+        SessionChanged = null;
+        SessionEnded = null;
         _cts.Cancel();
         _queue.Writer.TryComplete();
         Task? worker = _worker;
@@ -474,6 +567,12 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         Unowned,
         Owned,
         Conflict,
+    }
+
+    private sealed class SessionByteCounters
+    {
+        public long FromClient;
+        public long ToClient;
     }
 
     private sealed class GatewayReturnPath : IL3VpnReturnPath

@@ -9,6 +9,8 @@ using TsubasaSharp.Tun;
 using TsubasaSharp.Transport;
 using TsubasaSharp.TunnelHost;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Telemetry;
+using TsubasaSharp.Telemetry.Management;
 
 namespace TsubasaSharp.Cli;
 
@@ -39,7 +41,9 @@ internal sealed record TunCliOptions(
     int? ReorderDepth = null,
     int? KeepaliveMs = null,
     int? ConnectTimeoutMs = null,
-    int? IdleTimeoutMs = null);
+    int? IdleTimeoutMs = null,
+    string? MetricsAddress = null,
+    TimeSpan? ReportInterval = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed class TunPreparedOptions : IDisposable
@@ -76,6 +80,7 @@ internal static class TunCommand
         writer.WriteLine("           [--address IPv4] [--ipv6-address IPv6] [--ipv6 [auto|off|require]] [--journal PATH]");
         writer.WriteLine("           [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf] [--run-seconds N]");
         writer.WriteLine("           [--control] [--stop-on-stdin-eof]");
+        writer.WriteLine("           [--metrics ADDRESS] [--report DURATION]");
         writer.WriteLine("           [--transport udp|faketcp|auto] [--paths N] [--fec-repairs N] [--fec-generation N]");
         writer.WriteLine("           [--fec-flush-ms N] [--harq on|off] [--reorder on|off] [--reorder-hold-ms N]");
         writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
@@ -139,8 +144,13 @@ internal static class TunCommand
         writer.WriteLine("Human status lines are used without --control; logs and errors stay on stderr.");
         writer.WriteLine("--run-seconds N (1..86400) stops cleanly after N seconds. Without it tun runs until Ctrl+C;");
         writer.WriteLine("--stop-on-stdin-eof also treats stdin EOF as a graceful stop. No firewall rules are changed.");
+        writer.WriteLine("--metrics ADDRESS serves telemetry once the tunnel is running on a loopback HTTP endpoint");
+        writer.WriteLine("(127.0.0.1:PORT, [::1]:PORT or localhost:PORT) or unix:PATH: measured JSON at /, Prometheus");
+        writer.WriteLine("text at /metrics, liveness at /healthz and readiness at /readyz. The bound address is logged");
+        writer.WriteLine("on stderr. --report DURATION prints a path scorecard every interval (for example 30s or 5m;");
+        writer.WriteLine("0 disables it). With --control the scorecard goes to stderr so stdout stays JSONL.");
         writer.WriteLine("Errors: E_TUN_OPTIONS_INVALID, E_TUN_SERVER_ADDRESS, E_TUN_CONNECT_FAILED,");
-        writer.WriteLine("E_TUN_IPV6_UNAVAILABLE, E_TUN_RUN_FAILED, E_TUN_STOP_FAILED, E_TUN_RESTORE_PENDING.");
+        writer.WriteLine("E_TUN_IPV6_UNAVAILABLE, E_TUN_RUN_FAILED, E_TUN_METRICS_FAILED, E_TUN_STOP_FAILED, E_TUN_RESTORE_PENDING.");
         writer.WriteLine("Exit codes: 0 stopped cleanly, 1 operation failed, 2 usage error.");
     }
 
@@ -232,13 +242,49 @@ internal static class TunCommand
             {
                 using var statsCancellation = CancellationTokenSource.CreateLinkedTokenSource(runToken);
                 Task stats = control is null ? Task.CompletedTask : PumpControlStatsAsync(host, carried, control, statsCancellation.Token);
+                TunObservability? observability = null;
+                ManagementHost? metricsHost = null;
+                using CancellationTokenSource? reportCancellation = parsed.ReportInterval is null ? null : CancellationTokenSource.CreateLinkedTokenSource(runToken);
+                Task report = Task.CompletedTask;
                 try
                 {
-                    bool stoppedUnexpectedly = await WaitForHostExitAsync(host, runToken).ConfigureAwait(false);
-                    if (stoppedUnexpectedly)
+                    if (parsed.MetricsAddress is not null || parsed.ReportInterval is not null)
                     {
-                        stderr.WriteLine($"tsubasa-sharp: E_TUN_RUN_FAILED: {host.LastErrorCode ?? TunnelHostErrorCode.DataPlaneExited}: {host.LastError ?? "raw-IP data plane stopped unexpectedly"}");
-                        exitCode = 1;
+                        observability = new TunObservability(prepared.TransportOptions, transport, () => host.Statistics,
+                            () => host.State == TunnelHostState.Running);
+                    }
+                    if (parsed.MetricsAddress is not null)
+                    {
+                        try
+                        {
+                            var state = new ManagementState
+                            {
+                                Snapshot = observability!.Snapshot,
+                                Hops = observability.Hops,
+                                Health = observability.Health,
+                            };
+                            metricsHost = ManagementHost.Start(new ManagementRouter(state), new ManagementHostOptions { Address = parsed.MetricsAddress });
+                        }
+                        catch (Exception ex)
+                        {
+                            stderr.WriteLine($"tsubasa-sharp: E_TUN_METRICS_FAILED: {ex.Message.ReplaceLineEndings(" ")}");
+                            exitCode = 1;
+                        }
+                        if (metricsHost is not null) stderr.WriteLine($"tsubasa-sharp: metrics listening at {metricsHost.Where}");
+                    }
+                    if (exitCode == 0 && parsed.ReportInterval is TimeSpan reportInterval)
+                    {
+                        report = TunScorecardRunner.RunAsync(observability!.Sample, reportInterval,
+                            control is null ? stdout : stderr, reportCancellation!.Token);
+                    }
+                    if (exitCode == 0)
+                    {
+                        bool stoppedUnexpectedly = await WaitForHostExitAsync(host, runToken).ConfigureAwait(false);
+                        if (stoppedUnexpectedly)
+                        {
+                            stderr.WriteLine($"tsubasa-sharp: E_TUN_RUN_FAILED: {host.LastErrorCode ?? TunnelHostErrorCode.DataPlaneExited}: {host.LastError ?? "raw-IP data plane stopped unexpectedly"}");
+                            exitCode = 1;
+                        }
                     }
                 }
                 finally
@@ -251,6 +297,15 @@ internal static class TunCommand
                     catch (OperationCanceledException)
                     {
                     }
+                    if (reportCancellation is not null) await reportCancellation.CancelAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await report.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    if (metricsHost is not null) await metricsHost.DisposeAsync().ConfigureAwait(false);
                 }
             }
         }
@@ -690,6 +745,8 @@ internal static class TunCommand
         int? keepaliveMs = null;
         int? connectTimeoutMs = null;
         int? idleTimeoutMs = null;
+        string? metricsAddress = null;
+        TimeSpan? reportInterval = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -801,6 +858,13 @@ internal static class TunCommand
                     if (inline is not null) throw new CommandLineException("--stop-on-stdin-eof takes no value");
                     stopOnStdinEof = true;
                     break;
+                case "--metrics":
+                    metricsAddress = TakeValue();
+                    if (metricsAddress.Length == 0) throw new CommandLineException("--metrics requires a non-empty ADDRESS");
+                    break;
+                case "--report":
+                    reportInterval = ParseReportInterval(TakeValue());
+                    break;
                 case "--ipv6":
                     string ipv6Text;
                     if (inline is not null) ipv6Text = inline;
@@ -862,7 +926,56 @@ internal static class TunCommand
         return new TunCliOptions(profilePath, password, interfaceName, mtu, journalPath, wintunDll, linuxDnsBackend,
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
             fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
-            connectTimeoutMs, idleTimeoutMs);
+            connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval);
+    }
+
+    /// <summary>
+    /// Parses a Go-style positive duration for <c>--report</c>: decimal compounds of ns, us, ms, s, m and
+    /// h. "0" disables reporting. The interval must be positive and at most 24 hours.
+    /// </summary>
+    internal static TimeSpan? ParseReportInterval(string text)
+    {
+        const string Expected = "expected a positive duration such as 30s or 5m (0 disables), got";
+        if (text == "0") return null;
+        if (string.IsNullOrEmpty(text)) throw new CommandLineException($"--report: {Expected} '{text}'");
+        double totalMilliseconds = 0;
+        int index = 0;
+        while (index < text.Length)
+        {
+            int start = index;
+            bool sawDigit = false;
+            bool sawDot = false;
+            while (index < text.Length && (char.IsAsciiDigit(text[index]) || (!sawDot && text[index] == '.')))
+            {
+                if (text[index] == '.') sawDot = true;
+                else sawDigit = true;
+                index++;
+            }
+            if (!sawDigit) throw new CommandLineException($"--report: {Expected} '{text}'");
+            string number = text[start..index];
+            int unitStart = index;
+            while (index < text.Length && char.IsAsciiLetter(text[index])) index++;
+            double multiplier = text[unitStart..index] switch
+            {
+                "ns" => 1e-6,
+                "us" => 1e-3,
+                "ms" => 1,
+                "s" => 1000,
+                "m" => 60_000,
+                "h" => 3_600_000,
+                _ => throw new CommandLineException($"--report: {Expected} '{text}'"),
+            };
+            if (!double.TryParse(number, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double amount) ||
+                !double.IsFinite(amount))
+                throw new CommandLineException($"--report: {Expected} '{text}'");
+            totalMilliseconds += amount * multiplier;
+            if (!double.IsFinite(totalMilliseconds)) throw new CommandLineException($"--report: {Expected} '{text}'");
+        }
+        if (totalMilliseconds <= 0) throw new CommandLineException($"--report: {Expected} '{text}'");
+        TimeSpan interval = TimeSpan.FromMilliseconds(totalMilliseconds);
+        if (interval <= TimeSpan.Zero || interval > TimeSpan.FromHours(24))
+            throw new CommandLineException($"--report: {Expected} '{text}'");
+        return interval;
     }
 
     private static int ParseBoundedInteger(string text, string optionName, int minimum, int maximum)
