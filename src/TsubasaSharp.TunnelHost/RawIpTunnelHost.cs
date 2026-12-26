@@ -1,0 +1,968 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading.Channels;
+using TsubasaSharp.Client.Net;
+using TsubasaSharp.Transport;
+using TsubasaSharp.Tun;
+
+namespace TsubasaSharp.TunnelHost;
+
+/// <summary>Point-in-time counters for the raw-IP TUN data plane.</summary>
+public readonly record struct RawIpTunnelStatistics(
+    long PacketsUp,
+    long PacketsDown,
+    long BytesUp,
+    long BytesDown,
+    long Ipv6BlockedPackets,
+    long DroppedPackets);
+
+/// <summary>
+/// Owns one latest-only desktop TUN session. It opens the OS TUN adapter, captures and journals
+/// the prior address/route/DNS state, applies IPv4 (and optionally IPv6) state, confirms IPv6
+/// gateway reachability with ICMPv6, then pumps complete raw IP packets between the adapter and
+/// <see cref="IRawIpTransport"/>. Teardown restores the captured OS state and removes the journal.
+/// </summary>
+public sealed class RawIpTunnelHost : IAsyncDisposable
+{
+    private const int PacketBufferSize = ushort.MaxValue;
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
+    private readonly object _sync = new();
+    private readonly RawIpTunnelHostOptions _options;
+    private readonly IRawIpTransport _transport;
+    private readonly TunnelJournalStore _journal;
+    private TunnelJournalLock? _journalLock;
+    private bool _disposed;
+    private TunnelHostState _state = TunnelHostState.Stopped;
+    private TunnelHostErrorCode? _lastErrorCode;
+    private string? _lastError;
+    private TunnelIpv6Status _ipv6Status = TunnelIpv6Status.Disabled;
+    private string? _effectiveInterfaceName;
+    private ITunnelPlatform? _platform;
+    private TunnelPlatformSnapshot? _snapshot;
+    private TunnelPlatformRequest? _sessionRequest;
+    private ITunDevice? _device;
+    private CancellationTokenSource? _runCts;
+    private Channel<RawIpDatagram>? _downloadQueue;
+    private Task? _uploadTask;
+    private Task? _downloadTask;
+    private Task? _pumpMonitor;
+    private bool _pumpHandlerAttached;
+    private long _packetsUp;
+    private long _packetsDown;
+    private long _bytesUp;
+    private long _bytesDown;
+    private long _ipv6BlockedPackets;
+    private long _droppedPackets;
+
+    /// <summary>Creates a host over the established latest-only UDP transport client.</summary>
+    public RawIpTunnelHost(RawIpTunnelHostOptions options, UdpTransportClient transport)
+        : this(options, new UdpTransportClientRawIpTransport(transport))
+    {
+    }
+
+    /// <summary>Creates a host over a raw-IP transport seam (for example a carrier or path wrapper).</summary>
+    public RawIpTunnelHost(RawIpTunnelHostOptions options, IRawIpTransport transport)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(transport);
+        try
+        {
+            options.Validate();
+        }
+        catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException or NotSupportedException)
+        {
+            throw new TunnelHostException(TunnelHostErrorCode.InvalidOptions, ex.Message, ex);
+        }
+        _options = options;
+        _transport = transport;
+        _journal = new TunnelJournalStore(options.JournalPath);
+    }
+
+    /// <summary>Current host lifecycle state.</summary>
+    public TunnelHostState State
+    {
+        get { lock (_sync) return _state; }
+    }
+
+    /// <summary>IPv6 activation state last established by the host.</summary>
+    public TunnelIpv6Status Ipv6Status
+    {
+        get { lock (_sync) return _ipv6Status; }
+    }
+
+    /// <summary>True only when the IPv6 gateway answered the reachability probe.</summary>
+    public bool Ipv6Active => Ipv6Status == TunnelIpv6Status.Active;
+
+    /// <summary>Stable error category of the last failure, if any.</summary>
+    public TunnelHostErrorCode? LastErrorCode
+    {
+        get { lock (_sync) return _lastErrorCode; }
+    }
+
+    /// <summary>Human-readable description of the last failure, if any.</summary>
+    public string? LastError
+    {
+        get { lock (_sync) return _lastError; }
+    }
+
+    /// <summary>Interface name actually used for OS configuration.</summary>
+    public string? EffectiveInterfaceName
+    {
+        get { lock (_sync) return _effectiveInterfaceName; }
+    }
+
+    /// <summary>Absolute path of the recovery journal owned by this host.</summary>
+    public string JournalPath => _journal.FilePath;
+
+    /// <summary>Thread-safe counter snapshot for this session.</summary>
+    public RawIpTunnelStatistics Statistics => new(
+        Interlocked.Read(ref _packetsUp),
+        Interlocked.Read(ref _packetsDown),
+        Interlocked.Read(ref _bytesUp),
+        Interlocked.Read(ref _bytesDown),
+        Interlocked.Read(ref _ipv6BlockedPackets),
+        Interlocked.Read(ref _droppedPackets));
+
+    /// <summary>
+    /// Starts the TUN session and returns once the raw-IP pumps are running. In auto mode, IPv6
+    /// becomes active only after the gateway-local ICMPv6 echo probe is answered; a silent gateway
+    /// removes IPv6 identity/routes/DNS and reinstalls IPv6 block routes before returning.
+    /// </summary>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(RawIpTunnelHost));
+            TunnelHostState state;
+            lock (_sync) state = _state;
+            if (state == TunnelHostState.Running) return;
+            if (state == TunnelHostState.Blocked)
+                throw new TunnelHostException(_lastErrorCode ?? TunnelHostErrorCode.RecoveryFailed, _lastError ?? TunnelHost.FailureMessage(TunnelHostErrorCode.RecoveryFailed));
+            if (!_transport.IsEstablished)
+                throw new TunnelHostException(TunnelHostErrorCode.DataPlaneStartFailed, "The Transport session is not established; no TUN state was changed.");
+            if (state == TunnelHostState.Degraded)
+            {
+                await TeardownSessionAsync().ConfigureAwait(false);
+                if (State == TunnelHostState.Blocked)
+                    throw new TunnelHostException(_lastErrorCode ?? TunnelHostErrorCode.RestoreFailed, _lastError ?? TunnelHost.FailureMessage(TunnelHostErrorCode.RestoreFailed));
+            }
+            EnsureJournalLock();
+            ITunnelPlatform platform;
+            try
+            {
+                platform = ResolvePlatform();
+            }
+            catch (TunnelHostException ex)
+            {
+                SetBlocked(ex.Code, ex.Message);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var wrapped = new TunnelHostException(TunnelHostErrorCode.UnsupportedPlatform, "The OS TUN platform could not be constructed: " + ex.Message, ex);
+                SetBlocked(wrapped.Code, wrapped.Message);
+                throw wrapped;
+            }
+            await RecoverJournalLockedAsync(platform, cancellationToken).ConfigureAwait(false);
+            await StartSessionLockedAsync(platform, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ReleaseJournalLockIfIdle();
+            _lifecycle.Release();
+        }
+    }
+
+    /// <summary>Stops the data plane, restores captured OS state and removes the recovery journal.</summary>
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            if (State == TunnelHostState.Stopped && !_journal.Exists) return;
+            lock (_sync) _state = TunnelHostState.Stopping;
+            bool restored = await TeardownSessionAsync().ConfigureAwait(false);
+            if (!restored)
+            {
+                TunnelHostErrorCode code = _lastErrorCode ?? TunnelHostErrorCode.RestoreFailed;
+                throw new TunnelHostException(code, _lastError ?? TunnelHost.FailureMessage(code));
+            }
+            if (_journal.Exists)
+            {
+                EnsureJournalLock();
+                try
+                {
+                    await RecoverJournalLockedAsync(ResolvePlatform(), cancellationToken).ConfigureAwait(false);
+                }
+                catch (TunnelHostException ex)
+                {
+                    throw new TunnelHostException(ex.Code, ex.Message, ex);
+                }
+            }
+            lock (_sync)
+            {
+                _state = TunnelHostState.Stopped;
+                _lastErrorCode = null;
+                _lastError = null;
+                _ipv6Status = TunnelIpv6Status.Disabled;
+                _effectiveInterfaceName = null;
+            }
+        }
+        finally
+        {
+            ReleaseJournalLockIfIdle();
+            _lifecycle.Release();
+        }
+    }
+
+    /// <summary>
+    /// Attempts graceful teardown and releases every handle. A restoration failure leaves the
+    /// journal in place and the host Blocked; DisposeAsync is idempotent and does not throw for
+    /// restoration failure.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            lock (_sync)
+            {
+                if (_state is TunnelHostState.Running or TunnelHostState.Starting or TunnelHostState.Degraded or TunnelHostState.Blocked or TunnelHostState.Stopping)
+                    _state = TunnelHostState.Stopping;
+            }
+            if (_snapshot != null || _device != null || _runCts != null)
+                await TeardownSessionAsync().ConfigureAwait(false);
+            if (_snapshot == null && _journal.Exists)
+            {
+                try
+                {
+                    EnsureJournalLock();
+                    await RecoverJournalLockedAsync(ResolvePlatform(), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    TunnelHostErrorCode code = ex is TunnelHostException hostException ? hostException.Code : TunnelHostErrorCode.RecoveryFailed;
+                    SetBlocked(code, ex.Message);
+                }
+            }
+            lock (_sync)
+            {
+                if (_state == TunnelHostState.Stopping) _state = TunnelHostState.Stopped;
+                _disposed = true;
+            }
+        }
+        finally
+        {
+            ReleaseJournalLock();
+            _lifecycle.Release();
+        }
+    }
+
+    private async Task StartSessionLockedAsync(ITunnelPlatform platform, CancellationToken cancellationToken)
+    {
+        TunnelPlatformRequest request = BuildRequest(blockIpv6: _options.Ipv6Policy == TunnelIpv6Policy.Off);
+        ITunDevice? device = null;
+        TunnelPlatformSnapshot? snapshot = null;
+        bool journalWritten = false;
+        TunnelHostErrorCode stage = TunnelHostErrorCode.DeviceOpenFailed;
+        Interlocked.Exchange(ref _packetsUp, 0);
+        Interlocked.Exchange(ref _packetsDown, 0);
+        Interlocked.Exchange(ref _bytesUp, 0);
+        Interlocked.Exchange(ref _bytesDown, 0);
+        Interlocked.Exchange(ref _ipv6BlockedPackets, 0);
+        Interlocked.Exchange(ref _droppedPackets, 0);
+        lock (_sync)
+        {
+            _state = TunnelHostState.Starting;
+            _lastErrorCode = null;
+            _lastError = null;
+            _ipv6Status = TunnelIpv6Status.Disabled;
+            _platform = platform;
+            _snapshot = null;
+            _sessionRequest = null;
+            _device = null;
+            _effectiveInterfaceName = null;
+        }
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            device = CreateDevice(BuildDeviceOptions());
+            if (device is null) throw new InvalidOperationException("The TUN device factory returned null.");
+            if (device.InterfaceName is not null)
+            {
+                TunnelHostValidation.ValidateInterfaceName(device.InterfaceName, nameof(device.InterfaceName));
+                if (!string.Equals(device.InterfaceName, request.InterfaceName, StringComparison.Ordinal))
+                    request = request with { InterfaceName = device.InterfaceName };
+            }
+            _device = device;
+            _effectiveInterfaceName = request.InterfaceName;
+
+            stage = TunnelHostErrorCode.PlatformCaptureFailed;
+            snapshot = await platform.CaptureAsync(request, cancellationToken).ConfigureAwait(false);
+            ValidateCapturedSnapshot(platform, snapshot, request);
+            _snapshot = snapshot;
+            _sessionRequest = request;
+
+            stage = TunnelHostErrorCode.JournalWriteFailed;
+            cancellationToken.ThrowIfCancellationRequested();
+            _journal.Write(new TunnelJournal
+            {
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+                PlatformSnapshot = snapshot,
+                Request = request,
+            });
+            journalWritten = true;
+
+            stage = TunnelHostErrorCode.PlatformApplyFailed;
+            cancellationToken.ThrowIfCancellationRequested();
+            await platform.ApplyAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
+
+            stage = TunnelHostErrorCode.Ipv6Unavailable;
+            if (_options.Ipv6Policy != TunnelIpv6Policy.Off)
+            {
+                IPAddress gateway = TunnelHostOptions.GetTunnelPeerAddress(_options.Ipv6TunnelAddress, _options.Ipv6PrefixLength)
+                    ?? throw new ArgumentException("The IPv6 tunnel subnet has no peer gateway address.");
+                bool reachable = await ProbeIpv6Async(_options.Ipv6TunnelAddress, gateway, cancellationToken).ConfigureAwait(false);
+                if (reachable)
+                {
+                    lock (_sync) _ipv6Status = TunnelIpv6Status.Active;
+                }
+                else if (_options.Ipv6Policy == TunnelIpv6Policy.Require)
+                {
+                    throw new TunnelHostException(
+                        TunnelHostErrorCode.Ipv6Unavailable,
+                        $"IPv6 is required but the gateway at {gateway} did not answer the ICMPv6 reachability probe.");
+                }
+                else
+                {
+                    await platform.RestoreAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
+                    TunnelPlatformRequest blocked = BuildBlockedRequest(request);
+                    TunnelHostValidation.ValidatePlatformRequest(blocked);
+                    request = blocked;
+                    _sessionRequest = blocked;
+                    _journal.Write(new TunnelJournal
+                    {
+                        CreatedAtUtc = DateTimeOffset.UtcNow,
+                        PlatformSnapshot = snapshot,
+                        Request = blocked,
+                    });
+                    await platform.ApplyAsync(snapshot, blocked, cancellationToken).ConfigureAwait(false);
+                    lock (_sync) _ipv6Status = TunnelIpv6Status.Blocked;
+                }
+            }
+            else
+            {
+                lock (_sync) _ipv6Status = TunnelIpv6Status.Disabled;
+            }
+
+            stage = TunnelHostErrorCode.DataPlaneStartFailed;
+            cancellationToken.ThrowIfCancellationRequested();
+            StartPumps(device, _ipv6Status == TunnelIpv6Status.Active);
+            lock (_sync) _state = TunnelHostState.Running;
+        }
+        catch (Exception ex)
+        {
+            bool cancelled = ex is OperationCanceledException && cancellationToken.IsCancellationRequested;
+            await StopPumpsAsync().ConfigureAwait(false);
+            bool rollbackOk = true;
+            Exception? rollbackFailure = null;
+            if (journalWritten && snapshot != null)
+            {
+                try
+                {
+                    await platform.RestoreAsync(snapshot, request, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception restoreException)
+                {
+                    rollbackOk = false;
+                    rollbackFailure = restoreException;
+                }
+                if (rollbackOk)
+                {
+                    try
+                    {
+                        _journal.Delete();
+                    }
+                    catch (Exception deleteException)
+                    {
+                        rollbackOk = false;
+                        rollbackFailure = deleteException;
+                    }
+                }
+            }
+            if (!rollbackOk)
+            {
+                SetBlocked(TunnelHostErrorCode.RollbackFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RollbackFailed));
+                throw new TunnelHostException(TunnelHostErrorCode.RollbackFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RollbackFailed), rollbackFailure ?? ex);
+            }
+            if (device is not null)
+            {
+                try
+                {
+                    await device.DisposeAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                }
+            }
+            ClearSessionState();
+            lock (_sync)
+            {
+                _state = TunnelHostState.Stopped;
+                _ipv6Status = TunnelIpv6Status.Disabled;
+                _effectiveInterfaceName = null;
+                _lastErrorCode = cancelled ? null : ex is TunnelHostException hostException ? hostException.Code : stage;
+                _lastError = cancelled ? null : ex is TunnelHostException he ? he.Message : ex.Message;
+            }
+            if (ex is TunnelHostException) throw;
+            if (cancelled) throw;
+            throw new TunnelHostException(stage, ex.Message, ex);
+        }
+    }
+
+    private TunnelPlatformRequest BuildRequest(bool blockIpv6)
+    {
+        bool block = blockIpv6 || _options.Ipv6Policy == TunnelIpv6Policy.Off;
+        TunnelPlatformRequest request = new()
+        {
+            InterfaceName = _options.InterfaceName,
+            TunnelAddress = _options.TunnelAddress,
+            PrefixLength = _options.PrefixLength,
+            EnableIpv6 = true,
+            BlockIpv6 = block,
+            Ipv6TunnelAddress = _options.Ipv6TunnelAddress,
+            Ipv6PrefixLength = _options.Ipv6PrefixLength,
+            Mtu = _options.Mtu,
+            DnsServers = block ? _options.DnsServers.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : _options.DnsServers.ToArray(),
+            BypassAddresses = block ? _options.BypassAddresses.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : _options.BypassAddresses.ToArray(),
+            LinuxDnsBackend = _options.LinuxDnsBackend,
+        };
+        if (block) request = BuildBlockedRequest(request);
+        TunnelHostValidation.ValidatePlatformRequest(request);
+        return request;
+    }
+
+    private static TunnelPlatformRequest BuildBlockedRequest(TunnelPlatformRequest request) => request with
+    {
+        EnableIpv6 = true,
+        BlockIpv6 = true,
+        DnsServers = request.DnsServers.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray(),
+        BypassAddresses = request.BypassAddresses.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray(),
+    };
+
+    private TunDeviceOptions BuildDeviceOptions()
+    {
+        TunDeviceOptions source = _options.DeviceOptions;
+        return new TunDeviceOptions
+        {
+            InterfaceName = _options.InterfaceName,
+            WintunMode = source.WintunMode,
+            WintunTunnelType = source.WintunTunnelType,
+            WintunRequestedGuid = source.WintunRequestedGuid,
+            WintunRingCapacity = source.WintunRingCapacity,
+            WintunDllPath = source.WintunDllPath,
+            WriteBackpressureTimeout = source.WriteBackpressureTimeout,
+        };
+    }
+
+    private ITunDevice CreateDevice(TunDeviceOptions deviceOptions)
+    {
+        Func<TunDeviceOptions, ITunDevice> factory = _options.DeviceFactory ?? TunDeviceFactory.Create;
+        if (_options.AutoCreateWindowsAdapter && OperatingSystem.IsWindows())
+        {
+            try
+            {
+                return factory(WithWintunMode(deviceOptions, WintunAdapterMode.Create));
+            }
+            catch (TunDeviceException ex) when (ex.NativeErrorCode is 183 or 190)
+            {
+                return factory(WithWintunMode(deviceOptions, WintunAdapterMode.OpenExisting));
+            }
+        }
+        return factory(deviceOptions);
+    }
+
+    private static TunDeviceOptions WithWintunMode(TunDeviceOptions source, WintunAdapterMode mode) => new()
+    {
+        InterfaceName = source.InterfaceName,
+        WintunMode = mode,
+        WintunTunnelType = source.WintunTunnelType,
+        WintunRequestedGuid = source.WintunRequestedGuid,
+        WintunRingCapacity = source.WintunRingCapacity,
+        WintunDllPath = source.WintunDllPath,
+        WriteBackpressureTimeout = source.WriteBackpressureTimeout,
+    };
+
+    private async Task<bool> ProbeIpv6Async(IPAddress client, IPAddress gateway, CancellationToken cancellationToken)
+    {
+        const ushort identifier = 0x5453;
+        const ushort sequence = 1;
+        byte[] nonce = RandomNumberGenerator.GetBytes(8);
+        byte[] request = BuildIcmpv6EchoRequest(client, gateway, identifier, sequence, nonce);
+        var reply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<RawIpDatagram> handler = datagram =>
+        {
+            if (datagram.Source.Equals(gateway) && datagram.Destination.Equals(client)
+                && TryValidateIcmpv6EchoReply(datagram.Payload, client, gateway, identifier, sequence, nonce))
+            {
+                reply.TrySetResult(true);
+            }
+        };
+        _transport.DatagramReceived += handler;
+        try
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(_options.Ipv6ProbeTimeout);
+            int attempts = _options.Ipv6ProbeAttempts;
+            long intervalTicks = Math.Max(TimeSpan.FromMilliseconds(25).Ticks, _options.Ipv6ProbeTimeout.Ticks / attempts);
+            TimeSpan interval = TimeSpan.FromTicks(intervalTicks);
+            for (int attempt = 0; attempt < attempts && !reply.Task.IsCompleted; attempt++)
+            {
+                try
+                {
+                    await _transport.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+                Task delay = Task.Delay(interval, timeoutCts.Token);
+                Task completed = await Task.WhenAny(reply.Task, delay).ConfigureAwait(false);
+                if (completed == reply.Task && reply.Task.IsCompletedSuccessfully && reply.Task.Result) return true;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (timeoutCts.IsCancellationRequested) break;
+            }
+            return reply.Task.IsCompletedSuccessfully && reply.Task.Result;
+        }
+        finally
+        {
+            _transport.DatagramReceived -= handler;
+        }
+    }
+
+    private static byte[] BuildIcmpv6EchoRequest(IPAddress source, IPAddress destination, ushort identifier, ushort sequence, ReadOnlySpan<byte> data)
+    {
+        byte[] sourceBytes = source.GetAddressBytes();
+        byte[] destinationBytes = destination.GetAddressBytes();
+        if (sourceBytes.Length != 16 || destinationBytes.Length != 16) throw new ArgumentException("ICMPv6 requires IPv6 addresses.");
+        int icmpLength = 8 + data.Length;
+        byte[] packet = new byte[40 + icmpLength];
+        packet[0] = 0x60;
+        packet[4] = (byte)(icmpLength >> 8);
+        packet[5] = (byte)icmpLength;
+        packet[6] = 58;
+        packet[7] = 64;
+        sourceBytes.CopyTo(packet, 8);
+        destinationBytes.CopyTo(packet, 24);
+        packet[40] = 128;
+        packet[41] = 0;
+        packet[44] = (byte)(identifier >> 8);
+        packet[45] = (byte)identifier;
+        packet[46] = (byte)(sequence >> 8);
+        packet[47] = (byte)sequence;
+        data.CopyTo(packet.AsSpan(48));
+        ushort checksum = ComputeIcmpv6Checksum(sourceBytes, destinationBytes, packet.AsSpan(40));
+        packet[42] = (byte)(checksum >> 8);
+        packet[43] = (byte)checksum;
+        return packet;
+    }
+
+    private static bool TryValidateIcmpv6EchoReply(ReadOnlySpan<byte> packet, IPAddress client, IPAddress gateway, ushort identifier, ushort sequence, ReadOnlySpan<byte> data)
+    {
+        if (packet.Length < 40 + 8 + data.Length || (packet[0] >> 4) != 6) return false;
+        int payloadLength = (packet[4] << 8) | packet[5];
+        if (payloadLength != packet.Length - 40 || packet[6] != 58) return false;
+        Span<byte> source = stackalloc byte[16];
+        Span<byte> destination = stackalloc byte[16];
+        gateway.TryWriteBytes(source, out int sourceLength);
+        client.TryWriteBytes(destination, out int destinationLength);
+        if (sourceLength != 16 || destinationLength != 16 || !packet.Slice(8, 16).SequenceEqual(source) || !packet.Slice(24, 16).SequenceEqual(destination)) return false;
+        ReadOnlySpan<byte> icmp = packet.Slice(40);
+        if (icmp[0] != 129 || icmp[1] != 0) return false;
+        if (icmp[4] != (byte)(identifier >> 8) || icmp[5] != (byte)identifier) return false;
+        if (icmp[6] != (byte)(sequence >> 8) || icmp[7] != (byte)sequence) return false;
+        if (icmp.Length != 8 + data.Length || !icmp.Slice(8).SequenceEqual(data)) return false;
+        return ComputeIcmpv6Checksum(source, destination, icmp) == 0;
+    }
+
+    private static ushort ComputeIcmpv6Checksum(ReadOnlySpan<byte> source, ReadOnlySpan<byte> destination, ReadOnlySpan<byte> icmp)
+    {
+        long sum = 0;
+        for (int i = 0; i + 1 < source.Length; i += 2) sum += (source[i] << 8) | source[i + 1];
+        for (int i = 0; i + 1 < destination.Length; i += 2) sum += (destination[i] << 8) | destination[i + 1];
+        sum += (icmp.Length >> 16) + (icmp.Length & 0xFFFF);
+        sum += 58;
+        for (int i = 0; i + 1 < icmp.Length; i += 2) sum += (icmp[i] << 8) | icmp[i + 1];
+        if ((icmp.Length & 1) != 0) sum += icmp[^1] << 8;
+        while ((sum >> 16) != 0) sum = (sum & 0xFFFF) + (sum >> 16);
+        return (ushort)~(sum & 0xFFFF);
+    }
+
+    private void StartPumps(ITunDevice device, bool allowIpv6)
+    {
+        var queue = Channel.CreateBounded<RawIpDatagram>(new BoundedChannelOptions(_options.DownloadQueueCapacity)
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            FullMode = BoundedChannelFullMode.DropOldest,
+        });
+        _downloadQueue = queue;
+        _runCts = new CancellationTokenSource();
+        CancellationToken token = _runCts.Token;
+        _transport.DatagramReceived += OnDatagram;
+        _pumpHandlerAttached = true;
+        _uploadTask = PumpUploadAsync(device, allowIpv6, token);
+        _downloadTask = PumpDownloadAsync(device, queue.Reader, allowIpv6, token);
+        _pumpMonitor = ObservePumpsAsync(_uploadTask, _downloadTask);
+    }
+
+    private void OnDatagram(RawIpDatagram datagram)
+    {
+        Channel<RawIpDatagram>? queue = Volatile.Read(ref _downloadQueue);
+        if (queue is null) return;
+        if (!queue.Writer.TryWrite(datagram)) Interlocked.Increment(ref _droppedPackets);
+    }
+
+    private async Task PumpUploadAsync(ITunDevice device, bool allowIpv6, CancellationToken cancellationToken)
+    {
+        byte[] buffer = new byte[PacketBufferSize];
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                int length = await device.ReadPacketAsync(buffer, cancellationToken).ConfigureAwait(false);
+                if (length == 0) return;
+                if (length < 20 || length > buffer.Length)
+                {
+                    Interlocked.Increment(ref _droppedPackets);
+                    continue;
+                }
+                int version = buffer[0] >> 4;
+                if (version == 6 && !allowIpv6)
+                {
+                    Interlocked.Increment(ref _ipv6BlockedPackets);
+                    continue;
+                }
+                if (version is not (4 or 6))
+                {
+                    Interlocked.Increment(ref _droppedPackets);
+                    continue;
+                }
+                await _transport.SendAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                Interlocked.Increment(ref _packetsUp);
+                Interlocked.Add(ref _bytesUp, length);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task PumpDownloadAsync(ITunDevice device, ChannelReader<RawIpDatagram> reader, bool allowIpv6, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (reader.TryRead(out RawIpDatagram? datagram))
+                {
+                    byte[] payload = datagram.Payload;
+                    if (payload.Length < 20)
+                    {
+                        Interlocked.Increment(ref _droppedPackets);
+                        continue;
+                    }
+                    int version = payload[0] >> 4;
+                    if (version == 6 && !allowIpv6)
+                    {
+                        Interlocked.Increment(ref _ipv6BlockedPackets);
+                        continue;
+                    }
+                    if (version is not (4 or 6))
+                    {
+                        Interlocked.Increment(ref _droppedPackets);
+                        continue;
+                    }
+                    await device.WritePacketAsync(payload, cancellationToken).ConfigureAwait(false);
+                    Interlocked.Increment(ref _packetsDown);
+                    Interlocked.Add(ref _bytesDown, payload.Length);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task ObservePumpsAsync(Task upload, Task download)
+    {
+        Exception? failure = null;
+        try
+        {
+            Task first = await Task.WhenAny(upload, download).ConfigureAwait(false);
+            await first.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed || _state != TunnelHostState.Running) return;
+            lock (_sync) _state = TunnelHostState.Degraded;
+            bool restored = await TeardownSessionAsync().ConfigureAwait(false);
+            lock (_sync)
+            {
+                _lastErrorCode = TunnelHostErrorCode.DataPlaneExited;
+                _lastError = failure?.Message ?? "The TUN data plane stopped unexpectedly.";
+                _state = restored ? TunnelHostState.Degraded : TunnelHostState.Blocked;
+            }
+        }
+        finally
+        {
+            ReleaseJournalLockIfIdle();
+            _lifecycle.Release();
+        }
+    }
+
+    private async Task<bool> TeardownSessionAsync()
+    {
+        await StopPumpsAsync().ConfigureAwait(false);
+        if (_snapshot != null && _platform != null && _sessionRequest != null)
+        {
+            try
+            {
+                await _platform.RestoreAsync(_snapshot, _sessionRequest, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                SetBlocked(TunnelHostErrorCode.RestoreFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RestoreFailed) + " " + ex.Message);
+                return false;
+            }
+            try
+            {
+                _journal.Delete();
+            }
+            catch (Exception ex)
+            {
+                SetBlocked(TunnelHostErrorCode.RestoreFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RestoreFailed) + " " + ex.Message);
+                return false;
+            }
+        }
+        await DisposeDeviceBestEffortAsync().ConfigureAwait(false);
+        ClearSessionState();
+        lock (_sync)
+        {
+            _state = TunnelHostState.Stopped;
+            _lastErrorCode = null;
+            _lastError = null;
+            _ipv6Status = TunnelIpv6Status.Disabled;
+            _effectiveInterfaceName = null;
+        }
+        return true;
+    }
+
+    private async Task StopPumpsAsync()
+    {
+        if (_pumpHandlerAttached)
+        {
+            _transport.DatagramReceived -= OnDatagram;
+            _pumpHandlerAttached = false;
+        }
+        CancellationTokenSource? cts = _runCts;
+        if (cts is not null)
+        {
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+        Task? upload = _uploadTask;
+        Task? download = _downloadTask;
+        if (upload is not null)
+        {
+            try
+            {
+                await upload.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+        if (download is not null)
+        {
+            try
+            {
+                await download.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+        cts?.Dispose();
+        _runCts = null;
+        _uploadTask = null;
+        _downloadTask = null;
+        _pumpMonitor = null;
+        Volatile.Write(ref _downloadQueue, null);
+    }
+
+    private async Task DisposeDeviceBestEffortAsync()
+    {
+        ITunDevice? device = _device;
+        _device = null;
+        if (device is null) return;
+        try
+        {
+            await device.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void ClearSessionState()
+    {
+        _snapshot = null;
+        _sessionRequest = null;
+        _platform = null;
+        _device = null;
+        _effectiveInterfaceName = null;
+    }
+
+    private ITunnelPlatform ResolvePlatform()
+    {
+        if (_options.Platform is not null) return _options.Platform;
+        return TunnelPlatformFactory.Create(new TunnelHostOptions
+        {
+            ProcessRunner = _options.ProcessRunner,
+            LinuxDnsBackend = _options.LinuxDnsBackend,
+        });
+    }
+
+    private void EnsureJournalLock()
+    {
+        if (_journalLock is not null) return;
+        try
+        {
+            _journalLock = _journal.AcquireLock();
+        }
+        catch (TunnelHostException ex)
+        {
+            SetBlocked(ex.Code, ex.Message);
+            throw;
+        }
+    }
+
+    private async Task RecoverJournalLockedAsync(ITunnelPlatform platform, CancellationToken cancellationToken)
+    {
+        TunnelJournal? journal;
+        try
+        {
+            journal = _journal.Read();
+        }
+        catch (TunnelHostException ex)
+        {
+            SetBlocked(ex.Code, ex.Message);
+            throw;
+        }
+        if (journal is null) return;
+        if (!string.Equals(journal.PlatformSnapshot.PlatformId, platform.Id, StringComparison.Ordinal))
+        {
+            var mismatch = new TunnelHostException(TunnelHostErrorCode.RecoveryFailed, "The recovery journal belongs to a different OS platform backend.");
+            SetBlocked(mismatch.Code, mismatch.Message);
+            throw mismatch;
+        }
+        try
+        {
+            await platform.RestoreAsync(journal.PlatformSnapshot, journal.Request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var failure = new TunnelHostException(TunnelHostErrorCode.RecoveryFailed, TunnelHost.FailureMessage(TunnelHostErrorCode.RecoveryFailed), ex);
+            SetBlocked(failure.Code, failure.Message);
+            throw failure;
+        }
+        try
+        {
+            _journal.Delete();
+        }
+        catch (Exception ex)
+        {
+            var failure = new TunnelHostException(TunnelHostErrorCode.RecoveryFailed, "The recovered journal could not be deleted.", ex);
+            SetBlocked(failure.Code, failure.Message);
+            throw failure;
+        }
+    }
+
+    private static void ValidateCapturedSnapshot(ITunnelPlatform platform, TunnelPlatformSnapshot? snapshot, TunnelPlatformRequest request)
+    {
+        if (snapshot is null) throw new TunnelPlatformException(platform.Id, "Platform capture returned null.");
+        if (!string.Equals(snapshot.PlatformId, platform.Id, StringComparison.Ordinal))
+            throw new TunnelPlatformException(platform.Id, "Captured snapshot platform identifier does not match the platform backend.");
+        if (!string.Equals(snapshot.InterfaceName, request.InterfaceName, StringComparison.Ordinal))
+            throw new TunnelPlatformException(platform.Id, "Captured snapshot interface does not match the requested interface.");
+        if (snapshot.OriginalState.ValueKind != JsonValueKind.Object)
+            throw new TunnelPlatformException(platform.Id, "Captured snapshot original state must be a JSON object.");
+    }
+
+    private void SetBlocked(TunnelHostErrorCode code, string message)
+    {
+        lock (_sync)
+        {
+            _state = TunnelHostState.Blocked;
+            _lastErrorCode = code;
+            _lastError = message;
+        }
+    }
+
+    private bool ShouldHoldJournalLock()
+    {
+        lock (_sync)
+        {
+            if (_state is TunnelHostState.Starting or TunnelHostState.Running or TunnelHostState.Stopping) return true;
+            if (_snapshot is not null || _device is not null || _runCts is not null) return true;
+        }
+        try
+        {
+            return _journal.Exists;
+        }
+        catch (Exception)
+        {
+            return true;
+        }
+    }
+
+    private void ReleaseJournalLockIfIdle()
+    {
+        if (ShouldHoldJournalLock()) return;
+        ReleaseJournalLock();
+    }
+
+    private void ReleaseJournalLock()
+    {
+        TunnelJournalLock? journalLock = Interlocked.Exchange(ref _journalLock, null);
+        journalLock?.Dispose();
+    }
+}

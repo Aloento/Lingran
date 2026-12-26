@@ -1397,6 +1397,7 @@ public sealed class TunnelHost : IAsyncDisposable
         TunnelHostErrorCode.SocketProtectionUnavailable => "DIRECT traffic needs an active socket protector, but the platform could not construct one from the captured upstream state.",
         TunnelHostErrorCode.DnsTransportInitFailed => "The host-owned DNS transport stack or resolver could not be initialized.",
         TunnelHostErrorCode.L3VpnNegotiationFailed => "The Layer 3 VPN session could not be negotiated before OS tunnel state was applied.",
+        TunnelHostErrorCode.Ipv6Unavailable => "IPv6 is required but the gateway did not answer the ICMPv6 reachability probe.",
         _ => "The tunnel host operation failed.",
     };
 

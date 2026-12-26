@@ -21,6 +21,7 @@ public enum TunnelHostErrorCode
     SocketProtectionUnavailable,
     DnsTransportInitFailed,
     L3VpnNegotiationFailed,
+    Ipv6Unavailable,
 }
 
 /// <summary>A TUN host lifecycle or configuration failure with a stable error code.</summary>
