@@ -185,12 +185,12 @@ public sealed class CliLookRelayTests
                 ct))
             {
                 Assert.Equal(CarrierKind.Udp, client.SelectedCarrier);
-                Assert.True(client.SupportsRelayDatagram);
+                Assert.False(client.SupportsRelayDatagram);
                 Assert.True(client.IsAlive);
 
                 byte[] payload = new byte[6000];
                 RandomNumberGenerator.Fill(payload);
-                await using (MuxStream stream = await client.OpenTcpAsync("127.0.0.1", echo.Port, ct))
+                await using (Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, ct))
                 {
                     await stream.WriteAsync(payload, ct);
                     byte[] echoed = new byte[payload.Length];
@@ -198,7 +198,7 @@ public sealed class CliLookRelayTests
                     Assert.Equal(payload, echoed);
                 }
 
-                await using (MuxStream second = await client.OpenTcpAsync("127.0.0.1", echo.Port, ct))
+                await using (Stream second = await client.OpenStreamAsync("127.0.0.1", echo.Port, ct))
                 {
                     byte[] small = "second look stream"u8.ToArray();
                     await second.WriteAsync(small, ct);
@@ -254,7 +254,7 @@ public sealed class CliLookRelayTests
                 }, ct);
             Assert.True((client.NegotiatedCapabilities & ProtocolV2.CapPq) != 0);
             Assert.True(client.IsAlive);
-            await using MuxStream stream = await client.OpenTcpAsync("127.0.0.1", echo.Port, ct);
+            await using Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, ct);
             byte[] payload = "required hybrid look"u8.ToArray();
             await stream.WriteAsync(payload, ct);
             byte[] echoed = new byte[payload.Length];
@@ -381,7 +381,7 @@ public sealed class CliLookRelayTests
                 relayEndPoint, psk, obfs: null,
                 new RelayStreamClientOptions { Carrier = CarrierSelectionMode.Udp, LookName = "www.example.test", HandshakeTimeout = TimeSpan.FromSeconds(10) },
                 ct);
-            await using MuxStream stream = await client.OpenTcpAsync("127.0.0.1", echo.Port, ct);
+            await using Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, ct);
             byte[] payload = "configured look shape"u8.ToArray();
             await stream.WriteAsync(payload, ct);
             byte[] echoed = new byte[payload.Length];

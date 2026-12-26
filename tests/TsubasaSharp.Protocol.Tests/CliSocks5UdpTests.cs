@@ -62,7 +62,9 @@ public sealed class CliSocks5UdpTests
             Assert.NotEqual(0, relay.Port);
 
             using Socket udp = CreateUdpSocket(IPAddress.Loopback);
-            byte[] payload4 = new byte[1500];
+            // The public upstream datagram stream carries at most MaxPacketSize-64 bytes;
+            // with the default 1200-byte packet this is 1136 bytes of application payload.
+            byte[] payload4 = new byte[1024];
             for (int i = 0; i < payload4.Length; i++) payload4[i] = (byte)((i * 31) + 7);
             byte[] datagram4 = UdpRequest(0x01, IPAddress.Loopback.GetAddressBytes(), echo4.Port, payload4);
             byte[] response4 = await RoundTripAsync(udp, relay, datagram4, ct);

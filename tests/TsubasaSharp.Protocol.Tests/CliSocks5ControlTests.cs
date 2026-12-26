@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using TsubasaSharp.Cli;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Relay;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Socks5;
 
@@ -761,64 +762,28 @@ public sealed class CliSocks5ControlTests
     }
 
     [Fact]
-    public async Task RelayServer_NegotiatesDatagramCapability_AndRejectsLoopbackUdpOpen()
+    public async Task RelayServer_NegotiatesPublicStreamsAndOpensLoopbackUdpTarget()
     {
         int relayPort = GetFreeUdpPort();
         byte[] psk = PasswordKeyDerivation.DerivePsk("relay-udp-cli-test-value");
         using var relayCts = new CancellationTokenSource();
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
             new IPEndPoint(IPAddress.Loopback, relayPort), psk, relayCts.Token));
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         try
         {
-            socket.Connect(new IPEndPoint(IPAddress.Loopback, relayPort));
-            var buffer = new byte[4096];
-            HandshakeInitiatorResult? finished = null;
-            using var handshakeCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            while (finished is null)
-            {
-                var initiator = new HandshakeInitiator(
-                    psk, ProtocolConstants.Version, ProtocolConstants.Version,
-                    ProtocolV2.CapTsm | RelayDatagramProtocol.Capability | ProtocolV2.Cap312);
-                try
-                {
-                    socket.Send(initiator.CreateInit());
-                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(handshakeCts.Token);
-                    attempt.CancelAfter(TimeSpan.FromMilliseconds(250));
-                    int received = await socket.ReceiveAsync(buffer, SocketFlags.None, attempt.Token);
-                    HandshakeInitiatorResult result = initiator.Finish(buffer.AsSpan(0, received));
-                    Assert.True(result.Succeeded, $"handshake failed: {result.Error}");
-                    finished = result;
-                }
-                catch (OperationCanceledException) when (!handshakeCts.IsCancellationRequested)
-                {
-                    // The relay has not bound its socket yet; retry with a fresh initiator.
-                }
-                catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
-                {
-                    // Before the relay binds, Windows surfaces the ICMP port-unreachable for an
-                    // earlier probe as WSAECONNRESET on the connected UDP socket. Retry within
-                    // the same bounded handshake deadline instead of failing the test.
-                }
-            }
+            await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(
+                new IPEndPoint(IPAddress.Loopback, relayPort), psk);
+            Assert.True(client.UsesUpstreamStreams);
+            ulong caps = client.NegotiatedCapabilities;
+            Assert.NotEqual(0UL, caps & ProtocolV2.CapStream);
+            Assert.NotEqual(0UL, caps & ProtocolV2.CapDatagram);
+            Assert.NotEqual(0UL, caps & ProtocolV2.Cap312);
+            Assert.Equal(0UL, caps & (ProtocolV2.CapTsm | RelayDatagramProtocol.Capability | ProtocolV2.Cap310 | ProtocolV2.CapBack));
 
-            using Session session = finished!.Session!;
-            Assert.NotEqual(0UL, session.NegotiatedCapabilities & ProtocolV2.CapTsm);
-            Assert.NotEqual(0UL, session.NegotiatedCapabilities & RelayDatagramProtocol.Capability);
-
-            socket.Send(session.Send(RelayDatagramProtocol.BuildOpenFrame(7, "127.0.0.1", 9)));
-            using var replyCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            int replyBytes = await socket.ReceiveAsync(buffer, SocketFlags.None, replyCts.Token);
-            SessionOpenResult opened = session.Open(buffer.AsSpan(0, replyBytes));
-            Assert.Equal(SessionOpenStatus.Ok, opened.Status);
-            Assert.NotNull(opened.Plaintext);
-            ParsedPlaintext parsed = TunnelFrameCodec.ParsePlaintext(opened.Plaintext!);
-            Assert.True(parsed.Success, $"outer frame rejected: {parsed.Error}");
-            Assert.NotNull(parsed.Split);
-            Assert.True(RelayDatagramProtocol.TryParseFrame(parsed.Split!.FrameBytes, out RelayDatagramPacket packet), "expected a relay datagram frame");
-            Assert.Equal(RelayDatagramPacketType.OpenError, packet.Type);
-            Assert.Equal(7u, packet.FlowId);
-            Assert.Equal(RelayDatagramOpenError.TargetNotAllowed, packet.Error);
+            // Ordinary stream relays now carry datagrams as public udp: targets. The relay
+            // validates the target on its own node, not through a private RelayDatagram flow.
+            await using RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", 9);
+            Assert.True(flow.MaximumDatagramPayload > 0);
         }
         finally
         {
