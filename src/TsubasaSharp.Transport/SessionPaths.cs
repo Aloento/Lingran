@@ -228,10 +228,13 @@ internal sealed class SessionPaths
             state.Loss = state.HasLoss ? state.Loss * 0.5 + loss * 0.5 : loss;
             state.HasLoss = true;
         }
-        else if (!state.HasPreviousReport && report.Path > 0)
+        else if (!state.HasPreviousReport)
         {
+            // The first report already gives the peer's highest received number and delivered
+            // packet count on this path. Estimate loss from them even for a fresh path whose
+            // first probe is number zero; otherwise a new carrier could never become eligible.
             double expected = (double)number + 1;
-            if (expected >= 4 && report.Packets <= (ulong)expected)
+            if (report.Packets <= (ulong)expected)
             {
                 state.Loss = Math.Clamp(1.0 - report.Packets / expected, 0.0, 1.0);
                 state.HasLoss = true;

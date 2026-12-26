@@ -233,7 +233,7 @@ public sealed class ManagementHostTests
     [Fact]
     public async Task UnixSocketHostServesRequestsAndIsReplacedOnlyWhenStale()
     {
-        string directory = Path.Combine("C:/Codes/Tsubasa-Sharp/tmp", "telemetry-host-tests", Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(Path.GetTempPath(), "tsubasa-telemetry-host-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "control.sock");
         var router = new ManagementRouter(new ManagementState { Health = () => HealthReport.Healthy });

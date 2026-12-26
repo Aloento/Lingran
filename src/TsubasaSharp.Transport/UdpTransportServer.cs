@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using TsubasaSharp.Crypto;
 
 namespace TsubasaSharp.Transport;
@@ -25,10 +26,12 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private sealed class SessionEntry
     {
         public required uint SessionId { get; init; }
-        public required IPEndPoint RemoteEndPoint { get; init; }
+        public required IPEndPoint RemoteEndPoint { get; set; }
         public required LatestSession Session { get; init; }
         public required TransportPeer Credential { get; init; }
         public required DateTime OpenedAt { get; init; }
+        public Dictionary<byte, IPEndPoint> PathRemotes { get; } = new();
+        public Dictionary<byte, CarrierLink> PathCarriers { get; } = new();
         public bool LastEstablished { get; set; }
         public InnerPrefix[] LastReportedPrefixes { get; set; } = [];
     }
@@ -40,6 +43,61 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public required byte[] Response { get; init; }
         public required byte[] Fingerprint { get; init; }
         public required DateTime At { get; init; }
+        public CarrierLink? Carrier { get; init; }
+    }
+
+    /// <summary>One accepted external carrier, serialized outbound and bound to at most one session path.</summary>
+    private sealed class CarrierLink
+    {
+        private readonly UdpTransportServer _server;
+        private readonly Channel<byte[]> _outbound = Channel.CreateUnbounded<byte[]>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false });
+        public readonly ITransportDatagramCarrier Carrier;
+        public readonly Task SendTask;
+        public uint? BoundSessionId;
+        public byte? BoundPath;
+        public bool Closed;
+
+        public CarrierLink(UdpTransportServer server, ITransportDatagramCarrier carrier)
+        {
+            _server = server;
+            Carrier = carrier;
+            SendTask = RunSendLoopAsync();
+        }
+
+        public void Attach()
+        {
+            Carrier.DatagramReceived += OnDatagram;
+            Carrier.Closed += OnClosed;
+        }
+
+        private void OnDatagram(ReadOnlyMemory<byte> datagram) => _server.HandleCarrierDatagram(this, datagram);
+        private void OnClosed(Exception? error) => _server.HandleCarrierClosed(this, error);
+        public void Enqueue(byte[] wire) => _outbound.Writer.TryWrite(wire);
+        public void Complete() => _outbound.Writer.TryComplete();
+
+        private async Task RunSendLoopAsync()
+        {
+            try
+            {
+                while (await _outbound.Reader.WaitToReadAsync().ConfigureAwait(false))
+                {
+                    while (_outbound.Reader.TryRead(out byte[]? wire))
+                    {
+                        try { await Carrier.SendAsync(wire).ConfigureAwait(false); }
+                        catch (Exception ex)
+                        {
+                            _server.HandleCarrierClosed(this, ex);
+                            return;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _server.HandleCarrierClosed(this, ex);
+            }
+        }
     }
 
     private readonly TransportOptions _options;
@@ -47,6 +105,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private readonly object _gate = new();
     private readonly Dictionary<uint, SessionEntry> _sessions = new();
     private readonly Dictionary<string, CachedHandshake> _handshakeCache = new();
+    private readonly HashSet<CarrierLink> _carriers = new();
     private readonly Counters _serverCounters = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly Func<TransportPeer, TransportPeerAdmission>? _peerAdmission;
@@ -56,6 +115,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private int _started;
     private bool _disposed;
     private const long SkewSeconds = 120;
+    private static readonly IPEndPoint UnspecifiedRemote = new(IPAddress.Any, 0);
 
     /// <summary>Single-PSK server: the shared key of options.Psk serves all clients, with options.AllowedClientPrefixes as policy.</summary>
     public UdpTransportServer(IPEndPoint listenEndPoint, TransportOptions options)
@@ -124,6 +184,13 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Returns per-path delivery/measurement state for a live session (empty when the session is unknown).</summary>
+    public IReadOnlyList<TransportPathStatistics> GetPathStatistics(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry)
+            ? entry.Session.PathStatistics : Array.Empty<TransportPathStatistics>();
+    }
+
     public TransportCounters Statistics
     {
         get
@@ -151,6 +218,37 @@ public sealed class UdpTransportServer : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Accepts ownership of an open carrier from an external listener (for example a fakeTCP flow).
+    /// An initiation datagram creates a session with path 0 bound to this carrier; an authenticated
+    /// session datagram binds the carrier to the path carried in its header. Replies use the carrier
+    /// after that binding. The server disposes the carrier when its bound session ends or when the
+    /// server is disposed. Sessions carried only by external carriers report RemoteEndPoint 0.0.0.0:0.
+    /// </summary>
+    public Task AcceptCarrierAsync(ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(carrier);
+        cancellationToken.ThrowIfCancellationRequested();
+        CarrierLink link;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
+            foreach (CarrierLink existing in _carriers)
+                if (ReferenceEquals(existing.Carrier, carrier)) throw new InvalidOperationException("carrier is already accepted by this server");
+            link = new CarrierLink(this, carrier);
+            _carriers.Add(link);
+        }
+        try { link.Attach(); }
+        catch
+        {
+            HandleCarrierClosed(link, null);
+            throw;
+        }
+        if (!carrier.IsOpen) HandleCarrierClosed(link, null);
+        return Task.CompletedTask;
+    }
+
     /// <summary>Sends one raw IPv4/IPv6 datagram to the client of the given session.</summary>
     public Task SendAsync(uint sessionId, ReadOnlyMemory<byte> rawIp, CancellationToken cancellationToken = default)
     {
@@ -161,7 +259,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = entry.Session.SendRawIp(rawIp.ToArray(), DateTime.UtcNow);
-            SendToLocked(wires, entry.RemoteEndPoint);
+            SendToLocked(wires, entry);
         }
         return Task.CompletedTask;
     }
@@ -191,6 +289,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(keyring);
         List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -210,11 +309,12 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 if (!keep)
                 {
                     entry.Session.Close("peer key removed or changed");
-                    RemoveIfClosedLocked(entry, ref ended);
+                    AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
                 }
             }
         }
         RaiseEvents(null, null, null, ended);
+        RetireCarriers(retiredLinks);
         return ended?.Count ?? 0;
     }
 
@@ -254,6 +354,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             List<ServerDatagram>? deliveries = null;
             List<ServerSessionInfo>? updated = null;
             List<SessionEnded>? ended = null;
+            List<CarrierLink>? retiredLinks = null;
             lock (_gate)
             {
                 if (_disposed) return;
@@ -261,13 +362,14 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 foreach (SessionEntry entry in new List<SessionEntry>(_sessions.Values))
                 {
                     if (!_sessions.ContainsKey(entry.SessionId)) continue;
-                    SendToLocked(entry.Session.Tick(now), entry.RemoteEndPoint);
+                    SendToLocked(entry.Session.Tick(now), entry);
                     DrainReadyLocked(entry, now, ref deliveries);
                     CaptureUpdateLocked(entry, ref updated);
-                    RemoveIfClosedLocked(entry, ref ended);
+                    AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
                 }
             }
             RaiseEvents(null, updated, deliveries, ended);
+            RetireCarriers(retiredLinks);
         }
     }
 
@@ -277,6 +379,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         List<ServerSessionInfo>? opened = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
         lock (_gate)
         {
             if (_disposed) return;
@@ -285,24 +388,40 @@ public sealed class UdpTransportServer : IAsyncDisposable
             uint prefix = BinaryPrimitives.ReadUInt32BigEndian(datagram);
             if (prefix == 0)
             {
-                HandleInitLocked(datagram, remote, now, ref opened);
+                HandleInitLocked(datagram, remote, carrier: null, now, ref opened);
             }
             else
             {
                 if (datagram.Length < 12) return;
                 if (!_sessions.TryGetValue(prefix, out SessionEntry? entry)) return;
-                SendToLocked(entry.Session.HandleDatagram(datagram, now), entry.RemoteEndPoint);
+                List<byte[]> replies = entry.Session.HandleDatagram(datagram, now);
+                if (entry.Session.LastOpenedPath is byte receivedPath)
+                {
+                    entry.PathRemotes[receivedPath] = remote;
+                    if (entry.PathCarriers.Remove(receivedPath, out CarrierLink? displaced))
+                    {
+                        displaced.Closed = true;
+                        displaced.Complete();
+                        _carriers.Remove(displaced);
+                        retiredLinks ??= new List<CarrierLink>();
+                        retiredLinks.Add(displaced);
+                    }
+                    if (receivedPath == 0) entry.RemoteEndPoint = remote;
+                }
+                SendToLocked(replies, entry);
                 DrainReadyLocked(entry, now, ref deliveries);
                 CaptureUpdateLocked(entry, ref updated);
-                RemoveIfClosedLocked(entry, ref ended);
+                AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
         }
         RaiseEvents(opened, updated, deliveries, ended);
+        RetireCarriers(retiredLinks);
     }
 
-    private void HandleInitLocked(byte[] datagram, IPEndPoint remote, DateTime now, ref List<ServerSessionInfo>? opened)
+    private void HandleInitLocked(byte[] datagram, IPEndPoint? remote, CarrierLink? carrier, DateTime now, ref List<ServerSessionInfo>? opened)
     {
         if (datagram.Length < HandshakeCodec.MinDatagram) return;
+        IPEndPoint replyRemote = remote ?? UnspecifiedRemote;
         HandshakeInitMessage? hello = null;
         TransportPeer? credential = null;
         bool authFailed = false;
@@ -348,7 +467,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
         byte[] fingerprint = credential.Fingerprint.ToArray();
         if (_handshakeCache.TryGetValue(key, out CachedHandshake? cached))
         {
-            if (!cached.RemoteEndPoint.Equals(remote) || !CryptographicOperations.FixedTimeEquals(cached.Fingerprint, fingerprint))
+            bool sameRoute = cached.Carrier != null
+                ? ReferenceEquals(cached.Carrier, carrier)
+                : carrier == null && remote != null && cached.RemoteEndPoint.Equals(remote);
+            if (!sameRoute || !CryptographicOperations.FixedTimeEquals(cached.Fingerprint, fingerprint))
             {
                 Counters.Inc(ref _serverCounters.ReplayRejected);
                 return;
@@ -356,10 +478,15 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (now - cached.At > TimeSpan.FromSeconds(SkewSeconds)) _handshakeCache.Remove(key);
             else
             {
-                SendToLocked(new List<byte[]> { cached.Response }, remote);
+                SendReplyLocked(new List<byte[]> { cached.Response }, cached.RemoteEndPoint, cached.Carrier);
                 Counters.Inc(ref _serverCounters.HandshakeRetransmits);
                 return;
             }
+        }
+        if (carrier is { BoundSessionId: not null })
+        {
+            Counters.Inc(ref _serverCounters.ReplayRejected);
+            return;
         }
         long nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (Math.Abs(nowSeconds - hello.TimestampSeconds) > SkewSeconds)
@@ -372,14 +499,14 @@ public sealed class UdpTransportServer : IAsyncDisposable
         if (!supportsLatest || !offersRequired)
         {
             byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.Offered);
-            SendToLocked(new List<byte[]> { refusal }, remote);
+            SendReplyLocked(new List<byte[]> { refusal }, replyRemote, carrier);
             Counters.Inc(ref _serverCounters.SessionsRejected);
             return;
         }
         if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
         {
             byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.Offered);
-            SendToLocked(new List<byte[]> { refusal }, remote);
+            SendReplyLocked(new List<byte[]> { refusal }, replyRemote, carrier);
             Counters.Inc(ref _serverCounters.CapacityRejected);
             Counters.Inc(ref _serverCounters.SessionsRejected);
             return;
@@ -405,19 +532,108 @@ public sealed class UdpTransportServer : IAsyncDisposable
         var entry = new SessionEntry
         {
             SessionId = sessionId,
-            RemoteEndPoint = remote,
+            RemoteEndPoint = replyRemote,
             Session = session,
             Credential = credential,
             OpenedAt = now,
         };
         _sessions[sessionId] = entry;
-        _handshakeCache[key] = new CachedHandshake { RemoteEndPoint = remote, SessionId = sessionId, Response = response, Fingerprint = fingerprint, At = now };
+        if (remote != null) entry.PathRemotes[0] = remote;
+        if (carrier != null && !BindCarrierPathLocked(entry, carrier, 0))
+        {
+            _sessions.Remove(sessionId);
+            session.Dispose();
+            Counters.Inc(ref _serverCounters.ReplayRejected);
+            return;
+        }
+        _handshakeCache[key] = new CachedHandshake { RemoteEndPoint = replyRemote, SessionId = sessionId, Response = response, Fingerprint = fingerprint, At = now, Carrier = carrier };
         PruneCacheLocked(now);
         Counters.Inc(ref _serverCounters.HandshakesCompleted);
         Counters.Inc(ref _serverCounters.SessionsAccepted);
-        SendToLocked(new List<byte[]> { response }, remote);
+        SendReplyLocked(new List<byte[]> { response }, replyRemote, carrier);
         opened ??= new List<ServerSessionInfo>();
         opened.Add(CaptureInfo(entry));
+    }
+
+    private void HandleCarrierDatagram(CarrierLink link, ReadOnlyMemory<byte> wire)
+    {
+        byte[] datagram = wire.ToArray();
+        List<ServerDatagram>? deliveries = null;
+        List<ServerSessionInfo>? opened = null;
+        List<ServerSessionInfo>? updated = null;
+        List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
+        lock (_gate)
+        {
+            if (_disposed || link.Closed) return;
+            DateTime now = DateTime.UtcNow;
+            if (datagram.Length < 4) return;
+            uint prefix = BinaryPrimitives.ReadUInt32BigEndian(datagram);
+            if (prefix == 0)
+            {
+                HandleInitLocked(datagram, remote: null, link, now, ref opened);
+            }
+            else
+            {
+                if (datagram.Length < 12) return;
+                if (!_sessions.TryGetValue(prefix, out SessionEntry? entry)) return;
+                if (link.BoundSessionId is uint bound && bound != prefix) return;
+                List<byte[]> replies = entry.Session.HandleDatagram(datagram, now);
+                if (entry.Session.LastOpenedPath is byte receivedPath)
+                    BindCarrierPathLocked(entry, link, receivedPath);
+                SendToLocked(replies, entry);
+                DrainReadyLocked(entry, now, ref deliveries);
+                CaptureUpdateLocked(entry, ref updated);
+                AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
+            }
+        }
+        RaiseEvents(opened, updated, deliveries, ended);
+        RetireCarriers(retiredLinks);
+    }
+
+    private bool BindCarrierPathLocked(SessionEntry entry, CarrierLink link, byte path)
+    {
+        if (path >= PacketLayer.MaxPaths || link.Closed || !_carriers.Contains(link)) return false;
+        if (link.BoundSessionId is uint bound && bound != entry.SessionId) return false;
+        if (entry.PathCarriers.TryGetValue(path, out CarrierLink? existing) && !ReferenceEquals(existing, link)) return false;
+        if (link.BoundPath is byte oldPath && oldPath != path
+            && entry.PathCarriers.TryGetValue(oldPath, out CarrierLink? oldLink) && ReferenceEquals(oldLink, link))
+            entry.PathCarriers.Remove(oldPath);
+        link.BoundSessionId = entry.SessionId;
+        link.BoundPath = path;
+        entry.PathCarriers[path] = link;
+        entry.PathRemotes.Remove(path);
+        return true;
+    }
+
+    private void HandleCarrierClosed(CarrierLink link, Exception? error)
+    {
+        List<ServerSessionInfo>? updated = null;
+        List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
+        lock (_gate)
+        {
+            if (_disposed || link.Closed) return;
+            link.Closed = true;
+            link.Complete();
+            _carriers.Remove(link);
+            if (link.BoundSessionId is uint sessionId && _sessions.TryGetValue(sessionId, out SessionEntry? entry))
+            {
+                if (link.BoundPath is byte path && entry.PathCarriers.TryGetValue(path, out CarrierLink? current) && ReferenceEquals(current, link))
+                {
+                    entry.PathCarriers.Remove(path);
+                    entry.Session.DisablePath(path);
+                    if (entry.PathCarriers.Count == 0 && entry.PathRemotes.Count == 0)
+                        entry.Session.Close("all session carriers closed" + (error != null ? ": " + error.Message : string.Empty));
+                }
+                CaptureUpdateLocked(entry, ref updated);
+                AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
+            }
+            retiredLinks ??= new List<CarrierLink>();
+            retiredLinks.Add(link);
+        }
+        RaiseEvents(null, updated, null, ended);
+        RetireCarriers(retiredLinks);
     }
 
     private static ServerSessionInfo CaptureInfo(SessionEntry entry)
@@ -479,7 +695,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                     try
                     {
                         if (target.Session.IsEstablished)
-                            SendToLocked(target.Session.SendRawIp(datagram.Payload, now), target.RemoteEndPoint);
+                            SendToLocked(target.Session.SendRawIp(datagram.Payload, now), target);
                     }
                     catch (InvalidOperationException)
                     {
@@ -493,22 +709,81 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
     }
 
-    private void RemoveIfClosedLocked(SessionEntry entry, ref List<SessionEnded>? ended)
+    private CarrierLink[]? RemoveIfClosedLocked(SessionEntry entry, ref List<SessionEnded>? ended)
     {
-        if (!entry.Session.IsClosed) return;
+        if (!entry.Session.IsClosed) return null;
         _sessions.Remove(entry.SessionId);
         string reason = entry.Session.FaultReason ?? "session closed";
         entry.Session.Dispose();
         ended ??= new List<SessionEnded>();
         ended.Add(new SessionEnded(entry.SessionId, entry.RemoteEndPoint, reason, entry.Credential.Name));
+        List<CarrierLink>? carriers = null;
+        foreach (CarrierLink link in entry.PathCarriers.Values.Distinct())
+        {
+            if (link.Closed) continue;
+            link.Closed = true;
+            link.Complete();
+            _carriers.Remove(link);
+            carriers ??= new List<CarrierLink>();
+            carriers.Add(link);
+        }
+        entry.PathCarriers.Clear();
+        return carriers?.ToArray();
     }
 
-    private void SendToLocked(List<byte[]> wires, IPEndPoint remote)
+    private static void AddRetiredLinks(CarrierLink[]? links, ref List<CarrierLink>? target)
+    {
+        if (links == null || links.Length == 0) return;
+        target ??= new List<CarrierLink>();
+        target.AddRange(links);
+    }
+
+    private static async Task RetireCarrierLinkAsync(CarrierLink link)
+    {
+        try { await link.SendTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+        try { await link.Carrier.DisposeAsync().ConfigureAwait(false); } catch { }
+        try { await link.SendTask.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch { }
+    }
+
+    private static void RetireCarriers(List<CarrierLink>? links)
+    {
+        if (links == null) return;
+        foreach (CarrierLink link in links.Distinct()) _ = RetireCarrierLinkAsync(link);
+    }
+
+    private void SendToLocked(List<byte[]> wires, SessionEntry entry)
+    {
+        foreach (byte[] wire in wires)
+        {
+            byte path = wire.Length >= 5 ? (byte)(wire[4] & 0x7f) : (byte)0;
+            if (entry.PathCarriers.TryGetValue(path, out CarrierLink? carrier))
+            {
+                carrier.Enqueue(wire);
+                continue;
+            }
+            if (!entry.PathRemotes.TryGetValue(path, out IPEndPoint? remote)) remote = entry.RemoteEndPoint;
+            try { _socket.SendTo(wire, SocketFlags.None, remote); }
+            catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void SendReplyLocked(List<byte[]> wires, IPEndPoint remote, CarrierLink? carrier)
+    {
+        if (carrier != null)
+        {
+            foreach (byte[] wire in wires) carrier.Enqueue(wire);
+            return;
+        }
+        SendToRemoteLocked(wires, remote);
+    }
+
+    private void SendToRemoteLocked(List<byte[]> wires, IPEndPoint remote)
     {
         foreach (byte[] wire in wires)
         {
             try { _socket.SendTo(wire, SocketFlags.None, remote); }
-            catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
+            catch (SocketException) { }
             catch (ObjectDisposedException) { }
         }
     }
@@ -535,16 +810,25 @@ public sealed class UdpTransportServer : IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         if (_disposed) return ValueTask.CompletedTask;
+        List<CarrierLink> links;
         lock (_gate)
         {
             if (_disposed) return ValueTask.CompletedTask;
             _disposed = true;
+            links = _carriers.ToList();
+            foreach (CarrierLink link in links)
+            {
+                link.Closed = true;
+                link.Complete();
+            }
+            _carriers.Clear();
             foreach (SessionEntry entry in _sessions.Values) entry.Session.Dispose();
             _sessions.Clear();
             _handshakeCache.Clear();
         }
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
         try { _socket.Dispose(); } catch (ObjectDisposedException) { }
+        foreach (CarrierLink link in links) RetireCarrierLinkAsync(link).GetAwaiter().GetResult();
         _cts.Dispose();
         return ValueTask.CompletedTask;
     }

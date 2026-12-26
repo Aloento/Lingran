@@ -145,6 +145,8 @@ internal sealed class LatestSession : IDisposable
     public bool IsEstablished => _pq.Done;
     public bool IsClosed => _closed;
     public string? FaultReason => _faultReason;
+    /// <summary>The authenticated path of the most recent datagram, or null when it was rejected or not opened.</summary>
+    public byte? LastOpenedPath { get; private set; }
     public TransportOptions Options => _options;
     public IReadOnlyList<InnerPrefix> ClientPrefixes => _clientPrefixes;
     public IReadOnlyList<InnerPrefix> PeerPrefixes => _isClient ? ConcatPeerPrefixes() : _clientPrefixes;
@@ -175,6 +177,7 @@ internal sealed class LatestSession : IDisposable
     {
         var sink = new List<byte[]>();
         _sink = sink;
+        LastOpenedPath = null;
         try
         {
             if (_closed || !_pq.IsInitiator || _pq.Begun) return sink;
@@ -199,6 +202,7 @@ internal sealed class LatestSession : IDisposable
             OpenResult open = _layer.TryOpen(wire, out int phase, out ulong counter, out byte[]? plaintext, out byte path);
             if (open == OpenResult.Ok && plaintext != null)
             {
+                LastOpenedPath = path;
                 _lastReceiveAt = now;
                 Counters.Inc(ref _counters.DatagramsReceived);
                 Counters.Add(ref _counters.BytesReceived, wire.Length);
