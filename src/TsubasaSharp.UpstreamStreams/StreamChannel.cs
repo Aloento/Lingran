@@ -475,6 +475,9 @@ public sealed class StreamChannel
         {
             _finReceived = true;
             _finRecvOffset = end;
+            // A zero-length FIN carries no data, so it cannot rely on the data path to wake a
+            // reader that is already waiting for end-of-stream. Wake both pending reads.
+            StreamConnection.Pulse(ref _readSignal);
             StreamConnection.Pulse(ref _datagramSignal);
         }
         if (length > 0) _answerBytes = 0;
