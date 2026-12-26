@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.L3Vpn;
+using TsubasaSharp.Look;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Protocol;
 using TsubasaSharp.Socks5;
@@ -65,7 +66,9 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private readonly Task _tickTask;
     private int _disposed;
 
-    public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks, Action<uint>? onSessionClosed, ObfsCodec? obfs = null)
+    public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks,
+        Action<uint>? onSessionClosed, ObfsCodec? obfs = null, IPEndPoint? lookSite = null,
+        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null)
     {
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay listen endpoint must be IPv4 or IPv6", nameof(listen));
@@ -88,7 +91,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         try
         {
             ObfsCodec ingressObfs = obfs ?? (_ownedObfs = new ObfsCodec(psk.Span));
-            _front = new RelayUdpFront(listen, _server, ingressObfs);
+            _front = new RelayUdpFront(listen, _server, ingressObfs, psk, lookSite, lookShape, timeProvider,
+                LatestCapabilities.OfferedBy(options));
         }
         catch
         {
@@ -125,12 +129,22 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     private void OnSessionOpened(ServerSessionInfo info)
     {
+        if (info.IsEstablished)
+        {
+            MarkEstablished(info);
+            return;
+        }
         lock (_gate) _ = GetOrCreateSessionLocked(info.SessionId);
     }
 
     private void OnSessionUpdated(ServerSessionInfo info)
     {
         if (!info.IsEstablished) return;
+        MarkEstablished(info);
+    }
+
+    private void MarkEstablished(ServerSessionInfo info)
+    {
         bool log = false;
         lock (_gate)
         {

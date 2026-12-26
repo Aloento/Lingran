@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Obfs;
+using TsubasaSharp.Look;
 using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Client.Relay;
@@ -132,6 +133,66 @@ internal sealed class RelayUdpSocketCarrier : ITransportDatagramCarrier, ITransp
         Close(null);
         try { await _receiveTask.ConfigureAwait(false); } catch (Exception) { }
         _stop.Dispose();
+    }
+}
+
+/// <summary>
+/// QUIC look session data around the raw UDP carrier that completed the look handshake. Outgoing
+/// latest packets get the client short-header look shaper (epoch header plus eight-byte connection
+/// ID); incoming look packets are unmasked and their connection ID validated before Transport sees
+/// them. Handshake datagrams never pass through this decorator. The inner carrier is owned.
+/// </summary>
+internal sealed class LookDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+{
+    private readonly ITransportDatagramCarrier _inner;
+    private readonly QuicLookDataShaper _shaper;
+    private int _closed;
+
+    public LookDatagramCarrier(ITransportDatagramCarrier inner, QuicLookDataShaper shaper)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        ArgumentNullException.ThrowIfNull(shaper);
+        _inner = inner;
+        _shaper = shaper;
+        _inner.DatagramReceived += OnInnerDatagram;
+        _inner.Closed += OnInnerClosed;
+    }
+
+    public string Name => "look-" + _inner.Name;
+    public bool IsOpen => Volatile.Read(ref _closed) == 0 && _inner.IsOpen;
+    public IPEndPoint LocalEndPoint => _inner is ITransportCarrierInfo info ? info.LocalEndPoint : new IPEndPoint(IPAddress.Any, 0);
+    public IPEndPoint? RemoteEndPoint => _inner is ITransportCarrierInfo info ? info.RemoteEndPoint : null;
+    public TransportCarrierKind Kind => _inner is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
+    public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+    public event Action<Exception?>? Closed;
+
+    public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsOpen) throw new ObjectDisposedException(Name);
+        byte[] shaped = _shaper.Wrap(wire.Span);
+        return _inner.SendAsync(shaped, cancellationToken);
+    }
+
+    private void OnInnerDatagram(ReadOnlyMemory<byte> datagram)
+    {
+        if (Volatile.Read(ref _closed) != 0) return;
+        if (!_shaper.TryUnwrap(datagram.Span, out byte[] inner) || inner.Length == 0) return;
+        DatagramReceived?.Invoke(inner);
+    }
+
+    private void OnInnerClosed(Exception? error)
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        try { Closed?.Invoke(error); } catch { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _inner.DatagramReceived -= OnInnerDatagram;
+        _inner.Closed -= OnInnerClosed;
+        Interlocked.Exchange(ref _closed, 1);
+        await _inner.DisposeAsync().ConfigureAwait(false);
     }
 }
 

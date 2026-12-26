@@ -118,7 +118,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     public event Action<Exception?>? Faulted;
 
     /// <summary>Connects to a latest relay over the primary UDP carrier and installs the public stream lane.</summary>
-    /// <remarks>An <paramref name="obfs"/> wraps every wire datagram with the PSK obfuscation before UDP transmission. Fake-TCP, QUIC look and retired private Layer 3 options are rejected until their latest carrier adapters are wired.</remarks>
+    /// <remarks>An <paramref name="obfs"/> wraps every wire datagram with the PSK obfuscation before UDP transmission. A <see cref="RelayStreamClientOptions.LookName"/> instead runs the QUIC look hybrid handshake and adopts its keys in latest Transport; it cannot be combined with obfs. Fake-TCP and retired private Layer 3 options are rejected until their latest carrier adapters are wired.</remarks>
     public static async ValueTask<RelayStreamClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs = null, RelayStreamClientOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -129,7 +129,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         options ??= new RelayStreamClientOptions();
         ValidateOptions(options);
         if (options.L3Datagrams is not null) throw new NotSupportedException("Private Layer 3 relay datagrams are retired; use the latest raw-IP transport instead.");
-        if (options.LookName is not null) throw new NotSupportedException("QUIC look is not yet wired into the latest relay client.");
+        if (options.LookName is not null && obfs is not null) throw new ArgumentException("QUIC look cannot be combined with obfuscation.", nameof(obfs));
         if (options.Carrier == CarrierSelectionMode.FakeTcp) throw new NotSupportedException("fake-TCP is not yet wired into the latest relay client.");
         if (options.PostQuantum == PostQuantumPolicy.Disabled) throw new NotSupportedException("Latest relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
         ct.ThrowIfCancellationRequested();
@@ -149,7 +149,12 @@ public sealed class RelayStreamClient : IAsyncDisposable
             KeepaliveInterval = TimeSpan.FromSeconds(15),
         };
         UdpTransportClient transport;
-        if (obfs is null)
+        if (options.LookName is not null)
+        {
+            transport = await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
+                options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+        }
+        else if (obfs is null)
         {
             transport = new UdpTransportClient(server, transportOptions);
         }
@@ -452,6 +457,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
         if (options.FakeTcpConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "FakeTcpConnectTimeout must be positive.");
         if (options.PostQuantum is not (PostQuantumPolicy.Disabled or PostQuantumPolicy.Opportunistic or PostQuantumPolicy.Required))
             throw new ArgumentOutOfRangeException(nameof(options), "PostQuantum must be off, auto, or require.");
+        if (options.LookName is not null && !QuicLookClientConnector.IsValidServerName(options.LookName))
+            throw new ArgumentException("LookName must be a valid DNS host name.", nameof(options));
         options.UdpOptions?.Validate();
         options.L3Datagrams?.Validate();
     }

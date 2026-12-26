@@ -5,6 +5,7 @@ using TsubasaSharp.Cli;
 using TsubasaSharp.Client.Relay;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.FakeTcp;
+using TsubasaSharp.Look;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Protocol;
 
@@ -50,14 +51,24 @@ public sealed class CliCap312RelayTests
 
 
     [Fact]
-    public async Task UnwiredCarriersAndWrappers_AreRejectedBeforeListening()
+    public async Task UnwiredCarrierAndShapeWithoutSite_AreRejectedBeforeListening()
     {
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
         var listen = new IPEndPoint(IPAddress.Loopback, GetFreeUdpPort());
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp));
-        await Assert.ThrowsAsync<NotSupportedException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, lookSite: new IPEndPoint(IPAddress.Loopback, 50000)));
+        await Assert.ThrowsAsync<ArgumentException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, lookShape: QuicLookServerShapes.Default));
         Assert.False(cts.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task QuicLookRelay_RoundTripsThroughAdoptedPublicTransportSession()
+    {
+        RoundTripResult result = await RoundTripAsync(useLook: true);
+        Assert.True(result.SupportsCap312);
+        Assert.True(result.UsesUpstreamStreams);
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312, result.NegotiatedCapabilities);
+        Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.PrivateCapabilitiesMask);
     }
 
     [Theory]

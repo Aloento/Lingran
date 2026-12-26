@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using TsubasaSharp.Look;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Transport;
 
@@ -20,11 +22,13 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         public const int ModePlain = 0;
         public const int ModeLong = 1;
         public const int ModeShort = 2;
+        public const int ModeLookData = 3;
 
         private readonly RelayUdpFront _front;
         private readonly IPEndPoint _remote;
         private int _closed;
         private int _mode;
+        private QuicLookDataShaper? _lookShaper;
 
         public InboundCarrier(RelayUdpFront front, IPEndPoint remote, int mode)
         {
@@ -43,6 +47,15 @@ internal sealed class RelayUdpFront : IAsyncDisposable
 
         public int Mode => Volatile.Read(ref _mode);
         public void SetMode(int mode) => Volatile.Write(ref _mode, mode);
+        public bool IsLookData => Volatile.Read(ref _lookShaper) is not null;
+        public void SetLookShaper(QuicLookDataShaper shaper) => Volatile.Write(ref _lookShaper, shaper);
+
+        public bool TryUnwrapLook(byte[] datagram, out byte[] inner)
+        {
+            QuicLookDataShaper? shaper = Volatile.Read(ref _lookShaper);
+            inner = [];
+            return shaper is not null && shaper.TryUnwrap(datagram, out inner) && inner.Length != 0;
+        }
 
         public void Deliver(byte[] inner)
         {
@@ -54,7 +67,10 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!IsOpen) throw new ObjectDisposedException(Name);
-            if (!_front.Send(_remote, wire.Span, Mode))
+            QuicLookDataShaper? look = Volatile.Read(ref _lookShaper);
+            byte[]? shaped = look?.Wrap(wire.Span);
+            bool sent = shaped is null ? _front.Send(_remote, wire.Span, Mode) : _front.SendRaw(_remote, shaped);
+            if (!sent)
                 throw new ObjectDisposedException(Name);
             return ValueTask.CompletedTask;
         }
@@ -77,13 +93,19 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private readonly IPEndPoint _local;
     private readonly UdpTransportServer _server;
     private readonly ObfsCodec _obfs;
+    private readonly QuicLookServerFront? _look;
+    private readonly QuicLookSiteRelay? _siteRelay;
+    private readonly byte[]? _lookPsk;
+    private readonly ulong _lookOfferedCapabilities;
     private readonly object _gate = new();
     private readonly Dictionary<IPEndPoint, InboundCarrier> _carriers = new();
     private readonly CancellationTokenSource _stop = new();
     private Task? _loop;
     private int _disposed;
 
-    public RelayUdpFront(IPEndPoint listen, UdpTransportServer server, ObfsCodec obfs)
+    public RelayUdpFront(IPEndPoint listen, UdpTransportServer server, ObfsCodec obfs,
+        ReadOnlyMemory<byte> psk = default, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null,
+        TimeProvider? timeProvider = null, ulong lookOfferedCapabilities = 0)
     {
         ArgumentNullException.ThrowIfNull(listen);
         ArgumentNullException.ThrowIfNull(server);
@@ -96,14 +118,29 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         try
         {
             _socket.Bind(listen);
+            _local = (IPEndPoint)_socket.LocalEndPoint!;
+            if (lookSite is not null)
+            {
+                if (psk.Length != 32) throw new ArgumentException("look ingress requires the 32-byte PSK", nameof(psk));
+                if (lookOfferedCapabilities == 0) throw new ArgumentException("look ingress requires the transport's offered capabilities", nameof(lookOfferedCapabilities));
+                _lookPsk = psk.ToArray();
+                _lookOfferedCapabilities = lookOfferedCapabilities;
+                _look = new QuicLookServerFront(_lookPsk, lookOfferedCapabilities, timeProvider: timeProvider, flightShape: lookShape);
+                _siteRelay = new QuicLookSiteRelay(lookSite, SendSiteReplyAsync, new QuicLookSiteRelayOptions
+                {
+                    TimeProvider = timeProvider ?? TimeProvider.System,
+                });
+            }
         }
         catch
         {
+            _look?.Dispose();
+            _siteRelay?.Dispose();
+            if (_lookPsk is not null) CryptographicOperations.ZeroMemory(_lookPsk);
             _socket.Dispose();
             _stop.Dispose();
             throw;
         }
-        _local = (IPEndPoint)_socket.LocalEndPoint!;
     }
 
     public IPEndPoint LocalEndPoint => new(_local.Address, _local.Port);
@@ -153,17 +190,49 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     {
         InboundCarrier? existing;
         lock (_gate) _carriers.TryGetValue(remote, out existing);
-        byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, out int mode);
-        if (inner is null) return;
-        InboundCarrier? carrier;
-        bool created = false;
-        lock (_gate)
+
+        // Once a look session is adopted every data datagram from that client uses the look
+        // short header. It must be unmasked before Transport sees it; handshake retransmits
+        // (long-header look Initials) still go to the look front and get the cached reply.
+        if (existing is not null && existing.IsLookData)
         {
-            if (!_carriers.TryGetValue(remote, out carrier))
+            if (existing.TryUnwrapLook(datagram, out byte[] lookInner))
             {
-                carrier = new InboundCarrier(this, remote, mode);
-                _carriers.Add(remote, carrier);
-                created = true;
+                existing.Deliver(lookInner);
+                return;
+            }
+            if (_look is not null && (datagram[0] & 0x80) != 0)
+                await HandleLookDatagramAsync(remote, datagram, ct).ConfigureAwait(false);
+            return;
+        }
+
+        byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, out int mode);
+        if (inner is not null)
+        {
+            await DeliverTransportAsync(remote, existing, inner, mode, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // A datagram that is not a valid latest transport wire (bare or obfs wrapped) may be a
+        // look handshake. Only after the latest lanes decline it do we let the look front decide;
+        // non-look traffic is handed to the configured site, never silently treated as transport.
+        if (_look is not null) await HandleLookDatagramAsync(remote, datagram, ct).ConfigureAwait(false);
+    }
+
+    private async Task DeliverTransportAsync(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, CancellationToken ct)
+    {
+        InboundCarrier? carrier = existing;
+        bool created = false;
+        if (carrier is null)
+        {
+            lock (_gate)
+            {
+                if (!_carriers.TryGetValue(remote, out carrier))
+                {
+                    carrier = new InboundCarrier(this, remote, mode);
+                    _carriers.Add(remote, carrier);
+                    created = true;
+                }
             }
         }
         carrier.SetMode(mode);
@@ -180,6 +249,80 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             }
         }
         carrier.Deliver(inner);
+    }
+
+    private async Task HandleLookDatagramAsync(IPEndPoint remote, byte[] datagram, CancellationToken ct)
+    {
+        if (_look is null) return;
+        QuicLookServerAnswer answer;
+        try { answer = _look.Offer(remote, datagram); }
+        catch (ObjectDisposedException) { return; }
+        try
+        {
+            switch (answer.Verdict)
+            {
+                case QuicLookServerVerdict.NotOurs:
+                    if (_siteRelay is not null)
+                        foreach (byte[] siteDatagram in answer.SiteDatagrams) _siteRelay.Forward(remote, siteDatagram);
+                    return;
+                case QuicLookServerVerdict.Incomplete:
+                    return;
+                case QuicLookServerVerdict.Refused:
+                case QuicLookServerVerdict.Repeat:
+                    SendLookDatagrams(remote, answer.Datagrams);
+                    return;
+                case QuicLookServerVerdict.Replied:
+                    if (answer.Path is not null)
+                    {
+                        CliLog.Info("relay", $"look path join from {remote} is not supported yet");
+                        return;
+                    }
+                    if (answer.NegotiatedSession is null)
+                    {
+                        CliLog.Error("relay", $"look handshake from {remote} produced no negotiated session");
+                        return;
+                    }
+                    await AdoptLookSessionAsync(remote, answer.NegotiatedSession, ct).ConfigureAwait(false);
+                    SendLookDatagrams(remote, answer.Datagrams);
+                    return;
+            }
+        }
+        finally
+        {
+            // The look front exposes a legacy Session only so hosts can reuse its identity. This
+            // relay adopts the independent TransportNegotiatedSession value, never the legacy wire.
+            answer.Session?.Dispose();
+        }
+    }
+
+    private void SendLookDatagrams(IPEndPoint remote, IReadOnlyList<byte[]> datagrams)
+    {
+        foreach (byte[] datagram in datagrams) SendRaw(remote, datagram);
+    }
+
+    private async Task AdoptLookSessionAsync(IPEndPoint remote, QuicLookNegotiatedSession negotiated, CancellationToken ct)
+    {
+        InboundCarrier carrier;
+        lock (_gate)
+        {
+            if (_carriers.ContainsKey(remote)) throw new InvalidOperationException("a carrier is already active for this look peer");
+            carrier = new InboundCarrier(this, remote, InboundCarrier.ModeLookData);
+            _carriers.Add(remote, carrier);
+        }
+        bool adopted = false;
+        try
+        {
+            carrier.SetLookShaper(new QuicLookDataShaper(_lookPsk!, client: false, shortHeaders: true));
+            var session = new TransportNegotiatedSession(
+                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & _lookOfferedCapabilities,
+                negotiated.ClientToServerKey, negotiated.ServerToClientKey);
+            await _server.AdoptSessionAsync(session, _lookPsk!, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
+            adopted = true;
+        }
+        finally
+        {
+            if (!adopted) carrier.Close(null);
+        }
     }
 
     private byte[]? Unwrap(byte[] datagram, int previousMode, out int mode)
@@ -248,6 +391,11 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             InboundCarrier.ModeLong => _obfs.Wrap(wire),
             _ => wire.ToArray(),
         };
+        return SendRaw(remote, datagram);
+    }
+
+    private bool SendRaw(IPEndPoint remote, ReadOnlySpan<byte> datagram)
+    {
         try
         {
             _socket.SendTo(datagram, SocketFlags.None, remote);
@@ -259,6 +407,12 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             // A UDP send failure belongs to this client's path; other clients remain healthy.
             return false;
         }
+    }
+
+    private ValueTask SendSiteReplyAsync(IPEndPoint remote, ReadOnlyMemory<byte> datagram)
+    {
+        if (Volatile.Read(ref _disposed) == 0) SendRaw(remote, datagram.Span);
+        return ValueTask.CompletedTask;
     }
 
     private void Remove(IPEndPoint remote, InboundCarrier carrier)
@@ -279,6 +433,9 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             try { await _loop.ConfigureAwait(false); } catch (Exception) { }
         }
+        _look?.Dispose();
+        _siteRelay?.Dispose();
+        if (_lookPsk is not null) CryptographicOperations.ZeroMemory(_lookPsk);
         List<InboundCarrier> carriers;
         lock (_gate)
         {
