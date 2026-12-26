@@ -209,6 +209,7 @@ internal sealed class FecReceiver
         public int NackTry;
         public int NackSent;
         public DateTime NackLast;
+        public GfBlockDecoder? Decoder;
     }
 
     private const int MaxRepairsPerGeneration = 8;
@@ -259,8 +260,17 @@ internal sealed class FecReceiver
         g.Sources[index] = inner;
         g.Delivered.Add(index);
         deliver(inner);
+        if (g.Decoder != null && inner.Length + 2 <= g.E) AddDecoderSource(g, index, inner);
         TrySolve(g, now, deliver);
         Trim(now);
+    }
+
+    private static void AddDecoderSource(Generation g, int index, byte[] payload)
+    {
+        var symbol = new byte[g.E];
+        BinaryPrimitives.WriteUInt16BigEndian(symbol, (ushort)payload.Length);
+        payload.CopyTo(symbol, 2);
+        g.Decoder!.AddSourceOwned(index, symbol);
     }
 
     public void HandleRepair(uint id, int k, int e, uint seed, byte[] coded, DateTime now, Action<byte[]> deliver)
@@ -287,30 +297,23 @@ internal sealed class FecReceiver
             return;
         }
         g.Repairs.Add((seed, coded));
+        if (g.Decoder == null)
+        {
+            g.Decoder = new GfBlockDecoder(g.K, g.E);
+            foreach (var pair in g.Sources)
+                if (pair.Key < g.K && pair.Value.Length + 2 <= g.E) AddDecoderSource(g, pair.Key, pair.Value);
+        }
+        g.Decoder.AddRepairOwned(seed, coded);
         TrySolve(g, now, deliver);
         Trim(now);
     }
 
     private void TrySolve(Generation g, DateTime now, Action<byte[]> deliver)
     {
-        if (g.Solved || !g.Known) return;
-        int validSources = 0;
-        foreach (int index in g.Sources.Keys) if (index < g.K) validSources++;
-        if (validSources + g.Repairs.Count < g.K) return;
-        var decoder = new GfBlockDecoder(g.K, g.E);
-        foreach (var pair in g.Sources)
-        {
-            if (pair.Key >= g.K) continue;
-            byte[] payload = pair.Value;
-            if (payload.Length + 2 > g.E) continue;
-            var symbol = new byte[g.E];
-            BinaryPrimitives.WriteUInt16BigEndian(symbol, (ushort)payload.Length);
-            payload.CopyTo(symbol, 2);
-            decoder.AddSource(pair.Key, symbol);
-        }
-        foreach (var (seed, coded) in g.Repairs) decoder.AddRepair(seed, coded);
-        if (!decoder.TrySolve(out byte[][]? solved) || solved == null) return;
+        if (g.Solved || !g.Known || g.Decoder == null) return;
+        if (!g.Decoder.TrySolve(out byte[][]? solved) || solved == null) return;
         g.Solved = true;
+        g.Decoder = null;
         for (int i = 0; i < g.K; i++)
         {
             if (g.Delivered.Contains(i)) continue;

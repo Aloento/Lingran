@@ -1,3 +1,7 @@
+using System.Buffers.Binary;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
+
 namespace TsubasaSharp.Transport;
 
 /// <summary>GF(256) arithmetic with the upstream polynomial 0x11D, repair seeds and the standard repair coefficients.</summary>
@@ -5,6 +9,9 @@ internal static class Gf256
 {
     private static readonly byte[] ExpTable = BuildExp();
     private static readonly byte[] LogTable = BuildLog(ExpTable);
+    private static readonly byte[] MulTable = BuildMulTable();
+    private static readonly byte[] LowNibbleTable = BuildNibbleTable(high: false);
+    private static readonly byte[] HighNibbleTable = BuildNibbleTable(high: true);
 
     private static byte[] BuildExp()
     {
@@ -27,7 +34,31 @@ internal static class Gf256
         return log;
     }
 
-    public static byte Mul(byte a, byte b) => a == 0 || b == 0 ? (byte)0 : ExpTable[LogTable[a] + LogTable[b]];
+    private static byte[] BuildMulTable()
+    {
+        var table = new byte[65536];
+        for (int a = 1; a < 256; a++)
+        {
+            for (int b = 1; b < 256; b++) table[(a << 8) | b] = ExpTable[LogTable[a] + LogTable[b]];
+        }
+        return table;
+    }
+
+    private static byte[] BuildNibbleTable(bool high)
+    {
+        var table = new byte[256 * 16];
+        for (int a = 0; a < 256; a++)
+        {
+            for (int n = 0; n < 16; n++)
+            {
+                int b = high ? n << 4 : n;
+                table[(a << 4) | n] = b == 0 || a == 0 ? (byte)0 : ExpTable[LogTable[a] + LogTable[b]];
+            }
+        }
+        return table;
+    }
+
+    public static byte Mul(byte a, byte b) => MulTable[(a << 8) | b];
     public static byte Inv(byte a) => a == 0 ? throw new DivideByZeroException() : ExpTable[255 - LogTable[a]];
 
     /// <summary>Upstream RepairSeed(gen, repair ordinal): a 64-bit finalizer over gen &lt;&lt; 32 | ordinal.</summary>
@@ -60,36 +91,81 @@ internal static class Gf256
         }
     }
 
+    /// <summary>destination ^= source * factor over GF(256). The hot loop uses the nibble-table SIMD form (AVX2/SSSE3) with a 64 KiB table fallback.</summary>
     public static void XorScaled(Span<byte> destination, ReadOnlySpan<byte> source, byte factor)
     {
         if (factor == 0) return;
+        int n = Math.Min(destination.Length, source.Length);
+        if (n == 0) return;
+        ref byte d = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination);
+        ref byte s = ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source);
+        int i = 0;
         if (factor == 1)
         {
-            for (int i = 0; i < destination.Length; i++) destination[i] ^= source[i];
+            if (Avx.IsSupported)
+            {
+                while (i + 32 <= n) { Vector256.StoreUnsafe(Vector256.LoadUnsafe(ref d, (nuint)i) ^ Vector256.LoadUnsafe(ref s, (nuint)i), ref d, (nuint)i); i += 32; }
+            }
+            else if (Sse2.IsSupported)
+            {
+                while (i + 16 <= n) { Vector128.StoreUnsafe(Vector128.LoadUnsafe(ref d, (nuint)i) ^ Vector128.LoadUnsafe(ref s, (nuint)i), ref d, (nuint)i); i += 16; }
+            }
+            while (i + 8 <= n) { ulong sv = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<ulong>(ref System.Runtime.CompilerServices.Unsafe.Add(ref s, i)); ulong dv = System.Runtime.CompilerServices.Unsafe.ReadUnaligned<ulong>(ref System.Runtime.CompilerServices.Unsafe.Add(ref d, i)); System.Runtime.CompilerServices.Unsafe.WriteUnaligned(ref System.Runtime.CompilerServices.Unsafe.Add(ref d, i), dv ^ sv); i += 8; }
+            for (; i < n; i++) System.Runtime.CompilerServices.Unsafe.Add(ref d, i) ^= System.Runtime.CompilerServices.Unsafe.Add(ref s, i);
             return;
         }
-        var logFactor = LogTable[factor];
-        var exp = ExpTable;
-        var log = LogTable;
-        for (int i = 0; i < destination.Length; i++)
+        if (Avx2.IsSupported)
         {
-            byte s = source[i];
-            if (s != 0) destination[i] ^= exp[log[s] + logFactor];
+            Vector256<byte> lo = Vector256.Create(Vector128.LoadUnsafe(ref LowNibbleTable[factor << 4]), Vector128.LoadUnsafe(ref LowNibbleTable[factor << 4]));
+            Vector256<byte> hi = Vector256.Create(Vector128.LoadUnsafe(ref HighNibbleTable[factor << 4]), Vector128.LoadUnsafe(ref HighNibbleTable[factor << 4]));
+            Vector256<byte> mask = Vector256.Create((byte)0x0F);
+            while (i + 32 <= n)
+            {
+                Vector256<byte> data = Vector256.LoadUnsafe(ref s, (nuint)i);
+                Vector256<byte> low = data & mask;
+                Vector256<byte> high = Vector256.ShiftRightLogical(data.AsUInt16(), 4).AsByte() & mask;
+                Vector256<byte> product = Avx2.Shuffle(lo, low) ^ Avx2.Shuffle(hi, high);
+                Vector256.StoreUnsafe(Vector256.LoadUnsafe(ref d, (nuint)i) ^ product, ref d, (nuint)i);
+                i += 32;
+            }
         }
+        if (Ssse3.IsSupported && i + 16 <= n)
+        {
+            Vector128<byte> lo = Vector128.LoadUnsafe(ref LowNibbleTable[factor << 4]);
+            Vector128<byte> hi = Vector128.LoadUnsafe(ref HighNibbleTable[factor << 4]);
+            Vector128<byte> mask = Vector128.Create((byte)0x0F);
+            while (i + 16 <= n)
+            {
+                Vector128<byte> data = Vector128.LoadUnsafe(ref s, (nuint)i);
+                Vector128<byte> low = data & mask;
+                Vector128<byte> high = Ssse3.ShiftRightLogical(data.AsUInt16(), 4).AsByte() & mask;
+                Vector128<byte> product = Ssse3.Shuffle(lo, low) ^ Ssse3.Shuffle(hi, high);
+                Vector128.StoreUnsafe(Vector128.LoadUnsafe(ref d, (nuint)i) ^ product, ref d, (nuint)i);
+                i += 16;
+            }
+        }
+        int factorShift = factor << 8;
+        ref byte d0 = ref d;
+        ref byte s0 = ref s;
+        for (; i < n; i++) System.Runtime.CompilerServices.Unsafe.Add(ref d0, i) ^= MulTable[factorShift | System.Runtime.CompilerServices.Unsafe.Add(ref s0, i)];
     }
 }
 
 /// <summary>
-/// Solves one generation of up to 256 source symbols over GF(256) with Gaussian elimination.
-/// Rows are added as they arrive (source equations and repair equations); <see cref="TrySolve"/>
-/// succeeds once the rows span all k sources.
+/// Solves one generation of up to 256 source symbols over GF(256) with incremental Gaussian elimination.
+/// Rows are folded into the pivot basis as they arrive, so a generation is solved the moment its rank
+/// reaches k instead of rebuilding the whole matrix on every extra repair.
 /// </summary>
 internal sealed class GfBlockDecoder
 {
     private readonly int _k;
     private readonly int _e;
-    private readonly List<byte[]> _coefficients = new();
-    private readonly List<byte[]> _right = new();
+    private byte[][]? _pivots;
+    private byte[][]? _right;
+    private int _rank;
+    private int _rows;
+    private bool _solved;
+    private bool _reduced;
 
     public GfBlockDecoder(int k, int e)
     {
@@ -101,74 +177,99 @@ internal sealed class GfBlockDecoder
 
     public int K => _k;
     public int E => _e;
-    public int Rows => _coefficients.Count;
+    public int Rows => _rows;
+    public int Rank => _rank;
 
     public void AddSource(int index, ReadOnlySpan<byte> symbol)
     {
         if (index < 0 || index >= _k) throw new ArgumentOutOfRangeException(nameof(index));
         if (symbol.Length != _e) throw new ArgumentException("symbol length is not E", nameof(symbol));
+        AddSourceOwned(index, symbol.ToArray());
+    }
+
+    /// <summary>Adds a source symbol taking ownership of the array (no copy).</summary>
+    public void AddSourceOwned(int index, byte[] symbol)
+    {
+        if (index < 0 || index >= _k) throw new ArgumentOutOfRangeException(nameof(index));
+        if (symbol.Length != _e) throw new ArgumentException("symbol length is not E", nameof(symbol));
+        _rows++;
+        if (_solved) return;
         var row = new byte[_k];
         row[index] = 1;
-        _coefficients.Add(row);
-        _right.Add(symbol.ToArray());
+        Insert(row, symbol);
     }
 
     public void AddRepair(uint seed, ReadOnlySpan<byte> coded)
     {
         if (coded.Length != _e) throw new ArgumentException("repair length is not E", nameof(coded));
-        var row = new byte[_k];
-        Gf256.FillCoefficients(row, seed);
-        _coefficients.Add(row);
-        _right.Add(coded.ToArray());
+        AddRepairOwned(seed, coded.ToArray());
     }
 
-    /// <summary>Attempts a full solve of all k source symbols. Returns false when the rank is below k.</summary>
+    /// <summary>Adds a repair symbol taking ownership of the array (no copy).</summary>
+    public void AddRepairOwned(uint seed, byte[] coded)
+    {
+        if (coded.Length != _e) throw new ArgumentException("repair length is not E", nameof(coded));
+        _rows++;
+        if (_solved) return;
+        var row = new byte[_k];
+        Gf256.FillCoefficients(row, seed);
+        Insert(row, coded);
+    }
+
+    private void Insert(byte[] row, byte[] right)
+    {
+        _pivots ??= new byte[_k][];
+        _right ??= new byte[_k][];
+        for (int col = 0; col < _k; col++)
+        {
+            byte factor = row[col];
+            if (factor == 0) continue;
+            byte[]? pivotRow = _pivots[col];
+            if (pivotRow == null)
+            {
+                if (factor != 1)
+                {
+                    byte inverse = Gf256.Inv(factor);
+                    row[col] = 1;
+                    for (int c = col + 1; c < _k; c++) row[c] = Gf256.Mul(row[c], inverse);
+                    Scale(right, inverse);
+                }
+                _pivots[col] = row;
+                _right[col] = right;
+                _rank++;
+                _solved = _rank == _k;
+                return;
+            }
+            row[col] = 0;
+            for (int c = col + 1; c < _k; c++) row[c] ^= Gf256.Mul(factor, pivotRow[c]);
+            Gf256.XorScaled(right, _right[col], factor);
+        }
+    }
+
+    /// <summary>Returns the k solved source symbols when the rank reached k; false while underdetermined.</summary>
     public bool TrySolve(out byte[][]? sources)
     {
         sources = null;
-        int rows = _coefficients.Count;
-        if (rows < _k) return false;
-        var matrix = new byte[rows][];
-        var right = new byte[rows][];
-        for (int i = 0; i < rows; i++)
+        if (!_solved) return false;
+        if (!_reduced)
         {
-            matrix[i] = (byte[])_coefficients[i].Clone();
-            right[i] = (byte[])_right[i].Clone();
+            byte[][] pivots = _pivots!;
+            byte[][] right = _right!;
+            for (int col = _k - 1; col >= 0; col--)
+            {
+                byte[] row = pivots[col];
+                for (int c = col + 1; c < _k; c++)
+                {
+                    byte factor = row[c];
+                    if (factor == 0) continue;
+                    Gf256.XorScaled(right[col], right[c], factor);
+                    row[c] = 0;
+                }
+                row[col] = 1;
+            }
+            _reduced = true;
         }
-        var where = new int[_k];
-        Array.Fill(where, -1);
-        int current = 0;
-        for (int column = 0; column < _k && current < rows; column++)
-        {
-            int selected = -1;
-            for (int r = current; r < rows; r++)
-            {
-                if (matrix[r][column] != 0) { selected = r; break; }
-            }
-            if (selected < 0) continue;
-            (matrix[current], matrix[selected]) = (matrix[selected], matrix[current]);
-            (right[current], right[selected]) = (right[selected], right[current]);
-            byte inverse = Gf256.Inv(matrix[current][column]);
-            if (inverse != 1)
-            {
-                for (int c = column; c < _k; c++) matrix[current][c] = Gf256.Mul(matrix[current][c], inverse);
-                Scale(right[current], inverse);
-            }
-            for (int r = 0; r < rows; r++)
-            {
-                if (r == current) continue;
-                byte factor = matrix[r][column];
-                if (factor == 0) continue;
-                for (int c = column; c < _k; c++) matrix[r][c] ^= Gf256.Mul(factor, matrix[current][c]);
-                Gf256.XorScaled(right[r], right[current], factor);
-            }
-            where[column] = current;
-            current++;
-        }
-        for (int col = 0; col < _k; col++)
-            if (where[col] < 0) return false;
-        var solved = new byte[_k][];
-        for (int col = 0; col < _k; col++) solved[col] = right[where[col]];
+        byte[][] solved = _right!;
         foreach (byte[] row in solved)
             if (row.Length != _e) throw new InvalidOperationException("solver returned an invalid symbol");
         sources = solved;
