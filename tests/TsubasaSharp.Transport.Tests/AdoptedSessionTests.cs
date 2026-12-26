@@ -163,7 +163,8 @@ public sealed class AdoptedSessionTests
         var updated = TransportPeerKeyring.Create(new[] { new TransportPeer("bob", Key(0x44)) });
         Assert.Equal(1, server.UpdatePeerKeyring(updated));
         Assert.Equal(0, server.ActiveSessionCount);
-        Assert.False(serverCarrier.IsOpen);
+        // Session removal is synchronous; carrier retirement (including flow teardown) is asynchronous.
+        await TestSupport.WaitUntilAsync(() => !serverCarrier.IsOpen, TimeSpan.FromSeconds(5), "revoked adopted carrier retirement");
         await clientCarrier.DisposeAsync();
     }
 
