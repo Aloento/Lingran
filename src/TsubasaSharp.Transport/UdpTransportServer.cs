@@ -163,7 +163,13 @@ public sealed class UdpTransportServer : IAsyncDisposable
         if (options.UdpListenerEnabled)
         {
             _socket = new Socket(listenEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-            try { _socket.Bind(listenEndPoint); }
+            try
+            {
+                // An IPv6 wildcard listen must also receive IPv4 on Windows, where a new IPv6 socket is v6-only by default.
+                if (listenEndPoint.AddressFamily == AddressFamily.InterNetworkV6 && listenEndPoint.Address.Equals(IPAddress.IPv6Any))
+                    _socket.DualMode = true;
+                _socket.Bind(listenEndPoint);
+            }
             catch { _socket.Dispose(); throw; }
         }
     }

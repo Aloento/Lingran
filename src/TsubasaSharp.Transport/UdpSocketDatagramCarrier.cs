@@ -28,8 +28,8 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier, ITra
         _socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
         try
         {
+            if (family == AddressFamily.InterNetworkV6) _socket.DualMode = true;
             configureSocket?.Invoke(_socket);
-            if (family == AddressFamily.InterNetworkV6) _socket.DualMode = false;
             _socket.Bind(new IPEndPoint(family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
         }
         catch

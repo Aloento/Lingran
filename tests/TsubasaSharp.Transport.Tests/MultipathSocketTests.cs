@@ -29,6 +29,33 @@ public sealed class MultipathSocketTests
     };
 
     [Fact]
+    public async Task ServerOnIPv6Any_ReceivesIpv4AndIpv6ClientsOnWildcardListener()
+    {
+        if (!Socket.OSSupportsIPv6) return;
+        await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.IPv6Any, 0),
+            new TransportOptions { Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5) });
+        StartEchoServer(server);
+        await server.StartAsync();
+        Assert.Equal(AddressFamily.InterNetworkV6, server.LocalEndPoint.AddressFamily);
+        Assert.Equal(IPAddress.IPv6Any, server.LocalEndPoint.Address);
+        int port = server.LocalEndPoint.Port;
+        Assert.NotEqual(0, port);
+        foreach (IPAddress loopback in new[] { IPAddress.Loopback, IPAddress.IPv6Loopback })
+        {
+            await using var client = new UdpTransportClient(new IPEndPoint(loopback, port), ClientOptions());
+            var echoed = new TaskCompletionSource<RawIpDatagram>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.DatagramReceived += d => echoed.TrySetResult(d);
+            await client.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            Assert.True(client.IsEstablished);
+            byte[] packet = TestSupport.V4("192.0.2.10", "198.51.100.7", 80, 0x51);
+            await client.SendAsync(packet);
+            RawIpDatagram delivered = await TestSupport.WithTimeout(echoed.Task);
+            Assert.Equal(packet, delivered.Payload);
+        }
+        Assert.True(server.Statistics.SessionsAccepted >= 2);
+    }
+
+    [Fact]
     public async Task UdpClient_AddsTwoUdpCarriers_ServerBindsAuthenticatedEndpointsAndEchoSpreads()
     {
         await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0), new TransportOptions { Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5) });
