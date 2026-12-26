@@ -511,8 +511,8 @@ internal static class CommandLine
                     reorderEnabled = true;
                     reorderLateMs = ParseMilliseconds(TakeValue(), "--reorder-late", 0, 600000);
                     break;
-                case "--paths" when isTunnel:
-                    if (!isClient) throw new CommandLineException("--paths is only supported by the client");
+                case "--paths" when isTunnel || isLocalProxy:
+                    if (!isClient && !isLocalProxy) throw new CommandLineException("--paths is only supported by client transports");
                     paths = ParseInteger(TakeValue(), "--paths", 1, ProtocolConstants.MaxPaths);
                     break;
                 case "--carry" when isTunnel:

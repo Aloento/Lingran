@@ -41,7 +41,7 @@ internal static class StreamRelayRuntime
     private static readonly TimeSpan HealthProbeInterval = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null)
+    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1)
     {
         string scope = string.IsNullOrEmpty(commandName) ? "socks5" : commandName;
         if (protocol == ProxyProtocolMode.Socks5Only && systemProxy)
@@ -54,6 +54,7 @@ internal static class StreamRelayRuntime
             throw new ArgumentException("QUIC look replaces OBFS and cannot be combined with an obfs codec.", nameof(obfs));
         if (lookName is not null && postQuantum == PostQuantumPolicy.Disabled)
             throw new ArgumentException("QUIC look is inherently hybrid post-quantum and cannot be combined with --pq off; use --pq auto or require.", nameof(postQuantum));
+        if (paths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(paths), "paths must be between 1 and 16.");
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct);
         RelayStreamClient? client = null;
         MixedProxyServer? listener = null;
@@ -70,7 +71,7 @@ internal static class StreamRelayRuntime
             CliLog.Info(scope, $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
             try
             {
-                client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName }, ct).ConfigureAwait(false);
+                client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName, Paths = paths }, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is PlatformNotSupportedException or NotSupportedException)
             {

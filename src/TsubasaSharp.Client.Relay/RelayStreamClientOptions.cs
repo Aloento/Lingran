@@ -92,4 +92,11 @@ public sealed class RelayStreamClientOptions
     /// auto never leaves UDP). Cannot be combined with the <c>obfs</c> argument of ConnectAsync.
     /// </summary>
     public string? LookName { get; init; }
+
+    /// <summary>
+    /// Total number of simultaneous latest transport paths, including the primary path. Defaults to 1.
+    /// For QUIC look sessions, paths 1..N-1 are opened with authenticated path-join look handshakes;
+    /// plain and obfuscated UDP sessions add independently bound UDP sockets. Values are 1 to 16.
+    /// </summary>
+    public int Paths { get; init; } = 1;
 }

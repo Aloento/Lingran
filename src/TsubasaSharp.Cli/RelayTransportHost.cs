@@ -109,6 +109,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     public IPEndPoint LocalEndPoint => _front.LocalEndPoint;
     public int ActiveSessions => _server.ActiveSessionCount;
+    internal IReadOnlyList<byte> GetActivePaths(uint sessionId) => _server.GetActivePaths(sessionId);
+    internal IReadOnlyList<TransportPathStatistics> GetPathStatistics(uint sessionId) => _server.GetPathStatistics(sessionId);
 
     public async Task StartAsync(CancellationToken ct = default)
     {

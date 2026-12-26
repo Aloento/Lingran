@@ -96,6 +96,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private readonly QuicLookServerFront? _look;
     private readonly QuicLookSiteRelay? _siteRelay;
     private readonly byte[]? _lookPsk;
+    private readonly QuicLookDataShaper? _lookServerShaper;
     private readonly ulong _lookOfferedCapabilities;
     private readonly object _gate = new();
     private readonly Dictionary<IPEndPoint, InboundCarrier> _carriers = new();
@@ -125,7 +126,9 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 if (lookOfferedCapabilities == 0) throw new ArgumentException("look ingress requires the transport's offered capabilities", nameof(lookOfferedCapabilities));
                 _lookPsk = psk.ToArray();
                 _lookOfferedCapabilities = lookOfferedCapabilities;
-                _look = new QuicLookServerFront(_lookPsk, lookOfferedCapabilities, timeProvider: timeProvider, flightShape: lookShape);
+                _lookServerShaper = new QuicLookDataShaper(_lookPsk, client: false, shortHeaders: true);
+                _look = new QuicLookServerFront(_lookPsk, lookOfferedCapabilities, timeProvider: timeProvider,
+                    flightShape: lookShape, here: IsEstablishedSession);
                 _siteRelay = new QuicLookSiteRelay(lookSite, SendSiteReplyAsync, new QuicLookSiteRelayOptions
                 {
                     TimeProvider = timeProvider ?? TimeProvider.System,
@@ -206,6 +209,17 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             return;
         }
 
+        // A returned look path uses a fresh client UDP socket. Its first authenticated session
+        // packet names an existing session and path, while its CID proves it belongs to this
+        // look front. Accept that carrier before the generic classifier mistakes the short
+        // look header for a plain or obfuscated transport packet.
+        if (existing is null && _lookServerShaper is not null &&
+            TryTakeLookPathData(datagram, out byte[] pathInner, out byte pathId))
+        {
+            await AcceptLookPathDatagramAsync(remote, pathInner, pathId, ct).ConfigureAwait(false);
+            return;
+        }
+
         byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, out int mode);
         if (inner is not null)
         {
@@ -272,9 +286,10 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                     SendLookDatagrams(remote, answer.Datagrams);
                     return;
                 case QuicLookServerVerdict.Replied:
-                    if (answer.Path is not null)
+                    if (answer.Path is { } pathJoin)
                     {
-                        CliLog.Info("relay", $"look path join from {remote} is not supported yet");
+                        SendLookDatagrams(remote, answer.Datagrams);
+                        CliLog.Info("relay", $"look path join from {remote} session={pathJoin.SessionId:x8} path={pathJoin.Path} answered");
                         return;
                     }
                     if (answer.NegotiatedSession is null)
@@ -298,6 +313,61 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private void SendLookDatagrams(IPEndPoint remote, IReadOnlyList<byte[]> datagrams)
     {
         foreach (byte[] datagram in datagrams) SendRaw(remote, datagram);
+    }
+
+    private bool IsEstablishedSession(uint sessionId)
+    {
+        try
+        {
+            foreach (ServerSessionInfo session in _server.Sessions)
+                if (session.SessionId == sessionId && session.IsEstablished) return true;
+        }
+        catch (ObjectDisposedException) { }
+        return false;
+    }
+
+    private bool TryTakeLookPathData(byte[] datagram, out byte[] inner, out byte path)
+    {
+        inner = [];
+        path = 0;
+        QuicLookDataShaper? shaper = _lookServerShaper;
+        if (shaper is null || !shaper.TryUnwrap(datagram, out byte[] decoded) || decoded.Length < 8) return false;
+        uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(decoded);
+        byte candidate = (byte)(decoded[4] & 0x7f);
+        if (candidate is 0 or >= 16 || !IsEstablishedSession(sessionId)) return false;
+        inner = decoded;
+        path = candidate;
+        return true;
+    }
+
+    private async Task AcceptLookPathDatagramAsync(IPEndPoint remote, byte[] inner, byte path, CancellationToken ct)
+    {
+        InboundCarrier carrier;
+        lock (_gate)
+        {
+            if (_carriers.TryGetValue(remote, out InboundCarrier? existing))
+            {
+                if (!existing.IsLookData)
+                    throw new InvalidOperationException("a non-look carrier is already active for this look path peer");
+                existing.Deliver(inner);
+                return;
+            }
+            carrier = new InboundCarrier(this, remote, InboundCarrier.ModeLookData);
+            carrier.SetLookShaper(_lookServerShaper!);
+            _carriers.Add(remote, carrier);
+        }
+        bool accepted = false;
+        try
+        {
+            await _server.AcceptCarrierAsync(carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
+            accepted = true;
+            carrier.Deliver(inner);
+            CliLog.Info("relay", $"look path {path} accepted from {remote}");
+        }
+        finally
+        {
+            if (!accepted) carrier.Close(null);
+        }
     }
 
     private async Task AdoptLookSessionAsync(IPEndPoint remote, QuicLookNegotiatedSession negotiated, CancellationToken ct)

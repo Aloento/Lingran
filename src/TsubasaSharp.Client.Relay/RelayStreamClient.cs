@@ -71,6 +71,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>True when both ends negotiated CapDatagram; UDP stream targets require it.</summary>
     public bool SupportsCapDatagram => (NegotiatedCapabilities & ProtocolV2.CapDatagram) == ProtocolV2.CapDatagram;
 
+    /// <summary>Path ids currently enabled and not declared dead by the latest transport.</summary>
+    public IReadOnlyList<byte> ActivePaths => _transport.GetActivePaths();
+
     /// <summary>Always true: ordinary relay sessions use only upstream reliable streams.</summary>
     public bool UsesUpstreamStreams => true;
 
@@ -169,6 +172,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         try
         {
             await client.StartAsync(ct).ConfigureAwait(false);
+            await client.AttachAdditionalPathsAsync(server, psk, obfs, options, transportOptions, ct).ConfigureAwait(false);
             return client;
         }
         catch
@@ -198,6 +202,42 @@ public sealed class RelayStreamClient : IAsyncDisposable
         {
             _tickTask = Task.Run(TickLoopAsync);
             _ = ObserveTransportAsync();
+        }
+    }
+
+    private async Task AttachAdditionalPathsAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs,
+        RelayStreamClientOptions options, TransportOptions transportOptions, CancellationToken ct)
+    {
+        for (byte path = 1; path < options.Paths; path++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (options.LookName is not null)
+            {
+                LookDatagramCarrier carrier = await QuicLookClientConnector.ConnectPathAsync(
+                    server, psk, LatestCapabilities.OfferedBy(transportOptions), options.LookName, SessionId, path,
+                    options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+                try { await _transport.AttachCarrierAsync(path, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }
+                catch
+                {
+                    await carrier.DisposeAsync().ConfigureAwait(false);
+                    throw;
+                }
+            }
+            else if (obfs is not null)
+            {
+                var socket = new RelayUdpSocketCarrier("udp-obfs", server.Address.AddressFamily, server);
+                var carrier = new ObfsDatagramCarrier(socket, obfs);
+                try { await _transport.AddCarrierAsync(carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }
+                catch
+                {
+                    await carrier.DisposeAsync().ConfigureAwait(false);
+                    throw;
+                }
+            }
+            else
+            {
+                await _transport.AddUdpPathAsync(ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -459,6 +499,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options), "PostQuantum must be off, auto, or require.");
         if (options.LookName is not null && !QuicLookClientConnector.IsValidServerName(options.LookName))
             throw new ArgumentException("LookName must be a valid DNS host name.", nameof(options));
+        if (options.Paths is < 1 or > 16)
+            throw new ArgumentOutOfRangeException(nameof(options), "Paths must be between 1 and 16.");
         options.UdpOptions?.Validate();
         options.L3Datagrams?.Validate();
     }

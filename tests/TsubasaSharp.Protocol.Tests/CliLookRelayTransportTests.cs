@@ -7,6 +7,7 @@ using TsubasaSharp.Crypto;
 using TsubasaSharp.Look;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Protocol;
+using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Protocol.Tests;
 
@@ -108,6 +109,120 @@ public sealed class CliLookRelayTransportTests
             relayCts.Cancel();
             await ObserveStoppedAsync(relayTask);
         }
+    }
+
+    [Fact]
+    public async Task QuicLookRelay_JoinsAdditionalPublicTransportPath()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        using var lookSite = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await using var host = new RelayTransportHost(new IPEndPoint(IPAddress.Loopback, 0), psk, 8, null, null,
+            lookSite: (IPEndPoint)lookSite.Client.LocalEndPoint!);
+        await host.StartAsync(timeout.Token);
+        await using var echo = new TcpEchoServer();
+        RelayStreamClient? client = null;
+        try
+        {
+            client = await RelayStreamClient.ConnectAsync(host.LocalEndPoint, psk, options: new RelayStreamClientOptions
+            {
+                LookName = "www.example.test",
+                Paths = 2,
+                HandshakeTimeout = TimeSpan.FromSeconds(15),
+            }, ct: timeout.Token);
+            Assert.Equal(PublicCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(new byte[] { 0, 1 }, client.ActivePaths.Order());
+
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            bool receivedOnSecondPath = false;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (host.GetPathStatistics(client.SessionId).Any(s => s.Path == 1 && s.ReceivedPackets > 0 && s.SentPackets > 0))
+                {
+                    receivedOnSecondPath = true;
+                    break;
+                }
+                await Task.Delay(25, timeout.Token);
+            }
+            Assert.True(receivedOnSecondPath, "The relay did not adopt and answer the authenticated QUIC look path 1 carrier.");
+            Assert.Contains((byte)1, host.GetActivePaths(client.SessionId));
+
+            byte[] payload = new byte[32_768];
+            new Random(312).NextBytes(payload);
+            await using Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, timeout.Token);
+            await stream.WriteAsync(payload, timeout.Token);
+            byte[] echoed = new byte[payload.Length];
+            await stream.ReadExactlyAsync(echoed, timeout.Token);
+            Assert.Equal(payload, echoed);
+        }
+        finally
+        {
+            if (client is not null) await client.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlainAndObfsRelay_AddsSecondPathAndCarriesTrafficOverIt(bool useObfs)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        using var obfs = useObfs ? new ObfsCodec(psk, ObfsPrefixStyle.Random) : null;
+        await using var host = new RelayTransportHost(new IPEndPoint(IPAddress.Loopback, 0), psk, 8, null, null, obfs: obfs);
+        await host.StartAsync(timeout.Token);
+        await using var echo = new TcpEchoServer();
+        RelayStreamClient? client = null;
+        try
+        {
+            client = await RelayStreamClient.ConnectAsync(host.LocalEndPoint, psk, obfs: obfs, options: new RelayStreamClientOptions
+            {
+                Paths = 2,
+                HandshakeTimeout = TimeSpan.FromSeconds(15),
+            }, ct: timeout.Token);
+            Assert.Equal(PublicCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(new byte[] { 0, 1 }, client.ActivePaths.Order());
+
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+            bool usedSecondPath = false;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (host.GetPathStatistics(client.SessionId).Any(s => s.Path == 1 && s.ReceivedPackets > 0 && s.SentPackets > 0))
+                {
+                    usedSecondPath = true;
+                    break;
+                }
+                await Task.Delay(25, timeout.Token);
+            }
+            Assert.True(usedSecondPath, "The relay did not adopt and answer the additional plain or obfuscated path.");
+            Assert.Contains((byte)1, host.GetActivePaths(client.SessionId));
+
+            byte[] payload = new byte[32_768];
+            new Random(useObfs ? 312 : 313).NextBytes(payload);
+            await using Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, timeout.Token);
+            await stream.WriteAsync(payload, timeout.Token);
+            byte[] echoed = new byte[payload.Length];
+            await stream.ReadExactlyAsync(echoed, timeout.Token);
+            Assert.Equal(payload, echoed);
+        }
+        finally
+        {
+            if (client is not null) await client.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void CliPaths_AppliesToSocks5AndHttpAndRejectsOutOfRangeOrRelay()
+    {
+        foreach (string command in new[] { "socks5", "http" })
+        {
+            RunOptions options = CommandLine.Parse([command, "--listen", "127.0.0.1:0", "--server", "127.0.0.1:443", "--password", SamplePassword, "--paths", "3"], _ => null);
+            Assert.Equal(3, options.Paths);
+        }
+        CommandLineException parsed = Assert.Throws<CommandLineException>(() => CommandLine.Parse(["socks5", "--listen", "127.0.0.1:0", "--server", "127.0.0.1:443", "--password", SamplePassword, "--paths", "17"], _ => null));
+        Assert.Contains("--paths", parsed.Message);
+        CommandLineException relay = Assert.Throws<CommandLineException>(() => CommandLine.Parse(["relay", "--listen", "127.0.0.1:4443", "--password", SamplePassword, "--paths", "2"], _ => null));
+        Assert.Contains("--paths", relay.Message);
     }
 
     private static async Task<RelayStreamClient> ConnectWithRetryAsync(

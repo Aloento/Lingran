@@ -39,16 +39,72 @@ internal static class QuicLookClientConnector
             using var handshake = new QuicLookClientHandshake(
                 psk.Span, serverName, LatestCapabilities.OfferedBy(transportOptions), QuicLookClientHandshake.DefaultDatagramSize,
                 random: null, timeProvider: timeProvider, shortHeaders: true);
-            var datagrams = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
-            {
-                SingleReader = true,
-                SingleWriter = true,
-                AllowSynchronousContinuations = false,
-            });
-            socket.DatagramReceived += memory => datagrams.Writer.TryWrite(memory.ToArray());
-            socket.Closed += error => datagrams.Writer.TryComplete(
-                error is null ? new IOException("QUIC look UDP carrier closed during the handshake") : error);
+            await RunHandshakeAsync(socket, handshake, handshakeTimeout, ct).ConfigureAwait(false);
 
+            QuicLookNegotiatedSession negotiated = handshake.NegotiatedSession
+                ?? throw new InvalidOperationException("QUIC look handshake completed without negotiated session material.");
+            ulong offered = LatestCapabilities.OfferedBy(transportOptions);
+            var adopted = new TransportNegotiatedSession(
+                negotiated.SessionId, isClient: true, negotiated.NegotiatedCapabilities & offered,
+                negotiated.ClientToServerKey, negotiated.ServerToClientKey);
+            var shaped = new LookDatagramCarrier(socket, new QuicLookDataShaper(psk.Span, client: true, shortHeaders: true));
+            var transport = new UdpTransportClient(shaped, server, transportOptions, adopted);
+            socket = null!;
+            return transport;
+        }
+        catch
+        {
+            if (socket is not null) await socket.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens one additional QUIC look path for an already established session. The server answers
+    /// the path-join hello and accepts the first authenticated data packet from this socket.
+    /// </summary>
+    public static async Task<LookDatagramCarrier> ConnectPathAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        ulong offeredCapabilities, string serverName, uint sessionId, byte path, TimeProvider timeProvider,
+        TimeSpan handshakeTimeout, CancellationToken ct)
+    {
+        var socket = new RelayUdpSocketCarrier("udp-look-path", server.Address.AddressFamily, server);
+        try
+        {
+            using var handshake = new QuicLookClientHandshake(
+                psk.Span, serverName, offeredCapabilities, QuicLookClientHandshake.DefaultDatagramSize,
+                random: null, timeProvider: timeProvider, path: new QuicLookPathJoin(sessionId, path), shortHeaders: true);
+            await RunHandshakeAsync(socket, handshake, handshakeTimeout, ct).ConfigureAwait(false);
+            // A path handshake carries fresh hybrid material and its own ephemeral session id;
+            // it does not return the parent session's id. Only a Back reply can report Gone.
+            if (handshake.Gone)
+                throw new IOException($"QUIC look path {path} reports that session {sessionId:x8} is gone.");
+            var shaped = new LookDatagramCarrier(socket, handshake.Shaper());
+            socket = null!;
+            return shaped;
+        }
+        catch
+        {
+            if (socket is not null) await socket.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task RunHandshakeAsync(RelayUdpSocketCarrier socket, QuicLookClientHandshake handshake,
+        TimeSpan handshakeTimeout, CancellationToken ct)
+    {
+        var datagrams = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            AllowSynchronousContinuations = false,
+        });
+        Action<ReadOnlyMemory<byte>> received = memory => datagrams.Writer.TryWrite(memory.ToArray());
+        Action<Exception?> closed = error => datagrams.Writer.TryComplete(
+            error is null ? new IOException("QUIC look UDP carrier closed during the handshake") : error);
+        socket.DatagramReceived += received;
+        socket.Closed += closed;
+        try
+        {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             if (handshakeTimeout != Timeout.InfiniteTimeSpan) timeout.CancelAfter(handshakeTimeout);
             CancellationToken token = timeout.Token;
@@ -83,22 +139,11 @@ internal static class QuicLookClientConnector
             {
                 throw new TimeoutException($"QUIC look handshake timed out after {handshakeTimeout}.");
             }
-
-            QuicLookNegotiatedSession negotiated = handshake.NegotiatedSession
-                ?? throw new InvalidOperationException("QUIC look handshake completed without negotiated session material.");
-            ulong offered = LatestCapabilities.OfferedBy(transportOptions);
-            var adopted = new TransportNegotiatedSession(
-                negotiated.SessionId, isClient: true, negotiated.NegotiatedCapabilities & offered,
-                negotiated.ClientToServerKey, negotiated.ServerToClientKey);
-            var shaped = new LookDatagramCarrier(socket, new QuicLookDataShaper(psk.Span, client: true, shortHeaders: true));
-            var transport = new UdpTransportClient(shaped, server, transportOptions, adopted);
-            socket = null!;
-            return transport;
         }
-        catch
+        finally
         {
-            if (socket is not null) await socket.DisposeAsync().ConfigureAwait(false);
-            throw;
+            socket.DatagramReceived -= received;
+            socket.Closed -= closed;
         }
     }
 

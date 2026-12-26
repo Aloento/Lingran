@@ -61,6 +61,10 @@ public sealed class RelayLatestOnlyTests
         using var obfs = new ObfsCodec(psk);
         await Assert.ThrowsAsync<ArgumentException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, obfs, new RelayStreamClientOptions { LookName = "cloudflare.com" }).AsTask());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            RelayStreamClient.ConnectAsync(Loopback, psk, options: new RelayStreamClientOptions { Paths = 0 }).AsTask());
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            RelayStreamClient.ConnectAsync(Loopback, psk, options: new RelayStreamClientOptions { Paths = 17 }).AsTask());
     }
 
     [Fact]
