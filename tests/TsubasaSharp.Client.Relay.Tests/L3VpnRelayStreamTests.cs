@@ -2,6 +2,7 @@ using TsubasaSharp.Carrier;
 using System.Net;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.L3Vpn;
+using TsubasaSharp.Protocol;
 using TsubasaSharp.Streams;
 using Xunit;
 
@@ -22,7 +23,8 @@ public sealed class L3VpnRelayStreamTests
     {
         byte[] psk = RelayTestData.NewPsk();
         await using var relay = new LoopbackRelay(psk);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk,
+            options: new RelayStreamClientOptions { Carrier = CarrierSelectionMode.Udp, L3Datagrams = new TunnelDatagramRailOptions() });
 
         Assert.False(client.SupportsL3Vpn);
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.OpenL3VpnAsync().AsTask());
@@ -42,10 +44,10 @@ public sealed class L3VpnRelayStreamTests
                 stream.AcceptOpen();
                 await gateway.RunSessionAsync(stream, ct).ConfigureAwait(false);
             });
-        // Legacy stream VPN is explicit fixed-carrier TSMS/1; auto proxy sessions negotiate
-        // upstream streams and live carrier migration instead.
+        // Legacy stream VPN requires the explicit private L3 rail; ordinary public sessions
+        // negotiate upstream streams and never advertise these private bits.
         await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(
-            relay.EndPoint, psk, options: new RelayStreamClientOptions { Carrier = CarrierSelectionMode.Udp });
+            relay.EndPoint, psk, options: new RelayStreamClientOptions { Carrier = CarrierSelectionMode.Udp, L3Datagrams = new TunnelDatagramRailOptions() });
 
         Assert.True(client.SupportsL3Vpn);
         Assert.True((client.NegotiatedCapabilities & L3VpnProtocol.Capability) == L3VpnProtocol.Capability);
