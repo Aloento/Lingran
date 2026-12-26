@@ -84,7 +84,7 @@ public sealed class StreamChannel
         int written = 0;
         while (written < buffer.Length)
         {
-            List<byte[]> outbox = new();
+            List<OutgoingStreamPacket> outbox = new();
             Task? wait = null;
             lock (_connection.Gate)
             {
@@ -112,7 +112,7 @@ public sealed class StreamChannel
     /// <summary>Queues the FIN at the current end of the write side; it is sent after all buffered bytes.</summary>
     public void CompleteWrites()
     {
-        List<byte[]> outbox = new();
+        List<OutgoingStreamPacket> outbox = new();
         lock (_connection.Gate)
         {
             _connection.ThrowIfClosedLocked();
@@ -128,7 +128,7 @@ public sealed class StreamChannel
     /// <summary>Sends one unreliable DATAGRAM on this stream; it is never retransmitted or reordered for the application.</summary>
     public void SendDatagram(ReadOnlyMemory<byte> datagram)
     {
-        List<byte[]> outbox = new();
+        List<OutgoingStreamPacket> outbox = new();
         lock (_connection.Gate)
         {
             _connection.ThrowIfClosedLocked();
@@ -166,7 +166,7 @@ public sealed class StreamChannel
         if (buffer.IsEmpty) return 0;
         while (true)
         {
-            List<byte[]> outbox = new();
+            List<OutgoingStreamPacket> outbox = new();
             Task? wait = null;
             int n;
             lock (_connection.Gate)
@@ -200,7 +200,7 @@ public sealed class StreamChannel
     /// <summary>Sends RESET with the given reset code and fails local blocked readers and writers.</summary>
     public void Reset(byte code = StreamResetCodes.Stopped)
     {
-        List<byte[]> outbox = new();
+        List<OutgoingStreamPacket> outbox = new();
         lock (_connection.Gate)
         {
             _connection.ThrowIfClosedLocked();
