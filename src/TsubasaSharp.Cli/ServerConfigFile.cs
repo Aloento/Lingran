@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Crypto;
 using TsubasaSharp.L3Vpn;
 using TsubasaSharp.Share;
 using TsubasaSharp.Transport;
@@ -16,13 +18,16 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServerConfigFile
 {
     public const string Schema = "tsubasa-sharp.server.config";
-    public const int Version = 2;
+    public const int Version = 3;
     public const int MaxBytes = 64 * 1024;
     public const string GatewayMode = "gateway";
     public const string TransportText = "udp";
 
     public required string Name { get; init; }
-    public required string Password { get; init; }
+    /// <summary>Optional shared-profile password; null is valid when named <see cref="Peers"/> exist.</summary>
+    public required string? Password { get; init; }
+    /// <summary>Named peer credentials; each binds a distinct client prefix set and password-derived PSK.</summary>
+    public required IReadOnlyList<ServerPeerConfigFile> Peers { get; init; }
     public required string AdvertiseHost { get; init; }
     public required int AdvertisePort { get; init; }
     public required IPAddress ListenAddress { get; init; }
@@ -39,7 +44,7 @@ internal sealed record ServerConfigFile
 
     public static ServerConfigFile Create(
         string name,
-        string password,
+        string? password,
         string advertiseHost,
         int advertisePort,
         IPEndPoint listen,
@@ -47,7 +52,8 @@ internal sealed record ServerConfigFile
         int fecGeneration = 16,
         int fecRepairs = 2,
         bool harq = true,
-        bool reorder = true)
+        bool reorder = true,
+        IReadOnlyList<ServerPeerConfigFile>? peers = null)
     {
         var config = new ServerConfigFile
         {
@@ -61,6 +67,7 @@ internal sealed record ServerConfigFile
             FecRepairs = fecRepairs,
             Harq = harq,
             Reorder = reorder,
+            Peers = peers ?? Array.Empty<ServerPeerConfigFile>(),
             Gateway = gateway ?? ServerGatewayConfigFile.CreateDefault(),
         };
         config.Validate();
@@ -81,13 +88,29 @@ internal sealed record ServerConfigFile
         Carrier = CarrierSelectionMode.Udp,
         UpstreamStreams = false,
         LookName = null,
-        Password = Password,
+        Password = Password ?? throw new InvalidOperationException("server config has no shared password; use ToShareProfile(peer) for a named peer"),
     };
 
-    /// <summary>Maps the strict server configuration onto the latest raw-IP transport options.</summary>
-    public TransportOptions ToTransportOptions(byte[] psk) => new()
+    /// <summary>Produces the share-URI identity for one named peer credential.</summary>
+    public ShareProfile ToShareProfile(ServerPeerConfigFile peer) => new()
     {
-        Psk = psk,
+        Name = peer.Name,
+        ServerHost = AdvertiseHost,
+        ServerPort = AdvertisePort,
+        FecGeneration = FecGeneration,
+        FecRepairs = FecRepairs,
+        Harq = Harq,
+        Reorder = Reorder,
+        ObfsPrefix = ObfsPrefix.Off,
+        Carrier = CarrierSelectionMode.Udp,
+        UpstreamStreams = false,
+        LookName = null,
+        Password = peer.Password,
+    };
+
+    /// <summary>Maps the strict server configuration onto the shared latest raw-IP transport options. Credentials travel in a separate keyring.</summary>
+    public TransportOptions ToTransportOptions() => new()
+    {
         FecEnabled = FecRepairs > 0,
         FecGeneration = FecGeneration,
         FecRepairs = FecRepairs,
@@ -104,13 +127,55 @@ internal sealed record ServerConfigFile
     internal void Validate()
     {
         if (string.IsNullOrWhiteSpace(Name)) throw Invalid("name must not be empty.");
-        try
+        if (Peers is null) throw Invalid("peers must be an array.");
+        if (Peers.Count > TransportPeerKeyring.MaxPeers)
+            throw Invalid($"peers may contain at most {TransportPeerKeyring.MaxPeers} named credentials.");
+        if (Password is null && Peers.Count == 0)
+            throw Invalid("server config needs password or at least one named peer.");
+        ArgumentNullException.ThrowIfNull(Gateway);
+        Gateway.Validate();
+        var passwords = new HashSet<string>(StringComparer.Ordinal);
+        if (Password is not null)
         {
-            ToShareProfile().Validate();
+            try { ToShareProfile().Validate(); }
+            catch (ShareUriException ex) { throw Invalid($"server configuration validation failed ({ex.Error})."); }
+            passwords.Add(Password);
         }
-        catch (ShareUriException ex)
+        var peerNames = new HashSet<string>(StringComparer.Ordinal);
+        var boundPrefixes = new List<L3VpnCidr>();
+        foreach (ServerPeerConfigFile peer in Peers)
         {
-            throw Invalid($"server configuration validation failed ({ex.Error}).");
+            if (peer is null) throw Invalid("peers entries must not be null.");
+            if (!TransportPeer.IsValidName(peer.Name))
+                throw Invalid("peers[].name must be 1-64 ASCII letters, digits, '_' or '-'.");
+            if (!peerNames.Add(peer.Name)) throw Invalid("peers[].name must be unique.");
+            if (string.IsNullOrWhiteSpace(peer.Password) || !passwords.Add(peer.Password))
+                throw Invalid("every named peer must have a distinct non-empty password, different from the shared password.");
+            try { ToShareProfile(peer).Validate(); }
+            catch (ShareUriException ex) { throw Invalid($"peer configuration validation failed ({ex.Error})."); }
+            if (peer.AllowedClientPrefixes is null || peer.AllowedClientPrefixes.Count == 0 || peer.AllowedClientPrefixes.Count > 64)
+                throw Invalid("peers[].allowedClientPrefixes must contain 1..64 CIDR prefixes.");
+            var own = new List<L3VpnCidr>();
+            var ownText = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string text in peer.AllowedClientPrefixes)
+            {
+                if (!L3VpnCidr.TryParse(text, out L3VpnCidr? prefix) || prefix is null)
+                    throw Invalid("peers[].allowedClientPrefixes entries must be CIDR IPv4/IPv6 prefixes.");
+                if (!ownText.Add(prefix.ToString())) throw Invalid("peers[].allowedClientPrefixes must not contain duplicate or overlapping entries.");
+                bool withinClientNetwork = false;
+                foreach (string network in Gateway.ClientNetworks)
+                    if (L3VpnCidr.Parse(network).Contains(prefix.Network)) withinClientNetwork = true;
+                if (!withinClientNetwork)
+                    throw Invalid("peers[].allowedClientPrefixes must stay inside gateway.clientNetworks.");
+                foreach (L3VpnCidr other in own)
+                    if (other.Contains(prefix.Network) || prefix.Contains(other.Network))
+                        throw Invalid("peers[].allowedClientPrefixes must not contain duplicate or overlapping entries.");
+                own.Add(prefix);
+                foreach (L3VpnCidr other in boundPrefixes)
+                    if (other.Contains(prefix.Network) || prefix.Contains(other.Network))
+                        throw Invalid("named peers must not hold overlapping allowedClientPrefixes.");
+                boundPrefixes.Add(prefix);
+            }
         }
         if (ListenAddress is null || ListenAddress.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw Invalid("listen.host must be an IPv4 or IPv6 address.");
@@ -118,8 +183,6 @@ internal sealed record ServerConfigFile
         if (FecGeneration is < 1 or > 256) throw Invalid("fecGeneration must be in 1..256.");
         if (FecRepairs is < 0 or > 64) throw Invalid("fecRepairs must be in 0..64 for the latest transport.");
         if (Harq && FecRepairs == 0) throw Invalid("harq requires fecRepairs to be positive.");
-        ArgumentNullException.ThrowIfNull(Gateway);
-        Gateway.Validate();
     }
 
     public static ServerConfigFile Load(string path)
@@ -192,7 +255,19 @@ internal sealed record ServerConfigFile
             writer.WriteNumber("port", AdvertisePort);
             writer.WriteEndObject();
             writer.WriteString("name", Name);
-            writer.WriteString("password", Password);
+            if (Password is null) writer.WriteNull("password");
+            else writer.WriteString("password", Password);
+            writer.WritePropertyName("peers");
+            writer.WriteStartArray();
+            foreach (ServerPeerConfigFile peer in Peers)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("name", peer.Name);
+                writer.WriteString("password", peer.Password);
+                WriteStringArray(writer, "allowedClientPrefixes", peer.AllowedClientPrefixes);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
             writer.WriteNumber("fecGeneration", FecGeneration);
             writer.WriteNumber("fecRepairs", FecRepairs);
             writer.WriteBoolean("harq", Harq);
@@ -263,14 +338,14 @@ internal sealed record ServerConfigFile
     {
         string[] properties =
         [
-            "schema", "version", "mode", "transport", "listen", "advertise", "name", "password",
+            "schema", "version", "mode", "transport", "listen", "advertise", "name", "password", "peers",
             "fecGeneration", "fecRepairs", "harq", "reorder", "gateway",
         ];
         Dictionary<string, JsonElement> values = ReadObject(root, properties, "server config");
         if (RequireString(values, "schema", "schema") != Schema)
             throw Invalid("server config schema must be '" + Schema + "'.");
         if (RequireInt(values, "version", "version") != Version)
-            throw Invalid("server config version must be 2.");
+            throw Invalid("server config version must be 3.");
         if (RequireString(values, "mode", "mode") != GatewayMode)
             throw Invalid("server config mode must be 'gateway'.");
         if (RequireString(values, "transport", "transport") != TransportText)
@@ -288,14 +363,37 @@ internal sealed record ServerConfigFile
         int advertisePort = RequireInt(advertiseValues, "port", "advertise.port");
 
         string name = RequireString(values, "name", "name");
-        string password = RequireString(values, "password", "password");
+        string? password = values["password"].ValueKind == JsonValueKind.Null
+            ? null
+            : RequireString(values, "password", "password");
+        ServerPeerConfigFile[] peers = ParsePeers(values["peers"]);
         int fecGeneration = RequireInt(values, "fecGeneration", "fecGeneration");
         int fecRepairs = RequireInt(values, "fecRepairs", "fecRepairs");
         bool harq = RequireBool(values, "harq", "harq");
         bool reorder = RequireBool(values, "reorder", "reorder");
         ServerGatewayConfigFile gateway = ParseGateway(values["gateway"]);
         return Create(name, password, advertiseHost, advertisePort, new IPEndPoint(listenAddress, listenPort),
-            gateway, fecGeneration, fecRepairs, harq, reorder);
+            gateway, fecGeneration, fecRepairs, harq, reorder, peers);
+    }
+
+    private static ServerPeerConfigFile[] ParsePeers(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Array) throw Invalid("peers must be an array of named credentials.");
+        var peers = new List<ServerPeerConfigFile>();
+        string[] properties = ["name", "password", "allowedClientPrefixes"];
+        foreach (JsonElement item in element.EnumerateArray())
+        {
+            if (peers.Count >= TransportPeerKeyring.MaxPeers)
+                throw Invalid($"peers may contain at most {TransportPeerKeyring.MaxPeers} named credentials.");
+            Dictionary<string, JsonElement> values = ReadObject(item, properties, "peers[]");
+            peers.Add(new ServerPeerConfigFile
+            {
+                Name = RequireString(values, "name", "peers[].name"),
+                Password = RequireString(values, "password", "peers[].password"),
+                AllowedClientPrefixes = RequireStringArray(values["allowedClientPrefixes"], "peers[].allowedClientPrefixes", 64, allowEmpty: false),
+            });
+        }
+        return peers.ToArray();
     }
 
     private static ServerGatewayConfigFile ParseGateway(JsonElement element)
@@ -396,6 +494,81 @@ internal sealed record ServerConfigFile
     }
 
     private static CliOperationException Invalid(string message) => new("E_SERVER_CONFIG_INVALID", message);
+}
+
+/// <summary>One named latest v2 credential in the server keyring and the client prefixes bound to it.</summary>
+internal sealed record ServerPeerConfigFile
+{
+    public required string Name { get; init; }
+    public required string Password { get; init; }
+    public required IReadOnlyList<string> AllowedClientPrefixes { get; init; }
+
+    /// <summary>Converts validated CIDRs to canonical transport prefixes accepted by TransportPeer.</summary>
+    public IReadOnlyList<InnerPrefix> ToTransportPrefixes()
+    {
+        var result = new InnerPrefix[AllowedClientPrefixes.Count];
+        for (int i = 0; i < result.Length; i++)
+        {
+            L3VpnCidr cidr = L3VpnCidr.Parse(AllowedClientPrefixes[i]);
+            int bits = cidr.PrefixLength;
+            result[i] = new InnerPrefix(cidr.Network, bits);
+        }
+        return result;
+    }
+}
+
+/// <summary>Derived server keyring plus the temporary derived PSKs; dispose to zero the local copies. Secrets are never formatted.</summary>
+internal sealed class ServerCredentialSet : IDisposable
+{
+    private readonly List<byte[]> _derived;
+    public TransportPeerKeyring Keyring { get; }
+    public int PeerCount => Keyring.Peers.Count;
+    public bool HasSharedKey => Keyring.HasSharedKey;
+
+    private ServerCredentialSet(TransportPeerKeyring keyring, List<byte[]> derived)
+    {
+        Keyring = keyring;
+        _derived = derived;
+    }
+
+    /// <summary>Derives the shared and named peer PSKs and assembles the latest transport keyring.</summary>
+    public static ServerCredentialSet Derive(ServerConfigFile config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        config.Validate();
+        var derived = new List<byte[]>(config.Peers.Count + 1);
+        try
+        {
+            byte[] shared = [];
+            if (config.Password is not null)
+            {
+                shared = PasswordKeyDerivation.DerivePsk(config.Password);
+                derived.Add(shared);
+            }
+            var peers = new List<TransportPeer>(config.Peers.Count);
+            foreach (ServerPeerConfigFile peer in config.Peers)
+            {
+                byte[] psk = PasswordKeyDerivation.DerivePsk(peer.Password);
+                derived.Add(psk);
+                peers.Add(new TransportPeer(peer.Name, psk, peer.ToTransportPrefixes()));
+            }
+            TransportPeerKeyring keyring = shared.Length == 0
+                ? TransportPeerKeyring.Create(peers)
+                : TransportPeerKeyring.Create(peers, shared);
+            return new ServerCredentialSet(keyring, derived);
+        }
+        catch
+        {
+            foreach (byte[] psk in derived) CryptographicOperations.ZeroMemory(psk);
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (byte[] psk in _derived) CryptographicOperations.ZeroMemory(psk);
+        _derived.Clear();
+    }
 }
 
 /// <summary>Strict latest-only userspace gateway policy. Every value is explicit in the configuration file.</summary>

@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Cli;
 
@@ -28,7 +30,8 @@ internal sealed class TunControlStream : IDisposable
         _writer = writer;
     }
 
-    public void WriteReady(string interfaceName, bool ipv6, string server, string ipv6Mode, string ipv6Status, int mtu)
+    public void WriteReady(string interfaceName, bool ipv6, string server, string ipv6Mode, string ipv6Status, int mtu,
+        string transport = "udp", string backend = "raw-ip-udp", int activePaths = 1)
     {
         WriteLine(string.Concat(
             "{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"",
@@ -41,16 +44,44 @@ internal sealed class TunControlStream : IDisposable
             JsonEncodedText.Encode(ipv6Status).ToString(),
             "\",\"mtu\":",
             mtu.ToString(CultureInfo.InvariantCulture),
-            ",\"l3\":true,\"backend\":\"raw-ip-udp\",\"transport\":\"udp\",\"postQuantum\":true,\"server\":\"",
+            ",\"l3\":true,\"backend\":\"", JsonEncodedText.Encode(backend).ToString(),
+            "\",\"transport\":\"", JsonEncodedText.Encode(transport).ToString(),
+            "\",\"activePaths\":", activePaths.ToString(CultureInfo.InvariantCulture),
+            ",\"postQuantum\":true,\"server\":\"",
             JsonEncodedText.Encode(server).ToString(),
             "\"}"));
     }
 
     public void WriteStats(long timestampMs, long activeConnections, long totalConnections, long bytesUp, long bytesDown,
-        long packetsUp = 0, long packetsDown = 0, long ipv6BlockedPackets = 0, long droppedPackets = 0)
+        long packetsUp = 0, long packetsDown = 0, long ipv6BlockedPackets = 0, long droppedPackets = 0,
+        int activePaths = 1, TransportCounters? transportCounters = null, IReadOnlyList<TransportPathStatistics>? paths = null)
     {
-        WriteLine(FormattableString.Invariant(
-            $"{{\"v\":1,\"event\":\"stats\",\"timestampMs\":{timestampMs},\"activeConnections\":{activeConnections},\"totalConnections\":{totalConnections},\"bytesUp\":{bytesUp},\"bytesDown\":{bytesDown},\"packetsUp\":{packetsUp},\"packetsDown\":{packetsDown},\"ipv6BlockedPackets\":{ipv6BlockedPackets},\"droppedPackets\":{droppedPackets}}}"));
+        var line = new StringBuilder(FormattableString.Invariant(
+            $"{{\"v\":1,\"event\":\"stats\",\"timestampMs\":{timestampMs},\"activeConnections\":{activeConnections},\"totalConnections\":{totalConnections},\"bytesUp\":{bytesUp},\"bytesDown\":{bytesDown},\"packetsUp\":{packetsUp},\"packetsDown\":{packetsDown},\"ipv6BlockedPackets\":{ipv6BlockedPackets},\"droppedPackets\":{droppedPackets},\"activePaths\":{activePaths}"));
+        if (transportCounters is not null)
+        {
+            line.Append(FormattableString.Invariant(
+                $",\"transportDatagramsSent\":{transportCounters.DatagramsSent},\"transportDatagramsReceived\":{transportCounters.DatagramsReceived},\"transportBytesSent\":{transportCounters.BytesSent},\"transportBytesReceived\":{transportCounters.BytesReceived},\"fecSourcesSent\":{transportCounters.FecSourcesSent},\"fecRepairsSent\":{transportCounters.FecRepairsSent},\"fecSourcesReceived\":{transportCounters.FecSourcesReceived},\"fecRepairsReceived\":{transportCounters.FecRepairsReceived},\"fecRecovered\":{transportCounters.FecRecovered},\"fecFlushes\":{transportCounters.FecFlushes},\"nacksSent\":{transportCounters.NacksSent},\"nacksReceived\":{transportCounters.NacksReceived},\"harqRepairsSent\":{transportCounters.HarqRepairsSent},\"keepalivesSent\":{transportCounters.KeepalivesSent},\"policyDropped\":{transportCounters.PolicyDropped}"));
+        }
+        if (paths is not null)
+        {
+            line.Append(",\"paths\":[");
+            for (int i = 0; i < paths.Count; i++)
+            {
+                TransportPathStatistics path = paths[i];
+                if (i != 0) line.Append(',');
+                line.Append(FormattableString.Invariant(
+                    $"{{\"id\":{path.Path},\"enabled\":{(path.Enabled ? "true" : "false")},\"dead\":{(path.Dead ? "true" : "false")},\"sentPackets\":{path.SentPackets},\"sentBytes\":{path.SentBytes},\"receivedPackets\":{path.ReceivedPackets},\"receivedBytes\":{path.ReceivedBytes},\"hasReport\":{(path.HasReport ? "true" : "false")},\"hasLoss\":{(path.HasLoss ? "true" : "false")}"));
+                if (path.RttMilliseconds is { } rtt) line.Append(FormattableString.Invariant($",\"rttMs\":{rtt}"));
+                else line.Append(",\"rttMs\":null");
+                if (path.Loss is { } loss) line.Append(FormattableString.Invariant($",\"loss\":{loss}"));
+                else line.Append(",\"loss\":null");
+                line.Append('}');
+            }
+            line.Append(']');
+        }
+        line.Append('}');
+        WriteLine(line.ToString());
     }
 
     public void WriteStopped() => WriteLine("{\"v\":1,\"event\":\"stopped\"}");

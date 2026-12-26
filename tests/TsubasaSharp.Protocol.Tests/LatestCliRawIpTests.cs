@@ -47,18 +47,18 @@ public sealed partial class CliServerProductTests
         CliResult general = await RunCliAsync(new[] { "--help" });
         Assert.Equal(0, general.ExitCode);
         Assert.Contains("tsubasa-sharp tun --profile PATH", general.Stdout, StringComparison.Ordinal);
-        Assert.Contains("strict v2 latest-only server config", general.Stdout, StringComparison.Ordinal);
+        Assert.Contains("strict v3 latest-only server config", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("tsubasa-sharp client ", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("tsubasa-sharp server ", general.Stdout, StringComparison.Ordinal);
 
         CliResult setup = await RunCliAsync(new[] { "setup", "server", "--help" });
-        Assert.Contains("version 2 gateway config", setup.Stdout, StringComparison.Ordinal);
+        Assert.Contains("version 3 gateway config", setup.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--preset", setup.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--transport", setup.Stdout, StringComparison.Ordinal);
 
         CliResult serve = await RunCliAsync(new[] { "serve", "--help" });
         Assert.Contains("latest-only Layer 3 VPN gateway", serve.Stdout, StringComparison.Ordinal);
-        Assert.Contains("version 2", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("version 3", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("--windows-service", serve.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("fake-TCP", serve.Stdout, StringComparison.Ordinal);
 
@@ -78,7 +78,7 @@ public sealed partial class CliServerProductTests
     }
 
     [Fact]
-    public async Task SetupServer_GeneratesStrictV2GatewayAndCompatibleShareUri()
+    public async Task SetupServer_GeneratesStrictV3GatewayAndCompatibleShareUri()
     {
         using var dir = new TempDir();
         int port = GetUnusedUdpPort();
@@ -106,7 +106,7 @@ public sealed partial class CliServerProductTests
         Assert.DoesNotContain("preset", result.Stdout, StringComparison.OrdinalIgnoreCase);
 
         ServerConfigFile config = ServerConfigFile.Load(configPath);
-        Assert.Equal(2, ServerConfigFile.Version);
+        Assert.Equal(3, ServerConfigFile.Version);
         Assert.Equal("latest-v1", config.Name);
         Assert.Equal("127.0.0.1", config.AdvertiseHost);
         Assert.Equal(port, config.AdvertisePort);
@@ -125,7 +125,7 @@ public sealed partial class CliServerProductTests
         Assert.Equal(8, config.Gateway.MaxDeclaredPrefixesPerClient);
 
         JsonObject raw = JsonNode.Parse(await File.ReadAllTextAsync(configPath))!.AsObject();
-        Assert.Equal(2, raw["version"]!.GetValue<int>());
+        Assert.Equal(3, raw["version"]!.GetValue<int>());
         Assert.Equal("gateway", raw["mode"]!.GetValue<string>());
         Assert.Equal("udp", raw["transport"]!.GetValue<string>());
         Assert.False(raw.ContainsKey("vpn"));
@@ -134,8 +134,8 @@ public sealed partial class CliServerProductTests
         Assert.False(raw.ContainsKey("lookSite"));
         Assert.False(raw.ContainsKey("lookShapePath"));
 
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
-        TransportOptions transport = config.ToTransportOptions(psk);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
+        TransportOptions transport = config.ToTransportOptions();
         Assert.Equal(config.FecGeneration, transport.FecGeneration);
         Assert.Equal(config.FecRepairs, transport.FecRepairs);
         Assert.True(transport.FecEnabled);
@@ -166,7 +166,7 @@ public sealed partial class CliServerProductTests
     }
 
     [Fact]
-    public async Task ServerConfigFile_StrictVersion2_RejectsLegacyMissingAndUnknownFields()
+    public async Task ServerConfigFile_StrictVersion3_RejectsLegacyMissingAndUnknownFields()
     {
         using var dir = new TempDir();
         string path = Path.Combine(dir.Path, "server.json");
@@ -218,11 +218,12 @@ public sealed partial class CliServerProductTests
             AllowedNetworks = new[] { "0.0.0.0/0", "127.0.0.0/8", "::/0", "::1/128" },
         };
         ServerConfigFile config = LatestTestConfig(gatewayConfig, fecRepairs: fecEnabled ? 2 : 0, harq: fecEnabled);
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             IPAddress clientV4 = IPAddress.Parse("10.111.222.1");
             IPAddress clientV6 = IPAddress.Parse("fd74:7375:6261::1");
@@ -301,11 +302,12 @@ public sealed partial class CliServerProductTests
             AllowedNetworks = new[] { "0.0.0.0/0", "127.0.0.0/8", "::/0", "::1/128" },
         };
         ServerConfigFile config = LatestTestConfig(gatewayConfig);
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             IPAddress clientV4 = IPAddress.Parse("10.111.222.1");
             IPAddress clientV6 = IPAddress.Parse("fd74:7375:6261::1");
@@ -366,11 +368,12 @@ public sealed partial class CliServerProductTests
     public async Task Gateway_RoutesRepliesForMultipleDeclaredPrefixes_AndKeepsFirstOwnerOnConflict()
     {
         ServerConfigFile config = LatestTestConfig();
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             IPAddress gatewayV4 = IPAddress.Parse("10.111.222.2");
             IPAddress gatewayV6 = IPAddress.Parse("fd74:7375:6261::2");
@@ -424,11 +427,12 @@ public sealed partial class CliServerProductTests
     public async Task Gateway_ConfiguredClientToClient_RoutesRawIpDirectlyBetweenSessions()
     {
         ServerConfigFile config = LatestTestConfig(ServerGatewayConfigFile.CreateDefault() with { ClientToClient = true });
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             IPAddress aV4 = IPAddress.Parse("10.111.222.1");
             IPAddress bV4 = IPAddress.Parse("10.111.222.3");
@@ -467,7 +471,7 @@ public sealed partial class CliServerProductTests
         string configPath = Path.Combine(dir.Path, "server.json");
         string statePath = Path.Combine(dir.Path, "serve.state.json");
         await File.WriteAllTextAsync(configPath, config.Serialize());
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         Task<int> serve = ServeCommand.RunAsync(new[] { "--config", configPath, "--state-file", statePath }, cts.Token);
         try
@@ -511,11 +515,12 @@ public sealed partial class CliServerProductTests
     {
         using var dir = new TempDir();
         ServerConfigFile config = LatestTestConfig();
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             const string environmentName = "TSUBASA_TUN_LATEST_E2E_PASSWORD";
             string profilePath = SaveLatestTunProfile(dir, gateway.LocalEndPoint.Port, environmentName);
@@ -597,11 +602,12 @@ public sealed partial class CliServerProductTests
     {
         using var dir = new TempDir();
         ServerConfigFile config = LatestTestConfig(SilentIpv6Gateway());
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             const string environmentName = "TSUBASA_TUN_LATEST_AUTO_PASSWORD";
             string profilePath = SaveLatestTunProfile(dir, gateway.LocalEndPoint.Port, environmentName);
@@ -684,11 +690,12 @@ public sealed partial class CliServerProductTests
     {
         using var dir = new TempDir();
         ServerConfigFile config = LatestTestConfig(SilentIpv6Gateway());
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             const string environmentName = "TSUBASA_TUN_LATEST_REQUIRE_PASSWORD";
             string profilePath = SaveLatestTunProfile(dir, gateway.LocalEndPoint.Port, environmentName);
@@ -728,11 +735,12 @@ public sealed partial class CliServerProductTests
     {
         using var dir = new TempDir();
         ServerConfigFile config = LatestTestConfig();
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         try
         {
-            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, psk);
+            using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+            await using var gateway = new LatestLayer3Gateway(new IPEndPoint(IPAddress.Loopback, 0), config, credentials);
             await gateway.StartAsync(timeout.Token);
             const string environmentName = "TSUBASA_TUN_LATEST_OFF_PASSWORD";
             string profilePath = SaveLatestTunProfile(dir, gateway.LocalEndPoint.Port, environmentName);
@@ -809,12 +817,13 @@ public sealed partial class CliServerProductTests
     }
 
     private static ServerConfigFile LatestTestConfig(
-        ServerGatewayConfigFile? gateway = null, int fecRepairs = 2, bool harq = true)
+        ServerGatewayConfigFile? gateway = null, int fecRepairs = 2, bool harq = true,
+        IReadOnlyList<ServerPeerConfigFile>? peers = null, string? password = LatestTestPassword)
     {
         return ServerConfigFile.Create(
-            "latest-cli-test", LatestTestPassword, "127.0.0.1", 443,
+            "latest-cli-test", password, "127.0.0.1", 443,
             new IPEndPoint(IPAddress.Loopback, 443), gateway, fecGeneration: 16, fecRepairs: fecRepairs,
-            harq: harq, reorder: true);
+            harq: harq, reorder: true, peers: peers);
     }
 
     private static TransportOptions RawClientOptions(byte[] psk, ServerConfigFile server, params InnerPrefix[] prefixes)
@@ -832,12 +841,12 @@ public sealed partial class CliServerProductTests
         };
     }
 
-    private static string SaveLatestTunProfile(TempDir dir, int serverPort, string environmentName)
+    private static string SaveLatestTunProfile(TempDir dir, int serverPort, string environmentName, string serverHost = "127.0.0.1")
     {
         ClientProfile profile = ClientProfile.Basic with
         {
             Name = "latest-cli-e2e-profile",
-            ServerHost = "127.0.0.1",
+            ServerHost = serverHost,
             ServerPort = serverPort,
             PasswordEnvironmentVariable = environmentName,
             FecGeneration = 16,

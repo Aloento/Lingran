@@ -65,7 +65,7 @@ internal static class CommandLine
         writer.WriteLine("status reports stopped/running/unknown from a service state file with explicit evidence sources.");
         writer.WriteLine("doctor exit codes: 0 all executed checks pass, 1 any executed check fails, 2 usage error;");
         writer.WriteLine("status returns 0 for any reported state (including unknown) and 2 for usage. See command --help for schemas.");
-        writer.WriteLine("setup server generates a strict v2 latest-only server config for the UDP raw-IP gateway; defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
+        writer.WriteLine("setup server generates a strict v3 latest-only server config for the UDP raw-IP gateway with optional named peer keyring credentials; defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
         writer.WriteLine("--listen *:PORT (dual-stack IPv4/IPv6), and the first usable non-loopback IPv4 host, else IPv6 host (fallback 127.0.0.1);");
         writer.WriteLine("The config controls allowed client prefixes, client-to-client routing, local gateway addresses, DNS upstreams, IPv4/IPv6 forwarding and session admission limits.");
         writer.WriteLine("text mode prints the secret share URI and terminal QR; --uri-file/--qr-png write secret files; JSON is always secret-free (shareUri=null, containsSecret=false);");

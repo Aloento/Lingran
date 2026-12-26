@@ -8,6 +8,7 @@ using TsubasaSharp.Crypto;
 using TsubasaSharp.Tun;
 using TsubasaSharp.Transport;
 using TsubasaSharp.TunnelHost;
+using TsubasaSharp.Carrier;
 
 namespace TsubasaSharp.Cli;
 
@@ -25,7 +26,20 @@ internal sealed record TunCliOptions(
     bool StopOnStdinEof = false,
     TunnelIpv6Policy Ipv6Policy = TunnelIpv6Policy.Auto,
     IPAddress? TunnelAddress = null,
-    IPAddress? Ipv6TunnelAddress = null);
+    IPAddress? Ipv6TunnelAddress = null,
+    CarrierSelectionMode? Transport = null,
+    int Paths = 1,
+    string? FecMode = null,
+    int? FecRepairs = null,
+    int? FecGeneration = null,
+    int? FecFlushMs = null,
+    bool? Harq = null,
+    bool? Reorder = null,
+    int? ReorderHoldMs = null,
+    int? ReorderDepth = null,
+    int? KeepaliveMs = null,
+    int? ConnectTimeoutMs = null,
+    int? IdleTimeoutMs = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed class TunPreparedOptions : IDisposable
@@ -34,6 +48,8 @@ internal sealed class TunPreparedOptions : IDisposable
     public required TransportOptions TransportOptions { get; init; }
     public required IPEndPoint ServerEndPoint { get; init; }
     public required TunnelIpv6Policy Ipv6Policy { get; init; }
+    public required CarrierSelectionMode Transport { get; init; }
+    public int Paths { get; init; } = 1;
 
     public void Dispose()
     {
@@ -59,6 +75,9 @@ internal static class TunCommand
         writer.WriteLine("           [--address IPv4] [--ipv6-address IPv6] [--ipv6 [auto|off|require]] [--journal PATH]");
         writer.WriteLine("           [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf] [--run-seconds N]");
         writer.WriteLine("           [--control] [--stop-on-stdin-eof]");
+        writer.WriteLine("           [--transport udp|faketcp|auto] [--paths N] [--fec-repairs N] [--fec-generation N]");
+        writer.WriteLine("           [--fec-flush-ms N] [--harq on|off] [--reorder on|off] [--reorder-hold-ms N]");
+        writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
         writer.WriteLine("");
         writer.WriteLine("Opens a real OS TUN adapter and pumps complete raw IPv4/IPv6 packets (TCP, UDP, ICMP) over");
         writer.WriteLine("the latest authenticated UDP transport. This is a Layer 3 VPN, not a local TCP stack or proxy.");
@@ -68,6 +87,18 @@ internal static class TunCommand
         writer.WriteLine("variable or --password and is derived into the transport PSK with Argon2id. Profile FEC/HARQ/");
         writer.WriteLine("reorder values configure the latest transport; FEC repair counts above 64 are rejected. Every");
         writer.WriteLine("session uses hybrid post-quantum key establishment; there is no policy switch to disable it.");
+        writer.WriteLine("--transport selects the latest carrier policy (default: the profile carrier). udp uses only UDP,");
+        writer.WriteLine("faketcp uses only the raw-TCP-shaped fake-TCP carrier, and auto tries UDP then fake-TCP within the");
+        writer.WriteLine("connect timeout. This build wires only the UDP carrier: explicitly selecting faketcp or auto fails");
+        writer.WriteLine("with an unsupported-carrier error before any device or OS route is opened. --paths N adds N-1");
+        writer.WriteLine("extra local UDP paths to the same session (1..16, default 1); all use the resolved server endpoint.");
+        writer.WriteLine("--fec-repairs, --fec-generation and --fec-flush-ms override the profile transport FEC settings.");
+        writer.WriteLine("FEC is adaptive whenever enabled and there is no fixed-mode switch. --fec auto keeps the profile");
+        writer.WriteLine("repairs and --fec off disables FEC (and HARQ unless --harq on is rejected explicitly). --harq");
+        writer.WriteLine("on|off, --reorder on|off, --reorder-hold-ms and --reorder-depth override profile resequencing.");
+        writer.WriteLine("--keepalive-ms, --connect-timeout-ms and --idle-timeout-ms tune session liveness. A hop limit");
+        writer.WriteLine("is not a current TransportOptions setting and --hop-limit is rejected. All values are validated");
+        writer.WriteLine("before a TUN device or OS route is opened.");
         writer.WriteLine("");
         writer.WriteLine("--address sets the unicast IPv4 tunnel identity (default 10.111.222.1, /30).");
         writer.WriteLine("--ipv6-address (or the accepted alias --l3-ipv6-address) sets the unicast IPv6 identity (default");
@@ -95,8 +126,9 @@ internal static class TunCommand
         writer.WriteLine("");
         writer.WriteLine("--control writes newline-delimited JSON on stdout: ready (command=tun, interface, ipv6,");
         writer.WriteLine("ipv6Mode, ipv6Status=active|blocked|disabled, mtu, l3=true, backend=raw-ip-udp, transport=udp,");
-        writer.WriteLine("postQuantum=true, server), stats every 500 ms (timestampMs, activeConnections, totalConnections,");
-        writer.WriteLine("bytesUp, bytesDown, packetsUp, packetsDown, ipv6BlockedPackets, droppedPackets), and stopped.");
+        writer.WriteLine("activePaths, postQuantum=true, server), stats every 500 ms (timestampMs, activeConnections,");
+        writer.WriteLine("totalConnections, bytesUp, bytesDown, packetsUp, packetsDown, ipv6BlockedPackets, droppedPackets,");
+        writer.WriteLine("activePaths and selected Transport counters and per-path delivery/loss/RTT measurements), and stopped.");
         writer.WriteLine("Human status lines are used without --control; logs and errors stay on stderr.");
         writer.WriteLine("--run-seconds N (1..86400) stops cleanly after N seconds. Without it tun runs until Ctrl+C;");
         writer.WriteLine("--stop-on-stdin-eof also treats stdin EOF as a graceful stop. No firewall rules are changed.");
@@ -127,6 +159,8 @@ internal static class TunCommand
             platform, deviceFactory, ipv6ProbeTimeout).ConfigureAwait(false);
         using CancellationTokenSource? runCancellation = CreateRunCancellation(operationToken, parsed.RunSeconds);
         CancellationToken runToken = runCancellation?.Token ?? operationToken;
+        if (parsed.Transport is CarrierSelectionMode.FakeTcp or CarrierSelectionMode.Auto)
+            throw new CommandLineException($"--transport {(parsed.Transport.Value == CarrierSelectionMode.FakeTcp ? "faketcp" : "auto")} is not supported by this build: the latest external fake-TCP carrier binding is not available. Use --transport udp. No tunnel was started.");
 
         UdpTransportClient client;
         try
@@ -151,6 +185,22 @@ internal static class TunCommand
             stderr.WriteLine($"tsubasa-sharp: E_TUN_CONNECT_FAILED: {prepared.ServerEndPoint}: {ex.GetType().Name}: {ex.Message}");
             return 1;
         }
+        if (parsed.Paths > 1)
+        {
+            try
+            {
+                await AddAdditionalUdpPathsAsync(transport, parsed.Paths, runToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (runToken.IsCancellationRequested)
+            {
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                stderr.WriteLine($"tsubasa-sharp: E_TUN_CONNECT_FAILED: {prepared.ServerEndPoint}: requested {parsed.Paths} paths: {ex.GetType().Name}: {ex.Message}");
+                return 1;
+            }
+        }
 
         await using var host = new RawIpTunnelHost(prepared.HostOptions, transport);
         int exitCode = 0;
@@ -167,11 +217,12 @@ internal static class TunCommand
             string ipv6Status = FormatIpv6Status(host.Ipv6Status);
             if (control is not null)
             {
-                control.WriteReady(activeInterface, host.Ipv6Active, server, ipv6Mode, ipv6Status, prepared.HostOptions.Mtu);
+                control.WriteReady(activeInterface, host.Ipv6Active, server, ipv6Mode, ipv6Status, prepared.HostOptions.Mtu,
+                    activePaths: transport.GetActivePaths().Count);
             }
             else
             {
-                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend=raw-ip-udp transport=udp postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
+                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend=raw-ip-udp transport=udp activePaths={transport.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
             }
 
             if (parsed.Ipv6Policy == TunnelIpv6Policy.Auto && host.Ipv6Status == TunnelIpv6Status.Blocked &&
@@ -183,7 +234,7 @@ internal static class TunCommand
             else
             {
                 using var statsCancellation = CancellationTokenSource.CreateLinkedTokenSource(runToken);
-                Task stats = control is null ? Task.CompletedTask : PumpControlStatsAsync(host, control, statsCancellation.Token);
+                Task stats = control is null ? Task.CompletedTask : PumpControlStatsAsync(host, transport, control, statsCancellation.Token);
                 try
                 {
                     bool stoppedUnexpectedly = await WaitForHostExitAsync(host, runToken).ConfigureAwait(false);
@@ -251,6 +302,21 @@ internal static class TunCommand
         return host.State != TunnelHostState.Stopped;
     }
 
+    private static async Task AddAdditionalUdpPathsAsync(UdpTransportClient transport, int paths, CancellationToken cancellationToken)
+    {
+        for (int i = 1; i < paths; i++)
+            await transport.AddUdpPathAsync(cancellationToken).ConfigureAwait(false);
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (transport.GetActivePaths().Count < paths)
+        {
+            if (!transport.IsEstablished)
+                throw new InvalidOperationException("the latest transport session closed while enabling the additional UDP paths");
+            if (DateTime.UtcNow >= deadline)
+                throw new TimeoutException($"only {transport.GetActivePaths().Count} of {paths} UDP paths became active");
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Formats the configured IPv6 policy for status and diagnostics.</summary>
     internal static string FormatIpv6Mode(TunnelIpv6Policy policy) => policy switch
     {
@@ -273,16 +339,18 @@ internal static class TunCommand
         return (host.State == TunnelHostState.Running ? 1 : 0, 1, stats.BytesUp, stats.BytesDown);
     }
 
-    private static async Task PumpControlStatsAsync(RawIpTunnelHost host, TunControlStream control, CancellationToken cancellationToken)
+    private static async Task PumpControlStatsAsync(RawIpTunnelHost host, UdpTransportClient transport, TunControlStream control, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
             RawIpTunnelStatistics stats = host.Statistics;
             (long active, long total, long bytesUp, long bytesDown) = ReadControlStats(host);
+            int activePaths = transport.GetActivePaths().Count;
             control.WriteStats(
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), active, total, bytesUp, bytesDown,
-                stats.PacketsUp, stats.PacketsDown, stats.Ipv6BlockedPackets, stats.DroppedPackets);
+                stats.PacketsUp, stats.PacketsDown, stats.Ipv6BlockedPackets, stats.DroppedPackets,
+                activePaths, transport.Statistics, transport.PathStatistics);
         }
     }
 
@@ -427,6 +495,38 @@ internal static class TunCommand
             throw new CommandLineException($"profile '{profile.Name}': fecRepairs {profile.FecRepairs} exceeds the latest transport maximum of 64. No tunnel was started.");
         if (profile.FecGeneration is < 1 or > 256)
             throw new CommandLineException($"profile '{profile.Name}': fecGeneration must be in 1..256 for the latest transport. No tunnel was started.");
+        string fecMode = parsed.FecMode ?? "auto";
+        if (fecMode is not ("auto" or "adaptive" or "off"))
+            throw new CommandLineException($"--fec: expected auto or off, got '{fecMode}'. No tunnel was started.");
+        int fecGeneration = parsed.FecGeneration ?? profile.FecGeneration;
+        int fecRepairs = parsed.FecRepairs ?? profile.FecRepairs;
+        int fecFlushMs = parsed.FecFlushMs ?? 25;
+        if (fecGeneration is < 1 or > 256)
+            throw new CommandLineException("--fec-generation: expected an integer in 1..256. No tunnel was started.");
+        if (fecRepairs is < 0 or > 64)
+            throw new CommandLineException("--fec-repairs: expected an integer in 0..64. No tunnel was started.");
+        if (fecFlushMs < 1)
+            throw new CommandLineException("--fec-flush-ms: expected a positive integer number of milliseconds. No tunnel was started.");
+        bool fecEnabled = fecMode != "off" && fecRepairs > 0;
+        if (!fecEnabled && parsed.Harq == true)
+            throw new CommandLineException("--harq on requires enabled FEC with at least one repair; use --fec auto with --fec-repairs above zero. No tunnel was started.");
+        bool harq = fecEnabled && (parsed.Harq ?? profile.Harq);
+        bool reorder = parsed.Reorder ?? profile.Reorder;
+        int reorderHoldMs = parsed.ReorderHoldMs ?? 40;
+        int reorderDepth = parsed.ReorderDepth ?? 256;
+        int keepaliveMs = parsed.KeepaliveMs ?? 15000;
+        int connectTimeoutMs = parsed.ConnectTimeoutMs ?? 15000;
+        int idleTimeoutMs = parsed.IdleTimeoutMs ?? 120000;
+        if (reorderHoldMs < 1)
+            throw new CommandLineException("--reorder-hold-ms: expected a positive integer number of milliseconds. No tunnel was started.");
+        if (reorderDepth is < 8 or > 1 << 20)
+            throw new CommandLineException("--reorder-depth: expected an integer in 8..1048576. No tunnel was started.");
+        if (keepaliveMs < 10)
+            throw new CommandLineException("--keepalive-ms: expected an integer of at least 10 milliseconds. No tunnel was started.");
+        if (connectTimeoutMs < 1)
+            throw new CommandLineException("--connect-timeout-ms: expected a positive integer number of milliseconds. No tunnel was started.");
+        if (idleTimeoutMs < 1)
+            throw new CommandLineException("--idle-timeout-ms: expected a positive integer number of milliseconds. No tunnel was started.");
 
         string? credential = parsed.PasswordOverride ?? environment(profile.PasswordEnvironmentVariable);
         if (string.IsNullOrEmpty(credential))
@@ -460,11 +560,17 @@ internal static class TunCommand
             {
                 Psk = psk,
                 InnerPrefixes = innerPrefixes,
-                FecEnabled = profile.FecRepairs > 0,
-                FecGeneration = profile.FecGeneration,
-                FecRepairs = profile.FecRepairs,
-                HarqEnabled = profile.Harq,
-                ReorderEnabled = profile.Reorder,
+                FecEnabled = fecEnabled,
+                FecGeneration = fecGeneration,
+                FecRepairs = fecEnabled ? fecRepairs : 0,
+                FecFlushInterval = TimeSpan.FromMilliseconds(fecFlushMs),
+                HarqEnabled = harq,
+                ReorderEnabled = reorder,
+                ReorderHold = TimeSpan.FromMilliseconds(reorderHoldMs),
+                ReorderDepth = reorderDepth,
+                KeepaliveInterval = TimeSpan.FromMilliseconds(keepaliveMs),
+                ConnectTimeout = TimeSpan.FromMilliseconds(connectTimeoutMs),
+                SessionIdleTimeout = TimeSpan.FromMilliseconds(idleTimeoutMs),
                 InnerMtu = parsed.Mtu,
                 IPv6Enabled = parsed.Ipv6Policy != TunnelIpv6Policy.Off,
             };
@@ -502,6 +608,8 @@ internal static class TunCommand
                 TransportOptions = transportOptions,
                 ServerEndPoint = serverEndPoint,
                 Ipv6Policy = parsed.Ipv6Policy,
+                Transport = parsed.Transport ?? profile.Carrier,
+                Paths = parsed.Paths,
             };
         }
         catch
@@ -571,6 +679,19 @@ internal static class TunCommand
         TunnelIpv6Policy ipv6Policy = TunnelIpv6Policy.Auto;
         IPAddress? tunnelAddress = null;
         IPAddress? ipv6Address = null;
+        CarrierSelectionMode? transport = null;
+        int paths = 1;
+        string? fecMode = null;
+        int? fecRepairs = null;
+        int? fecGeneration = null;
+        int? fecFlushMs = null;
+        bool? harq = null;
+        bool? reorder = null;
+        int? reorderHoldMs = null;
+        int? reorderDepth = null;
+        int? keepaliveMs = null;
+        int? connectTimeoutMs = null;
+        int? idleTimeoutMs = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -599,6 +720,66 @@ internal static class TunCommand
                     if (!int.TryParse(mtuText, NumberStyles.None, CultureInfo.InvariantCulture, out mtu) || mtu < RawIpTunnelHostOptions.MinimumMtu || mtu > RawIpTunnelHostOptions.MaximumMtu)
                         throw new CommandLineException($"--mtu: expected an integer in {RawIpTunnelHostOptions.MinimumMtu}..{RawIpTunnelHostOptions.MaximumMtu}, got '{mtuText}'");
                     break;
+                case "--transport":
+                    string transportText = TakeValue().ToLowerInvariant();
+                    transport = transportText switch
+                    {
+                        "udp" => CarrierSelectionMode.Udp,
+                        "faketcp" or "fake-tcp" => CarrierSelectionMode.FakeTcp,
+                        "auto" => CarrierSelectionMode.Auto,
+                        _ => throw new CommandLineException($"--transport: expected udp, faketcp or auto, got '{transportText}'"),
+                    };
+                    break;
+                case "--paths":
+                    paths = ParseBoundedInteger(TakeValue(), name, 1, 16);
+                    break;
+                case "--fec":
+                    string fecText = TakeValue().ToLowerInvariant();
+                    if (fecText is not ("auto" or "adaptive" or "off"))
+                        throw new CommandLineException($"--fec: expected auto or off, got '{fecText}'");
+                    fecMode = fecText == "adaptive" ? "auto" : fecText;
+                    break;
+                case "--fec-mode":
+                    string fecModeText = TakeValue().ToLowerInvariant();
+                    if (fecModeText == "fixed")
+                        throw new CommandLineException("--fec-mode fixed is not supported: the current latest TransportOptions uses adaptive FEC whenever FEC is enabled. Use --fec auto|off or --fec-repairs N. No tunnel was started.");
+                    if (fecModeText is not ("auto" or "adaptive" or "off"))
+                        throw new CommandLineException($"--fec-mode: expected adaptive or off, got '{fecModeText}'");
+                    fecMode = fecModeText == "adaptive" ? "auto" : fecModeText;
+                    break;
+                case "--fec-repairs":
+                    fecRepairs = ParseBoundedInteger(TakeValue(), name, 0, 64);
+                    break;
+                case "--fec-generation":
+                    fecGeneration = ParseBoundedInteger(TakeValue(), name, 1, 256);
+                    break;
+                case "--fec-flush-ms":
+                    fecFlushMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--harq":
+                    harq = ParseToggle(TakeValue(), name);
+                    break;
+                case "--reorder":
+                    reorder = ParseToggle(TakeValue(), name);
+                    break;
+                case "--reorder-hold-ms":
+                    reorderHoldMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--reorder-depth":
+                    reorderDepth = ParseBoundedInteger(TakeValue(), name, 8, 1 << 20);
+                    break;
+                case "--keepalive-ms":
+                    keepaliveMs = ParseBoundedInteger(TakeValue(), name, 10, int.MaxValue);
+                    break;
+                case "--connect-timeout-ms":
+                    connectTimeoutMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--idle-timeout-ms":
+                    idleTimeoutMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--hop-limit":
+                case "--hop":
+                    throw new CommandLineException($"{name} is not supported: the current latest TransportOptions has no hop-limit setting. No tunnel was started.");
                 case "--journal":
                     journalPath = TakeValue();
                     break;
@@ -681,7 +862,26 @@ internal static class TunCommand
             throw new CommandLineException($"--linux-dns-backend: expected resolvectl or resolvconf, got '{linuxDnsBackendText}'");
         }
         return new TunCliOptions(profilePath, password, interfaceName, mtu, journalPath, wintunDll, linuxDnsBackend,
-            runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address);
+            runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
+            fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
+            connectTimeoutMs, idleTimeoutMs);
+    }
+
+    private static int ParseBoundedInteger(string text, string optionName, int minimum, int maximum)
+    {
+        if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) || value < minimum || value > maximum)
+            throw new CommandLineException($"{optionName}: expected an integer in {minimum.ToString(CultureInfo.InvariantCulture)}..{maximum.ToString(CultureInfo.InvariantCulture)}, got '{text}'");
+        return value;
+    }
+
+    private static bool ParseToggle(string text, string optionName)
+    {
+        return text.ToLowerInvariant() switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => throw new CommandLineException($"{optionName}: expected on or off, got '{text}'"),
+        };
     }
 
     private static IPAddress ParseTunnelAddress(string text, string optionName, AddressFamily family)

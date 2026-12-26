@@ -1,13 +1,11 @@
 using System.Net;
-using System.Security.Cryptography;
-using TsubasaSharp.Crypto;
 
 namespace TsubasaSharp.Cli;
 
 internal sealed record ServeOptions(string ConfigPath, string StateFile, bool WindowsService = false);
 
 /// <summary>
-/// Runs the latest raw-IP UDP gateway from a strict v2 server config. The running state file is
+/// Runs the latest raw-IP UDP gateway from a strict v3 server config. The running state file is
 /// written only after the UDP listener is bound, refreshed every five seconds, and replaced by
 /// stopped on cancellation or fault. On Windows, --windows-service hands the same loop to the
 /// Service Control Manager through <see cref="WindowsServiceHost"/>.
@@ -31,7 +29,7 @@ internal static class ServeCommand
     internal static async Task<int> RunRelayAsync(ServeOptions options, CancellationToken cancellationToken, Action? onRunning = null)
     {
         ServerConfigFile config = ServerConfigFile.Load(options.ConfigPath);
-        byte[] psk = PasswordKeyDerivation.DerivePsk(config.Password);
+        using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         LatestLayer3Gateway? gateway = null;
         try
@@ -39,7 +37,7 @@ internal static class ServeCommand
             try
             {
                 // Constructing the gateway binds the UDP socket and prepares the forwarder.
-                gateway = new LatestLayer3Gateway(config.ListenEndpoint, config, psk);
+                gateway = new LatestLayer3Gateway(config.ListenEndpoint, config, credentials);
             }
             catch (Exception ex)
             {
@@ -134,7 +132,6 @@ internal static class ServeCommand
         {
             linked.Cancel();
             if (gateway is not null) await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
-            CryptographicOperations.ZeroMemory(psk);
         }
     }
 
@@ -201,12 +198,12 @@ internal static class ServeCommand
         writer.WriteLine("IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
         writer.WriteLine("requests, and routes replies to the client and declared source address that sent the request.");
         writer.WriteLine("");
-        writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 2 and mode 'gateway'. Unrecognized,");
+        writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 3 and mode 'gateway'. Unrecognized,");
         writer.WriteLine("duplicate, missing, or out-of-range fields are rejected without echoing config contents. Fields:");
         writer.WriteLine("schema, version, mode, transport, listen{host,port}, advertise{host,port}, name, password,");
         writer.WriteLine("fecGeneration, fecRepairs, harq, reorder, and gateway{allowedNetworks,clientNetworks,localAddresses,");
         writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient}.");
-        writer.WriteLine("transport must be 'udp'. Generate a matching strict v2 config with 'tsubasa-sharp setup server'.");
+        writer.WriteLine("transport must be 'udp'. Generate a matching strict v3 config with 'tsubasa-sharp setup server'.");
         writer.WriteLine("");
         writer.WriteLine("The profile password is derived into the transport PSK with Argon2id. Outer FEC (fecRepairs > 0 with");
         writer.WriteLine("fecGeneration in 1..256), HARQ and reorder are applied by the latest transport; harq requires positive");

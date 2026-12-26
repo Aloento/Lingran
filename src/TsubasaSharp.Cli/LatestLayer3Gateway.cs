@@ -61,17 +61,17 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private long _unauthorizedSources;
 
     /// <summary>Binds the UDP socket and prepares forwarding; call <see cref="StartAsync"/> to begin serving.</summary>
-    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, byte[] psk)
+    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials)
     {
         ArgumentNullException.ThrowIfNull(config);
-        ArgumentNullException.ThrowIfNull(psk);
+        ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(listenEndPoint);
         _config = config.Gateway;
         L3VpnUserspaceForwarderOptions forwarderOptions = _config.ToForwarderOptions();
         _allowedNetworks = forwarderOptions.AllowedNetworks.ToArray();
         _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
-        TransportOptions transportOptions = config.ToTransportOptions(psk);
-        _server = new UdpTransportServer(listenEndPoint, transportOptions);
+        TransportOptions transportOptions = config.ToTransportOptions();
+        _server = new UdpTransportServer(listenEndPoint, transportOptions, credentials.Keyring);
         try
         {
             _forwarder = new L3VpnUserspaceForwarder(forwarderOptions);
