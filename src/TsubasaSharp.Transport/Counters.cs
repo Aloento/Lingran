@@ -36,6 +36,12 @@ public sealed record TransportCounters
     public long FragmentsDropped { get; init; }
     public long PolicyDropped { get; init; }
     public long KeepalivesSent { get; init; }
+    /// <summary>FlagWant keepalive probes sent on a path for measurement or liveness.</summary>
+    public long PathProbesSent { get; init; }
+    /// <summary>FieldReport datagrams sent with this session's receive counters.</summary>
+    public long PathReportsSent { get; init; }
+    /// <summary>Peer FieldReport datagrams accepted and applied to send-side path statistics.</summary>
+    public long PathReportsReceived { get; init; }
     /// <summary>Server: authenticated new handshakes refused because MaxSessions sessions were live.</summary>
     public long CapacityRejected { get; init; }
     /// <summary>Server: handshakes ignored in silence because their peer key is refused, streams-only without an allowing hook, or refused by the host admission hook.</summary>
@@ -51,6 +57,7 @@ internal sealed class Counters
     public long HandshakeInitiations, HandshakeRetransmits, SessionsAccepted, SessionsRejected, HandshakesCompleted;
     public long AuthFailures, ReplayRejected, WrongPhaseRejected, MalformedFrames;
     public long ReorderSkipped, ReorderLateDelivered, FragmentsDropped, PolicyDropped, KeepalivesSent;
+    public long PathProbesSent, PathReportsSent, PathReportsReceived;
     public long CapacityRejected, RefusedHandshakes;
 
     public static void Inc(ref long field) => Interlocked.Increment(ref field);
@@ -93,6 +100,9 @@ internal sealed class Counters
         Add(ref FragmentsDropped, other.FragmentsDropped);
         Add(ref PolicyDropped, other.PolicyDropped);
         Add(ref KeepalivesSent, other.KeepalivesSent);
+        Add(ref PathProbesSent, other.PathProbesSent);
+        Add(ref PathReportsSent, other.PathReportsSent);
+        Add(ref PathReportsReceived, other.PathReportsReceived);
         Add(ref CapacityRejected, other.CapacityRejected);
         Add(ref RefusedHandshakes, other.RefusedHandshakes);
     }
@@ -132,6 +142,9 @@ internal sealed class Counters
         FragmentsDropped = Read(ref FragmentsDropped),
         PolicyDropped = Read(ref PolicyDropped),
         KeepalivesSent = Read(ref KeepalivesSent),
+        PathProbesSent = Read(ref PathProbesSent),
+        PathReportsSent = Read(ref PathReportsSent),
+        PathReportsReceived = Read(ref PathReportsReceived),
         CapacityRejected = Read(ref CapacityRejected),
         RefusedHandshakes = Read(ref RefusedHandshakes),
     };

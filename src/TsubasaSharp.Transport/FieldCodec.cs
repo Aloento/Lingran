@@ -11,9 +11,11 @@ internal static class FieldTags
     public const byte Fec = 0x10;
     public const byte Addrs4 = 0x14;
     public const byte Addrs6 = 0x15;
+    public const byte Every = 0x17;
 }
 
 internal readonly record struct FieldItem(byte Tag, byte[] Value);
+internal readonly record struct FieldReport(byte Path, ulong Counter, ulong Packets, ulong Bytes, ulong ReceivedAtMicros, uint HoldMicros);
 
 /// <summary>
 /// Session fields of generation 310: type, one-byte length, value, appended behind
@@ -160,5 +162,32 @@ internal static class FieldCodec
         BinaryPrimitives.WriteUInt64BigEndian(value.AsSpan(25), receivedAtMicroseconds);
         BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(33), holdMicroseconds);
         return value;
+    }
+
+    public static bool TryParseReport(ReadOnlySpan<byte> value, out FieldReport report)
+    {
+        report = default;
+        if (value.Length != ReportLength || value[0] >= PacketLayer.MaxPaths) return false;
+        report = new FieldReport(value[0], BinaryPrimitives.ReadUInt64BigEndian(value[1..]),
+            BinaryPrimitives.ReadUInt64BigEndian(value[9..]), BinaryPrimitives.ReadUInt64BigEndian(value[17..]),
+            BinaryPrimitives.ReadUInt64BigEndian(value[25..]), BinaryPrimitives.ReadUInt32BigEndian(value[33..]));
+        return true;
+    }
+
+    /// <summary>Latest FieldEvery declaration: version 1 followed by the wanted report interval in microseconds.</summary>
+    public static byte[] BuildEvery(uint microseconds)
+    {
+        var value = new byte[6];
+        BinaryPrimitives.WriteUInt16BigEndian(value, DeclarationVersion);
+        BinaryPrimitives.WriteUInt32BigEndian(value.AsSpan(2), microseconds);
+        return value;
+    }
+
+    public static bool TryParseEvery(ReadOnlySpan<byte> value, out uint microseconds)
+    {
+        microseconds = 0;
+        if (value.Length != 6 || !TryGetVersioned(value, out ushort version, out ReadOnlySpan<byte> payload) || version != DeclarationVersion) return false;
+        microseconds = BinaryPrimitives.ReadUInt32BigEndian(payload);
+        return true;
     }
 }

@@ -79,6 +79,7 @@ internal sealed class LatestSession : IDisposable
     private readonly TimeSpan _rtt;
     private readonly Counters _counters = new();
     private readonly List<RawIpDatagram> _ready = new();
+    private readonly SessionPaths _paths = new();
     private readonly Dictionary<byte, Declaration> _declarations = new();
     private readonly Dictionary<byte, ushort> _appliedVersions = new();
     private readonly HashSet<(byte Tag, ushort Version)> _seenToAck = new();
@@ -93,11 +94,7 @@ internal sealed class LatestSession : IDisposable
     private bool _hasFecAnchor;
     private uint _peerSent;
     private bool _peerHarq;
-    private ulong _recvHighCounter;
-    private ulong _recvPackets;
-    private ulong _recvBytes;
-    private DateTime _recvHighAt;
-    private bool _reportWanted;
+    private uint _peerEveryMicros;
     private DateTime _pqStartedAt;
     private DateTime _pqNextTickAt;
     private DateTime _lastSendAt;
@@ -151,6 +148,13 @@ internal sealed class LatestSession : IDisposable
     public TransportOptions Options => _options;
     public IReadOnlyList<InnerPrefix> ClientPrefixes => _clientPrefixes;
     public IReadOnlyList<InnerPrefix> PeerPrefixes => _isClient ? ConcatPeerPrefixes() : _clientPrefixes;
+    public IReadOnlyList<TransportPathStatistics> PathStatistics => _paths.Snapshot();
+
+    /// <summary>Makes a local path available for sending and probing (the owner attaches its carrier first).</summary>
+    public bool EnablePath(byte path) => _paths.Enable(path);
+
+    /// <summary>Stops sending or probing a path after its local carrier closed. Other paths keep the session alive.</summary>
+    public bool DisablePath(byte path) => _paths.Disable(path);
 
     private IReadOnlyList<InnerPrefix> ConcatPeerPrefixes()
     {
@@ -192,13 +196,13 @@ internal sealed class LatestSession : IDisposable
         try
         {
             if (_closed) return sink;
-            OpenResult open = _layer.TryOpen(wire, out int phase, out ulong counter, out byte[]? plaintext);
+            OpenResult open = _layer.TryOpen(wire, out int phase, out ulong counter, out byte[]? plaintext, out byte path);
             if (open == OpenResult.Ok && plaintext != null)
             {
                 _lastReceiveAt = now;
                 Counters.Inc(ref _counters.DatagramsReceived);
                 Counters.Add(ref _counters.BytesReceived, wire.Length);
-                RecordReceived(counter, wire.Length, now);
+                _paths.NoteReceived(path, counter, wire.Length, now);
                 if (!_pq.Done)
                 {
                     if (phase != 0) Counters.Inc(ref _counters.WrongPhaseRejected);
@@ -210,10 +214,10 @@ internal sealed class LatestSession : IDisposable
                 }
                 else
                 {
-                    ProcessPhase1(plaintext, now);
+                    ProcessPhase1(plaintext, now, path);
                 }
                 if (!_closed && _pq.Done && _seenToAck.Count > 0) SendPhase1Frame(FrameCodec.BuildNone(), now);
-                if (!_closed && _pq.Done && _reportWanted) SendReport(now);
+                if (!_closed && _pq.Done) FlushWantedReports(now);
             }
             else
             {
@@ -375,6 +379,11 @@ internal sealed class LatestSession : IDisposable
             if (_reorder != null) _reorder.Release(now - _epoch, EmitAfterReorder);
             if ((_seenToAck.Count > 0 || HasUnackedDeclarations()) && now - _lastFieldsSent >= TimeSpan.FromMilliseconds(25))
                 SendPhase1Frame(FrameCodec.BuildNone(), now);
+            foreach (byte probePath in _paths.CollectProbes(now))
+            {
+                Counters.Inc(ref _counters.PathProbesSent);
+                SendPhase1Frame(FrameCodec.BuildKeepalive(), now, probePath, wantsReport: true);
+            }
             if (_options.KeepaliveInterval > TimeSpan.Zero && now - _lastSendAt >= _options.KeepaliveInterval)
             {
                 Counters.Inc(ref _counters.KeepalivesSent);
@@ -455,13 +464,18 @@ internal sealed class LatestSession : IDisposable
         _fragments.Clear();
     }
 
-    private void SendPhase1Frame(byte[] frame, DateTime now)
+    private void SendPhase1Frame(byte[] frame, DateTime now, int path = -1, bool wantsReport = false)
     {
         if (_sink == null) throw new InvalidOperationException("no outgoing sink is active");
-        byte[] withFields = AttachFields(frame, now);
-        byte[] wire = _layer.Seal(1, withFields);
+        bool autoPath = path < 0;
+        int chosenPath = autoPath ? _paths.Pick(now) : path;
+        if (chosenPath is < 0 or >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        byte[] withFields = AttachFields(frame, now, wantsReport);
+        ulong number = _layer.NextSendNumber(1, chosenPath);
+        byte[] wire = _layer.Seal(1, withFields, chosenPath);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
+        _paths.NoteSent((byte)chosenPath, number, wire.Length, now, rotate: autoPath);
         _sink.Add(wire);
         _lastSendAt = now;
     }
@@ -505,9 +519,15 @@ internal sealed class LatestSession : IDisposable
         return false;
     }
 
-    private byte[] AttachFields(byte[] frame, DateTime now)
+    private byte[] AttachFields(byte[] frame, DateTime now, bool wantsReport = false)
     {
-        if (_declarations.Count == 0 && _seenToAck.Count == 0) return frame;
+        if (_declarations.Count == 0 && _seenToAck.Count == 0)
+        {
+            if (!wantsReport) return frame;
+            byte[] flagged = (byte[])frame.Clone();
+            flagged[0] = (byte)((flagged[0] & FrameTypes.TypeBits) | FrameTypes.FlagWant);
+            return flagged;
+        }
         var fields = new List<byte>();
         foreach (var pair in _declarations)
         {
@@ -521,9 +541,21 @@ internal sealed class LatestSession : IDisposable
             FieldCodec.Append(fields, FieldTags.Seen, FieldCodec.BuildSeen(seen));
             hadSeen = true;
         }
-        if (fields.Count == 0) return frame;
-        if (frame.Length + fields.Count + 2 > _options.MaxWireDatagram) return frame;
-        byte[] joined = FrameCodec.JoinFields(frame, fields.ToArray());
+        if (fields.Count == 0)
+        {
+            if (!wantsReport) return frame;
+            byte[] flagged = (byte[])frame.Clone();
+            flagged[0] = (byte)((flagged[0] & FrameTypes.TypeBits) | FrameTypes.FlagWant);
+            return flagged;
+        }
+        if (frame.Length + fields.Count + 2 > _options.MaxWireDatagram)
+        {
+            if (!wantsReport) return frame;
+            byte[] flagged = (byte[])frame.Clone();
+            flagged[0] = (byte)((flagged[0] & FrameTypes.TypeBits) | FrameTypes.FlagWant);
+            return flagged;
+        }
+        byte[] joined = FrameCodec.JoinFields(frame, fields.ToArray(), wantsReport);
         if (hadSeen) _seenToAck.Clear();
         _lastFieldsSent = now;
         return joined;
@@ -537,6 +569,7 @@ internal sealed class LatestSession : IDisposable
     private void InitializeDeclarations()
     {
         if (_declarations.Count > 0) return;
+        AddDeclaration(FieldTags.Every, FieldCodec.BuildEvery(SessionPaths.ReportEveryMicros));
         if (_options.FecEnabled) AddDeclaration(FieldTags.Fec, FieldCodec.BuildFecValue(_options.FecRepairs, _options.HarqEnabled));
         if (_isClient)
         {
@@ -601,7 +634,7 @@ internal sealed class LatestSession : IDisposable
         foreach (byte[] confirmation in receipt.Phase1Frames) SendPhase1Frame(confirmation, now);
     }
 
-    private void ProcessPhase1(byte[] plaintext, DateTime now)
+    private void ProcessPhase1(byte[] plaintext, DateTime now, byte path)
     {
         if (!FrameCodec.TrySplitPlaintext(plaintext, out ReadOnlySpan<byte> body, out ReadOnlySpan<byte> fields))
         {
@@ -614,7 +647,8 @@ internal sealed class LatestSession : IDisposable
             Counters.Inc(ref _counters.MalformedFrames);
             return;
         }
-        if (frame.WantsReport) _reportWanted = true;
+        if (frame.WantsReport) _paths.MarkWant(path);
+        if (frame.Kind != FrameKind.None && _paths.IsPeriodicReportDue(path, now, _peerEveryMicros)) _paths.MarkWant(path);
         if (fields.Length > 0) ProcessFields(fields, now);
         if (_closed) return;
         switch (frame.Kind)
@@ -696,31 +730,29 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
-    private void RecordReceived(ulong counter, int wireLength, DateTime now)
+    private void FlushWantedReports(DateTime now)
     {
-        _recvPackets++;
-        _recvBytes += (ulong)wireLength;
-        if (_recvPackets == 1 || unchecked((long)(counter - _recvHighCounter)) > 0)
-        {
-            _recvHighCounter = counter;
-            _recvHighAt = now;
-        }
+        foreach (byte path in _paths.TakeWanted()) SendReport(path, now);
     }
 
-    /// <summary>Answers the peer's FlagWant question with the latest FieldReport for path 0.</summary>
-    private void SendReport(DateTime now)
+    /// <summary>Answers the peer's FlagWant question with the latest FieldReport for that path.</summary>
+    private void SendReport(byte path, DateTime now)
     {
-        if (!_reportWanted) return;
-        _reportWanted = false;
-        long receivedAt = Math.Max(0, (_recvHighAt - _epoch).Ticks / 10);
-        long held = Math.Clamp((now - _recvHighAt).Ticks / 10, 0, uint.MaxValue);
-        byte[] value = FieldCodec.BuildReport(0, _recvHighCounter, _recvPackets, _recvBytes, (ulong)receivedAt, (uint)held);
+        SessionPathState state = _paths[path];
+        long receivedAt = Math.Max(0, (state.RecvHighAt - _epoch).Ticks / 10);
+        long held = Math.Clamp((now - state.RecvHighAt).Ticks / 10, 0, uint.MaxValue);
+        byte[] value = FieldCodec.BuildReport(path, state.RecvHighCounter, (ulong)state.RecvPackets, (ulong)state.RecvBytes,
+            (ulong)receivedAt, (uint)held);
         var fields = new List<byte>(FieldCodec.ReportLength + 2);
         FieldCodec.Append(fields, FieldTags.Report, value);
         byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fields.ToArray());
-        byte[] wire = _layer.Seal(1, joined);
+        ulong number = _layer.NextSendNumber(1, path);
+        byte[] wire = _layer.Seal(1, joined, path);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
+        Counters.Inc(ref _counters.PathReportsSent);
+        _paths.NoteSent(path, number, wire.Length, now, rotate: false);
+        _paths.NoteReportSent(path, now);
         _sink!.Add(wire);
         _lastSendAt = now;
         _lastFieldsSent = now;
@@ -794,6 +826,19 @@ internal sealed class LatestSession : IDisposable
                 }
                 continue;
             }
+            if (item.Tag == FieldTags.Report)
+            {
+                if (FieldCodec.TryParseReport(item.Value, out FieldReport report))
+                {
+                    _paths.NoteReportReceived(report, now);
+                    Counters.Inc(ref _counters.PathReportsReceived);
+                }
+                else
+                {
+                    Counters.Inc(ref _counters.MalformedFrames);
+                }
+                continue;
+            }
             if (item.Tag < 0x10) continue;
             if (!FieldCodec.TryGetVersioned(item.Value, out ushort declarationVersion, out _))
             {
@@ -815,6 +860,10 @@ internal sealed class LatestSession : IDisposable
                     break;
                 case FieldTags.Addrs6:
                     ApplyAddressDeclaration(item.Value, AddressFamily.InterNetworkV6);
+                    break;
+                case FieldTags.Every:
+                    if (FieldCodec.TryParseEvery(item.Value, out uint everyMicros)) _peerEveryMicros = everyMicros;
+                    else Counters.Inc(ref _counters.MalformedFrames);
                     break;
             }
             _appliedVersions[item.Tag] = declarationVersion;

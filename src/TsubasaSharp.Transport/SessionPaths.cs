@@ -1,0 +1,336 @@
+using System.Buffers.Binary;
+
+namespace TsubasaSharp.Transport;
+
+/// <summary>Per-path delivery, loss and round-trip measurements for one latest v2 session.</summary>
+public sealed record TransportPathStatistics
+{
+    public byte Path { get; init; }
+    public bool Enabled { get; init; }
+    public bool Dead { get; init; }
+    public bool HasReport { get; init; }
+    public bool HasLoss { get; init; }
+    public long SentPackets { get; init; }
+    public long SentBytes { get; init; }
+    public long ReceivedPackets { get; init; }
+    public long ReceivedBytes { get; init; }
+    public ulong HighestReceivedCounter { get; init; }
+    public long PeerReceivedPackets { get; init; }
+    public long PeerReceivedBytes { get; init; }
+    public int UnansweredProbes { get; init; }
+    public double? Loss { get; init; }
+    public double? RttMilliseconds { get; init; }
+    public DateTime? LastSentAt { get; init; }
+    public DateTime? LastReceivedAt { get; init; }
+    public DateTime? LastReportAt { get; init; }
+}
+
+internal readonly record struct PathSendSample(ulong Number, DateTime SentAt);
+
+internal sealed class SessionPathState
+{
+    public SessionPathState(int id) { Id = id; }
+
+    public int Id;
+    public bool Enabled;
+    public bool Dead;
+    public bool HasSent;
+    public bool HasReceived;
+    public bool HasReport;
+    public bool HasLoss;
+    public bool ProbeOutstanding;
+    public long SentPackets, SentBytes, RecvPackets, RecvBytes, PeerPackets, PeerBytes;
+    public ulong RecvHighCounter;
+    public int UnansweredProbes;
+    public DateTime LastSendAt, LastReceiveAt, RecvHighAt, LastProbeAt, ProbeAt, LastReportAt;
+    public DateTime RecvToldAt = DateTime.MinValue;
+    public long RecvToldPackets, RecvToldBytes;
+    public bool HasPreviousReport;
+    public ulong PreviousReportNumber, PreviousReportPackets;
+    public double Loss;
+    public double RttMs;
+    public readonly Queue<PathSendSample> RecentSends = new();
+
+    public void AddSent(ulong number, int wireLength, DateTime now)
+    {
+        HasSent = true;
+        LastSendAt = now;
+        SentPackets++;
+        SentBytes += wireLength;
+        RecentSends.Enqueue(new PathSendSample(number, now));
+        while (RecentSends.Count > 512) RecentSends.Dequeue();
+    }
+
+    public DateTime? FindSentAt(ulong number)
+    {
+        foreach (PathSendSample sample in RecentSends)
+            if (sample.Number == number) return sample.SentAt;
+        return null;
+    }
+
+    public TransportPathStatistics Snapshot() => new()
+    {
+        Path = (byte)Id,
+        Enabled = Enabled,
+        Dead = Dead,
+        HasReport = HasReport,
+        HasLoss = HasLoss,
+        SentPackets = SentPackets,
+        SentBytes = SentBytes,
+        ReceivedPackets = RecvPackets,
+        ReceivedBytes = RecvBytes,
+        HighestReceivedCounter = RecvHighCounter,
+        PeerReceivedPackets = PeerPackets,
+        PeerReceivedBytes = PeerBytes,
+        UnansweredProbes = UnansweredProbes,
+        Loss = HasLoss ? Loss : null,
+        RttMilliseconds = HasReport ? RttMs : null,
+        LastSentAt = HasSent ? LastSendAt : null,
+        LastReceivedAt = HasReceived ? LastReceiveAt : null,
+        LastReportAt = HasReport ? LastReportAt : null,
+    };
+}
+
+/// <summary>
+/// Latest-16-path receive accounting and send-side path choice. The peer's FieldReport values
+/// drive loss/RTT estimates; unmeasured and idle paths are probed with FlagWant keepalives;
+/// paths that miss their probe timeout are avoided until a report succeeds again.
+/// </summary>
+internal sealed class SessionPaths
+{
+    public const uint ReportEveryMicros = 250_000;
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ProbeNew = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan ProbeIdle = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BusyFor = TimeSpan.FromMilliseconds(100);
+    private const double LossMarginAbs = 0.02;
+    private const double LossMarginRel = 0.25;
+    private const double RttStayMilliseconds = 25;
+
+    private readonly SessionPathState[] _states = Enumerable.Range(0, PacketLayer.MaxPaths).Select(i => new SessionPathState(i)).ToArray();
+    private readonly List<byte> _wanted = new();
+    private int _cursor;
+
+    public SessionPaths() { _states[0].Enabled = true; }
+
+    public SessionPathState this[int path] => _states[path];
+    public bool IsEnabled(int path) => (uint)path < PacketLayer.MaxPaths && _states[path].Enabled;
+
+    public bool Enable(byte path)
+    {
+        if (path >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        SessionPathState state = _states[path];
+        if (state.Enabled) return false;
+        state.Enabled = true;
+        state.Dead = false;
+        state.ProbeOutstanding = false;
+        state.UnansweredProbes = 0;
+        state.LastProbeAt = DateTime.MinValue;
+        return true;
+    }
+
+    public bool Disable(byte path)
+    {
+        if (path >= PacketLayer.MaxPaths) return false;
+        SessionPathState state = _states[path];
+        if (!state.Enabled) return false;
+        state.Enabled = false;
+        state.ProbeOutstanding = false;
+        return true;
+    }
+
+    public void NoteSent(byte path, ulong number, int wireLength, DateTime now, bool rotate = true)
+    {
+        SessionPathState state = _states[path];
+        state.AddSent(number, wireLength, now);
+        if (rotate) _cursor = path;
+    }
+
+    public void NoteAuthenticated(byte path, DateTime now)
+    {
+        SessionPathState state = _states[path];
+        if (!state.Enabled) Enable(path);
+        state.Dead = false;
+        state.ProbeOutstanding = false;
+        state.LastReceiveAt = now;
+        state.HasReceived = true;
+    }
+
+    public void NoteReceived(byte path, ulong counter, int wireLength, DateTime now)
+    {
+        SessionPathState state = _states[path];
+        NoteAuthenticated(path, now);
+        state.LastReceiveAt = now;
+        state.RecvPackets++;
+        state.RecvHighCounter = counter;
+        state.RecvHighAt = now;
+        state.RecvBytes += wireLength;
+    }
+
+    public void MarkWant(byte path)
+    {
+        if (!_wanted.Contains(path)) _wanted.Add(path);
+    }
+
+    public bool IsPeriodicReportDue(byte path, DateTime now, uint everyMicros)
+    {
+        if (everyMicros == 0) return false;
+        SessionPathState state = _states[path];
+        if (!state.HasReceived || state.RecvToldAt == DateTime.MinValue) return true;
+        TimeSpan since = now - state.RecvToldAt;
+        if (since < TimeSpan.FromTicks(everyMicros * 10)) return false;
+        return since >= ProbeNew || state.RecvBytes - state.RecvToldBytes >= 3200;
+    }
+
+    public List<byte> TakeWanted()
+    {
+        var result = new List<byte>(_wanted);
+        _wanted.Clear();
+        return result;
+    }
+
+    public void NoteReportSent(byte path, DateTime now)
+    {
+        SessionPathState state = _states[path];
+        state.RecvToldAt = now;
+        state.RecvToldPackets = state.RecvPackets;
+        state.RecvToldBytes = state.RecvBytes;
+    }
+
+    public void NoteReportReceived(FieldReport report, DateTime now)
+    {
+        SessionPathState state = _states[report.Path];
+        NoteAuthenticated(report.Path, now);
+        bool hadReport = state.HasReport;
+        state.HasReport = true;
+        state.LastReportAt = now;
+        state.PeerPackets = (long)Math.Min(report.Packets, long.MaxValue);
+        state.PeerBytes = (long)Math.Min(report.Bytes, long.MaxValue);
+
+        if ((report.Counter >> 63) == 0) return;
+        ulong number = report.Counter & PacketLayer.NumberMask;
+        DateTime? sentAt = state.FindSentAt(number);
+        if (sentAt.HasValue)
+        {
+            TimeSpan sample = now - sentAt.Value - TimeSpan.FromTicks((long)report.HoldMicros * 10);
+            if (sample >= TimeSpan.Zero)
+            {
+                double milliseconds = Math.Min(sample.TotalMilliseconds, 60_000);
+                state.RttMs = hadReport ? state.RttMs * 0.75 + milliseconds * 0.25 : milliseconds;
+            }
+        }
+
+        if (state.HasPreviousReport && number > state.PreviousReportNumber && report.Packets >= state.PreviousReportPackets)
+        {
+            double expected = number - state.PreviousReportNumber;
+            double delivered = report.Packets - state.PreviousReportPackets;
+            double loss = Math.Clamp(1.0 - delivered / expected, 0.0, 1.0);
+            state.Loss = state.HasLoss ? state.Loss * 0.5 + loss * 0.5 : loss;
+            state.HasLoss = true;
+        }
+        else if (!state.HasPreviousReport && report.Path > 0)
+        {
+            double expected = (double)number + 1;
+            if (expected >= 4 && report.Packets <= (ulong)expected)
+            {
+                state.Loss = Math.Clamp(1.0 - report.Packets / expected, 0.0, 1.0);
+                state.HasLoss = true;
+            }
+        }
+        if (!state.HasPreviousReport || number >= state.PreviousReportNumber)
+        {
+            state.HasPreviousReport = true;
+            state.PreviousReportNumber = number;
+            state.PreviousReportPackets = report.Packets;
+        }
+    }
+
+    /// <summary>Chooses the path for the next outgoing phase-1 datagram.</summary>
+    public byte Pick(DateTime now)
+    {
+        var alive = new List<SessionPathState>();
+        var known = new List<SessionPathState>();
+        for (int i = 0; i < _states.Length; i++)
+        {
+            SessionPathState state = _states[i];
+            if (!state.Enabled || state.Dead) continue;
+            alive.Add(state);
+            if (state.HasReport && state.HasLoss) known.Add(state);
+        }
+        if (known.Count > 0)
+        {
+            double bestLoss = known.Min(s => s.Loss);
+            double lossLimit = bestLoss + Math.Max(LossMarginAbs, bestLoss * LossMarginRel);
+            List<SessionPathState> lowLoss = known.Where(s => s.Loss <= lossLimit).ToList();
+            double minRtt = lowLoss.Min(s => s.RttMs);
+            List<SessionPathState> good = lowLoss.Where(s => s.RttMs <= minRtt + RttStayMilliseconds).ToList();
+            if (good.Count > 0) return RoundRobin(good);
+        }
+        if (known.Count == 1) return (byte)known[0].Id;
+        if (known.Count > 1) return RoundRobin(known);
+        if (_states[0].Enabled && !_states[0].Dead) return 0;
+        if (alive.Count > 0) return (byte)alive[0].Id;
+        // All paths are dead: keep path 0 (or the first enabled path) as the last-resort fallback while probes retry.
+        if (_states[0].Enabled) return 0;
+        for (int i = 0; i < _states.Length; i++) if (_states[i].Enabled) return (byte)i;
+        return 0;
+    }
+
+    private byte RoundRobin(List<SessionPathState> candidates)
+    {
+        candidates.Sort((a, b) => a.Id.CompareTo(b.Id));
+        for (int i = 1; i <= PacketLayer.MaxPaths; i++)
+        {
+            int candidate = (_cursor + i) % PacketLayer.MaxPaths;
+            foreach (SessionPathState state in candidates)
+                if (state.Id == candidate)
+                {
+                    _cursor = candidate;
+                    return (byte)candidate;
+                }
+        }
+        return (byte)candidates[0].Id;
+    }
+
+    /// <summary>Marks probe timeouts and returns enabled paths that should get a FlagWant keepalive now.</summary>
+    public List<byte> CollectProbes(DateTime now)
+    {
+        var due = new List<byte>();
+        for (int i = 0; i < _states.Length; i++)
+        {
+            SessionPathState state = _states[i];
+            if (!state.Enabled) continue;
+            if (state.ProbeOutstanding)
+            {
+                if (now - state.ProbeAt >= ProbeTimeout)
+                {
+                    state.ProbeOutstanding = false;
+                    state.Dead = true;
+                    state.UnansweredProbes++;
+                }
+                else continue;
+                if (now - state.LastProbeAt < ProbeTimeout) continue;
+            }
+            TimeSpan interval;
+            if (!state.HasReport) interval = ProbeNew;
+            else if (state.Dead) interval = ProbeTimeout;
+            else interval = ProbeIdle;
+            if (state.LastProbeAt != DateTime.MinValue && now - state.LastProbeAt < interval) continue;
+            if (state.HasReport && !state.Dead && state.HasSent && now - state.LastSendAt < BusyFor) continue;
+            state.ProbeOutstanding = true;
+            state.ProbeAt = now;
+            state.LastProbeAt = now;
+            due.Add((byte)i);
+        }
+        return due;
+    }
+
+    public IReadOnlyList<TransportPathStatistics> Snapshot()
+    {
+        var result = new List<TransportPathStatistics>();
+        for (int i = 0; i < _states.Length; i++)
+            if (_states[i].Enabled || _states[i].SentPackets > 0 || _states[i].RecvPackets > 0)
+                result.Add(_states[i].Snapshot());
+        return result;
+    }
+}

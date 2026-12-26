@@ -75,8 +75,9 @@ internal enum OpenResult
 
 /// <summary>
 /// Session-id / counter header protection for the latest v2 data packet (full 12-byte header,
-/// or the 8-byte Cap312 short header). It owns phase-0 (handshake) and phase-1 (PQ) keys and the
-/// replay windows of path 0 for both phases. Packet numbers restart at 0 for each phase.
+/// or the 8-byte Cap312 short header). It owns phase-0 (handshake) and phase-1 (PQ) keys and
+/// per-path replay windows. Packet numbers restart at 0 for each (phase, path); the counter's
+/// top bits carry phase and path exactly as the latest upstream crypto counter does.
 /// </summary>
 internal sealed class PacketLayer : IDisposable
 {
@@ -86,12 +87,14 @@ internal sealed class PacketLayer : IDisposable
     public const ulong NumberMask = (1UL << 56) - 1;
     public const uint HeaderWindow = 1u << 24;
     public const uint HeaderHalfWindow = 1u << 23;
+    public const int MaxPaths = 16;
+    public const byte PathShift = 56;
 
     private readonly uint _sessionId;
     private readonly bool _short;
     private readonly bool _client;
-    private readonly ReplayWindow[] _receiveWindows = { new(), new() };
-    private readonly ulong[] _sendNumbers = new ulong[2];
+    private readonly ReplayWindow[] _receiveWindows = Enumerable.Range(0, 2 * MaxPaths).Select(_ => new ReplayWindow()).ToArray();
+    private readonly ulong[] _sendNumbers = new ulong[2 * MaxPaths];
     private Aes256GcmKey? _send0, _recv0, _send1, _recv1;
     private bool _disposed;
 
@@ -107,7 +110,14 @@ internal sealed class PacketLayer : IDisposable
     public bool HasPhase1 => _send1 is not null && _recv1 is not null;
     public int FullOverhead => FullHeaderSize + TagSize;
     public int CurrentOverhead => (_short ? ShortHeaderSize : FullHeaderSize) + TagSize;
-    public ReplayWindow Window(int phase) => _receiveWindows[phase];
+    public ReplayWindow Window(int phase, int path = 0) => _receiveWindows[AssertIndex(phase, path)];
+
+    private static int AssertIndex(int phase, int path)
+    {
+        if (phase is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(phase));
+        if ((uint)path >= MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        return phase * MaxPaths + path;
+    }
 
     public void SetInitialKeys(ReadOnlySpan<byte> clientToServer, ReadOnlySpan<byte> serverToClient)
     {
@@ -126,7 +136,10 @@ internal sealed class PacketLayer : IDisposable
     }
 
     /// <summary>Next outgoing packet number of a phase (not yet used).</summary>
-    public ulong NextSendNumber(int phase) => _sendNumbers[phase];
+    public ulong NextSendNumber(int phase, int path = 0) => _sendNumbers[AssertIndex(phase, path)];
+
+    /// <summary>The path index in a wire datagram's phase/path header byte, or 255 when it is too short.</summary>
+    public static byte PathOf(ReadOnlySpan<byte> wire) => wire.Length < 5 ? (byte)255 : (byte)(wire[4] & 0x7f);
 
     public static void WriteNonce(ulong counter, Span<byte> nonce)
     {
@@ -134,17 +147,17 @@ internal sealed class PacketLayer : IDisposable
         BinaryPrimitives.WriteUInt64BigEndian(nonce[4..12], counter);
     }
 
-    /// <summary>Seals plaintext under the given phase's key with path 0 and increments that phase's packet number.</summary>
-    public byte[] Seal(int phase, ReadOnlySpan<byte> plaintext)
+    /// <summary>Seals plaintext under the given phase's key and path, increments that (phase, path) packet number.</summary>
+    public byte[] Seal(int phase, ReadOnlySpan<byte> plaintext, int path = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (phase is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(phase));
+        int index = AssertIndex(phase, path);
         Aes256GcmKey key = phase == 0 ? _send0! : _send1!;
         if (key is null) throw new InvalidOperationException("keys for phase " + phase + " are not installed");
-        ulong number = _sendNumbers[phase];
+        ulong number = _sendNumbers[index];
         if (number > NumberMask) throw new InvalidOperationException("packet number space exhausted");
-        _sendNumbers[phase] = number + 1;
-        ulong counter = ((ulong)(uint)phase << 63) | number; // path 0
+        _sendNumbers[index] = number + 1;
+        ulong counter = ((ulong)(uint)phase << 63) | ((ulong)(uint)path << PathShift) | number;
         int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
         var wire = new byte[headerSize + plaintext.Length + TagSize];
         BinaryPrimitives.WriteUInt32BigEndian(wire, _sessionId);
@@ -166,35 +179,38 @@ internal sealed class PacketLayer : IDisposable
     }
 
     /// <summary>Authenticates a datagram and admits its counter into the replay window only after successful AEAD open.</summary>
-    public OpenResult TryOpen(ReadOnlySpan<byte> wire, out int phase, out ulong counter, out byte[]? plaintext)
+    public OpenResult TryOpen(ReadOnlySpan<byte> wire, out int phase, out ulong counter, out byte[]? plaintext, out byte path)
     {
         phase = 0;
         counter = 0;
         plaintext = null;
+        path = 0;
         if (_disposed) return OpenResult.NotOurs;
         int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
         if (wire.Length < headerSize + TagSize) return OpenResult.NotOurs;
         if (BinaryPrimitives.ReadUInt32BigEndian(wire) != _sessionId) return OpenResult.NotOurs;
         ulong number;
+        int pathIndex;
         if (_short)
         {
             byte counterByte = wire[4];
             phase = counterByte >> 7;
-            int path = counterByte & 0x7F;
-            if (path != 0) return OpenResult.NotOurs;
+            pathIndex = counterByte & 0x7F;
+            if (pathIndex >= MaxPaths) return OpenResult.NotOurs;
             uint low = ((uint)wire[5] << 16) | ((uint)wire[6] << 8) | wire[7];
-            number = ReconstructNumber(_receiveWindows[phase].Next, low);
-            counter = ((ulong)(uint)phase << 63) | number;
+            number = ReconstructNumber(_receiveWindows[phase * MaxPaths + pathIndex].Next, low);
+            counter = ((ulong)(uint)phase << 63) | ((ulong)(uint)pathIndex << PathShift) | number;
         }
         else
         {
             ulong raw = BinaryPrimitives.ReadUInt64BigEndian(wire[4..12]);
             phase = (int)(raw >> 63);
-            int path = (int)((raw >> 56) & 0x7F);
-            if (path != 0) return OpenResult.NotOurs;
+            pathIndex = (int)((raw >> PathShift) & 0x7F);
+            if (pathIndex >= MaxPaths) return OpenResult.NotOurs;
             number = raw & NumberMask;
             counter = raw;
         }
+        path = (byte)pathIndex;
         Aes256GcmKey? key = phase == 0 ? _recv0 : _recv1;
         if (key is null) return OpenResult.NotOurs;
         int ciphertextLength = wire.Length - headerSize - TagSize;
@@ -209,7 +225,7 @@ internal sealed class PacketLayer : IDisposable
         {
             return OpenResult.AuthFailed;
         }
-        if (!_receiveWindows[phase].Accept(number)) return OpenResult.Replay;
+        if (!_receiveWindows[phase * MaxPaths + pathIndex].Accept(number)) return OpenResult.Replay;
         plaintext = opened;
         return OpenResult.Ok;
     }
