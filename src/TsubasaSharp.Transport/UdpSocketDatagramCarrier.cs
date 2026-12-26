@@ -80,6 +80,29 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
         return ValueTask.CompletedTask;
     }
 
+    /// <summary>
+    /// Synchronous best-effort send used by the session loops for UDP paths: the datagram pays no
+    /// channel hand-off or thread-pool wake. A socket failure retires the carrier on the thread pool
+    /// and the caller keeps its lock.
+    /// </summary>
+    internal bool TrySend(ReadOnlyMemory<byte> wire)
+    {
+        if (Volatile.Read(ref _closed) != 0) return false;
+        IPEndPoint? remote = _remote;
+        if (remote == null) return false;
+        try
+        {
+            _socket.SendTo(wire.Span, SocketFlags.None, remote);
+            return true;
+        }
+        catch (ObjectDisposedException) { return false; }
+        catch (SocketException ex)
+        {
+            ThreadPool.UnsafeQueueUserWorkItem(static state => state.Carrier.Close(state.Error), (Carrier: this, Error: ex), preferLocal: false);
+            return false;
+        }
+    }
+
     private int ReceiveOnce(Span<byte> buffer, out EndPoint remote)
     {
         EndPoint endpoint = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);

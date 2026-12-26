@@ -28,10 +28,15 @@ public sealed class UdpTransportClient : IAsyncDisposable
             Carrier = carrier;
             carrier.DatagramReceived += datagram => received(pathId, datagram);
             carrier.Closed += error => closed(pathId, error);
-            SendTask = sendLoop(this);
+            SendTask = carrier is UdpSocketDatagramCarrier ? Task.CompletedTask : sendLoop(this);
         }
 
         public bool Enqueue(byte[] wire) => _outbound.Writer.TryWrite(wire);
+        public void Send(byte[] wire)
+        {
+            if (Carrier is UdpSocketDatagramCarrier udp) { udp.TrySend(wire); return; }
+            Enqueue(wire);
+        }
         public void Complete() => _outbound.Writer.TryComplete();
         public ChannelReader<byte[]> Reader => _outbound.Reader;
     }
@@ -465,7 +470,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void DispatchWireLocked(byte[] wire)
     {
         byte path = wire.Length >= 5 ? (byte)(wire[4] & 0x7f) : (byte)0;
-        if (_carrierPaths.TryGetValue(path, out ClientCarrierPath? entry)) entry.Enqueue(wire);
+        if (_carrierPaths.TryGetValue(path, out ClientCarrierPath? entry)) entry.Send(wire);
     }
 
     private void SendHelloLocked(DateTime now)
@@ -473,7 +478,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         byte[] hello = HandshakeCodec.BuildInit(_options.Psk, _clientPublic!, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
         if (_primaryPath == null) throw new InvalidOperationException("primary carrier path is not attached");
-        _primaryPath.Enqueue(hello);
+        _primaryPath.Send(hello);
         _lastHelloAt = now;
         _handshakeSentAt = now;
     }

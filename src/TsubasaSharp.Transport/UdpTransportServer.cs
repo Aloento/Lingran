@@ -62,7 +62,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         {
             _server = server;
             Carrier = carrier;
-            SendTask = RunSendLoopAsync();
+            SendTask = carrier is UdpSocketDatagramCarrier ? Task.CompletedTask : RunSendLoopAsync();
         }
 
         public void Attach()
@@ -74,6 +74,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
         private void OnDatagram(ReadOnlyMemory<byte> datagram) => _server.HandleCarrierDatagram(this, datagram);
         private void OnClosed(Exception? error) => _server.HandleCarrierClosed(this, error);
         public void Enqueue(byte[] wire) => _outbound.Writer.TryWrite(wire);
+        public void Send(byte[] wire)
+        {
+            if (Carrier is UdpSocketDatagramCarrier udp) { udp.TrySend(wire); return; }
+            Enqueue(wire);
+        }
         public void Complete() => _outbound.Writer.TryComplete();
 
         private async Task RunSendLoopAsync()
@@ -844,7 +849,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             byte path = wire.Length >= 5 ? (byte)(wire[4] & 0x7f) : (byte)0;
             if (entry.PathCarriers.TryGetValue(path, out CarrierLink? carrier))
             {
-                carrier.Enqueue(wire);
+                carrier.Send(wire);
                 continue;
             }
             if (!entry.PathRemotes.TryGetValue(path, out IPEndPoint? remote)) remote = entry.RemoteEndPoint;
@@ -858,7 +863,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         if (carrier != null)
         {
-            foreach (byte[] wire in wires) carrier.Enqueue(wire);
+            foreach (byte[] wire in wires) carrier.Send(wire);
             return;
         }
         SendToRemoteLocked(wires, remote);
