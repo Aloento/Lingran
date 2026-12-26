@@ -626,9 +626,9 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 LatestSession session = _session;
                 DispatchWiresLocked(session.HandleDatagram(datagram, now));
                 CheckSessionFaultLocked(session);
-                ready = session.TakeReady();
-                payloads = session.TakeReadyPayloads();
-                streams = session.TakeReadyStreamPackets();
+                if (session.ReadyCount > 0) ready = session.TakeReady();
+                if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
+                if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
                 AddAutoDelivered(ready, payloads, streams);
                 if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
                 {
@@ -790,9 +790,9 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_autoWire != null) UpdateAutoWireLocked(session, now);
             DispatchWiresLocked(session.Tick(now));
             CheckSessionFaultLocked(session);
-            ready = session.TakeReady();
-            payloads = session.TakeReadyPayloads();
-            streams = session.TakeReadyStreamPackets();
+            if (session.ReadyCount > 0) ready = session.TakeReady();
+            if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
+            if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
             AddAutoDelivered(ready, payloads, streams);
             if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
             {

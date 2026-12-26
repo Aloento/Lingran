@@ -603,6 +603,15 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
+    /// <summary>Number of in-order, validated raw-IP datagrams ready to take.</summary>
+    public int ReadyCount => _ready.Count;
+
+    /// <summary>Number of ordered non-IP payloads ready to take.</summary>
+    public int ReadyPayloadCount => _readyPayloads.Count;
+
+    /// <summary>Number of outer STREAM packets ready to take.</summary>
+    public int ReadyStreamCount => _readyStreams.Count;
+
     /// <summary>Removes and returns the in-order, validated raw-IP datagrams ready for the app/gateway.</summary>
     public List<RawIpDatagram> TakeReady()
     {

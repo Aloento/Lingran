@@ -389,11 +389,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private async Task ProcessDatagramAsync(ServerDatagram delivery, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _datagramsReceived);
-        IReadOnlyList<ServerSessionInfo> sessions = _server.Sessions;
-        ServerSessionInfo? sender = null;
-        foreach (ServerSessionInfo candidate in sessions)
-            if (candidate.SessionId == delivery.SessionId) { sender = candidate; break; }
-        if (sender is null || !sender.IsEstablished) { Interlocked.Increment(ref _dropped); return; }
+        if (!_server.IsSessionEstablished(delivery.SessionId)) { Interlocked.Increment(ref _dropped); return; }
 
         byte[] packet = delivery.Datagram.Payload;
         AddFromClient(delivery.SessionId, packet.Length);

@@ -97,6 +97,7 @@ public sealed class L3VpnUserspaceForwarder : IL3VpnPacketForwarder, IAsyncDispo
     private readonly L3VpnDnsSink? _dnsSink;
     private readonly L3VpnReassembler _reassembler;
     private readonly ConcurrentDictionary<IPAddress, IL3VpnReturnPath> _returnPaths = new();
+    private long _lastReturnPathPruneMs;
     private readonly AllowlistRouter _router;
     private readonly ReturnPathDevice _device;
     private readonly TunTcpFlowHandler _tcpHandler;
@@ -247,12 +248,20 @@ public sealed class L3VpnUserspaceForwarder : IL3VpnPacketForwarder, IAsyncDispo
             }
         }
 
-        // Closed sessions may otherwise leave address entries behind across reconnects. Prune them
-        // when new traffic arrives so the mapping stays bounded by live sessions.
-        foreach (KeyValuePair<IPAddress, IL3VpnReturnPath> entry in _returnPaths)
-            if (!entry.Value.IsAccepting) _returnPaths.TryRemove(entry);
-        _returnPaths[returnPath.IPv4Address] = returnPath;
-        if (returnPath.IPv6Address is not null) _returnPaths[returnPath.IPv6Address] = returnPath;
+        // Keep the return-path map current without rewriting or walking it for every packet. Closed
+        // sessions are pruned at most once per second so the map stays bounded by live sessions.
+        if (!_returnPaths.TryGetValue(returnPath.IPv4Address, out IL3VpnReturnPath? known) || !ReferenceEquals(known, returnPath))
+            _returnPaths[returnPath.IPv4Address] = returnPath;
+        if (returnPath.IPv6Address is not null &&
+            (!_returnPaths.TryGetValue(returnPath.IPv6Address, out known) || !ReferenceEquals(known, returnPath)))
+            _returnPaths[returnPath.IPv6Address] = returnPath;
+        long nowMs = Environment.TickCount64;
+        if (nowMs - _lastReturnPathPruneMs >= 1000)
+        {
+            _lastReturnPathPruneMs = nowMs;
+            foreach (KeyValuePair<IPAddress, IL3VpnReturnPath> entry in _returnPaths)
+                if (!entry.Value.IsAccepting) _returnPaths.TryRemove(entry);
+        }
 
         if (IsBlockedDestination(parsed.Destination))
         {
@@ -291,11 +300,16 @@ public sealed class L3VpnUserspaceForwarder : IL3VpnPacketForwarder, IAsyncDispo
         try
         {
             if (Volatile.Read(ref _disposed) != 0) return;
-            PipelineSnapshot before = _pipeline.Counters.GetSnapshot();
+            TunPipelineCounters counters = _pipeline.Counters;
+            long beforeTransport = counters.GetDropCount(DropReason.TransportFailed);
+            long beforeNoTransport = counters.GetDropCount(DropReason.NoTransport);
+            long beforeRejected = counters.GetDropCount(DropReason.RouteRejected);
+            long beforeProtected = counters.GetDropCount(DropReason.Protected);
             await _pipeline.ProcessPacketAsync(packet, cancellationToken).ConfigureAwait(false);
-            PipelineSnapshot after = _pipeline.Counters.GetSnapshot();
-            bool transportFailure = after.TransportFailed > before.TransportFailed || after.NoTransport > before.NoTransport;
-            bool rejected = after.RouteRejected > before.RouteRejected || after.Protected > before.Protected;
+            bool transportFailure = counters.GetDropCount(DropReason.TransportFailed) > beforeTransport
+                || counters.GetDropCount(DropReason.NoTransport) > beforeNoTransport;
+            bool rejected = counters.GetDropCount(DropReason.RouteRejected) > beforeRejected
+                || counters.GetDropCount(DropReason.Protected) > beforeProtected;
             if (transportFailure)
                 await TrySendIcmpErrorAsync(packet, parsed, L3VpnIcmpErrorKind.DestinationUnreachable, returnPath, cancellationToken).ConfigureAwait(false);
             else if (rejected)
@@ -395,7 +409,10 @@ public sealed class L3VpnUserspaceForwarder : IL3VpnPacketForwarder, IAsyncDispo
 
         public FlowDecision Decide(FlowKey flow, string? domain)
         {
-            IPAddress address = new(flow.DestinationAddress.GetAddressBytes());
+            Span<byte> bytes = stackalloc byte[16];
+            if (!flow.DestinationAddress.TryWriteTo(bytes, out int written))
+                return FlowDecision.Reject("l3-vpn-allowlist");
+            ReadOnlySpan<byte> address = bytes[..written];
             foreach (L3VpnCidr cidr in _allowed)
                 if (cidr.Contains(address)) return FlowDecision.Direct("l3-vpn-allowlist");
             return FlowDecision.Reject("l3-vpn-allowlist");

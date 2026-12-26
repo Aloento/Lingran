@@ -233,6 +233,12 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
     }
 
+    /// <summary>True when the session id is admitted and has finished its handshake.</summary>
+    public bool IsSessionEstablished(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.IsEstablished;
+    }
+
     /// <summary>Returns per-path delivery/measurement state for a live session (empty when the session is unknown).</summary>
     public IReadOnlyList<TransportPathStatistics> GetPathStatistics(uint sessionId)
     {
@@ -955,12 +961,19 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         if (entry.Session.IsClosed) return;
         bool established = entry.Session.IsEstablished;
-        InnerPrefix[] prefixes = entry.Session.ClientPrefixes.ToArray();
-        if (established == entry.LastEstablished && prefixes.AsSpan().SequenceEqual(entry.LastReportedPrefixes)) return;
+        IReadOnlyList<InnerPrefix> prefixes = entry.Session.ClientPrefixes;
+        if (established == entry.LastEstablished && PrefixesEqual(prefixes, entry.LastReportedPrefixes)) return;
         entry.LastEstablished = established;
-        entry.LastReportedPrefixes = prefixes;
+        entry.LastReportedPrefixes = prefixes.Count == 0 ? Array.Empty<InnerPrefix>() : prefixes.ToArray();
         updated ??= new List<ServerSessionInfo>();
         updated.Add(CaptureInfo(entry));
+    }
+
+    private static bool PrefixesEqual(IReadOnlyList<InnerPrefix> current, InnerPrefix[] last)
+    {
+        if (current.Count != last.Length) return false;
+        for (int i = 0; i < last.Length; i++) if (!current[i].Equals(last[i])) return false;
+        return true;
     }
 
     private void PruneCacheLocked(DateTime now)
@@ -984,6 +997,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private void DrainReadyLocked(SessionEntry entry, DateTime now, ref List<ServerDatagram>? deliveries)
     {
+        if (entry.Session.ReadyCount == 0) return;
         List<RawIpDatagram> ready = entry.Session.TakeReady();
         foreach (RawIpDatagram datagram in ready)
         {
@@ -1020,17 +1034,23 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private void DrainLanesLocked(SessionEntry entry, ref List<ServerPayload>? payloads, ref List<ServerStreamPacket>? streams)
     {
-        foreach (TransportPayload payload in entry.Session.TakeReadyPayloads())
+        if (entry.Session.ReadyPayloadCount > 0)
         {
-            payloads ??= new List<ServerPayload>();
-            payloads.Add(new ServerPayload(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
-                payload.PathId, payload.Payload));
+            foreach (TransportPayload payload in entry.Session.TakeReadyPayloads())
+            {
+                payloads ??= new List<ServerPayload>();
+                payloads.Add(new ServerPayload(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
+                    payload.PathId, payload.Payload));
+            }
         }
-        foreach (TransportStreamPacket stream in entry.Session.TakeReadyStreamPackets())
+        if (entry.Session.ReadyStreamCount > 0)
         {
-            streams ??= new List<ServerStreamPacket>();
-            streams.Add(new ServerStreamPacket(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
-                stream.PathId, stream.Token, stream.Payload, stream.ShortHeader));
+            foreach (TransportStreamPacket stream in entry.Session.TakeReadyStreamPackets())
+            {
+                streams ??= new List<ServerStreamPacket>();
+                streams.Add(new ServerStreamPacket(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
+                    stream.PathId, stream.Token, stream.Payload, stream.ShortHeader));
+            }
         }
     }
 

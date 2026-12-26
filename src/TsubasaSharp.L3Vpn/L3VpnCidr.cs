@@ -54,13 +54,21 @@ public sealed class L3VpnCidr
     {
         ArgumentNullException.ThrowIfNull(address);
         if (address.AddressFamily != AddressFamily) return false;
-        byte[] bytes = address.GetAddressBytes();
+        Span<byte> bytes = stackalloc byte[16];
+        if (!address.TryWriteBytes(bytes, out int written)) return false;
+        return Contains(bytes[..written]);
+    }
+
+    /// <summary>True when the network-order address bytes fall inside this prefix.</summary>
+    public bool Contains(ReadOnlySpan<byte> address)
+    {
+        if (address.Length != _network.Length) return false;
         int bitsLeft = PrefixLength;
         for (int i = 0; i < _network.Length && bitsLeft > 0; i++)
         {
             int bits = Math.Min(bitsLeft, 8);
             byte mask = (byte)(0xFF << (8 - bits));
-            if ((bytes[i] & mask) != (_network[i] & mask)) return false;
+            if ((address[i] & mask) != (_network[i] & mask)) return false;
             bitsLeft -= bits;
         }
         return true;
