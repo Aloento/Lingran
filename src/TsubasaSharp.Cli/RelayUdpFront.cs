@@ -347,10 +347,16 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             if (_carriers.TryGetValue(remote, out InboundCarrier? existing))
             {
-                if (!existing.IsLookData)
-                    throw new InvalidOperationException("a non-look carrier is already active for this look path peer");
-                existing.Deliver(inner);
-                return;
+                if (existing.IsLookData)
+                {
+                    existing.Deliver(inner);
+                    return;
+                }
+                // The OS can assign a fresh client's UDP socket the same endpoint as a closed
+                // non-look client. The look data was authenticated by the per-session shaper;
+                // retire that stale path before attaching the new one.
+                _carriers.Remove(remote);
+                existing.Close(new IOException("superseded by an authenticated look path from the same endpoint"));
             }
             carrier = new InboundCarrier(this, remote, InboundCarrier.ModeLookData);
             carrier.SetLookShaper(_lookServerShaper!);
@@ -375,7 +381,16 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         InboundCarrier carrier;
         lock (_gate)
         {
-            if (_carriers.ContainsKey(remote)) throw new InvalidOperationException("a carrier is already active for this look peer");
+            if (_carriers.TryGetValue(remote, out InboundCarrier? previous))
+            {
+                if (previous.IsLookData)
+                    throw new InvalidOperationException("a carrier is already active for this look peer");
+                // A PSK-authenticated look session can arrive from a freshly reused UDP
+                // endpoint while the previous plain/obfuscated carrier has not aged out.
+                // Replace that stale entry rather than rejecting the new authenticated session.
+                _carriers.Remove(remote);
+                previous.Close(new IOException("superseded by a new authenticated look session from the same endpoint"));
+            }
             carrier = new InboundCarrier(this, remote, InboundCarrier.ModeLookData);
             _carriers.Add(remote, carrier);
         }

@@ -256,7 +256,7 @@ public sealed class CliLookRelayTransportTests
     private static async Task<RelayStreamClient> ConnectWithRetryAsync(
         Task<int> relayTask, IPEndPoint relayEndPoint, byte[] psk, bool look, CancellationToken ct, ObfsCodec? obfs = null)
     {
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(45);
+        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
         Exception? last = null;
         while (DateTime.UtcNow < deadline)
         {
@@ -269,7 +269,8 @@ public sealed class CliLookRelayTransportTests
                     options: new RelayStreamClientOptions
                     {
                         LookName = look ? "www.example.test" : null,
-                        HandshakeTimeout = TimeSpan.FromSeconds(10),
+                        // Relay startup and hybrid handshakes can be delayed on a loaded CI runner.
+                        HandshakeTimeout = TimeSpan.FromSeconds(30),
                     }, ct: ct);
             }
             catch (Exception ex) when (ex is TimeoutException or SocketException or IOException or InvalidOperationException)

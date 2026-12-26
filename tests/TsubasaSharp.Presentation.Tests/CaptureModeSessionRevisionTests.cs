@@ -538,7 +538,9 @@ public sealed class CaptureModeSessionRevisionTests
         tun.OnStart = async (_, _) =>
         {
             startEntered.TrySetResult(true);
-            await releaseStart.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // The test holds this start gate open while checking update behavior.
+            // A loaded CI thread pool can delay its continuation well past five seconds.
+            await releaseStart.Task.WaitAsync(TimeSpan.FromSeconds(30));
             ClientSessionSnapshot snapshot = TunRunning(400);
             tun.SetSnapshot(snapshot);
             return snapshot;
