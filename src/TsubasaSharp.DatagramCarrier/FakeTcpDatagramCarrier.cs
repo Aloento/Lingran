@@ -1,0 +1,394 @@
+using System.Net;
+using System.Net.Sockets;
+using TsubasaSharp.FakeTcp;
+using TsubasaSharp.Transport;
+
+namespace TsubasaSharp.DatagramCarrier;
+
+/// <summary>Options for dialing a fake-TCP datagram carrier.</summary>
+public sealed record FakeTcpDatagramCarrierOptions
+{
+    /// <summary>How long the SYN handshake may take before dialing fails.</summary>
+    public TimeSpan DialTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Options passed to <see cref="DatagramTcpConnection.Dial(IPAddress, TimeSpan, uint, DatagramTcpConnectionOptions?)"/> for the selected family.</summary>
+    public DatagramTcpConnectionOptions Connection { get; init; } = new();
+
+    /// <summary>Initial Cap312 negotiation state. It is normally set again by the session after negotiation.</summary>
+    public bool UsesCap312 { get; init; }
+}
+
+/// <summary>
+/// Client-side fake-TCP wire carrier. It owns one established unreliable fake-TCP flow,
+/// turns each <see cref="SendAsync"/> call into one native fake-TCP segment, and delivers
+/// each received payload as one serialized datagram event. It does not perform session
+/// cryptography, path selection, retransmission, ordering or reliable stream delivery.
+/// </summary>
+public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier
+{
+    private readonly IFakeTcpCarrierWire _wire;
+    private readonly object _gate = new();
+    private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Task _pumpTask;
+    private readonly string _name;
+    private Action<ReadOnlyMemory<byte>>? _datagramReceived;
+    private Action<Exception?>? _closed;
+    private TaskCompletionSource<bool> _subscriberReady = NewSignal();
+    private bool _open = true;
+    private bool _closedDelivered;
+    private Exception? _closingError;
+    private Exception? _terminalError;
+    private bool _usesCap312;
+    private int _pumpThreadId;
+
+    internal FakeTcpDatagramCarrier(IFakeTcpCarrierWire wire, bool usesCap312 = false)
+    {
+        ArgumentNullException.ThrowIfNull(wire);
+        _wire = wire;
+        _name = wire.AddressFamily == AddressFamily.InterNetworkV6 ? "faketcp-ipv6" : "faketcp-ipv4";
+        _usesCap312 = usesCap312;
+        if (usesCap312)
+            wire.SetUsesCap312(true);
+        _pumpTask = Task.Run(PumpAsync);
+    }
+
+    /// <summary>Stable carrier name for the selected address family ("faketcp-ipv4" or "faketcp-ipv6").</summary>
+    public string Name => _name;
+
+    /// <summary>False once local disposal, peer closure, a wire failure or a listener shutdown has requested closure.</summary>
+    public bool IsOpen
+    {
+        get
+        {
+            lock (_gate) return _open;
+        }
+    }
+
+    public AddressFamily AddressFamily => _wire.AddressFamily;
+    public IPEndPoint LocalEndPoint => _wire.LocalEndPoint;
+    public IPEndPoint RemoteEndPoint => _wire.RemoteEndPoint;
+
+    /// <summary>Whether Cap312 push-run suppression is enabled for this carrier.</summary>
+    public bool UsesCap312
+    {
+        get
+        {
+            lock (_gate) return _usesCap312;
+        }
+        set
+        {
+            lock (_gate)
+            {
+                if (!_open) return;
+                _usesCap312 = value;
+                _wire.SetUsesCap312(value);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Receives owned wire datagrams. Callbacks are serialized by the single receive pump
+    /// and each payload is a fresh array that remains valid after the callback returns.
+    /// Early datagrams wait until the first subscriber attaches. No datagram is delivered
+    /// after the terminal <see cref="Closed"/> notification.
+    /// </summary>
+    public event Action<ReadOnlyMemory<byte>>? DatagramReceived
+    {
+        add
+        {
+            if (value is null) return;
+            lock (_gate)
+                _datagramReceived += value;
+            _subscriberReady.TrySetResult(true);
+        }
+        remove
+        {
+            lock (_gate)
+            {
+                _datagramReceived -= value;
+                if (_datagramReceived is null)
+                    _subscriberReady = NewSignal();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Fires once after closure has been committed. Null means local disposal or a graceful
+    /// wire end; an exception describes an unexpected terminal wire or callback failure.
+    /// Subscribing after closure invokes the handler immediately once.
+    /// </summary>
+    public event Action<Exception?>? Closed
+    {
+        add
+        {
+            if (value is null) return;
+            bool deliver;
+            Exception? error = null;
+            lock (_gate)
+            {
+                deliver = _closedDelivered;
+                if (deliver)
+                    error = _terminalError;
+                else
+                    _closed += value;
+            }
+            if (deliver) value(error);
+        }
+        remove
+        {
+            lock (_gate)
+                _closed -= value;
+        }
+    }
+
+    /// <summary>For tests that need to observe the pump exiting after local disposal.</summary>
+    internal Task PumpCompletion => _pumpTask;
+
+    /// <summary>
+    /// Dials a fake-TCP carrier to <paramref name="server"/> using a SYN token derived from
+    /// <paramref name="preSharedKey"/>. IPv4 and IPv6 endpoints use their native FakeTcp
+    /// dial path. Cancellation abandons the wait and disposes a connection that finishes
+    /// dialing later in the background.
+    /// </summary>
+    public static async ValueTask<FakeTcpDatagramCarrier> ConnectAsync(
+        IPEndPoint server,
+        ReadOnlyMemory<byte> preSharedKey,
+        FakeTcpDatagramCarrierOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        if (preSharedKey.IsEmpty) throw new ArgumentException("a pre-shared key is required to create a SYN token", nameof(preSharedKey));
+        options ??= new FakeTcpDatagramCarrierOptions();
+        if (options.DialTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "DialTimeout must be positive");
+        ArgumentNullException.ThrowIfNull(options.Connection);
+        if (options.Connection.TimeProvider is null) throw new ArgumentNullException(nameof(options), "Connection.TimeProvider must not be null");
+        if (server.Port == 0) throw new ArgumentOutOfRangeException(nameof(server), "the server TCP port must be non-zero");
+        if (server.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+            throw new ArgumentException("the server endpoint must be IPv4 or IPv6", nameof(server));
+        cancellationToken.ThrowIfCancellationRequested();
+
+        Task<DatagramTcpConnection> dialTask = Task.Run(() => Dial(server, preSharedKey.Span, options));
+        DatagramTcpConnection connection;
+        try
+        {
+            connection = await dialTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = dialTask.ContinueWith(
+                static task =>
+                {
+                    if (task.Status == TaskStatus.RanToCompletion)
+                        task.Result.Dispose();
+                    else
+                        _ = task.Exception;
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+
+        try
+        {
+            return new FakeTcpDatagramCarrier(new DatagramTcpConnectionWire(connection), options.UsesCap312);
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private static DatagramTcpConnection Dial(IPEndPoint server, ReadOnlySpan<byte> preSharedKey, FakeTcpDatagramCarrierOptions options)
+    {
+        uint initialSequenceNumber = FakeTcpSynToken.CreateInitialSequenceNumber(
+            preSharedKey, options.Connection.TimeProvider.GetUtcNow());
+        if (server.AddressFamily == AddressFamily.InterNetwork)
+        {
+            Ipv4EndPoint ipv4 = new(Ipv4Address.FromIPAddress(server.Address), (ushort)server.Port);
+            return DatagramTcpConnection.Dial(ipv4, options.DialTimeout, initialSequenceNumber, options.Connection);
+        }
+        Ipv6EndPoint ipv6 = new(Ipv6Address.FromIPAddress(server.Address), (ushort)server.Port);
+        return DatagramTcpConnection.Dial(ipv6, options.DialTimeout, initialSequenceNumber, options.Connection);
+    }
+
+    /// <summary>
+    /// Sends exactly one wire datagram as one final fake-TCP segment. The returned task
+    /// completes after the local wire accepted the datagram, not after peer delivery.
+    /// Concurrent calls are serialized. After closure this throws ObjectDisposedException.
+    /// </summary>
+    public async ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
+    {
+        if (wire.IsEmpty) throw new ArgumentException("a carrier datagram must contain at least one byte", nameof(wire));
+        int maxPayload = AddressFamily == AddressFamily.InterNetworkV6 ? Ipv6Tcp.MaxPayload : Ipv4Tcp.MaxPayload;
+        if (wire.Length > maxPayload) throw new ArgumentOutOfRangeException(nameof(wire), $"a fake-TCP datagram cannot exceed {maxPayload} bytes");
+        cancellationToken.ThrowIfCancellationRequested();
+        await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_gate)
+            {
+                if (!_open) throw ClosedException();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            await _wire.SendAsync(wire, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _sendGate.Release();
+        }
+    }
+
+    /// <summary>Locally closes the carrier, releases its wire and completes once the pump has exited and Closed has been dispatched.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        RequestClose(null);
+        if (Environment.CurrentManagedThreadId != Volatile.Read(ref _pumpThreadId))
+            await _pumpTask.ConfigureAwait(false);
+    }
+
+    private async Task PumpAsync()
+    {
+        Volatile.Write(ref _pumpThreadId, Environment.CurrentManagedThreadId);
+        Queue<byte[]> pending = new();
+        Task<byte[]?> receiveTask = ReceiveNextAsync();
+        try
+        {
+            while (true)
+            {
+                if (pending.Count > 0)
+                {
+                    Action<ReadOnlyMemory<byte>>? handlers;
+                    lock (_gate)
+                    {
+                        if (!_open) break;
+                        handlers = _datagramReceived;
+                    }
+                    if (handlers is not null)
+                    {
+                        byte[] payload = pending.Dequeue();
+                        try
+                        {
+                            handlers(payload.AsMemory());
+                        }
+                        catch (Exception ex)
+                        {
+                            if (IsOpen) RequestClose(ex);
+                            break;
+                        }
+                        continue;
+                    }
+                }
+
+                if (receiveTask.IsCompleted)
+                {
+                    byte[]? payload;
+                    try
+                    {
+                        payload = await receiveTask.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        if (IsOpen) RequestClose(ex);
+                        break;
+                    }
+                    if (payload is null)
+                    {
+                        RequestClose(null);
+                        break;
+                    }
+                    pending.Enqueue(payload);
+                    receiveTask = ReceiveNextAsync();
+                    continue;
+                }
+
+                if (pending.Count > 0)
+                {
+                    Task subscriberReady;
+                    lock (_gate)
+                    {
+                        if (!_open) break;
+                        subscriberReady = _subscriberReady.Task;
+                    }
+                    await Task.WhenAny(receiveTask, subscriberReady).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.WhenAny(receiveTask).ConfigureAwait(false);
+                }
+            }
+        }
+        finally
+        {
+            Finish();
+        }
+    }
+
+    private async Task<byte[]?> ReceiveNextAsync()
+    {
+        return await _wire.ReceiveAsync(_cts.Token).ConfigureAwait(false);
+    }
+
+    private void RequestClose(Exception? error)
+    {
+        lock (_gate)
+        {
+            if (!_open) return;
+            _open = false;
+            _closingError = error;
+            _subscriberReady.TrySetResult(true);
+        }
+        try
+        {
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        try
+        {
+            _wire.Close();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void Finish()
+    {
+        Action<Exception?>? handlers;
+        Exception? error;
+        lock (_gate)
+        {
+            _open = false;
+            _terminalError = _closingError;
+            error = _terminalError;
+            _closedDelivered = true;
+            handlers = _closed;
+            _closed = null;
+            _subscriberReady.TrySetResult(true);
+        }
+        if (handlers is null) return;
+        foreach (Action<Exception?> handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                handler(error);
+            }
+            catch (Exception)
+            {
+            }
+        }
+    }
+
+    private static TaskCompletionSource<bool> NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static ObjectDisposedException ClosedException() =>
+        new(nameof(FakeTcpDatagramCarrier), "the fake-TCP datagram carrier is closed");
+}

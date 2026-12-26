@@ -1,0 +1,495 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using TsubasaSharp.FakeTcp;
+
+namespace TsubasaSharp.DatagramCarrier;
+
+/// <summary>Options for the accepted-flow fake-TCP carrier listener.</summary>
+public sealed record FakeTcpDatagramCarrierListenerOptions
+{
+    /// <summary>Options for the underlying DatagramTcpListener. Its SynGate is replaced by the explicitly supplied admission gate.</summary>
+    public DatagramTcpListenerOptions Listener { get; init; } = new();
+
+    /// <summary>Bound on queued wire datagrams for one remote flow before its carrier is accepted.</summary>
+    public int FlowQueueCapacity { get; init; } = 256;
+
+    /// <summary>Initial Cap312 negotiation state for newly accepted carriers.</summary>
+    public bool UsesCap312 { get; init; }
+}
+
+/// <summary>
+/// Server-side adapter over DatagramTcpListener. Incoming payloads are demultiplexed by
+/// remote IP and port into one accepted fake-TCP carrier per flow. Admission remains the
+/// listener SYN-gate check; no new flow is published to AcceptAsync before an admitted
+/// client sends payload. Each flow keeps its first datagrams buffered until accepted and
+/// until its carrier gets a DatagramReceived subscriber.
+/// </summary>
+public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
+{
+    private readonly IFakeTcpListenerWire _wire;
+    private readonly object _gate = new();
+    private readonly Dictionary<IPEndPoint, Flow> _flows = new();
+    private readonly Channel<Flow> _accepted = Channel.CreateUnbounded<Flow>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+    private readonly CancellationTokenSource _cts = new();
+    private readonly int _flowQueueCapacity;
+    private readonly bool _initialUsesCap312;
+    private readonly Task _pumpTask;
+    private bool _open = true;
+    private Exception? _closingError;
+    private Exception? _terminalError;
+    private int _pumpThreadId;
+    private long _droppedDatagrams;
+
+    private FakeTcpDatagramCarrierListener(IFakeTcpListenerWire wire, int flowQueueCapacity, bool usesCap312)
+    {
+        _wire = wire;
+        _flowQueueCapacity = flowQueueCapacity;
+        _initialUsesCap312 = usesCap312;
+        _pumpTask = Task.Run(PumpAsync);
+    }
+
+    /// <summary>
+    /// Binds the raw fake-TCP listener and starts accepting admitted flows. <paramref name="synGate"/>
+    /// is mandatory and replaces any gate on the supplied listener options. IPv4 and IPv6 follow
+    /// DatagramTcpListener.Bind, including the capability probe and privilege requirements.
+    /// </summary>
+    public static FakeTcpDatagramCarrierListener Bind(
+        ushort port,
+        uint baseInitialSequenceNumber,
+        FakeTcpSynGate synGate,
+        FakeTcpDatagramCarrierListenerOptions? options = null,
+        IPAddress? localAddress = null)
+    {
+        ArgumentNullException.ThrowIfNull(synGate);
+        options ??= new FakeTcpDatagramCarrierListenerOptions();
+        if (options.FlowQueueCapacity <= 0) throw new ArgumentOutOfRangeException(nameof(options), "FlowQueueCapacity must be positive");
+        ArgumentNullException.ThrowIfNull(options.Listener);
+        if (options.Listener.SynGate is not null && !ReferenceEquals(options.Listener.SynGate, synGate))
+            throw new ArgumentException("the listener options contain a different SynGate; pass the gate only as the synGate argument", nameof(options));
+        Action<IPEndPoint>? callerPeerClosed = options.Listener.PeerClosed;
+        object callbackGate = new();
+        FakeTcpDatagramCarrierListener? created = null;
+        List<IPEndPoint> pendingClosures = new();
+        Action<IPEndPoint> peerClosed = remote =>
+        {
+            if (callerPeerClosed is not null)
+            {
+                try
+                {
+                    callerPeerClosed(remote);
+                }
+                catch (Exception)
+                {
+                }
+            }
+            FakeTcpDatagramCarrierListener? target;
+            lock (callbackGate)
+            {
+                target = created;
+                if (target is null)
+                {
+                    pendingClosures.Add(remote);
+                    return;
+                }
+            }
+            target.NotifyPeerClosed(remote);
+        };
+        DatagramTcpListenerOptions listenerOptions = options.Listener with { SynGate = synGate, PeerClosed = peerClosed };
+        DatagramTcpListener listener = DatagramTcpListener.Bind(port, baseInitialSequenceNumber, listenerOptions, localAddress);
+        try
+        {
+            AddressFamily family = localAddress?.AddressFamily == AddressFamily.InterNetworkV6
+                ? AddressFamily.InterNetworkV6
+                : AddressFamily.InterNetwork;
+            IPAddress boundAddress = localAddress ?? (family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any);
+            DatagramTcpListenerWire wire = new(listener, new IPEndPoint(boundAddress, listener.Port));
+            FakeTcpDatagramCarrierListener adapter = new(wire, options.FlowQueueCapacity, options.UsesCap312);
+            IPEndPoint[] toDeliver;
+            lock (callbackGate)
+            {
+                created = adapter;
+                toDeliver = pendingClosures.ToArray();
+                pendingClosures.Clear();
+            }
+            foreach (IPEndPoint remote in toDeliver)
+                adapter.NotifyPeerClosed(remote);
+            return adapter;
+        }
+        catch
+        {
+            listener.Dispose();
+            throw;
+        }
+    }
+
+    internal static FakeTcpDatagramCarrierListener CreateForTest(IFakeTcpListenerWire wire, int flowQueueCapacity = 256, bool usesCap312 = false)
+    {
+        ArgumentNullException.ThrowIfNull(wire);
+        if (flowQueueCapacity <= 0) throw new ArgumentOutOfRangeException(nameof(flowQueueCapacity));
+        return new FakeTcpDatagramCarrierListener(wire, flowQueueCapacity, usesCap312);
+    }
+
+    public int Port => _wire.Port;
+    public AddressFamily AddressFamily => _wire.AddressFamily;
+    public IPEndPoint LocalEndPoint => _wire.LocalEndPoint;
+    public int FlowQueueCapacity => _flowQueueCapacity;
+    public int DroppedDatagrams => (int)Math.Min(int.MaxValue, Interlocked.Read(ref _droppedDatagrams));
+
+    public bool IsOpen
+    {
+        get
+        {
+            lock (_gate) return _open;
+        }
+    }
+
+    public int ActiveFlows
+    {
+        get
+        {
+            lock (_gate) return _flows.Count;
+        }
+    }
+
+    public int PeerCount => _wire.PeerCount;
+
+    /// <summary>For tests that need to observe the listener pump exiting after disposal.</summary>
+    internal Task PumpCompletion => _pumpTask;
+
+    /// <summary>
+    /// Waits for the next admitted remote flow and returns its carrier. The returned carrier
+    /// is started but buffers datagrams until DatagramReceived has a subscriber, so the
+    /// first session packet that created the flow is not lost. Flows that closed before
+    /// acceptance are skipped. Cancellation only cancels this wait, not the listener.
+    /// </summary>
+    public async ValueTask<FakeTcpDatagramCarrier> AcceptAsync(CancellationToken cancellationToken = default)
+    {
+        while (true)
+        {
+            Flow flow;
+            try
+            {
+                flow = await _accepted.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ChannelClosedException)
+            {
+                throw TerminalException();
+            }
+            if (flow.TryCreateCarrier(out FakeTcpDatagramCarrier? carrier))
+                return carrier!;
+        }
+    }
+
+    /// <summary>Stops the listener, aborts every active flow carrier with a graceful Closed(null), and completes the pump.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        RequestClose(null);
+        if (Environment.CurrentManagedThreadId != Volatile.Read(ref _pumpThreadId))
+            await _pumpTask.ConfigureAwait(false);
+    }
+
+    private async Task PumpAsync()
+    {
+        Volatile.Write(ref _pumpThreadId, Environment.CurrentManagedThreadId);
+        try
+        {
+            while (true)
+            {
+                if (!IsOpen) break;
+                DatagramTcpDatagram? datagram;
+                try
+                {
+                    datagram = await _wire.ReceiveAsync(_cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (IsOpen) RequestClose(ex);
+                    break;
+                }
+                if (datagram is null)
+                {
+                    RequestClose(null);
+                    break;
+                }
+                IPEndPoint remote = datagram.RemoteIPEndPoint;
+                Flow? flow = null;
+                bool createdFlow = false;
+                lock (_gate)
+                {
+                    if (!_open) break;
+                    _flows.TryGetValue(remote, out flow);
+                }
+                if (flow is null)
+                {
+                    if (!_wire.IsPeerEstablished(remote))
+                    {
+                        Interlocked.Increment(ref _droppedDatagrams);
+                        continue;
+                    }
+                    lock (_gate)
+                    {
+                        if (!_open) break;
+                        if (!_flows.TryGetValue(remote, out flow))
+                        {
+                            flow = new Flow(this, remote, _flowQueueCapacity);
+                            _flows.Add(remote, flow);
+                            createdFlow = true;
+                        }
+                    }
+                }
+                if (!flow.TryEnqueue(datagram.Payload))
+                    Interlocked.Increment(ref _droppedDatagrams);
+                if (createdFlow)
+                    flow.TryPublish(_accepted.Writer);
+            }
+        }
+        finally
+        {
+            Finish();
+        }
+    }
+
+    private void RequestClose(Exception? error)
+    {
+        lock (_gate)
+        {
+            if (!_open) return;
+            _open = false;
+            _closingError = error;
+        }
+        try
+        {
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        try
+        {
+            _wire.Close();
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void Finish()
+    {
+        Flow[] flows;
+        Exception? error;
+        lock (_gate)
+        {
+            _open = false;
+            _terminalError = _closingError;
+            error = _terminalError;
+            flows = new Flow[_flows.Count];
+            _flows.Values.CopyTo(flows, 0);
+            _flows.Clear();
+        }
+        foreach (Flow flow in flows)
+            flow.Abort(error);
+        _accepted.Writer.TryComplete();
+    }
+
+    private bool FlowClosed(Flow flow)
+    {
+        bool removed;
+        lock (_gate)
+        {
+            removed = _flows.TryGetValue(flow.RemoteEndPoint, out Flow? current) &&
+                ReferenceEquals(current, flow) &&
+                _flows.Remove(flow.RemoteEndPoint);
+        }
+        if (removed && IsOpen)
+        {
+            try
+            {
+                _wire.ClosePeer(flow.RemoteEndPoint);
+            }
+            catch (Exception)
+            {
+            }
+        }
+        return removed;
+    }
+
+    internal void NotifyPeerClosed(IPEndPoint remote)
+    {
+        Flow? flow;
+        lock (_gate)
+            _flows.Remove(remote, out flow);
+        flow?.Abort(new IOException("the fake-TCP server peer is no longer established"));
+    }
+
+    private bool Send(IPEndPoint remote, ReadOnlyMemory<byte> datagram)
+    {
+        return _wire.Send(remote, datagram);
+    }
+
+    private bool SetUsesCap312(IPEndPoint remote, bool value)
+    {
+        return _wire.SetUsesCap312(remote, value);
+    }
+
+    private bool FlowUsesCap312 => _initialUsesCap312;
+
+    private Exception TerminalException()
+    {
+        Exception? error;
+        lock (_gate)
+            error = _terminalError;
+        if (error is not null)
+            return new IOException("the fake-TCP carrier listener stopped accepting flows", error);
+        return new ObjectDisposedException(nameof(FakeTcpDatagramCarrierListener), "the fake-TCP carrier listener is closed");
+    }
+
+    private sealed class Flow : IFakeTcpCarrierWire
+    {
+        private readonly FakeTcpDatagramCarrierListener _owner;
+        private readonly Channel<byte[]> _incoming;
+        private readonly object _gate = new();
+        private bool _closed;
+        private bool _carrierCreated;
+        private Exception? _abortError;
+
+        public Flow(FakeTcpDatagramCarrierListener owner, IPEndPoint remoteEndPoint, int capacity)
+        {
+            _owner = owner;
+            RemoteEndPoint = remoteEndPoint;
+            _incoming = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(capacity)
+            {
+                SingleReader = true,
+                SingleWriter = true,
+                FullMode = BoundedChannelFullMode.Wait,
+            });
+        }
+
+        public AddressFamily AddressFamily => RemoteEndPoint.AddressFamily;
+        public IPEndPoint LocalEndPoint => _owner.LocalEndPoint;
+        public IPEndPoint RemoteEndPoint { get; }
+
+        public bool IsOpen
+        {
+            get
+            {
+                lock (_gate)
+                    return !_closed && _owner.IsOpen;
+            }
+        }
+
+        public bool TryEnqueue(byte[] payload)
+        {
+            lock (_gate)
+            {
+                if (_closed) return false;
+                return _incoming.Writer.TryWrite(payload);
+            }
+        }
+
+        public bool TryPublish(ChannelWriter<Flow> writer)
+        {
+            lock (_gate)
+            {
+                if (_closed) return false;
+                return writer.TryWrite(this);
+            }
+        }
+
+        public bool TryCreateCarrier(out FakeTcpDatagramCarrier? carrier)
+        {
+            lock (_gate)
+            {
+                if (_closed || _carrierCreated)
+                {
+                    carrier = null;
+                    return false;
+                }
+                _carrierCreated = true;
+            }
+            try
+            {
+                carrier = new FakeTcpDatagramCarrier(this, _owner.FlowUsesCap312);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Abort(ex);
+                throw;
+            }
+        }
+
+        public async ValueTask<byte[]?> ReceiveAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await _incoming.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ChannelClosedException)
+            {
+                Exception? error;
+                lock (_gate)
+                    error = _abortError;
+                if (error is not null)
+                    throw new IOException("the fake-TCP listener flow ended", error);
+                return null;
+            }
+        }
+
+        public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsOpen) throw new IOException("the fake-TCP carrier flow is closed");
+            bool sent;
+            try
+            {
+                sent = _owner.Send(RemoteEndPoint, datagram);
+            }
+            catch (Exception ex)
+            {
+                Abort(ex);
+                throw;
+            }
+            if (!sent)
+            {
+                IOException error = new("the fake-TCP server peer is no longer established");
+                Abort(error);
+                throw error;
+            }
+            return ValueTask.CompletedTask;
+        }
+
+        public void SetUsesCap312(bool value) => _owner.SetUsesCap312(RemoteEndPoint, value);
+
+        public void Close()
+        {
+            bool notify = false;
+            lock (_gate)
+            {
+                if (!_closed)
+                {
+                    _closed = true;
+                    notify = true;
+                    _incoming.Writer.TryComplete();
+                }
+            }
+            if (notify) _owner.FlowClosed(this);
+        }
+
+        public void Abort(Exception? error)
+        {
+            lock (_gate)
+            {
+                if (_closed) return;
+                _closed = true;
+                _abortError = error;
+                _incoming.Writer.TryComplete();
+            }
+        }
+    }
+}

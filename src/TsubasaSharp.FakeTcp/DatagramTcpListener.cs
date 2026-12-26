@@ -36,6 +36,14 @@ public sealed record DatagramTcpListenerOptions
     /// </summary>
     public Action<byte[]>? UnadmittedPacket { get; init; }
 
+    /// <summary>
+    /// Optional callback invoked once when an admitted peer flow is removed after a remote
+    /// reset/FIN, an idle sweep, or an explicit <see cref="DatagramTcpListener.ClosePeer(IPEndPoint)"/>.
+    /// It is called outside internal locks and exceptions are ignored. Peers cleared by
+    /// <see cref="DatagramTcpListener.Dispose"/> do not invoke it.
+    /// </summary>
+    public Action<IPEndPoint>? PeerClosed { get; init; }
+
     internal void Validate()
     {
         if (MaxPeers <= 0)
@@ -79,6 +87,7 @@ public sealed class DatagramTcpListener : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly FakeTcpSynGate? _synGate;
     private readonly Action<byte[]>? _unadmittedPacket;
+    private readonly Action<IPEndPoint>? _peerClosed;
 
     private TaskCompletionSource<bool> _signal = NewSignal();
     private long _lastSweepTimestamp;
@@ -117,6 +126,7 @@ public sealed class DatagramTcpListener : IDisposable
         _timeProvider = options.TimeProvider;
         _synGate = options.SynGate;
         _unadmittedPacket = options.UnadmittedPacket;
+        _peerClosed = options.PeerClosed;
         _send = send;
         _family = family;
         _rawSocket = rawSocket;
@@ -273,6 +283,21 @@ public sealed class DatagramTcpListener : IDisposable
             lock (_gate)
                 return _strangers.Count;
         }
+    }
+
+    /// <summary>Whether an admitted peer flow with this remote endpoint exists.</summary>
+    public bool IsPeerEstablished(IPEndPoint peer)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        TcpAddress address = peer.AddressFamily switch
+        {
+            AddressFamily.InterNetwork => TcpAddress.From(Ipv4Address.FromIPAddress(peer.Address)),
+            AddressFamily.InterNetworkV6 => TcpAddress.From(Ipv6Address.FromIPAddress(peer.Address)),
+            _ => throw new ArgumentException("the peer endpoint must be IPv4 or IPv6", nameof(peer)),
+        };
+        TcpFlowEndPoint flow = new(address, (ushort)peer.Port);
+        lock (_gate)
+            return _peers.ContainsKey(flow);
     }
 
     public int QueuedDatagrams
@@ -485,6 +510,7 @@ public sealed class DatagramTcpListener : IDisposable
         byte[]? reset = entry.Endpoint.Close();
         if (reset is not null)
             SendPacketBestEffort(reset, peer.Address);
+        NotifyPeerClosed(peer);
         return true;
     }
 
@@ -541,6 +567,7 @@ public sealed class DatagramTcpListener : IDisposable
         bool strangerRoute = false;
         Peer? peer = null;
         long now = _timeProvider.GetTimestamp();
+        List<TcpFlowEndPoint>? expiredPeers = null;
         lock (_gate)
         {
             if (Volatile.Read(ref _disposed) != 0)
@@ -572,7 +599,7 @@ public sealed class DatagramTcpListener : IDisposable
                         return;
                     if (_timeProvider.GetElapsedTime(_lastSweepTimestamp, now) > _sweepInterval)
                     {
-                        SweepLocked(now);
+                        expiredPeers = SweepLocked(now);
                         _lastSweepTimestamp = now;
                     }
                     if (_synGate is not null &&
@@ -612,6 +639,11 @@ public sealed class DatagramTcpListener : IDisposable
             }
         }
 
+        if (expiredPeers is not null)
+        {
+            foreach (TcpFlowEndPoint expired in expiredPeers)
+                NotifyPeerClosed(expired);
+        }
         if (strangerRoute)
         {
             _unadmittedPacket?.Invoke(raw.ToArray());
@@ -662,14 +694,32 @@ public sealed class DatagramTcpListener : IDisposable
 
     private void RemovePeer(TcpFlowEndPoint remote, Peer peer)
     {
+        bool removed;
         lock (_gate)
         {
-            if (_peers.TryGetValue(remote, out Peer? current) && ReferenceEquals(current, peer))
+            removed = _peers.TryGetValue(remote, out Peer? current) &&
+                ReferenceEquals(current, peer) &&
                 _peers.Remove(remote);
+        }
+        if (removed)
+            NotifyPeerClosed(remote);
+    }
+
+    private void NotifyPeerClosed(TcpFlowEndPoint remote)
+    {
+        Action<IPEndPoint>? callback = _peerClosed;
+        if (callback is null)
+            return;
+        try
+        {
+            callback(remote.ToIPEndPoint());
+        }
+        catch (Exception)
+        {
         }
     }
 
-    private void SweepLocked(long now)
+    private List<TcpFlowEndPoint>? SweepLocked(long now)
     {
         List<TcpFlowEndPoint>? expired = null;
         List<TcpFlowEndPoint>? oldStrangers = null;
@@ -689,9 +739,10 @@ public sealed class DatagramTcpListener : IDisposable
                 (expired ??= new List<TcpFlowEndPoint>()).Add(pair.Key);
         }
         if (expired is null)
-            return;
+            return null;
         foreach (TcpFlowEndPoint key in expired)
             _peers.Remove(key);
+        return expired;
     }
 
     private void SendPacketBestEffort(ReadOnlySpan<byte> packet, TcpAddress destination)

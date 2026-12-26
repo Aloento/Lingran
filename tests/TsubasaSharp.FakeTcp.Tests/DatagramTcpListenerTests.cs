@@ -635,4 +635,98 @@ public sealed class DatagramTcpListenerTests
         Assert.True(h.Listener.SendTo(peer.LocalIPEndPoint, record, lastInRun: false));
         Assert.Equal(TcpFlags.Ack, DatagramTcpTestKit.Parse(h.SentSnapshot()[^1].Packet).Flags);
     }
+
+    [Fact]
+    public void PeerClosed_RemoteResetNotifiesOnce_RemovesPeer_AndIgnoresLaterTraffic()
+    {
+        List<IPEndPoint> closed = new();
+        using Harness h = new(options: new DatagramTcpListenerOptions { PeerClosed = closed.Add });
+        DatagramTcpEndpoint peer = h.OpenPeer(41501);
+        IPEndPoint remote = peer.LocalIPEndPoint;
+        Assert.True(h.Listener.IsPeerEstablished(remote));
+        Assert.Empty(closed);
+
+        h.Listener.OnRawPacket(peer.LocalEndPoint.Address, peer.LocalEndPoint.Port, peer.Reset());
+        Assert.Equal(new[] { remote }, closed);
+        Assert.Equal(0, h.Listener.PeerCount);
+        Assert.False(h.Listener.IsPeerEstablished(remote));
+        int sentCount = h.SentSnapshot().Count;
+
+        h.Listener.OnRawPacket(peer.LocalEndPoint.Address, peer.LocalEndPoint.Port, peer.Reset());
+        h.SendFrom(peer, "late-data"u8);
+        Assert.Single(closed);
+        Assert.Equal(sentCount, h.SentSnapshot().Count);
+        Assert.Equal(0, h.Listener.QueuedDatagrams);
+        Assert.Equal(0, h.Listener.PeerCount);
+    }
+
+    [Fact]
+    public void PeerClosed_ExplicitCloseNotifiesButDisposeDoesNot_AndCallbackFailuresAreContained()
+    {
+        int closedCount = 0;
+        IPEndPoint? closedPeer = null;
+        using Harness h = new(options: new DatagramTcpListenerOptions
+        {
+            PeerClosed = endpoint =>
+            {
+                closedCount++;
+                closedPeer = endpoint;
+                throw new InvalidOperationException("callback failures must not break listener state");
+            },
+        });
+        DatagramTcpEndpoint peer = h.OpenPeer(41502);
+        Assert.True(h.Listener.ClosePeer(peer.LocalIPEndPoint));
+        Assert.Equal(1, closedCount);
+        Assert.Equal(peer.LocalIPEndPoint, closedPeer);
+        Assert.Equal(0, h.Listener.PeerCount);
+        Assert.False(h.Listener.IsPeerEstablished(peer.LocalIPEndPoint));
+        Assert.False(h.Listener.ClosePeer(peer.LocalIPEndPoint));
+        Assert.Equal(1, closedCount);
+
+        DatagramTcpEndpoint survivor = h.OpenPeer(41503);
+        h.Listener.Dispose();
+        Assert.Equal(1, closedCount);
+        Assert.Equal(0, h.Listener.PeerCount);
+        Assert.False(h.Listener.IsPeerEstablished(survivor.LocalIPEndPoint));
+    }
+
+    [Fact]
+    public void PeerClosed_IdleSweepNotifiesEachExpiredPeerOnce_WithoutNotifyingSurvivors()
+    {
+        List<IPEndPoint> closed = new();
+        using Harness h = new(options: new DatagramTcpListenerOptions
+        {
+            PeerTtl = TimeSpan.FromSeconds(10),
+            SweepInterval = TimeSpan.FromSeconds(5),
+            PeerClosed = closed.Add,
+        });
+        DatagramTcpEndpoint a = h.OpenPeer(41504);
+        DatagramTcpEndpoint b = h.OpenPeer(41505);
+        h.Time.Advance(TimeSpan.FromSeconds(16));
+        DatagramTcpEndpoint c = h.OpenPeer(41506);
+
+        Assert.Equal(2, closed.Count);
+        Assert.Contains(a.LocalIPEndPoint, closed);
+        Assert.Contains(b.LocalIPEndPoint, closed);
+        Assert.DoesNotContain(c.LocalIPEndPoint, closed);
+        Assert.False(h.Listener.IsPeerEstablished(a.LocalIPEndPoint));
+        Assert.False(h.Listener.IsPeerEstablished(b.LocalIPEndPoint));
+        Assert.True(h.Listener.IsPeerEstablished(c.LocalIPEndPoint));
+        Assert.Equal(1, h.Listener.PeerCount);
+
+        h.Time.Advance(TimeSpan.FromSeconds(6));
+        DatagramTcpEndpoint d = h.OpenPeer(41507);
+        Assert.Equal(2, closed.Count);
+        Assert.True(h.Listener.IsPeerEstablished(c.LocalIPEndPoint));
+        Assert.True(h.Listener.IsPeerEstablished(d.LocalIPEndPoint));
+
+        h.Time.Advance(TimeSpan.FromSeconds(6));
+        DatagramTcpEndpoint e = h.OpenPeer(41508);
+        Assert.Equal(3, closed.Count);
+        Assert.Contains(c.LocalIPEndPoint, closed);
+        Assert.DoesNotContain(d.LocalIPEndPoint, closed);
+        Assert.DoesNotContain(e.LocalIPEndPoint, closed);
+        Assert.False(h.Listener.IsPeerEstablished(c.LocalIPEndPoint));
+        Assert.Equal(2, h.Listener.PeerCount);
+    }
 }
