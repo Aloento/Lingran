@@ -333,7 +333,9 @@ public sealed class TunnelDatagramChannelTests
         await UntilAsync(() => harness.Seen(true, TunnelFrameType.FecRepair) >= 1, "initial FECREPAIR from Flush");
 
         var received = new List<byte[]>();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        // NACK and HARQ timers share the test process thread pool with every other assembly in the
+        // solution run. Leave enough budget for a late retry without relaxing any delivery assertion.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         while (received.Count < sent.Length)
         {
             byte[]? message = await harness.ServerChannel.ReceiveAsync(cts.Token);

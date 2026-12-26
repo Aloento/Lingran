@@ -233,7 +233,9 @@ public sealed class ManagementHostTests
     [Fact]
     public async Task UnixSocketHostServesRequestsAndIsReplacedOnlyWhenStale()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "tsubasa-telemetry-host-tests", Guid.NewGuid().ToString("N"));
+        // Unix-domain socket paths are limited to 108 characters (including on Windows), so keep
+        // the temporary directory shallow rather than nesting a full 32-character GUID beneath a long name.
+        string directory = Path.Combine(Path.GetTempPath(), "ts-h-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(directory);
         string path = Path.Combine(directory, "control.sock");
         var router = new ManagementRouter(new ManagementState { Health = () => HealthReport.Healthy });
