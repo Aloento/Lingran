@@ -32,6 +32,8 @@
       "tests/TsubasaSharp.Carrier.Tests/TsubasaSharp.Carrier.Tests.csproj",
       "src/TsubasaSharp.FakeTcp/TsubasaSharp.FakeTcp.csproj",
       "tests/TsubasaSharp.FakeTcp.Tests/TsubasaSharp.FakeTcp.Tests.csproj",
+      "src/TsubasaSharp.DatagramCarrier/TsubasaSharp.DatagramCarrier.csproj",
+      "tests/TsubasaSharp.DatagramCarrier.Tests/TsubasaSharp.DatagramCarrier.Tests.csproj",
       "src/TsubasaSharp.Client.Core/TsubasaSharp.Client.Core.csproj",
       "tests/TsubasaSharp.Client.Core.Tests/TsubasaSharp.Client.Core.Tests.csproj",
       "src/TsubasaSharp.Client.Transport/TsubasaSharp.Client.Transport.csproj",
