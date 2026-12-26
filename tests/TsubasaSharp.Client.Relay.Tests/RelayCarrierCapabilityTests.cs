@@ -96,7 +96,10 @@ public sealed class RelayCarrierCapabilityTests
                 {
                     ulong offered = RelayStreamClient.OfferedCapabilities(option, carrier, auto);
                     Assert.Equal(ProtocolV2.Cap312, offered & ProtocolV2.Cap312);
-                    Assert.Equal(0UL, offered & ProtocolV2.PrivateCapabilitiesMask);
+                    if (option.L3Datagrams is null)
+                        Assert.Equal(0UL, offered & ProtocolV2.PrivateCapabilitiesMask);
+                    else
+                        Assert.NotEqual(0UL, offered & ProtocolV2.CapTsm);
                     Assert.Equal(0UL, offered & (ProtocolV2.Cap310 | ProtocolV2.CapBack));
                     Assert.Equal(ProtocolV2.Cap312, RelayStreamClient.RequiredCapabilities(option, carrier) & ProtocolV2.Cap312);
                 }

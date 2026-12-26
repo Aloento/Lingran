@@ -13,13 +13,18 @@ public sealed class RelayUdpClientTests
 {
     private const ulong BothCapabilities = ProtocolV2.CapTsm | RelayDatagramProtocol.Capability | ProtocolV2.Cap312;
 
+    private static RelayStreamClientOptions PrivateL3() => new()
+    {
+        L3Datagrams = new TunnelDatagramRailOptions(),
+    };
+
     [Fact]
     public async Task OpenUdpAsync_NegotiatesExtension_EchoesBothDirections_AndReleasesFlow()
     {
         byte[] psk = RelayTestData.NewPsk(0x41);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
 
         Assert.True(client.SupportsRelayDatagram);
         Assert.Equal(BothCapabilities, client.NegotiatedCapabilities);
@@ -70,7 +75,7 @@ public sealed class RelayUdpClientTests
         await using TestUdpEchoServer echoA = TestUdpEchoServer.Start();
         await using TestUdpEchoServer echoB = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
 
         RelayUdpFlow a1 = await client.OpenUdpAsync("127.0.0.1", echoA.EndPoint.Port);
         RelayUdpFlow a2 = await client.OpenUdpAsync("127.0.0.1", echoA.EndPoint.Port);
@@ -106,7 +111,7 @@ public sealed class RelayUdpClientTests
         byte[] psk = RelayTestData.NewPsk(0x43);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
 
         byte[] maximum = new byte[RelayUdpProtocolMaximum];
@@ -134,7 +139,7 @@ public sealed class RelayUdpClientTests
         byte[] psk = RelayTestData.NewPsk(0x44);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
 
         await flow.SendAsync("ping"u8.ToArray());
@@ -157,7 +162,7 @@ public sealed class RelayUdpClientTests
     {
         byte[] psk = RelayTestData.NewPsk(0x45);
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
 
         RelayUdpOpenException error = await Assert.ThrowsAsync<RelayUdpOpenException>(() => client.OpenUdpAsync("255.255.255.255", 9999).AsTask());
         Assert.Equal(RelayDatagramOpenError.TargetNotAllowed, error.Error);
@@ -181,7 +186,7 @@ public sealed class RelayUdpClientTests
         byte[] psk = RelayTestData.NewPsk(0x46);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
 
         Assert.False(client.SupportsRelayDatagram);
         Assert.Equal(ProtocolV2.CapTsm | ProtocolV2.Cap312, client.NegotiatedCapabilities);
@@ -207,6 +212,7 @@ public sealed class RelayUdpClientTests
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities, dropUdpOpens: 1);
         await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: new RelayStreamClientOptions
         {
+            L3Datagrams = new TunnelDatagramRailOptions(),
             UdpOptions = new RelayUdpOptions { OpenRetryInterval = TimeSpan.FromMilliseconds(40), OpenTimeout = TimeSpan.FromSeconds(3) },
         });
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
@@ -224,6 +230,7 @@ public sealed class RelayUdpClientTests
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities, dropUdpOpens: int.MaxValue);
         await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: new RelayStreamClientOptions
         {
+            L3Datagrams = new TunnelDatagramRailOptions(),
             UdpOptions = new RelayUdpOptions { OpenRetryInterval = TimeSpan.FromMilliseconds(25), OpenTimeout = TimeSpan.FromMilliseconds(200) },
         });
         await Assert.ThrowsAsync<TimeoutException>(() => client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port).AsTask());
@@ -232,6 +239,7 @@ public sealed class RelayUdpClientTests
 
         await using RelayStreamClient cancelClient = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: new RelayStreamClientOptions
         {
+            L3Datagrams = new TunnelDatagramRailOptions(),
             UdpOptions = new RelayUdpOptions { OpenRetryInterval = TimeSpan.FromMilliseconds(25), OpenTimeout = Timeout.InfiniteTimeSpan },
         });
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
@@ -246,7 +254,7 @@ public sealed class RelayUdpClientTests
         byte[] psk = RelayTestData.NewPsk(0x49);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
         await flow.SendAsync("before"u8.ToArray());
         Assert.Equal("before"u8.ToArray(), await ReceiveAsync(flow));
@@ -270,7 +278,7 @@ public sealed class RelayUdpClientTests
             FlowIdleTimeout = TimeSpan.FromMilliseconds(200),
             SweepInterval = TimeSpan.FromMilliseconds(40),
         });
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
         await flow.SendAsync("idle"u8.ToArray());
         Assert.Equal("idle"u8.ToArray(), await ReceiveAsync(flow));
@@ -289,6 +297,7 @@ public sealed class RelayUdpClientTests
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
         await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: new RelayStreamClientOptions
         {
+            L3Datagrams = new TunnelDatagramRailOptions(),
             UdpOptions = new RelayUdpOptions { MaxQueuedDatagrams = 2 },
         });
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
@@ -310,7 +319,7 @@ public sealed class RelayUdpClientTests
         byte[] psk = RelayTestData.NewPsk(0x4C);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
         await flow.SendAsync("hello"u8.ToArray());
         Assert.Equal("hello"u8.ToArray(), await ReceiveAsync(flow));
@@ -353,6 +362,7 @@ public sealed class RelayUdpClientTests
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
         await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: new RelayStreamClientOptions
         {
+            L3Datagrams = new TunnelDatagramRailOptions(),
             UdpOptions = new RelayUdpOptions { MaxFlows = 1 },
         });
         RelayUdpFlow first = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
@@ -370,7 +380,7 @@ public sealed class RelayUdpClientTests
     {
         byte[] psk = RelayTestData.NewPsk(0x4E);
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => client.OpenUdpAsync(null!, 53).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => client.OpenUdpAsync("", 53).AsTask());
@@ -394,7 +404,7 @@ public sealed class RelayUdpClientTests
         using var relayObfs = new ObfsCodec(psk, ObfsPrefixStyle.TlsRecord);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start();
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities, obfs: relayObfs);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, clientObfs);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, clientObfs, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.EndPoint.Port);
         byte[] payload = Encoding.ASCII.GetBytes("obfuscated datagram");
         await flow.SendAsync(payload);
@@ -409,7 +419,7 @@ public sealed class RelayUdpClientTests
         byte[] psk = RelayTestData.NewPsk(0x50);
         await using TestUdpEchoServer echo = TestUdpEchoServer.Start(AddressFamily.InterNetworkV6);
         await using var relay = new LoopbackRelay(psk, capabilities: BothCapabilities);
-        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk);
+        await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(relay.EndPoint, psk, options: PrivateL3());
         RelayUdpFlow flow = await client.OpenUdpAsync("::1", echo.EndPoint.Port);
         Assert.Equal("::1", flow.TargetHost);
         await flow.SendAsync("v6"u8.ToArray());

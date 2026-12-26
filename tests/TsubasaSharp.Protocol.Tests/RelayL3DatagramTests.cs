@@ -346,7 +346,7 @@ public sealed class RelayL3DatagramTests
     }
 
     [Fact]
-    public async Task Relay_WithoutGateway_DoesNotAdvertiseDatagramCapability_EvenWhenHandlerIsWired()
+    public async Task Relay_WithoutGateway_PublicClientNegotiatesStreamsAndNeverInvokesL3Handler()
     {
         int relayPort = GetFreeUdpPort();
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
@@ -369,8 +369,10 @@ public sealed class RelayL3DatagramTests
                 {
                     Carrier = CarrierSelectionMode.Udp,
                     HandshakeTimeout = TimeSpan.FromSeconds(10),
-                    L3Datagrams = new TunnelDatagramRailOptions(),
                 }, ct: cts.Token);
+            Assert.True(client.UsesUpstreamStreams);
+            Assert.Equal(ProtocolV2.CapStream | ProtocolV2.CapDatagram, client.NegotiatedCapabilities & (ProtocolV2.CapStream | ProtocolV2.CapDatagram));
+            Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapTsm);
             Assert.False(client.SupportsL3Datagrams);
             Assert.False(client.SupportsL3Vpn);
             Assert.Null(client.L3DatagramChannel);
