@@ -29,7 +29,11 @@ public readonly record struct StreamPathMemoryEntry(
     byte PathId,
     bool Helps,
     double RestartRateBytesPerSecond,
-    long RetryAtMilliseconds);
+    long RetryAtMilliseconds)
+{
+    /// <summary>Completed HASTE learning for this path, or null when not yet measured.</summary>
+    public StreamHasteMemory? Haste { get; init; }
+}
 
 /// <summary>Immutable snapshot of learned path roles and restart rates.</summary>
 public sealed record StreamPathMemory(byte? MainPathId, IReadOnlyList<StreamPathMemoryEntry> Paths)
@@ -120,6 +124,7 @@ public sealed class AdaptivePathPolicy
         public bool SharedLine;
         public double RestartRateBytesPerSecond;
         public bool RestartActive;
+        public StreamHasteMemory? Haste;
         public readonly List<QueueSample> QueueSamples = new();
         public long LastQueueSampleAtMilliseconds = long.MinValue / 4;
     }
@@ -144,6 +149,7 @@ public sealed class AdaptivePathPolicy
                 state.Helps = entry.Helps;
                 state.RestartRateBytesPerSecond = Math.Max(0, entry.RestartRateBytesPerSecond);
                 state.RetryAtMilliseconds = entry.RetryAtMilliseconds;
+                state.Haste = entry.Haste;
             }
         }
     }
@@ -509,8 +515,19 @@ public sealed class AdaptivePathPolicy
         List<StreamPathMemoryEntry> entries = new();
         foreach (LaneState state in _states.OrderBy(item => item.PathId))
             entries.Add(new StreamPathMemoryEntry(state.PathId, state.Helps, state.RestartRateBytesPerSecond,
-                state.RetryAtMilliseconds));
+                state.RetryAtMilliseconds) { Haste = state.Haste });
         return new StreamPathMemory(_mainId, entries);
     }
-}
 
+    /// <summary>Reads HASTE learning carried by the memory supplied to this policy.</summary>
+    public bool TryGetHasteMemory(byte pathId, out StreamHasteMemory? memory)
+    {
+        if (_byId.TryGetValue(pathId, out LaneState? state) && state.Haste is not null)
+        {
+            memory = state.Haste;
+            return true;
+        }
+        memory = null;
+        return false;
+    }
+}

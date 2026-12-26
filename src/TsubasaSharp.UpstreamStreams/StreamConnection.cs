@@ -276,11 +276,13 @@ public sealed class StreamConnection
             MinimumWindowPackets = 2,
             MaximumWindowBytes = MaxCongestionWindow,
         });
+        _pathPolicy = new AdaptivePathPolicy(options.AdaptivePathPolicy, options.PathMemory);
         _primaryLane = new StreamLane(0, send, CreateEstimator(), new PacingShaper(options.MaxPacketSize + PacketOverhead));
+        if (_pathPolicy.TryGetHasteMemory(0, out StreamHasteMemory? primaryHasteMemory))
+            _primaryLane.Haste.RestoreMemory(primaryHasteMemory);
         _lanes.Add(_primaryLane);
         _laneById.Add(0, _primaryLane);
         _scheduler = options.SendScheduler ?? new PriorityLatencyScheduler();
-        _pathPolicy = new AdaptivePathPolicy(options.AdaptivePathPolicy, options.PathMemory);
     }
 
     /// <summary>Reads the provider's current route snapshot, retaining estimator state by path id.</summary>
@@ -331,6 +333,8 @@ public sealed class StreamConnection
                     new PacingShaper(_options.MaxPacketSize + PacketOverhead));
                 _laneById.Add(endpoint.PathId, lane);
                 _lanes.Add(lane);
+                if (_pathPolicy.TryGetHasteMemory(endpoint.PathId, out StreamHasteMemory? hasteMemory))
+                    lane.Haste.RestoreMemory(hasteMemory);
             }
             lane.Send = endpoint.Send;
             lane.Available = endpoint.Available;
@@ -458,7 +462,19 @@ public sealed class StreamConnection
     /// <summary>Returns learned main/helping roles, trial cooldowns, and restart burst rates.</summary>
     public StreamPathMemory CapturePathMemory()
     {
-        lock (_gate) return _pathPolicy.CaptureMemory();
+        lock (_gate)
+        {
+            StreamPathMemory memory = _pathPolicy.CaptureMemory();
+            StreamPathMemoryEntry[] paths = new StreamPathMemoryEntry[memory.Paths.Count];
+            for (int i = 0; i < paths.Length; i++)
+            {
+                StreamPathMemoryEntry entry = memory.Paths[i];
+                paths[i] = _laneById.TryGetValue(entry.PathId, out StreamLane? lane)
+                    ? entry with { Haste = lane.Haste.CaptureMemory() }
+                    : entry;
+            }
+            return new StreamPathMemory(memory.MainPathId, paths);
+        }
     }
 
     /// <summary>Chooses the usable path with the earliest predicted delivery for a standalone report.</summary>

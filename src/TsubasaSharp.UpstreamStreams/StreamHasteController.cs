@@ -7,6 +7,25 @@ public readonly record struct StreamHasteView(
     double BandwidthBytesPerSecond,
     double QueueDelayMilliseconds);
 
+/// <summary>One completed short burst retained for loss comparison by later bursts.</summary>
+public readonly record struct StreamHasteSample(
+    double SpeedBytesPerSecond,
+    double LostFraction,
+    int Bytes);
+
+/// <summary>
+/// Portable HASTE learning of one path. The running flight is intentionally excluded: only
+/// completed evidence and the held/retry state seed the next connection in the same session.
+/// </summary>
+public sealed record StreamHasteMemory(
+    double LearnedRateBytesPerSecond,
+    bool Held,
+    int SuccessesBeforeRetry,
+    int SuccessfulBursts,
+    int FailedBursts,
+    double RetryPaceBytesPerSecond,
+    IReadOnlyList<StreamHasteSample> History);
+
 /// <summary>
 /// Remembers how fast short flights after a rest actually arrived. A burst too short to update
 /// the delivery-rate estimator still reveals loss and queue growth. Successful bursts raise a
@@ -251,4 +270,41 @@ public sealed class StreamHasteController
             if (past.SpeedBytesPerSecond <= limit) worst = Math.Max(worst, past.LostFraction);
         return worst;
     }
+
+    /// <summary>Snapshots completed-learning state without interrupting the current flight.</summary>
+    public StreamHasteMemory CaptureMemory()
+    {
+        StreamHasteSample[] history = new StreamHasteSample[_past.Count];
+        for (int i = 0; i < history.Length; i++)
+            history[i] = new StreamHasteSample(_past[i].SpeedBytesPerSecond, _past[i].LostFraction, _past[i].Bytes);
+        return new StreamHasteMemory(_rate, _held, _after, _well, _ill, _again, history);
+    }
+
+    /// <summary>Restores completed-learning state on a new lane. Only sensible bounded values survive.</summary>
+    public void RestoreMemory(StreamHasteMemory? memory)
+    {
+        ArgumentNullException.ThrowIfNull(memory);
+        _rate = Sanitize(memory.LearnedRateBytesPerSecond);
+        _held = memory.Held;
+        _after = Math.Clamp(memory.SuccessesBeforeRetry, 1, 64);
+        _well = Math.Clamp(memory.SuccessfulBursts, 0, 64);
+        _ill = Math.Clamp(memory.FailedBursts, 0, int.MaxValue);
+        _again = Sanitize(memory.RetryPaceBytesPerSecond);
+        _past.Clear();
+        if (memory.History is not null)
+        {
+            foreach (StreamHasteSample sample in memory.History)
+            {
+                if (!double.IsFinite(sample.SpeedBytesPerSecond) || !double.IsFinite(sample.LostFraction)) continue;
+                _past.Add(new BurstRecord(
+                    Math.Max(0, sample.SpeedBytesPerSecond),
+                    Math.Clamp(sample.LostFraction, 0.0, 1.0),
+                    Math.Max(0, sample.Bytes)));
+            }
+            if (_past.Count > MaximumBurstHistory) _past.RemoveRange(0, _past.Count - MaximumBurstHistory);
+        }
+    }
+
+    private static double Sanitize(double rate) =>
+        double.IsFinite(rate) && rate > 0 ? rate : 0.0;
 }

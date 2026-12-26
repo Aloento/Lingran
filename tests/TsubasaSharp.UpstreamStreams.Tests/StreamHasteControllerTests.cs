@@ -131,4 +131,50 @@ public sealed class StreamHasteControllerTests
         Assert.Equal(0, haste.LearnedRateBytesPerSecond);
         Assert.Equal(0, haste.WorstLossFraction());
     }
+
+    [Fact]
+    public void CompletedLearningCarriesToANewControllerWithoutTheRunningFlight()
+    {
+        StreamHasteController first = new();
+        first.Begin(100_000, 800_000, 0);
+        SendData(first, 10);
+        first.End(View(), 0);
+        first.OnFates(10, 0, View(), 0);
+        Assert.Equal(800_000, first.LearnedRateBytesPerSecond, 6);
+
+        first.Begin(100_000, 1_000_000, 1000);
+        SendData(first, 3);
+        StreamHasteMemory carried = first.CaptureMemory();
+        Assert.Equal(800_000, carried.LearnedRateBytesPerSecond, 6);
+        Assert.Single(carried.History);
+        Assert.False(carried.Held);
+
+        StreamHasteController resumed = new();
+        resumed.RestoreMemory(carried);
+        Assert.Equal(800_000, resumed.LearnedRateBytesPerSecond, 6);
+        Assert.False(resumed.BurstActive);
+        resumed.Begin(100_000, 1_000_000, 2000);
+        Assert.Equal(1_600_000, resumed.CurrentPaceBytesPerSecond, 6);
+        Assert.True(resumed.BurstActive && !resumed.BurstComplete);
+    }
+
+    [Fact]
+    public void RestoreBoundsUntrustedMemoryAndKeepsOnlyRecentSamples()
+    {
+        StreamHasteSample[] samples = Enumerable.Range(0, 24)
+            .Select(index => new StreamHasteSample(100_000 + index * 1000, index / 24.0, 12_000)).ToArray();
+        StreamHasteMemory memory = new(-5, Held: true, SuccessesBeforeRetry: 0, SuccessfulBursts: 3,
+            FailedBursts: -2, RetryPaceBytesPerSecond: double.NaN, samples);
+        StreamHasteController controller = new();
+        controller.RestoreMemory(memory);
+        Assert.Equal(0, controller.LearnedRateBytesPerSecond);
+        Assert.Equal(1, controller.SuccessesBeforeRetry);
+        Assert.Equal(3, controller.SuccessfulBursts);
+        Assert.Equal(0, controller.FailedBursts);
+        Assert.Equal(0, controller.RetryPaceBytesPerSecond);
+        StreamHasteMemory captured = controller.CaptureMemory();
+        Assert.Equal(16, captured.History.Count);
+        Assert.Equal(108_000, captured.History[0].SpeedBytesPerSecond, 6);
+        Assert.Equal(0.9583333333333334, captured.History[^1].LostFraction, 9);
+    }
 }
