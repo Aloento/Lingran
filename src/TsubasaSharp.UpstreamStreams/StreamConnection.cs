@@ -85,6 +85,10 @@ public sealed class StreamConnection
         public bool Beside;
         /// <summary>The sender stopped with this stripe unfinished: its repairs are final-flight work.</summary>
         public bool TailAhead;
+        /// <summary>Chance of rebuilding this stripe to which its repairs are sized.</summary>
+        public double AheadConfidence;
+        /// <summary>Stripe carries a small awaited reply rather than a bulk download.</summary>
+        public bool Soon;
         public long OpenedAtMilliseconds;
         public long DeadlineMilliseconds;
         public long RideByMilliseconds;
@@ -1829,6 +1833,11 @@ public sealed class StreamConnection
         {
             stripe.Closed = true;
             lane.OpenStripe = null;
+            // An end to a flight, or a reply somebody waits for, is made safe for one round trip.
+            // Bulk closes at even odds: its next stripe will reveal loss before the tail matters.
+            bool limited = !HasBulkWorkLocked();
+            double confidence = stripe.Soon || limited ? 0.97 : 0.5;
+            stripe.AheadConfidence = Math.Max(stripe.AheadConfidence, confidence);
             if (!stripe.Done) EnsureRepairsLocked(stripe);
         }
     }
@@ -1928,12 +1937,12 @@ public sealed class StreamConnection
         double confidence = stripe.Brief
             ? (crowded ? 0.5 : 0.999)
             : stripe.Beside ? (crowded ? 0.97 : 0.999)
-            : stripe.TailAhead ? 0.999 : 0.97;
+            : stripe.AheadConfidence > 0 ? stripe.AheadConfidence : 0.5;
         double tailLoss = stripe.Brief || stripe.Beside
             ? Math.Max(lossRate, _peerLossAgainProbability)
             : lossRate;
         int tail = BinomialLossQuantile(stripe.K, tailLoss, confidence);
-        if (tail == 0 && stripe.K >= 2 && (!stripe.Priority || lossRate >= 0.01)) tail = 1;
+        if (tail == 0 && stripe.K >= 2 && confidence >= 0.97 && (!stripe.Priority || lossRate >= 0.01)) tail = 1;
         int want = Math.Min(cap, Math.Max(0, missing) + tail);
         if (want <= 0) return;
 
@@ -1987,6 +1996,7 @@ public sealed class StreamConnection
     {
         if (stripe.Done || stripe.TailAhead) return;
         stripe.TailAhead = true;
+        stripe.AheadConfidence = Math.Max(stripe.AheadConfidence, 0.999);
         if (!stripe.Brief && !stripe.Beside)
         {
             MoveRepairsToTailLocked(_repairs, stripe);
@@ -2700,10 +2710,15 @@ public sealed class StreamConnection
                         CloseOpenStripeLocked(lane);
                     if (lane.OpenStripe is null)
                     {
-                        lane.OpenStripe = new SendStripe { PathId = lane.Id, First = pn, Priority = urgent };
+                        lane.OpenStripe = new SendStripe
+                        {
+                            PathId = lane.Id, First = pn, Priority = urgent,
+                            Soon = !urgent && (demand.PreferQuickestBulk || packetBeside),
+                        };
                         _stripes.Add(lane.OpenStripe);
                     }
                     stripe = lane.OpenStripe;
+                    if (!urgent) stripe.Soon |= demand.PreferQuickestBulk || packetBeside;
                 }
                 memberIndex = stripe.Members.Count;
                 ulong memberOffset = pn - stripe.First;
