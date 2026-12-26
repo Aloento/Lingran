@@ -146,8 +146,10 @@ public sealed class FakeTcpDatagramCarrierListenerTests
         Assert.DoesNotContain(wire.ClosedPeers, peer => peer.Equals(RemoteB));
         Assert.True(b.IsOpen);
         await TestWait.UntilAsync(() => listener.ActiveFlows == 1, "one remaining flow");
-        wire.Push(RemoteB, new byte[] { 3 });
+        // Subscribe before pushing so a fast listener pump cannot deliver to only the
+        // earlier reader and race ahead of the newly installed handler.
         ChannelReader<byte[]> readerB = Subscribe(b);
+        wire.Push(RemoteB, new byte[] { 3 });
         Assert.Equal(new byte[] { 3 }, await ReadAsync(readerB));
         await b.DisposeAsync();
         await TestWait.UntilAsync(() => listener.ActiveFlows == 0, "all flows removed");
