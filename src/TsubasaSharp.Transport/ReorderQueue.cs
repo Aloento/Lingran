@@ -11,6 +11,7 @@ internal sealed class ReorderQueue
     private struct Slot
     {
         public byte[]? Payload;
+        public byte Path;
         public TimeSpan At;
         public bool Full;
     }
@@ -43,11 +44,15 @@ internal sealed class ReorderQueue
     public TimeSpan Deadline => _held == 0 ? TimeSpan.Zero : _since + _hold;
 
     public void Push(uint seq, byte[] payload, TimeSpan now, Action<byte[]> emit)
+        => Push(seq, payload, 0, now, (data, _) => emit(data));
+
+    /// <summary>Stores an out-of-order DATA/FRAG payload with the latest path that supplied it.</summary>
+    public void Push(uint seq, byte[] payload, byte path, TimeSpan now, Action<byte[], byte> emit)
     {
         uint distance = unchecked(seq - _head);
         if (distance == 0)
         {
-            emit(payload);
+            emit(payload, path);
             _head = unchecked(_head + 1);
             if (_span > 0) _span--;
             Retire(emit);
@@ -58,19 +63,20 @@ internal sealed class ReorderQueue
             if (_skipped.Remove(seq, out TimeSpan at) && now - at <= _late)
             {
                 LateDelivered++;
-                emit(payload);
+                emit(payload, path);
             }
             return;
         }
         if (distance >= (uint)_ring.Length)
         {
             SkipTo(unchecked(seq - (uint)_ring.Length + 1), now, emit);
-            Push(seq, payload, now, emit);
+            Push(seq, payload, path, now, emit);
             return;
         }
         int index = (int)(seq & (uint)_mask);
         if (_ring[index].Full) return;
         _ring[index].Payload = payload;
+        _ring[index].Path = path;
         _ring[index].At = now;
         _ring[index].Full = true;
         if (_held == 0) _since = now;
@@ -79,6 +85,9 @@ internal sealed class ReorderQueue
     }
 
     public void Release(TimeSpan now, Action<byte[]> emit)
+        => Release(now, (data, _) => emit(data));
+
+    public void Release(TimeSpan now, Action<byte[], byte> emit)
     {
         while (_held > 0 && now - _since >= _hold)
         {
@@ -88,7 +97,7 @@ internal sealed class ReorderQueue
         }
     }
 
-    private void SkipTo(uint to, TimeSpan now, Action<byte[]> emit)
+    private void SkipTo(uint to, TimeSpan now, Action<byte[], byte> emit)
     {
         uint gap = _head;
         uint walk = Math.Min(unchecked(to - _head), (uint)_span);
@@ -99,7 +108,7 @@ internal sealed class ReorderQueue
             Slot slot = _ring[index];
             if (!slot.Full) continue;
             NoteSkipped(gap, seq, now);
-            emit(slot.Payload!);
+            emit(slot.Payload!, slot.Path);
             _ring[index] = default;
             _held--;
             gap = unchecked(seq + 1);
@@ -110,15 +119,16 @@ internal sealed class ReorderQueue
         Retire(emit);
     }
 
-    private void Retire(Action<byte[]> emit)
+    private void Retire(Action<byte[], byte> emit)
     {
         while (_span > 0)
         {
             int index = (int)(_head & (uint)_mask);
             if (!_ring[index].Full) break;
             byte[] payload = _ring[index].Payload!;
+            byte path = _ring[index].Path;
             _ring[index] = default;
-            emit(payload);
+            emit(payload, path);
             _held--;
             _head = unchecked(_head + 1);
             _span--;

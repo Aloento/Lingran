@@ -46,6 +46,10 @@ public sealed record TransportCounters
     public long CapacityRejected { get; init; }
     /// <summary>Server: handshakes ignored in silence because their peer key is refused, streams-only without an allowing hook, or refused by the host admission hook.</summary>
     public long RefusedHandshakes { get; init; }
+    /// <summary>Outer latest STREAM frames sent (long 0x0F or Cap312 short 0x13), bypassing outer FEC and reorder.</summary>
+    public long StreamFramesSent { get; init; }
+    /// <summary>Authenticated outer latest STREAM frames received and resolved to a stream-layer packet.</summary>
+    public long StreamFramesReceived { get; init; }
 }
 
 internal sealed class Counters
@@ -59,6 +63,7 @@ internal sealed class Counters
     public long ReorderSkipped, ReorderLateDelivered, FragmentsDropped, PolicyDropped, KeepalivesSent;
     public long PathProbesSent, PathReportsSent, PathReportsReceived;
     public long CapacityRejected, RefusedHandshakes;
+    public long StreamFramesSent, StreamFramesReceived;
 
     public static void Inc(ref long field) => Interlocked.Increment(ref field);
     public static void Add(ref long field, long amount) => Interlocked.Add(ref field, amount);
@@ -105,6 +110,8 @@ internal sealed class Counters
         Add(ref PathReportsReceived, other.PathReportsReceived);
         Add(ref CapacityRejected, other.CapacityRejected);
         Add(ref RefusedHandshakes, other.RefusedHandshakes);
+        Add(ref StreamFramesSent, other.StreamFramesSent);
+        Add(ref StreamFramesReceived, other.StreamFramesReceived);
     }
 
     public TransportCounters Snapshot() => new()
@@ -147,5 +154,7 @@ internal sealed class Counters
         PathReportsReceived = Read(ref PathReportsReceived),
         CapacityRejected = Read(ref CapacityRejected),
         RefusedHandshakes = Read(ref RefusedHandshakes),
+        StreamFramesSent = Read(ref StreamFramesSent),
+        StreamFramesReceived = Read(ref StreamFramesReceived),
     };
 }

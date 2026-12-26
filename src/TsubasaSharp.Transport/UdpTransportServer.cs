@@ -11,7 +11,7 @@ namespace TsubasaSharp.Transport;
 public sealed record ServerDatagram(uint SessionId, IPEndPoint RemoteEndPoint, RawIpDatagram Datagram, string PeerName = "");
 /// <summary>Public view of one accepted server session; Name is empty for the shared credential.</summary>
 public sealed record ServerSessionInfo(uint SessionId, IPEndPoint RemoteEndPoint, bool IsEstablished, IReadOnlyList<InnerPrefix> ClientPrefixes,
-    string PeerName = "", DateTime OpenedAt = default, TransportCounters? Statistics = null);
+    string PeerName = "", DateTime OpenedAt = default, TransportCounters? Statistics = null, ulong NegotiatedCapabilities = 0);
 /// <summary>Notifies that a server session ended; Reason is the local fault or "session closed".</summary>
 public sealed record SessionEnded(uint SessionId, IPEndPoint RemoteEndPoint, string Reason, string PeerName = "");
 
@@ -152,6 +152,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     /// <summary>Raised on a background thread for each validated, in-order raw-IP datagram that is not client-to-client routed.</summary>
     public event Action<ServerDatagram>? DatagramReceived;
+    /// <summary>Raised with each ordered non-IP DATA/FRAG payload for a session (raw IPv4/IPv6 stays on DatagramReceived).</summary>
+    public event Action<ServerPayload>? PayloadReceived;
+    /// <summary>Raised with each authenticated outer STREAM packet for a session; one token is one stream-layer connection.</summary>
+    public event Action<ServerStreamPacket>? StreamPacketReceived;
     /// <summary>Raised on a background thread when a handshake creates an admitted session (initially before its PQ exchange finishes).</summary>
     public event Action<ServerSessionInfo>? SessionOpened;
     /// <summary>Raised when a session's established state or declared inner prefixes change.</summary>
@@ -189,6 +193,33 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry)
             ? entry.Session.PathStatistics : Array.Empty<TransportPathStatistics>();
+    }
+
+    /// <summary>Latest capabilities agreed with one live session (0 when the session is unknown or not established).</summary>
+    public ulong GetNegotiatedCapabilities(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? entry.Session.NegotiatedCapabilities : 0;
+    }
+
+    public bool SupportsStream(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.SupportsStream;
+    }
+
+    public bool SupportsStreamDatagrams(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.SupportsStreamDatagrams;
+    }
+
+    public bool SupportsCap310(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.SupportsCap310;
+    }
+
+    /// <summary>Path ids enabled locally and not marked dead by peer reports/probes for one session.</summary>
+    public IReadOnlyList<byte> GetActivePaths(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? entry.Session.GetActivePaths() : Array.Empty<byte>();
     }
 
     public TransportCounters Statistics
@@ -267,6 +298,43 @@ public sealed class UdpTransportServer : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Sends one opaque app payload to the given session on the forced active path as DATA/FRAG with FEC/HARQ/reorder.
+    /// Valid raw IPv4/IPv6 reaches DatagramReceived at the client; other bytes reach PayloadReceived.
+    /// </summary>
+    public Task SendPayloadAsync(uint sessionId, ReadOnlyMemory<byte> payload, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = entry.Session.SendPayload(payload.ToArray(), path, DateTime.UtcNow);
+            SendToLocked(wires, entry);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends one opaque upstream stream-layer packet to the given session in an outer latest STREAM frame
+    /// on the forced active path. STREAM is single-datagram and bypasses outer FEC and application reorder.
+    /// The non-zero token names the stream-layer connection and the peer must have negotiated CapStream.
+    /// </summary>
+    public Task SendStreamPacketAsync(uint sessionId, uint token, ReadOnlyMemory<byte> streamPacket, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = entry.Session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
+            SendToLocked(wires, entry);
+        }
+        return Task.CompletedTask;
+    }
+
     /// <summary>Finds the session that declared the given inner host address, if any.</summary>
     public uint? FindSessionByInnerAddress(IPAddress innerAddress)
     {
@@ -338,6 +406,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private void TickOnce()
     {
         List<ServerDatagram>? deliveries = null;
+        List<ServerPayload>? payloads = null;
+        List<ServerStreamPacket>? streams = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
         List<CarrierLink>? retiredLinks = null;
@@ -350,11 +420,14 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 if (!_sessions.ContainsKey(entry.SessionId)) continue;
                 SendToLocked(entry.Session.Tick(now), entry);
                 DrainReadyLocked(entry, now, ref deliveries);
+                DrainLanesLocked(entry, ref payloads, ref streams);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
         }
         RaiseEvents(null, updated, deliveries, ended);
+        Raise(PayloadReceived, payloads);
+        Raise(StreamPacketReceived, streams);
         RetireCarriers(retiredLinks);
     }
 
@@ -363,6 +436,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private void HandleIncoming(byte[] datagram, IPEndPoint remote)
     {
         List<ServerDatagram>? deliveries = null;
+        List<ServerPayload>? payloads = null;
+        List<ServerStreamPacket>? streams = null;
         List<ServerSessionInfo>? opened = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
@@ -397,11 +472,14 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 }
                 SendToLocked(replies, entry);
                 DrainReadyLocked(entry, now, ref deliveries);
+                DrainLanesLocked(entry, ref payloads, ref streams);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
         }
         RaiseEvents(opened, updated, deliveries, ended);
+        Raise(PayloadReceived, payloads);
+        Raise(StreamPacketReceived, streams);
         RetireCarriers(retiredLinks);
     }
 
@@ -485,14 +563,14 @@ public sealed class UdpTransportServer : IAsyncDisposable
         bool offersRequired = (hello.Capabilities & LatestCapabilities.Required) == LatestCapabilities.Required;
         if (!supportsLatest || !offersRequired)
         {
-            byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.Offered);
+            byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
             SendReplyLocked(new List<byte[]> { refusal }, replyRemote, carrier);
             Counters.Inc(ref _serverCounters.SessionsRejected);
             return;
         }
         if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
         {
-            byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.Offered);
+            byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
             SendReplyLocked(new List<byte[]> { refusal }, replyRemote, carrier);
             Counters.Inc(ref _serverCounters.CapacityRejected);
             Counters.Inc(ref _serverCounters.SessionsRejected);
@@ -506,7 +584,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         do { sessionId = BinaryPrimitives.ReadUInt32BigEndian(RandomNumberGenerator.GetBytes(4)); }
         while (sessionId == 0 || _sessions.ContainsKey(sessionId));
         byte[] response = HandshakeCodec.BuildResponse(credential.PskSpan, hello.Ephemeral, serverPublic, nowSeconds, sessionId,
-            LatestCapabilities.Version, LatestCapabilities.Offered);
+            LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
         IReadOnlyList<InnerPrefix>? credentialAllowed = credential.StreamsOnly
             ? Array.Empty<InnerPrefix>()
             : credential.IsBound ? credential.AllowedClientPrefixes : null;
@@ -514,7 +592,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ? address => _keyring.IsAddressReserved(address)
             : null;
         var session = new LatestSession(credential.Psk.ToArray(), isClient: false, sessionId, hello.Ephemeral, serverPublic, shared,
-            LatestCapabilities.Offered, hello.Capabilities, _options, now, TimeSpan.FromMilliseconds(100),
+            LatestCapabilities.OfferedBy(_options), hello.Capabilities, _options, now, TimeSpan.FromMilliseconds(100),
             credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly);
         var entry = new SessionEntry
         {
@@ -546,6 +624,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         byte[] datagram = wire.ToArray();
         List<ServerDatagram>? deliveries = null;
+        List<ServerPayload>? payloads = null;
+        List<ServerStreamPacket>? streams = null;
         List<ServerSessionInfo>? opened = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
@@ -570,11 +650,14 @@ public sealed class UdpTransportServer : IAsyncDisposable
                     BindCarrierPathLocked(entry, link, receivedPath);
                 SendToLocked(replies, entry);
                 DrainReadyLocked(entry, now, ref deliveries);
+                DrainLanesLocked(entry, ref payloads, ref streams);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
         }
         RaiseEvents(opened, updated, deliveries, ended);
+        Raise(PayloadReceived, payloads);
+        Raise(StreamPacketReceived, streams);
         RetireCarriers(retiredLinks);
     }
 
@@ -626,7 +709,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private static ServerSessionInfo CaptureInfo(SessionEntry entry)
     {
         return new ServerSessionInfo(entry.SessionId, entry.RemoteEndPoint, entry.Session.IsEstablished,
-            entry.Session.ClientPrefixes.ToArray(), entry.Credential.Name, entry.OpenedAt, entry.Session.Statistics());
+            entry.Session.ClientPrefixes.ToArray(), entry.Credential.Name, entry.OpenedAt, entry.Session.Statistics(), entry.Session.NegotiatedCapabilities);
     }
 
     private static void CaptureUpdateLocked(SessionEntry entry, ref List<ServerSessionInfo>? updated)
@@ -693,6 +776,22 @@ public sealed class UdpTransportServer : IAsyncDisposable
             }
             deliveries ??= new List<ServerDatagram>();
             deliveries.Add(new ServerDatagram(entry.SessionId, entry.RemoteEndPoint, datagram, entry.Credential.Name));
+        }
+    }
+
+    private void DrainLanesLocked(SessionEntry entry, ref List<ServerPayload>? payloads, ref List<ServerStreamPacket>? streams)
+    {
+        foreach (TransportPayload payload in entry.Session.TakeReadyPayloads())
+        {
+            payloads ??= new List<ServerPayload>();
+            payloads.Add(new ServerPayload(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
+                payload.PathId, payload.Payload));
+        }
+        foreach (TransportStreamPacket stream in entry.Session.TakeReadyStreamPackets())
+        {
+            streams ??= new List<ServerStreamPacket>();
+            streams.Add(new ServerStreamPacket(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
+                stream.PathId, stream.Token, stream.Payload, stream.ShortHeader));
         }
     }
 

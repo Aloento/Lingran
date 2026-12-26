@@ -49,6 +49,16 @@ public sealed record TransportOptions
     public bool IPv6Enabled { get; init; } = true;
     public int MaxDeclaredPrefixesPerClient { get; init; } = 8;
 
+    /// <summary>
+    /// Offers latest CapStream so upper layers can exchange opaque stream-layer packets as upstream STREAM
+    /// frames (0x0F/0x13). Negotiated only when the peer also announces it. Raw-IP DATA/FRAG stays available.
+    /// </summary>
+    public bool StreamLaneEnabled { get; init; }
+    /// <summary>With CapStream, also offers CapDatagram (upstream stream-layer UDP datagram connections).</summary>
+    public bool StreamDatagramEnabled { get; init; }
+    /// <summary>With CapStream, also offers latest Cap310 (both bits). Disabled until the stream layer verifies that protocol.</summary>
+    public bool StreamCap310Enabled { get; init; }
+
     internal void Validate(bool requirePsk = true)
     {
         if (Psk is null || (requirePsk ? Psk.Length != 32 : Psk.Length is not (0 or 32)))
@@ -65,6 +75,10 @@ public sealed record TransportOptions
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));
         if (MaxSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxSessions));
         if (MaxDeclaredPrefixesPerClient < 1 || MaxDeclaredPrefixesPerClient > 8) throw new ArgumentOutOfRangeException(nameof(MaxDeclaredPrefixesPerClient));
+        if (StreamDatagramEnabled && !StreamLaneEnabled)
+            throw new ArgumentException("StreamDatagramEnabled requires StreamLaneEnabled (CapDatagram is only meaningful with CapStream)", nameof(StreamDatagramEnabled));
+        if (StreamCap310Enabled && !StreamLaneEnabled)
+            throw new ArgumentException("StreamCap310Enabled requires StreamLaneEnabled (Cap310 is only meaningful with CapStream)", nameof(StreamCap310Enabled));
         if (InnerPrefixes is null) throw new ArgumentException("InnerPrefixes must not be null", nameof(InnerPrefixes));
         foreach (InnerPrefix prefix in InnerPrefixes)
         {

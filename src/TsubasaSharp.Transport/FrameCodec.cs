@@ -12,6 +12,10 @@ internal static class FrameTypes
     public const byte FecRepair = 0x08;
     public const byte Nack = 0x0D;
     public const byte Kem = 0x0E;
+    /// <summary>Latest upstream outer STREAM frame: type | length u16 | token u32 | stream-layer packet.</summary>
+    public const byte Stream = 0x0F;
+    /// <summary>Cap312 short STREAM frame: type | token low byte | stream-layer packet.</summary>
+    public const byte ShortStream = 0x13;
     public const byte ShortData = 0x14;
     public const byte ShortFecData = 0x15;
     public const byte ShortFecRepair = 0x16;
@@ -30,6 +34,8 @@ internal static class FrameTypes
     public const int KemHeaderSize = 9;
     public const int NackHeaderSize = 2;
     public const int NackEntrySize = 7;
+    public const int StreamHeaderSize = 7;
+    public const int ShortStreamHeaderSize = 2;
 }
 
 internal enum FrameKind
@@ -43,6 +49,7 @@ internal enum FrameKind
     FecRepair,
     Nack,
     Kem,
+    Stream,
 }
 
 internal readonly record struct NackEntry(uint Generation, ushort Have, byte Try);
@@ -58,6 +65,7 @@ internal sealed class ParsedFrame
     public uint Offset;
     public uint Total;
     public byte[] Data = [];
+    public uint StreamToken;
     public uint FecGeneration;
     public int FecIndex;
     public ushort FecK;
@@ -222,6 +230,27 @@ internal static class FrameCodec
 
     public static byte[] BuildNone() => new[] { FrameTypes.None };
 
+    /// <summary>Builds an outer latest STREAM frame carrying one opaque upstream stream-layer packet.</summary>
+    public static byte[] BuildStream(uint token, ReadOnlySpan<byte> packet, bool shortForm)
+    {
+        if (token == 0) throw new ArgumentOutOfRangeException(nameof(token), "STREAM tokens are non-zero");
+        if (shortForm)
+        {
+            var frame = new byte[FrameTypes.ShortStreamHeaderSize + packet.Length];
+            frame[0] = FrameTypes.ShortStream;
+            frame[1] = (byte)token;
+            packet.CopyTo(frame.AsSpan(FrameTypes.ShortStreamHeaderSize));
+            return frame;
+        }
+        if (packet.Length > ushort.MaxValue) throw new ArgumentException("STREAM packet is too large for a long frame", nameof(packet));
+        var longFrame = new byte[FrameTypes.StreamHeaderSize + packet.Length];
+        longFrame[0] = FrameTypes.Stream;
+        BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(1), (ushort)packet.Length);
+        BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(3), token);
+        packet.CopyTo(longFrame.AsSpan(FrameTypes.StreamHeaderSize));
+        return longFrame;
+    }
+
     public static byte[] BuildPaddedKem(byte kind, byte n, byte idx, uint seed, ReadOnlySpan<byte> data, int padTo)
     {
         if (data.Length > 255) throw new ArgumentException("KEM data too long");
@@ -326,6 +355,28 @@ internal static class FrameCodec
                 }
                 result.Kind = FrameKind.Nack;
                 result.Nacks = entries;
+                break;
+            }
+            case FrameTypes.Stream:
+            {
+                // Upstream frame.Parse accepts trailing padding after the declared STREAM body.
+                if (body.Length < FrameTypes.StreamHeaderSize) return false;
+                int length = BinaryPrimitives.ReadUInt16BigEndian(body[1..]);
+                if (FrameTypes.StreamHeaderSize + length > body.Length) return false;
+                result.Kind = FrameKind.Stream;
+                result.StreamToken = BinaryPrimitives.ReadUInt32BigEndian(body[3..]);
+                result.Data = body.Slice(FrameTypes.StreamHeaderSize, length).ToArray();
+                break;
+            }
+            case FrameTypes.ShortStream:
+            {
+                // Token low byte is resolved against the last eight tokens this end said.
+                if (!shortAllowed) { result.Kind = FrameKind.Unknown; break; }
+                if (body.Length < FrameTypes.ShortStreamHeaderSize) return false;
+                result.Kind = FrameKind.Stream;
+                result.IsShort = true;
+                result.StreamToken = body[1];
+                result.Data = body[FrameTypes.ShortStreamHeaderSize..].ToArray();
                 break;
             }
             case FrameTypes.ShortData:

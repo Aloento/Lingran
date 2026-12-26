@@ -88,6 +88,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     /// <summary>Raised on a carrier thread with each validated, in-order raw-IP app datagram.</summary>
     public event Action<RawIpDatagram>? DatagramReceived;
+    /// <summary>Raised with each ordered non-IP DATA/FRAG payload when its application framing is not raw IPv4/IPv6.</summary>
+    public event Action<TransportPayload>? PayloadReceived;
+    /// <summary>Raised with each authenticated outer STREAM packet, never held for DATA reorder. The token names a stream-layer connection.</summary>
+    public event Action<TransportStreamPacket>? StreamPacketReceived;
     /// <summary>Raised when a path carrier closes (null is a graceful local close); remaining paths keep the session.</summary>
     public event Action<byte, Exception?>? PathClosed;
 
@@ -109,6 +113,44 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public bool IsEstablished
     {
         get { lock (_gate) return _session is { IsEstablished: true, IsClosed: false } && _failure == null; }
+    }
+
+    /// <summary>Latest capabilities agreed with the server for the live session (0 before the handshake response).</summary>
+    public ulong NegotiatedCapabilities
+    {
+        get { lock (_gate) return _session?.NegotiatedCapabilities ?? 0; }
+    }
+
+    public bool SupportsStream
+    {
+        get { lock (_gate) return _session?.SupportsStream == true; }
+    }
+
+    public bool SupportsStreamDatagrams
+    {
+        get { lock (_gate) return _session?.SupportsStreamDatagrams == true; }
+    }
+
+    public bool SupportsCap310
+    {
+        get { lock (_gate) return _session?.SupportsCap310 == true; }
+    }
+
+    /// <summary>Path ids whose local carrier is enabled and which peer reports/probes have not marked dead.</summary>
+    public IReadOnlyList<byte> GetActivePaths()
+    {
+        lock (_gate) return _session?.GetActivePaths() ?? Array.Empty<byte>();
+    }
+
+    /// <summary>Largest single stream-layer packet for this token at this instant (changes as fields and token familiarity change).</summary>
+    public int GetMaxStreamPayload(uint token)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            return _session.MaxStreamPayload(token);
+        }
     }
 
     public string? LastError
@@ -190,6 +232,47 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null) throw new InvalidOperationException("client is not started");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendRawIp(rawIp.ToArray(), DateTime.UtcNow);
+            CheckSessionFaultLocked(_session);
+            DispatchWiresLocked(wires);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends one opaque app payload on the forced active path as DATA/FRAG, with outer FEC/HARQ/reorder.
+    /// A payload that parses as raw IPv4/IPv6 is delivered at the peer as DatagramReceived; other bytes arrive as PayloadReceived.
+    /// </summary>
+    public Task SendPayloadAsync(ReadOnlyMemory<byte> payload, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendPayload(payload.ToArray(), path, DateTime.UtcNow);
+            CheckSessionFaultLocked(_session);
+            DispatchWiresLocked(wires);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends one opaque upstream stream-layer packet in an outer latest STREAM frame on the forced active path.
+    /// STREAM is single-datagram, bypasses outer FEC and application reorder, and requires negotiated CapStream.
+    /// The token is a non-zero StreamConnection token: the first use is long, later ones become short once the peer has said it.
+    /// </summary>
+    public Task SendStreamPacketAsync(uint token, ReadOnlyMemory<byte> streamPacket, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
             CheckSessionFaultLocked(_session);
             DispatchWiresLocked(wires);
         }
@@ -292,6 +375,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
     {
         byte[] datagram = wire.ToArray();
         List<RawIpDatagram>? ready = null;
+        List<TransportPayload>? payloads = null;
+        List<TransportStreamPacket>? streams = null;
         bool becameEstablished = false;
         lock (_gate)
         {
@@ -310,6 +395,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 DispatchWiresLocked(session.HandleDatagram(datagram, now));
                 CheckSessionFaultLocked(session);
                 ready = session.TakeReady();
+                payloads = session.TakeReadyPayloads();
+                streams = session.TakeReadyStreamPackets();
                 if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
                 {
                     Interlocked.Exchange(ref _handshakesCompleted, 1);
@@ -319,6 +406,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         }
         if (becameEstablished) _established.TrySetResult();
         RaiseReady(ready);
+        RaisePayloads(payloads);
+        RaiseStreams(streams);
     }
 
     private void OnCarrierClosed(byte path, Exception? error)
@@ -382,7 +471,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void SendHelloLocked(DateTime now)
     {
         long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        byte[] hello = HandshakeCodec.BuildInit(_options.Psk, _clientPublic!, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.Offered);
+        byte[] hello = HandshakeCodec.BuildInit(_options.Psk, _clientPublic!, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
         if (_primaryPath == null) throw new InvalidOperationException("primary carrier path is not attached");
         _primaryPath.Enqueue(hello);
         _lastHelloAt = now;
@@ -435,7 +524,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         if (rtt < TimeSpan.FromMilliseconds(1)) rtt = TimeSpan.FromMilliseconds(100);
         if (rtt > TimeSpan.FromSeconds(2)) rtt = TimeSpan.FromSeconds(2);
         var session = new LatestSession(_options.Psk, isClient: true, message.SessionId, _clientPublic!, message.Ephemeral, shared,
-            LatestCapabilities.Offered, message.Capabilities, _options, now, rtt);
+            LatestCapabilities.OfferedBy(_options), message.Capabilities, _options, now, rtt);
         _session = session;
         DispatchWiresLocked(session.Begin(now));
     }
@@ -443,6 +532,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void TickOnce()
     {
         List<RawIpDatagram>? ready = null;
+        List<TransportPayload>? payloads = null;
+        List<TransportStreamPacket>? streams = null;
         bool becameEstablished = false;
         lock (_gate)
         {
@@ -463,6 +554,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
             DispatchWiresLocked(session.Tick(now));
             CheckSessionFaultLocked(session);
             ready = session.TakeReady();
+            payloads = session.TakeReadyPayloads();
+            streams = session.TakeReadyStreamPackets();
             if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
             {
                 Interlocked.Exchange(ref _handshakesCompleted, 1);
@@ -471,6 +564,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         }
         if (becameEstablished) _established.TrySetResult();
         RaiseReady(ready);
+        RaisePayloads(payloads);
+        RaiseStreams(streams);
     }
 
     private void OnTickFault(Exception ex)
@@ -486,6 +581,30 @@ public sealed class UdpTransportClient : IAsyncDisposable
         foreach (RawIpDatagram datagram in ready)
         {
             try { handler(datagram); }
+            catch { /* a consumer callback must not kill the receive loop */ }
+        }
+    }
+
+    private void RaisePayloads(List<TransportPayload>? payloads)
+    {
+        if (payloads == null || payloads.Count == 0) return;
+        Action<TransportPayload>? handler = PayloadReceived;
+        if (handler == null) return;
+        foreach (TransportPayload payload in payloads)
+        {
+            try { handler(payload); }
+            catch { /* a consumer callback must not kill the receive loop */ }
+        }
+    }
+
+    private void RaiseStreams(List<TransportStreamPacket>? streams)
+    {
+        if (streams == null || streams.Count == 0) return;
+        Action<TransportStreamPacket>? handler = StreamPacketReceived;
+        if (handler == null) return;
+        foreach (TransportStreamPacket packet in streams)
+        {
+            try { handler(packet); }
             catch { /* a consumer callback must not kill the receive loop */ }
         }
     }

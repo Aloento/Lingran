@@ -11,9 +11,28 @@ public static class LatestCapabilities
 {
     public const byte Version = 2;
     public const ulong CapPq = 1UL << 0;
+    /// <summary>Opaque upstream stream-layer packets in outer STREAM frames (long 0x0F, Cap312 short 0x13).</summary>
+    public const ulong CapStream = 1UL << 3;
+    /// <summary>With CapStream: the stream layer may open UDP datagram connections (bit carried opaquely here).</summary>
+    public const ulong CapDatagram = 1UL << 4;
+    /// <summary>With CapStream: upstream Cap310 is the pair of bits 7 and 8.</summary>
+    public const ulong Cap310 = (1UL << 7) | (1UL << 8);
     public const ulong Cap312 = 1UL << 15;
+    /// <summary>Baseline latest capabilities offered by a raw-IP-only session.</summary>
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
+    /// <summary>All latest capabilities this transport knows how to carry.</summary>
+    public const ulong Supported = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
+
+    internal static ulong OfferedBy(TransportOptions options)
+    {
+        ulong offered = Offered;
+        if (!options.StreamLaneEnabled) return offered;
+        offered |= CapStream;
+        if (options.StreamDatagramEnabled) offered |= CapDatagram;
+        if (options.StreamCap310Enabled) offered |= Cap310;
+        return offered;
+    }
 }
 
 /// <summary>A validated raw IPv4/IPv6 datagram with the addresses in its IP header.</summary>
@@ -81,6 +100,10 @@ internal sealed class LatestSession : IDisposable
     private readonly TimeSpan _rtt;
     private readonly Counters _counters = new();
     private readonly List<RawIpDatagram> _ready = new();
+    private readonly List<TransportPayload> _readyPayloads = new();
+    private readonly List<TransportStreamPacket> _readyStreams = new();
+    private readonly StreamTokens _said = new();
+    private readonly StreamTokens _heard = new();
     private readonly SessionPaths _paths = new();
     private readonly Dictionary<byte, Declaration> _declarations = new();
     private readonly Dictionary<byte, ushort> _appliedVersions = new();
@@ -117,11 +140,12 @@ internal sealed class LatestSession : IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate(requirePsk: false);
-        if ((localCapabilities & ~LatestCapabilities.Offered) != 0)
-            throw new ArgumentException("local capabilities may only be CapPq and Cap312", nameof(localCapabilities));
+        if ((localCapabilities & ~LatestCapabilities.Supported) != 0)
+            throw new ArgumentException("local capabilities contain bits outside the supported latest protocol", nameof(localCapabilities));
         ulong shared = localCapabilities & peerCapabilities;
         if ((shared & LatestCapabilities.Required) != LatestCapabilities.Required)
             throw new InvalidOperationException("peer does not offer the required latest capabilities (CapPq and Cap312)");
+        NegotiatedCapabilities = shared;
         _options = options;
         _credentialAllowedPrefixes = credentialAllowedPrefixes;
         _addressReserved = addressReserved;
@@ -145,6 +169,11 @@ internal sealed class LatestSession : IDisposable
     }
 
     public uint SessionId => _layer.SessionId;
+    /// <summary>Capabilities agreed by both ends for this session.</summary>
+    public ulong NegotiatedCapabilities { get; }
+    public bool SupportsStream => (NegotiatedCapabilities & LatestCapabilities.CapStream) != 0;
+    public bool SupportsStreamDatagrams => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.CapDatagram) != 0;
+    public bool SupportsCap310 => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.Cap310) == LatestCapabilities.Cap310;
     public bool IsClient => _isClient;
     public bool IsEstablished => _pq.Done;
     public bool IsClosed => _closed;
@@ -161,6 +190,18 @@ internal sealed class LatestSession : IDisposable
 
     /// <summary>Stops sending or probing a path after its local carrier closed. Other paths keep the session alive.</summary>
     public bool DisablePath(byte path) => _paths.Disable(path);
+
+    /// <summary>A path is active when its carrier is enabled locally and peer reports/probes have not marked it dead.</summary>
+    public bool IsActivePath(byte path) => path < PacketLayer.MaxPaths && _paths.IsEnabled(path) && !_paths[path].Dead;
+
+    /// <summary>Snapshot of path ids in 0..15 currently usable for forced-path sends.</summary>
+    public byte[] GetActivePaths()
+    {
+        var active = new List<byte>();
+        for (byte path = 0; path < PacketLayer.MaxPaths; path++)
+            if (IsActivePath(path)) active.Add(path);
+        return active.ToArray();
+    }
 
     private IReadOnlyList<InnerPrefix> ConcatPeerPrefixes()
     {
@@ -258,7 +299,7 @@ internal sealed class LatestSession : IDisposable
             if (!RawIp.TryParse(rawIp, out _, out _)) throw new ArgumentException("payload is not a valid raw IPv4/IPv6 datagram", nameof(rawIp));
             if (rawIp.Length > ushort.MaxValue) throw new ArgumentException("raw IP datagram exceeds 65535 bytes", nameof(rawIp));
             if (!_options.IPv6Enabled && (rawIp[0] >> 4) == 6) throw new NotSupportedException("IPv6 inner packets are disabled by TransportOptions.IPv6Enabled");
-            SendRawIpCore(rawIp, now);
+            SendAppCore(rawIp, now, -1);
             return sink;
         }
         finally
@@ -268,7 +309,79 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
-    private void SendRawIpCore(byte[] rawIp, DateTime now)
+    /// <summary>Sends one opaque non-IP payload on the forced active path using DATA/FRAG, FEC, HARQ and reorder.</summary>
+    public List<byte[]> SendPayload(byte[] payload, byte path, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var sink = new List<byte[]>();
+        _sink = sink;
+        try
+        {
+            EnsureEstablishedForSend();
+            if (payload.Length > ushort.MaxValue) throw new ArgumentException("payload exceeds 65535 bytes", nameof(payload));
+            EnsureActivePath(path);
+            SendAppCore(payload, now, path);
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            SyncDeferredCounters();
+        }
+    }
+
+    /// <summary>Largest opaque stream-layer packet this token can put in one STREAM datagram right now (short form only after the peer has said the token).</summary>
+    public int MaxStreamPayload(uint token)
+    {
+        EnsureEstablishedForSend();
+        if (!SupportsStream) throw new NotSupportedException("CapStream was not negotiated by both endpoints");
+        if (token == 0) throw new ArgumentOutOfRangeException(nameof(token), "STREAM tokens are non-zero");
+        int header = _layer.ShortHeaders && _heard.Contains(token) ? FrameTypes.ShortStreamHeaderSize : FrameTypes.StreamHeaderSize;
+        int budget = _options.MaxWireDatagram - _layer.CurrentOverhead - PendingFieldsSize() - header;
+        return Math.Max(0, budget);
+    }
+
+    /// <summary>Sends one opaque upstream stream-layer packet as an outer STREAM frame on the forced active path. Bypasses outer FEC and app reorder like upstream.</summary>
+    public List<byte[]> SendStreamPacket(uint token, byte[] packet, byte path, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+        var sink = new List<byte[]>();
+        _sink = sink;
+        try
+        {
+            EnsureEstablishedForSend();
+            if (!SupportsStream) throw new NotSupportedException("CapStream was not negotiated by both endpoints");
+            if (token == 0) throw new ArgumentOutOfRangeException(nameof(token), "STREAM tokens are non-zero");
+            EnsureActivePath(path);
+            int max = MaxStreamPayload(token);
+            if (packet.Length > max)
+                throw new ArgumentException("stream-layer packet of " + packet.Length + " bytes does not fit one latest datagram (maximum " + max + ")", nameof(packet));
+            bool shortForm = _layer.ShortHeaders && _heard.Contains(token);
+            byte[] frame = FrameCodec.BuildStream(token, packet, shortForm);
+            _said.Add(token);
+            Counters.Inc(ref _counters.StreamFramesSent);
+            SendPhase1Frame(frame, now, path);
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            SyncDeferredCounters();
+        }
+    }
+
+    private void EnsureEstablishedForSend()
+    {
+        if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
+        if (!_pq.Done) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
+    }
+
+    private void EnsureActivePath(byte path)
+    {
+        if (!IsActivePath(path)) throw new InvalidOperationException("latest session path " + path + " is not active");
+    }
+
+    private void SendAppCore(byte[] data, DateTime now, int path)
     {
         int pending = PendingFieldsSize();
         int outer = _layer.CurrentOverhead;
@@ -283,42 +396,42 @@ internal sealed class LatestSession : IDisposable
         if (fragBudget < 1) fragBudget = _options.MaxWireDatagram - outer - fecOverhead - FrameTypes.FragHeaderSize;
         if (dataBudget < 1 || fragBudget < 1) throw new InvalidOperationException("MaxWireDatagram is too small for latest frame headers");
         uint seq = _nextSeq++;
-        if (rawIp.Length <= dataBudget)
+        if (data.Length <= dataBudget)
         {
             if (fec)
             {
-                byte[] inner = FrameCodec.BuildData(seq, rawIp, shortForm: shortHeaders);
+                byte[] inner = FrameCodec.BuildData(seq, data, shortForm: shortHeaders);
                 Counters.Inc(ref _counters.DataFramesSent);
-                SendDataBearing(inner, now);
+                SendDataBearing(inner, now, path);
             }
             else
             {
-                byte[] frame = FrameCodec.BuildData(seq, rawIp, shortForm: true);
+                byte[] frame = FrameCodec.BuildData(seq, data, shortForm: true);
                 Counters.Inc(ref _counters.DataFramesSent);
-                SendPhase1Frame(frame, now);
+                SendPhase1Frame(frame, now, path);
             }
             return;
         }
         ushort messageId = _nextMsgId++;
         int offset = 0;
-        int total = rawIp.Length;
+        int total = data.Length;
         while (offset < total)
         {
             int length = Math.Min(fragBudget, total - offset);
-            byte[] inner = FrameCodec.BuildFrag(messageId, seq, offset, total, rawIp.AsSpan(offset, length));
+            byte[] inner = FrameCodec.BuildFrag(messageId, seq, offset, total, data.AsSpan(offset, length));
             Counters.Inc(ref _counters.FragFramesSent);
-            if (fec) SendDataBearing(inner, now);
-            else SendPhase1Frame(inner, now);
+            if (fec) SendDataBearing(inner, now, path);
+            else SendPhase1Frame(inner, now, path);
             offset += length;
         }
     }
 
-    private void SendDataBearing(byte[] innerLongFrame, DateTime now)
+    private void SendDataBearing(byte[] innerLongFrame, DateTime now, int path = -1)
     {
         FecSender? sender = _fecSender;
         if (sender == null)
         {
-            SendPhase1Frame(innerLongFrame, now);
+            SendPhase1Frame(innerLongFrame, now, path);
             return;
         }
         int before = sender.NextGeneration;
@@ -326,25 +439,25 @@ internal sealed class LatestSession : IDisposable
         if (plain)
         {
             // The peer said its path earned Rest: a little traffic goes as plain DATA.
-            SendPhase1Frame(innerLongFrame, now);
+            SendPhase1Frame(innerLongFrame, now, path);
             return;
         }
         int sealedCount = sender.NextGeneration - before;
         if (sealedCount > 0) Counters.Add(ref _counters.FecFlushes, sealedCount);
         byte[] frame = FrameCodec.BuildFecData(generation, index, innerLongFrame, shortForm: _layer.ShortHeaders);
         Counters.Inc(ref _counters.FecSourcesSent);
-        SendPhase1Frame(frame, now);
-        SendRepairs(repairs, now);
+        SendPhase1Frame(frame, now, path);
+        SendRepairs(repairs, now, path);
     }
 
-    private void SendRepairs(List<FecRepairItem> items, DateTime now)
+    private void SendRepairs(List<FecRepairItem> items, DateTime now, int path = -1)
     {
         foreach (FecRepairItem item in items)
         {
             bool shortForm = _layer.ShortHeaders && item.Ordinal >= 0 && item.Ordinal <= 255;
             byte[] frame = FrameCodec.BuildFecRepair(item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm);
             Counters.Inc(ref _counters.FecRepairsSent);
-            SendPhase1Frame(frame, now);
+            SendPhase1Frame(frame, now, path);
         }
     }
 
@@ -426,6 +539,22 @@ internal sealed class LatestSession : IDisposable
         return result;
     }
 
+    /// <summary>Removes and returns ordered non-IP DATA/FRAG payloads ready for opaque-lane consumers.</summary>
+    public List<TransportPayload> TakeReadyPayloads()
+    {
+        var result = new List<TransportPayload>(_readyPayloads);
+        _readyPayloads.Clear();
+        return result;
+    }
+
+    /// <summary>Removes and returns outer STREAM packets in arrival order (never held behind DATA reorder).</summary>
+    public List<TransportStreamPacket> TakeReadyStreamPackets()
+    {
+        var result = new List<TransportStreamPacket>(_readyStreams);
+        _readyStreams.Clear();
+        return result;
+    }
+
     public TransportCounters Statistics()
     {
         SyncDeferredCounters();
@@ -480,6 +609,8 @@ internal sealed class LatestSession : IDisposable
         _closed = true;
         _layer.Dispose();
         _ready.Clear();
+        _readyPayloads.Clear();
+        _readyStreams.Clear();
         _fragments.Clear();
     }
 
@@ -674,26 +805,29 @@ internal sealed class LatestSession : IDisposable
         {
             case FrameKind.Data:
                 Counters.Inc(ref _counters.DataFramesReceived);
-                DeliverApp(frame.Seq, frame.Data, now);
+                DeliverApp(frame.Seq, frame.Data, now, path);
                 break;
             case FrameKind.Frag:
                 Counters.Inc(ref _counters.FragFramesReceived);
                 if (_fragments.TryPush(frame, out byte[]? message) && message != null)
                 {
                     Counters.Inc(ref _counters.FragsReassembled);
-                    DeliverApp(frame.Seq, message, now);
+                    DeliverApp(frame.Seq, message, now, path);
                 }
                 break;
             case FrameKind.FecData:
                 Counters.Inc(ref _counters.FecSourcesReceived);
                 NoteFecAnchor(frame.FecGeneration);
-                if (_fecReceiver != null) _fecReceiver.HandleSource(frame.FecGeneration, frame.FecIndex, frame.Data, now, inner => RouteInner(inner, now));
-                else RouteInner(frame.Data, now);
+                if (_fecReceiver != null) _fecReceiver.HandleSource(frame.FecGeneration, frame.FecIndex, frame.Data, now, inner => RouteInner(inner, now, path));
+                else RouteInner(frame.Data, now, path);
                 break;
             case FrameKind.FecRepair:
                 Counters.Inc(ref _counters.FecRepairsReceived);
                 NoteFecAnchor(frame.FecGeneration);
-                _fecReceiver?.HandleRepair(frame.FecGeneration, frame.FecK, frame.FecE, frame.FecSeed, frame.Coded, now, inner => RouteInner(inner, now));
+                _fecReceiver?.HandleRepair(frame.FecGeneration, frame.FecK, frame.FecE, frame.FecSeed, frame.Coded, now, inner => RouteInner(inner, now, path));
+                break;
+            case FrameKind.Stream:
+                HandleStreamFrame(frame, path);
                 break;
             case FrameKind.Nack:
                 Counters.Inc(ref _counters.NacksReceived);
@@ -716,7 +850,30 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
-    private void RouteInner(byte[] inner, DateTime now)
+    private void HandleStreamFrame(ParsedFrame frame, byte path)
+    {
+        if (!SupportsStream)
+        {
+            Counters.Inc(ref _counters.MalformedFrames);
+            return;
+        }
+        uint token = frame.StreamToken;
+        if (frame.IsShort && !_said.TryEnding((byte)token, out token))
+        {
+            Counters.Inc(ref _counters.MalformedFrames);
+            return;
+        }
+        if (token == 0)
+        {
+            Counters.Inc(ref _counters.MalformedFrames);
+            return;
+        }
+        _heard.Add(token);
+        Counters.Inc(ref _counters.StreamFramesReceived);
+        _readyStreams.Add(new TransportStreamPacket(path, token, frame.Data, frame.IsShort));
+    }
+
+    private void RouteInner(byte[] inner, DateTime now, byte path)
     {
         if (!FrameCodec.TryParse(inner, wantsReport: false, shortAllowed: _layer.ShortHeaders, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame) || frame == null)
         {
@@ -727,14 +884,14 @@ internal sealed class LatestSession : IDisposable
         {
             case FrameKind.Data:
                 Counters.Inc(ref _counters.DataFramesReceived);
-                DeliverApp(frame.Seq, frame.Data, now);
+                DeliverApp(frame.Seq, frame.Data, now, path);
                 break;
             case FrameKind.Frag:
                 Counters.Inc(ref _counters.FragFramesReceived);
                 if (_fragments.TryPush(frame, out byte[]? message) && message != null)
                 {
                     Counters.Inc(ref _counters.FragsReassembled);
-                    DeliverApp(frame.Seq, message, now);
+                    DeliverApp(frame.Seq, message, now, path);
                 }
                 break;
         }
@@ -777,24 +934,26 @@ internal sealed class LatestSession : IDisposable
         _lastFieldsSent = now;
     }
 
-    private void DeliverApp(uint seq, byte[] payload, DateTime now)
+    private void DeliverApp(uint seq, byte[] payload, DateTime now, byte path)
     {
         int delta = unchecked((int)(seq + 1 - _peerSent));
         if (delta > 0) _peerSent = unchecked(_peerSent + (uint)delta);
-        if (_reorder != null) _reorder.Push(seq, payload, now - _epoch, EmitAfterReorder);
-        else EmitAfterReorder(payload);
+        if (_reorder != null) _reorder.Push(seq, payload, path, now - _epoch, EmitAfterReorder);
+        else EmitAfterReorder(payload, path);
     }
 
-    private void EmitAfterReorder(byte[] payload)
+    private void EmitAfterReorder(byte[] payload, byte path)
     {
+        if (!RawIp.TryParse(payload, out IPAddress source, out IPAddress destination))
+        {
+            // DATA/FRAG can carry opaque app datagrams. Valid raw IPv4/IPv6 keeps the RawIpDatagram
+            // lane and policy; anything else is an ordered opaque payload with no source-address rule.
+            _readyPayloads.Add(new TransportPayload(path, payload));
+            return;
+        }
         if (_rawIpDisabled)
         {
             Counters.Inc(ref _counters.PolicyDropped);
-            return;
-        }
-        if (!RawIp.TryParse(payload, out IPAddress source, out IPAddress destination))
-        {
-            Counters.Inc(ref _counters.MalformedFrames);
             return;
         }
         if (!_options.IPv6Enabled && destination.AddressFamily == AddressFamily.InterNetworkV6)
