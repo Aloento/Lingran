@@ -300,6 +300,20 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier
                     }
                     if (payload is null)
                     {
+                        if (pending.Count > 0)
+                        {
+                            // The wire can reach EOF before any subscriber attaches. Early datagrams
+                            // must still be delivered in order before Closed; wait for a subscriber
+                            // (or local disposal) instead of discarding the buffered packets.
+                            Task subscriberReady;
+                            lock (_gate)
+                            {
+                                if (!_open) break;
+                                subscriberReady = _subscriberReady.Task;
+                            }
+                            await subscriberReady.ConfigureAwait(false);
+                            continue;
+                        }
                         RequestClose(null);
                         break;
                     }

@@ -237,6 +237,9 @@ public sealed class FakeTcpDatagramCarrierTests
         wire.Push(new byte[] { 2 });
         wire.Complete();
         FakeTcpDatagramCarrier carrier = new(wire);
+        // Let the receive pump observe both queued datagrams and the wire EOF before any
+        // subscriber exists; graceful closure must wait until those early datagrams drain.
+        await Task.Delay(TimeSpan.FromMilliseconds(80));
         List<byte> delivered = new();
         TaskCompletionSource<bool> closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Exception? error = new InvalidOperationException("not called");
