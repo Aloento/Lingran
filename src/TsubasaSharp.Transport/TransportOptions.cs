@@ -43,11 +43,15 @@ public sealed record TransportOptions
     public bool RequireDeclaredSource { get; init; } = true;
     /// <summary>Server: deliver a packet addressed to the inner address of another client to that client instead of the app gateway.</summary>
     public bool ClientToClient { get; init; }
+    /// <summary>Server: maximum concurrent sessions; 0 means no transport-level limit. At the limit new authenticated handshakes get a v2 refusal and existing sessions keep running.</summary>
+    public int MaxSessions { get; init; }
+    /// <summary>Local policy gate for IPv6 inner packets and declarations. No wire capability or field is added; false rejects IPv6 sends, declarations and deliveries.</summary>
+    public bool IPv6Enabled { get; init; } = true;
     public int MaxDeclaredPrefixesPerClient { get; init; } = 8;
 
-    internal void Validate()
+    internal void Validate(bool requirePsk = true)
     {
-        if (Psk is null || Psk.Length != 32)
+        if (Psk is null || (requirePsk ? Psk.Length != 32 : Psk.Length is not (0 or 32)))
             throw new ArgumentException("PSK must be exactly 32 bytes (use PasswordKeyDerivation.DerivePsk)", nameof(Psk));
         if (FecGeneration < 1 || FecGeneration > 256) throw new ArgumentOutOfRangeException(nameof(FecGeneration));
         if (FecRepairs < 0 || FecRepairs > 64) throw new ArgumentOutOfRangeException(nameof(FecRepairs));
@@ -59,6 +63,7 @@ public sealed record TransportOptions
         if (KeepaliveInterval < TimeSpan.FromMilliseconds(10)) throw new ArgumentOutOfRangeException(nameof(KeepaliveInterval));
         if (ConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));
+        if (MaxSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxSessions));
         if (MaxDeclaredPrefixesPerClient < 1 || MaxDeclaredPrefixesPerClient > 8) throw new ArgumentOutOfRangeException(nameof(MaxDeclaredPrefixesPerClient));
         if (InnerPrefixes is null) throw new ArgumentException("InnerPrefixes must not be null", nameof(InnerPrefixes));
         foreach (InnerPrefix prefix in InnerPrefixes)
