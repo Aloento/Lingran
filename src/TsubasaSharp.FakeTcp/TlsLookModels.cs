@@ -44,11 +44,31 @@ public sealed record TlsLookClientOptions
     public byte MaxVersion { get; init; } = ProtocolV2.Version;
     /// <summary>Open a further path instead of creating a session.</summary>
     public TlsLookPathJoin? Path { get; init; }
-    /// <summary>Length of a synthetic offered ticket; null omits pre_shared_key and asks for a first visit answer.</summary>
-    public int? TicketLength { get; init; } = 6;
+    /// <summary>Offer a returning-browser session ticket, sized by the site name.</summary>
+    public bool Returns { get; init; }
     /// <summary>Total ECH payload length, including the 12-byte nonce. Upstream accepts 144, 176, 208 or 240.</summary>
     public int EchPayloadLength { get; init; } = 176;
     public TimeProvider? TimeProvider { get; init; }
+}
+
+/// <summary>Returning-browser TLS ticket sizes derived from the asked site name.</summary>
+public static class TlsLookTickets
+{
+    private static readonly string[] GoogleSuffixes =
+    [
+        "google.com", "googleapis.com", "gstatic.com", "youtube.com", "ytimg.com",
+    ];
+
+    /// <summary>Ticket bytes offered in a TLS ClientHello for this site name.</summary>
+    public static int GivenBeforeTicketLength(string serverName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(serverName);
+        string name = serverName.ToLowerInvariant();
+        foreach (string suffix in GoogleSuffixes)
+            if (name == suffix || name.EndsWith("." + suffix, StringComparison.Ordinal))
+                return 393 + System.Text.Encoding.ASCII.GetByteCount(name);
+        return 192;
+    }
 }
 
 /// <summary>Server-side parameters for the TLS 1.3 shaped hybrid handshake.</summary>

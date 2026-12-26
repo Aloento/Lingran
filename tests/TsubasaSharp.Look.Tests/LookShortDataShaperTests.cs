@@ -35,7 +35,8 @@ public sealed class LookShortDataShaperTests
         Assert.Equal(1 + size, fromServer.Length);
         Assert.True(client.TryUnwrap(fromServer, out byte[] clientRead));
         Assert.Equal(inner, clientRead);
-        Assert.False(client.TryPeekSessionId(fromServer, out _));
+        Assert.True(client.TryPeekSessionId(fromServer, out uint clientSid));
+        Assert.Equal(BinaryPrimitives.ReadUInt32BigEndian(inner), clientSid);
     }
 
     [Fact]

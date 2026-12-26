@@ -128,9 +128,11 @@ internal static class TlsLookWire
 
     public static byte[] HandshakeKey(ReadOnlySpan<byte> psk, ReadOnlySpan<byte> label, ReadOnlySpan<byte> transcript)
     {
-        byte[] info = new byte[label.Length + transcript.Length];
-        label.CopyTo(info);
-        transcript.CopyTo(info.AsSpan(label.Length));
+        ReadOnlySpan<byte> prefix = "tsubasa-handshake-v1|"u8;
+        byte[] info = new byte[prefix.Length + label.Length + transcript.Length];
+        prefix.CopyTo(info);
+        label.CopyTo(info.AsSpan(prefix.Length));
+        transcript.CopyTo(info.AsSpan(prefix.Length + label.Length));
         return Expand(psk, info, 32);
     }
 

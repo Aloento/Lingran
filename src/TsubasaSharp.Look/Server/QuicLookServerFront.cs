@@ -32,6 +32,8 @@ public sealed class QuicLookServerAnswer
     public uint SessionId { get; init; }
     public QuicLookHandshakeError Error { get; init; }
     public string? ErrorMessage { get; init; }
+    /// <summary>Session path join carried by the request, or null for a direct handshake.</summary>
+    public QuicLookPathJoin? Path { get; init; }
 }
 
 /// <summary>
@@ -74,6 +76,7 @@ public sealed class QuicLookServerFront : IDisposable
 
     private readonly object _gate = new();
     private readonly Dictionary<FlightKey, Flight> _flights = new();
+    private readonly Dictionary<string, long> _issuedScids = new(StringComparer.Ordinal);
     private readonly byte[] _psk;
     private readonly LookFirstFlightShape _shape;
     private readonly ILookRandom _random;
@@ -87,14 +90,15 @@ public sealed class QuicLookServerFront : IDisposable
         ulong advertisedCapabilities,
         ILookRandom? random = null,
         TimeProvider? timeProvider = null,
-        LookFirstFlightShape? flightShape = null)
+        LookFirstFlightShape? flightShape = null,
+        Func<uint, bool>? here = null)
     {
         QuicLookCrypto.RequirePsk(psk);
         _psk = psk.ToArray();
         _random = random ?? SystemLookRandom.Shared;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _shape = flightShape ?? QuicLookServerShapes.Default;
-        _handshake = new QuicLookServerHandshake(_psk, advertisedCapabilities, _random);
+        _handshake = new QuicLookServerHandshake(_psk, advertisedCapabilities, _random, here: here);
         _flightBuilder = new LookServerFlightBuilder(_random);
         ValidateShape();
     }
@@ -115,6 +119,18 @@ public sealed class QuicLookServerFront : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             PruneLocked(nowMs);
+            if ((datagram[0] & 0x80) != 0 && TryReadLongHeaderCids(datagram, out byte[] headerDcid, out _)
+                && headerDcid.Length == ServerConnectionIdLength
+                && _issuedScids.TryGetValue(Convert.ToHexString(headerDcid), out long issuedAt)
+                && nowMs - issuedAt <= RememberMilliseconds)
+                return Incomplete();
+            if (QuicLookDataShaper.IsEarly(datagram) && datagram.Length >= 6 + ServerConnectionIdLength)
+            {
+                var earlyKey = new FlightKey(sender, Convert.ToHexString(datagram.Slice(6, ServerConnectionIdLength)));
+                if (_flights.TryGetValue(earlyKey, out Flight? answered) && answered.Answered)
+                    return Incomplete();
+                return SiteOnly(datagram);
+            }
             if ((datagram[0] & 0x80) == 0 || !TryReadFirstInitialDestinationConnectionId(datagram, out byte[] dcid))
                 return SiteOnly(datagram);
             var key = new FlightKey(sender, Convert.ToHexString(dcid));
@@ -209,9 +225,17 @@ public sealed class QuicLookServerFront : IDisposable
 
     private QuicLookServerAnswer? BuildReplyLocked(Flight flight, LookParsedClientHello hello, ushort suite, long nowMs)
     {
+        bool returns = hello.Extensions.ContainsKey(0x0029);
+        LookFirstFlightShape shape = _shape;
+        if (returns)
+        {
+            if (!ReferenceEquals(_shape, QuicLookServerShapes.Default))
+                return null;
+            shape = CreateReturningShape(60 + _random.NextInt(320));
+        }
         int hsHeaderLength = QuicPacketLayout.HandshakeHeaderLength(flight.ClientSourceConnectionId.Length, ServerConnectionIdLength);
         int slotSize = -1;
-        foreach (LookDatagramShape datagram in _shape.Datagrams)
+        foreach (LookDatagramShape datagram in shape.Datagrams)
         {
             foreach (LookPacketShape packet in datagram.Packets)
             {
@@ -234,15 +258,27 @@ public sealed class QuicLookServerFront : IDisposable
             replySealedLength, nowSeconds);
         if (reply.Sealed.Length == 0) return null;
         Session? session = reply.Session;
+        bool accepted = session != null;
+        if (reply.Path != null && session != null)
+        {
+            session.Dispose();
+            session = null;
+        }
         try
         {
             byte[] serverScid = new byte[ServerConnectionIdLength];
-            if (session != null) serverScid = QuicLookDataShaper.DeriveConnectionId(_psk, session.SessionId, 0);
+            if (reply.Path is { } path)
+            {
+                serverScid = path.Back
+                    ? QuicLookDataShaper.DeriveFlowConnectionId(_psk, hello.EphemeralClientPublicKey, path.SessionId, path.Path)
+                    : QuicLookDataShaper.DeriveConnectionId(_psk, path.SessionId, path.Path);
+            }
+            else if (session != null) serverScid = QuicLookDataShaper.DeriveConnectionId(_psk, session.SessionId, 0);
             else _random.Fill(serverScid);
             byte[] serverRandom = new byte[32];
             _random.Fill(serverRandom);
             byte[] keyShare = QuicLookCrypto.Concat(reply.KemCiphertext, reply.ServerEphemeralPublicKey);
-            byte[] serverHello = LookServerHelloBuilder.Build(serverRandom, hello.LegacySessionId, suite, keyShare);
+            byte[] serverHello = LookServerHelloBuilder.Build(serverRandom, hello.LegacySessionId, suite, keyShare, ticket: returns);
             byte[] hp = QuicLookCrypto.DeriveHandshakeProtectionKey(_psk, hello.EphemeralClientPublicKey, reply.ServerEphemeralPublicKey);
             byte[] tailMask = QuicLookCrypto.DeriveTailMask(_psk, hello.EphemeralClientPublicKey);
             byte[] replyBody = new byte[QuicLookCrypto.EchNonceLength + reply.Sealed.Length + QuicLookCrypto.TailLength];
@@ -263,15 +299,18 @@ public sealed class QuicLookServerFront : IDisposable
                 HandshakeProtectionKey = hp,
                 AcknowledgedPacketNumber = flight.LargestClientPacketNumber < 0 ? 0UL : (ulong)flight.LargestClientPacketNumber,
             };
-            LookServerFlightResult built = _flightBuilder.Build(_shape, material, flight.Ledger);
+            LookServerFlightResult built = _flightBuilder.Build(shape, material, flight.Ledger);
             if (!built.ReplySent || built.Datagrams.Count == 0) return null;
             flight.ReplyDatagrams = built.Datagrams.ToArray();
+            if (built.Datagrams.Count > 0 && TryReadLongHeaderCids(built.Datagrams[0], out _, out byte[] firstScid)
+                && firstScid.Length == ServerConnectionIdLength)
+                _issuedScids[Convert.ToHexString(firstScid)] = nowMs;
             flight.SessionId = session?.SessionId ?? 0;
             flight.Answered = true;
             flight.LastReplyMs = nowMs;
             flight.HeldDatagrams.Clear();
             flight.HeldBytes = 0;
-            if (session == null)
+            if (!accepted)
             {
                 return new QuicLookServerAnswer
                 {
@@ -279,6 +318,7 @@ public sealed class QuicLookServerFront : IDisposable
                     Datagrams = flight.ReplyDatagrams,
                     Error = reply.Error,
                     ErrorMessage = reply.Message,
+                    Path = reply.Path,
                 };
             }
             return new QuicLookServerAnswer
@@ -286,7 +326,8 @@ public sealed class QuicLookServerFront : IDisposable
                 Verdict = QuicLookServerVerdict.Replied,
                 Datagrams = flight.ReplyDatagrams,
                 Session = session,
-                SessionId = session.SessionId,
+                SessionId = session?.SessionId ?? 0,
+                Path = reply.Path,
             };
         }
         catch
@@ -348,6 +389,30 @@ public sealed class QuicLookServerFront : IDisposable
 
     private static QuicLookServerAnswer Incomplete() => new() { Verdict = QuicLookServerVerdict.Incomplete };
 
+    private static bool TryReadLongHeaderCids(ReadOnlySpan<byte> datagram, out byte[] dcid, out byte[] scid)
+    {
+        dcid = [];
+        scid = [];
+        if (datagram.Length < 7 || (datagram[0] & 0x80) == 0) return false;
+        int dcidLength = datagram[5];
+        if (dcidLength > 20 || datagram.Length < 6 + dcidLength + 1) return false;
+        dcid = datagram.Slice(6, dcidLength).ToArray();
+        int scidLength = datagram[6 + dcidLength];
+        if (scidLength > 20 || datagram.Length < 7 + dcidLength + scidLength) return false;
+        scid = datagram.Slice(7 + dcidLength, scidLength).ToArray();
+        return true;
+    }
+
+    private static LookFirstFlightShape CreateReturningShape(int otherSize) => new([
+        new LookDatagramShape(1250, [
+            LookPacketShape.Of(QuicPacketClass.Initial, 1250, acknowledges: true, new CryptoRange(0, 0)),
+        ]),
+        new LookDatagramShape(235 + otherSize, [
+            LookPacketShape.Of(QuicPacketClass.Handshake, 235),
+            LookPacketShape.Of(QuicPacketClass.ShortHeader, otherSize),
+        ]),
+    ]);
+
     private static bool TryReadFirstInitialDestinationConnectionId(ReadOnlySpan<byte> datagram, out byte[] dcid)
     {
         dcid = [];
@@ -365,6 +430,8 @@ public sealed class QuicLookServerFront : IDisposable
         foreach (var pair in _flights)
             if (nowMs - pair.Value.LastActivityMs > RememberMilliseconds) expired.Add(pair.Key);
         foreach (FlightKey key in expired) _flights.Remove(key);
+        foreach (string key in _issuedScids.Where(pair => nowMs - pair.Value > RememberMilliseconds).Select(pair => pair.Key).ToArray())
+            _issuedScids.Remove(key);
     }
 
     private long NowMs() => _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();

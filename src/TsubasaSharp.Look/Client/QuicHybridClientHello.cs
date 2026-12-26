@@ -77,6 +77,23 @@ public static class QuicHybridClientHello
         return result;
     }
 
+    private static void WritePsk(ByteBuffer extensions, ReadOnlySpan<byte> ticket)
+    {
+        if (ticket.Length > ushort.MaxValue - 2)
+            throw new ArgumentException("Session ticket is too large.", nameof(ticket));
+        var body = new ByteBuffer(4 + ticket.Length + 8 + 4 + 2 + 1 + 32);
+        body.WriteUInt16((ushort)(2 + 2 + ticket.Length + 4));
+        body.WriteUInt16((ushort)ticket.Length);
+        body.WriteBytes(ticket);
+        body.WriteUInt32(0);
+        body.WriteUInt16(33);
+        body.WriteByte(32);
+        Span<byte> binder = stackalloc byte[32];
+        SHA256.HashData(ticket, binder);
+        body.WriteBytes(binder);
+        WriteExtension(extensions, 0x0029, body.WrittenSpan);
+    }
+
     private static byte[] BuildHybridClientShare()
     {
         var generator = new MLKemKeyPairGenerator();
@@ -109,7 +126,9 @@ public static class QuicHybridClientHello
         ReadOnlySpan<byte> clientRandom,
         ReadOnlySpan<byte> hybridShare,
         ReadOnlySpan<byte> x25519Share,
-        ReadOnlySpan<byte> echExtensionBody)
+        ReadOnlySpan<byte> echExtensionBody,
+        ReadOnlySpan<byte> sessionTicket = default,
+        bool earlyData = false)
     {
         if (!LookSiteRules.TryNormalizeHost(serverName, out string host, out string? error))
             throw new ArgumentException("Invalid SNI server name: " + (error ?? "invalid host"), nameof(serverName));
@@ -148,6 +167,10 @@ public static class QuicHybridClientHello
         WriteAlpn(extensions);
         WriteQuicTransportParameters(extensions);
         WriteExtension(extensions, 0xfe0d, echExtensionBody);
+        if (earlyData && sessionTicket.Length > 0)
+            WriteExtension(extensions, 0x002a, []);
+        if (sessionTicket.Length > 0)
+            WritePsk(extensions, sessionTicket);
 
         hello.WriteUInt16((ushort)extensions.Length);
         hello.WriteBytes(extensions.WrittenSpan);

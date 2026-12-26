@@ -140,7 +140,8 @@ public sealed class LookHandshakeTests
             byte[] serverInner = serverSession.Send(serverPayload);
             byte[] serverWire = serverShaper.Wrap(serverInner);
             Assert.Equal(serverInner.Length + QuicLookDataShaper.ServerOverhead, serverWire.Length);
-            Assert.False(clientShaper.TryPeekSessionId(serverWire, out _));
+            Assert.True(clientShaper.TryPeekSessionId(serverWire, out uint serverPeeked));
+            Assert.Equal(serverSession.SessionId, serverPeeked);
             Assert.True(clientShaper.TryUnwrap(serverWire, out byte[] serverUnwrapped));
             Assert.Equal(serverInner, serverUnwrapped);
             SessionOpenResult serverOpened = clientSession.Open(serverUnwrapped);

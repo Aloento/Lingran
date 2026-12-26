@@ -30,7 +30,7 @@ public sealed class TlsLookHandshakeTests
     {
         byte[] psk = FixedPsk();
         ManualTimeProvider time = new();
-        TlsLookClientHandshake client = new(psk, "example.test", new TlsLookClientOptions { TimeProvider = time });
+        TlsLookClientHandshake client = new(psk, "example.test", new TlsLookClientOptions { TimeProvider = time, Returns = true });
         TlsLookServer server = NewServer(psk, time);
 
         IReadOnlyList<byte[]> hello = client.Hello;
@@ -199,7 +199,7 @@ public sealed class TlsLookHandshakeTests
         Assert.NotNull(result.Answer.Session);
         TlsLookClientResult received = missing.Receive(result.Answer.Segments[0]);
         Assert.Equal(TlsLookClientVerdict.Completed, received.Verdict);
-        Assert.True(missing.Gone);
+        Assert.False(missing.Gone);
         Assert.NotEqual(existingSession, result.Answer.Session!.SessionId);
         Assert.Equal(result.Answer.Session.SessionId, received.Session!.SessionId);
         Assert.NotEqual(existingSession, received.Session!.SessionId);
@@ -209,15 +209,14 @@ public sealed class TlsLookHandshakeTests
         TlsLookClientHandshake present = new(psk, "path.test", new TlsLookClientOptions
         {
             TimeProvider = time,
-            Path = new TlsLookPathJoin(77, 2),
-            TicketLength = null,
+            Path = new TlsLookPathJoin(77, 2, Back: true),
         });
         server = new(new TlsLookServerOptions { PreSharedKeys = [psk], TimeProvider = time, Here = _ => false });
         TlsLookServerResult second = server.AcceptClientHello(WholeHello(present));
-        Assert.Equal(new TlsLookPathJoin(77, 2, false), second.Answer!.Path);
+        Assert.Equal(new TlsLookPathJoin(77, 2, true), second.Answer!.Path);
         TlsLookClientResult presentResult = present.Receive(second.Answer.Segments[0]);
         Assert.Equal(TlsLookClientVerdict.Completed, presentResult.Verdict);
-        Assert.False(present.Gone);
+        Assert.True(present.Gone);
         second.Answer.Session!.Dispose();
         presentResult.Session!.Dispose();
     }
@@ -230,7 +229,6 @@ public sealed class TlsLookHandshakeTests
         TlsLookClientHandshake client = new(psk, "shape.test", new TlsLookClientOptions
         {
             TimeProvider = time,
-            TicketLength = null,
         });
         TlsLookServer server = NewServer(psk, time);
         server.SetFlights("shape.test", [new TlsLookFlight(0x1302, [32, 200, 53])]);
@@ -272,7 +270,7 @@ public sealed class TlsLookHandshakeTests
     {
         byte[] psk = FixedPsk(60);
         ManualTimeProvider time = new();
-        TlsLookClientHandshake client = new(psk, "shape.tls.test", new TlsLookClientOptions { TimeProvider = time });
+        TlsLookClientHandshake client = new(psk, "shape.tls.test", new TlsLookClientOptions { TimeProvider = time, Returns = true });
         byte[] record = WholeHello(client);
         Assert.True(TlsLookWire.TryCutRecord(record, out byte type, out ReadOnlySpan<byte> body, out ReadOnlySpan<byte> trailing));
         Assert.Equal(22, type);
