@@ -127,26 +127,41 @@ internal static class FieldCodec
         return true;
     }
 
-    /// <summary>FEC declaration: version 1, redundancy, loss in Q16, flags. We never set Keep, so a peer applies SetRedundancy.</summary>
+    /// <summary>FEC declaration: version 1, redundancy, no loss yet, HARQ flag.</summary>
     public static byte[] BuildFecValue(int redundancy, bool harq)
     {
+        return BuildFecValue(redundancy, 0, (byte)(harq ? FecFlagHarq : 0), DeclarationVersion);
+    }
+
+    /// <summary>Versioned FEC declaration: redundancy, observed loss in ppm (stored as Q16) and FEC config flags.</summary>
+    public static byte[] BuildFecValue(int redundancy, int lossPpm, byte flags, ushort version = DeclarationVersion)
+    {
         var value = new byte[7];
-        BinaryPrimitives.WriteUInt16BigEndian(value, DeclarationVersion);
-        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(2), (ushort)redundancy);
-        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(4), 0);
-        value[6] = (byte)(harq ? FecFlagHarq : 0);
+        BinaryPrimitives.WriteUInt16BigEndian(value, version);
+        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(2), (ushort)Math.Clamp(redundancy, 0, ushort.MaxValue));
+        BinaryPrimitives.WriteUInt16BigEndian(value.AsSpan(4), LossPpmToQ16(lossPpm));
+        value[6] = flags;
         return value;
     }
+
+    public static ushort LossPpmToQ16(int ppm)
+    {
+        if (ppm <= 0) return 0;
+        if (ppm >= 1_000_000) return 0xFFFF;
+        return (ushort)(((long)ppm * 0xFFFF + 500_000) / 1_000_000);
+    }
+
+    public static int Q16ToLossPpm(ushort value) => (int)(((long)value * 1_000_000 + 0x7FFF) / 0xFFFF);
 
     public static bool TryParseFec(ReadOnlySpan<byte> value, out int redundancy, out int lossPpm, out byte flags)
     {
         redundancy = 0;
         lossPpm = 0;
         flags = 0;
-        if (!TryGetVersioned(value, out ushort version, out ReadOnlySpan<byte> body) || version != DeclarationVersion) return false;
+        if (!TryGetVersioned(value, out ushort version, out ReadOnlySpan<byte> body) || version == 0) return false;
         if (body.Length < 5) return false;
         redundancy = BinaryPrimitives.ReadUInt16BigEndian(body);
-        lossPpm = BinaryPrimitives.ReadUInt16BigEndian(body[2..]);
+        lossPpm = Q16ToLossPpm(BinaryPrimitives.ReadUInt16BigEndian(body[2..]));
         flags = body[4];
         return true;
     }

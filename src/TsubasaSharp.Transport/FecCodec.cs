@@ -43,8 +43,21 @@ internal sealed class FecSender
     private DateTime _firstAt;
     private uint _nextGeneration;
     private int _requestedRedundancy;
+    private bool _peerAsked;
+    private bool _peerResting;
+    private bool _peerWide;
+    private DateTime _tallyAt;
+    private long _sinceFlush;
+    private double _perFlush;
+    private double _repairTokens = HarqBurst;
     private const int KeptGenerations = 64;
     private static readonly TimeSpan KeptLifetime = TimeSpan.FromSeconds(2);
+    private const int WideGeneration = 128;
+    private const int BusyAt = 16;
+    private const int HarqBurst = 256;
+    private const double HarqShare = 0.5;
+    private readonly double _harqBurst;
+    private readonly double _harqShare;
 
     public FecSender(int maxGeneration, int initialRedundancy, TimeSpan flushInterval, bool harqEnabled)
     {
@@ -54,6 +67,17 @@ internal sealed class FecSender
         _requestedRedundancy = _initialRedundancy;
         _flushInterval = flushInterval;
         _harqEnabled = harqEnabled;
+        _harqBurst = HarqBurst;
+        _harqShare = HarqShare;
+    }
+
+    /// <summary>Test seam: same sender with an explicit HARQ token burst and per-source share.</summary>
+    public FecSender(int maxGeneration, int initialRedundancy, TimeSpan flushInterval, bool harqEnabled, double harqBurst, double harqShare)
+        : this(maxGeneration, initialRedundancy, flushInterval, harqEnabled)
+    {
+        _harqBurst = harqBurst;
+        _harqShare = harqShare;
+        _repairTokens = harqBurst;
     }
 
     public int Pending => _pending.Count;
@@ -63,17 +87,83 @@ internal sealed class FecSender
     public void SetPeerRedundancy(int redundancy, bool peerHarq)
     {
         _requestedRedundancy = Math.Clamp(redundancy, 0, _maxGeneration);
+        _peerAsked = true;
         // A peer's HARQ bit is tracked by the session; answering is gated by our own HARQ switch.
+    }
+
+    /// <summary>Applies the peer's FEC declaration: the repairs it asks for, and whether its path earned Rest/Wide.</summary>
+    public void ApplyPeerFecDeclaration(int redundancy, bool peerHarq, bool keep, bool rest, bool wide)
+    {
+        if (keep)
+        {
+            int clamped = Math.Clamp(redundancy, 0, _maxGeneration);
+            if (clamped > _requestedRedundancy) _requestedRedundancy = clamped;
+        }
+        else
+        {
+            _requestedRedundancy = Math.Clamp(redundancy, 0, _maxGeneration);
+            _peerAsked = true;
+        }
+        _peerResting = rest;
+        _peerWide = rest || wide;
+        _ = peerHarq;
+    }
+
+    public bool PeerAsked => _peerAsked;
+    public bool PeerResting => _peerResting;
+    public bool PeerWide => _peerWide;
+
+    private void Tally(DateTime now)
+    {
+        if (_tallyAt == default) _tallyAt = now;
+        long flushTicks = Math.Max(1, _flushInterval.Ticks);
+        int steps = 0;
+        while ((now - _tallyAt).Ticks >= flushTicks)
+        {
+            if (steps++ >= 32)
+            {
+                _perFlush = 0;
+                _tallyAt = now;
+                break;
+            }
+            _perFlush += (_sinceFlush - _perFlush) / 4;
+            _sinceFlush = 0;
+            _tallyAt += _flushInterval;
+        }
+        _sinceFlush++;
     }
 
     public List<FecRepairItem> AddSource(byte[] innerFrame, DateTime now, out uint generation, out int index)
     {
+        return AddSource(innerFrame, now, out generation, out index, out _);
+    }
+
+    public List<FecRepairItem> AddSource(byte[] innerFrame, DateTime now, out uint generation, out int index, out bool plain)
+    {
+        plain = false;
+        Tally(now);
+        int limit = _maxGeneration;
+        if (_peerWide)
+        {
+            if (_perFlush >= BusyAt)
+            {
+                limit = Math.Max(WideGeneration, _maxGeneration);
+            }
+            else if (_peerResting && _pending.Count == 0)
+            {
+                // A resting path sends its little datagrams as plain DATA, without FEC framing.
+                generation = _nextGeneration;
+                index = 0;
+                plain = true;
+                return new List<FecRepairItem>();
+            }
+        }
         if (innerFrame.Length > ushort.MaxValue - 2) throw new ArgumentException("inner frame too long for FEC", nameof(innerFrame));
         if (_pending.Count == 0) _firstAt = now;
         generation = _nextGeneration;
         index = _pending.Count;
         _pending.Add(innerFrame);
-        if (_pending.Count >= _maxGeneration) return Seal(0, now);
+        if (_pending.Count >= limit) return Seal(0, now);
         return new List<FecRepairItem>();
     }
 
@@ -113,6 +203,9 @@ internal sealed class FecSender
         }
         if (_harqEnabled)
         {
+            // Every source sent earns HARQ a share of a repair, up to a burst bound, so a storm of
+            // requests cannot multiply the egress.
+            _repairTokens = Math.Min(_harqBurst, _repairTokens + _harqShare * k);
             var kept = new KeptGeneration
             {
                 Generation = generation,
@@ -148,9 +241,13 @@ internal sealed class FecSender
             int missing = kept.K - entry.Have;
             if (entry.Try > 0) missing++;
             if (missing < 1) missing = 1;
-            if (missing > 16) missing = 16;
-            result.AddRange(MoreRepairs(kept, missing, now));
+            int budget = (int)_repairTokens;
+            if (missing > budget) missing = budget;
+            if (missing <= 0) break;
+            List<FecRepairItem> fresh = MoreRepairs(kept, missing, now);
             _answered[entry.Generation] = entry.Try + 1;
+            _repairTokens -= fresh.Count;
+            result.AddRange(fresh);
         }
         return result;
     }
@@ -210,23 +307,107 @@ internal sealed class FecReceiver
         public int NackSent;
         public DateTime NackLast;
         public GfBlockDecoder? Decoder;
+        public int Arrived;
+        public bool Counted;
+        public DateTime SolvedAt;
+        public List<int>? RecoveredIndices;
     }
 
     private const int MaxRepairsPerGeneration = 8;
     private const int SettleMilliseconds = 50;
     private const int MaxNackTries = 3;
+    private const int LateGraceMilliseconds = 200;
     private readonly Dictionary<uint, Generation> _generations = new();
     private readonly List<uint> _order = new();
+    private readonly List<Generation> _grace = new();
     private readonly bool _harqEnabled;
     private int _newest;
     private bool _hasNewest;
     private long _recovered;
+    private long _rebuiltSymbols;
+    private long _symbolsArrived;
+    private long _lossExpired;
+    private long _lossReceived;
+    private long _totalExpected;
+    private long _totalArrived;
+    private double _avgK;
+    private double _avgK2;
 
     public FecReceiver(bool harqEnabled) => _harqEnabled = harqEnabled;
 
     public int NewestGeneration => _hasNewest ? _newest : 0;
     public bool HasNewest => _hasNewest;
     public long Recovered => Interlocked.Read(ref _recovered);
+    public bool HarqEnabled => _harqEnabled;
+
+    public double SourceK => _avgK == 0 ? 0 : _avgK2 / _avgK;
+    public double Loss => _lossExpired == 0 ? 0 : Math.Max(0, 1 - (double)_lossReceived / _lossExpired);
+    public int LossSymbols => (int)Math.Min(int.MaxValue, _lossExpired);
+
+    /// <summary>Rolling inbound loss sample plus the monotonic counters the adaptive policy reads.</summary>
+    public InboundFecStats InboundStats => new(
+        Loss, LossSymbols, (ulong)Math.Max(0, _totalExpected), (ulong)Math.Max(0, _totalArrived),
+        (ulong)Interlocked.Read(ref _rebuiltSymbols), SourceK, (ulong)Interlocked.Read(ref _symbolsArrived));
+
+    private void ObserveK(int k)
+    {
+        double kf = k;
+        if (_avgK == 0)
+        {
+            _avgK = kf;
+            _avgK2 = kf * kf;
+        }
+        else
+        {
+            _avgK += (kf - _avgK) / 64;
+            _avgK2 += (kf * kf - _avgK2) / 64;
+        }
+    }
+
+    private void FinalizeGeneration(Generation g)
+    {
+        if (g.Counted) return;
+        g.Counted = true;
+        int arrived = g.Arrived;
+        int expected;
+        if (!g.Known)
+        {
+            // No repair ever showed this generation's dimensions: charge it at the recent size.
+            expected = (int)Math.Round(_avgK);
+            if (arrived > expected) expected = arrived;
+            if (expected <= 0) return;
+        }
+        else
+        {
+            expected = g.K;
+        }
+        _lossExpired += expected;
+        _lossReceived += Math.Min(arrived, expected);
+        _totalExpected += expected;
+        _totalArrived += Math.Min(arrived, expected);
+        if (_lossExpired > 4096)
+        {
+            _lossExpired /= 2;
+            _lossReceived /= 2;
+        }
+    }
+
+    private void Sweep(DateTime now)
+    {
+        for (int i = 0; i < _grace.Count;)
+        {
+            Generation g = _grace[i];
+            if (now - g.SolvedAt >= TimeSpan.FromMilliseconds(LateGraceMilliseconds))
+            {
+                FinalizeGeneration(g);
+                _grace.RemoveAt(i);
+            }
+            else
+            {
+                i++;
+            }
+        }
+    }
 
     private static bool Newer(uint a, uint b) => unchecked((int)(a - b)) > 0;
 
@@ -250,15 +431,27 @@ internal sealed class FecReceiver
     /// <summary>Accepts a FECDATA source; <paramref name="deliver"/> gets the inner frame immediately, and later any recovered ones.</summary>
     public void HandleSource(uint id, int index, byte[] inner, DateTime now, Action<byte[]> deliver)
     {
+        if (_grace.Count > 0) Sweep(now);
         NoteNewest(id);
         if (index < 0 || index > 255) return;
         Generation g = Get(id, now);
         g.LastAt = now;
-        if (g.Solved) return;
+        if (g.Solved)
+        {
+            if (g.RecoveredIndices != null && g.RecoveredIndices.Remove(index))
+            {
+                // The source arrived after all: it was late, behind a repair, not lost.
+                g.Arrived++;
+                Interlocked.Increment(ref _symbolsArrived);
+            }
+            return;
+        }
         if (g.Known && index >= g.K) return;
         if (g.Sources.ContainsKey(index) || g.Delivered.Contains(index)) return;
         g.Sources[index] = inner;
         g.Delivered.Add(index);
+        g.Arrived++;
+        Interlocked.Increment(ref _symbolsArrived);
         deliver(inner);
         if (g.Decoder != null && inner.Length + 2 <= g.E) AddDecoderSource(g, index, inner);
         TrySolve(g, now, deliver);
@@ -276,6 +469,7 @@ internal sealed class FecReceiver
     public void HandleRepair(uint id, int k, int e, uint seed, byte[] coded, DateTime now, Action<byte[]> deliver)
     {
         if (k < 1 || k > 256 || e < 1 || coded.Length != e) return;
+        if (_grace.Count > 0) Sweep(now);
         NoteNewest(id);
         Generation g = Get(id, now);
         g.LastAt = now;
@@ -286,6 +480,7 @@ internal sealed class FecReceiver
         }
         else
         {
+            ObserveK(k);
             g.Known = true;
             g.K = k;
             g.E = e;
@@ -297,6 +492,7 @@ internal sealed class FecReceiver
             return;
         }
         g.Repairs.Add((seed, coded));
+        Interlocked.Increment(ref _symbolsArrived);
         if (g.Decoder == null)
         {
             g.Decoder = new GfBlockDecoder(g.K, g.E);
@@ -313,7 +509,9 @@ internal sealed class FecReceiver
         if (g.Solved || !g.Known || g.Decoder == null) return;
         if (!g.Decoder.TrySolve(out byte[][]? solved) || solved == null) return;
         g.Solved = true;
+        g.SolvedAt = now;
         g.Decoder = null;
+        int rebuilt = 0;
         for (int i = 0; i < g.K; i++)
         {
             if (g.Delivered.Contains(i)) continue;
@@ -321,13 +519,23 @@ internal sealed class FecReceiver
             int length = BinaryPrimitives.ReadUInt16BigEndian(symbol);
             if (length <= 0 || length + 2 > g.E) continue;
             g.Delivered.Add(i);
+            (g.RecoveredIndices ??= new List<int>()).Add(i);
+            rebuilt++;
             Interlocked.Increment(ref _recovered);
             deliver(symbol.AsSpan(2, length).ToArray());
         }
         g.Sources.Clear();
         g.Repairs.Clear();
         g.Seeds.Clear();
-        _ = now;
+        if (rebuilt > 0)
+        {
+            Interlocked.Add(ref _rebuiltSymbols, rebuilt);
+            _grace.Add(g);
+        }
+        else
+        {
+            FinalizeGeneration(g);
+        }
     }
 
     /// <summary>Returns HARQ requests for unsolved generations. The session gates this on the peer's HARQ flag.</summary>
@@ -335,6 +543,7 @@ internal sealed class FecReceiver
     {
         var entries = new List<NackEntry>();
         if (!_harqEnabled) return entries;
+        if (_grace.Count > 0) Sweep(now);
         Expire(now);
         TimeSpan wait = TimeSpan.FromMilliseconds(Math.Max(60, roundTrip.TotalMilliseconds * 2));
         foreach (uint id in _order)
@@ -393,6 +602,7 @@ internal sealed class FecReceiver
             if (now - g.LastAt < TimeSpan.FromSeconds(1) && _order.Count <= 128) break;
             _order.RemoveAt(0);
             _generations.Remove(id);
+            FinalizeGeneration(g);
         }
     }
 
