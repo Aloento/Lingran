@@ -15,12 +15,12 @@ namespace TsubasaSharp.Client.Relay;
 
 /// <summary>
 /// Reusable relay stream client: v2 handshake over a selected datagram carrier (UDP or fake-TCP), optional
-/// outer obfuscation, reliable streams over STREAM (0x0F) tunnel frames, and the negotiated relay UDP
-/// datagram extension (0x10 outer frames) when the peer advertises <see cref="RelayDatagramProtocol.Capability"/>.
-/// Streams use the upstream Tsubasa protocol (capability <see cref="ProtocolV2.CapStream"/>) when
-/// selected by <see cref="RelayStreamClientOptions.UseUpstreamStreams"/> or the non-L3 fake-TCP default;
-/// fixed UDP, the initial auto UDP offer and the L3 datagram opt-in use TsubasaSharp TSMS/1
-/// (capability <see cref="ProtocolV2.CapTsm"/>). The two are distinct multiplexers and only one is used at a time.
+/// outer obfuscation, and upstream Tsubasa reliable streams (capability <see cref="ProtocolV2.CapStream"/>)
+/// with reliable TCP targets and unreliable datagram UDP targets (<see cref="ProtocolV2.CapDatagram"/>).
+/// Ordinary sessions negotiate public capabilities only (CapStream, CapDatagram, CapPq and Cap312). An
+/// explicit <see cref="RelayStreamClientOptions.L3Datagrams"/> opt-in selects the separate private
+/// TsubasaSharp Layer 3 rail, whose control stream uses TSMS/1 (<see cref="ProtocolV2.CapTsm"/>). The two
+/// datagram designs are mutually exclusive and are never offered together.
 /// </summary>
 /// <remarks>
 /// The client owns the active UDP socket or fake-TCP connection, the <see cref="Session"/>, the
@@ -36,33 +36,21 @@ public sealed class RelayStreamClient : IAsyncDisposable
 {
     private const int UdpBufferSize = 65535;
     private const int DisposeGracePeriodMilliseconds = 2000;
-    // The unreliable fake-TCP wire never carries TSMS/1 for ordinary proxy streams: on that
-    // carrier the non-L3 mode selects the upstream reliable stream protocol (CapStream) even
-    // when UseUpstreamStreams is false. An explicit L3Datagrams opt-in is the only fake-TCP
-    // TSMS/1 use, because the relay L3 control stream and private datagram capability are
-    // defined in terms of the TSMS/1 control mux plus the shared encrypted datagram rail.
-    private static bool UsesUpstreamStreamsOnCarrier(RelayStreamClientOptions options, CarrierKind carrier) =>
-        options.UseUpstreamStreams || (carrier == CarrierKind.FakeTcp && options.L3Datagrams is null);
-
     internal static ulong RequiredCapabilities(RelayStreamClientOptions options, CarrierKind carrier) =>
-        ProtocolV2.Cap312 | (UsesUpstreamStreamsOnCarrier(options, carrier) ? ProtocolV2.CapStream : ProtocolV2.CapTsm);
+        ProtocolV2.Cap312 | (options.L3Datagrams is not null
+            ? ProtocolV2.CapTsm
+            : ProtocolV2.CapStream | ProtocolV2.CapDatagram);
 
-    // Auto mode keeps the established initial UDP offer: TSMS/1 unless the caller explicitly
-    // selected upstream streams, which offers CapStream instead. Auto mode additionally offers
-    // the private live-carrier capability only on the initial non-Look handshake; fixed carriers
-    // keep their original offer and never advertise live migration.
+    // Ordinary relay clients advertise only the upstream public capabilities. The private
+    // capabilities belong exclusively to the explicit L3 datagram rail and its TSMS/1 control
+    // stream. Cap310 stays off until its report extension is implemented by the stream layer.
     internal static ulong OfferedCapabilities(RelayStreamClientOptions options, CarrierKind carrier, bool autoSelection = false)
     {
-        bool upstream = UsesUpstreamStreamsOnCarrier(options, carrier);
-        // The relay UDP extension, layer 3 stream, and datagram rail are TsubasaSharp-private.
-        // An upstream-stream session only carries CapStream plus the public post-quantum bit;
-        // never advertise private capabilities on a path that speaks the upstream stream layer.
-        ulong offer = RequiredCapabilities(options, carrier) | ProtocolV2.CapPq |
-            (upstream
-                ? 0
-                : RelayDatagramProtocol.Capability | L3VpnProtocol.Capability |
-                  (options.L3Datagrams is not null ? TunnelDatagramProtocol.Capability : 0));
-        if (!upstream && autoSelection && options.Carrier == CarrierSelectionMode.Auto && options.LookName is null)
+        bool privateL3 = options.L3Datagrams is not null;
+        ulong offer = RequiredCapabilities(options, carrier) | ProtocolV2.CapPq;
+        if (privateL3)
+            offer |= RelayDatagramProtocol.Capability | L3VpnProtocol.Capability | TunnelDatagramProtocol.Capability;
+        if (privateL3 && autoSelection && options.Carrier == CarrierSelectionMode.Auto && options.LookName is null)
             offer |= RelayLiveCarrierProtocol.Capability;
         return offer;
     }
@@ -162,7 +150,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>Session identifier assigned by the relay handshake.</summary>
     public uint SessionId { get; }
 
-    /// <summary>Capabilities negotiated by both peers. Always includes <see cref="ProtocolV2.CapTsm"/> or <see cref="ProtocolV2.CapStream"/> on a live client.</summary>
+    /// <summary>Capabilities negotiated by both peers. Ordinary clients always include CapStream, CapDatagram and Cap312; explicit private L3 clients include CapTsm and Cap312.</summary>
     public ulong NegotiatedCapabilities { get; }
 
     /// <summary>True when both peers negotiated <see cref="ProtocolV2.Cap312"/> (short session headers and frame forms).</summary>
@@ -170,6 +158,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
 
     /// <summary>True when the live client uses the upstream Tsubasa reliable stream protocol rather than TSMS/1.</summary>
     public bool UsesUpstreamStreams => _upstream is not null;
+
+    /// <summary>True when both peers negotiated <see cref="ProtocolV2.CapDatagram"/> (public bit 5) for upstream UDP stream targets.</summary>
+    public bool SupportsCapDatagram => (NegotiatedCapabilities & ProtocolV2.CapDatagram) == ProtocolV2.CapDatagram;
 
     /// <summary>True when both peers negotiated <see cref="RelayDatagramProtocol.Capability"/> (private bit 33, relay UDP datagram extension v1).</summary>
     public bool SupportsRelayDatagram => (NegotiatedCapabilities & RelayDatagramProtocol.Capability) == RelayDatagramProtocol.Capability;
@@ -284,14 +275,18 @@ public sealed class RelayStreamClient : IAsyncDisposable
         try
         {
             (wire, session) = await ConnectWithCarrierAsync(server, pskCopy, obfs, options, ct).ConfigureAwait(false);
-            bool upstreamStreams = UsesUpstreamStreamsOnCarrier(options, wire.Carrier);
             ulong required = RequiredCapabilities(options, wire.Carrier);
             if ((session.NegotiatedCapabilities & required) != required)
-                throw new InvalidOperationException((session.NegotiatedCapabilities & (upstreamStreams ? ProtocolV2.CapStream : ProtocolV2.CapTsm)) == 0
-                    ? (upstreamStreams
-                        ? $"relay did not negotiate the upstream stream capability (negotiated=0x{session.NegotiatedCapabilities:x})"
-                        : $"relay did not negotiate the TSMS/1 stream capability (negotiated=0x{session.NegotiatedCapabilities:x})")
-                    : $"relay did not negotiate the Cap312 short wire capability (negotiated=0x{session.NegotiatedCapabilities:x})");
+            {
+                string missing = (session.NegotiatedCapabilities & ProtocolV2.Cap312) == 0
+                    ? "Cap312 short wire capability"
+                    : options.L3Datagrams is null && (session.NegotiatedCapabilities & ProtocolV2.CapStream) == 0
+                        ? "upstream stream capability"
+                        : options.L3Datagrams is null && (session.NegotiatedCapabilities & ProtocolV2.CapDatagram) == 0
+                            ? "CapDatagram UDP stream capability"
+                            : "TSMS/1 stream capability";
+                throw new InvalidOperationException($"relay did not negotiate the {missing} (negotiated=0x{session.NegotiatedCapabilities:x})");
+            }
             if (options.PostQuantum == PostQuantumPolicy.Required && !session.Has(ProtocolV2.CapPq))
                 throw new InvalidOperationException("post-quantum key exchange is required by local policy but the relay did not negotiate CapPq");
             if (session.Has(ProtocolV2.CapPq) && session.CanUpgradePostQuantum)
@@ -667,7 +662,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// Opens a multiplexed TCP stream through the relay to <paramref name="host"/>:<paramref name="port"/>.
+    /// Opens a private TSMS/1 stream through an explicit Layer 3 relay session to <paramref name="host"/>:<paramref name="port"/>.
+    /// Ordinary relay sessions use <see cref="OpenStreamAsync"/> and its upstream stream channel instead.
     /// The host is transmitted verbatim for the relay to resolve; no local DNS lookup is performed.
     /// The returned stream is owned by the caller and must be disposed.
     /// </summary>
@@ -694,8 +690,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
 
     /// <summary>
     /// Opens one reliable byte stream through the relay to <paramref name="host"/>:<paramref name="port"/> using
-    /// whichever reliable stream protocol the connection negotiated. Target names are forwarded verbatim. The
-    /// returned stream is owned by the caller and must be disposed.
+    /// the negotiated stream layer. Ordinary relay sessions use the upstream Tsubasa stream protocol; the explicit
+    /// private Layer 3 rail uses TSMS/1. Target names are forwarded verbatim. The returned stream is owned by the
+    /// caller and must be disposed.
     /// </summary>
     /// <exception cref="ObjectDisposedException">The client has been disposed.</exception>
     /// <exception cref="InvalidOperationException">The client is unavailable or has reached its stream limit.</exception>
@@ -722,15 +719,15 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// owned by the caller. With <see cref="SupportsL3Datagrams"/> it carries only L3 control messages
     /// (Hello/HelloAck/Bye): whole raw IP packets travel through <see cref="L3DatagramChannel"/> on the
     /// shared datagram rail, never through this stream. This method remains available for legacy stream
-    /// sessions and tests when the datagram capability was not negotiated. It requires the default TSMS/1
-    /// stream layer; upstream streams do not expose the reserved Layer 3 stream.
+    /// sessions and tests when the datagram capability was not negotiated. It is available only on the explicit
+    /// private TSMS/1 rail; ordinary upstream streams do not expose the reserved Layer 3 stream.
     /// </summary>
     /// <exception cref="InvalidOperationException">The client is unavailable, the relay did not negotiate <see cref="L3VpnProtocol.Capability"/>, or the connection uses upstream streams.</exception>
     public async ValueTask<MuxStream> OpenL3VpnAsync(CancellationToken ct = default)
     {
         ThrowIfUnavailable();
         if (_mux is null)
-            throw new InvalidOperationException("Layer 3 VPN streams require the TSMS/1 stream layer; they are not available when UseUpstreamStreams is enabled.");
+            throw new InvalidOperationException("Layer 3 VPN streams require the explicit private Layer 3 datagram rail with its TSMS/1 control layer.");
         if (!SupportsL3Vpn)
             throw new InvalidOperationException($"relay did not negotiate the Layer 3 VPN capability (negotiated=0x{NegotiatedCapabilities:x}, required=0x{L3VpnProtocol.Capability:x})");
         try
@@ -791,19 +788,36 @@ public sealed class RelayStreamClient : IAsyncDisposable
 
     /// <summary>
     /// Opens one associated UDP flow through the authenticated relay to <paramref name="host"/>:<paramref name="port"/>.
-    /// The relay resolves the target and only replies from that exact endpoint are returned. The returned
-    /// flow is owned by the caller and must be disposed.
+    /// Ordinary sessions open an upstream datagram-only stream with the <c>udp:</c> target prefix and require
+    /// <see cref="ProtocolV2.CapDatagram"/>; the explicit private Layer 3 rail uses its own datagram extension.
+    /// The relay resolves the target and only replies from that exact endpoint are returned. The returned flow is
+    /// owned by the caller and must be disposed.
     /// </summary>
-    /// <exception cref="InvalidOperationException">The client is unavailable, has no flow capacity, or the relay did not negotiate <see cref="RelayDatagramProtocol.Capability"/>.</exception>
-    /// <exception cref="RelayUdpOpenException">The relay explicitly rejected the target (for example not allowed, unreachable, or too many flows).</exception>
+    /// <exception cref="InvalidOperationException">The client is unavailable, has no flow capacity, or the relay did not negotiate the required datagram capability.</exception>
+    /// <exception cref="RelayUdpOpenException">A private UDP extension relay explicitly rejected the target (for example not allowed, unreachable, or too many flows).</exception>
     /// <exception cref="TimeoutException">No OPEN_ACK arrived before <see cref="RelayUdpOptions.OpenTimeout"/>.</exception>
     /// <exception cref="ObjectDisposedException">The client was disposed.</exception>
     public async ValueTask<RelayUdpFlow> OpenUdpAsync(string host, int port, CancellationToken ct = default)
     {
         ValidateTarget(host, port);
         ThrowIfUnavailable();
+        ct.ThrowIfCancellationRequested();
+        if (_upstream is not null)
+        {
+            if (!SupportsCapDatagram)
+                throw new InvalidOperationException($"relay did not negotiate the CapDatagram UDP stream capability (negotiated=0x{NegotiatedCapabilities:x}, required=0x{ProtocolV2.CapDatagram:x})");
+            try
+            {
+                StreamChannel channel = _upstream.Open("udp:" + FormatUpstreamAddress(host, port));
+                return new RelayUdpFlow(channel, host, port, _upstream.MaxDatagramSize, _timeProvider);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && IsUnavailable())
+            {
+                throw CreateUnavailableException(ex);
+            }
+        }
         if (!SupportsRelayDatagram)
-            throw new InvalidOperationException($"relay did not negotiate the UDP datagram capability (negotiated=0x{NegotiatedCapabilities:x}, required=0x{RelayDatagramProtocol.Capability:x})");
+            throw new InvalidOperationException($"relay did not negotiate the UDP datagram capability (negotiated=0x{NegotiatedCapabilities:x})");
         try
         {
             return await _udp.OpenAsync(host, port, ct).ConfigureAwait(false);
@@ -1471,8 +1485,6 @@ public sealed class RelayStreamClient : IAsyncDisposable
         options.UdpOptions?.Validate();
         if (options.L3Datagrams is not null)
         {
-            if (options.UseUpstreamStreams)
-                throw new ArgumentException("L3 datagram rail requires the TSMS/1 control mux and cannot be combined with UseUpstreamStreams.", nameof(options));
             options.L3Datagrams.Validate();
         }
     }

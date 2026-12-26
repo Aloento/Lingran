@@ -23,8 +23,10 @@ public sealed class RelayStreamClientOptions
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     /// <summary>
-    /// Optional mux tuning. The client always forces <see cref="StreamMuxOptions.Role"/> to
-    /// <see cref="StreamMuxRole.Client"/> and <see cref="StreamMuxOptions.TimeProvider"/> to <see cref="TimeProvider"/>.
+    /// Optional tuning for the explicit private Layer 3 datagram rail, which carries its control
+    /// messages on the legacy TSMS/1 mux. Ordinary relay streams never use it. The client always
+    /// forces <see cref="StreamMuxOptions.Role"/> to <see cref="StreamMuxRole.Client"/> and
+    /// <see cref="StreamMuxOptions.TimeProvider"/> to <see cref="TimeProvider"/>.
     /// </summary>
     public StreamMuxOptions? MuxOptions { get; init; }
 
@@ -34,11 +36,9 @@ public sealed class RelayStreamClientOptions
     /// <summary>
     /// Carrier policy. <see cref="CarrierSelectionMode.Auto"/> (the default) tries UDP first, then fake-TCP when the
     /// capability probe succeeds (Linux x64/arm64 raw sockets with RST suppression, or Windows x64 with the WinDivert
-    /// driver and an elevated process), and falls back to UDP until the overall handshake deadline. When both the
-    /// client and relay negotiate the private live-carrier capability, auto also measures delivered bytes both ways
-    /// per decision window, probes liveness with authenticated encrypted frames, and migrates the same session
-    /// between UDP and fake-TCP on sustained evidence. Auto UDP handshakes with default stream options offer both
-    /// CapStream and CapTsm; the relay selects the upstream stream protocol when it supports both.
+    /// driver and an elevated process), and falls back to UDP until the overall handshake deadline.
+    /// Ordinary relay streams always use the upstream Tsubasa stream protocol and public capabilities.
+    /// Private live-carrier migration exists only alongside the explicit private Layer 3 datagram rail.
     /// <see cref="CarrierSelectionMode.Udp"/> uses only UDP. <see cref="CarrierSelectionMode.FakeTcp"/>
     /// uses only fake-TCP and fails when the platform, privilege, or IPv4 endpoint requirement is not met.
     /// Fixed modes never migrate.
@@ -59,15 +59,16 @@ public sealed class RelayStreamClientOptions
     public TimeSpan FakeTcpConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Opt-in whole-raw-IP datagram rail for a Layer 3 TUN session. Null (the default) does not offer
-    /// <see cref="Protocol.TunnelDatagramProtocol.Capability"/> and leaves every other mode unchanged.
-    /// A non-null value advertises the private capability bit and, only when the relay negotiates it,
+    /// Opt-in whole-raw-IP datagram rail for a Layer 3 TUN session. Null (the default) is the
+    /// ordinary relay client: public capabilities only, with upstream TCP and UDP streams.
+    /// A non-null value selects the private TsubasaSharp datagram rail, which uses TSMS/1 for
+    /// its control stream and advertises its private capabilities only on this explicit path.
+    /// Only when the relay negotiates those bits,
     /// carries FECDATA/FECREPAIR/NACK/DATA/FRAG on the same encrypted Session and selected carrier
     /// (UDP or fake-TCP) using these FEC, HARQ, reorder, adaptive-probe and bounded-queue settings.
-    /// The same settings apply on both carriers. This option requires the TSMS/1 control mux, so it
-    /// cannot be combined with <see cref="UseUpstreamStreams"/>. On fake-TCP this opt-in is also the
-    /// only mode that offers TSMS/1: the relay accepts it only when its gateway and L3 datagram
-    /// handler are configured and the private capability bit is negotiated. Without that negotiated
+    /// The same settings apply on both carriers. On fake-TCP this opt-in is the only mode that
+    /// offers TSMS/1: the relay accepts it only when its gateway and L3 datagram handler are
+    /// configured and the private capability bit is negotiated. Without that negotiated
     /// bit <see cref="RelayStreamClient.SupportsL3Datagrams"/> is false; raw IP is not moved onto a
     /// reliable TSMS stream, and the higher layer may choose its managed fallback.
     /// </summary>
@@ -82,16 +83,6 @@ public sealed class RelayStreamClientOptions
     /// Required without a second exchange.
     /// </summary>
     public PostQuantumPolicy PostQuantum { get; init; } = PostQuantumPolicy.Opportunistic;
-
-    /// <summary>
-    /// Negotiates the upstream Tsubasa reliable stream layer (<see cref="ProtocolV2.CapStream"/>) instead of the
-    /// TsubasaSharp TSMS/1 multiplexer (<see cref="ProtocolV2.CapTsm"/>). Defaults to false. In this mode the client
-    /// offers CapStream and requires the relay to negotiate it; <see cref="RelayStreamClient.OpenStreamAsync"/> returns
-    /// upstream stream channels presented as <see cref="System.IO.Stream"/>. On the unreliable fake-TCP carrier
-    /// ordinary (non-<see cref="L3Datagrams"/>) mode always selects CapStream, regardless of this flag: TSMS/1
-    /// is not carried as the default stream layer over an unreliable wire. UDP keeps its existing selection.
-    /// </summary>
-    public bool UseUpstreamStreams { get; init; }
 
     /// <summary>
     /// Server name for the QUIC look handshake (the SNI placed in the synthetic ClientHello and the
