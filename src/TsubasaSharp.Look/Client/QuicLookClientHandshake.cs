@@ -122,6 +122,8 @@ public sealed class QuicLookClientHandshake : IDisposable
     public QuicLookHandshakeError Error { get; private set; }
     public string? ErrorMessage { get; private set; }
     public Session? Session { get; private set; }
+    /// <summary>Established hybrid material for a new-session handshake; null before completion and for path handshakes.</summary>
+    public QuicLookNegotiatedSession? NegotiatedSession { get; private set; }
     public uint SessionId { get; private set; }
     public ulong LocalCapabilities { get; private set; }
     public ulong PeerCapabilities { get; private set; }
@@ -328,13 +330,14 @@ public sealed class QuicLookClientHandshake : IDisposable
                 long now = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
                 bool accepted = _init.TryFinish(
                     _psk, serverEphemeral, kemCiphertext, nonce, sealedReply, now, _advertisedCapabilities,
-                    out Session? session, out uint sessionId, out ulong localCaps, out ulong peerCaps, out QuicLookHandshakeError error, out string? message);
+                    out Session? session, out uint sessionId, out ulong localCaps, out ulong peerCaps, out QuicLookNegotiatedSession? negotiatedSession, out QuicLookHandshakeError error, out string? message);
                 if (accepted && session != null)
                 {
                     Session = session;
                     SessionId = sessionId;
                     LocalCapabilities = localCaps;
                     PeerCapabilities = peerCaps;
+                    if (_init.Path is null) NegotiatedSession = negotiatedSession;
                     _cipherSuite = hello.CipherSuite;
                     _serverHello = candidate;
                     _handshakeProtectionKey = hp;

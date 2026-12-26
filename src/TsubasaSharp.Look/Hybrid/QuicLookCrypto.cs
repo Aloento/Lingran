@@ -404,10 +404,12 @@ internal sealed class QuicLookHybridInit
         out uint sessionId,
         out ulong localCapabilities,
         out ulong peerCapabilities,
+        out QuicLookNegotiatedSession? negotiatedSession,
         out QuicLookHandshakeError error,
         out string? message)
     {
         session = null;
+        negotiatedSession = null;
         sessionId = 0;
         localCapabilities = 0;
         peerCapabilities = 0;
@@ -505,6 +507,12 @@ internal sealed class QuicLookHybridInit
         created.InstallPhaseOneKeys(upgraded);
         created.DiscardPhaseZeroKeys();
 
+        negotiatedSession = new QuicLookNegotiatedSession(
+            sid, IsClient: true, version, local, peer, sharedCaps,
+            ClientEphemeralPublicKey.ToArray(), serverEphemeralPublicKey.ToArray(), dh.ToArray(),
+            baseKeys.Chain.ToArray(), kemShared.ToArray(), KemEncapsulationKey.ToArray(), kemCiphertext.ToArray(),
+            baseKeys.ClientToServer.ToArray(), baseKeys.ServerToClient.ToArray(),
+            upgraded.ClientToServer.ToArray(), upgraded.ServerToClient.ToArray());
         session = created;
         sessionId = sid;
         localCapabilities = local;
@@ -525,6 +533,7 @@ internal sealed class QuicLookHandshakeReply
     public QuicLookHandshakeError Error { get; init; }
     public string? Message { get; init; }
     public QuicLookPathJoin? Path { get; init; }
+    public QuicLookNegotiatedSession? NegotiatedSession { get; init; }
 }
 
 /// <summary>
@@ -636,8 +645,14 @@ internal sealed class QuicLookServerHandshake
         Session session = Session.CreateFromKeys(sid, initiator: false, version, local, peer, baseKeys.ClientToServer, baseKeys.ServerToClient);
         session.InstallPhaseOneKeys(upgraded);
         session.DiscardPhaseZeroKeys();
+        QuicLookNegotiatedSession negotiated = new(
+            sid, IsClient: false, version, local, peer, sharedCaps,
+            clientEphemeralPublicKey.ToArray(), serverEphemeralPublic.ToArray(), dh.ToArray(),
+            baseKeys.Chain.ToArray(), kemShared.ToArray(), kemEncapsulationKey.ToArray(), kemCiphertext.ToArray(),
+            baseKeys.ClientToServer.ToArray(), baseKeys.ServerToClient.ToArray(),
+            upgraded.ClientToServer.ToArray(), upgraded.ServerToClient.ToArray());
 
-        QuicLookHandshakeReply reply = BuildSealedReply(clientEphemeralPublicKey, serverEphemeralPublic, kemCiphertext, replySealedLength, timestamp, sid, [version], session, path);
+        QuicLookHandshakeReply reply = BuildSealedReply(clientEphemeralPublicKey, serverEphemeralPublic, kemCiphertext, replySealedLength, timestamp, sid, [version], session, path, negotiated);
         return reply;
     }
 
@@ -672,7 +687,8 @@ internal sealed class QuicLookServerHandshake
         uint sid,
         ReadOnlySpan<byte> versions,
         Session? session,
-        QuicLookPathJoin? path = null)
+        QuicLookPathJoin? path = null,
+        QuicLookNegotiatedSession? negotiated = null)
     {
         int plaintextLength = replySealedLength - 16;
         byte[] plaintext = new byte[plaintextLength];
@@ -707,6 +723,7 @@ internal sealed class QuicLookServerHandshake
             Error = QuicLookHandshakeError.None,
             Message = null,
             Path = path,
+            NegotiatedSession = negotiated,
         };
     }
 

@@ -492,6 +492,7 @@ public sealed class LookHandshakeTests
         QuicLookServerAnswer answer = front.Offer(Remote, flight[1]);
         Assert.Equal(QuicLookServerVerdict.Replied, answer.Verdict);
         Assert.Null(answer.Session);
+        Assert.Null(answer.NegotiatedSession);
         Assert.Equal(0u, answer.SessionId);
         Assert.Equal(new QuicLookPathJoin(requested, 9, true), answer.Path);
         Assert.Equal(2, answer.Datagrams.Count);
@@ -504,6 +505,7 @@ public sealed class LookHandshakeTests
         Assert.Equal(QuicLookHandshakeStatus.Completed, client.Receive([]));
         Assert.True(client.Gone);
         Assert.NotNull(client.Session);
+        Assert.Null(client.NegotiatedSession);
         Assert.Equal(new QuicLookPathJoin(requested, 9, true), client.Path);
         Assert.Equal(QuicLookDataShaper.DeriveFlowConnectionId(psk, client.EphemeralClientPublicKey, requested, 9), client.ServerSourceConnectionId.ToArray());
         // An early packet after an answered hello is swallowed, not passed to the site.
@@ -594,5 +596,62 @@ public sealed class LookHandshakeTests
         Assert.Equal(1184, client.ServerHello.Length);
         answer.Session!.Dispose();
         client.Session!.Dispose();
+    }
+
+    [Fact]
+    public void CompletedHandshake_ExposesHybridKeyMaterial_ForALatestSession()
+    {
+        byte[] psk = Psk();
+        var completed = CompleteHandshake(psk);
+        using var client = completed.Client;
+        QuicLookServerAnswer answer = completed.Answer;
+        try
+        {
+            QuicLookNegotiatedSession? clientSession = client.NegotiatedSession;
+            QuicLookNegotiatedSession? serverSession = answer.NegotiatedSession;
+            Assert.NotNull(clientSession);
+            Assert.NotNull(serverSession);
+            Assert.True(clientSession.IsClient);
+            Assert.True(clientSession.IsInitiator);
+            Assert.False(serverSession.IsClient);
+            Assert.Equal(client.SessionId, clientSession.SessionId);
+            Assert.Equal(answer.SessionId, serverSession.SessionId);
+            Assert.Equal(ProtocolV2.Version, clientSession.Version);
+            Assert.Equal(clientSession.LocalCapabilities & clientSession.PeerCapabilities, clientSession.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.CapPq, clientSession.NegotiatedCapabilities & ProtocolV2.CapPq);
+            Assert.Equal(clientSession.NegotiatedCapabilities, serverSession.NegotiatedCapabilities);
+            Assert.Equal(32, clientSession.ClientEphemeralPublicKey.Length);
+            Assert.Equal(32, clientSession.ServerEphemeralPublicKey.Length);
+            Assert.Equal(32, clientSession.X25519SharedSecret.Length);
+            Assert.Equal(32, clientSession.ChainKey.Length);
+            Assert.Equal(32, clientSession.MlKemSharedSecret.Length);
+            Assert.Equal(1184, clientSession.MlKemEncapsulationKey.Length);
+            Assert.Equal(1088, clientSession.MlKemCiphertext.Length);
+            Assert.Equal(clientSession.ClientEphemeralPublicKey, serverSession.ClientEphemeralPublicKey);
+            Assert.Equal(clientSession.ServerEphemeralPublicKey, serverSession.ServerEphemeralPublicKey);
+            Assert.Equal(clientSession.X25519SharedSecret, serverSession.X25519SharedSecret);
+            Assert.Equal(clientSession.ChainKey, serverSession.ChainKey);
+            Assert.Equal(clientSession.MlKemSharedSecret, serverSession.MlKemSharedSecret);
+            Assert.Equal(clientSession.MlKemEncapsulationKey, serverSession.MlKemEncapsulationKey);
+            Assert.Equal(clientSession.MlKemCiphertext, serverSession.MlKemCiphertext);
+            Assert.Equal(clientSession.ClientToServerInitialKey, serverSession.ClientToServerInitialKey);
+            Assert.Equal(clientSession.ClientToServerKey, serverSession.ClientToServerKey);
+            Assert.Equal(clientSession.ServerToClientKey, serverSession.ServerToClientKey);
+            InitialKeyMaterial initial = SessionKeySchedule.DeriveInitial(psk, clientSession.X25519SharedSecret,
+                clientSession.ClientEphemeralPublicKey, clientSession.ServerEphemeralPublicKey,
+                clientSession.Version, clientSession.NegotiatedCapabilities);
+            Assert.Equal(initial.ClientToServer, clientSession.ClientToServerInitialKey);
+            Assert.Equal(initial.ServerToClient, clientSession.ServerToClientInitialKey);
+            Assert.Equal(initial.Chain, clientSession.ChainKey);
+            UpgradedKeyMaterial upgraded = SessionKeySchedule.DeriveHybridUpgraded(clientSession.ChainKey,
+                clientSession.MlKemSharedSecret, clientSession.MlKemEncapsulationKey, clientSession.MlKemCiphertext);
+            Assert.Equal(upgraded.ClientToServer, clientSession.ClientToServerKey);
+            Assert.Equal(upgraded.ServerToClient, clientSession.ServerToClientKey);
+            Assert.NotEqual(clientSession.ClientToServerInitialKey, clientSession.ClientToServerKey);
+        }
+        finally
+        {
+            answer.Session?.Dispose();
+        }
     }
 }

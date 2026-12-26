@@ -217,10 +217,11 @@ public sealed class TlsLookServer
             catch (CryptographicException) { return Ignored(TlsLookHandshakeError.CryptoFailed); }
             uint sessionId = RandomSessionId();
             Session? session = null;
+            TlsLookNegotiatedSession? negotiated = null;
             try
             {
                 session = TlsLookClientHandshake.CreateHybridSession(psk, dh, ephClient, ephServer, sessionId,
-                    initiator: false, version, _capabilities, peerCapabilities, kem.SharedSecret, kemKey, kem.Ciphertext);
+                    initiator: false, version, _capabilities, peerCapabilities, kem.SharedSecret, kemKey, kem.Ciphertext, out negotiated);
             }
             catch (CryptographicException) { return Ignored(TlsLookHandshakeError.CryptoFailed); }
             finally { CryptographicOperations.ZeroMemory(dh); CryptographicOperations.ZeroMemory(serverPrivate); }
@@ -249,7 +250,8 @@ public sealed class TlsLookServer
                 session.Dispose();
                 throw;
             }
-            TlsLookServerAnswer success = new(segments, session, keyIndex, path, serverName, TlsLookHandshakeError.None);
+            TlsLookServerAnswer success = new(segments, session, keyIndex, path, serverName, TlsLookHandshakeError.None,
+                path is null ? negotiated : null);
             return new(TlsLookServerVerdict.Answered, success, TlsLookHandshakeError.None, keyIndex);
         }
         finally { CryptographicOperations.ZeroMemory(plaintext); }

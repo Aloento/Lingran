@@ -104,7 +104,8 @@ public sealed class TlsLookServerAnswer
         int keyIndex,
         TlsLookPathJoin? path,
         string serverName,
-        TlsLookHandshakeError error)
+        TlsLookHandshakeError error,
+        TlsLookNegotiatedSession? negotiatedSession = null)
     {
         Segments = segments;
         Session = session;
@@ -112,6 +113,7 @@ public sealed class TlsLookServerAnswer
         Path = path;
         ServerName = serverName;
         Error = error;
+        NegotiatedSession = negotiatedSession;
     }
 
     public IReadOnlyList<byte[]> Segments { get; }
@@ -119,6 +121,8 @@ public sealed class TlsLookServerAnswer
     public Session? Session { get; }
     public int KeyIndex { get; }
     public TlsLookPathJoin? Path { get; }
+    /// <summary>Established hybrid material for a new-session answer; null for refusals and path handshakes.</summary>
+    public TlsLookNegotiatedSession? NegotiatedSession { get; }
     public string ServerName { get; }
     public TlsLookHandshakeError Error { get; }
 }
@@ -138,4 +142,8 @@ public readonly record struct TlsLookSegmentOffer(
     int KeyIndex,
     TlsLookPathJoin? Path,
     string Name,
-    TlsLookHandshakeError Error);
+    TlsLookHandshakeError Error)
+{
+    /// <summary>Established hybrid material for a new-session answer; null for refusals, repeats and path handshakes.</summary>
+    public TlsLookNegotiatedSession? NegotiatedSession { get; init; }
+}

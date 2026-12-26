@@ -122,7 +122,8 @@ public sealed class TlsLookSegmentAcceptor
                     flight.Hello = record;
                     flight.SentAt = now;
                     return new TlsLookSegmentOffer(TlsLookSegmentVerdict.Answered, answerCopy, answer.Session,
-                        answer.KeyIndex, answer.Path, answer.ServerName, answer.Error);
+                        answer.KeyIndex, answer.Path, answer.ServerName, answer.Error)
+                    { NegotiatedSession = answer.NegotiatedSession };
                 default:
                     return Wait();
             }

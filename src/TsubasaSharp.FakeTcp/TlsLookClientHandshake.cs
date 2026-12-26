@@ -68,6 +68,8 @@ public sealed class TlsLookClientHandshake
     public bool Gone => _gone;
     public ushort? NegotiatedSuite => _suite;
     public Session? Session => _session;
+    /// <summary>Established hybrid material for a new-session handshake; null before completion and for path handshakes.</summary>
+    public TlsLookNegotiatedSession? NegotiatedSession { get; private set; }
 
     /// <summary>
     /// Offers one segment of the server flight. A later segment, a stray, a forged
@@ -343,10 +345,11 @@ public sealed class TlsLookClientHandshake
             try { kemShared = _kem.Decapsulate(kemCipher); }
             catch (CryptographicException) { return TlsLookHandshakeError.AuthFailed; }
             Session session = CreateHybridSession(_psk, dh, _x25519Public, ephServer, sessionId, initiator: true,
-                version, _options.Capabilities, peerCaps, kemShared, _kemKey, kemCipher);
+                version, _options.Capabilities, peerCaps, kemShared, _kemKey, kemCipher, out TlsLookNegotiatedSession? negotiated);
             CryptographicOperations.ZeroMemory(dh);
             CryptographicOperations.ZeroMemory(kemShared);
             _session = session;
+            if (_options.Path is null) NegotiatedSession = negotiated;
             _suite = hello.Suite;
             _gone = gone;
             return TlsLookHandshakeError.None;
@@ -358,7 +361,16 @@ public sealed class TlsLookClientHandshake
         ReadOnlySpan<byte> psk, ReadOnlySpan<byte> x25519Shared, ReadOnlySpan<byte> ephClient,
         ReadOnlySpan<byte> ephServer, uint sessionId, bool initiator, byte version,
         ulong mine, ulong peer, ReadOnlySpan<byte> mlKemShared, ReadOnlySpan<byte> kemKey, ReadOnlySpan<byte> kemCipher)
+        => CreateHybridSession(psk, x25519Shared, ephClient, ephServer, sessionId, initiator, version,
+            mine, peer, mlKemShared, kemKey, kemCipher, out _);
+
+    internal static Session CreateHybridSession(
+        ReadOnlySpan<byte> psk, ReadOnlySpan<byte> x25519Shared, ReadOnlySpan<byte> ephClient,
+        ReadOnlySpan<byte> ephServer, uint sessionId, bool initiator, byte version,
+        ulong mine, ulong peer, ReadOnlySpan<byte> mlKemShared, ReadOnlySpan<byte> kemKey, ReadOnlySpan<byte> kemCipher,
+        out TlsLookNegotiatedSession? negotiated)
     {
+        negotiated = null;
         ulong localCaps = mine | ProtocolV2.CapPq;
         ulong peerCaps = peer | ProtocolV2.CapPq;
         ulong shared = localCaps & peerCaps;
@@ -373,6 +385,12 @@ public sealed class TlsLookClientHandshake
                 keys.Chain, mlKemShared, kemKey, kemCipher);
             session.InstallPhaseOneKeys(upgraded);
             session.DiscardPhaseZeroKeys();
+            negotiated = new TlsLookNegotiatedSession(
+                sessionId, IsClient: initiator, version, localCaps, peerCaps, shared,
+                ephClient.ToArray(), ephServer.ToArray(), x25519Shared.ToArray(), keys.Chain.ToArray(),
+                mlKemShared.ToArray(), kemKey.ToArray(), kemCipher.ToArray(),
+                keys.ClientToServer.ToArray(), keys.ServerToClient.ToArray(),
+                upgraded.ClientToServer.ToArray(), upgraded.ServerToClient.ToArray());
             CryptographicOperations.ZeroMemory(upgraded.ClientToServer);
             CryptographicOperations.ZeroMemory(upgraded.ServerToClient);
             return session;

@@ -34,6 +34,8 @@ public sealed class QuicLookServerAnswer
     public string? ErrorMessage { get; init; }
     /// <summary>Session path join carried by the request, or null for a direct handshake.</summary>
     public QuicLookPathJoin? Path { get; init; }
+    /// <summary>Established hybrid material for a new-session answer; null for refusals and path handshakes.</summary>
+    public QuicLookNegotiatedSession? NegotiatedSession { get; init; }
 }
 
 /// <summary>
@@ -320,6 +322,7 @@ public sealed class QuicLookServerFront : IDisposable
                 Verdict = QuicLookServerVerdict.Replied,
                 Datagrams = flight.ReplyDatagrams,
                 Session = session,
+                NegotiatedSession = session != null ? reply.NegotiatedSession : null,
                 SessionId = session?.SessionId ?? 0,
                 Path = reply.Path,
             };

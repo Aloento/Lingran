@@ -342,9 +342,11 @@ public sealed class TlsLookHandshakeTests
         TlsLookServerResult accepted = server.AcceptClientHello(WholeHello(client));
         Assert.Equal(TlsLookServerVerdict.Answered, accepted.Verdict);
         Assert.Equal(new TlsLookPathJoin(0x11223344, 7), accepted.Answer!.Path);
+        Assert.Null(accepted.Answer.NegotiatedSession);
         TlsLookClientResult received = client.Receive(accepted.Answer.Segments[0]);
         Assert.Equal(TlsLookClientVerdict.Completed, received.Verdict);
         Assert.False(client.Gone);
+        Assert.Null(client.NegotiatedSession);
         accepted.Answer.Session!.Dispose();
         received.Session!.Dispose();
     }
@@ -359,5 +361,62 @@ public sealed class TlsLookHandshakeTests
         TlsLookServer server = new(new TlsLookServerOptions { PreSharedKeys = [FixedPsk()] });
         Assert.Throws<ArgumentException>(() => server.SetFlights("x", [new TlsLookFlight(0x1301, [])]));
         Assert.Throws<ArgumentOutOfRangeException>(() => server.SetFlights("x", [new TlsLookFlight(0x1301, [16641])]));
+    }
+
+    [Fact]
+    public void CompletedHandshake_ExposesHybridKeyMaterial_ThroughAcceptor()
+    {
+        byte[] psk = FixedPsk();
+        ManualTimeProvider time = new();
+        var client = new TlsLookClientHandshake(psk, "example.test", new TlsLookClientOptions { TimeProvider = time });
+        TlsLookServer server = NewServer(psk, time);
+        TlsLookSegmentAcceptor acceptor = new(server, time);
+        IPEndPoint remote = new(IPAddress.Parse("203.0.113.7"), 443);
+        TlsLookSegmentOffer offer = default;
+        foreach (byte[] segment in client.Hello)
+            offer = acceptor.Offer(remote, segment);
+        Assert.Equal(TlsLookSegmentVerdict.Answered, offer.Verdict);
+        Assert.NotNull(offer.Session);
+        TlsLookNegotiatedSession? serverSession = offer.NegotiatedSession;
+        Assert.NotNull(serverSession);
+        TlsLookClientResult result = client.Receive(offer.Out[0]);
+        Assert.Equal(TlsLookClientVerdict.Completed, result.Verdict);
+        TlsLookNegotiatedSession? clientSession = client.NegotiatedSession;
+        Assert.NotNull(clientSession);
+        Assert.NotSame(clientSession, serverSession);
+        Assert.True(clientSession.IsClient);
+        Assert.True(clientSession.IsInitiator);
+        Assert.False(serverSession.IsClient);
+        Assert.Equal(client.Session!.SessionId, clientSession.SessionId);
+        Assert.Equal(offer.Session!.SessionId, serverSession.SessionId);
+        Assert.Equal(ProtocolV2.Version, clientSession.Version);
+        Assert.Equal(clientSession.LocalCapabilities & clientSession.PeerCapabilities, clientSession.NegotiatedCapabilities);
+        Assert.Equal(ProtocolV2.CapPq, clientSession.NegotiatedCapabilities & ProtocolV2.CapPq);
+        Assert.Equal(clientSession.NegotiatedCapabilities, serverSession.NegotiatedCapabilities);
+        Assert.Equal(32, clientSession.X25519SharedSecret.Length);
+        Assert.Equal(32, clientSession.ChainKey.Length);
+        Assert.Equal(32, clientSession.MlKemSharedSecret.Length);
+        Assert.Equal(1184, clientSession.MlKemEncapsulationKey.Length);
+        Assert.Equal(1088, clientSession.MlKemCiphertext.Length);
+        Assert.Equal(clientSession.ClientEphemeralPublicKey, serverSession.ClientEphemeralPublicKey);
+        Assert.Equal(clientSession.ServerEphemeralPublicKey, serverSession.ServerEphemeralPublicKey);
+        Assert.Equal(clientSession.X25519SharedSecret, serverSession.X25519SharedSecret);
+        Assert.Equal(clientSession.ChainKey, serverSession.ChainKey);
+        Assert.Equal(clientSession.MlKemSharedSecret, serverSession.MlKemSharedSecret);
+        InitialKeyMaterial initial = SessionKeySchedule.DeriveInitial(psk, clientSession.X25519SharedSecret,
+            clientSession.ClientEphemeralPublicKey, clientSession.ServerEphemeralPublicKey,
+            clientSession.Version, clientSession.NegotiatedCapabilities);
+        Assert.Equal(initial.ClientToServer, clientSession.ClientToServerInitialKey);
+        Assert.Equal(initial.ServerToClient, clientSession.ServerToClientInitialKey);
+        Assert.Equal(initial.Chain, clientSession.ChainKey);
+        UpgradedKeyMaterial upgraded = SessionKeySchedule.DeriveHybridUpgraded(clientSession.ChainKey,
+            clientSession.MlKemSharedSecret, clientSession.MlKemEncapsulationKey, clientSession.MlKemCiphertext);
+        Assert.Equal(upgraded.ClientToServer, clientSession.ClientToServerKey);
+        Assert.Equal(upgraded.ServerToClient, clientSession.ServerToClientKey);
+        Assert.Equal(clientSession.ClientToServerKey, serverSession.ClientToServerKey);
+        Assert.Equal(clientSession.ServerToClientKey, serverSession.ServerToClientKey);
+        Assert.NotEqual(clientSession.ClientToServerInitialKey, clientSession.ClientToServerKey);
+        offer.Session.Dispose();
+        result.Session!.Dispose();
     }
 }
