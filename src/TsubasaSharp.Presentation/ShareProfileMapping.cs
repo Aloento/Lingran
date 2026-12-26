@@ -10,7 +10,7 @@ namespace TsubasaSharp.Presentation;
 /// </summary>
 public static class ShareProfileMapping
 {
-    /// <summary>Copies every shareable profile field, including the carrier policy, upstream streams and QUIC look name.</summary>
+    /// <summary>Copies every current shareable profile field, including the carrier policy and QUIC look name. The retired upstream-stream switch is always written as false so old catalog entries do not propagate it.</summary>
     public static ShareProfile FromClientProfile(ClientProfile profile, string password)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -26,7 +26,7 @@ public static class ShareProfileMapping
             Reorder = profile.Reorder,
             ObfsPrefix = profile.ObfsPrefix,
             Carrier = profile.Carrier,
-            UpstreamStreams = profile.UpstreamStreams,
+            UpstreamStreams = false,
             LookName = profile.LookName,
             PasswordEnvironmentVariable = profile.PasswordEnvironmentVariable,
             Password = password,

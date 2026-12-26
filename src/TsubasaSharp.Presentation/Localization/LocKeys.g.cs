@@ -968,10 +968,6 @@ public static class LocKeys
     public const string NodesEditorAdvancedHide = "Nodes.Editor.AdvancedHide";
     /// <summary><c>Nodes.Editor.AdvancedHint</c></summary>
     public const string NodesEditorAdvancedHint = "Nodes.Editor.AdvancedHint";
-    /// <summary><c>Nodes.Editor.UpstreamStreams</c></summary>
-    public const string NodesEditorUpstreamStreams = "Nodes.Editor.UpstreamStreams";
-    /// <summary><c>Nodes.Editor.UpstreamStreamsHint</c></summary>
-    public const string NodesEditorUpstreamStreamsHint = "Nodes.Editor.UpstreamStreamsHint";
     /// <summary><c>Nodes.Editor.LookName</c></summary>
     public const string NodesEditorLookName = "Nodes.Editor.LookName";
     /// <summary><c>Nodes.Editor.LookNameHint</c></summary>

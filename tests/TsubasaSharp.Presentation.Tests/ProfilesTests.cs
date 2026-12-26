@@ -273,7 +273,7 @@ public sealed class ProfilesTests
         f.Vm.EditorServerPort = "0";
         f.Vm.EditorPasswordEnv = "lower_case";
         f.Vm.EditorFecGeneration = "257";
-        f.Vm.EditorFecRepairs = "257";
+        f.Vm.EditorFecRepairs = "65";
 
         await f.Vm.SaveEditorAsync();
 
@@ -320,6 +320,80 @@ public sealed class ProfilesTests
         Assert.True(f.Vm.IsEditorOpen);
         Assert.Equal(0, f.Hooked.SaveCalls);
         Assert.Empty(f.Vm.Profiles);
+    }
+
+    [Fact]
+    public async Task Create_FecRepairs_AcceptsLatestMaximum_AndRejectsValuesAboveIt()
+    {
+        using var f = new Fixture();
+        await f.Vm.LoadAsync();
+        f.Vm.BeginCreate();
+        f.Vm.EditorId = "fec-64";
+        f.Vm.EditorName = "FEC 64";
+        f.Vm.EditorServerHost = "node.example";
+        f.Vm.EditorFecRepairs = "64";
+
+        await f.Vm.SaveEditorAsync();
+
+        Assert.False(f.Vm.IsEditorOpen);
+        Assert.Equal(64, (await f.Catalog.ReadAsync("fec-64")).FecRepairs);
+
+        f.Vm.BeginCreate();
+        f.Vm.EditorId = "fec-65";
+        f.Vm.EditorName = "FEC 65";
+        f.Vm.EditorServerHost = "node.example";
+        f.Vm.EditorFecRepairs = "65";
+
+        await f.Vm.SaveEditorAsync();
+
+        Assert.True(f.Vm.IsEditorOpen);
+        Assert.True(f.Vm.HasFecRepairsError);
+        Assert.Equal(f.Loc[LocKeys.NodesErrorFecRepairs], f.Vm.FecRepairsErrorText);
+        Assert.Equal(1, f.Hooked.SaveCalls);
+    }
+
+    [Fact]
+    public async Task Edit_LegacyFecRepairsAboveMaximum_RevealsAdvancedAndRequiresFix()
+    {
+        using var f = new Fixture();
+        await SeedAsync(f, ("legacy-fec", ClientPresets.Create(ClientPreset.Recommended, "legacy-fec.example", 443, name: "Legacy FEC") with { FecRepairs = 65 }));
+        await f.Vm.LoadAsync();
+
+        f.Vm.BeginEditSelected();
+
+        Assert.True(f.Vm.IsAdvancedEditorOpen);
+        Assert.Equal("65", f.Vm.EditorFecRepairs);
+        await f.Vm.SaveEditorAsync();
+        Assert.True(f.Vm.IsEditorOpen);
+        Assert.True(f.Vm.HasFecRepairsError);
+        Assert.Equal(f.Loc[LocKeys.NodesErrorFecRepairs], f.Vm.FecRepairsErrorText);
+
+        f.Vm.EditorFecRepairs = "64";
+        await f.Vm.SaveEditorAsync();
+        Assert.False(f.Vm.IsEditorOpen);
+        Assert.Equal(64, (await f.Catalog.ReadAsync("legacy-fec")).FecRepairs);
+    }
+
+    [Fact]
+    public async Task Edit_LegacyUpstreamStreamsFlag_IsIgnoredAndClearedOnSave()
+    {
+        using var f = new Fixture();
+        ClientProfile legacy = ClientPresets.Create(ClientPreset.Recommended, "legacy-stream.example", 443, name: "Legacy Stream") with { UpstreamStreams = true };
+        await SeedAsync(f, ("legacy-stream", legacy));
+        await f.Vm.LoadAsync();
+        ProfileItemViewModel item = f.Vm.Profiles.Single(p => p.Id == "legacy-stream");
+        Assert.True(item.Profile.UpstreamStreams);
+
+        f.Vm.BeginEditSelected();
+
+        Assert.False(f.Vm.IsAdvancedEditorOpen);
+        Assert.False(f.Vm.EditorUsesAdvancedOptions);
+        await f.Vm.SaveEditorAsync();
+
+        Assert.False(f.Vm.IsEditorOpen);
+        ClientProfile saved = await f.Catalog.ReadAsync("legacy-stream");
+        Assert.False(saved.UpstreamStreams);
+        Assert.Equal(ClientPresets.Create(ClientPreset.Recommended, "legacy-stream.example", 443, name: "Legacy Stream"), saved);
     }
 
     [Fact]
@@ -906,13 +980,11 @@ public sealed class ProfilesTests
         Assert.Equal(f.Loc[LocKeys.NodesEditorAdvancedShow], f.Vm.AdvancedEditorToggleLabel);
         Assert.Equal(f.Loc[LocKeys.NodesEditorAdvancedHint], f.Vm.AdvancedEditorHint);
         Assert.Equal(string.Empty, f.Vm.EditorLookName);
-        Assert.False(f.Vm.EditorUpstreamStreams);
 
         f.Vm.EditorId = "office";
         f.Vm.EditorName = "Office";
         f.Vm.EditorServerHost = "node.example";
         f.Vm.EditorPasswordEnv = "OFFICE_PASSWORD";
-        f.Vm.EditorUpstreamStreams = true;
         f.Vm.EditorLookName = "  edge.example.com  ";
         f.Vm.SelectedObfs = f.Vm.ObfsOptions.Single(o => o.Value == ObfsPrefix.Off);
         Assert.True(f.Vm.EditorUsesAdvancedOptions);
@@ -929,14 +1001,13 @@ public sealed class ProfilesTests
         ProfileItemViewModel item = Assert.Single(f.Vm.Profiles);
         ClientProfile saved = await f.Catalog.ReadAsync("office");
         Assert.Equal("OFFICE_PASSWORD", saved.PasswordEnvironmentVariable);
-        Assert.True(saved.UpstreamStreams);
+        Assert.False(saved.UpstreamStreams);
         Assert.Equal("edge.example.com", saved.LookName);
         Assert.Equal("OFFICE_PASSWORD", item.PasswordEnvironmentVariable);
 
         f.Vm.BeginEditSelected();
         Assert.True(f.Vm.IsAdvancedEditorOpen);
         Assert.Equal("OFFICE_PASSWORD", f.Vm.EditorPasswordEnv);
-        Assert.True(f.Vm.EditorUpstreamStreams);
         Assert.Equal("edge.example.com", f.Vm.EditorLookName);
 
         f.Vm.CancelEditor();
@@ -944,7 +1015,6 @@ public sealed class ProfilesTests
         Assert.False(f.Vm.IsAdvancedEditorOpen);
         Assert.False(f.Vm.EditorUsesAdvancedOptions);
         Assert.Equal(string.Empty, f.Vm.EditorLookName);
-        Assert.False(f.Vm.EditorUpstreamStreams);
     }
 
     [Fact]
@@ -1042,7 +1112,6 @@ public sealed class ProfilesTests
         Assert.Equal("4", f.Vm.EditorFecRepairs);
         Assert.True(f.Vm.EditorHarq);
         Assert.True(f.Vm.EditorReorder);
-        Assert.True(f.Vm.EditorUpstreamStreams);
         Assert.Equal("edge.example.com", f.Vm.EditorLookName);
     }
 
@@ -1104,7 +1173,6 @@ public sealed class ProfilesTests
         Assert.Equal(ObfsPrefix.Tls, f.Vm.SelectedObfs.Value);
         Assert.Equal(CarrierSelectionMode.Auto, f.Vm.SelectedCarrier.Value);
         Assert.Equal(string.Empty, f.Vm.EditorLookName);
-        Assert.False(f.Vm.EditorUpstreamStreams);
         Assert.False(f.Vm.IsAdvancedEditorOpen);
         Assert.False(f.Vm.EditorUsesAdvancedOptions);
 
@@ -1146,7 +1214,6 @@ public sealed class ProfilesTests
         f.Vm.EditorServerPort = "8443";
         f.Vm.EditorPassword = "office-secret";
         f.Vm.EditorPasswordEnv = "OFFICE_PASSWORD";
-        f.Vm.EditorUpstreamStreams = true;
         f.Vm.ToggleAdvancedEditor();
         f.Vm.EditorFecGeneration = "12";
         f.Vm.EditorFecRepairs = "4";
@@ -1171,7 +1238,6 @@ public sealed class ProfilesTests
         Assert.Equal(string.Empty, f.Vm.EditorLookName);
         Assert.True(f.Vm.IsAdvancedEditorOpen);
         // Unrelated optional settings and every connection field remain in the draft.
-        Assert.True(f.Vm.EditorUpstreamStreams);
         Assert.Equal("OFFICE_PASSWORD", f.Vm.EditorPasswordEnv);
         Assert.Equal("office", f.Vm.EditorId);
         Assert.Equal("My Office", f.Vm.EditorName);
@@ -1190,8 +1256,9 @@ public sealed class ProfilesTests
             "office.example",
             8443,
             name: "My Office",
-            passwordEnvironmentVariable: "OFFICE_PASSWORD") with { UpstreamStreams = true };
+            passwordEnvironmentVariable: "OFFICE_PASSWORD");
         Assert.Equal(expected, saved);
+        Assert.False(saved.UpstreamStreams);
         Assert.Equal(ObfsPrefix.Off, saved.ObfsPrefix);
         Assert.Null(saved.LookName);
     }
@@ -1215,7 +1282,6 @@ public sealed class ProfilesTests
         f.Vm.EditorFecRepairs = "8";
         f.Vm.EditorHarq = true;
         f.Vm.EditorReorder = true;
-        f.Vm.EditorUpstreamStreams = true;
         f.Vm.SelectedCarrier = f.Vm.CarrierOptions.Single(o => o.Value == CarrierSelectionMode.FakeTcp);
         f.Vm.EditorLookName = "  edge.example.com  ";
 
@@ -1235,7 +1301,6 @@ public sealed class ProfilesTests
         Assert.Equal("node.example", f.Vm.EditorServerHost);
         Assert.Equal("8443", f.Vm.EditorServerPort);
         Assert.Equal("LOOK_PASSWORD", f.Vm.EditorPasswordEnv);
-        Assert.True(f.Vm.EditorUpstreamStreams);
         Assert.True(f.Vm.IsAdvancedEditorOpen);
         Assert.True(f.Vm.EditorUsesAdvancedOptions);
 
@@ -1249,8 +1314,9 @@ public sealed class ProfilesTests
             8443,
             name: "Office Look",
             passwordEnvironmentVariable: "LOOK_PASSWORD",
-            lookName: "edge.example.com") with { UpstreamStreams = true };
+            lookName: "edge.example.com");
         Assert.Equal(expected, saved);
+        Assert.False(saved.UpstreamStreams);
         Assert.Equal(ObfsPrefix.Off, saved.ObfsPrefix);
         Assert.Equal("edge.example.com", saved.LookName);
         Assert.Equal(CarrierSelectionMode.Auto, saved.Carrier);

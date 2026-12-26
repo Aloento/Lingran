@@ -150,6 +150,8 @@ public sealed class InvalidProfileItemViewModel
 /// </summary>
 public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, IDisposable
 {
+    /// <summary>Highest outer FEC repair count the latest transport accepts; larger profile values fail at engine start.</summary>
+    public const int MaximumFecRepairs = 64;
     private const int MaxHostLength = 253;
 
     private readonly IProfileCatalog _catalog;
@@ -191,7 +193,6 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     private string _editorFecRepairs = string.Empty;
     private bool _editorHarq;
     private bool _editorReorder;
-    private bool _editorUpstreamStreams;
     private string? _editorLookName;
     private bool _isAdvancedEditorOpen;
     private PresetOptionViewModel _selectedPreset;
@@ -388,8 +389,6 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     public string EditorFecRepairs { get => _editorFecRepairs; set => SetProperty(ref _editorFecRepairs, value ?? string.Empty); }
     public bool EditorHarq { get => _editorHarq; set => SetProperty(ref _editorHarq, value); }
     public bool EditorReorder { get => _editorReorder; set => SetProperty(ref _editorReorder, value); }
-    /// <summary>Opt-in upstream reliable stream protocol; most servers keep this off.</summary>
-    public bool EditorUpstreamStreams { get => _editorUpstreamStreams; set => SetProperty(ref _editorUpstreamStreams, value); }
     /// <summary>Optional QUIC look host name. Blank means the default v2 handshake.</summary>
     public string EditorLookName
     {
@@ -626,7 +625,6 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _editorFecRepairs = defaults.FecRepairs.ToString(CultureInfo.InvariantCulture);
         _editorHarq = defaults.Harq;
         _editorReorder = defaults.Reorder;
-        _editorUpstreamStreams = defaults.UpstreamStreams;
         _editorLookName = defaults.LookName;
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == defaults.ObfsPrefix) ?? ObfsOptions[0];
@@ -657,7 +655,6 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _editorFecRepairs = profile.FecRepairs.ToString(CultureInfo.InvariantCulture);
         _editorHarq = profile.Harq;
         _editorReorder = profile.Reorder;
-        _editorUpstreamStreams = profile.UpstreamStreams;
         _editorLookName = profile.LookName;
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == profile.ObfsPrefix) ?? ObfsOptions[0];
@@ -700,7 +697,6 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             || _editorFecRepairs != defaults.FecRepairs.ToString(CultureInfo.InvariantCulture)
             || _editorHarq != defaults.Harq
             || _editorReorder != defaults.Reorder
-            || _editorUpstreamStreams
             || !string.IsNullOrWhiteSpace(_editorLookName)
             || (_selectedObfs?.Value ?? ObfsPrefix.Off) != defaults.ObfsPrefix
             || (_selectedCarrier?.Value ?? CarrierSelectionMode.Auto) != defaults.Carrier;
@@ -886,7 +882,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         }
 
         bool repairsOk = int.TryParse(_editorFecRepairs.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int repairs)
-            && repairs is >= ClientProfile.MinFecRepairs and <= ClientProfile.MaxFecRepairs;
+            && repairs is >= ClientProfile.MinFecRepairs and <= MaximumFecRepairs;
         if (!repairsOk)
         {
             _fecRepErrorKey = LocKeys.NodesErrorFecRepairs;
@@ -931,7 +927,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             Reorder = _editorReorder,
             ObfsPrefix = _selectedObfs?.Value ?? ObfsPrefix.Off,
             Carrier = _selectedCarrier?.Value ?? CarrierSelectionMode.Auto,
-            UpstreamStreams = _editorUpstreamStreams,
+            // The retired upstream-stream switch is not a supported client contract anymore: the latest
+            // transport stream layer is always used and the CLI ignores this legacy profile field.
+            UpstreamStreams = false,
             LookName = hasLookName ? lookName : null,
         };
 
