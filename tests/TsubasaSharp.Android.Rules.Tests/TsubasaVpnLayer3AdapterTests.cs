@@ -111,6 +111,24 @@ public sealed class TsubasaVpnLayer3AdapterTests
         Assert.False(TsubasaVpnTunnelPlanner.ShouldForwardPacket(enabled, ReadOnlySpan<byte>.Empty));
     }
 
+    [Fact]
+    public void PacketPolicy_HoldsIpv6UntilGatewayReachabilityIsProven()
+    {
+        TunnelInterfacePlan enabled = TsubasaVpnTunnelPlanner.Create(Options(), [Relay]);
+        TunnelInterfacePlan effectiveBlocked = TunnelInterfacePlanner.WithoutIpv6(enabled);
+        byte[] v4 = new byte[20];
+        v4[0] = 0x45;
+        byte[] v6 = new byte[40];
+        v6[0] = 0x60;
+
+        Assert.False(TsubasaVpnTunnelPlanner.ShouldForwardPacket(enabled, v6, ipv6Active: false));
+        Assert.True(TsubasaVpnTunnelPlanner.ShouldForwardPacket(enabled, v4, ipv6Active: false));
+        Assert.True(TsubasaVpnTunnelPlanner.ShouldForwardPacket(enabled, v6, ipv6Active: true));
+        Assert.False(TsubasaVpnTunnelPlanner.ShouldForwardPacket(enabled, v6.AsSpan(0, 39), ipv6Active: true));
+        Assert.False(TsubasaVpnTunnelPlanner.ShouldForwardPacket(effectiveBlocked, v6, ipv6Active: true));
+        Assert.True(TsubasaVpnTunnelPlanner.ShouldForwardPacket(effectiveBlocked, v4, ipv6Active: true));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(65536)]

@@ -419,6 +419,33 @@ public static class TunnelInterfacePlanner
         };
     }
 
+    /// <summary>
+    /// Projects an effective plan with IPv6 disabled after reachability could not be confirmed. The local block
+    /// address and IPv6 DNS filtering match a plan created disabled from the start, while the existing capture
+    /// routes stay in place so already-installed IPv6 traffic continues to be redirected into the local drop path.
+    /// This helper only computes the effective plan; it does not reconfigure an OS tunnel interface by itself.
+    /// </summary>
+    public static TunnelInterfacePlan WithoutIpv6(TunnelInterfacePlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!plan.Ipv6Enabled)
+            return plan;
+        var dns = new List<IPAddress>(plan.DnsServers.Count);
+        foreach (IPAddress address in plan.DnsServers)
+        {
+            if (address.AddressFamily == AddressFamily.InterNetwork)
+                dns.Add(address);
+        }
+        return plan with
+        {
+            Ipv6Address = null,
+            Ipv6BlockAddress = new TunnelIpAssignment(TunnelInterfacePlanner.Ipv6BlockAddress, Ipv6BlockPrefixLength),
+            Ipv6Enabled = false,
+            Ipv6BlockedLocally = true,
+            DnsServers = dns.ToArray(),
+        };
+    }
+
     private static TunnelCidr[]? NormalizeRoutes(IReadOnlyList<TunnelCidr>? routes, string parameterName)
     {
         if (routes is null)

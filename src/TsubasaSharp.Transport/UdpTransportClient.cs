@@ -20,6 +20,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly TaskCompletionSource _established = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private byte[]? _clientPrivate;
     private byte[]? _clientPublic;
     private LatestSession? _session;
@@ -37,6 +38,17 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private const long SkewSeconds = 120;
 
     public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options)
+        : this(serverEndpoint, options, configureSocket: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a client and invokes <paramref name="configureSocket"/> with the UDP socket immediately after it
+    /// is created, before it is bound and before any handshake or data traffic. A host can use this hook to
+    /// protect or otherwise configure the socket (for example with an Android VpnService descriptor); if the
+    /// callback throws, the socket is disposed and construction fails.
+    /// </summary>
+    public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options, Action<Socket>? configureSocket)
     {
         ArgumentNullException.ThrowIfNull(serverEndpoint);
         ArgumentNullException.ThrowIfNull(options);
@@ -46,11 +58,27 @@ public sealed class UdpTransportClient : IAsyncDisposable
         _server = serverEndpoint;
         _options = options;
         _socket = new Socket(serverEndpoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-        _socket.Bind(new IPEndPoint(serverEndpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+        try
+        {
+            configureSocket?.Invoke(_socket);
+            _socket.Bind(new IPEndPoint(serverEndpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+        }
+        catch
+        {
+            _socket.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Raised on a background thread with each validated, in-order raw-IP app datagram.</summary>
     public event Action<RawIpDatagram>? DatagramReceived;
+
+    /// <summary>
+    /// Completes when this transport session ends. It faults with the session failure, or completes
+    /// successfully when the client is disposed without a failure. Callers can await it to observe faults
+    /// that happen after <see cref="StartAsync"/> returns.
+    /// </summary>
+    public Task Completion => _completion.Task;
 
     public uint SessionId
     {
@@ -174,8 +202,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     private void FailLocked(string message, Exception? error = null)
     {
+        if (_disposed) return;
         _failure ??= error ?? new InvalidOperationException(message);
         _established.TrySetException(_failure);
+        _completion.TrySetException(_failure);
         _session?.Close();
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
     }
@@ -326,9 +356,14 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        if (_disposed) return ValueTask.CompletedTask;
-        _disposed = true;
+        lock (_gate)
+        {
+            if (_disposed) return ValueTask.CompletedTask;
+            _disposed = true;
+        }
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        if (Volatile.Read(ref _started) == 1)
+            _established.TrySetException(new ObjectDisposedException(nameof(UdpTransportClient)));
         try { _socket.Dispose(); } catch (ObjectDisposedException) { }
         lock (_gate)
         {
@@ -336,6 +371,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             _session = null;
         }
         _cts.Dispose();
+        _completion.TrySetResult();
         return ValueTask.CompletedTask;
     }
 }

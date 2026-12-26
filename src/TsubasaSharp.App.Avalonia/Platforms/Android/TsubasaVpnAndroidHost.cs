@@ -1,5 +1,6 @@
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Core.Tunneling;
+using TsubasaSharp.Client.Transport;
 using TsubasaSharp.Presentation;
 
 namespace TsubasaSharp.App.Avalonia.Platforms.Android;
@@ -21,6 +22,7 @@ public static class TsubasaVpnAndroidHost
     /// <summary>
     /// Registers the built-in Android data-plane factory unless another factory was already registered.
     /// Safe to call repeatedly and from any thread; the registration lives for the process lifetime.
+    /// The engine resolves the latest raw-IP tunnel runtime over UDP when no tunnel factory override is registered.
     /// </summary>
     public static void EnsureInitialized()
     {
@@ -116,6 +118,8 @@ public static class TsubasaVpnAndroidHost
     /// <see cref="TsubasaVpnEngineContext.ProtectSocket(int)"/> before sending or receiving. It must
     /// configure profile-specific session tuning from the latest runtime, not from adapter inputs.
     /// Dispose the result to remove the registration (only affects the same provider).
+    /// When no provider is registered, the host uses the built-in latest raw-IP factory with socket protection
+    /// bound to that per-start context; an explicit registration replaces it for its lifetime.
     /// </summary>
     public static IDisposable RegisterTunnelClientFactory(Func<TsubasaVpnEngineContext, ClientProfile, IRawIpTunnelClientFactory?> provider)
     {
@@ -142,7 +146,18 @@ public static class TsubasaVpnAndroidHost
     internal static IRawIpTunnelClientFactory? ResolveTunnelClientFactory(TsubasaVpnEngineContext context, ClientProfile profile)
     {
         Func<TsubasaVpnEngineContext, ClientProfile, IRawIpTunnelClientFactory?>? provider = Volatile.Read(ref _tunnelFactoryProvider);
-        return provider?.Invoke(context, profile);
+        return provider is not null ? provider(context, profile) : CreateProductionTunnelClientFactory(context);
+    }
+
+    private static IRawIpTunnelClientFactory CreateProductionTunnelClientFactory(TsubasaVpnEngineContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return new LatestRawIpTunnelClientFactory(socket =>
+        {
+            // The VPN service must bind the session's UDP socket to this VPN before any handshake packet.
+            if (!context.ProtectSocket(socket.Handle.ToInt32()))
+                throw new InvalidOperationException("Android VPN could not protect the UDP transport socket.");
+        });
     }
 
     private static void UnregisterTunnelClientFactory(Func<TsubasaVpnEngineContext, ClientProfile, IRawIpTunnelClientFactory?> provider)

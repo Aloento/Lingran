@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Foundation;
 using NetworkExtension;
 using ObjCRuntime;
+using TsubasaSharp.Client.Transport;
 
 namespace TsubasaSharp.App.Avalonia.Platforms.iOS.Extension;
 
@@ -27,6 +28,7 @@ public sealed class TsubasaPacketTunnelProvider : NEPacketTunnelProvider
 {
     private static readonly TimeSpan PendingStartDisposalTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan TunnelStatusPublishInterval = TimeSpan.FromMilliseconds(500);
+    private static readonly IRawIpTunnelClientFactory ProductionFactory = new LatestRawIpTunnelClientFactory();
 
     private readonly object _gate = new();
     private long _generation;
@@ -112,6 +114,9 @@ public sealed class TsubasaPacketTunnelProvider : NEPacketTunnelProvider
             IPAddress relayAddress = await ResolveRelayAddressAsync(configuration.ServerHost, ct).ConfigureAwait(false);
             ThrowIfCancelled(generation, ct);
 
+            // The extension process owns the latest raw-IP runtime. Register on its first start without
+            // replacing an explicit embedding registration; the host already derived and stored the PSK.
+            IosTunnelClientRegistry.RegisterFactoryOnce(ProductionFactory);
             IRawIpTunnelClientFactory factory = IosTunnelClientRegistry.ResolveFactory(configuration)
                 ?? throw new IosTunnelSetupException(IosTunnelErrorCodes.RuntimeUnavailable, "The Layer 3 tunnel runtime is not available in this extension build.");
             session = IosTunnelSession.Create(configuration, sessionKey, relayAddress, PacketFlow, factory);
@@ -121,6 +126,8 @@ public sealed class TsubasaPacketTunnelProvider : NEPacketTunnelProvider
             await SetTunnelNetworkSettingsAsync(session.Settings).ConfigureAwait(false);
             ThrowIfCancelled(generation, ct);
             session.StartForwarding();
+            await session.ProbeIpv6ReachabilityAsync(ct).ConfigureAwait(false);
+            ThrowIfCancelled(generation, ct);
             if (!session.IsActive || session.Completion.IsCompleted)
                 throw new IosTunnelSetupException(IosTunnelErrorCodes.DataPlane, "The Layer 3 tunnel data plane stopped during startup.");
 

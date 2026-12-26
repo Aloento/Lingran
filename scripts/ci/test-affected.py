@@ -141,15 +141,25 @@ class AffectedComponentsTests(unittest.TestCase):
         self.assertNotIn(affected.APP_PROJECT, edges)
         tun_runtime = "src/TsubasaSharp.Tun.Runtime/TsubasaSharp.Tun.Runtime.csproj"
         ios_extension = "src/TsubasaSharp.App.Avalonia/Platforms/iOS/Extension/TsubasaSharp.App.iOS.Extension.csproj"
+        client_transport = "src/TsubasaSharp.Client.Transport/TsubasaSharp.Client.Transport.csproj"
+        latest_transport = "src/TsubasaSharp.Transport/TsubasaSharp.Transport.csproj"
         self.assertIn("src/TsubasaSharp.SystemProxy/TsubasaSharp.SystemProxy.csproj", edges["app:desktop"])
         self.assertNotIn(tun_runtime, edges["app:desktop"])
         self.assertIn("src/TsubasaSharp.Presentation/TsubasaSharp.Presentation.csproj", edges["app:android"])
         self.assertIn("src/TsubasaSharp.Presentation/TsubasaSharp.Presentation.csproj", edges["app:ios"])
         self.assertIn(ios_extension, edges["app:ios"])
         self.assertIn("src/TsubasaSharp.Client.Core/TsubasaSharp.Client.Core.csproj", edges[ios_extension])
+        self.assertIn(client_transport, edges["app:android"])
+        self.assertIn(latest_transport, edges["app:android"])
+        self.assertIn(client_transport, edges[ios_extension])
+        self.assertNotIn(client_transport, edges["app:ios"])
         self.assertNotIn(tun_runtime, edges["app:android"])
         self.assertNotIn(tun_runtime, edges[ios_extension])
         self.assertNotIn(tun_runtime, edges["app:ios"])
+
+    def test_latest_raw_ip_adapter_triggers_core_and_both_mobile_graphs(self) -> None:
+        self.assertComponents(("src/TsubasaSharp.Client.Transport/LatestRawIpTunnelClient.cs",),
+                              {"core", "android", "ios", "checks"})
 
     def test_git_diff_between_identical_commits_is_empty(self) -> None:
         self.assertEqual(affected.read_git_diff(ROOT, "HEAD", "HEAD"), [])

@@ -75,6 +75,31 @@ public sealed class IosTunnelClientRegistryTests
     {
         Assert.Throws<ArgumentNullException>(() => IosTunnelClientRegistry.RegisterFactory((Func<IosTunnelConfiguration, IRawIpTunnelClientFactory?>)(null!)));
         Assert.Throws<ArgumentNullException>(() => IosTunnelClientRegistry.RegisterFactory((IRawIpTunnelClientFactory)(null!)));
+        Assert.Throws<ArgumentNullException>(() => IosTunnelClientRegistry.RegisterFactoryOnce(null!));
         Assert.Throws<ArgumentNullException>(() => IosTunnelClientRegistry.ResolveFactory(null!));
+    }
+
+    [Fact]
+    public void RegisterFactoryOnce_InstallsTheExtensionDefaultWithoutReplacingAnExplicitRegistration()
+    {
+        IosTunnelConfiguration configuration = CreateConfiguration();
+        var production = new UnusedFactory();
+        var explicitFactory = new UnusedFactory();
+
+        using (IosTunnelClientRegistry.RegisterFactoryOnce(production))
+        {
+            Assert.Same(production, IosTunnelClientRegistry.ResolveFactory(configuration));
+            using (IosTunnelClientRegistry.RegisterFactoryOnce(explicitFactory))
+                Assert.Same(production, IosTunnelClientRegistry.ResolveFactory(configuration));
+        }
+
+        Assert.Null(IosTunnelClientRegistry.ResolveFactory(configuration));
+        using (IosTunnelClientRegistry.RegisterFactory(explicitFactory))
+        {
+            using (IosTunnelClientRegistry.RegisterFactoryOnce(production))
+                Assert.Same(explicitFactory, IosTunnelClientRegistry.ResolveFactory(configuration));
+        }
+
+        Assert.Null(IosTunnelClientRegistry.ResolveFactory(configuration));
     }
 }
