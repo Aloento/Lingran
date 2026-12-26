@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
@@ -114,7 +115,9 @@ internal sealed class LatestSession : IDisposable
     private readonly List<InnerPrefix> _peerV4 = new();
     private readonly List<InnerPrefix> _peerV6 = new();
     private byte[]? _chain;
+    private static readonly List<byte[]> EmptySink = new(0);
     private List<byte[]>? _sink;
+    private bool _sinkActive;
     private uint _nextSeq;
     private ushort _nextMsgId;
     private uint _fecAnchor;
@@ -294,6 +297,7 @@ internal sealed class LatestSession : IDisposable
     {
         var sink = new List<byte[]>();
         _sink = sink;
+        _sinkActive = true;
         LastOpenedPath = null;
         try
         {
@@ -304,57 +308,89 @@ internal sealed class LatestSession : IDisposable
             if (frames != null) SendKemFrames(frames);
             return sink;
         }
-        finally { _sink = null; }
+        finally { _sink = null; _sinkActive = false; }
     }
 
     /// <summary>Opens one received UDP datagram, advances the session and returns any reply datagrams.</summary>
     public List<byte[]> HandleDatagram(byte[] wire, DateTime now)
     {
         ArgumentNullException.ThrowIfNull(wire);
-        var sink = new List<byte[]>();
-        _sink = sink;
+        _sink = null;
+        _sinkActive = true;
         try
         {
-            if (_closed) return sink;
-            OpenResult open = _layer.TryOpen(wire, out int phase, out ulong counter, out byte[]? plaintext, out byte path);
-            if (open == OpenResult.Ok && plaintext != null)
+            if (_closed) return EmptySink;
+            if (IsEstablished)
             {
-                LastOpenedPath = path;
-                _lastReceiveAt = now;
-                Counters.Inc(ref _counters.DatagramsReceived);
-                Counters.Add(ref _counters.BytesReceived, wire.Length);
-                _paths.NoteReceived(path, counter, wire.Length, now);
-                if (!IsEstablished)
+                byte[] rented = ArrayPool<byte>.Shared.Rent(wire.Length);
+                try
                 {
-                    if (phase != 0) Counters.Inc(ref _counters.WrongPhaseRejected);
-                    else ProcessPhase0(plaintext, now);
+                    OpenResult open = _layer.TryOpenInto(wire, rented, out int phase, out ulong counter, out int plaintextLength, out byte path);
+                    if (open != OpenResult.Ok)
+                    {
+                        CountOpenFailure(open);
+                        return EmptySink;
+                    }
+                    CompleteOpen(rented.AsSpan(0, plaintextLength), phase, counter, path, wire.Length, now);
                 }
-                else if (phase != 1)
+                finally
                 {
-                    Counters.Inc(ref _counters.WrongPhaseRejected);
+                    ArrayPool<byte>.Shared.Return(rented);
                 }
-                else
-                {
-                    ProcessPhase1(plaintext, now, path);
-                }
-                if (!_closed && IsEstablished && _seenToAck.Count > 0) SendPhase1Frame(FrameCodec.BuildNone(), now);
-                if (!_closed && IsEstablished) FlushWantedReports(now);
             }
             else
             {
-                switch (open)
+                OpenResult open = _layer.TryOpen(wire, out int phase, out ulong counter, out byte[]? plaintext, out byte path);
+                if (open != OpenResult.Ok || plaintext == null)
                 {
-                    case OpenResult.AuthFailed: Counters.Inc(ref _counters.AuthFailures); break;
-                    case OpenResult.Replay: Counters.Inc(ref _counters.ReplayRejected); break;
-                    case OpenResult.WrongPhase: Counters.Inc(ref _counters.WrongPhaseRejected); break;
+                    CountOpenFailure(open);
+                    return EmptySink;
                 }
+                CompleteOpen(plaintext, phase, counter, path, wire.Length, now);
             }
-            return sink;
+            List<byte[]> result = _sink ?? EmptySink;
+            _sink = null;
+            return result;
         }
         finally
         {
             _sink = null;
+            _sinkActive = false;
             SyncDeferredCounters();
+        }
+    }
+
+    private void CompleteOpen(ReadOnlySpan<byte> plaintext, int phase, ulong counter, byte path, int wireLength, DateTime now)
+    {
+        LastOpenedPath = path;
+        _lastReceiveAt = now;
+        Counters.Inc(ref _counters.DatagramsReceived);
+        Counters.Add(ref _counters.BytesReceived, wireLength);
+        _paths.NoteReceived(path, counter, wireLength, now);
+        if (!IsEstablished)
+        {
+            if (phase != 0) Counters.Inc(ref _counters.WrongPhaseRejected);
+            else ProcessPhase0(plaintext.ToArray(), now);
+        }
+        else if (phase != 1)
+        {
+            Counters.Inc(ref _counters.WrongPhaseRejected);
+        }
+        else
+        {
+            ProcessPhase1(plaintext, now, path);
+        }
+        if (!_closed && IsEstablished && _seenToAck.Count > 0) SendPhase1Frame(FrameCodec.BuildNone(), now);
+        if (!_closed && IsEstablished) FlushWantedReports(now);
+    }
+
+    private void CountOpenFailure(OpenResult open)
+    {
+        switch (open)
+        {
+            case OpenResult.AuthFailed: Counters.Inc(ref _counters.AuthFailures); break;
+            case OpenResult.Replay: Counters.Inc(ref _counters.ReplayRejected); break;
+            case OpenResult.WrongPhase: Counters.Inc(ref _counters.WrongPhaseRejected); break;
         }
     }
 
@@ -364,6 +400,7 @@ internal sealed class LatestSession : IDisposable
         ArgumentNullException.ThrowIfNull(rawIp);
         var sink = new List<byte[]>();
         _sink = sink;
+        _sinkActive = true;
         try
         {
             if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
@@ -377,6 +414,7 @@ internal sealed class LatestSession : IDisposable
         finally
         {
             _sink = null;
+            _sinkActive = false;
             SyncDeferredCounters();
         }
     }
@@ -387,6 +425,7 @@ internal sealed class LatestSession : IDisposable
         ArgumentNullException.ThrowIfNull(payload);
         var sink = new List<byte[]>();
         _sink = sink;
+        _sinkActive = true;
         try
         {
             EnsureEstablishedForSend();
@@ -398,6 +437,7 @@ internal sealed class LatestSession : IDisposable
         finally
         {
             _sink = null;
+            _sinkActive = false;
             SyncDeferredCounters();
         }
     }
@@ -419,6 +459,7 @@ internal sealed class LatestSession : IDisposable
         ArgumentNullException.ThrowIfNull(packet);
         var sink = new List<byte[]>();
         _sink = sink;
+        _sinkActive = true;
         try
         {
             EnsureEstablishedForSend();
@@ -438,6 +479,7 @@ internal sealed class LatestSession : IDisposable
         finally
         {
             _sink = null;
+            _sinkActive = false;
             SyncDeferredCounters();
         }
     }
@@ -538,6 +580,7 @@ internal sealed class LatestSession : IDisposable
     {
         var sink = new List<byte[]>();
         _sink = sink;
+        _sinkActive = true;
         try
         {
             if (_closed) return sink;
@@ -599,6 +642,7 @@ internal sealed class LatestSession : IDisposable
         finally
         {
             _sink = null;
+            _sinkActive = false;
             SyncDeferredCounters();
         }
     }
@@ -697,7 +741,7 @@ internal sealed class LatestSession : IDisposable
 
     private void SendPhase1Frame(byte[] frame, DateTime now, int path = -1, bool wantsReport = false)
     {
-        if (_sink == null) throw new InvalidOperationException("no outgoing sink is active");
+        if (!_sinkActive) throw new InvalidOperationException("no outgoing sink is active");
         bool autoPath = path < 0;
         if (autoPath && !_paths.AnyEnabled) throw new InvalidOperationException("latest session has no enabled path");
         int chosenPath = autoPath ? _paths.Pick(now) : path;
@@ -708,13 +752,13 @@ internal sealed class LatestSession : IDisposable
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
         _paths.NoteSent((byte)chosenPath, number, wire.Length, now, rotate: autoPath);
-        _sink.Add(wire);
+        AddWire(wire);
         _lastSendAt = now;
     }
 
     private void SendKemFrames(List<byte[]> frames)
     {
-        if (_sink == null) throw new InvalidOperationException("no outgoing sink is active");
+        if (!_sinkActive) throw new InvalidOperationException("no outgoing sink is active");
         foreach (byte[] frame in frames)
         {
             byte[] plain;
@@ -730,9 +774,11 @@ internal sealed class LatestSession : IDisposable
             byte[] wire = _layer.Seal(0, plain);
             Counters.Inc(ref _counters.DatagramsSent);
             Counters.Add(ref _counters.BytesSent, wire.Length);
-            _sink.Add(wire);
+            AddWire(wire);
         }
     }
+
+    private void AddWire(byte[] wire) => (_sink ??= new List<byte[]>()).Add(wire);
 
     private int PendingFieldsSize()
     {
@@ -866,7 +912,7 @@ internal sealed class LatestSession : IDisposable
         foreach (byte[] confirmation in receipt.Phase1Frames) SendPhase1Frame(confirmation, now);
     }
 
-    private void ProcessPhase1(byte[] plaintext, DateTime now, byte path)
+    private void ProcessPhase1(ReadOnlySpan<byte> plaintext, DateTime now, byte path)
     {
         if (!FrameCodec.TrySplitPlaintext(plaintext, out ReadOnlySpan<byte> body, out ReadOnlySpan<byte> fields))
         {
@@ -1017,7 +1063,7 @@ internal sealed class LatestSession : IDisposable
         Counters.Inc(ref _counters.PathReportsSent);
         _paths.NoteSent(wirePath, number, wire.Length, now, rotate: false);
         _paths.NoteReportSent(path, now);
-        _sink!.Add(wire);
+        AddWire(wire);
         _lastSendAt = now;
         _lastFieldsSent = now;
     }

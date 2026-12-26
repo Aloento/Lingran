@@ -449,18 +449,18 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             return;
         }
 
-        SourceOwnership ownership = ClassifySource(delivery.SessionId, parsed.Source);
+        SourceOwnership ownership = ClassifySource(delivery.SessionId, delivery.Datagram.Source);
         if (ownership == SourceOwnership.Unowned) { Interlocked.Increment(ref _unauthorizedSources); Interlocked.Increment(ref _dropped); return; }
         if (ownership == SourceOwnership.Conflict) { Interlocked.Increment(ref _ownershipConflicts); return; }
 
-        if (!L3VpnPacketCodec.IsUnicast(parsed.Destination) || !IsAllowedDestination(parsed.Destination))
+        if (!L3VpnPacketCodec.IsUnicast(delivery.Datagram.Destination) || !IsAllowedDestination(delivery.Datagram.Destination))
         {
             Interlocked.Increment(ref _dropped);
             return;
         }
 
-        GatewayReturnPath returnPath = GetReturnPath(delivery.SessionId, parsed.Source);
-        if (_localAddresses.Contains(parsed.Destination) && parsed.IsIcmpEchoRequest)
+        GatewayReturnPath returnPath = GetReturnPath(delivery.SessionId, delivery.Datagram.Source);
+        if (_localAddresses.Contains(delivery.Datagram.Destination) && parsed.IsIcmpEchoRequest)
         {
             if (L3VpnPacketCodec.TryCreateIcmpEchoReply(packet, out byte[] reply))
             {
@@ -474,8 +474,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             return;
         }
 
-        byte[]? forwarded = null;
-        if (parsed.HopLimit <= 1 || !L3VpnPacketCodec.TryDecrementHopLimit(packet, out forwarded))
+        byte[] forwarded = packet;
+        if (parsed.HopLimit <= 1 || !L3VpnPacketCodec.TryDecrementHopLimitInPlace(packet, parsed))
         {
             if (parsed.HopLimit <= 1 && !L3VpnPacketCodec.IsIcmpError(packet, parsed) &&
                 L3VpnPacketCodec.TryCreateIcmpError(packet, L3VpnIcmpErrorKind.TimeExceeded, out byte[] timeExceeded))

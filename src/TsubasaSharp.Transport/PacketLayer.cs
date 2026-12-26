@@ -185,6 +185,24 @@ internal sealed class PacketLayer : IDisposable
         counter = 0;
         plaintext = null;
         path = 0;
+        int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
+        int payloadLength = wire.Length - headerSize - TagSize;
+        byte[] buffer = payloadLength > 0 ? new byte[payloadLength] : Array.Empty<byte>();
+        OpenResult result = TryOpenInto(wire, buffer, out phase, out counter, out int length, out path);
+        if (result == OpenResult.Ok) plaintext = length == buffer.Length ? buffer : buffer.AsSpan(0, length).ToArray();
+        return result;
+    }
+
+    /// <summary>
+    /// Authenticates a datagram into a caller-provided buffer and admits its counter into the replay
+    /// window only after successful AEAD open. Returns the plaintext length on success.
+    /// </summary>
+    public OpenResult TryOpenInto(ReadOnlySpan<byte> wire, Span<byte> opened, out int phase, out ulong counter, out int plaintextLength, out byte path)
+    {
+        phase = 0;
+        counter = 0;
+        plaintextLength = 0;
+        path = 0;
         if (_disposed) return OpenResult.NotOurs;
         int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
         if (wire.Length < headerSize + TagSize) return OpenResult.NotOurs;
@@ -214,19 +232,19 @@ internal sealed class PacketLayer : IDisposable
         Aes256GcmKey? key = phase == 0 ? _recv0 : _recv1;
         if (key is null) return OpenResult.NotOurs;
         int ciphertextLength = wire.Length - headerSize - TagSize;
-        var opened = new byte[ciphertextLength];
+        if (opened.Length < ciphertextLength) throw new ArgumentException("plaintext buffer is smaller than the datagram body", nameof(opened));
         Span<byte> nonce = stackalloc byte[12];
         WriteNonce(counter, nonce);
         try
         {
-            key.Open(nonce, wire.Slice(headerSize, ciphertextLength), wire[^TagSize..], opened, wire[..headerSize]);
+            key.Open(nonce, wire.Slice(headerSize, ciphertextLength), wire[^TagSize..], opened[..ciphertextLength], wire[..headerSize]);
         }
         catch (CryptographicException)
         {
             return OpenResult.AuthFailed;
         }
         if (!_receiveWindows[phase * MaxPaths + pathIndex].Accept(number)) return OpenResult.Replay;
-        plaintext = opened;
+        plaintextLength = ciphertextLength;
         return OpenResult.Ok;
     }
 

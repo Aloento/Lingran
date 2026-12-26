@@ -70,17 +70,18 @@ public static class L3VpnPacketCodec
     public static bool IsUnicast(IPAddress address)
     {
         ArgumentNullException.ThrowIfNull(address);
-        byte[] bytes = address.GetAddressBytes();
         if (address.AddressFamily == AddressFamily.InterNetwork)
         {
-            if (bytes.Length != 4) return false;
+            Span<byte> bytes = stackalloc byte[4];
+            if (!address.TryWriteBytes(bytes, out int written) || written != 4) return false;
             if (bytes[0] == 0) return false;
             if (bytes[0] >= 224) return false;
             return true;
         }
         if (address.AddressFamily == AddressFamily.InterNetworkV6)
         {
-            if (bytes.Length != 16) return false;
+            Span<byte> bytes = stackalloc byte[16];
+            if (!address.TryWriteBytes(bytes, out int written) || written != 16) return false;
             bool any = false;
             foreach (byte value in bytes) any |= value != 0;
             if (!any) return false;
@@ -298,6 +299,28 @@ public static class L3VpnPacketCodec
             copy[7] = (byte)(copy[7] - 1);
         }
         forwarded = copy;
+        return true;
+    }
+
+    /// <summary>
+    /// Decrements the hop limit and updates the IPv4 header checksum in the caller-owned packet buffer.
+    /// Returns false when the hop limit is already one or zero.
+    /// </summary>
+    public static bool TryDecrementHopLimitInPlace(Span<byte> packet, in L3VpnPacket parsed)
+    {
+        if (packet.Length < parsed.TotalLength || parsed.HopLimit <= 1) return false;
+        if (parsed.AddressFamily == AddressFamily.InterNetwork)
+        {
+            packet[8] = (byte)(packet[8] - 1);
+            packet[10] = 0;
+            packet[11] = 0;
+            ushort checksum = ComputeChecksum(packet[..parsed.HeaderLength]);
+            BinaryPrimitives.WriteUInt16BigEndian(packet[10..], checksum);
+        }
+        else
+        {
+            packet[7] = (byte)(packet[7] - 1);
+        }
         return true;
     }
 
