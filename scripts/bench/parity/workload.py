@@ -148,7 +148,10 @@ def _socks5_address(host: str, port: int) -> bytes:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        raw = host.encode("idna")
+        try:
+            raw = host.encode("idna")
+        except UnicodeError as exc:
+            raise OSError(f"SOCKS5 target host name is not encodable: {host!r}") from exc
         if not raw or len(raw) > 255:
             raise OSError(f"SOCKS5 target host name is not encodable: {host!r}")
         return b"\x03" + bytes([len(raw)]) + raw + struct.pack(">H", port)
@@ -335,7 +338,8 @@ def _open_socks5(proxy: str, target: str, protocol: str, buffer_bytes: int):
         relay.close()
         control.close()
         raise
-    return Socks5UdpSocket(relay, _socks5_address(host, port), control), control
+    # RFC 1928 UDP request header: RSV(2) FRAG(1) then ATYP/DST.ADDR/DST.PORT.
+    return Socks5UdpSocket(relay, b"\x00\x00\x00" + _socks5_address(host, port), control), control
 
 
 def _serve_tcp_echo(conn: socket.socket) -> None:
