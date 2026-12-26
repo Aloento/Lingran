@@ -23,10 +23,10 @@ internal delegate void BlockingDatagramHandler(ReadOnlySpan<byte> datagram, EndP
 internal sealed class BlockingDatagramPump : IDisposable
 {
     private readonly string _name;
-    private readonly BlockingDatagramReceive _receive;
-    private readonly BlockingDatagramHandler _onDatagram;
+    private readonly BlockingDatagramReceive? _receive;
+    private readonly BlockingDatagramHandler? _onDatagram;
     private readonly int _tickMilliseconds;
-    private readonly Action _onTick;
+    private readonly Action? _onTick;
     private readonly Action<Exception> _onFault;
     private readonly byte[] _buffer = new byte[65535];
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -34,31 +34,33 @@ internal sealed class BlockingDatagramPump : IDisposable
     private Thread? _tickThread;
     private volatile bool _stopping;
     private int _started;
-    private int _remainingLoops = 2;
+    private int _remainingLoops;
     private int _faulted;
     private int _timerRaised;
     private bool _disposed;
 
-    public BlockingDatagramPump(string name, BlockingDatagramReceive receive, BlockingDatagramHandler onDatagram,
-        int tickMilliseconds, Action onTick, Action<Exception> onFault)
+    /// <summary>Creates a pump with a receive loop (receive and onDatagram non-null), a tick loop
+    /// (onTick non-null and tickMilliseconds &gt;= 1), or both; a loop that is not asked for is not started.</summary>
+    public BlockingDatagramPump(string name, BlockingDatagramReceive? receive, BlockingDatagramHandler? onDatagram,
+        int tickMilliseconds, Action? onTick, Action<Exception> onFault)
     {
-        ArgumentNullException.ThrowIfNull(receive);
-        ArgumentNullException.ThrowIfNull(onDatagram);
-        ArgumentNullException.ThrowIfNull(onTick);
+        if ((receive == null) != (onDatagram == null)) throw new ArgumentException("receive and onDatagram must be given together");
+        if (onTick != null && tickMilliseconds < 1) throw new ArgumentOutOfRangeException(nameof(tickMilliseconds));
         ArgumentNullException.ThrowIfNull(onFault);
-        if (tickMilliseconds < 1) throw new ArgumentOutOfRangeException(nameof(tickMilliseconds));
         _name = name;
         _receive = receive;
         _onDatagram = onDatagram;
         _tickMilliseconds = tickMilliseconds;
         _onTick = onTick;
         _onFault = onFault;
+        _remainingLoops = (receive != null ? 1 : 0) + (onTick != null ? 1 : 0);
+        if (_remainingLoops == 0) throw new ArgumentException("the pump needs a receive loop or a tick loop");
     }
 
     /// <summary>The fault that stopped the pump, if any.</summary>
     public Exception? Fault { get; private set; }
 
-    /// <summary>Completes when both loop threads have exited.</summary>
+    /// <summary>Completes when all started loop threads have exited.</summary>
     public Task Completed => _done.Task;
 
     public void Start()
@@ -69,13 +71,19 @@ internal sealed class BlockingDatagramPump : IDisposable
         {
             try { TimePeriod(1); _timerRaised = 1; } catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { }
         }
-        _receiveThread = new Thread(ReceiveMain) { IsBackground = true, Name = "tsubasa-" + _name + "-rx" };
-        _tickThread = new Thread(TickMain) { IsBackground = true, Name = "tsubasa-" + _name + "-tick" };
-        _receiveThread.Start();
-        _tickThread.Start();
+        if (_receive != null)
+        {
+            _receiveThread = new Thread(ReceiveMain) { IsBackground = true, Name = "tsubasa-" + _name + "-rx" };
+            _receiveThread.Start();
+        }
+        if (_onTick != null)
+        {
+            _tickThread = new Thread(TickMain) { IsBackground = true, Name = "tsubasa-" + _name + "-tick" };
+            _tickThread.Start();
+        }
     }
 
-    /// <summary>Signals both loops to exit. Safe to call from any thread (including the callbacks).</summary>
+    /// <summary>Signals every loop to exit. Safe to call from any thread (including the callbacks).</summary>
     public void Stop()
     {
         _stopping = true;
@@ -91,7 +99,7 @@ internal sealed class BlockingDatagramPump : IDisposable
                 EndPoint remote;
                 try
                 {
-                    received = _receive(_buffer, out remote);
+                    received = _receive!(_buffer, out remote);
                 }
                 catch (Exception ex) when (ex is SocketException or IOException)
                 {
@@ -99,7 +107,7 @@ internal sealed class BlockingDatagramPump : IDisposable
                     continue;
                 }
                 if (received <= 0) continue;
-                _onDatagram(_buffer.AsSpan(0, received), remote);
+                _onDatagram!(_buffer.AsSpan(0, received), remote);
             }
         }
         catch (Exception ex) { FaultOnce(ex); }
@@ -114,7 +122,7 @@ internal sealed class BlockingDatagramPump : IDisposable
             {
                 Thread.Sleep(_tickMilliseconds);
                 if (_stopping) break;
-                _onTick();
+                _onTick!();
             }
         }
         catch (Exception ex) { FaultOnce(ex); }

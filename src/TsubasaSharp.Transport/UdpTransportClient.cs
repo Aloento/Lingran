@@ -53,7 +53,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private DateTime _lastHelloAt;
     private DateTime _handshakeSentAt;
     private TimeSpan _retry = TimeSpan.FromMilliseconds(250);
-    private Task? _tickLoop;
+    private BlockingDatagramPump? _tickPump;
     private long _handshakeInitiations;
     private long _handshakeRetransmits;
     private long _handshakesCompleted;
@@ -157,7 +157,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
             _primaryCarrier.Start();
             Interlocked.Increment(ref _handshakeInitiations);
             SendHelloLocked(DateTime.UtcNow);
-            _tickLoop = TickLoopAsync();
+            _tickPump = new BlockingDatagramPump("latest-client", null, null, 10, TickOnce, OnTickFault);
+            _tickPump.Start();
         }
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(_options.ConnectTimeout);
@@ -439,49 +440,42 @@ public sealed class UdpTransportClient : IAsyncDisposable
         DispatchWiresLocked(session.Begin(now));
     }
 
-    private async Task TickLoopAsync()
+    private void TickOnce()
     {
-        try
+        List<RawIpDatagram>? ready = null;
+        bool becameEstablished = false;
+        lock (_gate)
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
-            while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
+            if (_disposed || _failure != null) return;
+            DateTime now = DateTime.UtcNow;
+            if (_session == null)
             {
-                List<RawIpDatagram>? ready = null;
-                bool becameEstablished = false;
-                lock (_gate)
+                if (_clientPublic != null && now - _lastHelloAt >= _retry)
                 {
-                    if (_disposed || _failure != null) continue;
-                    DateTime now = DateTime.UtcNow;
-                    if (_session == null)
-                    {
-                        if (_clientPublic != null && now - _lastHelloAt >= _retry)
-                        {
-                            SendHelloLocked(now);
-                            Interlocked.Increment(ref _handshakeRetransmits);
-                            TimeSpan doubled = TimeSpan.FromTicks(_retry.Ticks * 2);
-                            _retry = doubled > TimeSpan.FromSeconds(2) ? TimeSpan.FromSeconds(2) : doubled;
-                        }
-                        continue;
-                    }
-                    LatestSession session = _session;
-                    DispatchWiresLocked(session.Tick(now));
-                    CheckSessionFaultLocked(session);
-                    ready = session.TakeReady();
-                    if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
-                    {
-                        Interlocked.Exchange(ref _handshakesCompleted, 1);
-                        becameEstablished = true;
-                    }
+                    SendHelloLocked(now);
+                    Interlocked.Increment(ref _handshakeRetransmits);
+                    TimeSpan doubled = TimeSpan.FromTicks(_retry.Ticks * 2);
+                    _retry = doubled > TimeSpan.FromSeconds(2) ? TimeSpan.FromSeconds(2) : doubled;
                 }
-                if (becameEstablished) _established.TrySetResult();
-                RaiseReady(ready);
+                return;
+            }
+            LatestSession session = _session;
+            DispatchWiresLocked(session.Tick(now));
+            CheckSessionFaultLocked(session);
+            ready = session.TakeReady();
+            if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
+            {
+                Interlocked.Exchange(ref _handshakesCompleted, 1);
+                becameEstablished = true;
             }
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            lock (_gate) { if (!_disposed) FailLocked("client tick loop failed: " + ex.Message, ex); }
-        }
+        if (becameEstablished) _established.TrySetResult();
+        RaiseReady(ready);
+    }
+
+    private void OnTickFault(Exception ex)
+    {
+        lock (_gate) { if (!_disposed) FailLocked("client tick loop failed: " + ex.Message, ex); }
     }
 
     private void RaiseReady(List<RawIpDatagram>? ready)
@@ -499,22 +493,27 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         List<ClientCarrierPath> paths;
-        Task? tickLoop;
+        BlockingDatagramPump? tickPump;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             paths = new List<ClientCarrierPath>(_carrierPaths.Values);
             _carrierPaths.Clear();
-            tickLoop = _tickLoop;
+            tickPump = _tickPump;
+            _tickPump = null;
             try { _cts.Cancel(); } catch (ObjectDisposedException) { }
             if (Volatile.Read(ref _started) == 1)
                 _established.TrySetException(new ObjectDisposedException(nameof(UdpTransportClient)));
             _session?.Dispose();
             _session = null;
         }
+        if (tickPump != null)
+        {
+            tickPump.Stop();
+            tickPump.Dispose();
+        }
         var tasks = new List<Task>();
-        if (tickLoop != null) tasks.Add(tickLoop);
         foreach (ClientCarrierPath path in paths)
         {
             path.Complete();

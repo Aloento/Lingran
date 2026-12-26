@@ -5,23 +5,24 @@ namespace TsubasaSharp.Transport;
 
 /// <summary>
 /// UDP socket carrier for one remote flow. It binds an ephemeral local endpoint and owns a
-/// single serialized receive loop; callers may construct it directly for primary or extra paths.
+/// single serialized receive loop on its own thread; callers may construct it directly for
+/// primary or extra paths.
 /// </summary>
 internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
 {
     private readonly Socket _socket;
     private readonly IPEndPoint? _remote;
     private readonly string _name;
-    private readonly CancellationTokenSource _cts = new();
     private int _closed;
     private int _started;
+    private BlockingDatagramPump? _pump;
 
     public UdpSocketDatagramCarrier(string name, AddressFamily family, IPEndPoint? remote, Action<Socket>? configureSocket = null)
     {
         if (family is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("UDP carrier supports IPv4 or IPv6", nameof(family));
         if (remote != null && remote.AddressFamily != family)
-            throw new ArgumentException("remote endpoint family differs from the carrier family", nameof(remote));
+            throw new ArgumentException("remote endpoint family differs from the carrier family", nameof(family));
         _name = name;
         _remote = remote;
         _socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
@@ -38,11 +39,15 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
         }
     }
 
-    /// <summary>Starts the receive loop after the owner has subscribed to DatagramReceived.</summary>
+    /// <summary>Starts the receive thread after the owner has subscribed to DatagramReceived.</summary>
     internal void Start()
     {
         ObjectDisposedException.ThrowIf(!IsOpen, this);
-        if (Interlocked.Exchange(ref _started, 1) == 0) _ = ReceiveLoopAsync();
+        if (Interlocked.Exchange(ref _started, 1) != 0) return;
+        _socket.ReceiveTimeout = 250;
+        var pump = new BlockingDatagramPump("udp-" + _name, ReceiveOnce, OnDatagram, 0, null, OnPumpFault);
+        _pump = pump;
+        pump.Start();
     }
 
     public string Name => _name;
@@ -75,48 +80,31 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
         return ValueTask.CompletedTask;
     }
 
-    private async Task ReceiveLoopAsync()
+    private int ReceiveOnce(Span<byte> buffer, out EndPoint remote)
     {
-        byte[] buffer = new byte[65535];
-        EndPoint any = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
-        try
-        {
-            while (Volatile.Read(ref _closed) == 0)
-            {
-                SocketReceiveFromResult result;
-                try
-                {
-                    result = await _socket.ReceiveFromAsync(buffer, SocketFlags.None, any, _cts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) { break; }
-                catch (ObjectDisposedException) { break; }
-                catch (SocketException ex)
-                {
-                    if (Volatile.Read(ref _closed) != 0) break;
-                    if (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.TimedOut or SocketError.WouldBlock) continue;
-                    Close(ex);
-                    return;
-                }
-                if (result.ReceivedBytes <= 0) continue;
-                if (_remote != null && !Equals(result.RemoteEndPoint, _remote)) continue;
-                byte[] received = buffer.AsSpan(0, result.ReceivedBytes).ToArray();
-                Action<ReadOnlyMemory<byte>>? handler = DatagramReceived;
-                if (handler == null) continue;
-                try { handler(received); }
-                catch (Exception ex) { Close(ex); return; }
-            }
-            Close(null);
-        }
-        finally
-        {
-            Close(null);
-        }
+        EndPoint endpoint = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+        int received = _socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint);
+        remote = endpoint;
+        return received;
     }
+
+    private void OnDatagram(ReadOnlySpan<byte> datagram, EndPoint remote)
+    {
+        if (Volatile.Read(ref _closed) != 0) return;
+        if (_remote != null && !Equals(remote, _remote)) return;
+        Action<ReadOnlyMemory<byte>>? handler = DatagramReceived;
+        if (handler == null) return;
+        byte[] received = datagram.ToArray();
+        try { handler(received); }
+        catch (Exception ex) { Close(ex); }
+    }
+
+    private void OnPumpFault(Exception ex) => Close(ex);
 
     private void Close(Exception? error)
     {
         if (Interlocked.Exchange(ref _closed, 1) != 0) return;
-        try { _cts.Cancel(); } catch (ObjectDisposedException) { }
+        _pump?.Stop();
         try { _socket.Dispose(); } catch (ObjectDisposedException) { }
         try { Closed?.Invoke(error); } catch { /* host close handlers cannot break carrier cleanup */ }
     }
@@ -124,6 +112,7 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier
     public ValueTask DisposeAsync()
     {
         Close(null);
+        _pump?.Dispose();
         return ValueTask.CompletedTask;
     }
 }

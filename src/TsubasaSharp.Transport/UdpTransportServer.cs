@@ -110,8 +110,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Func<TransportPeer, TransportPeerAdmission>? _peerAdmission;
     private TransportPeerKeyring _keyring;
-    private Task? _receiveLoop;
-    private Task? _tickLoop;
+    private BlockingDatagramPump? _receivePump;
+    private BlockingDatagramPump? _tickPump;
     private int _started;
     private bool _disposed;
     private const long SkewSeconds = 120;
@@ -212,8 +212,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("server already started");
-            _receiveLoop = Task.Run(ReceiveLoopAsync);
-            _tickLoop = Task.Run(TickLoopAsync);
+            _socket.ReceiveTimeout = 250;
+            _receivePump = new BlockingDatagramPump("latest-udp-rx", ReceiveOnce, OnServerDatagram, 0, null, OnLoopFault);
+            _tickPump = new BlockingDatagramPump("latest-udp-tick", null, null, 10, TickOnce, OnLoopFault);
+            _receivePump.Start();
+            _tickPump.Start();
         }
         return Task.CompletedTask;
     }
@@ -318,60 +321,44 @@ public sealed class UdpTransportServer : IAsyncDisposable
         return ended?.Count ?? 0;
     }
 
-    private async Task ReceiveLoopAsync()
+    private int ReceiveOnce(Span<byte> buffer, out EndPoint remote)
     {
-        byte[] buffer = new byte[65535];
-        EndPoint any = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
-        while (!_cts.IsCancellationRequested)
-        {
-            SocketReceiveFromResult result;
-            try
-            {
-                result = await _socket.ReceiveFromAsync(buffer, SocketFlags.None, any, _cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { break; }
-            catch (ObjectDisposedException) { break; }
-            catch (SocketException)
-            {
-                if (_cts.IsCancellationRequested) break;
-                continue;
-            }
-            if (result.ReceivedBytes <= 0) continue;
-            byte[] datagram = buffer.AsSpan(0, result.ReceivedBytes).ToArray();
-            HandleIncoming(datagram, (IPEndPoint)result.RemoteEndPoint);
-        }
+        EndPoint endpoint = new IPEndPoint(_socket.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+        int received = _socket.ReceiveFrom(buffer, SocketFlags.None, ref endpoint);
+        remote = endpoint;
+        return received;
     }
 
-    private async Task TickLoopAsync()
+    private void OnServerDatagram(ReadOnlySpan<byte> datagram, EndPoint remote)
     {
-        while (!_cts.IsCancellationRequested)
-        {
-            try
-            {
-                await Task.Delay(10, _cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) { break; }
-            List<ServerDatagram>? deliveries = null;
-            List<ServerSessionInfo>? updated = null;
-            List<SessionEnded>? ended = null;
-            List<CarrierLink>? retiredLinks = null;
-            lock (_gate)
-            {
-                if (_disposed) return;
-                DateTime now = DateTime.UtcNow;
-                foreach (SessionEntry entry in new List<SessionEntry>(_sessions.Values))
-                {
-                    if (!_sessions.ContainsKey(entry.SessionId)) continue;
-                    SendToLocked(entry.Session.Tick(now), entry);
-                    DrainReadyLocked(entry, now, ref deliveries);
-                    CaptureUpdateLocked(entry, ref updated);
-                    AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
-                }
-            }
-            RaiseEvents(null, updated, deliveries, ended);
-            RetireCarriers(retiredLinks);
-        }
+        if (_disposed) return;
+        HandleIncoming(datagram.ToArray(), (IPEndPoint)remote);
     }
+
+    private void TickOnce()
+    {
+        List<ServerDatagram>? deliveries = null;
+        List<ServerSessionInfo>? updated = null;
+        List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            DateTime now = DateTime.UtcNow;
+            foreach (SessionEntry entry in new List<SessionEntry>(_sessions.Values))
+            {
+                if (!_sessions.ContainsKey(entry.SessionId)) continue;
+                SendToLocked(entry.Session.Tick(now), entry);
+                DrainReadyLocked(entry, now, ref deliveries);
+                CaptureUpdateLocked(entry, ref updated);
+                AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
+            }
+        }
+        RaiseEvents(null, updated, deliveries, ended);
+        RetireCarriers(retiredLinks);
+    }
+
+    private static void OnLoopFault(Exception ex) { _ = ex; }
 
     private void HandleIncoming(byte[] datagram, IPEndPoint remote)
     {
@@ -811,10 +798,16 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         if (_disposed) return ValueTask.CompletedTask;
         List<CarrierLink> links;
+        BlockingDatagramPump? receivePump;
+        BlockingDatagramPump? tickPump;
         lock (_gate)
         {
             if (_disposed) return ValueTask.CompletedTask;
             _disposed = true;
+            receivePump = _receivePump;
+            tickPump = _tickPump;
+            _receivePump = null;
+            _tickPump = null;
             links = _carriers.ToList();
             foreach (CarrierLink link in links)
             {
@@ -826,6 +819,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
             _sessions.Clear();
             _handshakeCache.Clear();
         }
+        receivePump?.Stop();
+        tickPump?.Stop();
+        receivePump?.Dispose();
+        tickPump?.Dispose();
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
         try { _socket.Dispose(); } catch (ObjectDisposedException) { }
         foreach (CarrierLink link in links) RetireCarrierLinkAsync(link).GetAwaiter().GetResult();
