@@ -27,11 +27,27 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
     public IPEndPoint LocalEndPoint { get; }
     public IPEndPoint? RemoteEndPoint { get; }
     public TransportCarrierKind Kind { get; }
+    internal bool DeliverBufferedOnSubscribe { get; set; }
     internal void Connect(MemoryCarrier peer) => _peer = peer;
 
     public event Action<ReadOnlyMemory<byte>>? DatagramReceived
     {
-        add { lock (_gate) _handler += value; StartPump(); }
+        add
+        {
+            lock (_gate) _handler += value;
+            if (DeliverBufferedOnSubscribe)
+            {
+                while (_incoming.Reader.TryRead(out byte[]? data))
+                {
+                    Action<ReadOnlyMemory<byte>>? handler;
+                    lock (_gate) { if (!_open) return; handler = _handler; }
+                    if (handler == null) continue;
+                    try { handler(data); }
+                    catch (Exception ex) { Close(ex); return; }
+                }
+            }
+            StartPump();
+        }
         remove { lock (_gate) _handler -= value; }
     }
 

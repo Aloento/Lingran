@@ -21,14 +21,19 @@ public sealed class UdpTransportClient : IAsyncDisposable
             new UnboundedChannelOptions { SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false });
         public readonly Task SendTask;
 
-        public ClientCarrierPath(byte pathId, ITransportDatagramCarrier carrier,
-            Action<byte, ReadOnlyMemory<byte>> received, Action<byte, Exception?> closed, Func<ClientCarrierPath, Task> sendLoop)
+        public ClientCarrierPath(byte pathId, ITransportDatagramCarrier carrier, Func<ClientCarrierPath, Task> sendLoop)
         {
             PathId = pathId;
             Carrier = carrier;
-            carrier.DatagramReceived += datagram => received(pathId, datagram);
-            carrier.Closed += error => closed(pathId, error);
             SendTask = carrier is UdpSocketDatagramCarrier ? Task.CompletedTask : sendLoop(this);
+        }
+
+        // Subscribe only after the session and carrier map are ready: a carrier may already hold
+        // datagrams produced by an external handshake and pump them as soon as it gets a subscriber.
+        public void Attach(Action<byte, ReadOnlyMemory<byte>> received, Action<byte, Exception?> closed)
+        {
+            Carrier.DatagramReceived += datagram => received(PathId, datagram);
+            Carrier.Closed += error => closed(PathId, error);
         }
 
         public bool Enqueue(byte[] wire) => _outbound.Writer.TryWrite(wire);
@@ -45,6 +50,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private readonly TransportOptions _options;
     private readonly ITransportDatagramCarrier _primaryCarrier;
     private readonly TransportCarrierKind _primaryCarrierKind;
+    private readonly TransportNegotiatedSession? _negotiatedSession;
     private readonly IPEndPoint _localEndPoint;
     private readonly object _gate = new();
     private readonly CancellationTokenSource _cts = new();
@@ -109,8 +115,35 @@ public sealed class UdpTransportClient : IAsyncDisposable
     {
     }
 
+    /// <summary>
+    /// Creates a client whose path 0 is the supplied open carrier and whose latest session was already
+    /// negotiated by a wire-compatible external handshake (for example Look). StartAsync adopts the
+    /// supplied phase-one keys and performs no plain handshake, hello, or phase-0 ML-KEM exchange.
+    /// </summary>
+    public UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options,
+        TransportNegotiatedSession negotiatedSession)
+        : this(initialCarrier, serverEndpoint, options,
+            initialCarrier is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other,
+            negotiatedSession ?? throw new ArgumentNullException(nameof(negotiatedSession)))
+    {
+    }
+
+    /// <summary>Adopted-session client with an explicit wire kind for a carrier lacking ITransportCarrierInfo.</summary>
+    public UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options,
+        TransportNegotiatedSession negotiatedSession, TransportCarrierKind initialCarrierKind)
+        : this(initialCarrier, serverEndpoint, options, initialCarrierKind,
+            negotiatedSession ?? throw new ArgumentNullException(nameof(negotiatedSession)))
+    {
+    }
+
     /// <summary>Explicit-primary-host constructor with a carrier kind for carriers that do not expose ITransportCarrierInfo.</summary>
     public UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options, TransportCarrierKind initialCarrierKind)
+        : this(initialCarrier, serverEndpoint, options, initialCarrierKind, negotiatedSession: null)
+    {
+    }
+
+    private UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options, TransportCarrierKind initialCarrierKind,
+        TransportNegotiatedSession? negotiatedSession)
     {
         ArgumentNullException.ThrowIfNull(initialCarrier);
         ArgumentNullException.ThrowIfNull(serverEndpoint);
@@ -122,6 +155,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         _options = options;
         _primaryCarrier = initialCarrier;
         _primaryCarrierKind = initialCarrierKind;
+        negotiatedSession?.ValidateFor(options, isClient: true);
+        _negotiatedSession = negotiatedSession;
         _localEndPoint = initialCarrier is ITransportCarrierInfo info
             ? info.LocalEndPoint
             : new IPEndPoint(serverEndpoint.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
@@ -356,16 +391,28 @@ public sealed class UdpTransportClient : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             _clientPrivate = new byte[32];
             _clientPublic = new byte[32];
-            X25519Agreement.GenerateKeyPair(_clientPrivate, _clientPublic);
-            _retry = TimeSpan.FromMilliseconds(250);
             if (!_primaryCarrier.IsOpen) throw new InvalidOperationException("primary carrier is already closed");
-            var primary = new ClientCarrierPath(0, _primaryCarrier, OnCarrierDatagram, OnCarrierClosed, RunCarrierSendLoopAsync);
+            var primary = new ClientCarrierPath(0, _primaryCarrier, RunCarrierSendLoopAsync);
             _primaryPath = primary;
             _carrierPaths.Add(0, primary);
             _carrierKinds[0] = _primaryCarrierKind;
+            if (_negotiatedSession != null)
+            {
+                _session = LatestSession.Adopt(_negotiatedSession, _options, DateTime.UtcNow, TimeSpan.FromMilliseconds(100));
+                Interlocked.Exchange(ref _handshakesCompleted, 1);
+                _established.TrySetResult();
+            }
+            else
+            {
+                _clientPrivate = new byte[32];
+                _clientPublic = new byte[32];
+                X25519Agreement.GenerateKeyPair(_clientPrivate, _clientPublic);
+                _retry = TimeSpan.FromMilliseconds(250);
+                Interlocked.Increment(ref _handshakeInitiations);
+            }
+            primary.Attach(OnCarrierDatagram, OnCarrierClosed);
             if (_primaryCarrier is UdpSocketDatagramCarrier primaryUdp) primaryUdp.Start();
-            Interlocked.Increment(ref _handshakeInitiations);
-            SendHelloLocked(DateTime.UtcNow);
+            if (_negotiatedSession == null) SendHelloLocked(DateTime.UtcNow);
             _tickPump = new BlockingDatagramPump("latest-client", null, null, 10, TickOnce, OnTickFault);
             _tickPump.Start();
         }
@@ -538,11 +585,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void AttachCarrierLocked(byte path, ITransportDatagramCarrier carrier, TransportCarrierKind kind)
     {
         if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
-        var entry = new ClientCarrierPath(path, carrier, OnCarrierDatagram, OnCarrierClosed, RunCarrierSendLoopAsync);
+        var entry = new ClientCarrierPath(path, carrier, RunCarrierSendLoopAsync);
         _carrierPaths.Add(path, entry);
         _carrierKinds[path] = kind;
         try
         {
+            entry.Attach(OnCarrierDatagram, OnCarrierClosed);
             if (carrier is UdpSocketDatagramCarrier udp) udp.Start();
         }
         catch

@@ -24,8 +24,10 @@ public static class LatestCapabilities
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
     public const ulong Supported = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
 
-    internal static ulong OfferedBy(TransportOptions options)
+    /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
+    public static ulong OfferedBy(TransportOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         ulong offered = Offered;
         if (!options.StreamLaneEnabled) return offered;
         offered |= CapStream;
@@ -134,12 +136,13 @@ internal sealed class LatestSession : IDisposable
     private long _reportedFecRecovered;
     private bool _closed;
     private bool _disposed;
+    private readonly bool _adoptedEstablished;
     private string? _faultReason;
 
     public LatestSession(byte[] psk, bool isClient, uint sessionId, byte[] ephC, byte[] ephS, byte[] x25519SharedSecret,
         ulong localCapabilities, ulong peerCapabilities, TransportOptions options, DateTime now, TimeSpan roundTrip,
         IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null,
-        bool rawIpDisabled = false)
+        bool rawIpDisabled = false, TransportNegotiatedSession? negotiatedSession = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate(requirePsk: false);
@@ -148,6 +151,12 @@ internal sealed class LatestSession : IDisposable
         ulong shared = localCapabilities & peerCapabilities;
         if ((shared & LatestCapabilities.Required) != LatestCapabilities.Required)
             throw new InvalidOperationException("peer does not offer the required latest capabilities (CapPq and Cap312)");
+        if (negotiatedSession != null)
+        {
+            negotiatedSession.ValidateFor(options, isClient);
+            if (negotiatedSession.SessionId != sessionId) throw new ArgumentException("negotiated session id does not match", nameof(sessionId));
+            if (negotiatedSession.NegotiatedCapabilities != shared) throw new ArgumentException("negotiated capabilities do not match", nameof(peerCapabilities));
+        }
         NegotiatedCapabilities = shared;
         _options = options;
         _credentialAllowedPrefixes = credentialAllowedPrefixes;
@@ -160,11 +169,21 @@ internal sealed class LatestSession : IDisposable
         _lastReceiveAt = now;
         _pqStartedAt = now;
         _pqNextTickAt = now + PqWait();
-        InitialKeyMaterial initial = SessionKeySchedule.DeriveInitial(psk, x25519SharedSecret, ephC, ephS, LatestCapabilities.Version, shared);
-        _chain = initial.Chain ?? throw new InvalidOperationException("latest key schedule returned no chain key");
         _layer = new PacketLayer(sessionId, isClient, shortHeaders: true);
-        _layer.SetInitialKeys(initial.ClientToServer, initial.ServerToClient);
         _pq = new PqExchange(isClient);
+        if (negotiatedSession != null)
+        {
+            _adoptedEstablished = true;
+            _layer.SetUpgradedKeys(negotiatedSession.ClientToServerKey.Span, negotiatedSession.ServerToClientKey.Span);
+            InitializeDeclarations();
+            _lastFieldsSent = now - TimeSpan.FromMilliseconds(25);
+        }
+        else
+        {
+            InitialKeyMaterial initial = SessionKeySchedule.DeriveInitial(psk, x25519SharedSecret, ephC, ephS, LatestCapabilities.Version, shared);
+            _chain = initial.Chain ?? throw new InvalidOperationException("latest key schedule returned no chain key");
+            _layer.SetInitialKeys(initial.ClientToServer, initial.ServerToClient);
+        }
         _fecSender = options.FecEnabled ? new FecSender(options.FecGeneration, options.FecRepairs, options.FecFlushInterval, options.HarqEnabled) : null;
         _fecReceiver = options.FecEnabled ? new FecReceiver(options.HarqEnabled) : null;
         if (options.FecEnabled) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions(), options.FecGeneration, options.FecFlushInterval, options.HarqEnabled);
@@ -178,12 +197,25 @@ internal sealed class LatestSession : IDisposable
     public bool SupportsStreamDatagrams => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.CapDatagram) != 0;
     public bool SupportsCap310 => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.Cap310) == LatestCapabilities.Cap310;
     public bool IsClient => _isClient;
-    public bool IsEstablished => _pq.Done;
+    public bool IsEstablished => _adoptedEstablished || _pq.Done;
     public bool IsClosed => _closed;
     public string? FaultReason => _faultReason;
     /// <summary>The authenticated path of the most recent datagram, or null when it was rejected or not opened.</summary>
     public byte? LastOpenedPath { get; private set; }
     public TransportOptions Options => _options;
+
+    /// <summary>Adopts the phase-one keys agreed by a wire-compatible external handshake; no plain handshake or phase-0 exchange runs.</summary>
+    public static LatestSession Adopt(TransportNegotiatedSession negotiatedSession, TransportOptions options, DateTime now, TimeSpan roundTrip,
+        IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null, bool rawIpDisabled = false)
+    {
+        ArgumentNullException.ThrowIfNull(negotiatedSession);
+        ArgumentNullException.ThrowIfNull(options);
+        negotiatedSession.ValidateFor(options, negotiatedSession.IsClient);
+        ulong caps = negotiatedSession.NegotiatedCapabilities;
+        return new LatestSession(Array.Empty<byte>(), negotiatedSession.IsClient, negotiatedSession.SessionId,
+            Array.Empty<byte>(), Array.Empty<byte>(), Array.Empty<byte>(), caps, caps, options, now, roundTrip,
+            credentialAllowedPrefixes, addressReserved, rawIpDisabled, negotiatedSession);
+    }
     public IReadOnlyList<InnerPrefix> ClientPrefixes => _clientPrefixes;
     public IReadOnlyList<InnerPrefix> PeerPrefixes => _isClient ? ConcatPeerPrefixes() : _clientPrefixes;
     public IReadOnlyList<TransportPathStatistics> PathStatistics => _paths.Snapshot();
@@ -265,7 +297,7 @@ internal sealed class LatestSession : IDisposable
         LastOpenedPath = null;
         try
         {
-            if (_closed || !_pq.IsInitiator || _pq.Begun) return sink;
+            if (_closed || _adoptedEstablished || !_pq.IsInitiator || _pq.Begun) return sink;
             _pqStartedAt = now;
             _pqNextTickAt = now + PqWait();
             List<byte[]>? frames = _pq.Initiate();
@@ -292,7 +324,7 @@ internal sealed class LatestSession : IDisposable
                 Counters.Inc(ref _counters.DatagramsReceived);
                 Counters.Add(ref _counters.BytesReceived, wire.Length);
                 _paths.NoteReceived(path, counter, wire.Length, now);
-                if (!_pq.Done)
+                if (!IsEstablished)
                 {
                     if (phase != 0) Counters.Inc(ref _counters.WrongPhaseRejected);
                     else ProcessPhase0(plaintext, now);
@@ -305,8 +337,8 @@ internal sealed class LatestSession : IDisposable
                 {
                     ProcessPhase1(plaintext, now, path);
                 }
-                if (!_closed && _pq.Done && _seenToAck.Count > 0) SendPhase1Frame(FrameCodec.BuildNone(), now);
-                if (!_closed && _pq.Done) FlushWantedReports(now);
+                if (!_closed && IsEstablished && _seenToAck.Count > 0) SendPhase1Frame(FrameCodec.BuildNone(), now);
+                if (!_closed && IsEstablished) FlushWantedReports(now);
             }
             else
             {
@@ -335,7 +367,7 @@ internal sealed class LatestSession : IDisposable
         try
         {
             if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
-            if (!_pq.Done) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
+            if (!IsEstablished) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
             if (!RawIp.TryParse(rawIp, out _, out _)) throw new ArgumentException("payload is not a valid raw IPv4/IPv6 datagram", nameof(rawIp));
             if (rawIp.Length > ushort.MaxValue) throw new ArgumentException("raw IP datagram exceeds 65535 bytes", nameof(rawIp));
             if (!_options.IPv6Enabled && (rawIp[0] >> 4) == 6) throw new NotSupportedException("IPv6 inner packets are disabled by TransportOptions.IPv6Enabled");
@@ -413,7 +445,7 @@ internal sealed class LatestSession : IDisposable
     private void EnsureEstablishedForSend()
     {
         if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
-        if (!_pq.Done) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
+        if (!IsEstablished) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
     }
 
     private void EnsureActivePath(byte path)
@@ -509,7 +541,7 @@ internal sealed class LatestSession : IDisposable
         try
         {
             if (_closed) return sink;
-            if (!_pq.Done)
+            if (!IsEstablished)
             {
                 if (now - _pqStartedAt > TimeSpan.FromSeconds(8))
                 {

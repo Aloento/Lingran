@@ -391,6 +391,104 @@ public sealed class UdpTransportServer : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// Admits a latest session already authenticated and key-agreed by a wire-compatible external
+    /// handshake (for example Look). The supplied PSK is looked up in this server's keyring to apply
+    /// its bound prefixes and admission policy; the supplied carrier becomes path 0 and is owned by
+    /// the server when admitted. On failure ownership stays with the caller. No plain handshake or
+    /// phase-0 ML-KEM exchange is sent or expected. The negotiated capabilities must fit this server's
+    /// enabled TransportOptions lanes, the session id must be unused, and MaxSessions still applies.
+    /// </summary>
+    public Task<ServerSessionInfo> AdoptSessionAsync(TransportNegotiatedSession negotiatedSession, ReadOnlyMemory<byte> psk,
+        ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+        => AdoptSessionAsync(negotiatedSession, psk, carrier, KindOf(carrier), cancellationToken);
+
+    /// <summary>Admits an externally negotiated session on a carrier with an explicit wire kind.</summary>
+    public Task<ServerSessionInfo> AdoptSessionAsync(TransportNegotiatedSession negotiatedSession, ReadOnlyMemory<byte> psk,
+        ITransportDatagramCarrier carrier, TransportCarrierKind carrierKind, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(negotiatedSession);
+        ArgumentNullException.ThrowIfNull(carrier);
+        cancellationToken.ThrowIfCancellationRequested();
+        ServerSessionInfo opened;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
+            negotiatedSession.ValidateFor(_options, isClient: false);
+            if (!_keyring.TryAuthenticate(psk.Span, out TransportPeer? credential) || credential == null)
+                throw new UnauthorizedAccessException("the negotiated session credential is not in this server's keyring");
+            if (credential.IsRefused) throw new UnauthorizedAccessException("the negotiated session credential is refused by this server");
+            TransportPeerAdmission admission;
+            try
+            {
+                admission = _peerAdmission != null
+                    ? _peerAdmission(credential)
+                    : credential.StreamsOnly ? TransportPeerAdmission.RefuseSilently : TransportPeerAdmission.Allow;
+            }
+            catch { admission = TransportPeerAdmission.RefuseSilently; }
+            if (admission != TransportPeerAdmission.Allow)
+                throw new UnauthorizedAccessException("the negotiated session credential was refused by server admission policy");
+            if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
+                throw new InvalidOperationException("the server is at MaxSessions capacity");
+            if (_sessions.ContainsKey(negotiatedSession.SessionId))
+                throw new InvalidOperationException("latest session " + negotiatedSession.SessionId + " is already active");
+            foreach (CarrierLink existing in _carriers)
+                if (ReferenceEquals(existing.Carrier, carrier)) throw new InvalidOperationException("carrier is already accepted by this server");
+            DateTime now = DateTime.UtcNow;
+            IReadOnlyList<InnerPrefix>? credentialAllowed = credential.StreamsOnly
+                ? Array.Empty<InnerPrefix>()
+                : credential.IsBound ? credential.AllowedClientPrefixes : null;
+            Func<IPAddress, bool>? reservedCheck = !credential.StreamsOnly && !credential.IsBound
+                ? address => _keyring.IsAddressReserved(address)
+                : null;
+            var session = LatestSession.Adopt(negotiatedSession, _options, now, TimeSpan.FromMilliseconds(100),
+                credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly);
+            var link = new CarrierLink(this, carrier, carrierKind);
+            _carriers.Add(link);
+            try { link.Attach(); }
+            catch
+            {
+                link.Closed = true;
+                link.Complete();
+                _carriers.Remove(link);
+                session.Dispose();
+                throw;
+            }
+            if (!carrier.IsOpen || link.Closed)
+            {
+                _carriers.Remove(link);
+                session.Dispose();
+                throw new InvalidOperationException("carrier closed while the session was being adopted");
+            }
+            var entry = new SessionEntry
+            {
+                SessionId = negotiatedSession.SessionId,
+                RemoteEndPoint = carrier is ITransportCarrierInfo info && info.RemoteEndPoint is IPEndPoint carrierRemote ? carrierRemote : UnspecifiedRemote,
+                Session = session,
+                Credential = credential,
+                OpenedAt = now,
+                LastEstablished = true,
+                LastReportedPrefixes = Array.Empty<InnerPrefix>(),
+            };
+            _sessions[entry.SessionId] = entry;
+            if (!BindCarrierPathLocked(entry, link, 0))
+            {
+                _sessions.Remove(entry.SessionId);
+                link.Closed = true;
+                link.Complete();
+                _carriers.Remove(link);
+                session.Dispose();
+                throw new InvalidOperationException("the carrier could not be bound to path 0");
+            }
+            Counters.Inc(ref _serverCounters.HandshakesCompleted);
+            Counters.Inc(ref _serverCounters.SessionsAccepted);
+            opened = CaptureInfo(entry);
+        }
+        RaiseEvents(new List<ServerSessionInfo> { opened }, null, null, null);
+        return Task.FromResult(opened);
+    }
+
     private static TransportCarrierKind KindOf(ITransportDatagramCarrier carrier)
         => carrier is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
 
