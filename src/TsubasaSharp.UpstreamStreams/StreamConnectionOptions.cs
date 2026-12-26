@@ -40,6 +40,16 @@ public sealed class StreamConnectionOptions
     /// </summary>
     public IStreamSendScheduler? SendScheduler { get; init; }
 
+    /// <summary>
+    /// Optional provider of the routes currently offered to the connection. It is read at each
+    /// send/tick turn and may return an empty list during an outage. Each id is in 0..15 and
+    /// unique within a snapshot. When unset, the constructor send callback is path 0.
+    /// </summary>
+    public Func<IReadOnlyList<StreamPathEndpoint>>? PathProvider { get; init; }
+
+    /// <summary>Maximum alternative paths that may carry a COPY of a short-lived numbered packet. Zero disables copying.</summary>
+    public int MaxPacketCopies { get; init; } = 2;
+
     internal void Validate()
     {
         if (StreamWindow == 0) throw new ArgumentOutOfRangeException(nameof(StreamWindow), "the stream window must be positive");
@@ -49,5 +59,6 @@ public sealed class StreamConnectionOptions
         if (MaxStreams < 1) throw new ArgumentOutOfRangeException(nameof(MaxStreams), "at least one stream must be allowed");
         if (SendBuffer < 1) throw new ArgumentOutOfRangeException(nameof(SendBuffer), "the send buffer must be positive");
         if (RetransmitMilliseconds < 1) throw new ArgumentOutOfRangeException(nameof(RetransmitMilliseconds), "the retransmit interval must be positive");
+        if (MaxPacketCopies < 0) throw new ArgumentOutOfRangeException(nameof(MaxPacketCopies), "the packet copy limit cannot be negative");
     }
 }

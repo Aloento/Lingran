@@ -23,7 +23,7 @@ public readonly record struct StreamSendDemand(
     public bool BriefRepairReady { get; init; }
 }
 
-/// <summary>A point-in-time view of one path. The connection currently supplies one path; a scheduler can rank several.</summary>
+/// <summary>A point-in-time view of one path. A multipath connection supplies one view per offered path.</summary>
 public readonly record struct StreamPathView(
     int PathId,
     bool Available,

@@ -2,6 +2,13 @@ using System.Text;
 
 namespace TsubasaSharp.UpstreamStreams;
 
+/// <summary>One packet handed to a path's transport callback with the route it belongs to.</summary>
+internal readonly record struct OutgoingStreamPacket(
+    byte PathId,
+    byte[] Bytes,
+    Action<ReadOnlyMemory<byte>> Send,
+    bool Filler = false);
+
 /// <summary>
 /// Upstream Tsubasa stream connection: numbered packets with TALLY reports, OPEN/STREAM/FIN/RESET,
 /// MAXDATA/WINDOWS flow control, MEMBER stripe accounting, WREPAIR forward erasure correction and
@@ -20,16 +27,19 @@ public sealed class StreamConnection
     private const int PacketOverhead = 28;
     private const long MaxCongestionWindow = 64L * 1024 * 1024;
     private const int MaxRepairsPerStripe = 4 * StreamProtocol.StripeMax;
+    private const int MaxPaths = 16;
     // A whole-symbol repair carries an entire member packet plus the repair packet's own
     // headers. Member packets leave this much room so a WREPAIR with the longest packet as
     // its symbol always fits MaxPacketSize: 20 bytes for packet number + below, and 22 bytes
     // for type, first, span, k, seed, and coded length.
     private const int WholeRepairHeaderReserve = 20 + 22;
     private const int LocalPathId = 0;
+    private const double InitialMultipathGapGraceMilliseconds = 50.0;
+    private const double MaximumMultipathGapGraceMilliseconds = 5000.0;
 
     private sealed class SentPacket
     {
-        public SentPacket(ulong pn, byte[] bytes, long sentAt, SendStripe stripe, int index, bool urgent = false)
+        public SentPacket(ulong pn, byte[] bytes, long sentAt, SendStripe stripe, int index, byte pathId, bool urgent = false)
         {
             Pn = pn;
             Bytes = bytes;
@@ -37,6 +47,7 @@ public sealed class StreamConnection
             SentAt = sentAt;
             Stripe = stripe;
             Index = index;
+            PathId = pathId;
             Urgent = urgent;
         }
 
@@ -46,12 +57,14 @@ public sealed class StreamConnection
         public long LastSentAt { get; set; }
         public SendStripe Stripe { get; }
         public int Index { get; }
+        public byte PathId { get; }
         public bool Arrived { get; set; }
         public bool Urgent { get; }
     }
 
     private sealed class SendStripe
     {
+        public byte PathId;
         public ulong First;
         public ulong LastPn;
         public readonly List<SentPacket> Members = new();
@@ -88,12 +101,50 @@ public sealed class StreamConnection
         /// <summary>True for one symbol per source packet; false for the two-half coding.</summary>
         public bool Uncut;
         public bool Whole;
+        public byte PathId;
+        public bool HasPath;
         public readonly Dictionary<int, byte[]> Members = new();
         public readonly List<StreamFecRepair> Repairs = new();
         public int Got => K > 0 ? Math.Min(Members.Count, K) : Members.Count;
     }
 
     private readonly record struct OutgoingDatagram(ulong StreamId, byte[] Data, long QueuedAt);
+
+    private sealed class LaneAckSample
+    {
+        public int Acked;
+        public int Lost;
+        public long AckedBytes;
+        public long LostBytes;
+        public ulong NewestAcked;
+        public List<PathPacketOutcome>? Outcomes;
+    }
+
+    private sealed class StreamLane
+    {
+        public StreamLane(byte id, Action<ReadOnlyMemory<byte>> send, PathCongestionEstimator congestion, PacingShaper pacer)
+        {
+            Id = id;
+            Send = send;
+            Congestion = congestion;
+            Pacer = pacer;
+        }
+
+        public byte Id { get; }
+        public Action<ReadOnlyMemory<byte>> Send { get; set; }
+        public bool Available { get; set; } = true;
+        public bool Doubt { get; set; }
+        public bool EffectiveAvailable { get; set; } = true;
+        public PathCongestionEstimator Congestion { get; }
+        public PacingShaper Pacer { get; }
+        public SendStripe? OpenStripe { get; set; }
+        public SendStripe? OpenBriefStripe { get; set; }
+        public long BriefDueAtMilliseconds { get; set; }
+        public long PacketsSent;
+        public long WireBytesSent;
+        public long CopiesSent;
+        public ulong LastSentPacketNumber;
+    }
 
     private readonly object _gate = new();
     private readonly StreamConnectionOptions _options;
@@ -128,8 +179,6 @@ public sealed class StreamConnection
     private readonly HashSet<ulong> _recvAhead = new();
     private TaskCompletionSource? _acceptSignal;
     private int _cursor;
-    private SendStripe? _openStripe;
-    private SendStripe? _openBriefStripe;
     private uint _nextRepairIndex;
     private ulong _nextLocalStreamId;
     private ulong _nextPacketNumber;
@@ -143,6 +192,9 @@ public sealed class StreamConnection
     private bool _windowsDue;
     private ulong _recvBase = 1;
     private ulong _recvNext = 1;
+    private ulong _recvSettled = 1;
+    private long _recvLargestAtMilliseconds;
+    private double _multipathGapGraceMilliseconds = InitialMultipathGapGraceMilliseconds;
     private ulong _recvLargest;
     private ulong _farLargest;
     private ulong _farSettled;
@@ -151,7 +203,6 @@ public sealed class StreamConnection
     private bool _hasBriefSend;
     private long _lastBriefSentAtMilliseconds;
     private double _briefGapMilliseconds = BriefSpanMilliseconds;
-    private long _briefDueAtMilliseconds;
     private bool _hasTally;
     private long _lastTallyAtMilliseconds;
     private bool _hasExpandedTally;
@@ -164,10 +215,16 @@ public sealed class StreamConnection
     private bool _recvHistoryWasGone;
     private double _peerLossAgainProbability;
 
-    private readonly PathCongestionEstimator _congestion;
-    private readonly PacingShaper _pacer;
+    private readonly List<StreamLane> _lanes = new();
+    private readonly Dictionary<byte, StreamLane> _laneById = new();
+    private readonly StreamLane _primaryLane;
+    private readonly Dictionary<byte, ulong> _recvPathBelow = new();
+    private readonly Dictionary<byte, ulong> _peerPathProgress = new();
     private readonly IStreamSendScheduler _scheduler;
-    private readonly StreamPathView[] _pathViews = new StreamPathView[1];
+    // Legacy observations and the report cadence describe the primary path. Packet admission,
+    // accounting, retransmission and pacing use the selected lane explicitly.
+    private PathCongestionEstimator _congestion => _primaryLane.Congestion;
+    private PacingShaper _pacer => _primaryLane.Pacer;
     private long _lastRestartBurstBytes;
     private ulong _ackSequence;
     private bool _ackFrequencySent;
@@ -199,15 +256,186 @@ public sealed class StreamConnection
         // them for non-default options and otherwise assumed both ends used the default, which no
         // longer holds after raising the defaults here.
         _windowsDue = true;
-        _congestion = new PathCongestionEstimator(new PathEstimatorOptions
+        PathCongestionEstimator CreateEstimator() => new(new PathEstimatorOptions
         {
             MaxDatagramBytes = options.MaxPacketSize,
             InitialWindowBytes = Math.Max(16384L, 16L * options.MaxPacketSize),
             MinimumWindowPackets = 2,
             MaximumWindowBytes = MaxCongestionWindow,
         });
-        _pacer = new PacingShaper(options.MaxPacketSize + PacketOverhead);
+        _primaryLane = new StreamLane(0, send, CreateEstimator(), new PacingShaper(options.MaxPacketSize + PacketOverhead));
+        _lanes.Add(_primaryLane);
+        _laneById.Add(0, _primaryLane);
         _scheduler = options.SendScheduler ?? new PriorityLatencyScheduler();
+    }
+
+    /// <summary>Reads the provider's current route snapshot, retaining estimator state by path id.</summary>
+    private void RefreshPathsLocked()
+    {
+        Func<IReadOnlyList<StreamPathEndpoint>>? provider = _options.PathProvider;
+        if (provider is null)
+        {
+            foreach (StreamLane existing in _lanes)
+            {
+                bool active = ReferenceEquals(existing, _primaryLane);
+                existing.Send = active ? _send : existing.Send;
+                existing.Available = active;
+                existing.Doubt = false;
+                existing.EffectiveAvailable = active;
+            }
+            return;
+        }
+
+        IReadOnlyList<StreamPathEndpoint> offered = provider()
+            ?? throw new InvalidOperationException("the path provider returned null");
+        foreach (StreamLane existing in _lanes)
+        {
+            existing.Available = false;
+            existing.Doubt = false;
+            existing.EffectiveAvailable = false;
+        }
+        HashSet<byte> seen = new();
+        bool anyAvailableNonDoubt = false;
+        foreach (StreamPathEndpoint endpoint in offered)
+        {
+            if (endpoint is null) throw new InvalidOperationException("the path provider returned a null endpoint");
+            if (endpoint.PathId >= MaxPaths)
+                throw new InvalidOperationException($"stream path id {endpoint.PathId} is outside 0..{MaxPaths - 1}");
+            if (!seen.Add(endpoint.PathId))
+                throw new InvalidOperationException($"stream path id {endpoint.PathId} was offered twice");
+            ArgumentNullException.ThrowIfNull(endpoint.Send);
+            if (!_laneById.TryGetValue(endpoint.PathId, out StreamLane? lane))
+            {
+                lane = new StreamLane(endpoint.PathId, endpoint.Send,
+                    new PathCongestionEstimator(new PathEstimatorOptions
+                    {
+                        MaxDatagramBytes = _options.MaxPacketSize,
+                        InitialWindowBytes = Math.Max(16384L, 16L * _options.MaxPacketSize),
+                        MinimumWindowPackets = 2,
+                        MaximumWindowBytes = MaxCongestionWindow,
+                    }),
+                    new PacingShaper(_options.MaxPacketSize + PacketOverhead));
+                _laneById.Add(endpoint.PathId, lane);
+                _lanes.Add(lane);
+            }
+            lane.Send = endpoint.Send;
+            lane.Available = endpoint.Available;
+            lane.Doubt = endpoint.Doubt;
+            lane.EffectiveAvailable = endpoint.Available;
+            if (endpoint.Available && !endpoint.Doubt) anyAvailableNonDoubt = true;
+        }
+        if (anyAvailableNonDoubt)
+        {
+            foreach (StreamLane lane in _lanes)
+                if (lane.Doubt) lane.EffectiveAvailable = false;
+        }
+    }
+
+    /// <summary>Returns one snapshot per path that has been offered to this connection.</summary>
+    public IReadOnlyList<StreamPathStatistics> GetPathStatistics()
+    {
+        lock (_gate)
+        {
+            List<StreamPathStatistics> result = new(_lanes.Count);
+            foreach (StreamLane lane in _lanes)
+            {
+                result.Add(new StreamPathStatistics(
+                    lane.Id,
+                    lane.Available,
+                    lane.Doubt,
+                    lane.Congestion.SmoothedRoundTripMilliseconds,
+                    lane.Congestion.MinRoundTripMilliseconds,
+                    lane.Congestion.EstimatedBandwidthBytesPerSecond,
+                    lane.Congestion.BdpBytes,
+                    lane.Congestion.PacingGain,
+                    lane.Congestion.PacingRateBytesPerSecond,
+                    lane.Congestion.CongestionWindow,
+                    InFlightBytesLocked(lane),
+                    UrgentInFlightPacketsLocked(lane),
+                    UrgentInFlightBytesLocked(lane),
+                    lane.PacketsSent,
+                    lane.WireBytesSent,
+                    lane.CopiesSent));
+            }
+            return result;
+        }
+    }
+
+    /// <summary>Chooses the usable path with the earliest predicted delivery for a standalone report.</summary>
+    private StreamLane ReportLaneLocked()
+    {
+        StreamLane? best = null;
+        double bestCost = double.PositiveInfinity;
+        foreach (StreamLane lane in _lanes)
+        {
+            if (!lane.EffectiveAvailable) continue;
+            double rate = Math.Max(1.0, lane.Congestion.PacingRateBytesPerSecond);
+            double cost = lane.Congestion.SmoothedRoundTripMilliseconds
+                + InFlightBytesLocked(lane) * 1000.0 / rate;
+            if (cost < bestCost)
+            {
+                bestCost = cost;
+                best = lane;
+            }
+        }
+        if (best is not null) return best;
+        foreach (StreamLane lane in _lanes)
+            if (lane.Available) return lane;
+        return _primaryLane;
+    }
+
+    private double ShortestSmoothedRoundTripMillisecondsLocked()
+    {
+        double shortest = double.PositiveInfinity;
+        foreach (StreamLane lane in _lanes)
+        {
+            if (!lane.EffectiveAvailable || !lane.Congestion.HasRoundTripSample) continue;
+            double rtt = lane.Congestion.SmoothedRoundTripMilliseconds;
+            if (rtt > 0 && rtt < shortest) shortest = rtt;
+        }
+        if (double.IsPositiveInfinity(shortest))
+            shortest = _primaryLane.Congestion.SmoothedRoundTripMilliseconds;
+        return Math.Max(0.0, shortest);
+    }
+
+    /// <summary>
+    /// Deferred common settlement is used when this endpoint has at least two usable paths and
+    /// both sides read the latest reports. A late arrival on one path must not make a packet on
+    /// another path look lost merely because a newer number arrived first. Single-path operation
+    /// retains eager settlement.
+    /// </summary>
+    private bool UsesDeferredSettlementLocked()
+    {
+        if (_options.PathProvider is null || !_reads312) return false;
+        int active = 0;
+        foreach (StreamLane lane in _lanes)
+            if (lane.EffectiveAvailable && ++active >= 2) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Advances the receiver's common settled cursor. Contiguous arrivals are always settled.
+    /// Gaps are settled after a grace period, taking the largest recent out-of-order delay into
+    /// account and never reducing an already advertised cursor.
+    /// </summary>
+    private void RefreshReceiverSettlementLocked(long now)
+    {
+        ulong topNext = _recvLargest == ulong.MaxValue ? ulong.MaxValue : _recvLargest + 1;
+        if (!UsesDeferredSettlementLocked())
+        {
+            if (topNext > _recvSettled) _recvSettled = topNext;
+            return;
+        }
+        if (_recvNext > _recvSettled) _recvSettled = _recvNext;
+        if (_recvLargest == 0) return;
+        double grace = _multipathGapGraceMilliseconds;
+        foreach (StreamLane lane in _lanes)
+        {
+            if (!lane.EffectiveAvailable || !lane.Congestion.HasRoundTripSample) continue;
+            double sample = lane.Congestion.SmoothedRoundTripMilliseconds;
+            if (sample > 0 && sample < MaximumMultipathGapGraceMilliseconds) grace = Math.Max(grace, sample);
+        }
+        if (now - _recvLargestAtMilliseconds >= grace && topNext > _recvSettled) _recvSettled = topNext;
     }
 
     public bool IsClient => _options.IsClient;
@@ -458,7 +686,10 @@ public sealed class StreamConnection
     /// </summary>
     private void UpdateStreamActivityLocked(long now)
     {
-        _worthBytes = Math.Max(0, _congestion.BdpBytes);
+        double worth = 0;
+        foreach (StreamLane lane in _lanes)
+            if (lane.EffectiveAvailable) worth += Math.Max(0, lane.Congestion.BdpBytes);
+        _worthBytes = worth;
         if (!_hasStreamActivityUpdate)
         {
             _lastStreamActivityUpdate = now;
@@ -472,7 +703,7 @@ public sealed class StreamConnection
             RecomputeBusiestLatelyLocked();
             return;
         }
-        double rtt = Math.Max(1.0, _congestion.SmoothedRoundTripMilliseconds);
+        double rtt = Math.Max(1.0, ShortestSmoothedRoundTripMillisecondsLocked());
         long trips = Math.Min(63L, (long)(elapsed / rtt));
         _lastStreamActivityUpdate = now;
         if (trips > 0)
@@ -506,7 +737,7 @@ public sealed class StreamConnection
         ArgumentNullException.ThrowIfNull(address);
         if (Encoding.UTF8.GetByteCount(address) > StreamProtocol.MaxOpenAddressBytes)
             throw new ArgumentOutOfRangeException(nameof(address), "an OPEN address may hold at most 255 UTF-8 bytes");
-        List<byte[]> outbox = new();
+        List<OutgoingStreamPacket> outbox = new();
         StreamChannel channel;
         lock (_gate)
         {
@@ -540,9 +771,16 @@ public sealed class StreamConnection
         }
     }
 
-    /// <summary>Feeds one parsed stream-layer packet (inner bytes of an outer 0x0F frame).</summary>
-    public void ReceivePacket(ReadOnlySpan<byte> encodedPacket)
+    /// <summary>Feeds one parsed stream-layer packet received on the default path 0.</summary>
+    public void ReceivePacket(ReadOnlySpan<byte> encodedPacket) => ReceivePacket(0, encodedPacket);
+
+    /// <summary>
+    /// Feeds one parsed stream-layer packet (inner bytes of an outer 0x0F frame) and the path id
+    /// on which it arrived. The id is used for WAYS progress and for not reattributing a COPY.
+    /// </summary>
+    public void ReceivePacket(byte pathId, ReadOnlySpan<byte> encodedPacket)
     {
+        if (pathId >= MaxPaths) throw new ArgumentOutOfRangeException(nameof(pathId));
         StreamPacket packet;
         try
         {
@@ -555,7 +793,7 @@ public sealed class StreamConnection
             return;
         }
 
-        List<byte[]> outbox = new();
+        List<OutgoingStreamPacket> outbox = new();
         lock (_gate)
         {
             if (_closed) return;
@@ -568,9 +806,25 @@ public sealed class StreamConnection
                 if (report is AgainFrame again)
                     _peerLossAgainProbability = Math.Min(again.Permille / 1000.0, 1.0);
             }
+            Dictionary<byte, ulong>? ways = null;
+            bool copied = false;
             foreach (StreamFrame report in packet.ReportFrames)
             {
-                if (report is TallyFrame tally) OnTallyLocked(tally, outbox);
+                if (report is WaysFrame frame)
+                {
+                    ways ??= new();
+                    foreach (WaysProgress progress in frame.Paths)
+                    {
+                        if (!ways.TryGetValue(progress.PathId, out ulong current)
+                            || progress.OldestOutstanding < current)
+                            ways[progress.PathId] = progress.OldestOutstanding;
+                    }
+                }
+                else if (report is CopyFrame) copied = true;
+            }
+            foreach (StreamFrame report in packet.ReportFrames)
+            {
+                if (report is TallyFrame tally) OnTallyLocked(tally, ways, outbox);
                 else if (report is GoneFrame)
                 {
                     CloseInternalLocked();
@@ -579,13 +833,17 @@ public sealed class StreamConnection
             }
 
             if (!_closed && packet.PacketNumber != 0)
-                OnNumberedPacketLocked(packet);
+                OnNumberedPacketLocked(packet, pathId, copied);
 
             if (!_closed)
             {
                 FlushPendingLocked(outbox);
                 if (_recvLargest > 0 && packet.PacketNumber != 0)
-                    outbox.Add(StreamPacket.ReportOnly(BuildReportFramesLocked()).Encode());
+                {
+                    byte[] report = StreamPacket.ReportOnly(BuildReportFramesLocked()).Encode();
+                    StreamLane reportLane = ReportLaneLocked();
+                    outbox.Add(new OutgoingStreamPacket(reportLane.Id, report, reportLane.Send, true));
+                }
             }
         }
         Dispatch(outbox);
@@ -599,40 +857,60 @@ public sealed class StreamConnection
     /// </summary>
     public void Tick()
     {
-        List<byte[]> outbox = new();
+        List<OutgoingStreamPacket> outbox = new();
         lock (_gate)
         {
             if (_closed) return;
+            RefreshPathsLocked();
             long now = _now();
+            ulong settledBefore = _recvSettled;
+            RefreshReceiverSettlementLocked(now);
             ExpireBriefStripesLocked(now);
             CloseBriefIfDueLocked(now);
-            long retransmitAfter = RetransmitThresholdMillisecondsLocked();
-            if (_openStripe is { } open && open.Members.Any(member => !member.Arrived && now - member.SentAt >= retransmitAfter))
-                CloseOpenStripeLocked();
-            bool timedOut = false;
+            foreach (StreamLane lane in _lanes)
+            {
+                long threshold = RetransmitThresholdMillisecondsLocked(lane);
+                if (lane.OpenStripe is { } open
+                    && open.Members.Any(member => !member.Arrived && now - member.SentAt >= threshold))
+                    CloseOpenStripeLocked(lane);
+            }
+            HashSet<StreamLane>? timedOutLanes = null;
             foreach (SentPacket sent in _unacked.Values)
             {
                 if (sent.Arrived) continue;
                 // Brief/datagram stripes are repaired forward, never retransmitted as packets.
                 if (sent.Stripe.Brief) continue;
+                if (!_laneById.TryGetValue(sent.PathId, out StreamLane? lane) || !lane.EffectiveAvailable) continue;
+                long retransmitAfter = RetransmitThresholdMillisecondsLocked(lane);
                 if (now - sent.LastSentAt >= retransmitAfter)
                 {
-                    outbox.Add(sent.Bytes);
+                    outbox.Add(new OutgoingStreamPacket(sent.PathId, sent.Bytes, lane.Send));
                     sent.LastSentAt = now;
-                    timedOut = true;
-                    _congestion.OnRetransmit(now, sent.Pn, sent.Bytes.Length + PacketOverhead);
+                    lane.Congestion.OnRetransmit(now, sent.Pn, sent.Bytes.Length + PacketOverhead);
+                    (timedOutLanes ??= new()).Add(lane);
                 }
             }
-            if (timedOut)
+            if (timedOutLanes is not null)
             {
-                _congestion.OnRetransmitTimeout(now);
-                _pacer.Pause(now);
+                foreach (StreamLane lane in timedOutLanes)
+                {
+                    lane.Congestion.OnRetransmitTimeout(now);
+                    lane.Pacer.Pause(now);
+                }
             }
             foreach (SendStripe stripe in _stripes)
             {
                 if (!stripe.Done && stripe.MissingKnown) EnsureRepairsLocked(stripe);
             }
             FlushPendingLocked(outbox);
+            if (_recvLargest > 0 && _recvSettled > settledBefore)
+            {
+                // The grace timer can move the settled cursor without another arrival to prompt
+                // a report. Send the updated cursor so the peer can retire the gaps it covers.
+                byte[] report = StreamPacket.ReportOnly(BuildReportFramesLocked()).Encode();
+                StreamLane reportLane = ReportLaneLocked();
+                outbox.Add(new OutgoingStreamPacket(reportLane.Id, report, reportLane.Send, true));
+            }
         }
         Dispatch(outbox);
     }
@@ -642,12 +920,12 @@ public sealed class StreamConnection
     /// at least SmoothedRTT + 4*RTTVAR so high-RTT paths do not spuriously resend while their first
     /// report is still in flight.
     /// </summary>
-    private long RetransmitThresholdMillisecondsLocked()
+    private long RetransmitThresholdMillisecondsLocked(StreamLane lane)
     {
         long threshold = _options.RetransmitMilliseconds;
-        if (_congestion.HasRoundTripSample)
+        if (lane.Congestion.HasRoundTripSample)
         {
-            double adaptive = _congestion.SmoothedRoundTripMilliseconds + 4.0 * _congestion.RoundTripVarianceMilliseconds;
+            double adaptive = lane.Congestion.SmoothedRoundTripMilliseconds + 4.0 * lane.Congestion.RoundTripVarianceMilliseconds;
             if (adaptive > threshold) threshold = (long)Math.Ceiling(adaptive);
         }
         return Math.Max(1, threshold);
@@ -662,22 +940,42 @@ public sealed class StreamConnection
         }
     }
 
-    private void OnNumberedPacketLocked(StreamPacket packet)
+    private void OnNumberedPacketLocked(StreamPacket packet, byte pathId, bool copied)
     {
         ulong pn = packet.PacketNumber;
         ulong watermark = pn - packet.Below;
         AdvanceReceiveWatermarkLocked(watermark);
+        // Even a copy or a duplicate tells us how far this path has got. WAYS is emitted when
+        // that progress is ahead of the common settled cursor, which is deferred for multipath
+        // gaps and eager on a single path.
+        ulong pathNext = pn == ulong.MaxValue ? pn : pn + 1;
+        if (!_recvPathBelow.TryGetValue(pathId, out ulong previousPathNext) || pathNext > previousPathNext)
+            _recvPathBelow[pathId] = pathNext;
 
+        ulong previousLargest = _recvLargest;
+        long receivedAt = _now();
+        if (pn > _recvLargest)
+        {
+            _recvLargest = pn;
+            _recvLargestAtMilliseconds = receivedAt;
+        }
         bool duplicate = pn < _recvNext || !_recvAhead.Add(pn);
-        if (pn > _recvLargest) _recvLargest = pn;
         if (duplicate) return;
+        if (pn < previousLargest && UsesDeferredSettlementLocked())
+        {
+            // This number arrived after higher ones. Remember how late it was so future gaps
+            // get the same opportunity to fill before the common cursor passes them.
+            long late = receivedAt - _recvLargestAtMilliseconds;
+            if (late > _multipathGapGraceMilliseconds)
+                _multipathGapGraceMilliseconds = Math.Min(MaximumMultipathGapGraceMilliseconds, late);
+        }
 
         foreach (StreamFrame frame in packet.Frames)
         {
             switch (frame)
             {
                 case MemberFrame member:
-                    OnMemberLocked(pn, member, packet.OwnPart);
+                    OnMemberLocked(pn, member, packet.OwnPart, pathId, copied);
                     break;
                 case WholeRepairFrame whole:
                     OnRepairLocked(whole);
@@ -691,6 +989,7 @@ public sealed class StreamConnection
             }
         }
         AdvanceRecvNextLocked();
+        RefreshReceiverSettlementLocked(receivedAt);
     }
 
     private void AdvanceReceiveWatermarkLocked(ulong watermark)
@@ -747,7 +1046,7 @@ public sealed class StreamConnection
         return created;
     }
 
-    private void OnMemberLocked(ulong pn, MemberFrame member, byte[] ownPart)
+    private void OnMemberLocked(ulong pn, MemberFrame member, byte[] ownPart, byte pathId, bool copied)
     {
         if (member.Offset >= pn) return;
         ulong first = pn - member.Offset;
@@ -762,6 +1061,11 @@ public sealed class StreamConnection
             return;
         }
         if (set.Whole) return;
+        if (_reads312 && !copied && !set.HasPath)
+        {
+            set.HasPath = true;
+            set.PathId = pathId;
+        }
         int index = (int)member.Index;
         if (set.K > 0 && index >= set.K) return;
         if (set.Members.ContainsKey(index)) return;
@@ -1044,6 +1348,8 @@ public sealed class StreamConnection
     {
         ulong top = _recvLargest;
         ulong topPlusOne = top == ulong.MaxValue ? ulong.MaxValue : top + 1;
+        long now = _now();
+        RefreshReceiverSettlementLocked(now);
         if (_reads310) UpdateReceiverLossHistoryLocked(top);
         ulong next = Math.Min(_recvNext, topPlusOne);
         SetsBelowLocked(next);
@@ -1051,11 +1357,9 @@ public sealed class StreamConnection
         int count = Math.Min(_recvSets.Count, StreamProtocol.MaxTallyStripesNamed);
         bool tellAll = false;
         int room = 0;
-        long now = 0;
         if (_reads310 && _recvSets.Count > count)
         {
-            now = _now();
-            long spacing = (long)Math.Ceiling(Math.Max(0.0, _congestion.SmoothedRoundTripMilliseconds) / 8.0);
+            long spacing = (long)Math.Ceiling(ShortestSmoothedRoundTripMillisecondsLocked() / 8.0);
             if (!_hasExpandedTally || now - _lastExpandedTallyAtMilliseconds >= spacing)
             {
                 tellAll = true;
@@ -1085,9 +1389,10 @@ public sealed class StreamConnection
             _hasExpandedTally = true;
             _lastExpandedTallyAtMilliseconds = now;
         }
-        // Packets below the settled mark are no longer kept: settling is immediate here, which is
-        // more aggressive than the upstream lateness estimate but is a valid TALLY snapshot.
-        return new TallyFrame(top, topPlusOne, next, stripes, _recvSets.Count > stripes.Count);
+        // Single-path reports settle eagerly, as before. A multipath receiver keeps a gap open
+        // through its grace window so a slow path is not mistaken for loss; WAYS can then settle
+        // completed path progress ahead of the common cursor.
+        return new TallyFrame(top, _recvSettled, next, stripes, _recvSets.Count > stripes.Count);
     }
 
     private StreamFrame[] BuildReportFramesLocked()
@@ -1096,7 +1401,23 @@ public sealed class StreamConnection
         if (!_reads310) return new StreamFrame[] { tally };
         ulong permille = (ulong)(ReceiveLossAgainProbabilityLocked() * 1000.0 + 0.5);
         if (permille > 1000) permille = 1000;
-        return new StreamFrame[] { tally, new AgainFrame(permille) };
+        if (!_reads312)
+            return new StreamFrame[] { tally, new AgainFrame(permille) };
+
+        // WAYS is compact path progress beyond the common settled cursor. It is what lets the
+        // sender stop waiting for packets on a completed path while a different path still has
+        // a gap below the common next watermark. Fully settled progress needs no WAYS entry.
+        List<WaysProgress> progress = new();
+        ulong fromTop = tally.Largest == ulong.MaxValue ? ulong.MaxValue : tally.Largest + 1;
+        foreach (KeyValuePair<byte, ulong> item in _recvPathBelow)
+        {
+            if (item.Value <= tally.Settled || item.Value > fromTop) continue;
+            progress.Add(new WaysProgress(item.Key, fromTop - item.Value));
+        }
+        progress.Sort((left, right) => left.PathId.CompareTo(right.PathId));
+        if (progress.Count == 0)
+            return new StreamFrame[] { tally, new AgainFrame(permille) };
+        return new StreamFrame[] { tally, new AgainFrame(permille), new WaysFrame(progress) };
     }
 
     private void SetsBelowLocked(ulong next)
@@ -1213,11 +1534,13 @@ public sealed class StreamConnection
         foreach (StreamChannel channel in _channelList) channel.PulseWrite();
     }
 
-    private void OnTallyLocked(TallyFrame tally, List<byte[]> outbox)
+    private void OnTallyLocked(TallyFrame tally, Dictionary<byte, ulong>? ways, List<OutgoingStreamPacket> outbox)
     {
         if (tally.Largest > _nextPacketNumber)
         {
-            outbox.Add(StreamPacket.ReportOnly(new GoneFrame()).Encode());
+            byte[] gone = StreamPacket.ReportOnly(new GoneFrame()).Encode();
+            StreamLane goneLane = ReportLaneLocked();
+            outbox.Add(new OutgoingStreamPacket(goneLane.Id, gone, goneLane.Send));
             CloseInternalLocked();
             return;
         }
@@ -1225,9 +1548,20 @@ public sealed class StreamConnection
         _farLargest = tally.Largest;
         _farSettled = tally.Settled;
         _farNext = tally.Next;
+        if (ways is not null)
+        {
+            ulong fromTop = tally.Largest == ulong.MaxValue ? ulong.MaxValue : tally.Largest + 1;
+            foreach (KeyValuePair<byte, ulong> item in ways)
+            {
+                if (item.Value > fromTop) continue;
+                ulong below = fromTop - item.Value;
+                if (!_peerPathProgress.TryGetValue(item.Key, out ulong previous) || below > previous)
+                    _peerPathProgress[item.Key] = below;
+            }
+        }
         long now = _now();
 
-        CloseOpenStripeLocked();
+        foreach (StreamLane lane in _lanes) CloseOpenStripeLocked(lane);
         IReadOnlyList<TallyStripe> named = tally.Stripes;
         int namedIndex = 0;
         ulong lastNamed = tally.Stripes.Count > 0 ? tally.Stripes[^1].First : 0;
@@ -1280,16 +1614,20 @@ public sealed class StreamConnection
         }
         _stripes.RemoveAll(stripe => stripe.Done);
 
-        int newlyAcked = 0;
-        int newlyLost = 0;
-        long newlyAckedBytes = 0;
-        long newlyLostBytes = 0;
-        ulong newestAckedPacket = 0;
+        // The report's largest number names one path's packet, not every path's delivery clock.
+        // Use it for the owning lane (preserving single-path RTT samples even across gaps), while
+        // another lane samples its own newest acknowledged packet from this report.
+        byte? largestOwnerPath = _unacked.TryGetValue(tally.Largest, out SentPacket? largestOwner)
+            ? largestOwner.PathId
+            : null;
+        Dictionary<byte, LaneAckSample> samples = new();
         List<ulong>? retired = null;
-        List<PathPacketOutcome>? lengthOutcomes = null;
         foreach (KeyValuePair<ulong, SentPacket> entry in _unacked)
         {
-            if (entry.Key >= tally.Settled) break;
+            byte pathId = entry.Value.PathId;
+            ulong passedOnPath = _peerPathProgress.TryGetValue(pathId, out ulong pathPassed) ? pathPassed : 0;
+            ulong reach = Math.Max(Math.Max(tally.Settled, tally.Next), passedOnPath);
+            if (entry.Key >= reach) break;
             (retired ??= new List<ulong>()).Add(entry.Key);
             long packetBytes = entry.Value.Bytes.Length + PacketOverhead;
             // Next is the receiver's contiguous watermark: every numbered packet below it arrived,
@@ -1299,18 +1637,23 @@ public sealed class StreamConnection
             // as loss would turn FEC recovery into a spurious congestion backoff.
             bool repairDeliveredWithStripe = entry.Value.Index < 0 && entry.Value.Stripe.Whole;
             bool delivered = entry.Value.Arrived || entry.Key < tally.Next || repairDeliveredWithStripe;
+            if (!samples.TryGetValue(pathId, out LaneAckSample? sample))
+            {
+                sample = new LaneAckSample();
+                samples.Add(pathId, sample);
+            }
             if (delivered)
             {
-                newlyAcked++;
-                newlyAckedBytes += packetBytes;
-                newestAckedPacket = entry.Key;
+                sample.Acked++;
+                sample.AckedBytes += packetBytes;
+                sample.NewestAcked = entry.Key;
             }
             else
             {
-                newlyLost++;
-                newlyLostBytes += packetBytes;
+                sample.Lost++;
+                sample.LostBytes += packetBytes;
             }
-            (lengthOutcomes ??= new List<PathPacketOutcome>(Math.Max(1, retired.Count))).Add(
+            (sample.Outcomes ??= new List<PathPacketOutcome>()).Add(
                 new PathPacketOutcome(entry.Key, packetBytes, entry.Value.LastSentAt, delivered));
         }
         if (retired is not null)
@@ -1323,29 +1666,37 @@ public sealed class StreamConnection
             if (!stripe.Done && stripe.MissingKnown) EnsureRepairsLocked(stripe);
         }
 
-        if (retired is not null)
+        if (samples.Count > 0)
         {
-            // App-limited means there is no queued control, repair, datagram, or application data left
-            // while the path still has window headroom. The estimator pauses Startup plateau checks and
-            // begins a new Startup probe once the application resumes and reports become non-empty.
-            bool appLimited = !HasWorkLocked() && InFlightBytesLocked() < _congestion.CongestionWindow;
-            PathAckResult decision = _congestion.OnAck(now, new PathAckObservation
+            bool queueEmpty = !HasWorkLocked();
+            foreach (KeyValuePair<byte, LaneAckSample> item in samples)
             {
-                LargestReceivedPacketNumber = tally.Largest,
-                NewestAckedPacketNumber = newlyAcked > 0 ? newestAckedPacket : 0,
-                NewlyAckedPackets = newlyAcked,
-                NewlyAckedBytes = newlyAckedBytes,
-                LostPackets = newlyLost,
-                LostBytes = newlyLostBytes,
-                AppLimited = appLimited,
-                PacketOutcomes = lengthOutcomes,
-                ToldAtMilliseconds = _hasTally
-                    ? _lastTallyAtMilliseconds + (long)Math.Ceiling(Math.Max(0, _congestion.RoundTripVarianceMilliseconds))
-                    : long.MinValue,
-            });
-            if (_congestion.HasRoundTripSample && !_pacer.IsPrimed) _pacer.Prime(now);
-            if (decision.EnteredRecovery || (decision.Phase == CongestionControlPhase.Recovery && decision.LossKind == PathLossKind.Burst))
-                _pacer.Pause(now);
+                if (!_laneById.TryGetValue(item.Key, out StreamLane? lane)) continue;
+                LaneAckSample sample = item.Value;
+                // App-limited is observed per path: no queued work exists while this lane still has
+                // congestion-window headroom. Startup plateau checks pause and resume for that lane.
+                bool appLimited = queueEmpty && InFlightBytesLocked(lane) < lane.Congestion.CongestionWindow;
+                ulong largestOnLane = largestOwnerPath == lane.Id
+                    ? tally.Largest
+                    : (sample.Acked > 0 ? sample.NewestAcked : 0);
+                PathAckResult decision = lane.Congestion.OnAck(now, new PathAckObservation
+                {
+                    LargestReceivedPacketNumber = largestOnLane,
+                    NewestAckedPacketNumber = sample.Acked > 0 ? sample.NewestAcked : 0,
+                    NewlyAckedPackets = sample.Acked,
+                    NewlyAckedBytes = sample.AckedBytes,
+                    LostPackets = sample.Lost,
+                    LostBytes = sample.LostBytes,
+                    AppLimited = appLimited,
+                    PacketOutcomes = sample.Outcomes,
+                    ToldAtMilliseconds = _hasTally
+                        ? _lastTallyAtMilliseconds + (long)Math.Ceiling(Math.Max(0, lane.Congestion.RoundTripVarianceMilliseconds))
+                        : long.MinValue,
+                });
+                if (lane.Congestion.HasRoundTripSample && !lane.Pacer.IsPrimed) lane.Pacer.Prime(now);
+                if (decision.EnteredRecovery || (decision.Phase == CongestionControlPhase.Recovery && decision.LossKind == PathLossKind.Burst))
+                    lane.Pacer.Pause(now);
+            }
             UpdateStreamActivityLocked(now);
             MaybeQueueAckFrequencyLocked();
             _hasTally = true;
@@ -1355,10 +1706,11 @@ public sealed class StreamConnection
 
     private void MaybeQueueAckFrequencyLocked()
     {
-        if (!_congestion.HasRoundTripSample) return;
-        long cwnd = _congestion.CongestionWindow;
+        StreamLane lane = ReportLaneLocked();
+        if (!lane.Congestion.HasRoundTripSample) return;
+        long cwnd = lane.Congestion.CongestionWindow;
         int every = (int)Math.Clamp(cwnd / (4L * _options.MaxPacketSize), 1L, (long)StreamProtocol.DefaultAckEvery);
-        long delayMicroseconds = Math.Clamp((long)(_congestion.SmoothedRoundTripMilliseconds * 250.0), 1000L, 5000L);
+        long delayMicroseconds = Math.Clamp((long)(lane.Congestion.SmoothedRoundTripMilliseconds * 250.0), 1000L, 5000L);
         if (_ackFrequencySent && every == _advertisedAckEvery && delayMicroseconds == _advertisedAckDelayUs) return;
         _ackSequence++;
         _ctrl.Enqueue(new AckFrequencyFrame(_ackSequence, (ulong)every, (ulong)delayMicroseconds));
@@ -1370,10 +1722,13 @@ public sealed class StreamConnection
     private void MarkSendStripeWholeLocked(SendStripe stripe)
     {
         if (stripe.Done) return;
-        if (_openBriefStripe == stripe)
+        foreach (StreamLane lane in _lanes)
         {
-            _openBriefStripe = null;
-            _briefDueAtMilliseconds = 0;
+            if (lane.OpenBriefStripe == stripe)
+            {
+                lane.OpenBriefStripe = null;
+                lane.BriefDueAtMilliseconds = 0;
+            }
         }
         stripe.Whole = true;
         stripe.Got = stripe.K;
@@ -1401,19 +1756,19 @@ public sealed class StreamConnection
         }
     }
 
-    private void CloseOpenStripeLocked()
+    private void CloseOpenStripeLocked(StreamLane lane)
     {
-        if (_openStripe is { } stripe)
+        if (lane.OpenStripe is { } stripe)
         {
             stripe.Closed = true;
-            _openStripe = null;
+            lane.OpenStripe = null;
             if (!stripe.Done) EnsureRepairsLocked(stripe);
         }
     }
 
-    private void CloseOpenBriefStripeLocked()
+    private void CloseOpenBriefStripeLocked(StreamLane lane)
     {
-        if (_openBriefStripe is { } stripe)
+        if (lane.OpenBriefStripe is { } stripe)
         {
             long now = _now();
             if (stripe.K > 0)
@@ -1434,21 +1789,23 @@ public sealed class StreamConnection
                 }
             }
             stripe.Closed = true;
-            _openBriefStripe = null;
-            _briefDueAtMilliseconds = 0;
+            lane.OpenBriefStripe = null;
+            lane.BriefDueAtMilliseconds = 0;
             if (!stripe.Done) EnsureRepairsLocked(stripe);
         }
     }
 
-    private bool IsBriefCrowdedLocked(long now)
+    private bool IsBriefCrowdedLocked(StreamLane lane, long now)
     {
         return _hasCrowdedAt
-            && now - _crowdedAtMilliseconds < (long)Math.Ceiling(_congestion.SmoothedRoundTripMilliseconds);
+            && now - _crowdedAtMilliseconds < (long)Math.Ceiling(lane.Congestion.SmoothedRoundTripMilliseconds);
     }
 
     private void CloseBriefIfDueLocked(long now)
     {
-        if (_openBriefStripe is not null && now >= _briefDueAtMilliseconds) CloseOpenBriefStripeLocked();
+        foreach (StreamLane lane in _lanes)
+            if (lane.OpenBriefStripe is not null && now >= lane.BriefDueAtMilliseconds)
+                CloseOpenBriefStripeLocked(lane);
     }
 
     private void ExpireBriefStripesLocked(long now)
@@ -1461,10 +1818,10 @@ public sealed class StreamConnection
             // FEC and retransmission; it deliberately does not mark its members arrived for CC.
             stripe.Done = true;
             DropQueuedRepairsLocked(_briefRepairs, stripe);
-            if (_openBriefStripe == stripe)
+            if (_laneById.TryGetValue(stripe.PathId, out StreamLane? lane) && lane.OpenBriefStripe == stripe)
             {
-                _openBriefStripe = null;
-                _briefDueAtMilliseconds = 0;
+                lane.OpenBriefStripe = null;
+                lane.BriefDueAtMilliseconds = 0;
             }
         }
     }
@@ -1495,10 +1852,11 @@ public sealed class StreamConnection
     {
         if (stripe.Done || !stripe.Closed || stripe.K == 0) return;
         if (stripe.Brief && !stripe.Beside && _now() - stripe.OpenedAtMilliseconds >= BriefLifetimeMilliseconds) return;
+        StreamLane? lane = _laneById.TryGetValue(stripe.PathId, out StreamLane? owner) ? owner : _primaryLane;
         int missing = stripe.MissingKnown ? stripe.K - stripe.Got : 0;
         int cap = Math.Min(4 * stripe.K + 8, MaxRepairsPerStripe);
-        double lossRate = _congestion.SmoothedLossFraction;
-        bool crowded = IsBriefCrowdedLocked(_now());
+        double lossRate = lane.Congestion.SmoothedLossFraction;
+        bool crowded = IsBriefCrowdedLocked(lane, _now());
         double confidence = stripe.Brief
             ? (crowded ? 0.5 : 0.999)
             : stripe.Beside ? (crowded ? 0.97 : 0.999) : 0.97;
@@ -1561,9 +1919,14 @@ public sealed class StreamConnection
         _datagrams.Clear();
         _recvSets.Clear();
         _recvAhead.Clear();
-        _openStripe = null;
-        _openBriefStripe = null;
-        _briefDueAtMilliseconds = 0;
+        _recvPathBelow.Clear();
+        _peerPathProgress.Clear();
+        foreach (StreamLane lane in _lanes)
+        {
+            lane.OpenStripe = null;
+            lane.OpenBriefStripe = null;
+            lane.BriefDueAtMilliseconds = 0;
+        }
         _hasBriefSend = false;
         _briefGapMilliseconds = BriefSpanMilliseconds;
         foreach (StreamChannel channel in _channelList) channel.OnConnectionClosedLocked();
@@ -1627,38 +1990,45 @@ public sealed class StreamConnection
         return false;
     }
 
-    private int UrgentInFlightPacketsLocked()
+    private int UrgentInFlightPacketsLocked(StreamLane lane)
     {
         int count = 0;
         foreach (SentPacket packet in _unacked.Values)
-            if (!packet.Arrived && packet.Urgent) count++;
+            if (!packet.Arrived && packet.Urgent && packet.PathId == lane.Id) count++;
         return count;
     }
 
-    private long UrgentInFlightBytesLocked()
+    private long UrgentInFlightBytesLocked(StreamLane lane)
     {
         long total = 0;
         foreach (SentPacket packet in _unacked.Values)
-            if (!packet.Arrived && packet.Urgent) total += packet.Bytes.Length + PacketOverhead;
+            if (!packet.Arrived && packet.Urgent && packet.PathId == lane.Id) total += packet.Bytes.Length + PacketOverhead;
         return total;
     }
 
-    private StreamPathView BuildPathViewLocked(long now, long inflightBytes)
+    private StreamPathView BuildPathViewLocked(StreamLane lane, long now)
     {
         return new StreamPathView(
-            LocalPathId,
-            Available: true,
-            _congestion.SmoothedRoundTripMilliseconds,
-            _congestion.MinRoundTripMilliseconds,
-            _congestion.PacingRateBytesPerSecond,
-            _pacer.Tokens,
-            _pacer.IsPrimed,
-            _congestion.PacingGain,
-            _congestion.CongestionWindow,
-            inflightBytes,
-            UrgentInFlightPacketsLocked(),
-            UrgentInFlightBytesLocked(),
+            lane.Id,
+            Available: lane.EffectiveAvailable,
+            lane.Congestion.SmoothedRoundTripMilliseconds,
+            lane.Congestion.MinRoundTripMilliseconds,
+            lane.Congestion.PacingRateBytesPerSecond,
+            lane.Pacer.Tokens,
+            lane.Pacer.IsPrimed,
+            lane.Congestion.PacingGain,
+            lane.Congestion.CongestionWindow,
+            InFlightBytesLocked(lane),
+            UrgentInFlightPacketsLocked(lane),
+            UrgentInFlightBytesLocked(lane),
             now);
+    }
+
+    private StreamPathView[] BuildPathViewsLocked(long now)
+    {
+        StreamPathView[] views = new StreamPathView[_lanes.Count];
+        for (int i = 0; i < _lanes.Count; i++) views[i] = BuildPathViewLocked(_lanes[i], now);
+        return views;
     }
 
     // A window smaller than the baseline must be announced at once: a peer may still use the
@@ -1668,11 +2038,11 @@ public sealed class StreamConnection
         _windowsDue && (_options.StreamWindow < StreamProtocol.BaselineStreamWindow
             || _options.ConnectionWindow < StreamProtocol.BaselineConnectionWindow);
 
-    private long InFlightBytesLocked()
+    private long InFlightBytesLocked(StreamLane lane)
     {
         long total = 0;
         foreach (SentPacket packet in _unacked.Values)
-            if (!packet.Arrived) total += packet.Bytes.Length + PacketOverhead;
+            if (!packet.Arrived && packet.PathId == lane.Id) total += packet.Bytes.Length + PacketOverhead;
         return total;
     }
 
@@ -1752,7 +2122,7 @@ public sealed class StreamConnection
         return true;
     }
 
-    private bool CanRideBriefRepairLocked(PendingRepair pending, long now, ulong packetNumber,
+    private bool CanRideBriefRepairLocked(StreamLane lane, PendingRepair pending, long now, ulong packetNumber,
         long inflightBytes, int wireReservation, bool paced)
     {
         SendStripe stripe = pending.Stripe;
@@ -1761,8 +2131,8 @@ public sealed class StreamConnection
         if (packetNumber < stripe.First || packetNumber - stripe.First > (1UL << 18)) return false;
         if (_datagrams.Count > 0 || HasUrgentWorkLocked()) return false;
         if (!HasBulkWorkLocked()) return false;
-        if (inflightBytes + wireReservation > _congestion.CongestionWindow) return false;
-        if (paced && _pacer.Tokens < wireReservation) return false;
+        if (inflightBytes + wireReservation > lane.Congestion.CongestionWindow) return false;
+        if (paced && lane.Pacer.Tokens < wireReservation) return false;
         return true;
     }
 
@@ -1772,7 +2142,7 @@ public sealed class StreamConnection
     /// an idle sender closes at once, while a sustained burst closes once quiet time or the
     /// span bound is reached. All times are supplied by the connection's injected clock.
     /// </summary>
-    private void UpdateBriefDeadlineLocked(SendStripe stripe, long now)
+    private void UpdateBriefDeadlineLocked(SendStripe stripe, StreamLane lane, long now)
     {
         long gap = _hasBriefSend
             ? Math.Min(BriefSpanMilliseconds, Math.Max(0L, now - _lastBriefSentAtMilliseconds))
@@ -1792,18 +2162,86 @@ public sealed class StreamConnection
             deadline = Math.Min(quiet, spanEnd);
         }
         stripe.DeadlineMilliseconds = deadline;
-        _briefDueAtMilliseconds = deadline;
+        lane.BriefDueAtMilliseconds = deadline;
     }
 
-    private void UpdateBesideDeadlineLocked(SendStripe stripe, long now)
+    private void UpdateBesideDeadlineLocked(SendStripe stripe, StreamLane lane, long now)
     {
-        double srtt = _congestion.SmoothedRoundTripMilliseconds;
+        double srtt = lane.Congestion.SmoothedRoundTripMilliseconds;
         long eighth = Math.Max(1L, (long)Math.Ceiling(srtt / 8.0));
         long spanEnd = stripe.OpenedAtMilliseconds + eighth;
         long quiet = now + 2;
         long deadline = Math.Min(spanEnd, quiet);
         stripe.DeadlineMilliseconds = deadline;
-        _briefDueAtMilliseconds = deadline;
+        lane.BriefDueAtMilliseconds = deadline;
+    }
+
+    private bool IsShortWorkForCopyLocked()
+    {
+        long pending = 0;
+        foreach (StreamChannel channel in _channelList)
+        {
+            if (!channel.HasBulkSendableLocked()) continue;
+            if (channel.IsBesideCandidateLocked(_busiestLatelyBytes, _worthBytes, _reads312))
+                return true;
+            pending += channel.PendingByteCount;
+        }
+        return pending <= 4L * _options.MaxPacketSize;
+    }
+
+    /// <summary>
+    /// Short replies are useful on whichever path reaches the peer first. Keep the numbered packet
+    /// unchanged, put one or more COPY report markers before that exact own part, and send it on
+    /// other usable paths. Copies never consume a new packet number or enter the unacknowledged
+    /// table; the original packet still owns the stripe, loss accounting, and retransmission.
+    /// </summary>
+    private void TryQueueCopiesLocked(StreamLane original, byte[] bytes, ulong pn, long now,
+        List<OutgoingStreamPacket> outbox)
+    {
+        if (!_reads312 || _options.MaxPacketCopies == 0 || !IsShortWorkForCopyLocked()) return;
+        // Do not shadow an older gap: a repair packet may take a bulk turn for fairness, but
+        // remains the only kind of work allowed while anything is owed to the peer.
+        if (_repairs.Count > 0 || _urgentRepairs.Count > 0 || _briefRepairs.Count > 0) return;
+        int maxCopies = Math.Min(32, _options.MaxPacketSize - bytes.Length - 2);
+        if (maxCopies < 1) return;
+        uint varied = unchecked((uint)(pn * 2654435761UL));
+        int copies = 1 + (int)(varied % (uint)maxCopies);
+        WireWriter writer = new();
+        writer.WriteByte(0);
+        writer.WriteUvarint((ulong)copies);
+        for (int i = 0; i < copies; i++) new CopyFrame().EncodeTo(writer);
+        writer.WriteBytes(bytes);
+        byte[] copyBytes = writer.ToArray();
+        if (copyBytes.Length > _options.MaxPacketSize) return;
+        int copyWireBytes = copyBytes.Length + PacketOverhead;
+
+        List<(StreamLane Lane, double Soonest)> candidates = new();
+        foreach (StreamLane lane in _lanes)
+        {
+            if (ReferenceEquals(lane, original) || !lane.EffectiveAvailable) continue;
+            long inflight = InFlightBytesLocked(lane);
+            if (inflight + copyWireBytes > lane.Congestion.CongestionWindow) continue;
+            double rate = Math.Max(1.0, lane.Congestion.PacingRateBytesPerSecond);
+            double queue = lane.Congestion.SmoothedRoundTripMilliseconds
+                + (inflight + copyWireBytes) * 1000.0 / rate;
+            candidates.Add((lane, queue));
+        }
+        candidates.Sort((left, right) => left.Soonest.CompareTo(right.Soonest));
+        int limit = Math.Min(_options.MaxPacketCopies, candidates.Count);
+        for (int i = 0; i < limit; i++)
+        {
+            StreamLane lane = candidates[i].Lane;
+            if (lane.Pacer.IsPrimed)
+            {
+                lane.Pacer.Refill(now, lane.Congestion.PacingRateBytesPerSecond);
+                if (lane.Pacer.Tokens < copyWireBytes) continue;
+                if (!lane.Pacer.TryReserve(now, lane.Congestion.PacingRateBytesPerSecond, copyWireBytes))
+                    continue;
+            }
+            lane.CopiesSent++;
+            lane.WireBytesSent += copyWireBytes;
+            outbox.Add(new OutgoingStreamPacket(lane.Id, copyBytes, lane.Send, Filler: true));
+        }
     }
 
     private ulong WatermarkLocked(ulong pn)
@@ -1818,21 +2256,27 @@ public sealed class StreamConnection
     /// MEMBER frame; WREPAIR packets have priority and are not members. The open stripe is closed when it
     /// reaches the span or member limit, on a report, and when a tick finds it stalled.
     /// </summary>
-    internal void FlushPendingLocked(List<byte[]> outbox)
+    internal void FlushPendingLocked(List<OutgoingStreamPacket> outbox)
     {
         if (_closed) return;
+        RefreshPathsLocked();
         long now = _now();
-        long restartBurst = HasWorkLocked() ? _congestion.TryRestart(now) : 0;
-        if (restartBurst > 0)
+        bool hasWork = HasWorkLocked();
+        foreach (StreamLane lane in _lanes)
         {
-            if (!_pacer.IsPrimed) _pacer.Prime(now);
-            long validFor = Math.Max(50L, (long)Math.Ceiling(_congestion.MinRoundTripMilliseconds));
-            _pacer.GrantBurst(now, restartBurst, validFor);
-            _lastRestartBurstBytes = restartBurst;
+            if (!hasWork || !lane.EffectiveAvailable) continue;
+            long restartBurst = lane.Congestion.TryRestart(now);
+            if (restartBurst > 0)
+            {
+                if (!lane.Pacer.IsPrimed) lane.Pacer.Prime(now);
+                long validFor = Math.Max(50L, (long)Math.Ceiling(lane.Congestion.MinRoundTripMilliseconds));
+                lane.Pacer.GrantBurst(now, restartBurst, validFor);
+                if (ReferenceEquals(lane, _primaryLane) || restartBurst > _lastRestartBurstBytes)
+                    _lastRestartBurstBytes = restartBurst;
+            }
+            if (lane.Pacer.IsPrimed)
+                lane.Pacer.Refill(now, lane.Congestion.PacingRateBytesPerSecond);
         }
-        bool paced = _pacer.IsPrimed;
-        double pacingRate = _congestion.PacingRateBytesPerSecond;
-        if (paced) _pacer.Refill(now, pacingRate);
         while (true)
         {
             CloseBriefIfDueLocked(now);
@@ -1847,9 +2291,7 @@ public sealed class StreamConnection
             if (headerLength + StreamProtocol.MemberRoom + 1 > maxPacket) break;
             int bodyLimit = maxPacket - headerLength - StreamProtocol.MemberRoom;
             int wireReservation = maxPacket + PacketOverhead;
-            long inflight = InFlightBytesLocked();
-            StreamPathView path = BuildPathViewLocked(now, inflight);
-            _pathViews[0] = path;
+            StreamPathView[] pathViews = BuildPathViewsLocked(now);
             StreamSendDemand demand = new(
                 HasUrgentWorkLocked(),
                 _urgentRepairs.Count > 0 || _repairs.Count > 0,
@@ -1859,12 +2301,31 @@ public sealed class StreamConnection
             {
                 BriefRepairReady = _briefRepairs.Count > 0,
             };
-            StreamSendDecision decision = _scheduler.Choose(demand, _pathViews);
+            StreamSendDecision decision = _scheduler.Choose(demand, pathViews);
             if (decision.Class == StreamSendClass.None) break;
+            if (decision.PathId < 0 || decision.PathId >= MaxPaths
+                || !_laneById.TryGetValue((byte)decision.PathId, out StreamLane? lane)
+                || !lane.EffectiveAvailable)
+                break;
+            StreamPathView path = default;
+            bool pathFound = false;
+            foreach (StreamPathView candidate in pathViews)
+            {
+                if (candidate.PathId == decision.PathId)
+                {
+                    path = candidate;
+                    pathFound = true;
+                    break;
+                }
+            }
+            if (!pathFound) break;
+            long inflight = path.InFlightBytes;
+            bool paced = lane.Pacer.IsPrimed;
+            double pacingRate = lane.Congestion.PacingRateBytesPerSecond;
             bool urgent = decision.Class == StreamSendClass.Urgent;
             bool repair = decision.Class is StreamSendClass.Repair or StreamSendClass.BriefRepair;
-            if (!decision.BypassCongestionWindow && inflight + PacketOverhead + 1 > _congestion.CongestionWindow) break;
-            double tokenDeficit = Math.Max(0, wireReservation - _pacer.Tokens);
+            if (!decision.BypassCongestionWindow && inflight + PacketOverhead + 1 > lane.Congestion.CongestionWindow) break;
+            double tokenDeficit = Math.Max(0, wireReservation - lane.Pacer.Tokens);
             if (paced && tokenDeficit > 0
                 && (decision.Class is not (StreamSendClass.Urgent or StreamSendClass.BriefRepair)
                     || tokenDeficit > decision.PacingBorrowAllowanceBytes))
@@ -1878,7 +2339,7 @@ public sealed class StreamConnection
 
             bool briefRepair = repair && (pending.Stripe.Brief || pending.Stripe.Beside);
             bool ride = repair && decision.Class == StreamSendClass.BriefRepair
-                && CanRideBriefRepairLocked(pending, now, pn, inflight, wireReservation, paced);
+                && CanRideBriefRepairLocked(lane, pending, now, pn, inflight, wireReservation, paced);
 
             WireWriter body = new();
             WireWriter? windows = null;
@@ -2033,38 +2494,39 @@ public sealed class StreamConnection
             {
                 if (brief || beside)
                 {
-                    if (_openBriefStripe is { } fullBrief)
+                    if (lane.OpenBriefStripe is { } fullBrief)
                     {
                         if (fullBrief.Brief != brief || fullBrief.Beside != beside
                             || pn - fullBrief.First >= StripeSpanLimit
                             || fullBrief.Members.Count >= StreamProtocol.StripeMax)
-                            CloseOpenBriefStripeLocked();
+                            CloseOpenBriefStripeLocked(lane);
                     }
-                    if (_openBriefStripe is null)
+                    if (lane.OpenBriefStripe is null)
                     {
-                        _openBriefStripe = new SendStripe
+                        lane.OpenBriefStripe = new SendStripe
                         {
+                            PathId = lane.Id,
                             First = pn,
                             Priority = true,
                             Brief = brief,
                             Beside = beside,
                             OpenedAtMilliseconds = now,
                         };
-                        _stripes.Add(_openBriefStripe);
+                        _stripes.Add(lane.OpenBriefStripe);
                     }
-                    stripe = _openBriefStripe;
+                    stripe = lane.OpenBriefStripe;
                 }
                 else
                 {
-                    if (_openStripe is { } full
+                    if (lane.OpenStripe is { } full
                         && (pn - full.First >= StripeSpanLimit || full.Members.Count >= StreamProtocol.StripeMax || full.Priority != urgent))
-                        CloseOpenStripeLocked();
-                    if (_openStripe is null)
+                        CloseOpenStripeLocked(lane);
+                    if (lane.OpenStripe is null)
                     {
-                        _openStripe = new SendStripe { First = pn, Priority = urgent };
-                        _stripes.Add(_openStripe);
+                        lane.OpenStripe = new SendStripe { PathId = lane.Id, First = pn, Priority = urgent };
+                        _stripes.Add(lane.OpenStripe);
                     }
-                    stripe = _openStripe;
+                    stripe = lane.OpenStripe;
                 }
                 memberIndex = stripe.Members.Count;
                 ulong memberOffset = pn - stripe.First;
@@ -2116,21 +2578,24 @@ public sealed class StreamConnection
             {
                 bool reserved;
                 if (decision.Class is StreamSendClass.Urgent or StreamSendClass.BriefRepair
-                    && _pacer.Tokens < wireReservation)
-                    reserved = _pacer.TryReserveBorrowing(now, pacingRate, wireReservation, decision.PacingBorrowAllowanceBytes);
+                    && lane.Pacer.Tokens < wireReservation)
+                    reserved = lane.Pacer.TryReserveBorrowing(now, pacingRate, wireReservation, decision.PacingBorrowAllowanceBytes);
                 else
-                    reserved = _pacer.TryReserve(now, pacingRate, wireReservation);
+                    reserved = lane.Pacer.TryReserve(now, pacingRate, wireReservation);
                 if (!reserved) throw new InvalidOperationException("send scheduler admitted a packet that pacing rejected");
-                if (wireReservation > wireBytes) _pacer.Refund(wireReservation - wireBytes);
+                if (wireReservation > wireBytes) lane.Pacer.Refund(wireReservation - wireBytes);
             }
-            _congestion.OnSend(now, pn, wireBytes);
+            lane.Congestion.OnSend(now, pn, wireBytes);
+            lane.PacketsSent++;
+            lane.WireBytesSent += wireBytes;
+            lane.LastSentPacketNumber = pn;
             if (repair)
             {
                 pending.Stripe.SentRepairs++;
             }
             if (!repair || ride)
             {
-                SentPacket member = new(pn, bytes, now, stripe!, memberIndex, urgent);
+                SentPacket member = new(pn, bytes, now, stripe!, memberIndex, lane.Id, urgent);
                 stripe!.Members.Add(member);
                 stripe.LastPn = pn;
                 _unacked.Add(pn, member);
@@ -2140,7 +2605,7 @@ public sealed class StreamConnection
             }
             else
             {
-                SentPacket repairPacket = new(pn, bytes, now, pending.Stripe, -1, pending.Stripe.Priority);
+                SentPacket repairPacket = new(pn, bytes, now, pending.Stripe, -1, lane.Id, pending.Stripe.Priority);
                 _unacked.Add(pn, repairPacket);
             }
             _nextPacketNumber = pn;
@@ -2148,27 +2613,29 @@ public sealed class StreamConnection
             {
                 if (brief)
                 {
-                    UpdateBriefDeadlineLocked(stripe!, now);
-                    if (_briefDueAtMilliseconds <= now) CloseOpenBriefStripeLocked();
+                    UpdateBriefDeadlineLocked(stripe!, lane, now);
+                    if (lane.BriefDueAtMilliseconds <= now) CloseOpenBriefStripeLocked(lane);
                 }
                 else if (stripe!.Beside)
                 {
-                    UpdateBesideDeadlineLocked(stripe, now);
+                    UpdateBesideDeadlineLocked(stripe, lane, now);
                 }
                 else if (urgent)
                 {
                     // Non-datagram urgent stripes close on every member so their repairs and report
                     // can settle without waiting for a bulk stripe to reach its span.
-                    CloseOpenStripeLocked();
+                    CloseOpenStripeLocked(lane);
                 }
             }
             if (windowsWritten) _windowsDue = false;
             _scheduler.OnSent(path, decision.Class, wireBytes);
-            outbox.Add(bytes);
+            outbox.Add(new OutgoingStreamPacket(lane.Id, bytes, lane.Send));
+            if (!repair && !brief && !beside && decision.Class == StreamSendClass.Bulk)
+                TryQueueCopiesLocked(lane, bytes, pn, now, outbox);
         }
     }
-    internal void Dispatch(List<byte[]> outbox)
+    internal void Dispatch(List<OutgoingStreamPacket> outbox)
     {
-        for (int i = 0; i < outbox.Count; i++) _send(outbox[i]);
+        for (int i = 0; i < outbox.Count; i++) outbox[i].Send(outbox[i].Bytes);
     }
 }

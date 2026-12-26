@@ -166,9 +166,11 @@ public sealed class StreamConnectionCap310Tests
         static (StreamConnection Connection, StreamChannel Channel, List<byte[]> Sent) Create()
         {
             List<byte[]> sent = new();
+            long now = 0;
             StreamConnection connection = new(new StreamConnectionOptions
             {
                 Reads312 = true,
+                NowMilliseconds = () => now,
             }, packet => sent.Add(packet.ToArray()));
             StreamChannel channel = connection.Open("udp");
             connection.ReceivePacket(StreamPacket.ReportOnly(
