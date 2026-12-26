@@ -519,12 +519,17 @@ public sealed partial class CliServerProductTests
             await udp.StartAsync(timeout.Token);
             await AssertEchoRoundTripAsync(udp, clientV4, gatewayV4, "auto-gateway-udp", timeout.Token);
 
+            // Both sessions stay active together, so they need distinct source prefixes.
+            // Reusing the UDP client's addresses would be an ownership conflict, not a carrier fault.
+            IPAddress fakeV4 = IPAddress.Parse("10.111.222.3");
+            IPAddress fakeV6 = IPAddress.Parse("fd74:7375:6261::3");
             FakeTcpDatagramCarrier carrier = await ConnectFakeTcpAsync(gateway.LocalEndPoint, psk, timeout.Token);
             await using var fake = new UdpTransportClient(carrier, gateway.LocalEndPoint,
-                RawClientOptions(psk, config, new InnerPrefix(clientV4, 32), new InnerPrefix(clientV6, 128)), TransportCarrierKind.FakeTcp);
+                RawClientOptions(psk, config, new InnerPrefix(fakeV4, 32), new InnerPrefix(fakeV6, 128)), TransportCarrierKind.FakeTcp);
             await fake.StartAsync(timeout.Token);
             await WaitUntilCliAsync(() => gateway.ActiveSessionCount == 2, "auto gateway UDP and fake-TCP sessions");
-            await AssertEchoRoundTripAsync(fake, clientV6, gatewayV6, "auto-gateway-faketcp", timeout.Token);
+            await AssertEchoRoundTripAsync(fake, fakeV4, gatewayV4, "auto-gateway-faketcp-v4", timeout.Token);
+            await AssertEchoRoundTripAsync(fake, fakeV6, gatewayV6, "auto-gateway-faketcp-v6", timeout.Token);
         }
         finally
         {
