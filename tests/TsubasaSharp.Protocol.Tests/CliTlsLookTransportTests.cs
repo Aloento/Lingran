@@ -14,8 +14,25 @@ public sealed class CliTlsLookTransportTests
 {
     private const string SamplePassword = "tls-look-relay-carrier-password-0123456789";
 
-    [Fact]
-    public async Task TlsLook_OverInMemoryFakeTcp_AdoptsSessionJoinsSecondPathAndCarriesStreamPackets()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void TlsLookOptions_OfferTicketForReturningPrimaryAndEveryPathJoin(bool returning, bool pathJoin)
+    {
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        var transport = new TransportOptions { Psk = psk };
+        TlsLookClientOptions options = TlsLookClientConnector.CreateClientOptions(transport, null,
+            pathJoin ? new TlsLookPathJoin(0x12345678, 3) : null, returning);
+        Assert.Equal(pathJoin || returning, options.Returns);
+        Assert.Equal(pathJoin, options.Path is not null);
+        Assert.Equal(LatestCapabilities.OfferedBy(transport), options.Capabilities);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TlsLook_OverInMemoryFakeTcp_AdoptsSessionJoinsSecondPathAndCarriesStreamPackets(bool returning)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
@@ -46,7 +63,7 @@ public sealed class CliTlsLookTransportTests
         Task accept = Task.Run(() => TlsLookCarrierAcceptor.AcceptAsync(
             serverCarrier, remote, server, psk, acceptor, LatestCapabilities.OfferedBy(options), timeout.Token));
         UdpTransportClient client = await TlsLookClientConnector.AdoptAsync(
-            clientCarrier, serverEndpoint, psk, options, "www.example.test", null, TimeSpan.FromSeconds(5), timeout.Token);
+            clientCarrier, serverEndpoint, psk, options, "www.example.test", null, TimeSpan.FromSeconds(5), returning, timeout.Token);
         await client.StartAsync(timeout.Token);
         await accept.WaitAsync(timeout.Token);
         await using UdpTransportClient ownedClient = client;

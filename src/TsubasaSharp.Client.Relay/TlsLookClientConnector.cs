@@ -19,10 +19,11 @@ internal static class TlsLookClientConnector
     private static readonly int[] ResendDelaysMilliseconds = [300, 600, 1200, 2400];
 
     public static async ValueTask<UdpTransportClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
-        TransportOptions transportOptions, string serverName, TimeProvider? timeProvider, TimeSpan handshakeTimeout, CancellationToken ct)
+        TransportOptions transportOptions, string serverName, TimeProvider? timeProvider, TimeSpan handshakeTimeout,
+        bool returning, CancellationToken ct)
     {
         FakeTcpDatagramCarrier carrier = await DialAsync(server, psk, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
-        return await AdoptAsync(carrier, server, psk, transportOptions, serverName, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
+        return await AdoptAsync(carrier, server, psk, transportOptions, serverName, timeProvider, handshakeTimeout, returning, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -32,18 +33,16 @@ internal static class TlsLookClientConnector
     /// </summary>
     public static async Task<UdpTransportClient> AdoptAsync(ITransportDatagramCarrier carrier, IPEndPoint server,
         ReadOnlyMemory<byte> psk, TransportOptions transportOptions, string serverName, TimeProvider? timeProvider,
-        TimeSpan handshakeTimeout, CancellationToken ct)
+        TimeSpan handshakeTimeout, bool returning, CancellationToken ct)
     {
         TlsRecordDatagramCarrier? shaped = null;
         TlsLookClientHandshake? handshake = null;
         bool transferred = false;
         try
         {
-            handshake = await RunHandshakeAsync(carrier, psk, serverName, new TlsLookClientOptions
-            {
-                Capabilities = LatestCapabilities.OfferedBy(transportOptions),
-                TimeProvider = timeProvider,
-            }, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
+            handshake = await RunHandshakeAsync(carrier, psk, serverName,
+                CreateClientOptions(transportOptions, timeProvider, path: null, returning),
+                timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
             if (handshake.Gone)
                 throw new IOException($"TLS look session for {serverName} reports that it is gone.");
             TlsLookNegotiatedSession negotiated = handshake.NegotiatedSession
@@ -94,12 +93,9 @@ internal static class TlsLookClientConnector
         bool transferred = false;
         try
         {
-            handshake = await RunHandshakeAsync(carrier, psk, serverName, new TlsLookClientOptions
-            {
-                Capabilities = LatestCapabilities.OfferedBy(transportOptions),
-                Path = new TlsLookPathJoin(sessionId, path),
-                TimeProvider = timeProvider,
-            }, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
+            handshake = await RunHandshakeAsync(carrier, psk, serverName,
+                CreateClientOptions(transportOptions, timeProvider, new TlsLookPathJoin(sessionId, path), returning: true),
+                timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
             // A path handshake carries fresh ephemeral material and its own ephemeral session
             // id; it does not return the parent's id. Only a Back reply can mark it Gone.
             if (handshake.Gone)
@@ -123,6 +119,16 @@ internal static class TlsLookClientConnector
             }
         }
     }
+
+    internal static TlsLookClientOptions CreateClientOptions(TransportOptions transportOptions,
+        TimeProvider? timeProvider, TlsLookPathJoin? path, bool returning) => new()
+    {
+        Capabilities = LatestCapabilities.OfferedBy(transportOptions),
+        TimeProvider = timeProvider,
+        Path = path,
+        // Path joins always offer a returning ticket, without early data.
+        Returns = path is not null || returning,
+    };
 
     private static async Task<FakeTcpDatagramCarrier> DialAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
         TimeProvider? timeProvider, TimeSpan handshakeTimeout, CancellationToken ct)

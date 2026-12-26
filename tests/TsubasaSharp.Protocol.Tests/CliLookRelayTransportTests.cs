@@ -111,8 +111,10 @@ public sealed class CliLookRelayTransportTests
         }
     }
 
-    [Fact]
-    public async Task QuicLookRelay_JoinsAdditionalPublicTransportPath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuicLookRelay_JoinsAdditionalPublicTransportPath(bool returning)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
@@ -127,6 +129,7 @@ public sealed class CliLookRelayTransportTests
             client = await RelayStreamClient.ConnectAsync(host.LocalEndPoint, psk, options: new RelayStreamClientOptions
             {
                 LookName = "www.example.test",
+                LookReturning = returning,
                 Paths = 2,
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: timeout.Token);
@@ -223,6 +226,31 @@ public sealed class CliLookRelayTransportTests
         Assert.Contains("--paths", parsed.Message);
         CommandLineException relay = Assert.Throws<CommandLineException>(() => CommandLine.Parse(["relay", "--listen", "127.0.0.1:4443", "--password", SamplePassword, "--paths", "2"], _ => null));
         Assert.Contains("--paths", relay.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void QuicLookHandshake_OffersTicketOnlyForReturningLook(bool returning)
+    {
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        using QuicLookClientHandshake handshake = QuicLookClientConnector.CreatePrimaryHandshake(
+            psk, "www.example.test", PublicCapabilities, returning, TimeProvider.System);
+        Assert.Equal(returning, handshake.Returns);
+        Assert.Equal(returning, handshake.EarlyData);
+        Assert.Equal(returning, !handshake.Ticket.IsEmpty);
+        if (returning)
+        {
+            // The connector sends one random cover envelope behind the first hello flight.
+            byte[] cover = handshake.Early(handshake.Shaper(), new byte[58]);
+            Assert.True(cover.Length > 58);
+        }
+        using QuicLookClientHandshake path = QuicLookClientConnector.CreatePathHandshake(
+            psk, "www.example.test", PublicCapabilities, 0x12345678, 3, TimeProvider.System);
+        Assert.True(path.Returns);
+        Assert.False(path.EarlyData);
+        Assert.NotNull(path.Path);
+        Assert.True(path.Ticket.Length > 0);
     }
 
     private static async Task<RelayStreamClient> ConnectWithRetryAsync(

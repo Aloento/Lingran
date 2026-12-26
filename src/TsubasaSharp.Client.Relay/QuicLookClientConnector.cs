@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using TsubasaSharp.Look;
 using TsubasaSharp.Transport;
@@ -31,14 +32,13 @@ internal static class QuicLookClientConnector
 
     public static async Task<UdpTransportClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
         TransportOptions transportOptions, string serverName, TimeProvider timeProvider, TimeSpan handshakeTimeout,
-        CancellationToken ct)
+        bool returning, CancellationToken ct)
     {
         var socket = new RelayUdpSocketCarrier("udp-look", server.Address.AddressFamily, server);
         try
         {
-            using var handshake = new QuicLookClientHandshake(
-                psk.Span, serverName, LatestCapabilities.OfferedBy(transportOptions), QuicLookClientHandshake.DefaultDatagramSize,
-                random: null, timeProvider: timeProvider, shortHeaders: true);
+            using var handshake = CreatePrimaryHandshake(psk.Span, serverName,
+                LatestCapabilities.OfferedBy(transportOptions), returning, timeProvider);
             await RunHandshakeAsync(socket, handshake, handshakeTimeout, ct).ConfigureAwait(false);
 
             QuicLookNegotiatedSession negotiated = handshake.NegotiatedSession
@@ -59,6 +59,15 @@ internal static class QuicLookClientConnector
         }
     }
 
+    internal static QuicLookClientHandshake CreatePrimaryHandshake(ReadOnlySpan<byte> psk, string serverName,
+        ulong offeredCapabilities, bool returning, TimeProvider timeProvider)
+    {
+        byte[]? ticket = returning ? QuicLookTickets.CreateTicket(serverName) : null;
+        return new QuicLookClientHandshake(psk, serverName, offeredCapabilities,
+            QuicLookClientHandshake.DefaultDatagramSize, random: null, timeProvider: timeProvider, ticket: ticket,
+            earlyData: returning, shortHeaders: true);
+    }
+
     /// <summary>
     /// Opens one additional QUIC look path for an already established session. The server answers
     /// the path-join hello and accepts the first authenticated data packet from this socket.
@@ -70,9 +79,8 @@ internal static class QuicLookClientConnector
         var socket = new RelayUdpSocketCarrier("udp-look-path", server.Address.AddressFamily, server);
         try
         {
-            using var handshake = new QuicLookClientHandshake(
-                psk.Span, serverName, offeredCapabilities, QuicLookClientHandshake.DefaultDatagramSize,
-                random: null, timeProvider: timeProvider, path: new QuicLookPathJoin(sessionId, path), shortHeaders: true);
+            using var handshake = CreatePathHandshake(psk.Span, serverName, offeredCapabilities,
+                sessionId, path, timeProvider);
             await RunHandshakeAsync(socket, handshake, handshakeTimeout, ct).ConfigureAwait(false);
             // A path handshake carries fresh hybrid material and its own ephemeral session id;
             // it does not return the parent session's id. Only a Back reply can report Gone.
@@ -87,6 +95,16 @@ internal static class QuicLookClientConnector
             if (socket is not null) await socket.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+    }
+
+    internal static QuicLookClientHandshake CreatePathHandshake(ReadOnlySpan<byte> psk, string serverName,
+        ulong offeredCapabilities, uint sessionId, byte path, TimeProvider timeProvider)
+    {
+        // Path joins always offer a returning ticket, but never send early application data.
+        return new QuicLookClientHandshake(psk, serverName, offeredCapabilities,
+            QuicLookClientHandshake.DefaultDatagramSize, random: null, timeProvider: timeProvider,
+            ticket: QuicLookTickets.CreateTicket(serverName), path: new QuicLookPathJoin(sessionId, path),
+            shortHeaders: true);
     }
 
     private static async Task RunHandshakeAsync(RelayUdpSocketCarrier socket, QuicLookClientHandshake handshake,
@@ -111,6 +129,13 @@ internal static class QuicLookClientConnector
             try
             {
                 await SendFlightAsync(socket, handshake.Resend(), token).ConfigureAwait(false);
+                if (handshake.Returns && handshake.EarlyData)
+                {
+                    // One random 0-RTT-sized datagram behind the first flight only, like a browser
+                    // that has a ticket to offer. This is cover, not buffered application data.
+                    byte[] cover = RandomNumberGenerator.GetBytes(RandomNumberGenerator.GetInt32(58, 66));
+                    await socket.SendAsync(handshake.Early(handshake.Shaper(), cover), token).ConfigureAwait(false);
+                }
                 int retries = 0;
                 while (!handshake.IsCompleted)
                 {

@@ -156,9 +156,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
         {
             transport = options.Carrier == CarrierSelectionMode.FakeTcp
                 ? await TlsLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
-                    options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false)
+                    options.TimeProvider, options.HandshakeTimeout, options.LookReturning, ct).ConfigureAwait(false)
                 : await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
-                    options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+                    options.TimeProvider, options.HandshakeTimeout, options.LookReturning, ct).ConfigureAwait(false);
         }
         else if (obfs is null)
         {

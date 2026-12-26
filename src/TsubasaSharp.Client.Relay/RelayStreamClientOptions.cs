@@ -7,10 +7,10 @@ namespace TsubasaSharp.Client.Relay;
 /// <summary>Options for <see cref="RelayStreamClient"/>. All timings are measured with <see cref="TimeProvider"/>.</summary>
 public sealed class RelayStreamClientOptions
 {
-    /// <summary>Timeout of the first handshake attempt. Defaults to 250 ms.</summary>
+    /// <summary>Legacy staged-handshake timeout, retained for source compatibility and validation. The latest Transport connector uses <see cref="HandshakeTimeout"/>.</summary>
     public TimeSpan HandshakeInitialTimeout { get; init; } = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>Upper bound of the per-attempt handshake timeout after exponential doubling. Defaults to 5 seconds.</summary>
+    /// <summary>Legacy upper bound for a staged handshake attempt, retained for source compatibility and validation.</summary>
     public TimeSpan HandshakeMaxTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
@@ -19,84 +19,70 @@ public sealed class RelayStreamClientOptions
     /// </summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Time source for handshake retry timers and the owned <see cref="StreamMux"/> timers. Defaults to <see cref="TimeProvider.System"/>.</summary>
+    /// <summary>Time source for look-handshake retry timers. Defaults to <see cref="TimeProvider.System"/>.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
-    /// <summary>
-    /// Optional tuning for the explicit private Layer 3 datagram rail, which carries its control
-    /// messages on the legacy TSMS/1 mux. Ordinary relay streams never use it. The client always
-    /// forces <see cref="StreamMuxOptions.Role"/> to <see cref="StreamMuxRole.Client"/> and
-    /// <see cref="StreamMuxOptions.TimeProvider"/> to <see cref="TimeProvider"/>.
-    /// </summary>
+    /// <summary>Retired private TSMS/1 mux tuning retained only for source compatibility. Latest relay sessions ignore it.</summary>
     public StreamMuxOptions? MuxOptions { get; init; }
 
-    /// <summary>Limits and timings for relay UDP datagram flows. Null uses the <see cref="RelayUdpOptions"/> defaults.</summary>
+    /// <summary>Legacy private relay UDP tuning retained for source compatibility and validation. Latest relay UDP flows use the upstream stream datagram limits.</summary>
     public RelayUdpOptions? UdpOptions { get; init; }
 
     /// <summary>
-    /// Carrier policy. <see cref="CarrierSelectionMode.Auto"/> (the default) tries UDP first, then fake-TCP when the
-    /// capability probe succeeds (Linux x64/arm64 raw sockets with RST suppression, or Windows x64 with the WinDivert
-    /// driver and an elevated process), and falls back to UDP until the overall handshake deadline.
-    /// Ordinary relay streams always use the upstream Tsubasa stream protocol and public capabilities.
-    /// Private live-carrier migration exists only alongside the explicit private Layer 3 datagram rail.
-    /// <see cref="CarrierSelectionMode.Udp"/> uses only UDP. <see cref="CarrierSelectionMode.FakeTcp"/>
-    /// uses only fake-TCP and fails when the platform, privilege, or IPv4 endpoint requirement is not met.
-    /// Fixed modes never migrate.
+    /// Carrier policy. <see cref="CarrierSelectionMode.Auto"/> (the default) and
+    /// <see cref="CarrierSelectionMode.Udp"/> currently use UDP only: auto does not yet probe or fall
+    /// back to fake-TCP. <see cref="CarrierSelectionMode.FakeTcp"/> selects the TLS-record look over
+    /// fake-TCP carriers and requires <see cref="LookName"/>; plain fake-TCP without look is not wired yet.
+    /// Auto look sessions never leave UDP. Ordinary relay streams use only upstream public capabilities.
     /// </summary>
     public CarrierSelectionMode Carrier { get; init; } = CarrierSelectionMode.Auto;
 
     /// <summary>
-    /// In <see cref="CarrierSelectionMode.Auto"/>, how long the initial UDP handshake may run before fake-TCP is tried.
-    /// Defaults to 2 seconds. When fake-TCP is unavailable or not usable (for example, on Windows arm64, macOS, or with an IPv6
-    /// relay endpoint), auto stays on UDP for the full <see cref="HandshakeTimeout"/> and this delay does not apply.
+    /// Legacy auto-fallback delay retained for source compatibility and validation. Auto currently stays on UDP for the full <see cref="HandshakeTimeout"/>.
     /// </summary>
     public TimeSpan UdpFallbackDelay { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// Upper bound for one fake-TCP dial and its v2 handshake attempt, in explicit fake-TCP and auto modes. Defaults to
-    /// 5 seconds. After an auto-mode fake-TCP failure the client returns to UDP for the remaining overall deadline.
+    /// Legacy fake-TCP attempt bound retained for source compatibility and validation. TLS look dials use the smaller of five seconds and <see cref="HandshakeTimeout"/>.
     /// </summary>
     public TimeSpan FakeTcpConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Opt-in whole-raw-IP datagram rail for a Layer 3 TUN session. Null (the default) is the
-    /// ordinary relay client: public capabilities only, with upstream TCP and UDP streams.
-    /// A non-null value selects the private TsubasaSharp datagram rail, which uses TSMS/1 for
-    /// its control stream and advertises its private capabilities only on this explicit path.
-    /// Only when the relay negotiates those bits,
-    /// carries FECDATA/FECREPAIR/NACK/DATA/FRAG on the same encrypted Session and selected carrier
-    /// (UDP or fake-TCP) using these FEC, HARQ, reorder, adaptive-probe and bounded-queue settings.
-    /// The same settings apply on both carriers. On fake-TCP this opt-in is the only mode that
-    /// offers TSMS/1: the relay accepts it only when its gateway and L3 datagram handler are
-    /// configured and the private capability bit is negotiated. Without that negotiated
-    /// bit <see cref="RelayStreamClient.SupportsL3Datagrams"/> is false; raw IP is not moved onto a
-    /// reliable TSMS stream, and the higher layer may choose its managed fallback.
+    /// Retired private Layer 3 datagram rail options. A non-null value is rejected with
+    /// <see cref="NotSupportedException"/>; latest raw-IP sessions use the separate raw-IP transport.
     /// </summary>
     public TunnelDatagramRailOptions? L3Datagrams { get; init; }
 
     /// <summary>
-    /// Post-quantum capability policy for the relay handshake. <see cref="PostQuantumPolicy.Opportunistic"/> (the default)
-    /// advertises CapPq and runs the ML-KEM-768 exchange with relays that negotiate it. <see cref="PostQuantumPolicy.Disabled"/>
-    /// withholds CapPq. <see cref="PostQuantumPolicy.Required"/> additionally fails the connection when the relay does not
-    /// negotiate CapPq, before any application frame can be sent. QUIC look (<see cref="LookName"/>) is inherently
-    /// hybrid post-quantum: it always negotiates CapPq and installs phase-1 keys, so it rejects Disabled and satisfies
-    /// Required without a second exchange.
+    /// Post-quantum policy retained for source compatibility. Latest Transport sessions always require CapPq and
+    /// hybrid ML-KEM-768 keys: <see cref="PostQuantumPolicy.Disabled"/> is rejected before networking, while
+    /// Opportunistic and Required both use the always-required exchange. Look handshakes install the same fresh
+    /// hybrid keys directly without a second exchange.
     /// </summary>
     public PostQuantumPolicy PostQuantum { get; init; } = PostQuantumPolicy.Opportunistic;
 
     /// <summary>
-    /// Server name for the QUIC look handshake (the SNI placed in the synthetic ClientHello and the
-    /// ECH payload bound to the handshake). When set, the client establishes its relay session with
-    /// the look handshake instead of the v2 handshake, shapes every data packet as a QUIC
-    /// 1-RTT short-header packet, and uses only the UDP carrier (explicit fake-TCP is rejected and
-    /// auto never leaves UDP). Cannot be combined with the <c>obfs</c> argument of ConnectAsync.
+    /// Server name for a look handshake (the SNI in the synthetic ClientHello and the ECH payload
+    /// bound to the handshake). UDP and Auto use the QUIC look handshake and shape data packets as
+    /// QUIC short-header packets. Explicit <see cref="CarrierSelectionMode.FakeTcp"/> selects the
+    /// TLS-record look handshake over fake-TCP carriers; the server needs a look site to enable it.
+    /// Auto look never leaves UDP. Cannot be combined with the <c>obfs</c> argument of ConnectAsync.
     /// </summary>
     public string? LookName { get; init; }
 
     /// <summary>
+    /// Offer a returning-browser session ticket on look handshakes. For QUIC look the first
+    /// flight also carries a random 0-RTT-sized cover datagram behind the hello. Further path
+    /// handshakes always offer a ticket. This only shapes the look: every look session still
+    /// authenticates fresh hybrid keys and no session is resumed or reused. A relay flow that
+    /// rests and comes back needs the CapBack lifecycle, which latest Transport does not implement yet.
+    /// </summary>
+    public bool LookReturning { get; init; }
+
+    /// <summary>
     /// Total number of simultaneous latest transport paths, including the primary path. Defaults to 1.
-    /// For QUIC look sessions, paths 1..N-1 are opened with authenticated path-join look handshakes;
-    /// plain and obfuscated UDP sessions add independently bound UDP sockets. Values are 1 to 16.
+    /// For QUIC and TLS look sessions, paths 1..N-1 are opened with authenticated returning-ticket
+    /// path-join look handshakes; plain and obfuscated UDP sessions add independently bound UDP sockets. Values are 1 to 16.
     /// </summary>
     public int Paths { get; init; } = 1;
 }
