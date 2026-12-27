@@ -12,7 +12,7 @@ namespace TsubasaSharp.Protocol.Tests;
 
 public sealed class CliCapHopsTests
 {
-    private const string Password = "cap-hops-middle-relay-password-0123456789";
+    private const string TestPassphrase = "cap-hops-middle-relay-password-0123456789";
     private static readonly ulong MiddleCapabilities = ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops;
 
     [Fact]
@@ -20,7 +20,7 @@ public sealed class CliCapHopsTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         CancellationToken ct = timeout.Token;
-        byte[] psk = PasswordKeyDerivation.DerivePsk(Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(TestPassphrase);
         await using var echo = new EchoFixture();
         await using var exit = new RelayTransportHost(new IPEndPoint(IPAddress.Loopback, 0), psk, 8, null, null);
         await exit.StartAsync(ct);
@@ -81,7 +81,7 @@ public sealed class CliCapHopsTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         CancellationToken ct = timeout.Token;
-        byte[] psk = PasswordKeyDerivation.DerivePsk(Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(TestPassphrase);
         byte[] payload = new byte[73];
         new Random(7003).NextBytes(payload);
         byte[] packet = new byte[20 + payload.Length];
@@ -154,7 +154,7 @@ public sealed class CliCapHopsTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         CancellationToken ct = timeout.Token;
-        byte[] psk = PasswordKeyDerivation.DerivePsk(Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(TestPassphrase);
         await using var echo = new EchoFixture();
         await using var exit = new RelayTransportHost(new IPEndPoint(IPAddress.Loopback, 0), psk, 8, null, null);
         await exit.StartAsync(ct);
@@ -208,19 +208,19 @@ public sealed class CliCapHopsTests
     {
         RunOptions options = CommandLine.Parse(new[]
         {
-            "relay", "--listen", "127.0.0.1:42000", "--password", Password,
+            "relay", "--listen", "127.0.0.1:42000", "--password", TestPassphrase,
             "--next", "127.0.0.1:42001", "--up-password", "next-hop-password-0123456789012345",
         }, _ => null);
         Assert.Equal(new IPEndPoint(IPAddress.Loopback, 42001), options.NextHop);
         Assert.Equal("next-hop-password-0123456789012345", options.UpstreamPassword);
         Assert.False(options.EnableHopMetrics);
-        Assert.True(CommandLine.Parse(new[] { "socks5", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", Password, "--hops" }, _ => null).EnableHopMetrics);
-        Assert.True(CommandLine.Parse(new[] { "http", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", Password, "--hops" }, _ => null).EnableHopMetrics);
-        Assert.Throws<CommandLineException>(() => CommandLine.Parse(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", Password, "--hops" }, _ => null));
+        Assert.True(CommandLine.Parse(new[] { "socks5", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", TestPassphrase, "--hops" }, _ => null).EnableHopMetrics);
+        Assert.True(CommandLine.Parse(new[] { "http", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", TestPassphrase, "--hops" }, _ => null).EnableHopMetrics);
+        Assert.Throws<CommandLineException>(() => CommandLine.Parse(new[] { "relay", "--listen", "127.0.0.1:42000", "--password", TestPassphrase, "--hops" }, _ => null));
         Assert.Throws<CommandLineException>(() => CommandLine.Parse(new[]
-            { "relay", "--listen", "127.0.0.1:42000", "--password", Password, "--up-password", "x" }, _ => null));
+            { "relay", "--listen", "127.0.0.1:42000", "--password", TestPassphrase, "--up-password", "x" }, _ => null));
         Assert.Throws<CommandLineException>(() => CommandLine.Parse(new[]
-            { "socks5", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", Password, "--next", "127.0.0.1:42002" }, _ => null));
+            { "socks5", "--listen", "127.0.0.1:42000", "--server", "127.0.0.1:42001", "--password", TestPassphrase, "--next", "127.0.0.1:42002" }, _ => null));
     }
 
     [Fact]
@@ -228,7 +228,7 @@ public sealed class CliCapHopsTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         CancellationToken ct = timeout.Token;
-        byte[] psk = PasswordKeyDerivation.DerivePsk(Password);
+        byte[] psk = PasswordKeyDerivation.DerivePsk(TestPassphrase);
         await using var echo = new EchoFixture();
         var options = new TransportOptions
         {

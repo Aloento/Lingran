@@ -108,7 +108,7 @@ internal static class CommandLine
         writer.WriteLine("  --paths N              relay/socks5 clients: open N ordinary paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP; an automatic plain session's measured fake-TCP shadow carrier is additional.");
         writer.WriteLine("  --hops                 (socks5 and http) Offer CapHops and ask a relay middle for measured hop reports; exit relays never offer it.");
         writer.WriteLine("  --next HOST:PORT       (relay) Act as a middle toward this next hop, offering CapHops and forwarding streams, UDP targets and raw IP.");
-        writer.WriteLine("  --up-password PW       (relay --next) Password for the onward session; defaults to --password when omitted.");
+        writer.WriteLine("  --up-password PW       (relay --next) Credential for the onward session; falls back to --password if omitted.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5 and http: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    With --obfs: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
@@ -614,7 +614,7 @@ internal static class CommandLine
         CarrierSelectionMode effectiveCarrier = carrier ?? profile?.Carrier ?? CarrierSelectionMode.Auto;
 
         if (upstreamPassword is not null && nextHop is null)
-            throw new CommandLineException("--up-password requires --next");
+            throw new CommandLineException("--up-password: requires --next");
         if (look is null && (lookName is not null || lookSite is not null || lookShapePath is not null))
             throw new CommandLineException("--look-name, --look-site and --look-shape require --look quic");
         if (lookName is not null && !ClientProfile.IsValidLookName(lookName))
