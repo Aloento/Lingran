@@ -70,6 +70,17 @@ public sealed record TransportOptions
     public bool StreamDatagramEnabled { get; init; }
     /// <summary>With CapStream, also offers latest Cap310 (both bits). Disabled until the stream layer verifies that protocol.</summary>
     public bool StreamCap310Enabled { get; init; }
+    /// <summary>Advertise and accept latest CapHops. The caller owns relay health state; Transport only carries authenticated WantHops/Hops fields.</summary>
+    public bool CapHopsEnabled { get; init; }
+    /// <summary>Advertise and accept latest CapCarry. The caller owns carried-session lifecycle; Transport only carries raw classed STREAM packets.</summary>
+    public bool CapCarryEnabled { get; init; }
+    /// <summary>
+    /// Optional demultiplexer consulted for an incoming STREAM token when CapCarry was negotiated:
+    /// true sends it to CarryStreamPacketReceived as a raw relay channel, false keeps the existing
+    /// StreamConnection StreamPacketReceived lane. Arguments are (sessionId, token). Null preserves
+    /// the existing STREAM routing. Must be quick and must not call back into the transport.
+    /// </summary>
+    public Func<uint, uint, bool>? CarryStreamClassifier { get; init; }
 
     internal void Validate(bool requirePsk = true)
     {

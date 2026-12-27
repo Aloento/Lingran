@@ -104,7 +104,8 @@ public sealed class LaneTests
         valid.Validate();
         Assert.Equal(LatestCapabilities.Offered, LatestCapabilities.OfferedBy(new TransportOptions { Psk = TestSupport.Psk }));
         Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapStream, LatestCapabilities.OfferedBy(new TransportOptions { Psk = TestSupport.Psk, StreamLaneEnabled = true }));
-        Assert.Equal(LatestCapabilities.Supported, LatestCapabilities.OfferedBy(valid));
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapDatagram | LatestCapabilities.Cap310,
+            LatestCapabilities.OfferedBy(valid));
     }
 
     [Fact]

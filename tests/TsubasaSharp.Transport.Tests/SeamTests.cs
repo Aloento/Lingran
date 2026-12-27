@@ -1,0 +1,178 @@
+using System.Collections.Concurrent;
+using System.Net;
+using Xunit;
+
+namespace TsubasaSharp.Transport.Tests;
+
+public sealed class SeamTests
+{
+    [Fact]
+    public void CapHopsAndCapCarry_AreOfferedOnlyWhenConfigured()
+    {
+        var defaults = new TransportOptions { Psk = TestSupport.Psk };
+        Assert.Equal(LatestCapabilities.Offered, LatestCapabilities.OfferedBy(defaults));
+        var hops = defaults with { CapHopsEnabled = true };
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapHops, LatestCapabilities.OfferedBy(hops));
+        var carry = defaults with { CapCarryEnabled = true };
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapCarry, LatestCapabilities.OfferedBy(carry));
+        var all = defaults with
+        {
+            StreamLaneEnabled = true, StreamDatagramEnabled = true, StreamCap310Enabled = true,
+            CapHopsEnabled = true, CapCarryEnabled = true,
+        };
+        all.Validate();
+        Assert.Equal(LatestCapabilities.Supported, LatestCapabilities.OfferedBy(all));
+        Assert.Equal(1UL << 5, LatestCapabilities.CapCarry);
+        Assert.Equal(1UL << 6, LatestCapabilities.CapHops);
+    }
+
+    [Fact]
+    public async Task CapHopsFieldsAndClassedCarryStreams_RoundTripBesideStreamConnectionTokens()
+    {
+        byte[] hopReply = new byte[13];
+        for (int i = 0; i < hopReply.Length; i++) hopReply[i] = (byte)(i + 1);
+        Func<uint, uint, bool> classifier = (_, token) => token == 0x1234;
+        await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0),
+            new TransportOptions
+            {
+                Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5),
+                StreamLaneEnabled = true, CapHopsEnabled = true, CapCarryEnabled = true,
+                CarryStreamClassifier = classifier,
+            });
+        var serverFields = new ConcurrentQueue<ServerFields>();
+        var serverCarry = new ConcurrentQueue<ServerCarryStreamPacket>();
+        var serverStreams = new ConcurrentQueue<ServerStreamPacket>();
+        var serverRaw = new ConcurrentQueue<ServerDatagram>();
+        server.FieldsReceived += message =>
+        {
+            serverFields.Enqueue(message);
+            if (message.Fields.Any(f => f.Tag == 0x03))
+            {
+                try { _ = server.SendFieldsAsync(message.SessionId, new[] { new TransportField(0x04, hopReply) }, message.PathId); }
+                catch { }
+            }
+        };
+        server.CarryStreamPacketReceived += packet =>
+        {
+            serverCarry.Enqueue(packet);
+            try { _ = server.SendCarryStreamPacketAsync(packet.SessionId, packet.Channel, packet.Payload, packet.PathId); }
+            catch { }
+        };
+        server.StreamPacketReceived += packet =>
+        {
+            serverStreams.Enqueue(packet);
+            try { _ = server.SendStreamPacketAsync(packet.SessionId, packet.Token, packet.Payload, packet.PathId); }
+            catch { }
+        };
+        server.DatagramReceived += d =>
+        {
+            serverRaw.Enqueue(d);
+            try { _ = server.SendAsync(d.SessionId, d.Datagram.Payload); }
+            catch { }
+        };
+        await server.StartAsync();
+
+        var options = new TransportOptions
+        {
+            Psk = TestSupport.Psk, InnerPrefixes = new[] { new InnerPrefix(IPAddress.Parse("10.9.0.2"), 32) },
+            ReorderHold = TimeSpan.FromMilliseconds(5), ConnectTimeout = TimeSpan.FromSeconds(10),
+            StreamLaneEnabled = true, CapHopsEnabled = true, CapCarryEnabled = true,
+            CarryStreamClassifier = classifier,
+        };
+        await using var client = new UdpTransportClient(server.LocalEndPoint, options);
+        var clientFields = new ConcurrentQueue<TransportFields>();
+        var clientCarry = new ConcurrentQueue<TransportCarryStreamPacket>();
+        var clientStreams = new ConcurrentQueue<TransportStreamPacket>();
+        var clientRaw = new ConcurrentQueue<RawIpDatagram>();
+        client.FieldsReceived += message => clientFields.Enqueue(message);
+        client.CarryStreamPacketReceived += packet => clientCarry.Enqueue(packet);
+        client.StreamPacketReceived += packet => clientStreams.Enqueue(packet);
+        client.DatagramReceived += d => clientRaw.Enqueue(d);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.StartAsync(cts.Token);
+
+        ulong offered = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapHops | LatestCapabilities.CapCarry;
+        Assert.Equal(offered, client.NegotiatedCapabilities);
+        Assert.Equal(offered, server.GetNegotiatedCapabilities(client.SessionId));
+        Assert.True(client.SupportsCapHops);
+        Assert.True(client.SupportsCapCarry);
+        Assert.True(server.SupportsCapHops(client.SessionId));
+        Assert.True(server.SupportsCapCarry(client.SessionId));
+
+        await Assert.ThrowsAsync<ArgumentException>(async () => await client.SendFieldsAsync(new[] { new TransportField(0x01, new byte[] { 1 }) }));
+        await Assert.ThrowsAsync<ArgumentException>(async () => await client.SendFieldsAsync(new[] { new TransportField(0x04, new byte[256]) }));
+        byte[] requestValue = { 0xAA, 0xBB };
+        await client.SendFieldsAsync(new[] { new TransportField(0x03, Array.Empty<byte>()), new TransportField(0x04, requestValue) });
+        await TestSupport.WaitUntilAsync(() => clientFields.Count > 0 && serverFields.Count > 0, TimeSpan.FromSeconds(10), "raw hop fields");
+        Assert.True(serverFields.TryDequeue(out ServerFields? gotFields));
+        Assert.Equal(client.SessionId, gotFields!.SessionId);
+        Assert.Equal((byte)0, gotFields.PathId);
+        Assert.Equal(new byte[] { 0x03, 0x04 }, gotFields.Fields.Select(f => f.Tag).ToArray());
+        Assert.Empty(gotFields.Fields[0].Value);
+        Assert.Equal(requestValue, gotFields.Fields[1].Value);
+        Assert.True(clientFields.TryDequeue(out TransportFields? gotReply));
+        Assert.Equal((byte)0x04, Assert.Single(gotReply!.Fields).Tag);
+        Assert.Equal(hopReply, gotReply.Fields[0].Value);
+
+        byte[] normalPacket = { 1, 2, 3, 4, 5 };
+        await client.SendStreamPacketAsync(0xABCDE, normalPacket);
+        await TestSupport.WaitUntilAsync(() => clientStreams.Count > 0, TimeSpan.FromSeconds(10), "ordinary stream echo");
+        Assert.True(serverStreams.TryDequeue(out ServerStreamPacket? gotStream));
+        Assert.Equal(0xABCDEu, gotStream!.Token);
+        Assert.Equal(normalPacket, gotStream.Payload);
+        Assert.True(clientStreams.TryDequeue(out TransportStreamPacket? streamReply));
+        Assert.Equal(0xABCDEu, streamReply!.Token);
+        Assert.False(streamReply.ShortHeader);
+        Assert.Empty(clientCarry);
+
+        byte[] carried = { 9, 8, 7, 6, 5, 4 };
+        await client.SendCarryStreamPacketAsync(0x1234, carried);
+        await TestSupport.WaitUntilAsync(() => serverCarry.Count > 0 && clientCarry.Count > 0, TimeSpan.FromSeconds(10), "classed carry echo");
+        Assert.True(serverCarry.TryDequeue(out ServerCarryStreamPacket? gotCarry));
+        Assert.Equal(0x1234u, gotCarry!.Channel);
+        Assert.Equal(carried, gotCarry.Payload);
+        Assert.Equal((byte)0, gotCarry.PathId);
+        Assert.True(clientCarry.TryDequeue(out TransportCarryStreamPacket? carryReply));
+        Assert.Equal(0x1234u, carryReply!.Channel);
+        Assert.Equal(carried, carryReply.Payload);
+        Assert.Empty(clientStreams);
+
+        byte[] raw = TestSupport.V4("10.9.0.2", "198.51.100.8", 88);
+        await client.SendAsync(raw);
+        await TestSupport.WaitUntilAsync(() => clientRaw.Count > 0, TimeSpan.FromSeconds(10), "raw-IP echo under carry");
+        Assert.Equal(raw, Assert.Single(clientRaw).Payload);
+    }
+
+    [Fact]
+    public async Task CapHopsAndCapCarry_AreUnavailableWhenServerDoesNotNegotiateThem()
+    {
+        await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0),
+            new TransportOptions { Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5) });
+        server.DatagramReceived += d => { try { _ = server.SendAsync(d.SessionId, d.Datagram.Payload); } catch { } };
+        await server.StartAsync();
+        var options = new TransportOptions
+        {
+            Psk = TestSupport.Psk, InnerPrefixes = new[] { new InnerPrefix(IPAddress.Parse("10.9.0.2"), 32) },
+            ReorderHold = TimeSpan.FromMilliseconds(5), ConnectTimeout = TimeSpan.FromSeconds(10),
+            CapHopsEnabled = true, CapCarryEnabled = true, CarryStreamClassifier = (_, _) => true,
+        };
+        await using var client = new UdpTransportClient(server.LocalEndPoint, options);
+        var echoed = new TaskCompletionSource<RawIpDatagram>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var carrySeen = false;
+        client.DatagramReceived += d => echoed.TrySetResult(d);
+        client.CarryStreamPacketReceived += _ => carrySeen = true;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.StartAsync(cts.Token);
+        Assert.Equal(LatestCapabilities.Offered, client.NegotiatedCapabilities);
+        Assert.False(client.SupportsCapHops);
+        Assert.False(client.SupportsCapCarry);
+        Assert.False(server.SupportsCapHops(client.SessionId));
+        Assert.False(server.SupportsCapCarry(client.SessionId));
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await client.SendFieldsAsync(new[] { new TransportField(0x03, Array.Empty<byte>()) }));
+        await Assert.ThrowsAsync<NotSupportedException>(async () => await client.SendCarryStreamPacketAsync(7, new byte[] { 1, 2, 3 }));
+        byte[] raw = TestSupport.V4("10.9.0.2", "198.51.100.9", 64);
+        await client.SendAsync(raw);
+        Assert.Equal(raw, (await TestSupport.WithTimeout(echoed.Task)).Payload);
+        Assert.False(carrySeen);
+    }
+}

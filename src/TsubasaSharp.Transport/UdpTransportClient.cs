@@ -171,6 +171,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public event Action<TransportPayload>? PayloadReceived;
     /// <summary>Raised with each authenticated outer STREAM packet, never held for DATA reorder. The token names a stream-layer connection.</summary>
     public event Action<TransportStreamPacket>? StreamPacketReceived;
+    /// <summary>Raised with each classed STREAM packet whose Channel was selected by CarryStreamClassifier when CapCarry was negotiated.</summary>
+    public event Action<TransportCarryStreamPacket>? CarryStreamPacketReceived;
+    /// <summary>Raised with authenticated raw WantHops/Hops relay fields when CapHops was negotiated, in arrival order.</summary>
+    public event Action<TransportFields>? FieldsReceived;
     /// <summary>Raised when a path carrier closes (null is a graceful local close); remaining paths keep the session.</summary>
     public event Action<byte, Exception?>? PathClosed;
     /// <summary>Raised on Resting, Resumed and Expired transitions of the latest session (never a new session).</summary>
@@ -230,6 +234,16 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public bool SupportsCap310
     {
         get { lock (_gate) return _session?.SupportsCap310 == true; }
+    }
+
+    public bool SupportsCapHops
+    {
+        get { lock (_gate) return _session?.SupportsCapHops == true; }
+    }
+
+    public bool SupportsCapCarry
+    {
+        get { lock (_gate) return _session?.SupportsCapCarry == true; }
     }
 
     /// <summary>Path ids whose local carrier is enabled and which peer reports/probes have not marked dead.</summary>
@@ -374,6 +388,17 @@ public sealed class UdpTransportClient : IAsyncDisposable
         }
     }
 
+    /// <summary>Largest single raw CapCarry STREAM packet for this channel at this instant.</summary>
+    public int GetMaxCarryStreamPayload(uint channel)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            return _session.MaxCarryStreamPayload(channel);
+        }
+    }
+
     public string? LastError
     {
         get { lock (_gate) return _failure?.Message; }
@@ -514,6 +539,45 @@ public sealed class UdpTransportClient : IAsyncDisposable
             List<byte[]> wires = _session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
             _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)streamPacket.Length);
             _autoStreamBytes = unchecked(_autoStreamBytes + (ulong)streamPacket.Length);
+            CheckSessionFaultLocked(_session);
+            DispatchWiresLocked(wires);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends one raw CapCarry classed STREAM packet (a carried session's channel token and bytes) on the forced active path.
+    /// Requires negotiated CapCarry. CapCarry sessions use latest long headers/frames; the caller owns all carried-session state.
+    /// </summary>
+    public Task SendCarryStreamPacketAsync(uint channel, ReadOnlyMemory<byte> streamPacket, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendCarryStreamPacket(channel, streamPacket.ToArray(), path, DateTime.UtcNow);
+            CheckSessionFaultLocked(_session);
+            DispatchWiresLocked(wires);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Sends a latest fields-only frame with raw WantHops/Hops values on the forced active path. Requires negotiated CapHops.</summary>
+    public Task SendFieldsAsync(IReadOnlyList<TransportField> fields, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendFields(fields, path, DateTime.UtcNow);
             CheckSessionFaultLocked(_session);
             DispatchWiresLocked(wires);
         }
@@ -746,6 +810,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<RawIpDatagram>? ready = null;
         List<TransportPayload>? payloads = null;
         List<TransportStreamPacket>? streams = null;
+        List<TransportCarryStreamPacket>? carries = null;
+        List<TransportFields>? fields = null;
         bool becameEstablished = false;
         lock (_gate)
         {
@@ -766,6 +832,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 if (session.ReadyCount > 0) ready = session.TakeReady();
                 if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
                 if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
+                if (session.ReadyCarryStreamCount > 0) carries = session.TakeReadyCarryStreams();
+                if (session.ReadyFieldsCount > 0) fields = session.TakeReadyFields();
                 AddAutoDelivered(ready, payloads, streams);
                 if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
                 {
@@ -778,6 +846,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         RaiseReady(ready);
         RaisePayloads(payloads);
         RaiseStreams(streams);
+        RaiseCarryStreams(carries);
+        RaiseFields(fields);
     }
 
     private void OnCarrierClosed(ClientCarrierPath entry, Exception? error)
@@ -909,6 +979,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<RawIpDatagram>? ready = null;
         List<TransportPayload>? payloads = null;
         List<TransportStreamPacket>? streams = null;
+        List<TransportCarryStreamPacket>? carries = null;
+        List<TransportFields>? fields = null;
         bool becameEstablished = false;
         TransportRestStatus? expiredRest = null;
         Action<TransportRestStatus>? restHandler = null;
@@ -942,6 +1014,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (session.ReadyCount > 0) ready = session.TakeReady();
             if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
             if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
+            if (session.ReadyCarryStreamCount > 0) carries = session.TakeReadyCarryStreams();
+            if (session.ReadyFieldsCount > 0) fields = session.TakeReadyFields();
             AddAutoDelivered(ready, payloads, streams);
             if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
             {
@@ -954,6 +1028,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         RaiseReady(ready);
         RaisePayloads(payloads);
         RaiseStreams(streams);
+        RaiseCarryStreams(carries);
+        RaiseFields(fields);
     }
 
     private void OnTickFault(Exception ex)
@@ -1077,6 +1153,30 @@ public sealed class UdpTransportClient : IAsyncDisposable
         foreach (TransportStreamPacket packet in streams)
         {
             try { handler(packet); }
+            catch { /* a consumer callback must not kill the receive loop */ }
+        }
+    }
+
+    private void RaiseCarryStreams(List<TransportCarryStreamPacket>? streams)
+    {
+        if (streams == null || streams.Count == 0) return;
+        Action<TransportCarryStreamPacket>? handler = CarryStreamPacketReceived;
+        if (handler == null) return;
+        foreach (TransportCarryStreamPacket packet in streams)
+        {
+            try { handler(packet); }
+            catch { /* a consumer callback must not kill the receive loop */ }
+        }
+    }
+
+    private void RaiseFields(List<TransportFields>? fields)
+    {
+        if (fields == null || fields.Count == 0) return;
+        Action<TransportFields>? handler = FieldsReceived;
+        if (handler == null) return;
+        foreach (TransportFields message in fields)
+        {
+            try { handler(message); }
             catch { /* a consumer callback must not kill the receive loop */ }
         }
     }

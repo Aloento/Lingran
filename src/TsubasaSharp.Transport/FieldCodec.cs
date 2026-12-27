@@ -8,6 +8,8 @@ internal static class FieldTags
 {
     public const byte Report = 0x01;
     public const byte Seen = 0x02;
+    public const byte WantHops = 0x03;
+    public const byte Hops = 0x04;
     public const byte Fec = 0x10;
     public const byte Carry = 0x12;
     public const byte Addrs4 = 0x14;

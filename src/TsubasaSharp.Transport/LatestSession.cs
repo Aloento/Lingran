@@ -16,6 +16,10 @@ public static class LatestCapabilities
     public const ulong CapStream = 1UL << 3;
     /// <summary>With CapStream: the stream layer may open UDP datagram connections (bit carried opaquely here).</summary>
     public const ulong CapDatagram = 1UL << 4;
+    /// <summary>Latest CapCarry: this end carries sessions for others as authentic classed STREAM packets (raw relay seam only; lifecycle is the caller's).</summary>
+    public const ulong CapCarry = 1UL << 5;
+    /// <summary>Latest CapHops: this end answers raw relay hop-health fields (WantHops/Hops); no relay health state lives here.</summary>
+    public const ulong CapHops = 1UL << 6;
     /// <summary>With CapStream: upstream Cap310 is the pair of bits 7 and 8.</summary>
     public const ulong Cap310 = (1UL << 7) | (1UL << 8);
     public const ulong Cap312 = 1UL << 15;
@@ -23,17 +27,21 @@ public static class LatestCapabilities
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
-    public const ulong Supported = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
+    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312;
 
     /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
     public static ulong OfferedBy(TransportOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ulong offered = Offered;
-        if (!options.StreamLaneEnabled) return offered;
-        offered |= CapStream;
-        if (options.StreamDatagramEnabled) offered |= CapDatagram;
-        if (options.StreamCap310Enabled) offered |= Cap310;
+        if (options.CapHopsEnabled) offered |= CapHops;
+        if (options.CapCarryEnabled) offered |= CapCarry;
+        if (options.StreamLaneEnabled)
+        {
+            offered |= CapStream;
+            if (options.StreamDatagramEnabled) offered |= CapDatagram;
+            if (options.StreamCap310Enabled) offered |= Cap310;
+        }
         return offered;
     }
 }
@@ -105,6 +113,9 @@ internal sealed class LatestSession : IDisposable
     private readonly List<RawIpDatagram> _ready = new();
     private readonly List<TransportPayload> _readyPayloads = new();
     private readonly List<TransportStreamPacket> _readyStreams = new();
+    private readonly List<TransportCarryStreamPacket> _readyCarryStreams = new();
+    private readonly List<TransportFields> _readyFields = new();
+    private readonly Func<uint, uint, bool>? _carryStreamClassifier;
     private readonly StreamTokens _said = new();
     private readonly StreamTokens _heard = new();
     private readonly SessionPaths _paths = new();
@@ -173,7 +184,9 @@ internal sealed class LatestSession : IDisposable
         _lastReceiveAt = now;
         _pqStartedAt = now;
         _pqNextTickAt = now + PqWait();
-        _layer = new PacketLayer(sessionId, isClient, shortHeaders: true);
+        // Upstream disables Cap312 short packet and frame forms for the whole session once CapCarry is shared.
+        _layer = new PacketLayer(sessionId, isClient, shortHeaders: (shared & LatestCapabilities.CapCarry) == 0);
+        _carryStreamClassifier = options.CarryStreamClassifier;
         _pq = new PqExchange(isClient);
         if (negotiatedSession != null)
         {
@@ -200,6 +213,8 @@ internal sealed class LatestSession : IDisposable
     public bool SupportsStream => (NegotiatedCapabilities & LatestCapabilities.CapStream) != 0;
     public bool SupportsStreamDatagrams => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.CapDatagram) != 0;
     public bool SupportsCap310 => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.Cap310) == LatestCapabilities.Cap310;
+    public bool SupportsCapCarry => (NegotiatedCapabilities & LatestCapabilities.CapCarry) != 0;
+    public bool SupportsCapHops => (NegotiatedCapabilities & LatestCapabilities.CapHops) != 0;
     public bool IsClient => _isClient;
     public bool IsEstablished => _adoptedEstablished || _pq.Done;
     public bool IsClosed => _closed;
@@ -463,10 +478,83 @@ internal sealed class LatestSession : IDisposable
     {
         EnsureEstablishedForSend();
         if (!SupportsStream) throw new NotSupportedException("CapStream was not negotiated by both endpoints");
+        return MaxStreamPayloadCore(token);
+    }
+
+    public int MaxCarryStreamPayload(uint channel)
+    {
+        EnsureEstablishedForSend();
+        if (!SupportsCapCarry) throw new NotSupportedException("CapCarry was not negotiated by both endpoints");
+        return MaxStreamPayloadCore(channel);
+    }
+
+    private int MaxStreamPayloadCore(uint token)
+    {
         if (token == 0) throw new ArgumentOutOfRangeException(nameof(token), "STREAM tokens are non-zero");
         int header = _layer.ShortHeaders && _heard.Contains(token) ? FrameTypes.ShortStreamHeaderSize : FrameTypes.StreamHeaderSize;
         int budget = _options.MaxWireDatagram - _layer.CurrentOverhead - PendingFieldsSize() - header;
         return Math.Max(0, budget);
+    }
+
+    /// <summary>Sends one raw CapCarry classed STREAM packet (a carried session's channel token and bytes) on a forced active path.</summary>
+    public List<byte[]> SendCarryStreamPacket(uint channel, byte[] packet, byte path, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(packet);
+        var sink = new List<byte[]>();
+        _sink = sink;
+        _sinkActive = true;
+        try
+        {
+            EnsureEstablishedForSend();
+            if (!SupportsCapCarry) throw new NotSupportedException("CapCarry was not negotiated by both endpoints");
+            if (channel == 0) throw new ArgumentOutOfRangeException(nameof(channel), "carried STREAM channels are non-zero");
+            EnsureActivePath(path);
+            int max = MaxStreamPayloadCore(channel);
+            if (packet.Length > max)
+                throw new ArgumentException("carried stream packet of " + packet.Length + " bytes does not fit one latest datagram (maximum " + max + ")", nameof(packet));
+            byte[] frame = FrameCodec.BuildStream(channel, packet, shortForm: _layer.ShortHeaders && _heard.Contains(channel));
+            _said.Add(channel);
+            Counters.Inc(ref _counters.StreamFramesSent);
+            SendPhase1Frame(frame, now, path);
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            _sinkActive = false;
+            SyncDeferredCounters();
+        }
+    }
+
+    /// <summary>Sends a latest fields-only NONE frame carrying raw CapHops relay TLVs on a forced active path.</summary>
+    public List<byte[]> SendFields(IReadOnlyList<TransportField> fields, byte path, DateTime now)
+    {
+        byte[] fieldBytes = RelayFieldCodec.Encode(fields);
+        var sink = new List<byte[]>();
+        _sink = sink;
+        _sinkActive = true;
+        try
+        {
+            EnsureEstablishedForSend();
+            if (!SupportsCapHops) throw new NotSupportedException("CapHops was not negotiated by both endpoints");
+            EnsureActivePath(path);
+            byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fieldBytes);
+            ulong number = _layer.NextSendNumber(1, path);
+            byte[] wire = _layer.Seal(1, joined, path);
+            Counters.Inc(ref _counters.DatagramsSent);
+            Counters.Add(ref _counters.BytesSent, wire.Length);
+            _paths.NoteSent(path, number, wire.Length, now, rotate: false);
+            AddWire(wire);
+            _lastSendAt = now;
+            _lastFieldsSent = now;
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            _sinkActive = false;
+            SyncDeferredCounters();
+        }
     }
 
     /// <summary>Sends one opaque upstream stream-layer packet as an outer STREAM frame on the forced active path. Bypasses outer FEC and app reorder like upstream.</summary>
@@ -537,7 +625,7 @@ internal sealed class LatestSession : IDisposable
             }
             else
             {
-                byte[] frame = FrameCodec.BuildData(seq, data, shortForm: true);
+                byte[] frame = FrameCodec.BuildData(seq, data, shortForm: shortHeaders);
                 Counters.Inc(ref _counters.DataFramesSent);
                 SendPhase1Frame(frame, now, path);
             }
@@ -684,6 +772,10 @@ internal sealed class LatestSession : IDisposable
     /// <summary>Number of outer STREAM packets ready to take.</summary>
     public int ReadyStreamCount => _readyStreams.Count;
 
+    public int ReadyCarryStreamCount => _readyCarryStreams.Count;
+
+    public int ReadyFieldsCount => _readyFields.Count;
+
     /// <summary>Removes and returns the in-order, validated raw-IP datagrams ready for the app/gateway.</summary>
     public List<RawIpDatagram> TakeReady()
     {
@@ -705,6 +797,20 @@ internal sealed class LatestSession : IDisposable
     {
         var result = new List<TransportStreamPacket>(_readyStreams);
         _readyStreams.Clear();
+        return result;
+    }
+
+    public List<TransportCarryStreamPacket> TakeReadyCarryStreams()
+    {
+        var result = new List<TransportCarryStreamPacket>(_readyCarryStreams);
+        _readyCarryStreams.Clear();
+        return result;
+    }
+
+    public List<TransportFields> TakeReadyFields()
+    {
+        var result = new List<TransportFields>(_readyFields);
+        _readyFields.Clear();
         return result;
     }
 
@@ -820,6 +926,8 @@ internal sealed class LatestSession : IDisposable
         _ready.Clear();
         _readyPayloads.Clear();
         _readyStreams.Clear();
+        _readyCarryStreams.Clear();
+        _readyFields.Clear();
         _fragments.Clear();
     }
 
@@ -1004,14 +1112,14 @@ internal sealed class LatestSession : IDisposable
             return;
         }
         bool wantsReport = (plaintext[0] & FrameTypes.FlagWant) != 0;
-        if (!FrameCodec.TryParse(body, wantsReport: wantsReport, shortAllowed: true, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame) || frame == null)
+        if (!FrameCodec.TryParse(body, wantsReport: wantsReport, shortAllowed: _layer.ShortHeaders, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame) || frame == null)
         {
             Counters.Inc(ref _counters.MalformedFrames);
             return;
         }
         if (frame.WantsReport) _paths.MarkWant(path);
         if (frame.Kind != FrameKind.None && _paths.IsPeriodicReportDue(path, now, _peerEveryMicros)) _paths.MarkWant(path);
-        if (fields.Length > 0) ProcessFields(fields, now);
+        if (fields.Length > 0) ProcessFields(fields, now, path);
         if (_closed) return;
         switch (frame.Kind)
         {
@@ -1064,7 +1172,7 @@ internal sealed class LatestSession : IDisposable
 
     private void HandleStreamFrame(ParsedFrame frame, byte path)
     {
-        if (!SupportsStream)
+        if (!SupportsStream && !SupportsCapCarry)
         {
             Counters.Inc(ref _counters.MalformedFrames);
             return;
@@ -1082,6 +1190,11 @@ internal sealed class LatestSession : IDisposable
         }
         _heard.Add(token);
         Counters.Inc(ref _counters.StreamFramesReceived);
+        if (SupportsCapCarry && _carryStreamClassifier?.Invoke(SessionId, token) == true)
+        {
+            _readyCarryStreams.Add(new TransportCarryStreamPacket(path, token, frame.Data));
+            return;
+        }
         _readyStreams.Add(new TransportStreamPacket(path, token, frame.Data, frame.IsShort));
     }
 
@@ -1195,7 +1308,7 @@ internal sealed class LatestSession : IDisposable
         _ready.Add(new RawIpDatagram(source, destination, payload));
     }
 
-    private void ProcessFields(ReadOnlySpan<byte> fieldBytes, DateTime now)
+    private void ProcessFields(ReadOnlySpan<byte> fieldBytes, DateTime now, byte path)
     {
         var items = new List<FieldItem>();
         if (!FieldCodec.TryReadAll(fieldBytes, items))
@@ -1203,6 +1316,7 @@ internal sealed class LatestSession : IDisposable
             Counters.Inc(ref _counters.MalformedFrames);
             return;
         }
+        List<TransportField>? relayFields = null;
         foreach (FieldItem item in items)
         {
             if (item.Tag == FieldTags.Seen)
@@ -1233,6 +1347,11 @@ internal sealed class LatestSession : IDisposable
                 {
                     Counters.Inc(ref _counters.MalformedFrames);
                 }
+                continue;
+            }
+            if (SupportsCapHops && item.Tag is FieldTags.WantHops or FieldTags.Hops)
+            {
+                (relayFields ??= new List<TransportField>()).Add(new TransportField(item.Tag, item.Value));
                 continue;
             }
             if (item.Tag < 0x10) continue;
@@ -1269,6 +1388,7 @@ internal sealed class LatestSession : IDisposable
             }
             _appliedVersions[item.Tag] = declarationVersion;
         }
+        if (relayFields != null) _readyFields.Add(new TransportFields(path, relayFields.ToArray()));
         _ = now;
     }
 
