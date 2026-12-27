@@ -18,6 +18,10 @@
     <!-- Entitlements.plist sits at the project root, so the Apple SDK would otherwise select it
          automatically even for an ad-hoc build whose signing has no provisioning profile. -->
     <EnableDefaultCodesignEntitlements>false</EnableDefaultCodesignEntitlements>
+    <!-- BouncyCastle reports link-time IL2104 through its transitive dependency graph. Its cryptography
+         entry points used by the extension are preserved through normal code references; keep this
+         single-warning suppression local to the extension rather than hiding trim diagnostics elsewhere. -->
+    <NoWarn>$(NoWarn);IL2104</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
