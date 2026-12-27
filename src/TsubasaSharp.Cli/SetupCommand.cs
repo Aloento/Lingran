@@ -18,14 +18,15 @@ internal sealed record SetupServerOptions(
     bool Force,
     bool Json,
     IReadOnlyList<SetupPeerOption>? Peers = null,
-    string Transport = "udp");
+    string Transport = "udp",
+    bool Streams = true);
 
 /// <summary>A repeatable setup peer request; password and URI are generated per peer.</summary>
 internal sealed record SetupPeerOption(string Name, string[] AllowedClientPrefixes);
 /// <summary>One generated peer or shared credential share artifact, including transient URI for writing only.</summary>
 internal sealed record SetupShareArtifact(string PeerName, ShareProfile Profile, string Uri, string? UriFile, string? QrPng, byte[]? QrPngBytes, string? TerminalQr);
 
-/// <summary>Generates a shareable latest-only server profile and strict v3 gateway configuration.</summary>
+/// <summary>Generates shareable latest-only client profiles and a strict v4 unified server configuration.</summary>
 internal static class SetupCommand
 {
     public const string SuccessSchema = "tsubasa-sharp.setup.server";
@@ -71,14 +72,14 @@ internal static class SetupCommand
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, null, advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    peers: configuredPeers, transport: options.Transport);
+                    peers: configuredPeers, transport: options.Transport, streams: options.Streams);
             }
             else
             {
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, SharePassword.Generate(32), advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    transport: options.Transport);
+                    transport: options.Transport, streams: options.Streams);
             }
         }
         catch (CliOperationException ex) when (ex.Code == "E_SERVER_CONFIG_INVALID")
@@ -176,7 +177,7 @@ internal static class SetupCommand
                 : "WARNING: This server configuration contains a secret connection password" +
                   (qrPngContainsSecret ? " and the QR PNG contains that secret" : string.Empty) + ". Keep secret files private; do not log or share them.")
                 + hostLoopbackPart + listenLoopbackPart + endpointHint + qrPngPart
-                + " The latest transport uses authenticated UDP with Argon2id-derived PSK, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. No firewall rules were changed.";
+                + " The latest transport uses its configured authenticated datagram carrier with an Argon2id-derived PSK, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. No firewall rules were changed.";
         }
         else
         {
@@ -186,12 +187,12 @@ internal static class SetupCommand
                   (qrPngContainsSecret ? " and QR PNG files contain those secrets" : string.Empty) + ". Keep secret files private; do not log or share them."
                 : "WARNING: The printed peer share URIs and terminal QR codes contain secret connection passwords. Share each with its named peer only over a private channel; never post, screenshot, or log them.")
                 + hostLoopbackPart + listenLoopbackPart + endpointHint + qrPngPart
-                + " The latest transport uses authenticated UDP with Argon2id-derived PSKs, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. No firewall rules were changed.";
+                + " The latest transport uses its configured authenticated datagram carrier with Argon2id-derived PSKs, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. No firewall rules were changed.";
         }
 
         var steps = new List<string>
         {
-            $"Start the gateway: tsubasa-sharp serve --config \"{configPath}\"",
+            $"Start the server: tsubasa-sharp serve --config \"{configPath}\"",
         };
         if (hostLoopbackPart.Length > 0)
             steps.Add("For remote clients, re-run setup with --host <reachable-IPv4-or-IPv6-address-or-DNS-name> (use --force when replacing existing files); the current share URI is loopback-only.");
@@ -218,6 +219,9 @@ internal static class SetupCommand
             steps.Add("Each written share URI file contains that peer's secret password; keep it owner-only and delete it after import.");
         if (qrPngContainsSecret)
             steps.Add("Each QR PNG contains its peer's share URI and password; keep it owner-only and delete it after import.");
+        steps.Add(config.Streams
+            ? "Serve handles upstream stream relays and the raw-IP gateway on the same authenticated listener and transport credentials."
+            : "Serve handles only the raw-IP gateway; streams are disabled by this configuration.");
         steps.Add("Serve forwards allowed IPv4/IPv6 TCP and UDP, answers gateway-local ICMP echo, and rejects IPv6 on the server when enableIpv6 is false. TUN clients use IPv6 reachability activation against the configured gateway address.");
         steps.Add("The generated gateway config declares clientNetworks, localAddresses including the TUN peer addresses, dnsUpstream and allowedNetworks; adjust them before serving if you choose non-default inner addresses.");
         steps.Add("No service was installed or started.");
@@ -304,6 +308,7 @@ internal static class SetupCommand
                 writer.WriteString("advertise", config.AdvertiseText);
                 writer.WriteString("listen", config.ListenText);
                 writer.WriteString("transport", config.TransportText);
+                writer.WriteBoolean("streams", config.Streams);
                 writer.WriteNumber("fecGeneration", config.FecGeneration);
                 writer.WriteNumber("fecRepairs", config.FecRepairs);
                 writer.WriteBoolean("harq", config.Harq);
@@ -364,6 +369,7 @@ internal static class SetupCommand
                 stdout.WriteLine("advertise: " + config.AdvertiseText);
                 stdout.WriteLine("listen: " + config.ListenText);
                 stdout.WriteLine("transport: " + config.TransportText);
+                stdout.WriteLine("streams: " + (config.Streams ? "true" : "false"));
                 stdout.WriteLine("fecGeneration: " + config.FecGeneration.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("fecRepairs: " + config.FecRepairs.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("harq: " + (config.Harq ? "true" : "false"));
@@ -401,6 +407,7 @@ internal static class SetupCommand
                 stdout.WriteLine("advertise: " + config.AdvertiseText);
                 stdout.WriteLine("listen: " + config.ListenText);
                 stdout.WriteLine("transport: " + config.TransportText);
+                stdout.WriteLine("streams: " + (config.Streams ? "true" : "false"));
                 stdout.WriteLine("fecGeneration: " + config.FecGeneration.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("fecRepairs: " + config.FecRepairs.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("harq: " + (config.Harq ? "true" : "false"));
@@ -459,6 +466,7 @@ internal static class SetupCommand
         bool force = false;
         bool json = false;
         string transport = ServerConfigFile.DefaultTransportText;
+        bool streams = true;
         var peers = new List<SetupPeerOption>();
         var peerNames = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 1; i < args.Length; i++)
@@ -537,6 +545,15 @@ internal static class SetupCommand
                         _ => throw new CommandLineException("--transport must be udp, faketcp, or auto"),
                     };
                     break;
+                case "--streams":
+                    string streamsText = TakeValue();
+                    streams = streamsText switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => throw new CommandLineException("--streams must be on or off"),
+                    };
+                    break;
                 case "--force":
                     if (inline is not null) throw new CommandLineException("--force takes no value");
                     force = true;
@@ -555,17 +572,17 @@ internal static class SetupCommand
         if (port is null) throw new CommandLineException("missing required option --port PORT");
         return new SetupServerOptions(Port: port.Value, Host: host, Listen: listen, Name: name, ConfigPath: configPath,
             UriFile: uriFile, QrPng: qrPng, Force: force, Json: json, Peers: peers.Count == 0 ? null : peers.ToArray(),
-            Transport: transport);
+            Transport: transport, Streams: streams);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
         writer.WriteLine("Usage: tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME]");
-        writer.WriteLine("                                    [--transport udp|faketcp|auto]");
+        writer.WriteLine("                                    [--transport udp|faketcp|auto] [--streams on|off]");
         writer.WriteLine("                                    [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
         writer.WriteLine("                                    [--peer NAME:CIDR[,CIDR...]]...");
         writer.WriteLine("");
-        writer.WriteLine("Generates random credential passwords, a strict schema tsubasa-sharp.server.config version 3 gateway config,");
+        writer.WriteLine("Generates random credential passwords, a strict schema tsubasa-sharp.server.config version 4 server config,");
         writer.WriteLine("and latest-compatible share URIs. Default name: latest-v1. Default listen: *:PORT on IPv4 and IPv6.");
         writer.WriteLine("Default host: the first usable advertised IPv4 address from an up, non-loopback, non-tunnel");
         writer.WriteLine("interface, excluding loopback and 169.254.0.0/16, falling back to 127.0.0.1. Loopback endpoints warn.");
@@ -574,6 +591,8 @@ internal static class SetupCommand
         writer.WriteLine("serves both carriers on the same port with the same TransportPeerKeyring credentials. Defaults:");
         writer.WriteLine("fecGeneration=16, fecRepairs=2, harq=true, reorder=true, no outer obfuscation. The share profile carries");
         writer.WriteLine("this carrier policy and current settings. No legacy transport, post-quantum policy, obfuscation, or look-site switches exist.");
+        writer.WriteLine("--streams on (default) serves upstream reliable streams and stream datagrams alongside the raw-IP gateway on");
+        writer.WriteLine("that same listener and credentials. --streams off generates a raw-IP gateway-only server config.");
         writer.WriteLine("");
         writer.WriteLine("Without --peer, the config has one shared password and one share URI/QR. Each repeatable --peer");
         writer.WriteLine("NAME:CIDR[,CIDR...] creates a named client credential with its own random password and explicit allowed");
@@ -587,7 +606,7 @@ internal static class SetupCommand
         writer.WriteLine("credential, when present, cannot claim addresses reserved to named peers. The generated gateway");
         writer.WriteLine("forwards allowed IPv4/IPv6 TCP/UDP, terminates local DNS, answers gateway-local ICMP echo, requires");
         writer.WriteLine("declared sources, enables IPv6, allows up to 64 sessions, and keeps client-to-client disabled. Edit");
-        writer.WriteLine("the strict v3 gateway JSON to customize those fields.");
+        writer.WriteLine("the strict v4 server JSON to customize those fields.");
         writer.WriteLine("");
         writer.WriteLine("--config defaults to the platform server config path. --host must be a valid share host; --listen");
         writer.WriteLine("accepts an IP literal, '*' or 'localhost' with a port. No firewall rules are changed. Existing files");
@@ -606,7 +625,7 @@ internal static class SetupCommand
         writer.WriteLine("has only name, allowedClientPrefixes, null shareUri, uriFile, qrPng and qrPngContainsSecret. Use");
         writer.WriteLine("--uri-file and --qr-png with {name} for automation. JSON success schema tsubasa-sharp.setup.server v=1:");
         writer.WriteLine("ok, started, serviceManaged, lookSiteChecked, containsSecret, configContainsSecret, configPath, shareUri,");
-        writer.WriteLine("uriFile, name, peerCount, credentialMode, advertise, listen, transport, fecGeneration, fecRepairs, harq,");
+        writer.WriteLine("uriFile, name, peerCount, credentialMode, advertise, listen, transport, streams, fecGeneration, fecRepairs, harq,");
         writer.WriteLine("reorder, obfsPrefix, terminalQr, qrPng, qrPngContainsSecret, warning, nextSteps, peers. Text output reports");
         writer.WriteLine("the same fields plus each peerShareUri and peerAllowedClientPrefixes when --peer is used. JSON error schema");
         writer.WriteLine("tsubasa-sharp.setup.server.error v=1: ok=false, started=false, code, message.");

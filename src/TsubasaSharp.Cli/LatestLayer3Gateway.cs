@@ -27,15 +27,17 @@ internal sealed record LatestLayer3GatewayStatistics(
     TransportCounters Transport);
 
 /// <summary>
-/// Latest-only userspace Layer 3 gateway. UdpTransportServer authenticates raw-IP clients; this
-/// class enforces declared-address ownership, answers gateway-local ICMP echo, and hands allowed
-/// packets to the protocol-neutral IPv4/IPv6 TCP/UDP NAT forwarder. Replies are routed by the
-/// session that owns the destination source address of the original packet.
+/// Latest-only unified server core. One keyring-backed UdpTransportServer authenticates raw-IP
+/// gateway clients and, when enabled, the upstream stream relay. This class enforces declared-address
+/// ownership, answers gateway-local ICMP echo, and hands allowed raw packets to the neutral
+/// IPv4/IPv6 TCP/UDP NAT forwarder. Replies are routed by the session that owns the destination
+/// source address of the original packet; the attached RelayTransportHost owns accepted streams.
 /// </summary>
 internal sealed class LatestLayer3Gateway : IAsyncDisposable
 {
     private const int QueueCapacity = 512;
     private readonly UdpTransportServer _server;
+    private readonly RelayTransportHost? _streams;
     private readonly List<FakeTcpDatagramCarrierListener> _fakeTcpListeners = new();
     private readonly List<Task> _carrierAcceptLoops = new();
     private readonly TaskCompletionSource<Exception> _runtimeFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -82,6 +84,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _server = carrierMode == CarrierSelectionMode.FakeTcp
             ? new UdpTransportServer(transportOptions, credentials.Keyring)
             : new UdpTransportServer(listenEndPoint, transportOptions, credentials.Keyring);
+        RelayTransportHost? streams = null;
         try
         {
             _forwarder = new L3VpnUserspaceForwarder(forwarderOptions);
@@ -94,9 +97,12 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
                     throw new ArgumentOutOfRangeException(nameof(listenEndPoint), "a fake-TCP listener requires an explicit port in 1..65535.");
                 BindFakeTcpListeners(listenEndPoint.Address, port, credentials.DerivedPsks);
             }
+            if (config.Streams) streams = new RelayTransportHost(_server);
+            _streams = streams;
         }
         catch
         {
+            if (streams is not null) streams.DisposeAsync().AsTask().GetAwaiter().GetResult();
             DisposeBoundFakeTcpListenersAsync().AsTask().GetAwaiter().GetResult();
             _server.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
@@ -139,6 +145,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         try
         {
             await _server.StartAsync(cancellationToken).ConfigureAwait(false);
+            if (_streams is not null) await _streams.StartAsync(cancellationToken).ConfigureAwait(false);
             _worker = Task.Factory.StartNew(WorkerLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             foreach (FakeTcpDatagramCarrierListener listener in _fakeTcpListeners)
             {
@@ -576,6 +583,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         SessionChanged = null;
         SessionEnded = null;
         _cts.Cancel();
+        if (_streams is not null)
+        {
+            try { await _streams.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception) { }
+        }
         _queue.Complete();
         Task? worker = _worker;
         if (worker is not null)

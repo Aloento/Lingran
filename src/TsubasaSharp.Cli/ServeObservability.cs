@@ -13,7 +13,7 @@ namespace TsubasaSharp.Cli;
 /// <summary>
 /// Product state behind the latest gateway's control plane: per-client accounting built from
 /// live transport sessions and the raw-IP bytes this gateway moved for them, plus credential
-/// reload from the same strict v3 config file. Only names, counters and timestamps are exposed;
+/// reload from the same strict v4 unified server config file. Only names, counters and timestamps are exposed;
 /// passwords, derived keys and config contents never leave the reload path.
 /// </summary>
 internal sealed class ServeObservability : IDisposable
@@ -69,8 +69,8 @@ internal sealed class ServeObservability : IDisposable
     }
 
     /// <summary>
-    /// The raw-IP gateway opens no server-side stream-offload connections, so the flow book is
-    /// empty; the endpoint is still present and serializes an empty array.
+    /// The gateway accounting does not register individual accepted relay streams in its flow book,
+    /// so the endpoint is still present and serializes the currently tracked flow records.
     /// </summary>
     public IReadOnlyList<FlowStat> Flows()
     {
@@ -314,6 +314,7 @@ internal sealed class ServeObservability : IDisposable
     private static bool SameRuntimeSettings(ServerConfigFile left, ServerConfigFile right)
     {
         return string.Equals(left.TransportText, right.TransportText, StringComparison.Ordinal) &&
+            left.Streams == right.Streams &&
             string.Equals(left.AdvertiseHost, right.AdvertiseHost, StringComparison.Ordinal) &&
             left.AdvertisePort == right.AdvertisePort &&
             left.ListenAddress.Equals(right.ListenAddress) &&

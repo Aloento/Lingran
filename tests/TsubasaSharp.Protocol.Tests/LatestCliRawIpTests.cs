@@ -51,19 +51,28 @@ public sealed partial class CliServerProductTests
         CliResult general = await RunCliAsync(new[] { "--help" });
         Assert.Equal(0, general.ExitCode);
         Assert.Contains("tsubasa-sharp tun --profile PATH", general.Stdout, StringComparison.Ordinal);
-        Assert.Contains("strict v3 latest-only server config", general.Stdout, StringComparison.Ordinal);
+        Assert.Contains("strict v4 latest-only unified server config", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("tsubasa-sharp client ", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("tsubasa-sharp server ", general.Stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("Client/server", general.Stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("--pq off", general.Stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("--basic", general.Stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixed --fec", general.Stdout, StringComparison.Ordinal);
+        Assert.Contains("streams default on", general.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--streams on|off", general.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--transport udp|faketcp|auto", general.Stdout, StringComparison.Ordinal);
 
         CliResult setup = await RunCliAsync(new[] { "setup", "server", "--help" });
-        Assert.Contains("version 3 gateway config", setup.Stdout, StringComparison.Ordinal);
+        Assert.Contains("version 4 server config", setup.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--preset", setup.Stdout, StringComparison.Ordinal);
         Assert.Contains("--transport udp|faketcp|auto", setup.Stdout, StringComparison.Ordinal);
+        Assert.Contains("--streams on|off", setup.Stdout, StringComparison.Ordinal);
         Assert.Contains("--peer NAME:CIDR", setup.Stdout, StringComparison.Ordinal);
 
         CliResult serve = await RunCliAsync(new[] { "serve", "--help" });
-        Assert.Contains("latest-only Layer 3 VPN gateway", serve.Stdout, StringComparison.Ordinal);
-        Assert.Contains("version 3", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("latest-only unified server", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("version 4", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("streams=true", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("--windows-service", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("faketcp", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("DatagramTcp", serve.Stdout, StringComparison.Ordinal);
@@ -86,7 +95,7 @@ public sealed partial class CliServerProductTests
     }
 
     [Fact]
-    public async Task SetupServer_GeneratesStrictV3GatewayAndCompatibleShareUri()
+    public async Task SetupServer_GeneratesStrictV4UnifiedServerAndCompatibleShareUri()
     {
         using var dir = new TempDir();
         int port = GetUnusedUdpPort();
@@ -103,6 +112,7 @@ public sealed partial class CliServerProductTests
         JsonElement output = resultDoc.RootElement.Clone();
         Assert.True(output.GetProperty("ok").GetBoolean());
         Assert.Equal("udp", output.GetProperty("transport").GetString());
+        Assert.True(output.GetProperty("streams").GetBoolean());
         Assert.Equal("off", output.GetProperty("obfsPrefix").GetString());
         Assert.Equal(16, output.GetProperty("fecGeneration").GetInt32());
         Assert.Equal(2, output.GetProperty("fecRepairs").GetInt32());
@@ -114,7 +124,8 @@ public sealed partial class CliServerProductTests
         Assert.DoesNotContain("preset", result.Stdout, StringComparison.OrdinalIgnoreCase);
 
         ServerConfigFile config = ServerConfigFile.Load(configPath);
-        Assert.Equal(3, ServerConfigFile.Version);
+        Assert.Equal(4, ServerConfigFile.Version);
+        Assert.True(config.Streams);
         Assert.Equal("latest-v1", config.Name);
         Assert.Equal("127.0.0.1", config.AdvertiseHost);
         Assert.Equal(port, config.AdvertisePort);
@@ -133,9 +144,10 @@ public sealed partial class CliServerProductTests
         Assert.Equal(8, config.Gateway.MaxDeclaredPrefixesPerClient);
 
         JsonObject raw = JsonNode.Parse(await File.ReadAllTextAsync(configPath))!.AsObject();
-        Assert.Equal(3, raw["version"]!.GetValue<int>());
-        Assert.Equal("gateway", raw["mode"]!.GetValue<string>());
+        Assert.Equal(4, raw["version"]!.GetValue<int>());
+        Assert.Equal("server", raw["mode"]!.GetValue<string>());
         Assert.Equal("udp", raw["transport"]!.GetValue<string>());
+        Assert.True(raw["streams"]!.GetValue<bool>());
         Assert.False(raw.ContainsKey("vpn"));
         Assert.False(raw.ContainsKey("postQuantum"));
         Assert.False(raw.ContainsKey("obfsPrefix"));
@@ -154,6 +166,9 @@ public sealed partial class CliServerProductTests
         Assert.Equal(64, transport.MaxSessions);
         Assert.Equal(8, transport.MaxDeclaredPrefixesPerClient);
         Assert.Equal(2, transport.AllowedClientPrefixes!.Count);
+        Assert.True(transport.StreamLaneEnabled);
+        Assert.True(transport.StreamDatagramEnabled);
+        Assert.True(transport.StreamCap310Enabled);
         CryptographicOperations.ZeroMemory(psk);
 
         ShareImportResult imported = ShareImport.ImportFile(uriPath);
@@ -173,7 +188,7 @@ public sealed partial class CliServerProductTests
     }
 
     [Fact]
-    public async Task ServerConfigFile_StrictVersion3_RejectsLegacyMissingAndUnknownFields()
+    public async Task ServerConfigFile_StrictVersion4_RejectsLegacyMissingAndUnknownFields()
     {
         using var dir = new TempDir();
         string path = Path.Combine(dir.Path, "server.json");
@@ -187,6 +202,16 @@ public sealed partial class CliServerProductTests
         await File.WriteAllTextAsync(path, version1.ToJsonString());
         CliOperationException oldVersion = Assert.Throws<CliOperationException>(() => ServerConfigFile.Load(path));
         Assert.Equal("E_SERVER_CONFIG_INVALID", oldVersion.Code);
+
+        JsonObject oldMode = JsonNode.Parse(config.Serialize())!.AsObject();
+        oldMode["mode"] = "gateway";
+        await File.WriteAllTextAsync(path, oldMode.ToJsonString());
+        Assert.Equal("E_SERVER_CONFIG_INVALID", Assert.Throws<CliOperationException>(() => ServerConfigFile.Load(path)).Code);
+
+        JsonObject missingStreams = JsonNode.Parse(config.Serialize())!.AsObject();
+        missingStreams.Remove("streams");
+        await File.WriteAllTextAsync(path, missingStreams.ToJsonString());
+        Assert.Equal("E_SERVER_CONFIG_INVALID", Assert.Throws<CliOperationException>(() => ServerConfigFile.Load(path)).Code);
 
         JsonObject unknown = JsonNode.Parse(config.Serialize())!.AsObject();
         unknown["postQuantum"] = "require";
@@ -826,12 +851,12 @@ public sealed partial class CliServerProductTests
     private static ServerConfigFile LatestTestConfig(
         ServerGatewayConfigFile? gateway = null, int fecRepairs = 2, bool harq = true,
         IReadOnlyList<ServerPeerConfigFile>? peers = null, string? password = LatestTestPassword,
-        string transport = "udp", int listenPort = 443)
+        string transport = "udp", int listenPort = 443, bool streams = true)
     {
         return ServerConfigFile.Create(
             "latest-cli-test", password, "127.0.0.1", 443,
             new IPEndPoint(IPAddress.Loopback, listenPort), gateway, fecGeneration: 16, fecRepairs: fecRepairs,
-            harq: harq, reorder: true, peers: peers, transport: transport);
+            harq: harq, reorder: true, peers: peers, transport: transport, streams: streams);
     }
 
     private static TransportOptions RawClientOptions(byte[] psk, ServerConfigFile server, params InnerPrefix[] prefixes)

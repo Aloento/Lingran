@@ -7,7 +7,8 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServeOptions(string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null);
 
 /// <summary>
-/// Runs the latest raw-IP gateway from a strict v3 server config over UDP, unreliable fake-TCP, or both.
+/// Runs the latest unified server from a strict v4 config over UDP, unreliable fake-TCP, or both. One
+/// authenticated transport serves the raw-IP gateway and, when configured, upstream streams and stream datagrams.
 /// The running state file is written only after the configured listeners are bound, refreshed every
 /// five seconds, and replaced by stopped on cancellation or fault. On Windows, --windows-service hands the same loop to the
 /// Service Control Manager through <see cref="WindowsServiceHost"/>.
@@ -27,7 +28,7 @@ internal static class ServeCommand
         return await RunRelayAsync(options, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Runs the gateway until cancellation; the method name is retained for the Windows service host.</summary>
+    /// <summary>Runs the unified server until cancellation; the method name is retained for the Windows service host.</summary>
     internal static async Task<int> RunRelayAsync(ServeOptions options, CancellationToken cancellationToken, Action? onRunning = null)
     {
         ServerConfigFile config = ServerConfigFile.Load(options.ConfigPath);
@@ -109,7 +110,7 @@ internal static class ServeCommand
                     $"gateway listener was stopped because the service state could not be written: {ex.Message}");
             }
 
-            CliLog.Info("serve", $"running protocol=latest-l3 transport={config.TransportText} listen={config.ListenText} state={options.StateFile}");
+            CliLog.Info("serve", $"running protocol=latest-server transport={config.TransportText} streams={config.Streams} listen={config.ListenText} state={options.StateFile}");
             onRunning?.Invoke();
 
             Exception? heartbeatFailure = null;
@@ -266,21 +267,26 @@ internal static class ServeCommand
     {
         writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS]");
         writer.WriteLine("");
-        writer.WriteLine("Serves the latest-only Layer 3 VPN gateway over authenticated raw-IP sessions. Its configured transport is");
-        writer.WriteLine("udp (default), faketcp (the unreliable DatagramTcp raw-TCP-shaped carrier), or auto (both on one port).");
+        writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
+        writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
+        writer.WriteLine("same listener, keyring and sessions. The shared transport exposes CapStream, CapDatagram and Cap310");
+        writer.WriteLine("to a stream client; a raw-IP client uses the same session admission without opening streams.");
+        writer.WriteLine("Its configured carrier is udp (default), faketcp (unreliable DatagramTcp raw-TCP-shaped), or auto");
+        writer.WriteLine("(both on one numeric port with the same credential keyring).");
         writer.WriteLine("It forwards allowed IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
         writer.WriteLine("requests, and routes replies to the client and declared source address that sent the request.");
         writer.WriteLine("");
-        writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 3 and mode 'gateway'. Unrecognized,");
+        writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 4 and mode 'server'. Unrecognized,");
         writer.WriteLine("duplicate, missing, or out-of-range fields are rejected without echoing config contents. Fields:");
-        writer.WriteLine("schema, version, mode, transport, listen{host,port}, advertise{host,port}, name, password,");
+        writer.WriteLine("schema, version, mode, transport, streams, listen{host,port}, advertise{host,port}, name, password, peers,");
         writer.WriteLine("fecGeneration, fecRepairs, harq, reorder, and gateway{allowedNetworks,clientNetworks,localAddresses,");
         writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient}.");
-        writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'. Generate a matching strict v3 config with 'tsubasa-sharp setup server'.");
+        writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'; streams is a required boolean. Generate a matching strict v4");
+        writer.WriteLine("config with 'tsubasa-sharp setup server' (streams defaults to on; use --streams off for raw-IP only).");
         writer.WriteLine("Fake-TCP requires Linux raw sockets with RST suppression (CAP_NET_RAW/CAP_NET_ADMIN) or Windows x64");
         writer.WriteLine("WinDivert as Administrator; unsupported hosts fail at bind with E_SERVE_LISTEN_FAILED. Its SYNs are");
         writer.WriteLine("admitted under the configured shared and named peer passwords, and the same keyring authorizes each");
-        writer.WriteLine("session. Auto serves UDP and fake-TCP on the same numeric port. IPv4/IPv6 wildcard listens bind both");
+        writer.WriteLine("session. Auto serves UDP and fake-TCP on the same numeric port. IPv4/IPv6 wildcard listens bind both families.");
         writer.WriteLine("");
         writer.WriteLine("The profile password is derived into the transport PSK with Argon2id. Outer FEC (fecRepairs > 0 with");
         writer.WriteLine("fecGeneration in 1..256), HARQ and reorder are applied by the latest transport; harq requires positive");
@@ -297,8 +303,8 @@ internal static class ServeCommand
         writer.WriteLine("");
         writer.WriteLine("--control ADDRESS serves a local management interface on a loopback endpoint (127.0.0.1:PORT,");
         writer.WriteLine("[::1]:PORT or localhost:PORT) or unix:PATH. GET /v1/users reports each configured client's live");
-        writer.WriteLine("sessions and raw-IP byte totals, GET /v1/flows lists open server-opened connections (empty for");
-        writer.WriteLine("this raw-IP gateway), GET /v1/status reports gateway counters and measured telemetry, and");
+        writer.WriteLine("sessions and raw-IP byte totals, GET /v1/flows lists the gateway flow book (the current gateway");
+        writer.WriteLine("does not register per-stream flow records), GET /v1/status reports gateway counters and measured telemetry, and");
         writer.WriteLine("POST /v1/reload re-reads the config file to apply password and peer changes live. Unchanged");
         writer.WriteLine("clients keep sessions and counters; changed or removed clients lose sessions. Other config");
         writer.WriteLine("settings require a restart. Responses never include passwords or derived keys, and the");

@@ -494,7 +494,7 @@ public sealed partial class CliServerProductTests
                 Assert.Equal(1, afterRemoval.RootElement.GetProperty("sessions").GetInt32());
             await AssertEchoRoundTripAsync(bob, bobV4, gatewayV4, "control-bob-after-reload", aliceTimeout.Token);
 
-            await File.WriteAllTextAsync(configPath, "{ \"schema\": \"tsubasa-sharp.server.config\", \"version\": 3, \"mode\": \"gateway\", \"leaked-secret-marker\": \"supersecretvalue\" }");
+            await File.WriteAllTextAsync(configPath, "{ \"schema\": \"tsubasa-sharp.server.config\", \"version\": 4, \"mode\": \"server\", \"streams\": true, \"leaked-secret-marker\": \"supersecretvalue\" }");
             using (HttpResponseMessage reload = await http.PostAsync("/v1/reload", content: null, cts.Token))
             {
                 Assert.Equal(HttpStatusCode.BadRequest, reload.StatusCode);
@@ -517,6 +517,16 @@ public sealed partial class CliServerProductTests
             using (JsonDocument afterFailedReload = await GetJsonAsync(http, "/v1/status", cts.Token))
                 Assert.Equal(1, afterFailedReload.RootElement.GetProperty("sessions").GetInt32());
             await AssertEchoRoundTripAsync(bob, bobV4, gatewayV4, "control-bob-still-valid", aliceTimeout.Token);
+            ServerConfigFile changedStreams = aliceRemoved with { Streams = !aliceRemoved.Streams };
+            await File.WriteAllTextAsync(configPath, changedStreams.Serialize());
+            using (HttpResponseMessage reload = await http.PostAsync("/v1/reload", content: null, cts.Token))
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, reload.StatusCode);
+                string body = await reload.Content.ReadAsStringAsync(cts.Token);
+                bodies.Add(body);
+                Assert.Contains("restart", body, StringComparison.Ordinal);
+                Assert.DoesNotContain(alicePassword, body, StringComparison.Ordinal);
+            }
 
             await File.WriteAllTextAsync(configPath, aliceRemoved.Serialize());
             await cts.CancelAsync();

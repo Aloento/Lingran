@@ -31,23 +31,23 @@ internal static class CommandLine
 
     public static void WriteGeneral(TextWriter writer)
     {
-        writer.WriteLine("tsubasa-sharp - Tsubasa v2 UDP tunnel and proxy tools");
+        writer.WriteLine("tsubasa-sharp - latest Tsubasa tunnel and proxy tools");
         writer.WriteLine("Usage:");
-        writer.WriteLine("  tsubasa-sharp relay --listen HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--pq off|auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
-        writer.WriteLine("  tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
-        writer.WriteLine("  tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
-        writer.WriteLine("  tsubasa-sharp http --listen HOST:PORT --server HOST:PORT --password PW [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
-        writer.WriteLine("  tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
-        writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--ipv6 [auto|off|require]] [--interface NAME] [--mtu N]");
-        writer.WriteLine("      [--journal PATH] [--wintun-dll PATH] [--address IP] [--ipv6-address IP] [--linux-dns-backend resolvectl|resolvconf]");
-        writer.WriteLine("      [--control] [--stop-on-stdin-eof] [--run-seconds N]");
+        writer.WriteLine("  tsubasa-sharp relay --listen HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
+        writer.WriteLine("  tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("  tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("  tsubasa-sharp http --listen HOST:PORT --server HOST:PORT --password PW [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("  tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--paths N] [--ipv6 [auto|off|require]]");
+        writer.WriteLine("      [--interface NAME] [--mtu N] [--journal PATH] [--wintun-dll PATH] [--address IP] [--ipv6-address IP]");
+        writer.WriteLine("      [--linux-dns-backend resolvectl|resolvconf] [--control] [--stop-on-stdin-eof] [--run-seconds N]");
         writer.WriteLine("  tsubasa-sharp version [--json]");
         writer.WriteLine("  tsubasa-sharp --version [--json]                 (same as version --json)");
         writer.WriteLine("  tsubasa-sharp doctor [--json] [--check] [--profile PATH] [--listen HOST:PORT] [--transport udp|tcp] [--recovery [--data-dir PATH]]");
         writer.WriteLine("  tsubasa-sharp status [--json] [--state-file PATH]");
         writer.WriteLine("  tsubasa-sharp profile <list|show|use|delete|import|export|create> [options]");
-        writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME]");
-        writer.WriteLine("      [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
+        writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME] [--transport udp|faketcp|auto] [--streams on|off]");
+        writer.WriteLine("      [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
         writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]");
         writer.WriteLine("  tsubasa-sharp share inspect (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share export  (--uri TEXT | --file PATH) [--json]");
@@ -65,13 +65,13 @@ internal static class CommandLine
         writer.WriteLine("status reports stopped/running/unknown from a service state file with explicit evidence sources.");
         writer.WriteLine("doctor exit codes: 0 all executed checks pass, 1 any executed check fails, 2 usage error;");
         writer.WriteLine("status returns 0 for any reported state (including unknown) and 2 for usage. See command --help for schemas.");
-        writer.WriteLine("setup server generates a strict v3 latest-only server config for the UDP raw-IP gateway with optional named peer keyring credentials; defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
+        writer.WriteLine("setup server generates a strict v4 latest-only unified server config: one listener and keyring serve the raw-IP Layer 3 gateway and the upstream stream relay (streams default on; --peer adds named credentials); defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
         writer.WriteLine("--listen *:PORT (dual-stack IPv4/IPv6), and the first usable non-loopback IPv4 host, else IPv6 host (fallback 127.0.0.1);");
-        writer.WriteLine("The config controls allowed client prefixes, client-to-client routing, local gateway addresses, DNS upstreams, IPv4/IPv6 forwarding and session admission limits.");
+        writer.WriteLine("The config controls allowed client prefixes, client-to-client routing, local gateway addresses, DNS upstreams, IPv4/IPv6 forwarding, upstream streams and session admission limits.");
         writer.WriteLine("text mode prints the secret share URI and terminal QR; --uri-file/--qr-png write secret files; JSON is always secret-free (shareUri=null, containsSecret=false);");
         writer.WriteLine("setup server performs no service install/start, and Windows services use 'serve --windows-service --config PATH';");
-        writer.WriteLine("serve runs the raw-IP Layer 3 gateway from that config over the latest UDP Transport and maintains a service state file consumed by status;");
-        writer.WriteLine("tun captures raw IPv4/IPv6 packets through the OS TUN adapter and transports them through the latest UDP Transport; --ipv6 auto activates IPv6 only after a gateway ICMPv6 reachability probe succeeds;");
+        writer.WriteLine("serve runs that unified server (raw-IP gateway plus upstream streams when configured) over the configured latest Transport carrier and maintains a service state file consumed by status;");
+        writer.WriteLine("tun captures raw IPv4/IPv6 packets through the OS TUN adapter and transports them through the latest UDP or fake-TCP Transport carriers; --ipv6 auto activates IPv6 only after a gateway ICMPv6 reachability probe succeeds;");
         writer.WriteLine("share inspect/export validates a share URI or file and prints only a secret-free description; share qr emits secret QR/PNG intentionally (never in JSON).");
         writer.WriteLine("profile manages saved client profiles in the shared GUI catalog; passwords remain environment-variable references. profile create uses the same recommended/upstream-compatible presets; run 'tsubasa-sharp profile --help' for commands, JSON schemas, and exit codes.");
         writer.WriteLine("setup/serve/share exit codes: 0 success, 1 operational/validation failure, 2 usage error. See each --help.");
@@ -91,7 +91,7 @@ internal static class CommandLine
         writer.WriteLine("SOCKS5 CONNECT and HTTP proxy clients; http binds an HTTP-only no-auth port by default (CONNECT, absolute-form HTTP/1.x, keep-alive, chunked bodies and Upgrade/101 passthrough).");
         writer.WriteLine("--protocol mixed|http|socks5 selects the accepted protocol on either command, relaying through that session.");
         writer.WriteLine("Target host names are resolved by the relay, never by the local proxy client. socks5 and http read carrier and lookName from a profile;");
-        writer.WriteLine("tun reads server, password environment reference and FEC/HARQ/reorder settings from a profile and ignores carrier, obfs and look fields.");
+        writer.WriteLine("tun reads server, password environment reference, FEC/HARQ/reorder and carrier settings from a profile; obfs and look profiles are not supported yet.");
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --listen HOST:PORT     Local UDP address to bind (both commands).");
@@ -103,83 +103,32 @@ internal static class CommandLine
         writer.WriteLine("  --control              (socks5 and http) Emit newline-delimited JSON ready/stats/health/stopped events on stdout; logs stay on stderr.");
         writer.WriteLine("  --system-proxy         (socks5 mixed and http) Apply this machine's manual system proxy to the bound listener once the listener and relay session are up; restore the original settings when the session exits.");
         writer.WriteLine("  --system-proxy-data-dir DIR  With --system-proxy: directory holding the restore ledger (default: the shared app-data directory).");
-        writer.WriteLine("  --basic                Disable continuous adaptive FEC/HARQ and send plain DATA/FRAG frames.");
-        writer.WriteLine("  --fec[=N]              Explicit fixed outer FEC with N repairs per generation (default N=1).");
-        writer.WriteLine("  --fec-repairs N        Fixed repairs per generation, 0..256; 0 disables FEC and adaptive protection.");
-        writer.WriteLine("  --fec-gen N            FEC sources per generation, 1..256 (default 16).");
-        writer.WriteLine("  --harq                 With fixed FEC, request missing symbols and answer NACKs; adaptive mode enables HARQ itself.");
-        writer.WriteLine("  --reorder[=DEPTH|Nms]  Enable receive reorder on the inner DATA/FRAG sequence (default off). DEPTH sets the ring depth; an Nms value sets the hold timer.");
-        writer.WriteLine("  --reorder-depth N      Enable reorder and set ring depth, 1..1048576 (rounded up to a power of two, minimum 8; default 256).");
-        writer.WriteLine("  --reorder-hold MS      Enable reorder and set the hold timer in milliseconds, 1..60000 (default 40; a trailing 'ms' is accepted).");
-        writer.WriteLine("  --reorder-late MS      Enable reorder and set the late-accept window in milliseconds, 0..600000 (default 1000; 0 drops late data).");
         writer.WriteLine("  --paths N              relay/socks5 clients: open N ordinary paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP; an automatic plain session's measured fake-TCP shadow carrier is additional.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
-        writer.WriteLine("  --obfs                 Enable upstream-compatible PSK outer obfuscation on every wire datagram (all commands).");
+        writer.WriteLine("  --obfs                 relay, socks5 and http: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    With --obfs: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
-        writer.WriteLine("  --carrier MODE         relay and socks5 only: udp, fake-tcp or auto (default). Plain auto starts on UDP and, where raw fake-TCP");
+        writer.WriteLine("  --carrier MODE         relay, socks5 and http only: udp, fake-tcp or auto (default). Plain auto starts on UDP and, where raw fake-TCP");
         writer.WriteLine("                         support is available, adds a fake-TCP carrier for measured switching/fallback; look and obfuscated auto sessions stay on UDP.");
         writer.WriteLine("                         Explicit fake-tcp selects the plain carrier, or with --look quic the TLS-record look over fake-TCP. Raw fake-TCP needs");
         writer.WriteLine("                         Linux raw sockets or Windows x64 WinDivert as Administrator.");
-        writer.WriteLine("  --pq MODE              client, server, relay and socks5: off (do not advertise CapPq), auto (default; advertise CapPq and");
-        writer.WriteLine("                         upgrade with the ML-KEM-768 0x0e exchange when both peers negotiate it) or require (fail the");
-        writer.WriteLine("                         handshake when the peer does not negotiate CapPq). No application data is sent under phase-0 keys.");
-        writer.WriteLine("  --look quic            relay and socks5 only: establish the relay session with the look handshake. UDP uses the");
+        writer.WriteLine("  --pq MODE              relay, socks5 and http: latest sessions always require CapPq with the ML-KEM-768 exchange;");
+        writer.WriteLine("                         auto (default) and require are accepted, while off is rejected because CapPq is mandatory.");
+        writer.WriteLine("  --look quic            relay, socks5 and http only: establish the relay session with the look handshake. UDP uses the");
         writer.WriteLine("                         QUIC look; explicit --carrier fake-tcp uses the TLS-record look over fake-TCP. Replaces --obfs and cannot be combined with it.");
-        writer.WriteLine("  --look-name NAME       socks5 (or a client profile): site name used as the SNI of the look ClientHello.");
+        writer.WriteLine("  --look-name NAME       socks5/http (or a local proxy profile): site name used as the SNI of the look ClientHello.");
         writer.WriteLine("  --look-site HOST:PORT  relay: real HTTP/3 site that datagrams without a look handshake of this relay are carried to.");
         writer.WriteLine("  --look-shape PATH      relay with --look quic: schemaVersion 1 calibration JSON whose first valid sample sets the server first-flight datagram sizes, packet classes and padding (default: two 1250-byte datagrams).");
         writer.WriteLine("  -h, --help             Show help; also works after a command name.");
         writer.WriteLine("");
         writer.WriteLine("Readiness and errors go to stderr. Stop with Ctrl+C.");
-        writer.WriteLine("By default the handshake advertises CapPq (capabilities=0x1) and both peers complete the ML-KEM-768 exchange before");
-        writer.WriteLine("application data is sent. --pq off advertises no capability (0x0); --pq require rejects peers without CapPq.");
-        writer.WriteLine("Client/server also enable continuous adaptive outer FEC and HARQ by default. Each");
-        writer.WriteLine("direction measures inbound loss on finalized FEC generations, and FieldFEC declarations");
-        writer.WriteLine("ask the peer for Wilson-bound repairs sized for the residual-loss target (1e-3).");
-        writer.WriteLine("A clean path rests and larger busy generations can widen; new loss stirs an immediate ask.");
-        writer.WriteLine("HARQ requests missing symbols after a peer declaration confirms support. Capabilities");
-        writer.WriteLine("stay at CapPq. --basic disables adaptive protection; fixed --fec/--fec-repairs overrides");
-        writer.WriteLine("adaptation and flushes each generation on the timer. Fixed --harq adds a NACK-driven");
-        writer.WriteLine("repair loop and retains recent sealed generations; it requires FEC. --reorder opts into");
-        writer.WriteLine("receive-side reordering with a hold timer and bounded late-accept window.");
-    }
-
-    public static void WriteClient(TextWriter writer)
-    {
-        writer.WriteLine("Usage: tsubasa-sharp client --listen HOST:PORT --server HOST:PORT [--password PW] [--fec[=N] | --fec-repairs N] [--fec-gen N] [--harq] [--reorder[=DEPTH|Nms]] [--pq off|auto|require]");
-        writer.WriteLine("");
-        writer.WriteLine("Binds --listen for local UDP app datagrams. Each app peer gets one UDP tunnel");
-        writer.WriteLine("session to --server, established with fresh handshake inits on retry");
-        writer.WriteLine("(250 ms doubling to 5 s). Replies are sent back to the originating app address.");
-        writer.WriteLine("With --paths N or --carry N, opens N connected UDP sockets to the server and runs the per-path report, keepalive and address-roaming lifecycle; --carry declares how many paths may carry traffic at once. Without either option the single-socket session is unchanged.");
-        writer.WriteLine("With --fec / --fec-repairs N, DATA/FRAG sources are wrapped in outer FECDATA");
-        writer.WriteLine("frames and repaired with FECREPAIR frames every --fec-gen sources or 20 ms.");
-        writer.WriteLine("With --harq (requires FEC), missing sources trigger authenticated NACKs and recently sealed generations are retained to answer peer NACKs with fresh repairs.");
-        writer.WriteLine("With --reorder, decrypted DATA/FRAG inner sequence numbers (never the wire frame counter) are reordered after FRAG reassembly and outer FEC recovery; hold gaps expire after --reorder-hold and late data is accepted for --reorder-late.");
-        writer.WriteLine("If --password is omitted, the TSUBASA_PASSWORD environment variable is used.");
-        writer.WriteLine("With --obfs, every wire datagram is AES-256-CTR wrapped with a 17-byte outer header.");
-        writer.WriteLine("With --pq auto (default) or require, CapPq is advertised and the ML-KEM-768 exchange runs before application data;");
-        writer.WriteLine("--pq off advertises no CapPq. --pq require aborts the session if the server does not negotiate CapPq.");
-    }
-
-    public static void WriteServer(TextWriter writer)
-    {
-        writer.WriteLine("Usage: tsubasa-sharp server --listen HOST:PORT --upstream HOST:PORT [--password PW] [--fec[=N] | --fec-repairs N] [--fec-gen N] [--harq] [--reorder[=DEPTH|Nms]] [--pq off|auto|require]");
-        writer.WriteLine("");
-        writer.WriteLine("Listens for v2 plain-UDP handshakes and encrypted data sessions on --listen.");
-        writer.WriteLine("Each session gets a UDP socket connected to --upstream; decrypted DATA/FRAG");
-        writer.WriteLine("datagrams go to that socket and replies are sealed back to the client.");
-        writer.WriteLine("With --fec / --fec-repairs N, DATA/FRAG sources are wrapped in outer FECDATA");
-        writer.WriteLine("frames and repaired with FECREPAIR frames every --fec-gen sources or 20 ms.");
-        writer.WriteLine("With --harq (requires FEC), missing sources trigger authenticated NACKs and recently sealed generations are retained to answer peer NACKs with fresh repairs.");
-        writer.WriteLine("With --reorder, decrypted DATA/FRAG inner sequence numbers (never the wire frame counter) are reordered after FRAG reassembly and outer FEC recovery; hold gaps expire after --reorder-hold and late data is accepted for --reorder-late.");
-        writer.WriteLine("If --password is omitted, the TSUBASA_PASSWORD environment variable is used.");
-        writer.WriteLine("With --obfs, every wire datagram is AES-256-CTR wrapped with a 17-byte outer header.");
+        writer.WriteLine("Latest transport sessions negotiate CapPq and Cap312. Proxy commands use the upstream stream layer;");
+        writer.WriteLine("tun uses the latest raw-IP lanes and the unified serve command hosts raw-IP plus upstream streams by default.");
+        writer.WriteLine("Raw-IP TUN and unified serve currently accept plain UDP and fake-TCP carriers; obfs and Look fronts are not wired yet.");
     }
 
     public static void WriteRelay(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq off|auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
+        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
         writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
@@ -209,8 +158,8 @@ internal static class CommandLine
 
     public static void WriteSocks5(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
-        writer.WriteLine("       tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
+        writer.WriteLine("Usage: tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("       tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen TCP as one mixed no-auth SOCKS5 + HTTP proxy port by default: the first byte 0x05");
         writer.WriteLine("selects SOCKS5 CONNECT; HTTP proxy clients can send absolute-form http:// requests or");
@@ -300,8 +249,8 @@ internal static class CommandLine
 
     public static void WriteHttp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp http --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
-        writer.WriteLine("       tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq off|auto|require]");
+        writer.WriteLine("Usage: tsubasa-sharp http --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("       tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("");
         writer.WriteLine("Binds a local ordinary HTTP proxy port (protocol http by default; profile default --listen 127.0.0.1:8080) and carries");
         writer.WriteLine("CONNECT tunnels and plain HTTP/1.x absolute-form requests through an authenticated relay stream.");

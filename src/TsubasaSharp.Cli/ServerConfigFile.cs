@@ -14,13 +14,13 @@ using TsubasaSharp.Tun.Runtime;
 
 namespace TsubasaSharp.Cli;
 
-/// <summary>Strict latest-only server configuration shared by setup and serve. Instances contain a password: never log them.</summary>
+/// <summary>Strict latest-only unified server configuration shared by setup and serve. Instances contain credentials: never log them.</summary>
 internal sealed record ServerConfigFile
 {
     public const string Schema = "tsubasa-sharp.server.config";
-    public const int Version = 3;
+    public const int Version = 4;
     public const int MaxBytes = 64 * 1024;
-    public const string GatewayMode = "gateway";
+    public const string ServerMode = "server";
     public const string DefaultTransportText = "udp";
 
     public required string Name { get; init; }
@@ -30,6 +30,8 @@ internal sealed record ServerConfigFile
     public required IReadOnlyList<ServerPeerConfigFile> Peers { get; init; }
     /// <summary>Canonical carrier policy: udp, faketcp (fake-TCP listener only), or auto (UDP and fake-TCP on one port).</summary>
     public required string TransportText { get; init; }
+    /// <summary>Whether the same transport also serves upstream reliable streams and stream datagrams.</summary>
+    public required bool Streams { get; init; }
     public required string AdvertiseHost { get; init; }
     public required int AdvertisePort { get; init; }
     public required IPAddress ListenAddress { get; init; }
@@ -56,11 +58,13 @@ internal sealed record ServerConfigFile
         bool harq = true,
         bool reorder = true,
         IReadOnlyList<ServerPeerConfigFile>? peers = null,
-        string transport = DefaultTransportText)
+        string transport = DefaultTransportText,
+        bool streams = true)
     {
         var config = new ServerConfigFile
         {
             TransportText = transport,
+            Streams = streams,
             Name = name,
             Password = password,
             AdvertiseHost = advertiseHost,
@@ -133,6 +137,9 @@ internal sealed record ServerConfigFile
         MaxSessions = Gateway.MaxSessions,
         IPv6Enabled = Gateway.EnableIpv6,
         MaxDeclaredPrefixesPerClient = Gateway.MaxDeclaredPrefixesPerClient,
+        StreamLaneEnabled = Streams,
+        StreamDatagramEnabled = Streams,
+        StreamCap310Enabled = Streams,
         UdpListenerEnabled = CarrierMode != CarrierSelectionMode.FakeTcp,
     };
 
@@ -255,8 +262,9 @@ internal sealed record ServerConfigFile
             writer.WriteStartObject();
             writer.WriteString("schema", Schema);
             writer.WriteNumber("version", Version);
-            writer.WriteString("mode", GatewayMode);
+            writer.WriteString("mode", ServerMode);
             writer.WriteString("transport", TransportText);
+            writer.WriteBoolean("streams", Streams);
             writer.WritePropertyName("listen");
             writer.WriteStartObject();
             writer.WriteString("host", ListenAddress.ToString());
@@ -351,19 +359,20 @@ internal sealed record ServerConfigFile
     {
         string[] properties =
         [
-            "schema", "version", "mode", "transport", "listen", "advertise", "name", "password", "peers",
+            "schema", "version", "mode", "transport", "streams", "listen", "advertise", "name", "password", "peers",
             "fecGeneration", "fecRepairs", "harq", "reorder", "gateway",
         ];
         Dictionary<string, JsonElement> values = ReadObject(root, properties, "server config");
         if (RequireString(values, "schema", "schema") != Schema)
             throw Invalid("server config schema must be '" + Schema + "'.");
         if (RequireInt(values, "version", "version") != Version)
-            throw Invalid("server config version must be 3.");
-        if (RequireString(values, "mode", "mode") != GatewayMode)
-            throw Invalid("server config mode must be 'gateway'.");
+            throw Invalid("server config version must be 4.");
+        if (RequireString(values, "mode", "mode") != ServerMode)
+            throw Invalid("server config mode must be 'server'.");
         string transport = RequireString(values, "transport", "transport");
         if (transport is not ("udp" or "faketcp" or "auto"))
             throw Invalid("server config transport must be 'udp', 'faketcp', or 'auto'.");
+        bool streams = RequireBool(values, "streams", "streams");
 
         string[] endpointProperties = ["host", "port"];
         Dictionary<string, JsonElement> listenValues = ReadObject(values["listen"], endpointProperties, "listen");
@@ -387,7 +396,7 @@ internal sealed record ServerConfigFile
         bool reorder = RequireBool(values, "reorder", "reorder");
         ServerGatewayConfigFile gateway = ParseGateway(values["gateway"]);
         return Create(name, password, advertiseHost, advertisePort, new IPEndPoint(listenAddress, listenPort),
-            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport);
+            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams);
     }
 
     private static ServerPeerConfigFile[] ParsePeers(JsonElement element)
@@ -510,7 +519,7 @@ internal sealed record ServerConfigFile
     private static CliOperationException Invalid(string message) => new("E_SERVER_CONFIG_INVALID", message);
 }
 
-/// <summary>One named latest v2 credential in the server keyring and the client prefixes bound to it.</summary>
+/// <summary>One named latest Transport credential in the server keyring and the client prefixes bound to it.</summary>
 internal sealed record ServerPeerConfigFile
 {
     public required string Name { get; init; }
