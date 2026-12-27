@@ -166,8 +166,8 @@ internal static class TunCommand
         writer.WriteLine("--metrics ADDRESS serves telemetry once the tunnel is running on a loopback HTTP endpoint");
         writer.WriteLine("(127.0.0.1:PORT, [::1]:PORT or localhost:PORT) or unix:PATH: measured JSON at /, Prometheus");
         writer.WriteLine("text at /metrics, liveness at /healthz and readiness at /readyz. The bound address is logged");
-        writer.WriteLine("on stderr. --report DURATION prints a path scorecard every interval (for example 30s or 5m;");
-        writer.WriteLine("0 disables it). With --control the scorecard goes to stderr so stdout stays JSONL.");
+        writer.WriteLine("on stderr. --report DURATION prints a link report every interval (for example 30s or 5m;");
+        writer.WriteLine("0 disables it). With --control the report goes to stderr so stdout stays JSONL.");
         writer.WriteLine("Errors: E_TUN_OPTIONS_INVALID, E_TUN_SERVER_ADDRESS, E_TUN_CONNECT_FAILED,");
         writer.WriteLine("E_TUN_IPV6_UNAVAILABLE, E_TUN_RUN_FAILED, E_TUN_METRICS_FAILED, E_TUN_STOP_FAILED, E_TUN_RESTORE_PENDING.");
         writer.WriteLine("Exit codes: 0 stopped cleanly, 1 operation failed, 2 usage error.");

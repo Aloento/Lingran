@@ -6,7 +6,7 @@ using TsubasaSharp.TunnelHost;
 namespace TsubasaSharp.Cli;
 
 /// <summary>
-/// Projects the live latest raw-IP client onto the upstream telemetry and scorecard vocabulary.
+/// Projects the live raw-IP client into the telemetry values used by the link report.
 /// Every value comes from a transport measurement or tunnel counter that exists in this build;
 /// quantities the transport does not measure (bottleneck rate, drop window, RTT variation, queue,
 /// inbound loss and a peer-sent datagram count) stay zero instead of being estimated.
@@ -98,7 +98,7 @@ internal sealed class TunObservability
         return HealthReport.Healthy;
     }
 
-    /// <summary>Takes one scorecard sample from the current counters and per-path measurements.</summary>
+    /// <summary>Takes one link-report sample from the current counters and per-path measurements.</summary>
     public ReportSample Sample(DateTimeOffset at)
     {
         IReadOnlyList<TransportPathStatistics> paths = _client.PathStatistics;
@@ -175,18 +175,18 @@ internal sealed class TunObservability
 }
 
 /// <summary>
-/// Emits the upstream-style path scorecard on a fixed interval while sampling once a second
-/// (twice per interval for sub-second periods), then renders the final partial scorecard when
-/// the run stops. Each interval starts a fresh scorecard, as the upstream relay watcher does.
+/// Emits a path link report on a fixed interval while sampling once a second (twice per
+/// interval for sub-second periods), then renders the final partial report when the run stops.
+/// Each interval starts a fresh report card.
 /// </summary>
 internal static class TunScorecardRunner
 {
-    /// <summary>Scorecard sampling period for a report interval.</summary>
+    /// <summary>Sampling period used inside a report interval.</summary>
     public static TimeSpan Cadence(TimeSpan interval) => interval < TimeSpan.FromSeconds(1)
         ? TimeSpan.FromMilliseconds(Math.Max(25, interval.TotalMilliseconds / 2))
         : TimeSpan.FromSeconds(1);
 
-    /// <summary>Runs the report loop until cancellation and always emits the final scorecard.</summary>
+    /// <summary>Runs the report loop until cancellation and always emits the final report.</summary>
     public static async Task RunAsync(Func<DateTimeOffset, ReportSample> observe, TimeSpan interval,
         TextWriter output, CancellationToken cancellationToken)
     {

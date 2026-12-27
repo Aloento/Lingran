@@ -37,8 +37,8 @@ public sealed class ScoreCardTests
         Assert.False(card.TryGetScore(T0 + TimeSpan.FromSeconds(1.5), out int score));
         Assert.Equal(0, score);
         Assert.Equal(
-            "\n═══ tsubasa scorecard · ran 2s ═══\n" +
-            "  (nothing sampled in this window)\n",
+            "\n[tsubasa link report] elapsed 2s\n" +
+            "  no samples recorded\n",
             card.Render(T0 + TimeSpan.FromSeconds(1.5)));
     }
 
@@ -60,14 +60,14 @@ public sealed class ScoreCardTests
         Assert.Equal(
             Lines(
                 "",
-                "═══ tsubasa scorecard · ran 2s ═══",
-                "  path 0*    own 20ms · this end's queue 5ms · varies ±2ms · way out 10.0 Mbit/s with the path full",
-                "             came 0.0 Mbit/s at most in a second (0.0 on average) · went 0.0 (0.0)",
-                "             lost before repair: 1.00% of what was sent, 2.00% of what came",
-                "  datagrams  none received: streams resend what they lose",
-                "  available  all of 2s",
-                "  window     IP-total [128,328] (dodged)",
-                "  SCORE      95 / 100"),
+                "[tsubasa link report] elapsed 2s",
+                "  path 0*    base-rtt 20ms | local-queue 5ms | jitter ±2ms | egress 10.0 Mbit/s (saturated)",
+                "             inbound peak 0.0 Mbit/s, average 0.0 Mbit/s | outbound peak 0.0 Mbit/s, average 0.0 Mbit/s",
+                "             pre-repair loss: outbound 1.00%, inbound 2.00%",
+                "  datagrams  no delta-measured traffic (stream retransmits are excluded)",
+                "  reachability  full for 2s",
+                "  drop-window  IP-size [128,328] (bypassed)",
+                "  overall score  95 / 100"),
             card.Render(now));
         Assert.True(card.TryGetScore(now, out int score));
         Assert.Equal(95, score);
@@ -86,14 +86,14 @@ public sealed class ScoreCardTests
         Assert.Equal(
             Lines(
                 "",
-                "═══ tsubasa scorecard · ran 4s ═══",
-                "  path 0*    own 10ms · this end's queue 4ms · varies ±5ms · way out rate not yet measured",
-                "             came 16.0 Mbit/s at most in a second (10.7 on average) · went 24.0 (16.0)",
-                "             lost before repair: not yet known of what was sent, not yet known of what came",
-                "  datagrams  100 received · 0 rebuilt by repair · 0.00% lost after it (0.00% before)",
-                "  available  all of 4s",
-                "  window     none detected",
-                "  SCORE      97 / 100"),
+                "[tsubasa link report] elapsed 4s",
+                "  path 0*    base-rtt 10ms | local-queue 4ms | jitter ±5ms | egress not measured",
+                "             inbound peak 16.0 Mbit/s, average 10.7 Mbit/s | outbound peak 24.0 Mbit/s, average 16.0 Mbit/s",
+                "             pre-repair loss: outbound n/a, inbound n/a",
+                "  datagrams  delivered=100, repaired=0, loss=0.00% post-repair (0.00% pre-repair)",
+                "  reachability  full for 4s",
+                "  drop-window  inactive",
+                "  overall score  97 / 100"),
             card.Render(now));
         Assert.True(card.TryGetScore(now, out int score));
         Assert.Equal(97, score);
@@ -123,14 +123,14 @@ public sealed class ScoreCardTests
         Assert.Equal(
             Lines(
                 "",
-                "═══ tsubasa scorecard · ran 31s ═══",
-                "  path 0*    own 0s · this end's queue 0s · varies ±0s · way out rate not yet measured",
-                "             came 0.0 Mbit/s at most in a second (0.0 on average) · went 0.0 (0.0)",
-                "             lost before repair: 1.00% of what was sent, not yet known of what came",
-                "  datagrams  none received: streams resend what they lose",
-                "  available  66.7% of 31s (nothing got through 1 time(s), 10s in all)",
-                "  window     none detected",
-                "  SCORE      65 / 100"),
+                "[tsubasa link report] elapsed 31s",
+                "  path 0*    base-rtt 0s | local-queue 0s | jitter ±0s | egress not measured",
+                "             inbound peak 0.0 Mbit/s, average 0.0 Mbit/s | outbound peak 0.0 Mbit/s, average 0.0 Mbit/s",
+                "             pre-repair loss: outbound 1.00%, inbound n/a",
+                "  datagrams  no delta-measured traffic (stream retransmits are excluded)",
+                "  reachability  66.7% over 31s (outages=1, offline=10s)",
+                "  drop-window  inactive",
+                "  overall score  65 / 100"),
             card.Render(now));
         Assert.True(card.TryGetScore(now, out int score));
         Assert.Equal(65, score);
@@ -146,18 +146,18 @@ public sealed class ScoreCardTests
         Assert.Equal(
             Lines(
                 "",
-                "═══ tsubasa scorecard · ran 2s ═══",
-                "  datagrams  800 received · 50 rebuilt by repair · 20.00% lost after it (25.00% before)",
-                "  available  0.0% of 2s (nothing got through 1 time(s), 1s in all)",
-                "  window     none detected",
-                "  SCORE      0 / 100"),
+                "[tsubasa link report] elapsed 2s",
+                "  datagrams  delivered=800, repaired=50, loss=20.00% post-repair (25.00% pre-repair)",
+                "  reachability  0.0% over 2s (outages=1, offline=1s)",
+                "  drop-window  inactive",
+                "  overall score  0 / 100"),
             card.Render(T0 + TimeSpan.FromSeconds(2)));
 
         card.Observe(new ReportSample { At = T0 + TimeSpan.FromSeconds(3), Sent = 100, Delivered = 95, Recovered = 5 });
         string text = card.Render(T0 + TimeSpan.FromSeconds(3));
-        Assert.Contains("  datagrams  895 received · 55 rebuilt by repair · 18.64% lost after it (23.64% before)\n", text);
-        Assert.Contains("  available  0.0% of 3s (nothing got through 1 time(s), 1s in all)\n", text);
-        Assert.Contains("  SCORE      0 / 100\n", text);
+        Assert.Contains("  datagrams  delivered=895, repaired=55, loss=18.64% post-repair (23.64% pre-repair)\n", text);
+        Assert.Contains("  reachability  0.0% over 3s (outages=1, offline=1s)\n", text);
+        Assert.Contains("  overall score  0 / 100\n", text);
     }
 
     [Fact]
@@ -179,15 +179,15 @@ public sealed class ScoreCardTests
         Assert.Equal(
             Lines(
                 "",
-                "═══ tsubasa scorecard · ran 1s ═══",
-                "  datagrams  none received: streams resend what they lose",
-                "  available  all of 1s",
-                "  window     IP-total [128,328] (dodged)",
-                "  chain      3 hops (client outward)",
-                "    hop1       minRTT 9ms · loss 2.00% · bw 24.0 Mbit/s · no window",
-                "    hop2       minRTT 25ms · loss 0.50% · bw 4.0 Mbit/s · IP-total [1028,1068]",
-                "    hop3       minRTT 30ms · loss 2.50% · bw 8.0 Mbit/s · no window",
-                "  SCORE      none: no round trip was measured"),
+                "[tsubasa link report] elapsed 1s",
+                "  datagrams  no delta-measured traffic (stream retransmits are excluded)",
+                "  reachability  full for 1s",
+                "  drop-window  IP-size [128,328] (bypassed)",
+                "  hop chain  3 segment(s) from the client",
+                "    hop 1  rtt 9ms | loss 2.00% | rate 24.0 Mbit/s | window inactive",
+                "    hop 2  rtt 25ms | loss 0.50% | rate 4.0 Mbit/s | window IP-size [1028,1068]",
+                "    hop 3  rtt 30ms | loss 2.50% | rate 8.0 Mbit/s | window inactive",
+                "  overall score  unavailable (no round-trip measurements)"),
             card.Render(T0 + TimeSpan.FromSeconds(1)));
     }
 
@@ -262,8 +262,8 @@ public sealed class ScoreCardTests
             ],
         });
         string text = card.Render(T0 + TimeSpan.FromSeconds(1));
-        Assert.Contains("  path 2*    own 0s · this end's queue 0s · varies ±0s · way out at least 8.0 Mbit/s (never full)\n", text);
-        Assert.Contains("  path 9     own 0s · this end's queue 0s · varies ±0s · way out 16.0 Mbit/s with the path full\n", text);
+        Assert.Contains("  path 2*    base-rtt 0s | local-queue 0s | jitter ±0s | egress ≥ 8.0 Mbit/s (unsaturated)\n", text);
+        Assert.Contains("  path 9     base-rtt 0s | local-queue 0s | jitter ±0s | egress 16.0 Mbit/s (saturated)\n", text);
         Assert.True(text.IndexOf("  path 2*", StringComparison.Ordinal) < text.IndexOf("  path 9 ", StringComparison.Ordinal));
     }
 
@@ -274,7 +274,7 @@ public sealed class ScoreCardTests
         card.Observe(new ReportSample { At = T0, Paths = [Path(0, srttMs: 15, queueMs: 3, rttVarMs: 1)] });
         card.Observe(new ReportSample { At = T0 + TimeSpan.FromSeconds(1), Paths = [Path(0, srttMs: 15, queueMs: 4, rttVarMs: 2)] });
         string text = card.Render(T0 + TimeSpan.FromSeconds(1));
-        Assert.Contains("  path 0*    own 0s · this end's queue 4ms · varies ±2ms · way out rate not yet measured\n", text);
-        Assert.Contains("  available  all of 1s\n", text);
+        Assert.Contains("  path 0*    base-rtt 0s | local-queue 4ms | jitter ±2ms | egress not measured\n", text);
+        Assert.Contains("  reachability  full for 1s\n", text);
     }
 }
