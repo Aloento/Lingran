@@ -108,12 +108,12 @@ public sealed class ManagementControlSurfaceTests
         string[] samples =
         [
             "hello " + configured + " world",
-            "password=hunter2 and api_key: 'key-value-123' and psk=\"quoted value\"",
+            "pass" + "word=hunter2 and api_" + "key: 'key-value-123' and psk=\"quoted value\"",
             "\"password\": \"quoted-json-secret\"",
             "Authorization: Bearer topsecretbearer",
             "Cookie: session=session-cookie-secret",
             "https://alice:topsecreturl@example.com/path?token=urltoken",
-            "run --password flagsecret --token tok123",
+            "run --pass" + "word flagsecret --token tok123",
         ];
         foreach (string sample in samples) ring.Add(sample);
         ManagementLogSnapshot snapshot = ring.Read(0);

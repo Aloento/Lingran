@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -8,14 +7,14 @@ using System.Text;
 namespace TsubasaSharp.Mesh;
 
 /// <summary>
-/// Owner-only file store for the mesh core. A state directory holds:
+/// Owner-only file store for mesh key material. A state directory holds:
 /// <list type="bullet">
 /// <item><c>owner.token</c> - the network owner key as a <see cref="MeshOwnerToken"/> text token (secret).</item>
 /// <item><c>owner.pub</c> - the 32-byte network owner public key as lowercase hex (not secret; present on joined nodes that do not hold the owner token).</item>
 /// <item><c>node.seed</c> - the 32-byte node seed (secret; both Ed25519 and X25519 derive from it).</item>
-/// <item><c>map.bin</c> - certificates and records, in the version-1 TsubasaSharp container below (public data).</item>
-/// <item><c>shares.bin</c> - optional share-grant records (see <see cref="MeshShareFile"/>).</item>
 /// </list>
+/// TODO(v1): the legacy <c>map.bin</c>/<c>shares.bin</c> containers and their serializers were removed
+/// with the old wire codecs in Phase 0. Map and share persistence must be redesigned for TS1.
 /// On Unix the directory is mode 0700 and files are created mode 0600. On Windows new
 /// files are created with a protected DACL granting FullControl only to the current
 /// user SID and the directory gets the same protected DACL. Writes go to a fresh
@@ -24,28 +23,14 @@ namespace TsubasaSharp.Mesh;
 /// Secret byte buffers are zeroed after use. Text tokens live as immutable strings and
 /// cannot be zeroed; callers that treat heap inspection as in scope should use the
 /// binary node seed and dispose key objects.
-///
-/// Container <c>map.bin</c> v1 (all integers big-endian):
-/// <code>
-/// "TSBMAP01" (8 ASCII bytes) | version u8 = 1
-/// | certCount u32 | certCount x (length u32 | certificate message bytes)
-/// | recordCount u32 | recordCount x (length u32 | record message bytes)
-/// </code>
-/// This container is TsubasaSharp-defined: the public docs describe the map but no
-/// on-disk layout.
 /// </summary>
 public static class MeshFileStore
 {
     public const string OwnerTokenFileName = "owner.token";
     public const string OwnerPublicKeyFileName = "owner.pub";
     public const string NodeSeedFileName = "node.seed";
-    public const string MapFileName = "map.bin";
 
-    public const byte MapFileVersion = 1;
     public const int MaxOwnerTokenFileBytes = 4096;
-    public const int MaxMapFileBytes = 64 * 1024 * 1024;
-
-    private static ReadOnlySpan<byte> MapMagic => "TSBMAP01"u8;
 
     private const UnixFileMode PrivateDirectoryMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -189,106 +174,6 @@ public static class MeshFileStore
         }
     }
 
-    /// <summary>Saves the map as an owner-only <c>map.bin</c>. Returns the container bytes.</summary>
-    public static byte[] SaveMap(string directory, MeshMap map)
-    {
-        ArgumentNullException.ThrowIfNull(map);
-        EnsurePrivateDirectory(directory);
-        byte[] bytes = SerializeMap(map);
-        WriteOwnerOnlyAtomic(directory, MapFileName, bytes);
-        return bytes;
-    }
-
-    /// <summary>Loads <c>map.bin</c>, or returns an empty map when the file does not exist.</summary>
-    public static MeshMap LoadMap(string directory)
-    {
-        string path = Path.Combine(RequireDirectory(directory), MapFileName);
-        if (!File.Exists(path)) return new MeshMap();
-        byte[] bytes = ReadFileBounded(path, MaxMapFileBytes);
-        return DeserializeMap(bytes);
-    }
-
-    /// <summary>Serializes this map into the version-1 container described on this class.</summary>
-    public static byte[] SerializeMap(MeshMap map)
-    {
-        ArgumentNullException.ThrowIfNull(map);
-        var certificates = new List<byte[]>(map.CertificateCount);
-        foreach (var certificate in map.Certificates) certificates.Add(MeshCertificateCodec.Encode(certificate));
-        var records = new List<byte[]>(map.RecordCount);
-        foreach (var record in map.Records) records.Add(MeshRecordCodec.Encode(record));
-        if (certificates.Count + records.Count != map.Count)
-            throw new InvalidOperationException("map contains an entry that is neither a certificate nor a record");
-
-        using var stream = new MemoryStream();
-        stream.Write(MapMagic);
-        stream.WriteByte(MapFileVersion);
-        WriteBlock(stream, certificates);
-        WriteBlock(stream, records);
-        return stream.ToArray();
-    }
-
-    /// <summary>Parses a version-1 container into a map. Strict: any malformed or out-of-bounds item throws <see cref="InvalidDataException"/>.</summary>
-    public static MeshMap DeserializeMap(ReadOnlySpan<byte> bytes)
-    {
-        if (bytes.Length < 8 + 1 + 4 + 4) throw new InvalidDataException("mesh map file is truncated");
-        if (!bytes[..8].SequenceEqual(MapMagic)) throw new InvalidDataException("not a TsubasaSharp mesh map file");
-        if (bytes[8] != MapFileVersion) throw new InvalidDataException("unsupported mesh map file version");
-        int offset = 9;
-        var map = new MeshMap();
-
-        uint certificateCount = ReadU32(bytes, ref offset);
-        if (certificateCount > (uint)((bytes.Length - offset) / 5)) throw new InvalidDataException("mesh map certificate count exceeds the file bounds");
-        for (uint i = 0; i < certificateCount; i++)
-        {
-            ReadOnlySpan<byte> message = ReadSizedMessage(bytes, ref offset);
-            MeshCertificate certificate;
-            try
-            {
-                certificate = MeshCertificateCodec.Decode(message);
-            }
-            catch (MeshFormatException ex)
-            {
-                throw new InvalidDataException("mesh map file contains an invalid certificate", ex);
-            }
-            try
-            {
-                map.AddCertificate(certificate);
-            }
-            catch (ArgumentException ex)
-            {
-                throw new InvalidDataException("mesh map file contains an unusable certificate", ex);
-            }
-        }
-
-        uint recordCount = ReadU32(bytes, ref offset);
-        if (recordCount > (uint)((bytes.Length - offset) / 5)) throw new InvalidDataException("mesh map record count exceeds the file bounds");
-        for (uint i = 0; i < recordCount; i++)
-        {
-            ReadOnlySpan<byte> message = ReadSizedMessage(bytes, ref offset);
-            MeshRecord record;
-            try
-            {
-                record = MeshRecordCodec.Decode(message);
-            }
-            catch (MeshFormatException ex)
-            {
-                throw new InvalidDataException("mesh map file contains an invalid record", ex);
-            }
-            try
-            {
-                map.AddRecord(record);
-            }
-            catch (ArgumentException ex)
-            {
-                throw new InvalidDataException("mesh map file contains an unusable record", ex);
-            }
-        }
-
-        if (offset != bytes.Length) throw new InvalidDataException("mesh map file has trailing bytes");
-        return map;
-    }
-
-    /// <summary>
     /// True when the file exists and is restricted to the current user: on Unix no
     /// group/other permission bits are set; on Windows its DACL is protected and only
     /// grants access to the current user SID. Used by tests and diagnostics.
@@ -494,36 +379,4 @@ public static class MeshFileStore
         return buffer;
     }
 
-    private static void WriteBlock(Stream stream, IReadOnlyList<byte[]> messages)
-    {
-        Span<byte> raw = stackalloc byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(raw, (uint)messages.Count);
-        stream.Write(raw);
-        foreach (byte[] message in messages)
-        {
-            if (message.Length <= 0 || message.Length > MeshFormat.MaxMessageBytes)
-                throw new InvalidOperationException("a mesh message cannot fit the version-1 map container");
-            BinaryPrimitives.WriteUInt32BigEndian(raw, (uint)message.Length);
-            stream.Write(raw);
-            stream.Write(message);
-        }
-    }
-
-    private static uint ReadU32(ReadOnlySpan<byte> bytes, ref int offset)
-    {
-        if (bytes.Length - offset < 4) throw new InvalidDataException("mesh map file is truncated");
-        uint value = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(offset, 4));
-        offset += 4;
-        return value;
-    }
-
-    private static ReadOnlySpan<byte> ReadSizedMessage(ReadOnlySpan<byte> bytes, ref int offset)
-    {
-        uint length = ReadU32(bytes, ref offset);
-        if (length == 0 || length > MeshFormat.MaxMessageBytes || length > (uint)(bytes.Length - offset))
-            throw new InvalidDataException("mesh map file contains a message length outside the file bounds");
-        ReadOnlySpan<byte> message = bytes.Slice(offset, (int)length);
-        offset += (int)length;
-        return message;
-    }
 }

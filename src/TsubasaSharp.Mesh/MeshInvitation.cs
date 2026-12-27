@@ -15,10 +15,11 @@ public sealed record MeshInvitationNode
 }
 
 /// <summary>
-/// A mesh invitation line: owner public key, one-machine secret, the rank of the
-/// bit-14 certificate and a few reachable nodes. The public docs define these fields
-/// but no text envelope; `tsubasa-join:` + base64url(version | fields) is the
-/// TsubasaSharp v1 envelope behind <see cref="MeshFormat.InvitationLineVersion"/>.
+/// A mesh invitation: owner public key, one-machine secret, the rank of the invitation
+/// certificate and a few reachable nodes.
+/// TODO(v1): the legacy invitation text-line encoding was removed in Phase 0. Certificate
+/// signing/verification and the bearer invitation envelope must be redesigned for TS1
+/// before this model is built again.
 /// </summary>
 public sealed record MeshInvitation
 {
@@ -137,114 +138,6 @@ public sealed record MeshInvitation
             Allow = allow ?? [],
         };
         return MeshCertificateCodec.SignWithNode(unsigned, invitationIdentity, RequireOwnerKey());
-    }
-
-    /// <summary>Serializes the line `tsubasa-join:` + base64url(version | payload).</summary>
-    public string EncodeLine()
-    {
-        var writer = new MeshWriter(80);
-        writer.U8(MeshFormat.InvitationLineVersion);
-        WriteFields(ref writer, this);
-        byte[] payload = writer.ToArray();
-        try
-        {
-            return MeshTokenText.Encode(MeshFormat.JoinTokenPrefix, payload);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(payload);
-        }
-    }
-
-    public static MeshInvitation ParseLine(string line)
-    {
-        byte[] payload = MeshTokenText.Decode(line, MeshFormat.JoinTokenPrefix);
-        try
-        {
-            var reader = new MeshReader(payload);
-            if (reader.U8() != MeshFormat.InvitationLineVersion)
-                throw new FormatException("unsupported invitation line version");
-            MeshInvitation invitation = ReadFields(ref reader);
-            if (!reader.AtEnd) throw new FormatException("invitation line has trailing bytes");
-            return invitation;
-        }
-        catch (MeshFormatException ex)
-        {
-            throw new FormatException("invalid invitation line: " + ex.Message, ex);
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(payload);
-        }
-    }
-
-    public static bool TryParseLine(string line, out MeshInvitation? invitation)
-    {
-        try
-        {
-            invitation = ParseLine(line);
-            return true;
-        }
-        catch (FormatException)
-        {
-            invitation = null;
-            return false;
-        }
-    }
-
-    private static void WriteFields(ref MeshWriter writer, MeshInvitation invitation)
-    {
-        byte[] owner = invitation.OwnerPublicKey ?? [];
-        byte[] secret = invitation.Secret ?? [];
-        if (owner.Length != MeshFormat.KeySize) throw new ArgumentException("an invitation owner public key is 32 bytes");
-        if (secret.Length != MeshFormat.SecretSize) throw new ArgumentException("an invitation secret is 16 bytes");
-        var nodes = invitation.Nodes ?? [];
-        if (nodes.Count > MeshFormat.MaxCollectionCount) throw new ArgumentException("an invitation lists at most 255 nodes");
-        writer.Bytes(owner);
-        writer.Bytes(secret);
-        writer.U32(invitation.Rank);
-        writer.U8((byte)nodes.Count);
-        foreach (var node in nodes)
-        {
-            if (node is null) throw new ArgumentException("an invitation node entry is null");
-            if (node.X25519PublicKey is null || node.X25519PublicKey.Length != MeshFormat.KeySize)
-                throw new ArgumentException("an invitation node X25519 key is 32 bytes");
-            var address = node.Address ?? MeshAddress.Empty;
-            if (address.Length != 0 && address.Length != MeshFormat.AddressV4Size && address.Length != MeshFormat.AddressV6Size)
-                throw new ArgumentException("an invitation node address is 0, 4 or 16 bytes");
-            if (address.Length == 0 && node.Port != 0)
-                throw new ArgumentException("an empty invitation address must have port 0");
-            writer.WriteNodeId(node.Node);
-            writer.Bytes(node.X25519PublicKey);
-            writer.WriteAddress(address.Span);
-            writer.U16(node.Port);
-        }
-    }
-
-    private static MeshInvitation ReadFields(ref MeshReader reader)
-    {
-        byte[] owner = reader.Bytes(MeshFormat.KeySize).ToArray();
-        byte[] secret = reader.Bytes(MeshFormat.SecretSize).ToArray();
-        uint rank = reader.U32();
-        int count = reader.U8();
-        var nodes = new List<MeshInvitationNode>(count);
-        for (int i = 0; i < count; i++)
-        {
-            NodeId node = reader.ReadNodeId();
-            byte[] x25519 = reader.Bytes(MeshFormat.KeySize).ToArray();
-            byte[] rawAddress = reader.ReadAddressBytes(allowEmpty: true);
-            ushort port = reader.U16();
-            if (rawAddress.Length == 0 && port != 0)
-                throw new MeshFormatException("an empty invitation address must have port 0");
-            nodes.Add(new MeshInvitationNode
-            {
-                Node = node,
-                X25519PublicKey = x25519,
-                Address = rawAddress.Length == 0 ? MeshAddress.Empty : new MeshAddress(rawAddress),
-                Port = port,
-            });
-        }
-        return new MeshInvitation { OwnerPublicKey = owner, Secret = secret, Rank = rank, Nodes = nodes };
     }
 
     private byte[] RequireSecret()

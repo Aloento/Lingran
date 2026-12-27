@@ -24,36 +24,6 @@ public static class MeshReducer
         return ReduceCore(ownerPublicKey.ToArray(), certificates, records, nowSeconds);
     }
 
-    /// <summary>Decodes raw certificate and record messages, skipping malformed ones, then reduces.</summary>
-    public static MeshReducerResult ReduceMessages(
-        ReadOnlySpan<byte> ownerPublicKey,
-        IEnumerable<byte[]>? certificateMessages,
-        IEnumerable<byte[]>? recordMessages,
-        long nowSeconds)
-    {
-        var certificates = new List<MeshCertificate>();
-        if (certificateMessages is not null)
-        {
-            foreach (byte[] message in certificateMessages)
-            {
-                if (message is null) continue;
-                try { certificates.Add(MeshCertificateCodec.Decode(message)); }
-                catch (MeshFormatException) { }
-            }
-        }
-        var records = new List<MeshRecord>();
-        if (recordMessages is not null)
-        {
-            foreach (byte[] message in recordMessages)
-            {
-                if (message is null) continue;
-                try { records.Add(MeshRecordCodec.Decode(message)); }
-                catch (MeshFormatException) { }
-            }
-        }
-        return Reduce(ownerPublicKey, certificates, records, nowSeconds);
-    }
-
     private static MeshReducerResult ReduceCore(byte[] owner, IEnumerable<MeshCertificate>? certificates, IEnumerable<MeshRecord>? records, long nowSeconds)
     {
         byte[] ownerPublicKey = owner;

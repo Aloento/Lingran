@@ -7,9 +7,6 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="BouncyCastle.Cryptography" />
-  </ItemGroup>
-  <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Crypto.Tests" />
   </ItemGroup>
   <!--

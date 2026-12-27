@@ -24,7 +24,7 @@ internal sealed class AesGcmSimd
     private readonly Vector128<byte>[] _roundKeys;
     private readonly Vector128<ulong> _h1, _h2, _h3, _h4;
 
-    // GFNI affine matrices are stored with reversed row order (see FecStripeEncoder).
+    // GFNI affine matrices are stored with reversed row order.
     // The identity matrix in that order reverses the eight bits of every byte.
     private static readonly Vector128<byte> BitReverseMatrix =
         Vector128.Create(0x8040201008040201UL).AsByte();

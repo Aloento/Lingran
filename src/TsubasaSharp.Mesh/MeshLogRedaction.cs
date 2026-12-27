@@ -27,12 +27,6 @@ public static class MeshLogRedaction
         return $"invitation(owner={Fingerprint(invitation.OwnerPublicKey)}, rank={invitation.Rank}, nodes={invitation.Nodes.Count}, secret={Redacted})";
     }
 
-    public static string Describe(MeshShareLine shareLine)
-    {
-        ArgumentNullException.ThrowIfNull(shareLine);
-        return shareLine.ToString();
-    }
-
     public static string Describe(MeshShareGrant grant)
     {
         ArgumentNullException.ThrowIfNull(grant);

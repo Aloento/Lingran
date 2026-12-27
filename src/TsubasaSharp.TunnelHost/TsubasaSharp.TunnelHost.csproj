@@ -12,7 +12,6 @@
     <ProjectReference Include="../TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
     <ProjectReference Include="../TsubasaSharp.Client.Core/TsubasaSharp.Client.Core.csproj" />
     <ProjectReference Include="../TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
-    <ProjectReference Include="../TsubasaSharp.Transport/TsubasaSharp.Transport.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.TunnelHost.Tests" />

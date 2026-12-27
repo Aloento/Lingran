@@ -42,7 +42,5 @@
   <!-- The extension compiles the neutral Layer 3 planner and raw-IP tunnel contracts without desktop TUN packages. -->
   <ItemGroup>
     <ProjectReference Include="..\..\..\..\TsubasaSharp.Client.Core\TsubasaSharp.Client.Core.csproj" />
-    <!-- Latest upstream-compatible UDP raw-IP runtime and its neutral adapter. The extension never links a desktop TUN runtime. -->
-    <ProjectReference Include="..\..\..\..\TsubasaSharp.Client.Transport\TsubasaSharp.Client.Transport.csproj" />
   </ItemGroup>
 </Project>

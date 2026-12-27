@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Guard the Phase 0 solution boundary: valid projects, no removed legacy graph."""
+from __future__ import annotations
+
+import json
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Project names removed by the v1 cleanup. A later TS1 module must choose a new
+# name and update this guard deliberately rather than restoring an old project.
+REMOVED_PROJECTS = ("Protocol", "Carrier", "DatagramCarrier", "Transport", "Client.Transport",
+    "Streams", "UpstreamStreams", "Obfs", "Look", "FakeTcp", "Client.Relay",
+    "RelayPaths", "RelayRuntime", "Benchmarks")
+
+
+def fail(message: str) -> int:
+    print("v1 tree check failed: " + message)
+    return 1
+
+
+def main() -> int:
+    slnx = ROOT / "TsubasaSharp.slnx"
+    slnf = ROOT / "TsubasaSharp.Core.slnf"
+    solution_projects = [node.attrib["Path"] for node in ET.parse(slnx).getroot().findall("Project")]
+    filter_projects = json.loads(slnf.read_text(encoding="utf-8"))["solution"]["projects"]
+    if len(solution_projects) != len(set(solution_projects)):
+        return fail("duplicate project in TsubasaSharp.slnx")
+    if set(solution_projects) != set(filter_projects):
+        return fail("TsubasaSharp.Core.slnf must contain exactly the current TsubasaSharp.slnx projects")
+    if not solution_projects:
+        return fail("solution has no projects")
+    for relative in solution_projects:
+        path = ROOT / relative
+        if not path.is_file():
+            return fail(f"missing project: {relative}")
+        for name in REMOVED_PROJECTS:
+            if f"TsubasaSharp.{name}" in path.read_text(encoding="utf-8"):
+                return fail(f"removed legacy project reference in {relative}: TsubasaSharp.{name}")
+        project_dir = path.parent
+        for source in list(project_dir.rglob("*.cs")) + list(project_dir.rglob("*.csproj")):
+            if any(part in ("bin", "obj") for part in source.parts):
+                continue
+            text = source.read_text(encoding="utf-8", errors="replace")
+            for name in REMOVED_PROJECTS:
+                if f"TsubasaSharp.{name}" in text:
+                    return fail(f"removed legacy reference in {source.relative_to(ROOT)}: TsubasaSharp.{name}")
+        root = ET.parse(path).getroot()
+        for reference in root.iter("ProjectReference"):
+            include = reference.attrib.get("Include", "").replace("\\", "/")
+            target = (project_dir / include).resolve()
+            if not target.is_file():
+                return fail(f"broken project reference in {relative}: {include}")
+    print(f"v1 tree check ok: {len(solution_projects)} projects, no removed legacy project references")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
