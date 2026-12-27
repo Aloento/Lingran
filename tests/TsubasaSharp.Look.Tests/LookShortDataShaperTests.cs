@@ -55,7 +55,8 @@ public sealed class LookShortDataShaperTests
         aes.Key = hpKey;
         byte[] mask = new byte[16];
         aes.EncryptEcb(inner.AsSpan(8, 16), mask, PaddingMode.None);
-        Assert.Equal((byte)(0x40 | (mask[8] & 0x3f)), wire[0]);
+        Assert.Equal((byte)(0x40 | (mask[8] & 0x1f)), wire[0]);
+        Assert.Equal(0, wire[0] & 0x20); // spin bit is always clear
         Assert.Equal((byte)0x40, (byte)(wire[0] & 0xc0));
 
         aes.Key = cidKey;
@@ -116,7 +117,8 @@ public sealed class LookShortDataShaperTests
         aes.Key = hpKey;
         byte[] mask = new byte[16];
         aes.EncryptEcb(inner.AsSpan(12, 16), mask, PaddingMode.None);
-        Assert.Equal((byte)(0x40 | (mask[12] & 0x3f)), wire[0]);
+        Assert.Equal((byte)(0x40 | (mask[12] & 0x1f)), wire[0]);
+        Assert.Equal(0, wire[0] & 0x20); // spin bit is always clear
     }
 
     [Fact]

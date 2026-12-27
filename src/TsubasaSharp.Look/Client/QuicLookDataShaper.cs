@@ -136,7 +136,8 @@ public sealed class QuicLookDataShaper
         int at = _client ? ClientOverhead : ServerOverhead;
         byte[] output = new byte[at + inner.Length];
         byte[] mask = ComputeMask(inner.Slice(_inner, SampleLength));
-        output[0] = (byte)(0x40 | (mask[_inner] & 0x3f));
+        // Fixed bit set, spin bit always clear, the other five bits random-looking.
+        output[0] = (byte)(0x40 | (mask[_inner] & 0x1f));
         if (_client)
         {
             uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(inner);

@@ -65,6 +65,7 @@ public sealed class QuicLookServerFront : IDisposable
         public required AmplificationLedger Ledger { get; init; }
         public QuicCryptoStream Crypto { get; } = new();
         public long LargestClientPacketNumber { get; set; } = -1;
+        public ulong SmallestClientPacketNumber { get; set; } = ulong.MaxValue;
         public List<byte[]> HeldDatagrams { get; } = [];
         public int HeldBytes { get; set; }
         public long CreatedAtMs { get; init; }
@@ -341,6 +342,9 @@ public sealed class QuicLookServerFront : IDisposable
                 ServerSourceConnectionId = serverScid,
                 HandshakeProtectionKey = hp,
                 AcknowledgedPacketNumber = flight.LargestClientPacketNumber < 0 ? 0UL : (ulong)flight.LargestClientPacketNumber,
+                AcknowledgedFirstPacketRange = flight.SmallestClientPacketNumber <= (ulong)Math.Max(0, flight.LargestClientPacketNumber)
+                    ? (ulong)Math.Max(0, flight.LargestClientPacketNumber) - flight.SmallestClientPacketNumber
+                    : 0,
             };
             LookServerFlightResult built = _flightBuilder.Build(shape, material, flight.Ledger);
             if (!built.ReplySent || built.Datagrams.Count == 0) return null;
@@ -410,6 +414,7 @@ public sealed class QuicLookServerFront : IDisposable
                 return anyOpened;
             anyOpened = true;
             if ((long)packetNumber > flight.LargestClientPacketNumber) flight.LargestClientPacketNumber = (long)packetNumber;
+            if (packetNumber < flight.SmallestClientPacketNumber) flight.SmallestClientPacketNumber = packetNumber;
             if (flight.ClientSourceConnectionId.Length == 0 && header.SourceConnectionId.Length > 0)
                 flight.ClientSourceConnectionId = header.SourceConnectionId;
             foreach ((int cryptoOffset, byte[] data) in cryptoData)

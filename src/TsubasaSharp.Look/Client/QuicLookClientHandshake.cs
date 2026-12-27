@@ -157,7 +157,7 @@ public sealed class QuicLookClientHandshake : IDisposable
         byte[][] flight;
         try
         {
-            flight = QuicClientInitial.Assemble(_init.ClientHello, _dcid, _scid, _datagramSize, _nextPacketNumber, _token);
+            flight = QuicClientInitial.Assemble(_init.ClientHello, _dcid, _scid, _datagramSize, _nextPacketNumber, _token, _random);
         }
         catch (InvalidOperationException ex)
         {
@@ -212,6 +212,7 @@ public sealed class QuicLookClientHandshake : IDisposable
             AcknowledgedServerPacketNumber = ServerLargestPacketNumber,
             ClientPacketNumber = (ulong)_nextPacketNumber,
             DatagramSize = _datagramSize,
+            OfferedTicket = _ticket.Length != 0,
         };
         return QuicCoverFlight.Build(context, _random);
     }

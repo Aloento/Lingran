@@ -27,6 +27,9 @@ public sealed record LookServerHandshakeMaterial
     /// <summary>Largest client packet number acknowledged by Initial ACK frames.</summary>
     public ulong AcknowledgedPacketNumber { get; init; }
 
+    /// <summary>Additional consecutive client packets before the largest covered by the first ACK range.</summary>
+    public ulong AcknowledgedFirstPacketRange { get; init; }
+
     internal void Validate()
     {
         ArgumentNullException.ThrowIfNull(ServerHello);
@@ -46,6 +49,8 @@ public sealed record LookServerHandshakeMaterial
             throw new ArgumentException("QUIC connection IDs are at most 20 bytes.");
         if (HandshakeProtectionKey.Length != 16)
             throw new ArgumentException("HandshakeProtectionKey must be 16 bytes.", nameof(HandshakeProtectionKey));
+        if (AcknowledgedFirstPacketRange > AcknowledgedPacketNumber)
+            throw new ArgumentOutOfRangeException(nameof(AcknowledgedFirstPacketRange), AcknowledgedFirstPacketRange, "The first ACK range cannot acknowledge packets before zero.");
     }
 }
 
@@ -152,7 +157,7 @@ public static class LookServerFlightPlanner
                             message = $"datagram {di} packet {pi}: Initial of {packet.Size} bytes exceeds the two-byte Length field limit";
                             return false;
                         }
-                        long frames = packet.Acknowledges ? QuicFrames.AckFrameSize(material.AcknowledgedPacketNumber) : 0;
+                        long frames = packet.Acknowledges ? QuicFrames.AckFrameSize(material.AcknowledgedPacketNumber, material.AcknowledgedFirstPacketRange) : 0;
                         foreach (CryptoRange range in resolved[di][pi])
                             frames += QuicFrames.CryptoFrameSize(range.Offset, range.Length);
                         if (frames == 0)
@@ -414,7 +419,7 @@ public sealed class LookServerFlightBuilder : IServerFirstFlightBuilder
                 {
                     var frames = new ByteBuffer(Math.Max(packet.Size, 64));
                     if (packet.Acknowledges)
-                        QuicFrames.WriteAck(frames, material.AcknowledgedPacketNumber);
+                        QuicFrames.WriteAck(frames, material.AcknowledgedPacketNumber, material.AcknowledgedFirstPacketRange);
                     foreach (CryptoRange range in plan.ResolvedCrypto[datagramIndex][pi])
                     {
                         if ((long)range.Offset + range.Length > material.ServerHello.Length)

@@ -163,10 +163,11 @@ public sealed class LookHandshakeTests
         using (Session serverSession = answer.Session!)
         {
             IReadOnlyList<byte[]> cover = client.BuildSecondFlight();
-            Assert.Equal(2, cover.Count);
+            Assert.Equal(3, cover.Count);
             Assert.Equal(1250, cover[0].Length);
+            Assert.Equal(39, cover[1].Length);
             int finishedSize = QuicCoverFlight.FinishedLikeSize(client.CipherSuite, client.ServerSourceConnectionId.Length, 0);
-            Assert.Equal(finishedSize, cover[1].Length);
+            Assert.Equal(finishedSize, cover[2].Length);
             Assert.True(serverSession.Has(ProtocolV2.CapPq));
         }
     }

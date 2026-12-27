@@ -71,12 +71,18 @@ public sealed class ClientFlightTests
         (QuicInitialKeys clientKeys, _) = QuicInitialKeys.Derive(flight.DestinationConnectionId);
         var cryptoStream = new QuicCryptoStream();
         long largest = -1;
+        var coverage = new List<CryptoRange[]>();
         for (int i = 0; i < flight.Datagrams.Count; i++)
         {
             byte[] datagram = flight.Datagrams[i];
             Assert.Equal(0xc0, datagram[0] & 0xc0);
             Assert.Equal(0, datagram[0] & 0x30);
             Assert.Equal(1u, BinaryPrimitives.ReadUInt32BigEndian(datagram.AsSpan(1, 4)));
+            Assert.True(QuicLookWire.TryParseLongHeader(datagram, 0, out QuicLongHeaderInfo? parsed));
+            byte[] mask = QuicHeaderProtection.Mask(clientKeys.HeaderProtectionKey, datagram.AsSpan(parsed!.PacketNumberOffset + 4, 16));
+            byte first = (byte)(datagram[0] ^ (mask[0] & 0x0f));
+            Assert.Equal(i == 0 ? 0 : 1, first & 0x03); // one-byte PN, then two-byte PN
+
             OpenedInitial opened = TestWire.OpenInitial(clientKeys, datagram, ref largest);
             Assert.Equal((ulong)i, opened.PacketNumber);
             Assert.Equal(flight.DestinationConnectionId, opened.DestinationConnectionId);
@@ -87,17 +93,46 @@ public sealed class ClientFlightTests
             var data = new List<(int Offset, byte[] Data)>();
             Assert.True(QuicFrameParser.TryParse(opened.Payload, ranges, data, out bool acknowledges));
             Assert.False(acknowledges);
-            Assert.Single(ranges);
-            Assert.Single(data);
-            CryptoRange range = ranges[0];
-            Assert.Equal(new CryptoRange(data[0].Offset, data[0].Data.Length), range);
-            int frameLength = QuicFrames.CryptoFrameSize(range.Offset, range.Length);
-            Assert.True(frameLength <= opened.Payload.Length, "the CRYPTO frame must fit the Initial payload");
-            foreach (byte b in opened.Payload.AsSpan(frameLength))
-                Assert.Equal((byte)0, b);
-            cryptoStream.Add(data[0].Offset, data[0].Data);
+            Assert.NotEmpty(ranges);
+            List<byte> frameTypes = FrameTypes(opened.Payload);
+            Assert.Contains((byte)QuicFrames.FramePing, frameTypes);
+            Assert.Contains((byte)QuicFrames.FramePadding, frameTypes);
+            Assert.True(frameTypes.Count(t => t == QuicFrames.FrameCrypto) >= (i == 0 ? 2 : 1));
+            coverage.Add(ranges.OrderBy(r => r.Offset).ToArray());
+            foreach ((int offset, byte[] chunk) in data)
+                cryptoStream.Add(offset, chunk);
         }
         Assert.Equal(flight.ClientHello, cryptoStream.Contiguous());
+
+        CryptoRange[] firstCoverage = coverage[0];
+        Assert.Equal(0, firstCoverage[0].Offset);
+        int prefixLength = firstCoverage[0].Length;
+        int firstSuffixChunk = 1;
+        while (firstSuffixChunk < firstCoverage.Length && firstCoverage[firstSuffixChunk].Offset == prefixLength)
+        {
+            prefixLength += firstCoverage[firstSuffixChunk].Length;
+            firstSuffixChunk++;
+        }
+        Assert.InRange(prefixLength, 55, 86);
+        Assert.True(firstSuffixChunk < firstCoverage.Length, "the first Initial must jump from the prefix to the suffix");
+        int suffixStart = flight.ClientHello.Length;
+        for (int i = firstCoverage.Length - 1; i >= firstSuffixChunk; i--)
+        {
+            Assert.Equal(suffixStart - firstCoverage[i].Length, firstCoverage[i].Offset);
+            suffixStart = firstCoverage[i].Offset;
+        }
+        Assert.True(suffixStart > prefixLength);
+        int middle = prefixLength;
+        foreach (CryptoRange range in coverage[1])
+        {
+            Assert.Equal(middle, range.Offset);
+            middle += range.Length;
+        }
+        Assert.Equal(suffixStart, middle);
+        int firstCryptoBytes = firstCoverage.Sum(r => r.Length);
+        int secondCryptoBytes = coverage[1].Sum(r => r.Length);
+        Assert.Equal(flight.ClientHello.Length / 2, firstCryptoBytes);
+        Assert.InRange(Math.Abs(firstCryptoBytes - secondCryptoBytes), 0, 1);
     }
 
     [Fact]
@@ -176,6 +211,38 @@ public sealed class ClientFlightTests
         Assert.Equal(QuicHybridClientHello.SuiteAes256GcmSha384, 0x1302);
         Assert.Equal(QuicHybridClientHello.SuiteChaCha20Poly1305Sha256, 0x1303);
         Assert.Equal(QuicHybridClientHello.GroupX25519MlKem768, 0x11ec);
+    }
+
+    private static List<byte> FrameTypes(byte[] payload)
+    {
+        var result = new List<byte>();
+        int p = 0;
+        while (p < payload.Length)
+        {
+            Assert.True(QuicVarInt.TryRead(payload.AsSpan(p), out ulong type, out int n));
+            p += n;
+            result.Add((byte)type);
+            if (type == QuicFrames.FramePadding)
+            {
+                while (p < payload.Length && payload[p] == 0) p++;
+            }
+            else if (type == QuicFrames.FramePing)
+            {
+            }
+            else if (type == QuicFrames.FrameCrypto)
+            {
+                Assert.True(QuicVarInt.TryRead(payload.AsSpan(p), out _, out n));
+                p += n;
+                Assert.True(QuicVarInt.TryRead(payload.AsSpan(p), out ulong length, out n));
+                p += n + (int)length;
+                Assert.True(p <= payload.Length);
+            }
+            else
+            {
+                throw new Xunit.Sdk.XunitException($"Unexpected Initial frame type {type}.");
+            }
+        }
+        return result;
     }
 
     private static ulong ReadQuicVarInt(byte[] data, ref int offset)

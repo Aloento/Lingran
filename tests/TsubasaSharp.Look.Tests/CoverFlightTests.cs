@@ -13,7 +13,8 @@ public sealed class CoverFlightTests
         int originalDcidLength = 8,
         int serverScidLength = 8,
         int hpKeyLength = 16,
-        ulong acknowledged = 1) => new()
+        ulong acknowledged = 1,
+        bool offeredTicket = false) => new()
     {
         OriginalDestinationConnectionId = Enumerable.Range(1, originalDcidLength).Select(i => (byte)i).ToArray(),
         ServerSourceConnectionId = Enumerable.Range(0xa1, serverScidLength).Select(i => (byte)i).ToArray(),
@@ -22,23 +23,24 @@ public sealed class CoverFlightTests
         AcknowledgedServerPacketNumber = acknowledged,
         ClientPacketNumber = clientPacketNumber,
         DatagramSize = datagramSize,
+        OfferedTicket = offeredTicket,
     };
 
     [Fact]
-    public void Build_DefaultAckShape_Is1250WithInitialAckThenHandshakeAck()
+    public void Build_FreshSession_SendsInitialAckAndTwoSeparateHandshakeDatagrams()
     {
         LookCoverFlightContext context = Context();
-        var random = new SequenceRandom();
-        IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, random, handshakeAckExtraBytes: 0);
-        Assert.Equal(2, datagrams.Count);
+        IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 0);
+        Assert.Equal(3, datagrams.Count);
         Assert.Equal(1250, datagrams[0].Length);
-        Assert.Equal(77, datagrams[1].Length);
+        Assert.Equal(39, datagrams[1].Length);
+        Assert.Equal(73, datagrams[2].Length);
 
         (QuicInitialKeys clientKeys, _) = QuicInitialKeys.Derive(context.OriginalDestinationConnectionId);
         long largest = -1;
         OpenedInitial initial = TestWire.OpenInitial(clientKeys, datagrams[0], ref largest);
         Assert.Equal(2UL, initial.PacketNumber);
-        Assert.Equal(1205, initial.PacketLength);
+        Assert.Equal(1250, initial.PacketLength);
         Assert.Equal(context.ServerSourceConnectionId, initial.DestinationConnectionId);
         Assert.Empty(initial.SourceConnectionId);
 
@@ -50,36 +52,35 @@ public sealed class CoverFlightTests
         Assert.Empty(data);
         Assert.Equal(new byte[] { 0x02, 0x01, 0x00, 0x00, 0x00 }, initial.Payload.Take(5).ToArray());
         Assert.All(initial.Payload.Skip(5), b => Assert.Equal((byte)0, b));
-        Assert.Equal(1170, initial.Payload.Length);
+        Assert.Equal(1215, initial.Payload.Length);
 
-        byte[] handshakeAck = datagrams[0].AsSpan(initial.PacketLength).ToArray();
-        Assert.Equal(45, handshakeAck.Length);
-        Assert.Equal(0x80, handshakeAck[0] & 0x80);
-        Assert.Equal(0x20, handshakeAck[0] & 0x30);
+        byte[] handshakeAck = datagrams[1];
         Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, handshakeAck, out uint ackPn, out byte[] ackBody));
         Assert.Equal(0u, ackPn);
-        Assert.Equal(24, ackBody.Length);
+        Assert.Equal(22, ackBody.Length);
+        Assert.Equal(0x02, ackBody[0]); // ACK-shaped first frame
 
-        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, datagrams[1], out uint finishedPn, out byte[] finishedBody));
+        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, datagrams[2], out uint finishedPn, out byte[] finishedBody));
         Assert.Equal(1u, finishedPn);
         Assert.Equal(56, finishedBody.Length);
-        Assert.Equal(77, datagrams[1].Length);
     }
 
     [Fact]
-    public void Build_Sha384FinishedShape_Is93Bytes()
+    public void Build_Sha384FinishedShape_Is89Bytes()
     {
         LookCoverFlightContext context = Context(suite: 0x1302);
         IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 0);
+        Assert.Equal(3, datagrams.Count);
         Assert.Equal(1250, datagrams[0].Length);
-        Assert.Equal(93, datagrams[1].Length);
-        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, datagrams[1], out uint pn, out byte[] body));
+        Assert.Equal(39, datagrams[1].Length);
+        Assert.Equal(89, datagrams[2].Length);
+        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, datagrams[2], out uint pn, out byte[] body));
         Assert.Equal(1u, pn);
-        Assert.Equal(72, body.Length);
-        Assert.Equal(93, QuicCoverFlight.FinishedLikeSize(0x1302, 8));
-        Assert.Equal(77, QuicCoverFlight.FinishedLikeSize(0x1301, 8));
-        Assert.Equal(77, QuicCoverFlight.FinishedLikeSize(0x1303, 8));
-        Assert.Equal(85, QuicCoverFlight.FinishedLikeSize(0x1301, 12, 4));
+        Assert.Equal(71, body.Length);
+        Assert.Equal(89, QuicCoverFlight.FinishedLikeSize(0x1302, 8));
+        Assert.Equal(73, QuicCoverFlight.FinishedLikeSize(0x1301, 8));
+        Assert.Equal(73, QuicCoverFlight.FinishedLikeSize(0x1303, 8));
+        Assert.Equal(81, QuicCoverFlight.FinishedLikeSize(0x1301, 12, 4));
         Assert.Equal(48, QuicCoverFlight.HashLengthForSuite(0x1302));
         Assert.Equal(32, QuicCoverFlight.HashLengthForSuite(0x1301));
         Assert.Equal(32, QuicCoverFlight.HashLengthForSuite(0x1303));
@@ -87,38 +88,48 @@ public sealed class CoverFlightTests
         Assert.Throws<ArgumentOutOfRangeException>(() => QuicCoverFlight.FinishedLikeSize(0x1301, 21));
     }
 
-    [Fact]
-    public void Build_ExtraBytesAdjustHandshakeAckAndInitialLengths()
+    [Theory]
+    [InlineData(0x1301, 78, 61)]
+    [InlineData(0x1302, 94, 76)]
+    public void Build_OfferedTicket_UsesSingleDatagramWithReturningHandshake(ushort suite, int returningSize, int bodyLength)
     {
-        LookCoverFlightContext context = Context();
-        IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 11);
-        Assert.Equal(1250, datagrams[0].Length);
+        LookCoverFlightContext context = Context(suite: suite, offeredTicket: true);
+        IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 0);
+        byte[] datagram = Assert.Single(datagrams);
+        Assert.Equal(1250, datagram.Length);
         (QuicInitialKeys clientKeys, _) = QuicInitialKeys.Derive(context.OriginalDestinationConnectionId);
         long largest = -1;
-        OpenedInitial initial = TestWire.OpenInitial(clientKeys, datagrams[0], ref largest);
-        Assert.Equal(1194, initial.PacketLength);
-        byte[] handshakeAck = datagrams[0].AsSpan(initial.PacketLength).ToArray();
-        Assert.Equal(56, handshakeAck.Length);
-        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, handshakeAck, out uint pn, out byte[] body));
-        Assert.Equal(0u, pn);
-        Assert.Equal(35, body.Length);
-
-        Assert.Throws<ArgumentOutOfRangeException>(() => QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 12));
-        Assert.Throws<ArgumentOutOfRangeException>(() => QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 256));
+        OpenedInitial initial = TestWire.OpenInitial(clientKeys, datagram, ref largest);
+        Assert.Equal(2UL, initial.PacketNumber);
+        Assert.Equal(1250 - returningSize, initial.PacketLength);
+        Assert.Equal(new byte[] { 0x02, 0x01, 0x00, 0x00, 0x00 }, initial.Payload.Take(5).ToArray());
+        Assert.All(initial.Payload.Skip(5), b => Assert.Equal((byte)0, b));
+        byte[] returning = datagram.AsSpan(initial.PacketLength).ToArray();
+        Assert.Equal(returningSize, returning.Length);
+        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, returning, out uint pn, out byte[] body));
+        Assert.Equal(1u, pn);
+        Assert.Equal(bodyLength, body.Length);
     }
 
     [Fact]
-    public void Build_DefaultExtraUsesRandomNextInt()
+    public void Build_LegacyExtraBytesDoNotChangeBrowserSizes()
     {
         LookCoverFlightContext context = Context();
-        IReadOnlyList<byte[]> zero = QuicCoverFlight.Build(context, new SequenceRandom(0x5a, 0), handshakeAckExtraBytes: -1);
-        Assert.Equal(45, zero[0].Length - 1205);
-        IReadOnlyList<byte[]> five = QuicCoverFlight.Build(context, new SequenceRandom(0x5a, 5), handshakeAckExtraBytes: -1);
+        IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 11);
+        Assert.Equal(3, datagrams.Count);
+        Assert.Equal(1250, datagrams[0].Length);
+        Assert.Equal(39, datagrams[1].Length);
+        Assert.Equal(73, datagrams[2].Length);
         (QuicInitialKeys clientKeys, _) = QuicInitialKeys.Derive(context.OriginalDestinationConnectionId);
         long largest = -1;
-        OpenedInitial initial = TestWire.OpenInitial(clientKeys, five[0], ref largest);
-        Assert.Equal(1250 - 50, initial.PacketLength);
-        Assert.Equal(50, five[0].Length - initial.PacketLength);
+        OpenedInitial initial = TestWire.OpenInitial(clientKeys, datagrams[0], ref largest);
+        Assert.Equal(1250, initial.PacketLength);
+        Assert.True(QuicHandshakePacket.TryOpen(context.HandshakeProtectionKey, datagrams[1], out uint pn, out byte[] body));
+        Assert.Equal(0u, pn);
+        Assert.Equal(22, body.Length);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 12));
+        Assert.Throws<ArgumentOutOfRangeException>(() => QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 256));
     }
 
     [Fact]
@@ -126,13 +137,15 @@ public sealed class CoverFlightTests
     {
         LookCoverFlightContext context = Context(datagramSize: 1400, clientPacketNumber: 7, acknowledged: 9);
         IReadOnlyList<byte[]> datagrams = QuicCoverFlight.Build(context, new SequenceRandom(), handshakeAckExtraBytes: 0);
+        Assert.Equal(3, datagrams.Count);
         Assert.Equal(1400, datagrams[0].Length);
-        Assert.Equal(77, datagrams[1].Length);
+        Assert.Equal(39, datagrams[1].Length);
+        Assert.Equal(73, datagrams[2].Length);
         (QuicInitialKeys clientKeys, _) = QuicInitialKeys.Derive(context.OriginalDestinationConnectionId);
         long largest = -1;
         OpenedInitial initial = TestWire.OpenInitial(clientKeys, datagrams[0], ref largest);
         Assert.Equal(7UL, initial.PacketNumber);
-        Assert.Equal(1400 - 45, initial.PacketLength);
+        Assert.Equal(1400, initial.PacketLength);
         Assert.Equal(new byte[] { 0x02, 0x09, 0x00, 0x00, 0x00 }, initial.Payload.Take(5).ToArray());
     }
 
@@ -145,8 +158,9 @@ public sealed class CoverFlightTests
         IReadOnlyList<byte[]> c = QuicCoverFlight.Build(context, new SequenceRandom(0x44), 5);
         Assert.Equal(a[0], b[0]);
         Assert.Equal(a[1], b[1]);
-        Assert.NotEqual(a[0], c[0]);
+        Assert.Equal(a[2], b[2]);
         Assert.NotEqual(a[1], c[1]);
+        Assert.NotEqual(a[2], c[2]);
     }
 
     [Fact]
@@ -207,7 +221,7 @@ public sealed class CoverFlightTests
     }
 
     [Fact]
-    public async Task Sender_SendsBothCoverDatagramsOnLoopback()
+    public async Task Sender_SendsAllCoverDatagramsOnLoopback()
     {
         using var receiver = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         receiver.Bind(new IPEndPoint(IPAddress.Loopback, 0));
@@ -229,16 +243,18 @@ public sealed class CoverFlightTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var buffer = new byte[2048];
         var received = new List<byte[]>();
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < 3; i++)
         {
             SocketReceiveFromResult result = await receiver.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), timeout.Token);
             received.Add(buffer.AsSpan(0, result.ReceivedBytes).ToArray());
         }
-        Assert.Equal(2, received.Count);
+        Assert.Equal(3, received.Count);
         Assert.Equal(expected[0], received[0]);
         Assert.Equal(expected[1], received[1]);
+        Assert.Equal(expected[2], received[2]);
         Assert.Equal(1250, received[0].Length);
-        Assert.Equal(77, received[1].Length);
+        Assert.Equal(39, received[1].Length);
+        Assert.Equal(73, received[2].Length);
     }
 
     [Fact]

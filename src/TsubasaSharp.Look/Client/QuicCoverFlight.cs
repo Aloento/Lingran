@@ -25,14 +25,19 @@ public sealed class LookCoverFlightContext
 
     /// <summary>Size of the first cover datagram (default 1250).</summary>
     public int DatagramSize { get; init; } = QuicClientFirstFlight.DefaultDatagramSize;
+
+    /// <summary>Whether the ClientHello offered a ticket, selecting the short returning-session cover.</summary>
+    public bool OfferedTicket { get; init; }
 }
 
 /// <summary>
-/// Builds the client's second ("cover") flight: one 1250-byte datagram carrying an
-/// Initial ACK packet followed by a Handshake ACK-shaped packet, then one
-/// Finished-shaped Handshake packet (77 bytes for AES-128-GCM/SHA256 with an
-/// 8-byte server CID, 93 bytes for AES-256-GCM/SHA384). The server does not read
-/// it; these are shapes, not a real Finished message or TLS state machine.
+/// Builds the client's second ("cover") flight. A fresh session sends an
+/// Initial ACK in a full-size datagram followed by two separate Handshake
+/// datagrams: a 39-byte ACK-shaped packet and a 73-byte Finished-shaped packet
+/// (89 bytes for AES-256-GCM/SHA384, with an 8-byte server CID). A session
+/// that offered a ticket sends one 78-byte (94-byte) Handshake packet behind
+/// the Initial ACK in the same datagram. The server does not read this cover;
+/// these are shapes, not a real Finished message or TLS state machine.
 /// </summary>
 public static class QuicCoverFlight
 {
@@ -48,8 +53,22 @@ public static class QuicCoverFlight
     {
         if (serverConnectionIdLength is < 0 or > 20 || clientConnectionIdLength is < 0 or > 20)
             throw new ArgumentOutOfRangeException(nameof(serverConnectionIdLength), "QUIC connection IDs are at most 20 bytes.");
-        int header = QuicPacketLayout.HandshakeHeaderLength(clientConnectionIdLength, serverConnectionIdLength);
-        return header + 3 + 4 + HashLengthForSuite(suite) + 1 + LookShapeLimits.TagLength;
+        int fixedHeader = 7 + serverConnectionIdLength + clientConnectionIdLength;
+        // Browser-shaped finished packet: 73 bytes with a SHA-256 transcript hash,
+        // 89 with SHA-384, for the usual 15-byte header (8-byte server CID).
+        return fixedHeader + (HashLengthForSuite(suite) == 48 ? 74 : 58);
+    }
+
+    private static int HandshakeBodyLength(int targetPacketSize, int fixedHeaderLength)
+    {
+        int desired = targetPacketSize - fixedHeaderLength;
+        for (int body = desired - 2; body >= 0; body--)
+        {
+            int lengthValue = 1 + body;
+            if (QuicVarInt.EncodedSize((ulong)lengthValue) + lengthValue == desired)
+                return body;
+        }
+        throw new InvalidOperationException("No minimal Handshake Length encoding fits the browser shape.");
     }
 
     public static IReadOnlyList<byte[]> Build(LookCoverFlightContext context, ILookRandom? random = null, int handshakeAckExtraBytes = -1)
@@ -70,43 +89,55 @@ public static class QuicCoverFlight
             throw new ArgumentOutOfRangeException(nameof(context), context.DatagramSize, "Cover datagram size must be between 1200 and 16384 bytes.");
         _ = HashLengthForSuite(context.CipherSuite); // validates suite
 
-        int extra = handshakeAckExtraBytes;
-        if (extra < 0)
-            extra = random.NextInt(12);
-        if (extra > 11)
-            throw new ArgumentOutOfRangeException(nameof(handshakeAckExtraBytes), extra, "Handshake ACK filler extra bytes must be in 0..11.");
+        if (handshakeAckExtraBytes > 11)
+            throw new ArgumentOutOfRangeException(nameof(handshakeAckExtraBytes), handshakeAckExtraBytes, "Handshake ACK filler extra bytes must be in 0..11.");
 
-        int handshakeHeader = QuicPacketLayout.HandshakeHeaderLength(serverScid.Length, 0);
-        int ackBodyLength = 8 + extra + 16; // upstream: 8 + rng(12) + 16
+        int fixedHeader = 7 + serverScid.Length;
+        int ackBodyLength = HandshakeBodyLength(fixedHeader + 24, fixedHeader);
         byte[] ackBody = new byte[ackBodyLength];
         random.Fill(ackBody);
-        byte[] handshakeAck = QuicHandshakePacket.Build(hpKey, serverScid, [], 0, ackBody);
+        var ackFrame = new ByteBuffer(8);
+        QuicFrames.WriteAck(ackFrame, context.AcknowledgedServerPacketNumber);
+        ackFrame.WrittenSpan.CopyTo(ackBody);
+        byte[] handshakeAck = QuicHandshakePacket.Build(hpKey, serverScid, [], 0, ackBody, packetNumberLength: 1, minimalLength: true);
+        if (handshakeAck.Length != fixedHeader + 24)
+            throw new InvalidOperationException("ACK-shaped Handshake packet size mismatch.");
 
-        int initialSize = context.DatagramSize - handshakeAck.Length;
         var ackFrames = new ByteBuffer(16);
         QuicFrames.WriteAck(ackFrames, context.AcknowledgedServerPacketNumber);
         if (context.ClientPacketNumber > byte.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(context), context.ClientPacketNumber, "Client packet number does not fit the one-byte layout.");
         (QuicInitialKeys clientKeys, _) = QuicInitialKeys.Derive(originalDcid);
-        byte[] initialAck = QuicClientInitial.SealClientInitial(clientKeys, serverScid, [], (byte)context.ClientPacketNumber, ackFrames.WrittenSpan, initialSize);
-
-        byte[] first = new byte[initialAck.Length + handshakeAck.Length];
-        initialAck.CopyTo(first, 0);
-        handshakeAck.CopyTo(first, initialAck.Length);
-        if (first.Length != context.DatagramSize)
-            throw new InvalidOperationException("Cover first datagram does not match the requested size.");
 
         int finishedSize = FinishedLikeSize(context.CipherSuite, serverScid.Length);
-        int finishedBodyLength = finishedSize - handshakeHeader;
-        if (finishedBodyLength < 16)
-            throw new InvalidOperationException("Finished-like packet body is too short for header protection.");
+        int finishedBodyLength = HandshakeBodyLength(finishedSize, fixedHeader);
+        if (context.OfferedTicket)
+        {
+            // The returning cover is one Handshake packet behind the Initial ACK.
+            int returningSize = finishedSize + 5;
+            byte[] returningBody = new byte[HandshakeBodyLength(returningSize, fixedHeader)];
+            random.Fill(returningBody);
+            byte[] returning = QuicHandshakePacket.Build(hpKey, serverScid, [], 1, returningBody, packetNumberLength: 1, minimalLength: true);
+            if (returning.Length != returningSize)
+                throw new InvalidOperationException("Returning-session Handshake packet size mismatch.");
+            int returningInitialSize = context.DatagramSize - returning.Length;
+            byte[] initial = QuicClientInitial.SealClientInitial(clientKeys, serverScid, [], (ulong)context.ClientPacketNumber, ackFrames.WrittenSpan, returningInitialSize);
+            byte[] combined = new byte[initial.Length + returning.Length];
+            initial.CopyTo(combined, 0);
+            returning.CopyTo(combined, initial.Length);
+            if (combined.Length != context.DatagramSize)
+                throw new InvalidOperationException("Returning cover datagram does not match the requested size.");
+            return [combined];
+        }
+
+        byte[] initialAck = QuicClientInitial.SealClientInitial(clientKeys, serverScid, [], (ulong)context.ClientPacketNumber, ackFrames.WrittenSpan, context.DatagramSize);
         byte[] finishedBody = new byte[finishedBodyLength];
         random.Fill(finishedBody);
-        byte[] finishedPacket = QuicHandshakePacket.Build(hpKey, serverScid, [], 1, finishedBody);
+        byte[] finishedPacket = QuicHandshakePacket.Build(hpKey, serverScid, [], 1, finishedBody, packetNumberLength: 1, minimalLength: true);
         if (finishedPacket.Length != finishedSize)
             throw new InvalidOperationException("Finished-like packet size mismatch.");
 
-        return [first, finishedPacket];
+        return [initialAck, handshakeAck, finishedPacket];
     }
 }
 

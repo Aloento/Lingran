@@ -157,29 +157,28 @@ internal static class QuicFrames
     public const byte FrameCrypto = 0x06;
     public const byte FrameConnectionClose = 0x1c;
 
-    public static int AckFrameSize(ulong largestAcknowledged) => 4 + QuicVarInt.EncodedSize(largestAcknowledged);
+    public static int AckFrameSize(ulong largestAcknowledged, ulong firstAckRange = 0) => 3 + QuicVarInt.EncodedSize(largestAcknowledged) + QuicVarInt.EncodedSize(firstAckRange);
 
-    public static void WriteAck(ByteBuffer buffer, ulong largestAcknowledged)
+    public static void WriteAck(ByteBuffer buffer, ulong largestAcknowledged, ulong firstAckRange = 0)
     {
         buffer.WriteByte(FrameAck);
         buffer.WriteVarInt(largestAcknowledged);
         buffer.WriteVarInt(0); // ACK delay
         buffer.WriteVarInt(0); // ACK range count
-        buffer.WriteVarInt(0); // first ACK range
+        buffer.WriteVarInt(firstAckRange); // first ACK range: packets before largest
     }
 
     public static int CryptoFrameSize(int offset, int length)
     {
-        int lengthSize = Math.Max(2, QuicVarInt.EncodedSize((ulong)length));
+        int lengthSize = QuicVarInt.EncodedSize((ulong)length);
         return 1 + QuicVarInt.EncodedSize((ulong)offset) + lengthSize + length;
     }
 
     public static void WriteCrypto(ByteBuffer buffer, int offset, ReadOnlySpan<byte> data)
     {
-        int lengthSize = Math.Max(2, QuicVarInt.EncodedSize((ulong)data.Length));
         buffer.WriteByte(FrameCrypto);
         buffer.WriteVarInt((ulong)offset);
-        buffer.WriteVarInt((ulong)data.Length, lengthSize);
+        buffer.WriteVarInt((ulong)data.Length);
         buffer.WriteBytes(data);
     }
 }
@@ -187,7 +186,7 @@ internal static class QuicFrames
 internal static class QuicHandshakePacket
 {
     /// <summary>Builds a header-protected Handshake packet whose body fills the packet.</summary>
-    public static byte[] Build(ReadOnlySpan<byte> headerProtectionKey, ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid, uint packetNumber, ReadOnlySpan<byte> body)
+    public static byte[] Build(ReadOnlySpan<byte> headerProtectionKey, ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid, uint packetNumber, ReadOnlySpan<byte> body, int packetNumberLength = 4, bool minimalLength = false)
     {
         if (headerProtectionKey.Length != 16)
             throw new ArgumentException("Handshake protection key must be 16 bytes.", nameof(headerProtectionKey));
@@ -195,12 +194,17 @@ internal static class QuicHandshakePacket
             throw new ArgumentException("QUIC connection IDs are at most 20 bytes.");
         if (body.Length < 16)
             throw new ArgumentException("Handshake body is too short for the header-protection sample.", nameof(body));
-        if (4 + body.Length > QuicPacketLayout.MaxTwoByteLengthValue)
+        if (packetNumberLength is < 1 or > 4)
+            throw new ArgumentOutOfRangeException(nameof(packetNumberLength), packetNumberLength, "QUIC packet numbers occupy one to four bytes.");
+        if (packetNumberLength < 4 && packetNumber >= (1UL << (packetNumberLength * 8)))
+            throw new ArgumentOutOfRangeException(nameof(packetNumber), packetNumber, "Packet number does not fit its encoded length.");
+        if (packetNumberLength + body.Length > QuicPacketLayout.MaxTwoByteLengthValue)
             throw new ArgumentOutOfRangeException(nameof(body), body.Length, "Handshake body exceeds the two-byte QUIC Length field limit.");
 
-        int headerLength = QuicPacketLayout.HandshakeHeaderLength(dcid.Length, scid.Length);
-        byte[] packet = new byte[headerLength + body.Length];
-        packet[0] = 0xe3; // long header, Handshake, four-byte packet number
+        int lengthSize = minimalLength ? QuicVarInt.EncodedSize((ulong)(packetNumberLength + body.Length)) : 2;
+        int fixedLength = 7 + dcid.Length + scid.Length + lengthSize + packetNumberLength;
+        byte[] packet = new byte[fixedLength + body.Length];
+        packet[0] = (byte)(0xe0 | (packetNumberLength - 1));
         BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(1, 4), 1);
         packet[5] = (byte)dcid.Length;
         dcid.CopyTo(packet.AsSpan(6));
@@ -208,18 +212,19 @@ internal static class QuicHandshakePacket
         packet[p++] = (byte)scid.Length;
         scid.CopyTo(packet.AsSpan(p));
         p += scid.Length;
-        QuicVarInt.Write(packet.AsSpan(p), (ulong)(4 + body.Length), 2);
-        p += 2;
-        BinaryPrimitives.WriteUInt32BigEndian(packet.AsSpan(p), packetNumber);
+        QuicVarInt.Write(packet.AsSpan(p), (ulong)(packetNumberLength + body.Length), lengthSize);
+        p += lengthSize;
+        for (int j = 0; j < packetNumberLength; j++)
+            packet[p + j] = (byte)(packetNumber >> (8 * (packetNumberLength - 1 - j)));
         int packetNumberOffset = p;
-        p += 4;
+        p += packetNumberLength;
         body.CopyTo(packet.AsSpan(p));
         if (p + body.Length != packet.Length)
             throw new InvalidOperationException("Handshake packet header length mismatch.");
 
         byte[] mask = QuicHeaderProtection.Mask(headerProtectionKey, packet.AsSpan(packetNumberOffset + 4, 16));
         packet[0] ^= (byte)(mask[0] & 0x0f);
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < packetNumberLength; i++)
             packet[packetNumberOffset + i] ^= mask[1 + i];
         return packet;
     }
@@ -248,13 +253,17 @@ internal static class QuicHandshakePacket
             return false;
         byte[] mask = QuicHeaderProtection.Mask(headerProtectionKey, packet.Slice(packetNumberOffset + 4, 16));
         byte first = (byte)(packet[0] ^ (mask[0] & 0x0f));
-        if ((first & 0x03) != 3)
+        if ((first & 0x30) != 0x20)
+            return false;
+        int packetNumberLength = (first & 0x03) + 1;
+        if (p + packetNumberLength + 16 > packet.Length || length < (ulong)(packetNumberLength + 16))
             return false;
         Span<byte> pn = stackalloc byte[4];
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < packetNumberLength; i++)
             pn[i] = (byte)(packet[packetNumberOffset + i] ^ mask[1 + i]);
-        packetNumber = BinaryPrimitives.ReadUInt32BigEndian(pn);
-        body = packet[(packetNumberOffset + 4)..].ToArray();
+        for (int i = 0; i < packetNumberLength; i++)
+            packetNumber = (packetNumber << 8) | pn[i];
+        body = packet[(packetNumberOffset + packetNumberLength)..].ToArray();
         return true;
     }
 }
