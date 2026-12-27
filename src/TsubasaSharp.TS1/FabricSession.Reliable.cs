@@ -1,0 +1,1114 @@
+using TsubasaSharp.TS1.Coding;
+using TsubasaSharp.TS1.Wire;
+
+namespace TsubasaSharp.TS1;
+
+public sealed partial class FabricSession
+{
+    // ---------------------------------------------------------------------
+    // Outbound reliable unit stream
+    // ---------------------------------------------------------------------
+
+    private void EnsureOwned(Flow flow)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+        if (!ReferenceEquals(flow._session, this))
+        {
+            throw new ArgumentException("The flow belongs to another session.", nameof(flow));
+        }
+    }
+
+    internal int WriteBytes(ReliableBytesFlow flow, ReadOnlySpan<byte> data)
+    {
+        EnsureOwned(flow);
+        if (data.Length == 0 || !flow.CanSendNew || !flow._hasPeerRx)
+        {
+            return 0;
+        }
+
+        int written = 0;
+        while (written < data.Length && flow.CanSendNew)
+        {
+            int c = flow._peerRx.SymbolSize;
+            long flowRoom = _options.FlowSendBufferBytes - flow._txBufferedBytes;
+            long sessionRoom = _options.SessionSendBufferBytes - _sessionTxBufferedBytes;
+            long unitRoom = _options.FlowSendBufferUnits - flow._txUnits.Count;
+            long byteRoom = Math.Min(flowRoom, sessionRoom);
+            if (byteRoom <= 0 || unitRoom <= 0)
+            {
+                break;
+            }
+
+            ulong rightByteRoom = flow._txRightBytes > flow._txAllocatedBytes ? flow._txRightBytes - flow._txAllocatedBytes : 0;
+            ulong rightUnitRoom = flow._txRightUnits > flow._nextUnitSeq ? flow._txRightUnits - flow._nextUnitSeq : 0;
+            if (rightByteRoom == 0 || rightUnitRoom == 0)
+            {
+                break;
+            }
+
+            long len = Math.Min(c, data.Length - written);
+            len = Math.Min(len, byteRoom);
+            len = Math.Min(len, (long)Math.Min(rightByteRoom, (ulong)long.MaxValue));
+            if (len <= 0)
+            {
+                break;
+            }
+
+            byte[] unitData = data.Slice(written, (int)len).ToArray();
+            AllocateUnit(flow, unitData);
+            written += (int)len;
+        }
+
+        if (written > 0)
+        {
+            flow._lastActivityMs = _clock.NowMs;
+            Count("bytes_accepted", written);
+        }
+
+        return written;
+    }
+
+    internal bool TrySendIpPacket(Flow flow, ReadOnlySpan<byte> ipPacket)
+    {
+        EnsureOwned(flow);
+        if (!flow.CanSendNew || !flow._hasPeerRx)
+        {
+            Count("l3_admission_drops");
+            return false;
+        }
+
+        if (!IpPacketRules.IsValidPacket(ipPacket))
+        {
+            Count("l3_admission_drops");
+            Count("l3_invalid_drops");
+            return false;
+        }
+
+        int c = flow._peerRx.SymbolSize;
+        if (ipPacket.Length > c)
+        {
+            Count("l3_admission_drops");
+            Count("l3_oversize_drops");
+            return false;
+        }
+
+        long byteRoom = Math.Min(
+            _options.FlowSendBufferBytes - flow._txBufferedBytes,
+            _options.SessionSendBufferBytes - _sessionTxBufferedBytes);
+        int unitRoom = _options.FlowSendBufferUnits - flow._txUnits.Count;
+        ulong rightByteRoom = flow._txRightBytes > flow._txAllocatedBytes ? flow._txRightBytes - flow._txAllocatedBytes : 0;
+        ulong rightUnitRoom = flow._txRightUnits > flow._nextUnitSeq ? flow._txRightUnits - flow._nextUnitSeq : 0;
+        if (byteRoom < ipPacket.Length || unitRoom <= 0 || rightByteRoom < (ulong)ipPacket.Length || rightUnitRoom == 0)
+        {
+            Count("l3_admission_drops");
+            return false;
+        }
+
+        AllocateUnit(flow, ipPacket.ToArray());
+        flow._lastActivityMs = _clock.NowMs;
+        return true;
+    }
+
+    private void AllocateUnit(Flow flow, byte[] data)
+    {
+        ulong seq = flow._nextUnitSeq;
+        var unit = new SendUnit { Length = data.Length, Data = data };
+        flow._txUnits.Add(seq, unit);
+        flow._nextUnitSeq = unchecked(seq + 1);
+        flow._txAllocatedBytes += (ulong)data.Length;
+        flow._txBufferedBytes += data.Length;
+        _sessionTxBufferedBytes += data.Length;
+        flow._dataQueue.Enqueue(new DataReliableRecord(flow.FlowId, seq, data));
+        Count("units_allocated");
+
+        if (_options.ProactiveRepairSymbolsPerBlock > 0 && flow._hasPeerRx)
+        {
+            int k = flow._peerRx.BlockSymbols;
+            if (k > 0 && flow._nextUnitSeq % (ulong)k == 0)
+            {
+                GenerateBlockRepairs(flow, flow._nextUnitSeq - (ulong)k, k);
+            }
+        }
+    }
+
+    private void GenerateTailRepairs(Flow flow)
+    {
+        if (!flow._hasPeerRx)
+        {
+            return;
+        }
+
+        int k = flow._peerRx.BlockSymbols;
+        if (k <= 0)
+        {
+            return;
+        }
+
+        int tail = (int)(flow._nextUnitSeq % (ulong)k);
+        if (tail == 0)
+        {
+            return;
+        }
+
+        GenerateBlockRepairs(flow, flow._nextUnitSeq - (ulong)tail, tail);
+    }
+
+    private void GenerateBlockRepairs(Flow flow, ulong blockStart, int k)
+    {
+        int repairCount = _options.ProactiveRepairSymbolsPerBlock;
+        if (repairCount <= 0 || k <= 0 || !flow._hasPeerRx)
+        {
+            return;
+        }
+
+        if (!flow._repairGeneratedBlocks.Add(blockStart))
+        {
+            return;
+        }
+
+        var sources = new byte[k][];
+        var lens = new ushort[k];
+        int padLen = 0;
+        for (int i = 0; i < k; i++)
+        {
+            ulong seq = blockStart + (ulong)i;
+            if (!flow._txUnits.TryGetValue(seq, out SendUnit? unit) || unit.Data is null)
+            {
+                return;
+            }
+
+            sources[i] = unit.Data;
+            lens[i] = (ushort)unit.Data.Length;
+            padLen = Math.Max(padLen, unit.Data.Length);
+        }
+
+        if (padLen < 1 || padLen > flow._peerRx.SymbolSize)
+        {
+            return;
+        }
+
+        for (int j = 0; j < repairCount; j++)
+        {
+            byte[] coefficients = GfRepairEncoder.VandermondeRow(k, j);
+            byte[] payload = GfRepairEncoder.Encode(sources, coefficients, padLen);
+            var repair = new RepairReliableRecord(
+                flow.FlowId,
+                blockStart,
+                (byte)k,
+                Ts1Limits.RepairCodecGf256Explicit,
+                (ushort)padLen,
+                lens,
+                coefficients,
+                payload);
+            flow._dataQueue.Enqueue(repair);
+            Count("repairs_generated");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Inbound DATA_RELIABLE / REPAIR_RELIABLE
+    // ---------------------------------------------------------------------
+
+    private bool TryFindReceivedUnit(Flow flow, ulong seq, out byte[]? data)
+    {
+        if (flow._rxReorder.TryGetValue(seq, out data))
+        {
+            return true;
+        }
+
+        ulong kAdv = flow._localRx.BlockSymbols;
+        if (kAdv > 0)
+        {
+            ulong blockStart = seq - (seq % kAdv);
+            if (flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder)
+                && seq >= blockStart
+                && seq - blockStart < (ulong)decoder.BlockLength
+                && decoder.Sources.TryGetValue((int)(seq - blockStart), out byte[]? source))
+            {
+                data = source;
+                return true;
+            }
+        }
+
+        data = null;
+        return false;
+    }
+
+    private static void ThrowFlowError(Flow flow, Ts1ErrorCode code, string message)
+        => throw new Ts1ProtocolException(Ts1ErrorScope.Flow, code, flow.FlowId, message);
+
+    private void ValidateDataUnitForFlow(Flow flow, ReadOnlySpan<byte> data)
+    {
+        if (flow.Kind == FlowKind.ReliableIpPackets && !IpPacketRules.IsValidPacket(data))
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.PacketEntryError, "ReliableIpPackets unit is not a valid IPv4/IPv6 packet.");
+        }
+    }
+
+    private void ValidateByteWindow(Flow flow, ulong seq)
+    {
+        ulong limit = flow._rxCreditBytes + flow._localRx.WindowBytes;
+        ulong sum = flow._rxCreditBytes;
+        ulong unknown = 0;
+        for (ulong s = flow._rxCreditUnit; s <= seq; s++)
+        {
+            if (!flow._rxKnownLens.TryGetValue(s, out int len))
+            {
+                unknown++; // every unknown predecessor contributes at least one byte
+            }
+            else
+            {
+                sum += (ulong)len;
+            }
+
+            if (sum + unknown > limit)
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Received units exceed the advertised byte window.");
+            }
+        }
+    }
+
+    private void InsertReceivedUnit(Flow flow, ulong seq, byte[] data, long now, bool fromRepair)
+    {
+        int c = flow._localRx.SymbolSize;
+        if (data.Length < 1 || data.Length > c)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FrameError, "Received unit length exceeds rx_symbol_size.");
+        }
+
+        if (seq < flow._rxCreditUnit)
+        {
+            Count("late_duplicates_after_credit");
+            return;
+        }
+
+        if (flow._rxReorder.TryGetValue(seq, out byte[]? existing))
+        {
+            if (existing.AsSpan().SequenceEqual(data))
+            {
+                Count("duplicate_data_units");
+                return;
+            }
+
+            ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "Duplicate unit_seq carries different bytes.");
+        }
+
+        if (flow._peerFinReceived && seq >= flow._peerFinalUnits)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FinalSizeError, "Received unit lies beyond final_units.");
+        }
+
+        if (seq >= flow._rxCreditUnit + flow._localRx.WindowUnits)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Received unit lies beyond rx_window_units.");
+        }
+
+        if (flow._rxKnownLens.TryGetValue(seq, out int known) && known != data.Length)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "Unit length disagrees with a previously declared repair length.");
+        }
+
+        flow._rxKnownLens[seq] = data.Length;
+        ValidateByteWindow(flow, seq);
+        ValidateDataUnitForFlow(flow, data);
+
+        flow._rxReorder.Add(seq, data);
+        flow._rxBufferedBytes += data.Length;
+        _sessionRxBufferedBytes += data.Length;
+        if (seq + 1 > flow._rxHighestReceivedPlusOne)
+        {
+            flow._rxHighestReceivedPlusOne = seq + 1;
+        }
+
+        flow._rxReceivedCount++;
+        flow._rxReceivedBytesSum += data.Length;
+        Count("units_received");
+        Count("bytes_received", data.Length);
+        if (fromRepair)
+        {
+            Count("repaired_units_recovered");
+        }
+    }
+
+    private void HandleDataReliableRecord(DataReliableRecord record, long now)
+    {
+        if (!_flows.TryGetValue(record.FlowId, out Flow? flow))
+        {
+            Count("unknown_flow_records_ignored");
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
+        {
+            ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        if (flow._state != FlowPhase.Established)
+        {
+            return;
+        }
+
+        byte[] data = record.Data;
+        int c = flow._localRx.SymbolSize;
+        if (data.Length < 1 || data.Length > c)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FrameError, "DATA_RELIABLE data length exceeds rx_symbol_size.");
+        }
+
+        ulong seq = record.UnitSeq;
+        if (flow._peerFinReceived && seq >= flow._peerFinalUnits)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FinalSizeError, "DATA_RELIABLE unit_seq lies beyond final_units.");
+        }
+
+        if (seq < flow._rxCreditUnit)
+        {
+            Count("late_duplicates_after_credit");
+            return;
+        }
+
+        if (seq >= flow._rxCreditUnit + flow._localRx.WindowUnits)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "DATA_RELIABLE unit_seq lies beyond rx_window_units.");
+        }
+
+        if (TryFindReceivedUnit(flow, seq, out byte[]? prior))
+        {
+            if (prior!.AsSpan().SequenceEqual(data))
+            {
+                Count("duplicate_data_units");
+                return;
+            }
+
+            ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "Duplicate unit_seq carries different bytes.");
+        }
+
+        if (flow._rxKnownLens.TryGetValue(seq, out int knownLen) && knownLen != data.Length)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "DATA_RELIABLE length disagrees with REPAIR lens.");
+        }
+
+        flow._rxKnownLens[seq] = data.Length;
+        ValidateByteWindow(flow, seq);
+        ValidateDataUnitForFlow(flow, data);
+
+        int kAdv = flow._localRx.BlockSymbols;
+        ulong kAdvU = (ulong)kAdv;
+        ulong blockStart = seq - (seq % kAdvU);
+        if (!flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder))
+        {
+            decoder = new RepairBlockDecoder(kAdv, blockStart, c);
+            if (flow._peerFinReceived)
+            {
+                decoder.ConfirmFinal(flow._peerFinalUnits);
+            }
+
+            flow._rxDecoders.Add(blockStart, decoder);
+        }
+
+        int index = (int)(seq - blockStart);
+        decoder.AddSource(index, data);
+        InsertReceivedUnit(flow, seq, data, now, fromRepair: false);
+        foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
+        {
+            InsertReceivedUnit(flow, blockStart + (ulong)decoded.Index, decoded.Data, now, fromRepair: true);
+        }
+
+        if (!flow._isOpener)
+        {
+            flow._peerReady = true;
+        }
+
+        AfterReliableRxChange(flow, now);
+    }
+
+    private void HandleRepairRecord(RepairReliableRecord repair, long now)
+    {
+        if (!_flows.TryGetValue(repair.FlowId, out Flow? flow))
+        {
+            Count("unknown_flow_records_ignored");
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
+        {
+            ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        if (flow._state != FlowPhase.Established)
+        {
+            return;
+        }
+
+        int kAdv = flow._localRx.BlockSymbols;
+        int c = flow._localRx.SymbolSize;
+        if (repair.PadLen < 1 || repair.PadLen > c)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FrameError, "REPAIR pad_len exceeds rx_symbol_size.");
+        }
+
+        int k = repair.K;
+        if (k < 1 || k > kAdv)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FrameError, "REPAIR k exceeds rx_block_symbols.");
+        }
+
+        ulong blockStart = repair.BlockStartSeq;
+        if (blockStart % (ulong)kAdv != 0)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FrameError, "REPAIR block_start_seq is not aligned to rx_block_symbols.");
+        }
+
+        if (blockStart > ulong.MaxValue - (ulong)k)
+        {
+            Count("repairs_out_of_window");
+            return;
+        }
+
+        ulong blockEnd = blockStart + (ulong)k;
+        ulong unitRight = flow._rxCreditUnit + flow._localRx.WindowUnits;
+        if (blockEnd <= flow._rxCreditUnit || blockEnd > unitRight)
+        {
+            // §7.3/§7.6: no block state is allocated for a repair outside the receive window.
+            Count("repairs_out_of_window");
+            return;
+        }
+
+        if (flow._peerFinReceived)
+        {
+            if (blockStart >= flow._peerFinalUnits || blockEnd > flow._peerFinalUnits)
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.FinalSizeError, "REPAIR block lies beyond final_units.");
+            }
+
+            int expectedK = (int)Math.Min((ulong)kAdv, flow._peerFinalUnits - blockStart);
+            if (k != expectedK)
+            {
+                Count("repairs_bad_tail_k");
+                if (!flow._isOpener)
+                {
+                    flow._peerReady = true;
+                }
+
+                return;
+            }
+        }
+
+        for (int i = 0; i < k; i++)
+        {
+            ulong seq = blockStart + (ulong)i;
+            if (flow._rxKnownLens.TryGetValue(seq, out int known) && known != repair.Lens[i])
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "REPAIR lens disagree with a known unit length.");
+            }
+        }
+
+        if (flow._rxRepairBytes + repair.PadLen > _options.FlowRepairBufferBytes)
+        {
+            Count("repairs_dropped_limit");
+            return;
+        }
+
+        flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder);
+        if (decoder is null)
+        {
+            decoder = new RepairBlockDecoder(kAdv, blockStart, c);
+            if (flow._peerFinReceived && decoder.ConfirmFinal(flow._peerFinalUnits))
+            {
+                Count("repairs_bad_tail_k");
+            }
+
+            int limit = decoder.BlockLength;
+            for (int i = 0; i < limit; i++)
+            {
+                ulong seq = blockStart + (ulong)i;
+                if (flow._rxReorder.TryGetValue(seq, out byte[]? source))
+                {
+                    decoder.AddSource(i, source);
+                }
+            }
+
+            flow._rxDecoders.Add(blockStart, decoder);
+        }
+        else if (flow._peerFinReceived && !decoder.FinalKnown && decoder.ConfirmFinal(flow._peerFinalUnits))
+        {
+            Count("repairs_bad_tail_k");
+        }
+
+        RepairIngestStatus status = decoder.AddRepair(repair.Coefficients, repair.Lens, repair.PadLen, repair.Payload);
+        if (status != RepairIngestStatus.DroppedMismatchedK)
+        {
+            for (int i = 0; i < k; i++)
+            {
+                flow._rxKnownLens[blockStart + (ulong)i] = repair.Lens[i];
+            }
+
+            ValidateByteWindow(flow, blockEnd - 1);
+        }
+
+        switch (status)
+        {
+            case RepairIngestStatus.Added:
+                Count("repairs_applied");
+                Count("repair_equations_stored");
+                flow._rxRepairBytes += repair.PadLen;
+                flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
+                flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
+                break;
+            case RepairIngestStatus.Duplicate:
+                Count("repairs_dropped_dependent");
+                Count("redundant_repairs");
+                break;
+            case RepairIngestStatus.DroppedExcess:
+                Count("repairs_dropped_excess");
+                break;
+            case RepairIngestStatus.DroppedMismatchedK:
+                Count("repairs_bad_tail_k");
+                break;
+        }
+
+        foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
+        {
+            InsertReceivedUnit(flow, blockStart + (ulong)decoded.Index, decoded.Data, now, fromRepair: true);
+        }
+
+        if (!flow._isOpener)
+        {
+            flow._peerReady = true;
+        }
+
+        flow._lastActivityMs = now;
+        AfterReliableRxChange(flow, now);
+    }
+
+    private void AdvanceAck(Flow flow)
+    {
+        if (flow._rxAckUnit < flow._rxCreditUnit)
+        {
+            flow._rxAckUnit = flow._rxCreditUnit;
+        }
+
+        while (flow._rxReorder.ContainsKey(flow._rxAckUnit))
+        {
+            flow._rxAckUnit++;
+        }
+    }
+
+    private void AfterReliableRxChange(Flow flow, long now)
+    {
+        AdvanceAck(flow);
+        flow._lastActivityMs = now;
+        RequestReport(flow);
+        if (flow._peerFinReceived && flow._rxAckUnit == flow._peerFinalUnits
+            && ((ulong)flow._rxReceivedCount != flow._peerFinalUnits || (ulong)flow._rxReceivedBytesSum != flow._peerFinalBytes))
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FinalSizeError, "All units are present but their total length disagrees with FLOW_FINISH final_bytes.");
+        }
+
+        CheckReliableClose(flow, now);
+    }
+
+    // ---------------------------------------------------------------------
+    // Inbound FLOW_REPORT
+    // ---------------------------------------------------------------------
+
+    private void HandleReportRecord(FlowReportRecord report, long now)
+    {
+        if (!_flows.TryGetValue(report.FlowId, out Flow? flow))
+        {
+            Count("unknown_flow_records_ignored");
+            return;
+        }
+
+        if (flow._state == FlowPhase.OpenSent)
+        {
+            Count("reports_ignored_open_sent");
+            return;
+        }
+
+        if (flow._state == FlowPhase.AcceptPending)
+        {
+            ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        if (flow._state != FlowPhase.Established)
+        {
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            // §5.6 exception: type 3 accepts only the exact body of the ACCEPT_RECEIVED handshake report.
+            var expected = new FlowReportRecord(
+                report.FlowId,
+                0,
+                FlowReportRecord.AcceptReceivedFlag,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                Array.Empty<UnitRange>());
+            bool exact = PacketCodec.GetBodyBytes(report).AsSpan().SequenceEqual(PacketCodec.GetBodyBytes(expected));
+            if (!exact)
+            {
+                Count("flow_record_type_mismatch");
+                ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
+                return;
+            }
+
+            if (!flow._isOpener)
+            {
+                flow._peerReady = true;
+                flow._peersAcceptAcked = true;
+                flow._acceptTimerActive = false;
+            }
+
+            Count("handshake_reports_received");
+            return;
+        }
+
+        if (flow._hasAppliedReport)
+        {
+            uint delta = unchecked(report.ReportSeq - flow._lastReportSeq);
+            if (delta == 0 || delta >= 0x80000000u)
+            {
+                Count("stale_reports");
+                return;
+            }
+        }
+
+        ulong oldAck = flow._lastAckUnit;
+        ulong oldCredit = flow._lastCreditUnit;
+        ulong oldCreditBytes = flow._lastCreditBytes;
+        ValidateReceivedReport(flow, report);
+        ApplyReceivedReport(flow, report, now);
+        if (flow._state != FlowPhase.Established)
+        {
+            return;
+        }
+
+        if (report.AckUnit > oldAck || report.CreditUnit > oldCredit || report.CreditBytes > oldCreditBytes)
+        {
+            flow._lastActivityMs = now;
+        }
+
+        Count("reports_applied");
+        InferLossFromReport(flow, now);
+        CheckReliableClose(flow, now);
+    }
+
+    private void ValidateReceivedReport(Flow flow, FlowReportRecord report)
+    {
+        if (report.AckUnit > flow._txHighestCoveredPlusOne)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT ack_unit exceeds the highest covered prefix + 1.");
+        }
+
+        if (report.Ranges.Length > MaxReportRangesForMps)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT range_count exceeds n_max for this MPS.");
+        }
+
+        if (report.CreditUnit > report.AckUnit)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT credit_unit exceeds ack_unit.");
+        }
+
+        if (!FlowParameters.AreReportWindowFieldsInRange(report.WindowBytes, report.WindowUnits))
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT window fields exceed hard limits.");
+        }
+
+        if (flow._hasAppliedReport)
+        {
+            if (report.AckUnit < flow._lastAckUnit)
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT ack_unit moved backwards.");
+            }
+
+            if (report.CreditUnit < flow._lastCreditUnit || report.CreditBytes < flow._lastCreditBytes)
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT credit moved backwards.");
+            }
+
+            byte knownFlags = (byte)(report.ReportFlags & 0x03);
+            if ((knownFlags & flow._appliedReportFlags) != flow._appliedReportFlags)
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT cleared a previously set sticky flag.");
+            }
+        }
+
+        ulong byteEdge = report.CreditBytes + report.WindowBytes;
+        ulong unitEdge = report.CreditUnit + report.WindowUnits;
+        if (byteEdge < flow._txRightBytes || unitEdge < flow._txRightUnits)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT window right edges moved backwards.");
+        }
+
+        if (report.CreditUnit > flow._nextUnitSeq)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT credit_unit exceeds allocated units.");
+        }
+
+        ulong expectedCreditBytes = flow._txCreditBaseBytes;
+        for (ulong s = flow._txCreditUnit; s < report.CreditUnit; s++)
+        {
+            if (!flow._txUnits.TryGetValue(s, out SendUnit? unit))
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT credit_bytes cannot be reconstructed.");
+            }
+
+            expectedCreditBytes += (ulong)unit!.Length;
+        }
+
+        if (expectedCreditBytes != report.CreditBytes)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT credit_bytes does not equal the lengths of units [0, credit_unit).");
+        }
+
+        for (int i = 0; i < report.Ranges.Length; i++)
+        {
+            UnitRange range = report.Ranges[i];
+            if (range.StartUnit >= range.EndUnit || range.StartUnit <= report.AckUnit || range.EndUnit > flow._txHighestCoveredPlusOne)
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT SACK range lies outside confirmable units.");
+            }
+        }
+    }
+
+    private void ApplyReceivedReport(Flow flow, FlowReportRecord report, long now)
+    {
+        for (ulong s = flow._txCreditUnit; s < report.CreditUnit; s++)
+        {
+            if (flow._txUnits.Remove(s, out SendUnit? freed))
+            {
+                flow._txCreditBaseBytes += (ulong)freed.Length;
+                flow._txBufferedBytes -= freed.Length;
+                _sessionTxBufferedBytes -= freed.Length;
+                Count("units_credited");
+                Count("bytes_credited", freed.Length);
+            }
+        }
+
+        ulong ackHighWater = report.AckUnit;
+        foreach (UnitRange range in report.Ranges)
+        {
+            if (range.EndUnit > ackHighWater)
+            {
+                ackHighWater = range.EndUnit;
+            }
+        }
+
+        foreach (KeyValuePair<ulong, SendUnit> pair in flow._txUnits)
+        {
+            if (pair.Key >= report.AckUnit && !InRanges(pair.Key, report.Ranges))
+            {
+                continue;
+            }
+
+            if (!pair.Value.Acked)
+            {
+                pair.Value.Acked = true;
+                pair.Value.RetransmitQueued = false;
+                Count("units_acked");
+            }
+        }
+
+        flow._txCreditUnit = report.CreditUnit;
+        flow._txRightBytes = report.CreditBytes + report.WindowBytes;
+        flow._txRightUnits = report.CreditUnit + report.WindowUnits;
+        flow._lastAckUnit = report.AckUnit;
+        flow._lastCreditUnit = report.CreditUnit;
+        flow._lastCreditBytes = report.CreditBytes;
+        flow._appliedReportFlags |= (byte)(report.ReportFlags & 0x03);
+        flow._lastReportSeq = report.ReportSeq;
+        flow._hasAppliedReport = true;
+
+        if (!flow._isOpener)
+        {
+            flow._peerReady = true;
+        }
+
+        if ((report.ReportFlags & FlowReportRecord.FinReceivedFlag) != 0)
+        {
+            flow._finReceivedFlag = true;
+        }
+
+        if (flow._finReceivedFlag)
+        {
+            flow._finishTimerActive = false;
+            flow._localFinAcked = flow._localFinSent && flow._lastAckUnit >= flow._finalUnits;
+        }
+
+        if (!flow._isOpener && (report.ReportFlags & FlowReportRecord.AcceptReceivedFlag) != 0)
+        {
+            flow._peersAcceptAcked = true;
+            flow._acceptTimerActive = false;
+        }
+
+        _ = ackHighWater;
+        _ = now;
+    }
+
+    private static bool InRanges(ulong seq, UnitRange[] ranges)
+    {
+        for (int i = 0; i < ranges.Length; i++)
+        {
+            if (seq >= ranges[i].StartUnit && seq < ranges[i].EndUnit)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void InferLossFromReport(Flow flow, long now)
+    {
+        if (_options.GapThreshold <= 0 || flow._state != FlowPhase.Established)
+        {
+            return;
+        }
+
+        var candidates = new List<ulong>();
+        foreach (KeyValuePair<ulong, SendUnit> pair in flow._txUnits)
+        {
+            SendUnit unit = pair.Value;
+            if (unit.Acked || !unit.Sent || unit.RetransmitQueued)
+            {
+                continue;
+            }
+
+            int higherAcked = 0;
+            foreach (KeyValuePair<ulong, SendUnit> other in flow._txUnits)
+            {
+                if (other.Key > pair.Key && other.Value.Acked)
+                {
+                    higherAcked++;
+                    if (higherAcked >= _options.GapThreshold)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (higherAcked >= _options.GapThreshold)
+            {
+                candidates.Add(pair.Key);
+            }
+        }
+
+        candidates.Sort();
+        foreach (ulong seq in candidates)
+        {
+            if (flow._state != FlowPhase.Established)
+            {
+                break;
+            }
+
+            TryQueueRetransmit(flow, seq, now);
+        }
+    }
+
+    private void TryQueueRetransmit(Flow flow, ulong seq, long now)
+    {
+        if (flow._state != FlowPhase.Established)
+        {
+            return;
+        }
+
+        if (!flow._txUnits.TryGetValue(seq, out SendUnit? unit) || unit.Acked || unit.RetransmitQueued || !unit.Sent || unit.Data is null)
+        {
+            return;
+        }
+
+        if (unit.Transmissions > _options.MaxUnitRetransmits || now - unit.FirstSentAtMs >= _options.RetryWindowMs)
+        {
+            Count("unit_retransmit_limit");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.Timeout, byPeer: false, sendReset: true);
+            return;
+        }
+
+        var record = new DataReliableRecord(flow.FlowId, seq, unit.Data) { HeaderFlags = 1 };
+        flow._dataQueue.Enqueue(record);
+        unit.RetransmitQueued = true;
+        Count("retransmits_queued");
+    }
+
+    // ---------------------------------------------------------------------
+    // Delivery to the application
+    // ---------------------------------------------------------------------
+
+    private void RetireConsumedDecoders(Flow flow)
+    {
+        List<ulong>? done = null;
+        foreach (KeyValuePair<ulong, RepairBlockDecoder> pair in flow._rxDecoders)
+        {
+            RepairBlockDecoder decoder = pair.Value;
+            int blockLen = decoder.FinalKnown ? decoder.BlockLength : flow._localRx.BlockSymbols;
+            if (blockLen > 0 && pair.Key + (ulong)blockLen <= flow._rxCreditUnit)
+            {
+                (done ??= new List<ulong>()).Add(pair.Key);
+            }
+        }
+
+        if (done is null)
+        {
+            return;
+        }
+
+        foreach (ulong blockStart in done)
+        {
+            flow._rxDecoders.Remove(blockStart);
+            if (flow._rxRepairBytesByBlock.Remove(blockStart, out long bytes))
+            {
+                flow._rxRepairBytes -= bytes;
+                if (flow._rxRepairBytes < 0)
+                {
+                    flow._rxRepairBytes = 0;
+                }
+            }
+        }
+    }
+
+    private void CompleteDelivery(Flow flow, int length)
+    {
+        flow._rxReorder.Remove(flow._rxCreditUnit);
+        flow._rxCreditUnit++;
+        flow._rxCreditBytes += (ulong)length;
+        flow._rxBufferedBytes -= length;
+        _sessionRxBufferedBytes -= length;
+        flow._rxReadOffset = 0;
+        flow._rxKnownLens.Remove(flow._rxCreditUnit - 1);
+        if (flow._peerFinReceived && flow._rxCreditUnit >= flow._peerFinalUnits)
+        {
+            flow._drainStartedAtMs = -1;
+        }
+
+        if (flow._rxAckUnit < flow._rxCreditUnit)
+        {
+            flow._rxAckUnit = flow._rxCreditUnit;
+        }
+
+        RetireConsumedDecoders(flow);
+        Count("units_delivered");
+    }
+
+    internal int GetReadableBytes(Flow flow)
+    {
+        EnsureOwned(flow);
+        if (flow is not ReliableBytesFlow)
+        {
+            throw new ArgumentException("ReadableBytes is only defined for ReliableBytes flows.", nameof(flow));
+        }
+
+        if (flow._state != FlowPhase.Established)
+        {
+            return 0;
+        }
+
+        long total = 0;
+        ulong seq = flow._rxCreditUnit;
+        while (flow._rxReorder.TryGetValue(seq, out byte[]? unit))
+        {
+            total += unit.Length;
+            if (total >= int.MaxValue)
+            {
+                return int.MaxValue;
+            }
+
+            seq++;
+        }
+
+        return (int)total - (flow._rxReorder.ContainsKey(flow._rxCreditUnit) ? flow._rxReadOffset : 0);
+    }
+
+    internal int ReadBytes(Flow flow, Span<byte> destination)
+    {
+        EnsureOwned(flow);
+        if (flow is not ReliableBytesFlow)
+        {
+            throw new ArgumentException("Read is only defined for ReliableBytes flows.", nameof(flow));
+        }
+
+        if (flow._state != FlowPhase.Established || destination.Length == 0)
+        {
+            return 0;
+        }
+
+        int copied = 0;
+        while (copied < destination.Length)
+        {
+            if (!flow._rxReorder.TryGetValue(flow._rxCreditUnit, out byte[]? unit))
+            {
+                break;
+            }
+
+            int offset = flow._rxReadOffset;
+            int available = unit.Length - offset;
+            int take = Math.Min(available, destination.Length - copied);
+            unit.AsSpan(offset, take).CopyTo(destination.Slice(copied, take));
+            copied += take;
+            offset += take;
+            flow._rxReadOffset = offset;
+            if (offset >= unit.Length)
+            {
+                CompleteDelivery(flow, unit.Length);
+            }
+        }
+
+        if (copied > 0)
+        {
+            long now = _clock.NowMs;
+            flow._lastActivityMs = now;
+            RequestReport(flow);
+            Count("bytes_delivered", copied);
+            CheckReliableClose(flow, now);
+        }
+
+        return copied;
+    }
+
+    internal bool TryReceiveIpPacket(Flow flow, out byte[]? ipPacket)
+    {
+        EnsureOwned(flow);
+        if (flow is not ReliableIpPacketsFlow)
+        {
+            throw new ArgumentException("TryReceivePacket is only defined for ReliableIpPackets flows.", nameof(flow));
+        }
+
+        if (flow._state == FlowPhase.Established && flow._rxReorder.TryGetValue(flow._rxCreditUnit, out byte[]? unit))
+        {
+            ipPacket = unit.ToArray();
+            CompleteDelivery(flow, unit.Length);
+            long now = _clock.NowMs;
+            flow._lastActivityMs = now;
+            RequestReport(flow);
+            Count("ip_packets_delivered");
+            CheckReliableClose(flow, now);
+            return true;
+        }
+
+        ipPacket = null;
+        return false;
+    }
+}
