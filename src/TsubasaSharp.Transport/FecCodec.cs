@@ -182,14 +182,6 @@ internal sealed class FecSender
         int e = 2;
         foreach (byte[] source in _pending) e = Math.Max(e, source.Length + 2);
         if (e > ushort.MaxValue) throw new InvalidOperationException("FEC symbol too large");
-        var symbols = new byte[k][];
-        for (int i = 0; i < k; i++)
-        {
-            var symbol = new byte[e];
-            BinaryPrimitives.WriteUInt16BigEndian(symbol, (ushort)_pending[i].Length);
-            _pending[i].CopyTo(symbol.AsSpan(2));
-            symbols[i] = symbol;
-        }
         int repairs = Math.Clamp(_requestedRedundancy + Math.Max(0, extraRepairs), 0, 256);
         var items = new List<FecRepairItem>(repairs);
         var coefficients = new byte[k];
@@ -198,7 +190,7 @@ internal sealed class FecSender
             uint seed = Gf256.RepairSeed(generation, r);
             Gf256.FillCoefficients(coefficients, seed);
             var coded = new byte[e];
-            for (int i = 0; i < k; i++) Gf256.XorScaled(coded, symbols[i], coefficients[i]);
+            for (int i = 0; i < k; i++) XorSymbol(coded, _pending[i], coefficients[i]);
             items.Add(new FecRepairItem { Generation = generation, K = (ushort)k, E = (ushort)e, Seed = seed, Ordinal = r, Coded = coded });
         }
         if (_harqEnabled)
@@ -211,7 +203,7 @@ internal sealed class FecSender
                 Generation = generation,
                 K = k,
                 E = e,
-                Symbols = symbols,
+                Symbols = _pending.ToArray(),
                 NextRepair = repairs,
                 LastTouched = now,
             };
@@ -262,11 +254,23 @@ internal sealed class FecSender
             uint seed = Gf256.RepairSeed(kept.Generation, ordinal);
             Gf256.FillCoefficients(coefficients, seed);
             var coded = new byte[kept.E];
-            for (int s = 0; s < kept.K; s++) Gf256.XorScaled(coded, kept.Symbols[s], coefficients[s]);
+            for (int s = 0; s < kept.K; s++) XorSymbol(coded, kept.Symbols[s], coefficients[s]);
             items.Add(new FecRepairItem { Generation = kept.Generation, K = (ushort)kept.K, E = (ushort)kept.E, Seed = seed, Ordinal = ordinal, Coded = coded });
         }
         kept.LastTouched = now;
         return items;
+    }
+
+    // A source symbol is its two-byte length prefix followed by the inner frame. Combining the
+    // prefix and payload in place avoids copying every pending source into an E-byte symbol
+    // before each seal, which matters for the wide clean-path generations.
+    private static void XorSymbol(Span<byte> coded, byte[] source, byte factor)
+    {
+        if (factor == 0) return;
+        int length = source.Length;
+        coded[0] ^= Gf256.Mul((byte)(length >> 8), factor);
+        coded[1] ^= Gf256.Mul((byte)length, factor);
+        Gf256.XorScaled(coded[2..], source, factor);
     }
 
     private void Expire(DateTime now)

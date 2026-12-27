@@ -105,4 +105,37 @@ public sealed class FecAndFrameTests
         Assert.Equal(anchor + 2, innerParsed!.Seq);
         Assert.Equal(payload, innerParsed.Data);
     }
+
+    [Fact]
+    public void FecSender_Repairs_AreTheSeededCombinationOfLengthPrefixedSources()
+    {
+        DateTime t0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var sender = new FecSender(4, 2, TimeSpan.FromMilliseconds(25), harqEnabled: true);
+        byte[][] payloads =
+        {
+            new byte[] { 1, 2, 3, 4, 5 },
+            new byte[] { 9, 8, 7, 6, 5, 4, 3, 2, 1 },
+            new byte[] { 42, 43, 44 },
+            new byte[] { 11, 12, 13, 14, 15, 16, 17 },
+        };
+        List<FecRepairItem> repairs = new();
+        for (int i = 0; i < payloads.Length; i++) repairs.AddRange(sender.AddSource(payloads[i], t0, out _, out _));
+        Assert.Equal(2, repairs.Count);
+        repairs.AddRange(sender.AnswerNack(new[] { new NackEntry(0, 3, 0) }, t0));
+        Assert.True(repairs.Count > 2);
+        foreach (FecRepairItem repair in repairs)
+        {
+            var expected = new byte[repair.E];
+            var coefficients = new byte[repair.K];
+            Gf256.FillCoefficients(coefficients, repair.Seed);
+            for (int i = 0; i < payloads.Length; i++)
+            {
+                var symbol = new byte[repair.E];
+                BinaryPrimitives.WriteUInt16BigEndian(symbol, (ushort)payloads[i].Length);
+                payloads[i].CopyTo(symbol.AsSpan(2));
+                Gf256.XorScaled(expected, symbol, coefficients[i]);
+            }
+            Assert.Equal(expected, repair.Coded);
+        }
+    }
 }
