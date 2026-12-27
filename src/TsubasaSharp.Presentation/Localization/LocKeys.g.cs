@@ -1321,4 +1321,68 @@ public static class LocKeys
 
     /// <summary><c>Settings.Capability.ControlReload</c></summary>
     public const string SettingsCapabilityControlReload = "Settings.Capability.ControlReload";
+
+    /// <summary><c>Settings.Profile.L3.Routes.Label</c></summary>
+    public const string SettingsProfileL3RoutesLabel = "Settings.Profile.L3.Routes.Label";
+
+    /// <summary><c>Settings.Profile.L3.Routes.Hint</c></summary>
+    public const string SettingsProfileL3RoutesHint = "Settings.Profile.L3.Routes.Hint";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectEnabled.Label</c></summary>
+    public const string SettingsProfileL3ReconnectEnabledLabel = "Settings.Profile.L3.ReconnectEnabled.Label";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectEnabled.Hint</c></summary>
+    public const string SettingsProfileL3ReconnectEnabledHint = "Settings.Profile.L3.ReconnectEnabled.Hint";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectInitialDelayMs.Label</c></summary>
+    public const string SettingsProfileL3ReconnectInitialDelayMsLabel = "Settings.Profile.L3.ReconnectInitialDelayMs.Label";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectInitialDelayMs.Hint</c></summary>
+    public const string SettingsProfileL3ReconnectInitialDelayMsHint = "Settings.Profile.L3.ReconnectInitialDelayMs.Hint";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectMaxDelayMs.Label</c></summary>
+    public const string SettingsProfileL3ReconnectMaxDelayMsLabel = "Settings.Profile.L3.ReconnectMaxDelayMs.Label";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectMaxDelayMs.Hint</c></summary>
+    public const string SettingsProfileL3ReconnectMaxDelayMsHint = "Settings.Profile.L3.ReconnectMaxDelayMs.Hint";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectMaxAttempts.Label</c></summary>
+    public const string SettingsProfileL3ReconnectMaxAttemptsLabel = "Settings.Profile.L3.ReconnectMaxAttempts.Label";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectMaxAttempts.Hint</c></summary>
+    public const string SettingsProfileL3ReconnectMaxAttemptsHint = "Settings.Profile.L3.ReconnectMaxAttempts.Hint";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectAttemptTimeoutMs.Label</c></summary>
+    public const string SettingsProfileL3ReconnectAttemptTimeoutMsLabel = "Settings.Profile.L3.ReconnectAttemptTimeoutMs.Label";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectAttemptTimeoutMs.Hint</c></summary>
+    public const string SettingsProfileL3ReconnectAttemptTimeoutMsHint = "Settings.Profile.L3.ReconnectAttemptTimeoutMs.Hint";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Label</c></summary>
+    public const string SettingsProfileL3ReconnectHealthCheckIntervalMsLabel = "Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Label";
+
+    /// <summary><c>Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Hint</c></summary>
+    public const string SettingsProfileL3ReconnectHealthCheckIntervalMsHint = "Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Hint";
+
+    /// <summary><c>NodesErrorRoutes</c></summary>
+    public const string NodesErrorRoutes = "Nodes.Error.Routes";
+
+    /// <summary><c>NodesErrorReconnectInitialDelayMs</c></summary>
+    public const string NodesErrorReconnectInitialDelayMs = "Nodes.Error.ReconnectInitialDelayMs";
+
+    /// <summary><c>NodesErrorReconnectMaxDelayMs</c></summary>
+    public const string NodesErrorReconnectMaxDelayMs = "Nodes.Error.ReconnectMaxDelayMs";
+
+    /// <summary><c>NodesErrorReconnectMaxDelayRange</c></summary>
+    public const string NodesErrorReconnectMaxDelayRange = "Nodes.Error.ReconnectMaxDelayRange";
+
+    /// <summary><c>NodesErrorReconnectMaxAttempts</c></summary>
+    public const string NodesErrorReconnectMaxAttempts = "Nodes.Error.ReconnectMaxAttempts";
+
+    /// <summary><c>NodesErrorReconnectAttemptTimeoutMs</c></summary>
+    public const string NodesErrorReconnectAttemptTimeoutMs = "Nodes.Error.ReconnectAttemptTimeoutMs";
+
+    /// <summary><c>NodesErrorReconnectHealthCheckIntervalMs</c></summary>
+    public const string NodesErrorReconnectHealthCheckIntervalMs = "Nodes.Error.ReconnectHealthCheckIntervalMs";
+
 }

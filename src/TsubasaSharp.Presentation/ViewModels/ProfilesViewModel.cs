@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Presentation.Localization;
 #if IOS
 using TsubasaSharp.App.Avalonia.Platforms.iOS;
@@ -203,6 +204,16 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     private bool _editorTuningExplicit;
     private bool _editorTuningChanged;
     private bool _editorTuningHasNonDefaults;
+    private string _editorRoutes = string.Empty;
+    private bool _editorRoutesExplicit;
+    private bool _editorReconnectEnabled = true;
+    private string _editorReconnectInitialDelayMs = "1000";
+    private string _editorReconnectMaxDelayMs = "30000";
+    private string _editorReconnectMaxAttempts = "0";
+    private string _editorReconnectAttemptTimeoutMs = "30000";
+    private string _editorReconnectHealthCheckIntervalMs = "2000";
+    private bool _editorReconnectExplicit;
+    private bool _editorReconnectChanged;
     private PresetOptionViewModel _selectedPreset;
     private ObfsOptionViewModel _selectedObfs;
     private CarrierOptionViewModel _selectedCarrier;
@@ -216,6 +227,12 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     private string? _fecRepErrorKey;
     private string? _lookNameErrorKey;
     private string? _failoverServersErrorKey;
+    private string? _routesErrorKey;
+    private string? _reconnectInitialDelayErrorKey;
+    private string? _reconnectMaxDelayErrorKey;
+    private string? _reconnectMaxAttemptsErrorKey;
+    private string? _reconnectAttemptTimeoutErrorKey;
+    private string? _reconnectHealthCheckIntervalErrorKey;
     private string? _editorGeneralKey;
     private string? _editorGeneralDetail;
 
@@ -426,6 +443,77 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     /// <summary>Optional backup endpoints, one HOST:PORT per line in ordered-failover priority.</summary>
     public string EditorFailoverServers { get => _editorFailoverServers; set => SetProperty(ref _editorFailoverServers, value ?? string.Empty); }
 
+    /// <summary>Optional TUN route CIDRs, one per line; blank preserves full-tunnel defaults.</summary>
+    public string EditorRoutes
+    {
+        get => _editorRoutes;
+        set
+        {
+            if (SetProperty(ref _editorRoutes, value ?? string.Empty))
+                RaisePropertyChanged(nameof(EditorUsesAdvancedOptions));
+        }
+    }
+
+    public bool EditorReconnectEnabled
+    {
+        get => _editorReconnectEnabled;
+        set
+        {
+            if (SetProperty(ref _editorReconnectEnabled, value))
+                OnReconnectDraftChanged();
+        }
+    }
+
+    public string EditorReconnectInitialDelayMs
+    {
+        get => _editorReconnectInitialDelayMs;
+        set
+        {
+            if (SetProperty(ref _editorReconnectInitialDelayMs, value ?? string.Empty))
+                OnReconnectDraftChanged();
+        }
+    }
+
+    public string EditorReconnectMaxDelayMs
+    {
+        get => _editorReconnectMaxDelayMs;
+        set
+        {
+            if (SetProperty(ref _editorReconnectMaxDelayMs, value ?? string.Empty))
+                OnReconnectDraftChanged();
+        }
+    }
+
+    public string EditorReconnectMaxAttempts
+    {
+        get => _editorReconnectMaxAttempts;
+        set
+        {
+            if (SetProperty(ref _editorReconnectMaxAttempts, value ?? string.Empty))
+                OnReconnectDraftChanged();
+        }
+    }
+
+    public string EditorReconnectAttemptTimeoutMs
+    {
+        get => _editorReconnectAttemptTimeoutMs;
+        set
+        {
+            if (SetProperty(ref _editorReconnectAttemptTimeoutMs, value ?? string.Empty))
+                OnReconnectDraftChanged();
+        }
+    }
+
+    public string EditorReconnectHealthCheckIntervalMs
+    {
+        get => _editorReconnectHealthCheckIntervalMs;
+        set
+        {
+            if (SetProperty(ref _editorReconnectHealthCheckIntervalMs, value ?? string.Empty))
+                OnReconnectDraftChanged();
+        }
+    }
+
     /// <summary>
     /// Applies a named starting setup only when the user explicitly selects it for a new profile.
     /// Connection fields and unrelated optional settings stay in the draft; existing profiles ignore selection.
@@ -490,6 +578,18 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     public string LookNameErrorText => _lookNameErrorKey is null ? string.Empty : _loc[_lookNameErrorKey];
     public bool HasFailoverServersError => _failoverServersErrorKey is not null;
     public string FailoverServersErrorText => _failoverServersErrorKey is null ? string.Empty : _loc[_failoverServersErrorKey];
+    public bool HasRoutesError => _routesErrorKey is not null;
+    public string RoutesErrorText => _routesErrorKey is null ? string.Empty : _loc[_routesErrorKey];
+    public bool HasReconnectInitialDelayError => _reconnectInitialDelayErrorKey is not null;
+    public string ReconnectInitialDelayErrorText => _reconnectInitialDelayErrorKey is null ? string.Empty : _loc[_reconnectInitialDelayErrorKey];
+    public bool HasReconnectMaxDelayError => _reconnectMaxDelayErrorKey is not null;
+    public string ReconnectMaxDelayErrorText => _reconnectMaxDelayErrorKey is null ? string.Empty : _loc[_reconnectMaxDelayErrorKey];
+    public bool HasReconnectMaxAttemptsError => _reconnectMaxAttemptsErrorKey is not null;
+    public string ReconnectMaxAttemptsErrorText => _reconnectMaxAttemptsErrorKey is null ? string.Empty : _loc[_reconnectMaxAttemptsErrorKey];
+    public bool HasReconnectAttemptTimeoutError => _reconnectAttemptTimeoutErrorKey is not null;
+    public string ReconnectAttemptTimeoutErrorText => _reconnectAttemptTimeoutErrorKey is null ? string.Empty : _loc[_reconnectAttemptTimeoutErrorKey];
+    public bool HasReconnectHealthCheckIntervalError => _reconnectHealthCheckIntervalErrorKey is not null;
+    public string ReconnectHealthCheckIntervalErrorText => _reconnectHealthCheckIntervalErrorKey is null ? string.Empty : _loc[_reconnectHealthCheckIntervalErrorKey];
     public bool HasEditorGeneralError => _editorGeneralKey is not null;
     public string EditorGeneralErrorText => _editorGeneralKey is null ? string.Empty : _loc[_editorGeneralKey];
     public string EditorGeneralErrorDetail => _editorGeneralDetail ?? string.Empty;
@@ -646,6 +746,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _editorLookName = defaults.LookName;
         _editorFailoverServers = string.Empty;
         _editorPreserveServerList = false;
+        _editorRoutes = string.Empty;
+        _editorRoutesExplicit = false;
+        LoadReconnectDraft(null);
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == defaults.ObfsPrefix) ?? ObfsOptions[0];
         _selectedCarrier = CarrierOptions.FirstOrDefault(o => o.Value == defaults.Carrier) ?? CarrierOptions[0];
@@ -685,6 +788,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             ? string.Join("\n", endpoints.Skip(1).Select(endpoint => endpoint.ToString()))
             : string.Empty;
         _editorPreserveServerList = profile.Servers is not null;
+        _editorRoutes = profile.Routes is null ? string.Empty : string.Join("\n", profile.Routes.Select(static route => route.ToString()));
+        _editorRoutesExplicit = profile.Routes is not null;
+        LoadReconnectDraft(profile.Reconnect);
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == profile.ObfsPrefix) ?? ObfsOptions[0];
         _selectedCarrier = CarrierOptions.FirstOrDefault(o => o.Value == profile.Carrier) ?? CarrierOptions[0];
@@ -734,7 +840,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             || !string.IsNullOrWhiteSpace(_editorFailoverServers)
             || (_selectedObfs?.Value ?? ObfsPrefix.Off) != defaults.ObfsPrefix
             || (_selectedCarrier?.Value ?? CarrierSelectionMode.Auto) != defaults.Carrier
-            || _editorTuningHasNonDefaults;
+            || _editorTuningHasNonDefaults
+            || _editorRoutesExplicit || !string.IsNullOrWhiteSpace(_editorRoutes)
+            || _editorReconnectExplicit || _editorReconnectChanged;
     }
 
     /// <summary>Applies a preset's protocol settings to the open new-profile draft without saving it.</summary>
@@ -783,6 +891,29 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         RaiseAllPropertiesChanged();
     }
 
+    private void LoadReconnectDraft(ProfileReconnectOptions? reconnect)
+    {
+        _editorReconnectExplicit = reconnect is not null;
+        _editorReconnectChanged = false;
+        _editorReconnectEnabled = reconnect?.Enabled ?? true;
+        _editorReconnectInitialDelayMs = (reconnect?.InitialDelayMs ?? 1000).ToString(CultureInfo.InvariantCulture);
+        _editorReconnectMaxDelayMs = (reconnect?.MaxDelayMs ?? 30000).ToString(CultureInfo.InvariantCulture);
+        _editorReconnectMaxAttempts = (reconnect?.MaxAttempts ?? 0).ToString(CultureInfo.InvariantCulture);
+        _editorReconnectAttemptTimeoutMs = (reconnect?.AttemptTimeoutMs ?? 30000).ToString(CultureInfo.InvariantCulture);
+        _editorReconnectHealthCheckIntervalMs = (reconnect?.HealthCheckIntervalMs ?? 2000).ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void OnReconnectDraftChanged()
+    {
+        _editorReconnectChanged = !(_editorReconnectEnabled
+            && _editorReconnectInitialDelayMs == "1000"
+            && _editorReconnectMaxDelayMs == "30000"
+            && _editorReconnectMaxAttempts == "0"
+            && _editorReconnectAttemptTimeoutMs == "30000"
+            && _editorReconnectHealthCheckIntervalMs == "2000");
+        RaisePropertyChanged(nameof(EditorUsesAdvancedOptions));
+    }
+
     private void SetAdvancedEditorOpen(bool value)
     {
         if (_isAdvancedEditorOpen == value)
@@ -807,7 +938,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         if (profile is null)
         {
             if (HasIdError || HasPasswordEnvError || HasFecGenerationError || HasFecRepairsError
-                || HasLookNameError || HasFailoverServersError || HasEditorGeneralError || TuningEditor.HasError)
+                || HasLookNameError || HasFailoverServersError || HasEditorGeneralError || TuningEditor.HasError
+                || HasRoutesError || HasReconnectInitialDelayError || HasReconnectMaxDelayError || HasReconnectMaxAttemptsError
+                || HasReconnectAttemptTimeoutError || HasReconnectHealthCheckIntervalError)
                 SetAdvancedEditorOpen(true);
             RaiseAllPropertiesChanged();
             return;
@@ -963,6 +1096,67 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             failoverEndpoints.Add(endpoint);
         }
 
+        var parsedRoutes = new List<TunnelCidr>();
+        bool routesOk = true;
+        foreach (string rawRoute in _editorRoutes.Split(["\r\n", "\n", "\r", ","], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (parsedRoutes.Count >= 256 || !TunnelCidr.TryParse(rawRoute, out TunnelCidr route))
+            {
+                _routesErrorKey = LocKeys.NodesErrorRoutes;
+                routesOk = false;
+                break;
+            }
+            parsedRoutes.Add(route);
+        }
+        if (!routesOk)
+            ok = false;
+        List<TunnelCidr>? routes = parsedRoutes.Count > 0 ? parsedRoutes : _editorRoutesExplicit && routesOk ? [] : null;
+
+        ProfileReconnectOptions? reconnect = null;
+        if (_editorReconnectExplicit || _editorReconnectChanged)
+        {
+            bool reconnectOk = true;
+            if (!int.TryParse(_editorReconnectInitialDelayMs.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int reconnectInitial) || reconnectInitial < 1)
+            {
+                _reconnectInitialDelayErrorKey = LocKeys.NodesErrorReconnectInitialDelayMs;
+                reconnectOk = false;
+            }
+            if (!int.TryParse(_editorReconnectMaxDelayMs.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int reconnectMax) || reconnectMax < 1)
+            {
+                _reconnectMaxDelayErrorKey = LocKeys.NodesErrorReconnectMaxDelayMs;
+                reconnectOk = false;
+            }
+            if (!int.TryParse(_editorReconnectMaxAttempts.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int reconnectAttempts))
+            {
+                _reconnectMaxAttemptsErrorKey = LocKeys.NodesErrorReconnectMaxAttempts;
+                reconnectOk = false;
+            }
+            if (!int.TryParse(_editorReconnectAttemptTimeoutMs.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int reconnectTimeout) || reconnectTimeout < 1)
+            {
+                _reconnectAttemptTimeoutErrorKey = LocKeys.NodesErrorReconnectAttemptTimeoutMs;
+                reconnectOk = false;
+            }
+            if (!int.TryParse(_editorReconnectHealthCheckIntervalMs.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int reconnectHealth) || reconnectHealth < 1)
+            {
+                _reconnectHealthCheckIntervalErrorKey = LocKeys.NodesErrorReconnectHealthCheckIntervalMs;
+                reconnectOk = false;
+            }
+            if (reconnectOk && (reconnectAttempts < 0 || reconnectTimeout < 1 || reconnectHealth < 1)) reconnectOk = false;
+            if (reconnectOk && reconnectMax < reconnectInitial)
+            {
+                _reconnectMaxDelayErrorKey = LocKeys.NodesErrorReconnectMaxDelayRange;
+                reconnectOk = false;
+            }
+            if (!reconnectOk)
+                ok = false;
+            else
+                reconnect = new ProfileReconnectOptions
+                {
+                    Enabled = _editorReconnectEnabled, InitialDelayMs = reconnectInitial, MaxDelayMs = reconnectMax,
+                    MaxAttempts = reconnectAttempts, AttemptTimeoutMs = reconnectTimeout, HealthCheckIntervalMs = reconnectHealth,
+                };
+        }
+
         TuningOptions? tuning = null;
         if (_editorTuningChanged || _editorTuningExplicit)
         {
@@ -990,6 +1184,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             Carrier = _selectedCarrier?.Value ?? CarrierSelectionMode.Auto,
             LookName = hasLookName ? lookName : null,
             Tuning = tuning,
+            Routes = routes,
+            Reconnect = reconnect,
             Servers = failoverEndpoints.Count > 0 || _editorPreserveServerList
                 ? [new EndpointSpec(host, port), .. failoverEndpoints]
                 : null,
@@ -1064,6 +1260,12 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _fecRepErrorKey = null;
         _lookNameErrorKey = null;
         _failoverServersErrorKey = null;
+        _routesErrorKey = null;
+        _reconnectInitialDelayErrorKey = null;
+        _reconnectMaxDelayErrorKey = null;
+        _reconnectMaxAttemptsErrorKey = null;
+        _reconnectAttemptTimeoutErrorKey = null;
+        _reconnectHealthCheckIntervalErrorKey = null;
         _editorGeneralKey = null;
         _editorGeneralDetail = null;
     }

@@ -1,4 +1,5 @@
 using TsubasaSharp.Cli;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.Protocol.Tests;
@@ -95,6 +96,125 @@ public sealed class TunOptionsAndRecoveryTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
+    private static ClientProfile L3Profile() => new()
+    {
+        Name = "l3-profile", ServerHost = "127.0.0.1", ServerPort = 443,
+        PasswordEnvironmentVariable = "TSUBASA_TEST_PASSWORD", FecGeneration = 16, FecRepairs = 0, Harq = false, Reorder = false,
+        ObfsPrefix = ObfsPrefix.Off,
+    };
+
+    private static string? TestEnvironment(string name) => name == "TSUBASA_TEST_PASSWORD" ? "correct horse battery staple" : null;
+
+    private static string SaveTestProfile(string directory, ClientProfile profile)
+    {
+        profile.Validate();
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "profile.json");
+        new ProfileStore(path).Save(profile);
+        return path;
+    }
+
+    [Fact]
+    public async Task Prepare_ProfileRoutesAndReconnectSeedHost_AndCliOverridesOnlyExplicitFields()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "tsubasa-l3-profile-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            ClientProfile profile = L3Profile() with
+            {
+                Routes = [TunnelCidr.Parse("10.0.0.0/8")],
+                Reconnect = new ProfileReconnectOptions { Enabled = true, InitialDelayMs = 100, MaxDelayMs = 5000, MaxAttempts = 9, AttemptTimeoutMs = 3000, HealthCheckIntervalMs = 250 },
+            };
+            string path = SaveTestProfile(directory, profile);
+
+            using (TunPreparedOptions seeded = await TunCommand.PrepareAsync(TunCommand.Parse(["--profile", path]), CancellationToken.None, environment: TestEnvironment))
+            {
+                Assert.Equal([TunnelCidr.Parse("10.0.0.0/8")], seeded.HostOptions.Routes);
+                Assert.True(seeded.HostOptions.Reconnect.Enabled);
+                Assert.Equal(TimeSpan.FromMilliseconds(100), seeded.HostOptions.Reconnect.InitialDelay);
+                Assert.Equal(TimeSpan.FromMilliseconds(5000), seeded.HostOptions.Reconnect.MaxDelay);
+                Assert.Equal(9, seeded.HostOptions.Reconnect.MaxAttempts);
+                Assert.Equal(TimeSpan.FromMilliseconds(3000), seeded.HostOptions.Reconnect.AttemptTimeout);
+                Assert.Equal(TimeSpan.FromMilliseconds(250), seeded.HostOptions.Reconnect.HealthCheckInterval);
+            }
+
+            using (TunPreparedOptions overridden = await TunCommand.PrepareAsync(TunCommand.Parse([
+                "--profile", path, "--route", "192.168.0.0/16", "--reconnect", "off", "--reconnect-attempts", "2",
+            ]), CancellationToken.None, environment: TestEnvironment))
+            {
+                Assert.Equal([TunnelCidr.Parse("192.168.0.0/16")], overridden.HostOptions.Routes);
+                Assert.False(overridden.HostOptions.Reconnect.Enabled);
+                Assert.Equal(2, overridden.HostOptions.Reconnect.MaxAttempts);
+                Assert.Equal(TimeSpan.FromMilliseconds(5000), overridden.HostOptions.Reconnect.MaxDelay);
+                Assert.Equal(TimeSpan.FromMilliseconds(250), overridden.HostOptions.Reconnect.HealthCheckInterval);
+            }
+
+            using (TunPreparedOptions defaults = await TunCommand.PrepareAsync(TunCommand.Parse([
+                "--profile", path, "--routes", "default", "--reconnect-health-ms", "600", "--reconnect-max-delay-ms", "8000",
+            ]), CancellationToken.None, environment: TestEnvironment))
+            {
+                Assert.Empty(defaults.HostOptions.Routes);
+                Assert.True(defaults.HostOptions.Reconnect.Enabled);
+                Assert.Equal(9, defaults.HostOptions.Reconnect.MaxAttempts);
+                Assert.Equal(TimeSpan.FromMilliseconds(8000), defaults.HostOptions.Reconnect.MaxDelay);
+                Assert.Equal(TimeSpan.FromMilliseconds(600), defaults.HostOptions.Reconnect.HealthCheckInterval);
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task Prepare_ProfileWithoutL3_KeepsLegacyDefaults_AndReconnectOffDisablesRecovery()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "tsubasa-l3-default-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string path = SaveTestProfile(directory, L3Profile());
+            using (TunPreparedOptions defaults = await TunCommand.PrepareAsync(TunCommand.Parse(["--profile", path]), CancellationToken.None, environment: TestEnvironment))
+            {
+                Assert.Empty(defaults.HostOptions.Routes);
+                Assert.True(defaults.HostOptions.Reconnect.Enabled);
+                Assert.Equal(TimeSpan.FromSeconds(1), defaults.HostOptions.Reconnect.InitialDelay);
+                Assert.Equal(TimeSpan.FromSeconds(30), defaults.HostOptions.Reconnect.MaxDelay);
+                Assert.Equal(0, defaults.HostOptions.Reconnect.MaxAttempts);
+            }
+            using (TunPreparedOptions off = await TunCommand.PrepareAsync(TunCommand.Parse(["--profile", path, "--reconnect", "off"]), CancellationToken.None, environment: TestEnvironment))
+                Assert.False(off.HostOptions.Reconnect.Enabled);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Fact]
+    public async Task Prepare_OverridesPairWithProfileValues_AndRejectOnlyInvalidEffectiveDelayRange()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "tsubasa-l3-range-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            ClientProfile profile = L3Profile() with
+            {
+                Reconnect = new ProfileReconnectOptions { InitialDelayMs = 500, MaxDelayMs = 50000 },
+            };
+            string path = SaveTestProfile(directory, profile);
+
+            // Each override is valid only with the profile-provided counterpart.
+            using (TunPreparedOptions maxOnly = await TunCommand.PrepareAsync(TunCommand.Parse(["--profile", path, "--reconnect-max-delay-ms", "800"]), CancellationToken.None, environment: TestEnvironment))
+            {
+                Assert.Equal(TimeSpan.FromMilliseconds(500), maxOnly.HostOptions.Reconnect.InitialDelay);
+                Assert.Equal(TimeSpan.FromMilliseconds(800), maxOnly.HostOptions.Reconnect.MaxDelay);
+            }
+            using (TunPreparedOptions initialOnly = await TunCommand.PrepareAsync(TunCommand.Parse(["--profile", path, "--reconnect-initial-delay-ms", "40000"]), CancellationToken.None, environment: TestEnvironment))
+            {
+                Assert.Equal(TimeSpan.FromMilliseconds(40000), initialOnly.HostOptions.Reconnect.InitialDelay);
+                Assert.Equal(TimeSpan.FromMilliseconds(50000), initialOnly.HostOptions.Reconnect.MaxDelay);
+            }
+            Assert.ThrowsAny<CommandLineException>(() => TunCommand.Parse(["--profile", path, "--reconnect-initial-delay-ms", "100", "--reconnect-max-delay-ms", "99"]));
+
+            TunCliOptions invalid = TunCommand.Parse(["--profile", path, "--reconnect-max-delay-ms", "200"]);
+            var error = await Assert.ThrowsAsync<CommandLineException>(() => TunCommand.PrepareAsync(invalid, CancellationToken.None, environment: TestEnvironment));
+            Assert.Contains("effective maximum delay", error.Message, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
     [Fact]
     public async Task RecoverCommand_UnknownOption_ThrowsCommandLineException()
     {

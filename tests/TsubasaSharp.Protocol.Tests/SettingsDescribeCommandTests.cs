@@ -24,8 +24,9 @@ public sealed class SettingsDescribeCommandTests
         Assert.Equal(1, root.GetProperty("v").GetInt32());
         Assert.True(root.GetProperty("ok").GetBoolean());
         JsonElement[] settings = root.GetProperty("settings").EnumerateArray().ToArray();
-        Assert.Equal(22, settings.Length);
+        Assert.Equal(29, settings.Length);
         Assert.Equal(21, settings.Count(s => s.GetProperty("name").GetString()!.StartsWith("tuning.", StringComparison.Ordinal)));
+        Assert.Equal(7, settings.Count(s => s.GetProperty("name").GetString()!.StartsWith("profile.", StringComparison.Ordinal)));
         JsonElement target = settings.Single(s => s.GetProperty("name").GetString() == "tuning.fecResidualTarget");
         Assert.Equal("floatingPoint", target.GetProperty("kind").GetString());
         Assert.Equal(0.001, target.GetProperty("defaultValue").GetDouble());
@@ -58,9 +59,21 @@ public sealed class SettingsDescribeCommandTests
         Assert.Equal("--firewall on|off", firewall.GetProperty("cliFlag").GetString());
         Assert.Equal("--firewall on|off", firewall.GetProperty("serverLiveFlag").GetString());
         Assert.Equal(new[] { "serverConfig" }, firewall.GetProperty("scopes").EnumerateArray().Select(s => s.GetString()).ToArray());
+        JsonElement routes = settings.Single(s => s.GetProperty("name").GetString() == "profile.routes");
+        Assert.Equal("stringList", routes.GetProperty("kind").GetString());
+        Assert.Equal("default", routes.GetProperty("defaultValue").GetString());
+        Assert.Equal(256, routes.GetProperty("maximum").GetInt32());
+        Assert.Equal("--routes CIDR[,CIDR...]|default", routes.GetProperty("cliFlag").GetString());
+        Assert.Equal(new[] { "clientProfileL3" }, routes.GetProperty("scopes").EnumerateArray().Select(s => s.GetString()).ToArray());
+        JsonElement reconnectMax = settings.Single(s => s.GetProperty("name").GetString() == "profile.reconnect.maxDelayMs");
+        Assert.Equal("integer", reconnectMax.GetProperty("kind").GetString());
+        Assert.Equal(30000, reconnectMax.GetProperty("defaultValue").GetInt32());
+        Assert.Equal("--reconnect-max-delay-ms", reconnectMax.GetProperty("cliFlag").GetString());
         JsonElement[] capabilities = root.GetProperty("capabilities").EnumerateArray().ToArray();
         Assert.Contains(capabilities, c => c.GetProperty("name").GetString() == "server.controlReload" && c.GetProperty("supported").GetBoolean());
         Assert.Contains(capabilities, c => c.GetProperty("name").GetString() == "profile.tuning" && c.GetProperty("persisted").GetBoolean());
+        Assert.Contains(capabilities, c => c.GetProperty("name").GetString() == "profile.routes" && c.GetProperty("supported").GetBoolean() && c.GetProperty("persisted").GetBoolean());
+        Assert.Contains(capabilities, c => c.GetProperty("name").GetString() == "profile.reconnect" && c.GetProperty("supported").GetBoolean() && c.GetProperty("persisted").GetBoolean());
         Assert.Equal(capabilities.Length, capabilities.Select(c => c.GetProperty("name").GetString()).Distinct().Count());
     }
 
@@ -76,6 +89,8 @@ public sealed class SettingsDescribeCommandTests
         Assert.Contains("bits per second", result.Stdout);
         Assert.Contains("server live override: --firewall on|off", result.Stdout);
         Assert.Contains("Capabilities:", result.Stdout);
+        Assert.Contains("profile.routes (Routes, stringList)", result.Stdout);
+        Assert.Contains("CLI --reconnect-health-ms", result.Stdout);
         Assert.Contains("server.controlReload: supported=yes, persisted=yes", result.Stdout);
         Assert.DoesNotContain("Password", result.Stdout, StringComparison.OrdinalIgnoreCase);
     }

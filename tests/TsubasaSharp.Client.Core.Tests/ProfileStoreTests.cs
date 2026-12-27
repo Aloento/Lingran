@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.Client.Core.Tests;
 
@@ -47,12 +48,17 @@ public sealed class ProfileStoreTests : IDisposable
         ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": 0"),
         ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"carrier\": \"quic\""),
         ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"carrier\": 1"),
+        ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"routes\": [\"not-a-cidr\"]"),
+        ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"routes\": [123]"),
+        ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"reconnect\": {\"unknown\": true}"),
     };
 
     public static TheoryData<string, string> InvalidProfileValueCases => new()
     {
         { ValidDocument.Replace("\"fecRepairs\": 8", "\"fecRepairs\": 0"), nameof(ClientProfile.FecRepairs) },
         { ValidDocument.Replace("\"serverHost\": \"127.0.0.1\"", "\"serverHost\": \"bad host\""), nameof(ClientProfile.ServerHost) },
+        { ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"reconnect\": {\"initialDelayMs\": 0}"), nameof(ClientProfile.Reconnect) },
+        { ValidDocument.Replace("\"obfsPrefix\": \"off\"", "\"obfsPrefix\": \"off\",\n    \"reconnect\": {\"initialDelayMs\": 2000, \"maxDelayMs\": 1000}"), nameof(ClientProfile.Reconnect) },
     };
 
     [Fact]
@@ -87,6 +93,49 @@ public sealed class ProfileStoreTests : IDisposable
         Assert.Equal("CUSTOM_PASSWORD_2", embedded.GetProperty("passwordEnvironmentVariable").GetString());
         Assert.False(embedded.TryGetProperty("password", out _));
         Assert.Single(Directory.GetFiles(Path.GetDirectoryName(store.FilePath)!));
+    }
+
+    [Fact]
+    public void SaveThenLoad_RoundTripsL3Options_AndKeepsOmittedFieldsAbsent()
+    {
+        var store = new ProfileStore(_temp.File("l3.json"));
+        ClientProfile legacy = ClientProfile.DefaultLossy;
+        store.Save(legacy);
+        using (JsonDocument legacyDocument = JsonDocument.Parse(File.ReadAllBytes(store.FilePath)))
+        {
+            JsonElement embedded = legacyDocument.RootElement.GetProperty("profile");
+            Assert.False(embedded.TryGetProperty("routes", out _));
+            Assert.False(embedded.TryGetProperty("reconnect", out _));
+        }
+        ClientProfile legacyLoaded = store.Load();
+        Assert.Null(legacyLoaded.Routes);
+        Assert.Null(legacyLoaded.Reconnect);
+
+        ClientProfile profile = ClientProfile.DefaultLossy with
+        {
+            Routes = new[] { TunnelCidr.Parse("10.20.0.0/16"), TunnelCidr.Parse("2001:db8::/48") },
+            Reconnect = new ProfileReconnectOptions
+            {
+                Enabled = false,
+                InitialDelayMs = 250,
+                MaxDelayMs = 5000,
+                MaxAttempts = 3,
+                AttemptTimeoutMs = 1500,
+                HealthCheckIntervalMs = 400,
+            },
+        };
+
+        store.Save(profile, overwrite: true);
+        ClientProfile loaded = store.Load();
+
+        Assert.Equal(profile.Routes, loaded.Routes);
+        Assert.Equal(profile.Reconnect, loaded.Reconnect);
+        using JsonDocument saved = JsonDocument.Parse(File.ReadAllBytes(store.FilePath));
+        JsonElement savedProfile = saved.RootElement.GetProperty("profile");
+        Assert.Equal(new[] { "10.20.0.0/16", "2001:db8::/48" },
+            savedProfile.GetProperty("routes").EnumerateArray().Select(value => value.GetString()!).ToArray());
+        Assert.False(savedProfile.GetProperty("reconnect").GetProperty("enabled").GetBoolean());
+        Assert.Equal(250, savedProfile.GetProperty("reconnect").GetProperty("initialDelayMs").GetInt32());
     }
 
     [Theory]

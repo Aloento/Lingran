@@ -19,6 +19,9 @@ public enum SettingValueKind
 
     /// <summary>An empty value means null; otherwise true/false. The editor accepts on/off and true/false.</summary>
     OptionalBoolean,
+
+    /// <summary>Newline-separated CIDR prefixes; empty means defaults (unset).</summary>
+    StringList,
 }
 
 /// <summary>Where a setting is persisted and by which consumers it is understood.</summary>
@@ -29,6 +32,7 @@ public enum SettingScope
     ClientProfileTuning = 1,
     ServerTuning = 2,
     ServerConfig = 4,
+    ClientProfileL3 = 8,
 }
 
 /// <summary>One metadata descriptor shared by GUI editors and the CLI <c>settings describe</c> command.</summary>
@@ -108,6 +112,19 @@ public static class SettingsCatalog
             HintKey = "Settings.Server.Firewall.Hint", Unit = "enabled", Scopes = SettingScope.ServerConfig,
             Storage = "server.json firewall", ServerLiveFlag = "--firewall on|off",
         },
+        new()
+        {
+            Name = "profile.routes", PropertyName = "Routes", Kind = SettingValueKind.StringList,
+            DefaultValue = "default", Minimum = 0, Maximum = 256, CliFlag = "--routes CIDR[,CIDR...]|default",
+            LabelKey = "Settings.Profile.L3.Routes.Label", HintKey = "Settings.Profile.L3.Routes.Hint", Unit = "CIDR prefixes",
+            Scopes = SettingScope.ClientProfileL3, Storage = "profile.json routes",
+        },
+        L3Int("Enabled", "profile.reconnect.enabled", SettingValueKind.Boolean, true, null, null, "enabled", "--reconnect on|off"),
+        L3Int("InitialDelayMs", "profile.reconnect.initialDelayMs", SettingValueKind.Integer, 1000, 1, null, "milliseconds", "--reconnect-initial-delay-ms"),
+        L3Int("MaxDelayMs", "profile.reconnect.maxDelayMs", SettingValueKind.Integer, 30000, 1, null, "milliseconds", "--reconnect-max-delay-ms"),
+        L3Int("MaxAttempts", "profile.reconnect.maxAttempts", SettingValueKind.Integer, 0, 0, null, "attempts", "--reconnect-attempts"),
+        L3Int("AttemptTimeoutMs", "profile.reconnect.attemptTimeoutMs", SettingValueKind.Integer, 30000, 1, null, "milliseconds", "--reconnect-timeout-ms"),
+        L3Int("HealthCheckIntervalMs", "profile.reconnect.healthCheckIntervalMs", SettingValueKind.Integer, 2000, 1, null, "milliseconds", "--reconnect-health-ms"),
     ];
 
     /// <summary>Features the desktop/client currently understands, including intentional schema gaps.</summary>
@@ -118,8 +135,8 @@ public static class SettingsCatalog
         Cap("profile.carrier", true, true, "profile.json carrier", "Settings.Capability.Carrier"),
         Cap("profile.failoverServers", true, true, "profile.json servers", "Settings.Capability.FailoverServers"),
         Cap("profile.tuning", true, true, "profile.json tuning", "Settings.Capability.ProfileTuning"),
-        Cap("profile.routes", false, false, null, "Settings.Capability.Routes"),
-        Cap("profile.reconnect", false, false, null, "Settings.Capability.Reconnect"),
+        Cap("profile.routes", true, true, "profile.json routes", "Settings.Capability.Routes"),
+        Cap("profile.reconnect", true, true, "profile.json reconnect", "Settings.Capability.Reconnect"),
         Cap("profile.shareTuning", false, false, null, "Settings.Capability.ShareTuning"),
         Cap("server.tuning", true, true, "server.json tuning", "Settings.Capability.ServerTuning"),
         Cap("server.firewall", true, true, "server.json firewall", "Settings.Capability.ServerFirewall"),
@@ -159,7 +176,7 @@ public static class SettingsCatalog
             char upperBracket = descriptor.MaximumExclusive ? ')' : ']';
             parts.Add($"range {lowerBracket}{lower}..{upper}{upperBracket}");
         }
-        if (descriptor.Kind is SettingValueKind.Integer or SettingValueKind.Long or SettingValueKind.FloatingPoint or SettingValueKind.OptionalInteger or SettingValueKind.OptionalLong)
+        if (descriptor.Kind is SettingValueKind.Integer or SettingValueKind.Long or SettingValueKind.FloatingPoint or SettingValueKind.OptionalInteger or SettingValueKind.OptionalLong or SettingValueKind.StringList)
             parts.Add(descriptor.Unit);
         if (descriptor.CliFlag is not null) parts.Add("CLI " + descriptor.CliFlag);
         return string.Join(" · ", parts);
@@ -222,6 +239,17 @@ public static class SettingsCatalog
 
     private static SettingDescriptor Choice(string property, string defaultValue, IReadOnlyList<string> choices, string? cli) =>
         Make(property, SettingValueKind.Enumeration, defaultValue, unit: "policy", cli: cli, choices: choices);
+
+    private static SettingDescriptor L3Int(string property, string name, SettingValueKind kind, object defaultValue, object? minimum, object? maximum, string unit, string cliFlag)
+    {
+        string suffix = property;
+        return new()
+        {
+            Name = name, PropertyName = "Reconnect." + property, Kind = kind, DefaultValue = defaultValue, Minimum = minimum, Maximum = maximum,
+            CliFlag = cliFlag, LabelKey = "Settings.Profile.L3.Reconnect" + suffix + ".Label", HintKey = "Settings.Profile.L3.Reconnect" + suffix + ".Hint",
+            Unit = unit, Scopes = SettingScope.ClientProfileL3, Storage = "profile.json reconnect",
+        };
+    }
 
     private static CapabilityDescriptor Cap(string name, bool supported, bool persisted, string? storage, string hintKey) =>
         new() { Name = name, Supported = supported, Persisted = persisted, Storage = storage, HintKey = hintKey };

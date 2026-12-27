@@ -15,6 +15,15 @@ using TsubasaSharp.Telemetry.Management;
 
 namespace TsubasaSharp.Cli;
 
+/// <summary>Explicit reconnect CLI overrides, kept nullable so profile reconnect fields seed unspecified values.</summary>
+internal sealed record TunReconnectOverrides(
+    bool? Enabled = null,
+    int? InitialDelayMs = null,
+    int? MaxDelayMs = null,
+    int? MaxAttempts = null,
+    int? AttemptTimeoutMs = null,
+    int? HealthCheckIntervalMs = null);
+
 /// <summary>Parsed options of the latest-only raw-IP desktop <c>tun</c> command.</summary>
 internal sealed record TunCliOptions(
     string ProfilePath,
@@ -65,7 +74,9 @@ internal sealed record TunCliOptions(
     int ReconnectTimeoutMs = 30000,
     int ReconnectHealthMs = 2000,
     IPEndPoint? Via = null,
-    string? ViaPassword = null);
+    string? ViaPassword = null,
+    bool RoutesReset = false,
+    TunReconnectOverrides? ReconnectOverrides = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed record TunPreparedOptions : IDisposable
@@ -111,7 +122,7 @@ internal static class TunCommand
         writer.WriteLine("Usage: tsubasa-sharp tun recover [--journal PATH] [--linux-dns-backend resolvectl|resolvconf]");
         writer.WriteLine("       tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]");
         writer.WriteLine("           [--address IPv4] [--ipv6-address IPv6] [--ipv6 [auto|off|require]] [--journal PATH]");
-        writer.WriteLine("           [--routes CIDR[,CIDR...]] [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf]");
+        writer.WriteLine("           [--routes CIDR[,CIDR...]|default] [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf]");
         writer.WriteLine("           [--run-seconds N]");
         writer.WriteLine("           [--control] [--stop-on-stdin-eof]");
         writer.WriteLine("           [--metrics ADDRESS] [--report DURATION]");
@@ -141,7 +152,9 @@ internal static class TunCommand
         writer.WriteLine("journal stay in place. Backoff is bounded by --reconnect-initial-delay-ms, --reconnect-max-delay-ms,");
         writer.WriteLine("--reconnect-attempts (0 means unlimited) and --reconnect-timeout-ms; --reconnect-health-ms sets the");
         writer.WriteLine("liveness/DNS poll interval. --reconnect off attempts only the first endpoint once and stops on");
-        writer.WriteLine("transport failure; it performs no DNS-change or failover recovery. The profile password comes from its environment");
+        writer.WriteLine("transport failure; it performs no DNS-change or failover recovery. Profile routes/reconnect seed the host;");
+        writer.WriteLine("explicit flags override only the matching values. --routes default clears profile routes and restores the");
+        writer.WriteLine("full-tunnel defaults; reconnect off keeps ordered failover off. The profile password comes from its environment");
         writer.WriteLine("variable or --password and is derived into the transport PSK with Argon2id. Profile FEC/HARQ/");
         writer.WriteLine("reorder values configure the latest transport; FEC repair counts above 64 are rejected. Every");
         writer.WriteLine("session uses hybrid post-quantum key establishment; there is no policy switch to disable it.");
@@ -815,6 +828,24 @@ internal static class TunCommand
                 CongestionControlEnabled = parsed.CongestionControl == true,
             };
             var deviceOptions = new TunDeviceOptions { WintunDllPath = parsed.WintunDllPath };
+            TunReconnectOverrides reconnectOverrides = parsed.ReconnectOverrides ?? new TunReconnectOverrides();
+            ProfileReconnectOptions? profileReconnect = profile.Reconnect;
+            var reconnectOptions = new TunnelReconnectOptions
+            {
+                Enabled = reconnectOverrides.Enabled ?? profileReconnect?.Enabled ?? parsed.ReconnectEnabled,
+                InitialDelay = TimeSpan.FromMilliseconds(reconnectOverrides.InitialDelayMs ?? profileReconnect?.InitialDelayMs ?? parsed.ReconnectInitialDelayMs),
+                MaxDelay = TimeSpan.FromMilliseconds(reconnectOverrides.MaxDelayMs ?? profileReconnect?.MaxDelayMs ?? parsed.ReconnectMaxDelayMs),
+                MaxAttempts = reconnectOverrides.MaxAttempts ?? profileReconnect?.MaxAttempts ?? parsed.ReconnectAttempts,
+                AttemptTimeout = TimeSpan.FromMilliseconds(reconnectOverrides.AttemptTimeoutMs ?? profileReconnect?.AttemptTimeoutMs ?? parsed.ReconnectTimeoutMs),
+                HealthCheckInterval = TimeSpan.FromMilliseconds(reconnectOverrides.HealthCheckIntervalMs ?? profileReconnect?.HealthCheckIntervalMs ?? parsed.ReconnectHealthMs),
+            };
+            if (reconnectOptions.MaxDelay < reconnectOptions.InitialDelay)
+                throw new CommandLineException("--reconnect-max-delay-ms: effective maximum delay must be at least the effective initial delay after profile/CLI precedence. No tunnel was started.");
+            IReadOnlyList<TunnelCidr> effectiveRoutes = parsed.RoutesReset
+                ? Array.Empty<TunnelCidr>()
+                : parsed.Routes ?? profile.Routes ?? Array.Empty<TunnelCidr>();
+            if (effectiveRoutes.Count > 256)
+                throw new CommandLineException("--routes: effective route list exceeds 256 prefixes. No tunnel was started.");
             var hostOptions = new RawIpTunnelHostOptions
             {
                 InterfaceName = parsed.InterfaceName,
@@ -827,16 +858,8 @@ internal static class TunCommand
                 DnsServers = [v4Gateway, v6Gateway],
                 BypassAddresses = serverEndPoints.Select(endpoint => endpoint.Address).Distinct().ToArray(),
                 LinuxDnsBackend = parsed.LinuxDnsBackend,
-                Routes = parsed.Routes ?? Array.Empty<TunnelCidr>(),
-                Reconnect = new TunnelReconnectOptions
-                {
-                    Enabled = parsed.ReconnectEnabled,
-                    InitialDelay = TimeSpan.FromMilliseconds(parsed.ReconnectInitialDelayMs),
-                    MaxDelay = TimeSpan.FromMilliseconds(parsed.ReconnectMaxDelayMs),
-                    MaxAttempts = parsed.ReconnectAttempts,
-                    AttemptTimeout = TimeSpan.FromMilliseconds(parsed.ReconnectTimeoutMs),
-                    HealthCheckInterval = TimeSpan.FromMilliseconds(parsed.ReconnectHealthMs),
-                },
+                Routes = effectiveRoutes,
+                Reconnect = reconnectOptions,
                 JournalPath = parsed.JournalPath,
                 DeviceOptions = deviceOptions,
                 AutoCreateWindowsAdapter = true,
@@ -973,6 +996,8 @@ internal static class TunCommand
         List<TunnelCidr>? routes = null;
         bool reconnectEnabled = true;
         int reconnectInitialDelayMs = 1000, reconnectMaxDelayMs = 30000, reconnectAttempts = 0, reconnectTimeoutMs = 30000, reconnectHealthMs = 2000;
+        bool routesReset = false;
+        TunReconnectOverrides? reconnectOverrides = null;
         IPEndPoint? via = null;
         string? viaPassword = null;
         for (int i = 0; i < args.Length; i++)
@@ -995,33 +1020,46 @@ internal static class TunCommand
                 case "--routes":
                 case "--route":
                     string routesText = TakeValue();
+                    if (routesText == "default")
+                    {
+                        routes = null;
+                        routesReset = true;
+                        break;
+                    }
                     if (routesText.Length == 0)
-                        throw new CommandLineException($"{name}: expected at least one CIDR prefix");
+                        throw new CommandLineException($"{name}: expected at least one CIDR prefix or 'default'");
                     foreach (string part in routesText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         if (!TunnelCidr.TryParse(part, out TunnelCidr cidr))
-                            throw new CommandLineException($"{name}: expected a comma-separated IPv4 or IPv6 CIDR such as 10.0.0.0/8 or 0.0.0.0/0, got '{part}'");
+                            throw new CommandLineException($"{name}: expected a comma-separated IPv4 or IPv6 CIDR such as 10.0.0.0/8 or 0.0.0.0/0, or 'default', got '{part}'");
                         routes ??= new List<TunnelCidr>();
                         routes.Add(cidr);
                     }
+                    routesReset = false;
                     break;
                 case "--reconnect":
                     reconnectEnabled = ParseToggle(TakeValue(), name);
+                    reconnectOverrides = (reconnectOverrides ?? new()) with { Enabled = reconnectEnabled };
                     break;
                 case "--reconnect-initial-delay-ms":
                     reconnectInitialDelayMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    reconnectOverrides = (reconnectOverrides ?? new()) with { InitialDelayMs = reconnectInitialDelayMs };
                     break;
                 case "--reconnect-max-delay-ms":
                     reconnectMaxDelayMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    reconnectOverrides = (reconnectOverrides ?? new()) with { MaxDelayMs = reconnectMaxDelayMs };
                     break;
                 case "--reconnect-attempts":
                     reconnectAttempts = ParseBoundedInteger(TakeValue(), name, 0, int.MaxValue);
+                    reconnectOverrides = (reconnectOverrides ?? new()) with { MaxAttempts = reconnectAttempts };
                     break;
                 case "--reconnect-timeout-ms":
                     reconnectTimeoutMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    reconnectOverrides = (reconnectOverrides ?? new()) with { AttemptTimeoutMs = reconnectTimeoutMs };
                     break;
                 case "--reconnect-health-ms":
                     reconnectHealthMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    reconnectOverrides = (reconnectOverrides ?? new()) with { HealthCheckIntervalMs = reconnectHealthMs };
                     break;
                 case "--password":
                     password = TakeValue();
@@ -1246,7 +1284,10 @@ internal static class TunCommand
         {
             throw new CommandLineException($"--linux-dns-backend: expected resolvectl or resolvconf, got '{linuxDnsBackendText}'");
         }
-        if (reconnectMaxDelayMs < reconnectInitialDelayMs)
+        // Only compare values explicitly supplied on this command line. The profile may seed
+        // either side; PrepareAsync validates the effective merged pair after precedence.
+        if (reconnectOverrides?.InitialDelayMs is not null && reconnectOverrides.MaxDelayMs is not null
+            && reconnectMaxDelayMs < reconnectInitialDelayMs)
             throw new CommandLineException("--reconnect-max-delay-ms: expected a value of at least --reconnect-initial-delay-ms.");
         return new TunCliOptions(profilePath, password, interfaceName, mtu, journalPath, wintunDll, linuxDnsBackend,
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
@@ -1254,7 +1295,8 @@ internal static class TunCommand
             connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName,
             congestionControl, serverList, fecMinRepairs, fecResidualTarget, pathMtuCalibration, pathMtuDiscovery,
             sizingPolicy, maxWireDatagram, pathMtuWindow, routes, reconnectEnabled, reconnectInitialDelayMs,
-            reconnectMaxDelayMs, reconnectAttempts, reconnectTimeoutMs, reconnectHealthMs, via, viaPassword);
+            reconnectMaxDelayMs, reconnectAttempts, reconnectTimeoutMs, reconnectHealthMs, via, viaPassword,
+            routesReset, reconnectOverrides);
     }
 
     /// <summary>

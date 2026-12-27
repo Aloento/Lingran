@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Share;
 
 namespace TsubasaSharp.Cli;
@@ -533,6 +534,10 @@ internal static class ProfileCommand
             stdout.WriteLine("ObfsPrefix: " + ObfsPrefixText(profile.ObfsPrefix));
             stdout.WriteLine("Carrier: " + CarrierText(profile.Carrier));
             stdout.WriteLine("LookName: " + (profile.LookName ?? "none"));
+            if (profile.Routes is not null)
+                stdout.WriteLine("Routes: " + (profile.Routes.Count == 0 ? "default" : string.Join(", ", profile.Routes.Select(static route => route.ToString()))));
+            if (profile.Reconnect is { } reconnect)
+                stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Reconnect: enabled={(reconnect.Enabled ? "true" : "false")}, initialDelayMs={reconnect.InitialDelayMs}, maxDelayMs={reconnect.MaxDelayMs}, maxAttempts={reconnect.MaxAttempts}, attemptTimeoutMs={reconnect.AttemptTimeoutMs}, healthCheckIntervalMs={reconnect.HealthCheckIntervalMs}"));
             if (profile.Tuning is not null)
                 stdout.WriteLine("Tuning: " + JsonSerializer.Serialize(profile.Tuning, TuningJsonOptions));
             stdout.WriteLine("Password environment variable: " + profile.PasswordEnvironmentVariable);
@@ -572,6 +577,26 @@ internal static class ProfileCommand
         {
             writer.WritePropertyName("tuning");
             JsonSerializer.Serialize(writer, profile.Tuning, TuningJsonOptions);
+        }
+        if (profile.Routes is not null)
+        {
+            writer.WritePropertyName("routes");
+            writer.WriteStartArray();
+            foreach (TunnelCidr route in profile.Routes)
+                writer.WriteStringValue(route.ToString());
+            writer.WriteEndArray();
+        }
+        if (profile.Reconnect is { } reconnect)
+        {
+            writer.WritePropertyName("reconnect");
+            writer.WriteStartObject();
+            writer.WriteBoolean("enabled", reconnect.Enabled);
+            writer.WriteNumber("initialDelayMs", reconnect.InitialDelayMs);
+            writer.WriteNumber("maxDelayMs", reconnect.MaxDelayMs);
+            writer.WriteNumber("maxAttempts", reconnect.MaxAttempts);
+            writer.WriteNumber("attemptTimeoutMs", reconnect.AttemptTimeoutMs);
+            writer.WriteNumber("healthCheckIntervalMs", reconnect.HealthCheckIntervalMs);
+            writer.WriteEndObject();
         }
         writer.WriteBoolean("active", active);
         writer.WriteEndObject();

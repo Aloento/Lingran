@@ -4,6 +4,7 @@ using System.Text.Json;
 using TsubasaSharp.Cli;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Share;
 
 namespace TsubasaSharp.Protocol.Tests;
@@ -808,6 +809,42 @@ public sealed class CliProfileCommandTests
 
 
     private static string UniqueEnvName() => "TSUBASA_PROFILE_TEST_" + Guid.NewGuid().ToString("N").ToUpperInvariant();
+
+    [Fact]
+    public async Task Show_IncludesTypedRoutesAndReconnect_WhenSavedInProfile()
+    {
+        using var dir = new TempDir();
+        string catalogDir = Path.Combine(dir.Path, "profiles");
+        var catalog = new ClientProfileCatalog(catalogDir);
+        ClientProfile profile = ClientPresets.Create(ClientPreset.Recommended, "127.0.0.1", 443, name: "L3 Show") with
+        {
+            Routes = [TunnelCidr.Parse("10.0.0.0/8"), TunnelCidr.Parse("2001:db8::/32")],
+            Reconnect = new ProfileReconnectOptions
+            {
+                Enabled = false, InitialDelayMs = 150, MaxDelayMs = 4500, MaxAttempts = 6, AttemptTimeoutMs = 2500, HealthCheckIntervalMs = 350,
+            },
+        };
+        await catalog.SaveAsync("l3-show", profile);
+        await catalog.SetActiveIdAsync("l3-show");
+
+        CommandResult json = await RunProfileAsync("show", "--dir", catalogDir, "--json");
+        Assert.Equal(0, json.ExitCode);
+        Assert.Equal(string.Empty, json.Stderr);
+        JsonElement shown = ParseJson(json.Stdout).GetProperty("profile");
+        Assert.Equal(new[] { "10.0.0.0/8", "2001:db8::/32" }, shown.GetProperty("routes").EnumerateArray().Select(e => e.GetString()).ToArray());
+        JsonElement reconnect = shown.GetProperty("reconnect");
+        Assert.False(reconnect.GetProperty("enabled").GetBoolean());
+        Assert.Equal(150, reconnect.GetProperty("initialDelayMs").GetInt32());
+        Assert.Equal(4500, reconnect.GetProperty("maxDelayMs").GetInt32());
+        Assert.Equal(6, reconnect.GetProperty("maxAttempts").GetInt32());
+        Assert.Equal(2500, reconnect.GetProperty("attemptTimeoutMs").GetInt32());
+        Assert.Equal(350, reconnect.GetProperty("healthCheckIntervalMs").GetInt32());
+
+        CommandResult human = await RunProfileAsync("show", "--dir", catalogDir);
+        Assert.Equal(0, human.ExitCode);
+        Assert.Contains("Routes: 10.0.0.0/8, 2001:db8::/32", human.Stdout, StringComparison.Ordinal);
+        Assert.Contains("Reconnect: enabled=false, initialDelayMs=150, maxDelayMs=4500, maxAttempts=6, attemptTimeoutMs=2500, healthCheckIntervalMs=350", human.Stdout, StringComparison.Ordinal);
+    }
 
     private static ShareProfile CreateShare(string name, string envName, string password, int port = 443, int fecRepairs = 8, CarrierSelectionMode carrier = CarrierSelectionMode.Auto) => new()
     {

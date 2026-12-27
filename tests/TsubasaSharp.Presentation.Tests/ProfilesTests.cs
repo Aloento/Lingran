@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Presentation.Localization;
 using Xunit;
 
@@ -436,6 +437,136 @@ public sealed class ProfilesTests
         Assert.Equal(new[] { new EndpointSpec("127.0.0.1", 443), new EndpointSpec("backup.example", 443), new EndpointSpec("2001:db8::2", 9443) }, saved.Servers);
     }
 
+    [Fact]
+    public async Task Create_RoutesAndReconnect_PersistTypedL3Profile()
+    {
+        using var f = new Fixture();
+        await f.Vm.LoadAsync();
+        f.Vm.BeginCreate();
+        f.Vm.EditorId = "tun";
+        f.Vm.EditorName = "Tun";
+        f.Vm.EditorRoutes = "10.0.0.0/8\n2001:db8::/32";
+        f.Vm.EditorReconnectEnabled = false;
+        f.Vm.EditorReconnectInitialDelayMs = "250";
+        f.Vm.EditorReconnectMaxDelayMs = "5000";
+        f.Vm.EditorReconnectMaxAttempts = "7";
+        f.Vm.EditorReconnectAttemptTimeoutMs = "4000";
+        f.Vm.EditorReconnectHealthCheckIntervalMs = "750";
+        await f.Vm.SaveEditorAsync();
+
+        Assert.False(f.Vm.IsEditorOpen);
+        ClientProfile saved = await f.Catalog.ReadAsync("tun");
+        Assert.Equal(new[] { TunnelCidr.Parse("10.0.0.0/8"), TunnelCidr.Parse("2001:db8::/32") }, saved.Routes);
+        Assert.NotNull(saved.Reconnect);
+        Assert.False(saved.Reconnect!.Enabled);
+        Assert.Equal(250, saved.Reconnect.InitialDelayMs);
+        Assert.Equal(5000, saved.Reconnect.MaxDelayMs);
+        Assert.Equal(7, saved.Reconnect.MaxAttempts);
+        Assert.Equal(4000, saved.Reconnect.AttemptTimeoutMs);
+        Assert.Equal(750, saved.Reconnect.HealthCheckIntervalMs);
+    }
+
+    [Fact]
+    public async Task Edit_NoL3Changes_KeepsOmittedFieldsAndExplicitEmptyRoutes()
+    {
+        using var f = new Fixture();
+        await SeedAsync(f, ("plain", ClientPresets.Create(ClientPreset.Recommended, "127.0.0.1", 443, name: "Plain")),
+            ("explicit", ClientPresets.Create(ClientPreset.Recommended, "127.0.0.1", 443, name: "Explicit") with { Routes = [] }));
+        await f.Vm.LoadAsync();
+        f.Vm.SelectProfileById("plain");
+        f.Vm.BeginEditSelected();
+        Assert.False(f.Vm.IsAdvancedEditorOpen);
+        Assert.Equal("1000", f.Vm.EditorReconnectInitialDelayMs);
+        await f.Vm.SaveEditorAsync();
+        Assert.False(f.Vm.IsEditorOpen);
+        ClientProfile plain = await f.Catalog.ReadAsync("plain");
+        Assert.Null(plain.Routes);
+        Assert.Null(plain.Reconnect);
+
+        f.Vm.SelectProfileById("explicit");
+        f.Vm.BeginEditSelected();
+        Assert.True(f.Vm.IsAdvancedEditorOpen);
+        Assert.Equal(string.Empty, f.Vm.EditorRoutes);
+        await f.Vm.SaveEditorAsync();
+        Assert.False(f.Vm.IsEditorOpen);
+        ClientProfile explicitEmpty = await f.Catalog.ReadAsync("explicit");
+        Assert.NotNull(explicitEmpty.Routes);
+        Assert.Empty(explicitEmpty.Routes!);
+        Assert.Null(explicitEmpty.Reconnect);
+    }
+
+    [Fact]
+    public async Task Edit_RoutesAndReconnect_RejectsInvalidValuesAndRoundTrips()
+    {
+        using var f = new Fixture();
+        ClientProfile profile = TestData.Profile(name: "Tun") with
+        {
+            Routes = [TunnelCidr.Parse("10.0.0.0/8")],
+            Reconnect = new ProfileReconnectOptions { Enabled = false, InitialDelayMs = 100, MaxDelayMs = 500, MaxAttempts = 3, AttemptTimeoutMs = 2000, HealthCheckIntervalMs = 300 },
+        };
+        await SeedAsync(f, ("tun", profile));
+        await f.Vm.LoadAsync();
+        f.Vm.BeginEditSelected();
+        Assert.True(f.Vm.IsAdvancedEditorOpen);
+        Assert.Equal("10.0.0.0/8", f.Vm.EditorRoutes);
+        Assert.False(f.Vm.EditorReconnectEnabled);
+        Assert.Equal("500", f.Vm.EditorReconnectMaxDelayMs);
+        f.Vm.EditorName = "Tun renamed";
+        await f.Vm.SaveEditorAsync();
+        Assert.False(f.Vm.IsEditorOpen);
+        ClientProfile roundTripped = await f.Catalog.ReadAsync("tun");
+        Assert.Equal("Tun renamed", roundTripped.Name);
+        Assert.Equal([TunnelCidr.Parse("10.0.0.0/8")], roundTripped.Routes);
+        Assert.Equal(profile.Reconnect, roundTripped.Reconnect);
+
+        f.Vm.BeginEditSelected();
+        f.Vm.EditorRoutes = "not-a-cidr";
+        f.Vm.EditorReconnectMaxDelayMs = "99";
+        await f.Vm.SaveEditorAsync();
+        Assert.True(f.Vm.IsEditorOpen);
+        Assert.True(f.Vm.IsAdvancedEditorOpen);
+        Assert.True(f.Vm.HasRoutesError);
+        Assert.True(f.Vm.HasReconnectMaxDelayError);
+        Assert.Equal(f.Loc[LocKeys.NodesErrorRoutes], f.Vm.RoutesErrorText);
+        Assert.Equal(f.Loc[LocKeys.NodesErrorReconnectMaxDelayRange], f.Vm.ReconnectMaxDelayErrorText);
+        int saves = f.Hooked.SaveCalls;
+        f.Vm.EditorRoutes = string.Join("\n", Enumerable.Range(0, 257).Select(i => $"10.0.{i / 256}.{i % 256}/32"));
+        f.Vm.EditorReconnectInitialDelayMs = "100";
+        await f.Vm.SaveEditorAsync();
+        Assert.True(f.Vm.HasRoutesError);
+        Assert.Equal(saves, f.Hooked.SaveCalls);
+
+        f.Vm.EditorRoutes = "10.0.0.0/8\n2001:db8::/32";
+        f.Vm.EditorReconnectMaxDelayMs = "100";
+        await f.Vm.SaveEditorAsync();
+        Assert.False(f.Vm.IsEditorOpen);
+        ClientProfile corrected = await f.Catalog.ReadAsync("tun");
+        Assert.Equal([TunnelCidr.Parse("10.0.0.0/8"), TunnelCidr.Parse("2001:db8::/32")], corrected.Routes);
+        Assert.Equal(100, corrected.Reconnect!.MaxDelayMs);
+    }
+
+    [Fact]
+    public async Task Edit_Reconnect_RejectsNonPositiveAndNonNumericFields()
+    {
+        using var f = new Fixture();
+        await SeedAsync(f, ("work", TestData.Profile(name: "Work")));
+        await f.Vm.LoadAsync();
+        f.Vm.BeginEditSelected();
+        f.Vm.EditorReconnectEnabled = false;
+        f.Vm.EditorReconnectInitialDelayMs = "0";
+        f.Vm.EditorReconnectAttemptTimeoutMs = "later";
+        f.Vm.EditorReconnectHealthCheckIntervalMs = "-5";
+        f.Vm.EditorReconnectMaxAttempts = "-1";
+        f.Vm.EditorReconnectMaxDelayMs = "0";
+        await f.Vm.SaveEditorAsync();
+        Assert.True(f.Vm.IsEditorOpen);
+        Assert.True(f.Vm.HasReconnectInitialDelayError);
+        Assert.True(f.Vm.HasReconnectMaxDelayError);
+        Assert.True(f.Vm.HasReconnectMaxAttemptsError);
+        Assert.True(f.Vm.HasReconnectAttemptTimeoutError);
+        Assert.True(f.Vm.HasReconnectHealthCheckIntervalError);
+        Assert.Equal(0, f.Hooked.SaveCalls);
+    }
     [Fact]
     public async Task Create_DuplicateId_IsRejectedWithoutOverwriting()
     {

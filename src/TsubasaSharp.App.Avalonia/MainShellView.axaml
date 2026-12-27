@@ -713,7 +713,7 @@
                         <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding AdvancedEditorHint}" />
                         <Button Classes="ghost" HorizontalAlignment="Left" Content="{Binding AdvancedEditorToggleLabel}"
                                 Command="{Binding ToggleAdvancedEditorCommand}" AutomationProperties.Name="{Binding AdvancedEditorToggleLabel}" />
-                        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="12"
+                        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="14" RowSpacing="12"
                               IsVisible="{Binding IsAdvancedEditorOpen}">
                             <StackPanel Spacing="4">
                                 <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Nodes.Editor.Id}" />
@@ -777,6 +777,47 @@
                                          AutomationProperties.Name="{ui:Loc Nodes.Editor.FailoverServers}" />
                                 <TextBlock Classes="caption" Text="{ui:Loc Nodes.Editor.FailoverServersHint}" TextWrapping="Wrap" />
                                 <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding FailoverServersErrorText}" IsVisible="{Binding HasFailoverServersError}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="6" Grid.ColumnSpan="2" Spacing="4">
+                                <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Settings.Profile.L3.Routes.Label}" />
+                                <TextBox Text="{Binding EditorRoutes, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" PlaceholderText="default"
+                                         AutomationProperties.Name="{ui:Loc Settings.Profile.L3.Routes.Label}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.Routes.Hint}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding RoutesErrorText}" IsVisible="{Binding HasRoutesError}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="7" Grid.ColumnSpan="2" Spacing="4">
+                                <CheckBox Content="{ui:Loc Settings.Profile.L3.ReconnectEnabled.Label}" IsChecked="{Binding EditorReconnectEnabled, Mode=TwoWay}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.ReconnectEnabled.Hint}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="8" Spacing="4">
+                                <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Settings.Profile.L3.ReconnectInitialDelayMs.Label}" />
+                                <TextBox Text="{Binding EditorReconnectInitialDelayMs, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Settings.Profile.L3.ReconnectInitialDelayMs.Label}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.ReconnectInitialDelayMs.Hint}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding ReconnectInitialDelayErrorText}" IsVisible="{Binding HasReconnectInitialDelayError}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="8" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Settings.Profile.L3.ReconnectMaxDelayMs.Label}" />
+                                <TextBox Text="{Binding EditorReconnectMaxDelayMs, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Settings.Profile.L3.ReconnectMaxDelayMs.Label}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.ReconnectMaxDelayMs.Hint}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding ReconnectMaxDelayErrorText}" IsVisible="{Binding HasReconnectMaxDelayError}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="9" Spacing="4">
+                                <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Settings.Profile.L3.ReconnectMaxAttempts.Label}" />
+                                <TextBox Text="{Binding EditorReconnectMaxAttempts, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Settings.Profile.L3.ReconnectMaxAttempts.Label}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.ReconnectMaxAttempts.Hint}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding ReconnectMaxAttemptsErrorText}" IsVisible="{Binding HasReconnectMaxAttemptsError}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="9" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Settings.Profile.L3.ReconnectAttemptTimeoutMs.Label}" />
+                                <TextBox Text="{Binding EditorReconnectAttemptTimeoutMs, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Settings.Profile.L3.ReconnectAttemptTimeoutMs.Label}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.ReconnectAttemptTimeoutMs.Hint}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding ReconnectAttemptTimeoutErrorText}" IsVisible="{Binding HasReconnectAttemptTimeoutError}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="10" Grid.ColumnSpan="2" Spacing="4">
+                                <TextBlock Classes="label" TextWrapping="Wrap" Text="{ui:Loc Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Label}" />
+                                <TextBox Text="{Binding EditorReconnectHealthCheckIntervalMs, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Label}" />
+                                <TextBlock Classes="caption" Text="{ui:Loc Settings.Profile.L3.ReconnectHealthCheckIntervalMs.Hint}" TextWrapping="Wrap" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding ReconnectHealthCheckIntervalErrorText}" IsVisible="{Binding HasReconnectHealthCheckIntervalError}" />
                             </StackPanel>
                         </Grid>
                         <StackPanel Spacing="8" IsVisible="{Binding IsAdvancedEditorOpen}">

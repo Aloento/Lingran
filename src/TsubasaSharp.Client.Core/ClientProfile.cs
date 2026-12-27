@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.Client.Core;
 
@@ -106,6 +107,21 @@ public sealed record ClientProfile
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TuningOptions? Tuning { get; init; }
+
+    /// <summary>
+    /// Optional explicit destinations captured by the desktop raw-IP TUN host, in CIDR form.
+    /// Omitted or empty keeps full-tunnel defaults; non-empty is split tunnel. Runtime also rejects
+    /// IPv6 entries when the selected IPv6 policy is off.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<TunnelCidr>? Routes { get; init; }
+
+    /// <summary>
+    /// Optional reconnect/roam policy used by the desktop raw-IP TUN host. Omitted keeps the CLI's
+    /// historical reconnect-enabled defaults and is valid for legacy v1 profiles.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProfileReconnectOptions? Reconnect { get; init; }
 
     // Candidate profile tuned for lossy links. It is not automatically selected
     // and is neither a global optimum nor a lossless preset.
@@ -213,6 +229,25 @@ public sealed record ClientProfile
             try { Tuning.Validate(); }
             catch (ClientProfileValidationException ex)
             { throw new ClientProfileValidationException(nameof(Tuning), "Tuning." + ex.Field + ": " + ex.Message); }
+        }
+
+        if (Routes is not null)
+        {
+            if (Routes.Count > 256)
+                throw new ClientProfileValidationException(nameof(Routes), "Routes must contain at most 256 CIDR prefixes.");
+            for (int index = 0; index < Routes.Count; index++)
+            {
+                TunnelCidr route = Routes[index];
+                if (route.Address is null || !TunnelCidr.TryParse(route.ToString(), out TunnelCidr normalized) || normalized != route)
+                    throw new ClientProfileValidationException(nameof(Routes), $"Routes[{index}] must be a normalized IPv4 or IPv6 CIDR prefix.");
+            }
+        }
+
+        if (Reconnect is not null)
+        {
+            try { Reconnect.Validate(); }
+            catch (ClientProfileValidationException ex)
+            { throw new ClientProfileValidationException(nameof(Reconnect), "Reconnect." + ex.Field + ": " + ex.Message); }
         }
     }
 

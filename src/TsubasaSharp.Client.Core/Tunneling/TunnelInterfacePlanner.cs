@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json.Serialization;
 
 namespace TsubasaSharp.Client.Core.Tunneling;
 
 /// <summary>A normalized IPv4 or IPv6 network prefix.</summary>
+[JsonConverter(typeof(TunnelCidrJsonConverter))]
 public readonly record struct TunnelCidr
 {
     private TunnelCidr(IPAddress address, int prefixLength)
