@@ -120,7 +120,10 @@ public sealed class CoverServerTests
         Assert.Equal("http/1.1", raw.NegotiatedApplicationProtocol.ToString());
         Assert.NotNull(raw.RemoteLeaf);
         Assert.Equal(status.Certificate.Sha256Fingerprint, Fingerprint(raw.RemoteLeaf!));
-        Assert.Equal(SslProtocols.Tls12, raw.SslProtocol);
+        // The server is configured for both TLS 1.2 and TLS 1.3. Which one is selected is
+        // platform-dependent: Windows 10 Schannel negotiates TLS 1.2, while OpenSSL and newer
+        // Schannel versions prefer TLS 1.3. Both are valid outcomes of this configuration.
+        Assert.True(raw.SslProtocol is SslProtocols.Tls12 or SslProtocols.Tls13);
         await raw.SendRequestAsync("GET", "/contact", "cover.example");
         var contact = await raw.ReadResponseAsync();
         Assert.Equal(200, contact.StatusCode);

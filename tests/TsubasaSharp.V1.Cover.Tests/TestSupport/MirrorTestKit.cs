@@ -47,6 +47,7 @@ internal static class MirrorTestKit
         TimeSpan? requestTimeout = null,
         TimeSpan? idleReadTimeout = null,
         TimeSpan? connectTimeout = null,
+        TimeSpan? totalRequestTimeout = null,
         int maxConcurrent = 64,
         string userAgent = "TsubasaCover/1.0",
         RemoteCertificateValidationCallback? certificateValidation = null)
@@ -60,6 +61,7 @@ internal static class MirrorTestKit
             RequestTimeout = requestTimeout ?? TimeSpan.FromSeconds(10),
             IdleReadTimeout = idleReadTimeout ?? TimeSpan.FromSeconds(10),
             ConnectTimeout = connectTimeout ?? TimeSpan.FromSeconds(10),
+            TotalRequestTimeout = totalRequestTimeout ?? TimeSpan.FromMinutes(5),
             MaxConcurrentRequests = maxConcurrent,
             UserAgent = userAgent,
             TestDnsResolver = resolver,
