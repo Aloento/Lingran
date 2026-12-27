@@ -10,8 +10,9 @@ namespace TsubasaSharp.Tun;
 /// <summary>
 /// Linux TUN adapter backed by /dev/net/tun (IFF_TUN | IFF_NO_PI, one IP packet per read/write).
 /// Opening requires root or CAP_NET_ADMIN; interface addresses, MTU and routes are deliberately
-/// not configured here. A dedicated background thread polls the fd, drains packets into a bounded
-/// pooled inbox, and is woken through an eventfd so Dispose never has to wait for poll to time out.
+/// not configured here. Async reads are served by a background poll thread that drains into a bounded
+/// pooled inbox; a blocking reader polls and reads the fd on its own thread. Both are woken through
+/// an eventfd so Dispose never has to wait for poll to time out.
 /// </summary>
 [SupportedOSPlatform("linux")]
 public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
@@ -24,7 +25,14 @@ public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
     private readonly CancellationTokenSource _pumpCts = new();
     private readonly CancellationToken _pumpToken;
     private readonly Thread _pumpThread;
+    private readonly object _pumpGate = new();
+    private readonly SemaphoreSlim _directGate = new(1, 1);
     private readonly TimeSpan _writeTimeout;
+
+    // 0 = no reader yet, 1 = a blocking reader owns the fd, 2 = the poll thread owns the fd.
+    private int _readerMode;
+    private bool _pumpStarted;
+    private int _directReaders;
 
     private int _fd;
     private int _wakeFd;
@@ -47,7 +55,9 @@ public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
             IsBackground = true,
             Name = $"TsubasaSharp.Tun Linux receiver ({interfaceName})",
         };
-        _pumpThread.Start();
+        // The poll thread starts on the first async read. A blocking reader (the tunnel upload
+        // pump) polls and reads directly on its own thread, so a packet does not cross an inbox
+        // and a second thread before it reaches the transport.
     }
 
     /// <summary>
@@ -288,6 +298,28 @@ public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
             return ValueTask.FromResult(0);
         }
 
+        int mode = Volatile.Read(ref _readerMode);
+        if (mode == 0)
+        {
+            lock (_pumpGate)
+            {
+                if (Volatile.Read(ref _disposed) != 0) return ValueTask.FromResult(0);
+                mode = Volatile.Read(ref _readerMode);
+                if (mode == 0)
+                {
+                    Volatile.Write(ref _readerMode, 2);
+                    _pumpStarted = true;
+                    _pumpThread.Start();
+                    mode = 2;
+                }
+            }
+        }
+
+        if (mode != 2)
+        {
+            throw new InvalidOperationException("ReadPacketAsync cannot be used once a blocking TUN reader owns this device.");
+        }
+
         return _packets.ReadAsync(buffer, cancellationToken);
     }
 
@@ -300,7 +332,71 @@ public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
             return 0;
         }
 
-        return _packets.ReadBlocking(buffer, cancellationToken);
+        int mode = Interlocked.CompareExchange(ref _readerMode, 1, 0);
+        if (mode == 2) return _packets.ReadBlocking(buffer, cancellationToken);
+
+        _directGate.Wait(cancellationToken);
+        try
+        {
+            return DirectRead(buffer, cancellationToken);
+        }
+        finally
+        {
+            _directGate.Release();
+        }
+    }
+
+    private unsafe int DirectRead(Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        if (buffer.IsEmpty) throw new ArgumentException("The packet buffer must not be empty.", nameof(buffer));
+        Interlocked.Increment(ref _directReaders);
+        try
+        {
+            int fd = _fd;
+            int wakeFd = _wakeFd;
+            PollFd* fds = stackalloc PollFd[2];
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _stopRequested) != 0 || Volatile.Read(ref _disposed) != 0) return 0;
+                fds[0] = new PollFd { Fd = fd, Events = LinuxNative.PollIn };
+                fds[1] = new PollFd { Fd = wakeFd, Events = LinuxNative.PollIn };
+                int rc = LinuxNative.Poll(fds, 2, 50);
+                if (rc == 0) continue;
+                if (rc < 0)
+                {
+                    int errno = Marshal.GetLastPInvokeError();
+                    if (errno == LinuxNative.Eintr) continue;
+                    throw LinuxNative.Error($"poll(tun fd={fd})", errno);
+                }
+                if (fds[1].Revents != 0) return 0;
+                short revents = fds[0].Revents;
+                if ((revents & LinuxNative.PollIn) == 0)
+                {
+                    if ((revents & (LinuxNative.PollErr | LinuxNative.PollHup | LinuxNative.PollNval)) != 0)
+                    {
+                        throw new TunDeviceException(
+                            $"poll(tun fd={fd}) reported revents=0x{revents:X} without POLLIN; the TUN interface may have been removed.");
+                    }
+                    continue;
+                }
+
+                nint count;
+                fixed (byte* ptr = buffer.Span)
+                {
+                    count = LinuxNative.Read(fd, ptr, (nuint)buffer.Length);
+                }
+                if (count > 0) return checked((int)count);
+                if (count == 0) return 0;
+                int err = Marshal.GetLastPInvokeError();
+                if (err == LinuxNative.Eintr || err == LinuxNative.Eagain) continue;
+                throw LinuxNative.Error($"read(tun fd={fd}, {buffer.Length} byte buffer)", err);
+            }
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _directReaders);
+        }
     }
 
     /// <inheritdoc />
@@ -416,7 +512,12 @@ public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
                     _ = LinuxNative.Write(wakeFd, (byte*)&one, sizeof(ulong));
                 }
 
-                _pumpThread.Join();
+                bool pumpStarted;
+                lock (_pumpGate) pumpStarted = _pumpStarted;
+                if (pumpStarted) _pumpThread.Join();
+                // A direct blocking reader sees the wake fd and returns within one poll slice.
+                long directDeadline = Environment.TickCount64 + 500;
+                while (Volatile.Read(ref _directReaders) > 0 && Environment.TickCount64 < directDeadline) Thread.Sleep(1);
                 _packets.Abort();
 
                 lock (_ioGate)
