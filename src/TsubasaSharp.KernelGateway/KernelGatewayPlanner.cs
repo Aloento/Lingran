@@ -161,6 +161,9 @@ public static class KernelGatewayPlanner
         AppendLine(builder, $"    oifname \"{iface}\" goto return_in");
         AppendLine(builder, "  }");
         AppendLine(builder, "  chain forward_in {");
+        // Replies to policy-accepted flows and to full-cone DNAT mappings leave from the client side;
+        // allow established return traffic even when its remote network is not in allowedNetworks.
+        AppendLine(builder, "    ct state established,related accept");
         if (!networks.ClientToClient)
         {
             if (clients4.Count > 0)
@@ -198,7 +201,7 @@ public static class KernelGatewayPlanner
         {
             AppendLine(builder, "  chain fullcone_dnat {");
             AppendLine(builder, "    type nat hook prerouting priority dstnat; policy accept;");
-            AppendLine(builder, "    fib daddr type local udp dport @udp_fullcone dnat ip to udp dport map @udp_fullcone");
+            AppendLine(builder, "    fib daddr type local dnat ip to udp dport map @udp_fullcone");
             AppendLine(builder, "  }");
             AppendLine(builder, "  chain fullcone_learn {");
             AppendLine(builder, "    type filter hook postrouting priority srcnat + 1; policy accept;");

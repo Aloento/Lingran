@@ -96,6 +96,10 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
         CarrierSelectionMode carrierMode = config.CarrierMode;
         TransportOptions transportOptions = config.ToTransportOptions();
+        // The userspace transport can short-circuit raw IP between client sessions. Kernel mode must
+        // pass every packet through the gateway so policy, ownership, conntrack and hairpin NAT apply.
+        if (_gatewayActivation.Backend == KernelGatewayBackend.Kernel)
+            transportOptions = transportOptions with { ClientToClient = false };
         if (congestionControl) transportOptions = transportOptions with { CongestionControlEnabled = true };
         TuningOptions tuning = config.Tuning with { TailRepairEnabled = tailRepairEnabled ?? config.Tuning.TailRepairEnabled };
         _server = new UdpTransportServer(transportOptions, credentials.Keyring, null, maxStreamWireBitsPerSecond);
@@ -604,10 +608,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 
     /// <summary>Client-originated kernel destinations: allowed egress, or a client network only with client-to-client enabled.</summary>
     private bool IsKernelDestinationAllowed(IPAddress destination)
-    {
-        if (IsClientNetwork(destination)) return _config.ClientToClient;
-        return _networkPolicy.IsAllowedDestination(destination) && !_networkPolicy.IsBlockedDestination(destination);
-    }
+        => _networkPolicy.IsKernelClientDestinationAllowed(destination, _config.Kernel.UdpFullCone);
 
     /// <summary>Kernel TUN ingress: deliver only to the session that exclusively owns the destination host address.</summary>
     private async ValueTask OnKernelPacketAsync(ReadOnlyMemory<byte> packet)

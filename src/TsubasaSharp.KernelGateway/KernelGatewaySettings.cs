@@ -140,6 +140,22 @@ public sealed record KernelGatewayNetworks
         return false;
     }
 
+    /// <summary>
+    /// Decides which client-originated unicast packets are handed to the kernel gateway. The kernel nft
+    /// filter is the final policy point: allowed destinations and client-to-client traffic are gated by
+    /// explicit rules there, while established/related replies are accepted. IPv4 UDP full-cone replies
+    /// can originate outside AllowedNetworks, so in that mode the remaining non-special destinations are
+    /// handed to the kernel for its conntrack decision. New disallowed flows are still dropped by the kernel.
+    /// </summary>
+    public bool IsKernelClientDestinationAllowed(IPAddress address, bool udpFullCone)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (ContainsClientNetwork(address)) return ClientToClient;
+        if (IsAllowedDestination(address) && !IsBlockedDestination(address)) return true;
+        return udpFullCone && address.AddressFamily == AddressFamily.InterNetwork &&
+            !IsBlockedDestination(address);
+    }
+
     /// <summary>Preserves the userspace forwarder's special-purpose destination blocks.</summary>
     public bool IsBlockedDestination(IPAddress address)
     {

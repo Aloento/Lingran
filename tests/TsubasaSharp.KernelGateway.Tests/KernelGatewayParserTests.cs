@@ -101,6 +101,19 @@ public sealed class KernelGatewayParserTests
     }
 
     [Fact]
+    public void IsEmptyRouteTableResult_HandlesOlderIprouteMissingFibTablePartialJson()
+    {
+        // iproute2 5.15 emits a lone "[" on stdout, exits 2, and reports the missing FIB table on stderr.
+        Assert.True(KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(2, "[", "Error: ipv4: FIB table does not exist.\nDump terminated\n")));
+        Assert.True(KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(2, "", "RTNETLINK answers: No such file or directory\n")));
+        Assert.True(KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(0, "[]\n", "")));
+        Assert.True(KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(0, "", "")));
+        Assert.False(KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(0, "[{\"dst\":\"10.0.0.0\",\"dev\":\"eth0\"}]", "")));
+        Assert.False(KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(2, "[", "Error: permission denied\n")));
+        Assert.Throws<FormatException>(() => KernelGatewayParsers.IsEmptyRouteTableResult(new KernelCommandResult(0, "not-json", "")));
+    }
+
+    [Fact]
     public void NftParsers_FilterFamilyAndRequireOwnershipComment()
     {
         const string tables = """

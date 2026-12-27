@@ -63,6 +63,9 @@ public sealed class KernelGatewayPlannerTests
         Assert.Contains(plan.FirewallRules, r => r is { Family: AddressFamily.InterNetworkV6, Direction: "out" });
         Assert.Contains("ip saddr { 10.111.222.0/24 } ip daddr { 203.0.113.0/24 } accept", plan.NftScript);
         Assert.Contains("ip6 saddr { fd74:7375:6261::/64 } ip6 daddr { 2001:db8:100::/48 } accept", plan.NftScript);
+        Assert.Contains("ct state established,related accept", plan.NftScript);
+        Assert.True(plan.NftScript.IndexOf("ct state established,related accept", StringComparison.Ordinal) <
+            plan.NftScript.IndexOf("ip saddr { 10.111.222.0/24 } ip daddr { 10.111.222.0/24 } drop", StringComparison.Ordinal));
         Assert.Contains("ip saddr { 10.111.222.0/24 } ip daddr { 10.111.222.0/24 } drop", plan.NftScript);
         Assert.Contains("oifname != \"tsubasa0\" oifname != \"lo\" masquerade", plan.NftScript);
         Assert.Contains("iifname \"tsubasa0\" counter drop comment \"tsubasa-gateway:tsubasa_gw_tsubasa0\"", plan.NftScript);
@@ -120,7 +123,8 @@ public sealed class KernelGatewayPlannerTests
         Assert.Contains("map udp_fullcone {", plan.NftScript);
         Assert.Contains("type inet_service : ipv4_addr . inet_service;", plan.NftScript);
         Assert.Contains("timeout 2h;", plan.NftScript);
-        Assert.Contains("fib daddr type local udp dport @udp_fullcone dnat ip to udp dport map @udp_fullcone", plan.NftScript);
+        Assert.Contains("fib daddr type local dnat ip to udp dport map @udp_fullcone", plan.NftScript);
+        Assert.DoesNotContain("udp dport @udp_fullcone", plan.NftScript);
         Assert.Contains("update @udp_fullcone { udp sport : ct original ip saddr . ct original proto-src }", plan.NftScript);
         Assert.Contains("type filter hook postrouting priority srcnat + 1; policy accept;", plan.NftScript);
     }
@@ -270,5 +274,31 @@ public sealed class KernelGatewayPlannerTests
         Assert.Throws<ArgumentException>(() => (networks with { AllowedNetworks = [] }).Validate());
         Assert.Throws<ArgumentException>(() => (networks with { ClientNetworks = [] }).Validate());
         Assert.Throws<ArgumentNullException>(() => (networks with { AllowedNetworks = null! }).Validate());
+    }
+
+    [Fact]
+    public void Networks_KernelClientGatePreservesPolicyAndAdmitsFullConeRepliesToKernel()
+    {
+        var remote = System.Net.IPAddress.Parse("10.250.2.2");
+        var allowed = System.Net.IPAddress.Parse("203.0.113.7");
+        var client = System.Net.IPAddress.Parse("10.111.222.5");
+        var blocked = System.Net.IPAddress.Parse("169.254.1.1");
+        var remote6 = System.Net.IPAddress.Parse("2001:db8:999::1");
+        KernelGatewayNetworks strict = Networks();
+        Assert.True(strict.IsKernelClientDestinationAllowed(allowed, false));
+        Assert.False(strict.IsKernelClientDestinationAllowed(remote, false));
+        Assert.False(strict.IsKernelClientDestinationAllowed(client, false));
+        Assert.False(strict.IsKernelClientDestinationAllowed(blocked, true));
+        Assert.False(strict.IsKernelClientDestinationAllowed(remote6, true));
+
+        Assert.True(strict.IsKernelClientDestinationAllowed(remote, true));
+        KernelGatewayNetworks c2c = Networks(clientToClient: true);
+        Assert.True(c2c.IsKernelClientDestinationAllowed(client, false));
+        Assert.False(c2c.IsKernelClientDestinationAllowed(remote, false));
+
+        KernelGatewayNetworks defaultRoute = Networks(ipv6: false, allowed: ["0.0.0.0/0"]);
+        Assert.True(defaultRoute.IsKernelClientDestinationAllowed(remote, false));
+        Assert.False(defaultRoute.IsKernelClientDestinationAllowed(blocked, true));
+        Assert.False(defaultRoute.IsKernelClientDestinationAllowed(System.Net.IPAddress.Parse("127.0.0.1"), true));
     }
 }

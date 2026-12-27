@@ -86,6 +86,27 @@ public static class KernelGatewayParsers
         return document.RootElement.GetArrayLength() > 0;
     }
 
+    /// <summary>
+    /// Classifies `ip -j route show table N` before attempting JSON parsing. iproute2 5.15 exits
+    /// non-zero with "FIB table does not exist" and partial stdout "[" for an unused table, which is
+    /// equivalent to an empty table; a successful non-empty array returns false so the caller can
+    /// report the existing routes.
+    /// </summary>
+    public static bool IsEmptyRouteTableResult(KernelCommandResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.ExitCode != 0)
+        {
+            string text = result.StdErr + "\n" + result.StdOut;
+            return text.Contains("FIB table does not exist", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("No such file or directory", StringComparison.OrdinalIgnoreCase);
+        }
+        string stdout = result.StdOut.Trim();
+        if (stdout.Length == 0) return true;
+        if (!stdout.StartsWith('[')) throw new FormatException("ip route JSON must be an array.");
+        return !HasAnyRoute(stdout);
+    }
+
     public static IReadOnlyList<string> ParseRouteDestinations(string json)
     {
         using JsonDocument document = JsonDocument.Parse(json);

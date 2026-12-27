@@ -293,15 +293,13 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
     private async Task<bool> ReadRouteTableNonEmptyAsync(AddressFamily family, int table, CancellationToken cancellationToken)
     {
         KernelCommandResult result = await _commands.RunAsync(_ipCommand, KernelGatewayPlanner.BuildRouteShowArgs(family, table), null, cancellationToken).ConfigureAwait(false);
-        string stdout = result.StdOut.Trim();
-        if (stdout.StartsWith('['))
+        try
         {
-            try { return KernelGatewayParsers.HasAnyRoute(stdout); }
-            catch (System.Text.Json.JsonException ex) { throw new KernelGatewayException($"ip route show returned invalid JSON: {ex.Message}"); }
-            catch (FormatException ex) { throw new KernelGatewayException($"ip route show returned unexpected JSON: {ex.Message}"); }
+            // Must classify missing tables before JSON parsing: older iproute2 prints a partial "[".
+            if (KernelGatewayParsers.IsEmptyRouteTableResult(result)) return false;
         }
-        if (result.ExitCode != 0 && IsRouteTableMissing(result)) return false;
-        if (result.ExitCode == 0 && stdout.Length == 0) return false;
+        catch (System.Text.Json.JsonException ex) { throw new KernelGatewayException($"ip route show returned invalid JSON: {ex.Message}"); }
+        catch (FormatException ex) { throw new KernelGatewayException($"ip route show returned unexpected JSON: {ex.Message}"); }
         throw new KernelGatewayException($"ip route show table {table} failed (exit {result.ExitCode}): {Describe(result)}");
     }
 
