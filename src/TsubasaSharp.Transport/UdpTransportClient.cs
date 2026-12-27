@@ -652,7 +652,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             EnsureCanAddPathsLocked();
         }
-        var carrier = new UdpSocketDatagramCarrier("udp-ipv4", _server.AddressFamily, _server);
+        ITransportDatagramCarrier carrier = CreateUdpPathCarrier();
         try
         {
             return await AddCarrierAsync(carrier, cancellationToken).ConfigureAwait(false);
@@ -714,6 +714,73 @@ public sealed class UdpTransportClient : IAsyncDisposable
             AttachCarrierLocked(path, carrier, kind);
             return Task.CompletedTask;
         }
+    }
+
+    /// <summary>
+    /// Creates an unstarted independent UDP carrier for an additional path of this client. Pass it to
+    /// <see cref="AttachCarriersAsync"/> to join several prepared paths together, or to
+    /// <see cref="AddCarrierAsync(ITransportDatagramCarrier, CancellationToken)"/> for one.
+    /// </summary>
+    public ITransportDatagramCarrier CreateUdpPathCarrier()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return new UdpSocketDatagramCarrier("udp-ipv4", _server.AddressFamily, _server);
+        }
+    }
+
+    /// <summary>
+    /// Attaches a batch of already-negotiated carriers at explicit path ids in one step. The whole
+    /// batch is validated before any path is enabled, and all paths become visible to the session's
+    /// periodic tick together, so the tick probes every new path in one round instead of probing one
+    /// path while later joins are still being prepared.
+    /// </summary>
+    public Task AttachCarriersAsync(
+        IReadOnlyList<(byte Path, ITransportDatagramCarrier Carrier, TransportCarrierKind Kind)> carriers,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(carriers);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureCanAddPathsLocked();
+            var batchPaths = new HashSet<byte>();
+            foreach (var carrier in carriers)
+            {
+                ArgumentNullException.ThrowIfNull(carrier.Carrier);
+                if (carrier.Path is 0 or >= PacketLayer.MaxPaths)
+                    throw new ArgumentOutOfRangeException(nameof(carriers), "new carrier paths must be 1..15; path 0 is the primary carrier");
+                if (_carrierPaths.ContainsKey(carrier.Path) || !batchPaths.Add(carrier.Path))
+                    throw new InvalidOperationException("session path " + carrier.Path + " is already attached");
+                if (!carrier.Carrier.IsOpen)
+                    throw new InvalidOperationException("carrier is not open");
+            }
+            var attachedPaths = new List<byte>(carriers.Count);
+            try
+            {
+                foreach (var carrier in carriers)
+                {
+                    AttachCarrierLocked(carrier.Path, carrier.Carrier, carrier.Kind);
+                    attachedPaths.Add(carrier.Path);
+                }
+            }
+            catch
+            {
+                // Nothing in an invalid batch may stay enabled: undo the paths already attached
+                // before the fault so the session never sees a partial join.
+                foreach (byte path in attachedPaths)
+                {
+                    if (!_carrierPaths.Remove(path, out ClientCarrierPath? entry)) continue;
+                    _carrierKinds.Remove(path);
+                    entry.Complete();
+                    _session!.DisablePath(path);
+                }
+                throw;
+            }
+        }
+        return Task.CompletedTask;
     }
 
     /// <summary>

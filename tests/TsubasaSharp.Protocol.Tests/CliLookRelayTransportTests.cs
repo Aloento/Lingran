@@ -172,6 +172,91 @@ public sealed class CliLookRelayTransportTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task ThreePathSession_UsesEveryPathForEchoTrafficAndReceivesReplies(bool look)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        using var lookSite = look ? new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)) : null;
+        await using var host = new RelayTransportHost(new IPEndPoint(IPAddress.Loopback, 0), psk, 8, null, null,
+            lookSite: look ? (IPEndPoint)lookSite!.Client.LocalEndPoint! : null);
+        await host.StartAsync(timeout.Token);
+        await using var echo = new TcpEchoServer();
+        RelayStreamClient? client = null;
+        try
+        {
+            client = await RelayStreamClient.ConnectAsync(host.LocalEndPoint, psk, options: new RelayStreamClientOptions
+            {
+                LookName = look ? "www.example.test" : null,
+                Paths = 3,
+                HandshakeTimeout = TimeSpan.FromSeconds(15),
+            }, ct: timeout.Token);
+            Assert.Equal(new byte[] { 0, 1, 2 }, client.ActivePaths.Order());
+            Assert.Equal(look ? LookCapabilities : PublicCapabilities, client.NegotiatedCapabilities);
+
+            // The relay adopts each additional path only after an authenticated packet arrives
+            // from its source address, and must answer on that same path.
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+            while (DateTime.UtcNow < deadline)
+            {
+                IReadOnlyList<TransportPathStatistics> adopted = host.GetPathStatistics(client.SessionId);
+                if (new byte[] { 1, 2 }.All(path => adopted.Any(state =>
+                        state.Path == path && state.Enabled && state.ReceivedPackets > 0 && state.SentPackets > 0)))
+                    break;
+                await Task.Delay(25, timeout.Token);
+            }
+            IReadOnlyList<TransportPathStatistics> serverBeforeEcho = host.GetPathStatistics(client.SessionId);
+            Assert.All(new byte[] { 1, 2 }, path => Assert.Contains(serverBeforeEcho,
+                state => state.Path == path && state.Enabled && state.ReceivedPackets > 0 && state.SentPackets > 0));
+
+            byte[] payload = new byte[131_072];
+            new Random(312).NextBytes(payload);
+            await using (Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, timeout.Token))
+            {
+                await stream.WriteAsync(payload, timeout.Token);
+                byte[] echoed = new byte[payload.Length];
+                await stream.ReadExactlyAsync(echoed, timeout.Token);
+                Assert.Equal(payload, echoed);
+            }
+
+            // Keep the session busy until its reports have confirmed, for every path, that
+            // the client sent to the relay and that the relay received those packets.
+            deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+            while (DateTime.UtcNow < deadline)
+            {
+                IReadOnlyList<TransportPathStatistics> stats = client.Transport.PathStatistics;
+                if (new byte[] { 0, 1, 2 }.All(path => stats.Any(state =>
+                        state.Path == path && state.Enabled && state.SentPackets > 0 && state.ReceivedPackets > 0 &&
+                        state.PeerReceivedPackets > 0 && state.HasReport)))
+                    break;
+                await Task.Delay(25, timeout.Token);
+            }
+            IReadOnlyList<TransportPathStatistics> clientAfterEcho = client.Transport.PathStatistics;
+            IReadOnlyList<TransportPathStatistics> serverAfterEcho = host.GetPathStatistics(client.SessionId);
+            foreach (byte path in new byte[] { 0, 1, 2 })
+            {
+                TransportPathStatistics sent = Assert.Single(clientAfterEcho, state => state.Path == path);
+                Assert.True(sent.Enabled, $"client path {path} should stay enabled");
+                Assert.False(sent.Dead, $"client path {path} should not be dead");
+                Assert.True(sent.SentPackets > 0, $"client should send on path {path}");
+                Assert.True(sent.ReceivedPackets > 0, $"client should receive replies on path {path}");
+                Assert.True(sent.PeerReceivedPackets > 0, $"the relay report should confirm path {path} was received");
+                Assert.True(sent.HasReport, $"client should have a report for path {path}");
+
+                TransportPathStatistics adopted = Assert.Single(serverAfterEcho, state => state.Path == path);
+                Assert.True(adopted.Enabled, $"relay path {path} should be enabled");
+                Assert.True(adopted.ReceivedPackets > 0, $"relay should authenticate client packets on path {path}");
+                Assert.True(adopted.SentPackets > 0, $"relay should answer on path {path}");
+            }
+        }
+        finally
+        {
+            if (client is not null) await client.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task PlainAndObfsRelay_AddsSecondPathAndCarriesTrafficOverIt(bool useObfs)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));

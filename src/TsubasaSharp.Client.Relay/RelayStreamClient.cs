@@ -520,49 +520,50 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private async Task AttachAdditionalPathsAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs,
         RelayStreamClientOptions options, TransportOptions transportOptions, CancellationToken ct)
     {
-        for (byte path = 1; path < options.Paths; path++)
+        if (options.Paths <= 1) return;
+        var attachments = new List<(byte Path, ITransportDatagramCarrier Carrier, TransportCarrierKind Kind)>(options.Paths - 1);
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            if (options.LookName is not null)
+            for (byte path = 1; path < options.Paths; path++)
             {
-                if (options.Carrier == CarrierSelectionMode.FakeTcp)
+                ct.ThrowIfCancellationRequested();
+                if (options.LookName is not null)
                 {
-                    TlsRecordDatagramCarrier tlsCarrier = await TlsLookClientConnector.ConnectPathAsync(
-                        server, psk, transportOptions, LookOfferedCapabilities(options), options.LookName, SessionId, path,
-                        options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
-                    try { await _transport.AttachCarrierAsync(path, tlsCarrier, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false); }
-                    catch
+                    if (options.Carrier == CarrierSelectionMode.FakeTcp)
                     {
-                        await tlsCarrier.DisposeAsync().ConfigureAwait(false);
-                        throw;
+                        TlsRecordDatagramCarrier tlsCarrier = await TlsLookClientConnector.ConnectPathAsync(
+                            server, psk, transportOptions, LookOfferedCapabilities(options), options.LookName, SessionId, path,
+                            options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+                        attachments.Add((path, tlsCarrier, TransportCarrierKind.FakeTcp));
+                        continue;
                     }
-                    continue;
+                    // With CapBack negotiated, further Look paths are Back flows (flow-specific
+                    // connection ids), matching the Look path-join model upstream clients follow.
+                    LookDatagramCarrier carrier = await (SupportsCapBack
+                        ? QuicLookClientConnector.ConnectBackAsync(server, psk, LookOfferedCapabilities(options), options.LookName, SessionId, path, options.TimeProvider, options.HandshakeTimeout, ct)
+                        : QuicLookClientConnector.ConnectPathAsync(server, psk, LookOfferedCapabilities(options), options.LookName, SessionId, path, options.TimeProvider, options.HandshakeTimeout, ct)).ConfigureAwait(false);
+                    attachments.Add((path, carrier, TransportCarrierKind.Udp));
                 }
-                LookDatagramCarrier carrier = await QuicLookClientConnector.ConnectPathAsync(
-                    server, psk, LookOfferedCapabilities(options), options.LookName, SessionId, path,
-                    options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
-                try { await _transport.AttachCarrierAsync(path, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }
-                catch
+                else if (obfs is not null)
                 {
-                    await carrier.DisposeAsync().ConfigureAwait(false);
-                    throw;
+                    var socket = new RelayUdpSocketCarrier("udp-obfs", server.Address.AddressFamily, server);
+                    attachments.Add((path, new ObfsDatagramCarrier(socket, obfs), TransportCarrierKind.Udp));
                 }
-            }
-            else if (obfs is not null)
-            {
-                var socket = new RelayUdpSocketCarrier("udp-obfs", server.Address.AddressFamily, server);
-                var carrier = new ObfsDatagramCarrier(socket, obfs);
-                try { await _transport.AddCarrierAsync(carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }
-                catch
+                else
                 {
-                    await carrier.DisposeAsync().ConfigureAwait(false);
-                    throw;
+                    attachments.Add((path, _transport.CreateUdpPathCarrier(), TransportCarrierKind.Udp));
                 }
             }
-            else
-            {
-                await _transport.AddUdpPathAsync(ct).ConfigureAwait(false);
-            }
+            // Enable every joined path together. Enabling them one at a time let the transport's
+            // 10 ms tick probe path 1 before path 2 was attached, so the peer learned and measured
+            // the extra paths separately instead of as one multipath join.
+            await _transport.AttachCarriersAsync(attachments, ct).ConfigureAwait(false);
+            attachments.Clear();
+        }
+        finally
+        {
+            foreach (var attachment in attachments)
+                await attachment.Carrier.DisposeAsync().ConfigureAwait(false);
         }
     }
 

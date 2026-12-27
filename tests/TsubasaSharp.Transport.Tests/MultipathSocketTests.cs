@@ -112,6 +112,56 @@ public sealed class MultipathSocketTests
     }
 
     [Fact]
+    public async Task UdpClient_AttachCarriersAsync_ValidatesWholeBatchBeforeEnablingPaths()
+    {
+        await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0), new TransportOptions { Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5) });
+        StartEchoServer(server);
+        await server.StartAsync();
+        await using var client = new UdpTransportClient(server.LocalEndPoint, ClientOptions());
+        using var startCts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await client.StartAsync(startCts.Token);
+
+        ITransportDatagramCarrier first = client.CreateUdpPathCarrier();
+        ITransportDatagramCarrier second = client.CreateUdpPathCarrier();
+        ITransportDatagramCarrier duplicate = client.CreateUdpPathCarrier();
+        ITransportDatagramCarrier third = client.CreateUdpPathCarrier();
+        ITransportDatagramCarrier fourth = client.CreateUdpPathCarrier();
+        try
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.AttachCarriersAsync(new[]
+            {
+                ((byte)1, first, TransportCarrierKind.Udp),
+                ((byte)1, duplicate, TransportCarrierKind.Udp),
+            }, startCts.Token));
+            Assert.Equal(new byte[] { 0 }, client.GetActivePaths().Order());
+            Assert.Single(client.PathStatistics);
+            Assert.True(first.IsOpen && duplicate.IsOpen, "a rejected batch must not consume its carriers");
+
+            await client.AttachCarriersAsync(new[]
+            {
+                ((byte)1, first, TransportCarrierKind.Udp),
+                ((byte)2, second, TransportCarrierKind.Udp),
+            }, startCts.Token);
+            Assert.Equal(new byte[] { 0, 1, 2 }, client.GetActivePaths().Order());
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => client.AttachCarriersAsync(new[]
+            {
+                ((byte)4, third, TransportCarrierKind.Udp),
+                ((byte)1, fourth, TransportCarrierKind.Udp),
+            }, startCts.Token));
+            Assert.Equal(new byte[] { 0, 1, 2 }, client.GetActivePaths().Order());
+            Assert.DoesNotContain((byte)4, client.GetActivePaths());
+            Assert.True(third.IsOpen && fourth.IsOpen, "a batch rejected against an existing path must not attach its other members");
+        }
+        finally
+        {
+            await duplicate.DisposeAsync();
+            await third.DisposeAsync();
+            await fourth.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Server_AcceptsExternalCarrier_BindsPathAndEchoesAndRetiresOnKeyringChange()
     {
         await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0), new TransportOptions { Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5) });
