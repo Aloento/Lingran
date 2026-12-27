@@ -41,11 +41,25 @@ internal static class TestCertificates
     public static byte[] ExportPfx(X509Certificate2 leaf, IEnumerable<X509Certificate2>? chain = null, string? password = null)
     {
         var collection = new X509Certificate2Collection { leaf };
-        if (chain is not null)
+        var publicCopies = new List<X509Certificate2>();
+        try
         {
-            foreach (var certificate in chain) collection.Add(certificate);
+            if (chain is not null)
+            {
+                foreach (var certificate in chain)
+                {
+                    // A chain entry is public material; strip any private key the synthetic issuer still holds.
+                    var copy = X509CertificateLoader.LoadCertificate(certificate.RawData);
+                    publicCopies.Add(copy);
+                    collection.Add(copy);
+                }
+            }
+            return (password is null ? collection.Export(X509ContentType.Pkcs12) : collection.Export(X509ContentType.Pkcs12, password)) ?? [];
         }
-        return (password is null ? collection.Export(X509ContentType.Pkcs12) : collection.Export(X509ContentType.Pkcs12, password)) ?? [];
+        finally
+        {
+            foreach (var copy in publicCopies) copy.Dispose();
+        }
     }
 }
 

@@ -20,14 +20,18 @@ internal sealed class RawTlsConnection : IAsyncDisposable
     private readonly TcpClient _client;
     private readonly SslStream _stream;
 
-    private RawTlsConnection(TcpClient client, SslStream stream, X509Certificate2? remoteLeaf)
+    private RawTlsConnection(TcpClient client, SslStream stream, X509Certificate2? remoteLeaf, byte[][] remoteChainRaw)
     {
         _client = client;
         _stream = stream;
         RemoteLeaf = remoteLeaf;
+        RemoteChainRaw = remoteChainRaw;
     }
 
     public X509Certificate2? RemoteLeaf { get; }
+
+    /// <summary>Certificate chain elements observed by the client-side validation callback, including intermediates sent by the server.</summary>
+    public IReadOnlyList<byte[]> RemoteChainRaw { get; }
 
     public SslProtocols SslProtocol => _stream.SslProtocol;
 
@@ -45,10 +49,15 @@ internal sealed class RawTlsConnection : IAsyncDisposable
         {
             await client.ConnectAsync(IPAddress.Loopback, port, cancellationToken);
             X509Certificate2? captured = null;
-            var stream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, certificate, _, _) =>
+            var chainRaw = new List<byte[]>();
+            var stream = new SslStream(client.GetStream(), leaveInnerStreamOpen: false, (_, certificate, chain, _) =>
             {
                 if (certificate is null) return false;
                 captured = new X509Certificate2(certificate);
+                if (chain is not null)
+                {
+                    foreach (var element in chain.ChainElements) chainRaw.Add(element.Certificate.RawData);
+                }
                 return true;
             });
             try
@@ -60,7 +69,7 @@ internal sealed class RawTlsConnection : IAsyncDisposable
                 };
                 if (alpn is not null) options.ApplicationProtocols = [new SslApplicationProtocol(alpn)];
                 await stream.AuthenticateAsClientAsync(options, cancellationToken);
-                return new RawTlsConnection(client, stream, captured);
+                return new RawTlsConnection(client, stream, captured, [.. chainRaw]);
             }
             catch
             {
