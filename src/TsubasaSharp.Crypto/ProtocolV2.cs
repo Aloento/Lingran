@@ -9,7 +9,9 @@ public static class ProtocolV2
     public const ulong CapPq = 1UL << 0;
     public const ulong CapStream = 1UL << 3;
     public const ulong CapDatagram = 1UL << 4;
+    /// <summary>Upstream CapCarry: authenticated chain channels carried as classed STREAM packets (or a u16 channel prefix in ordered DATA). Implemented only for explicit carries: a carried client/overt chain hop offers CapCarry; a relay middle forwards it; ordinary exit offers never include it.</summary>
     public const ulong CapCarry = 1UL << 5;
+    /// <summary>Upstream CapHops: responder-announced measured hop reports. Offered only by a relay middle, or requested by a proxy client with --hops.</summary>
     public const ulong CapHops = 1UL << 6;
     /// <summary>Upstream Cap310: bit 7 (expanded TALLY / AGAIN reports for every stripe) and bit 8 (datagram stripes). Both bits are one suite and must be set together. Implemented by the latest stream runtime and negotiated only when explicitly offered.</summary>
     public const ulong Cap310 = (1UL << 7) | (1UL << 8);
@@ -25,16 +27,19 @@ public static class ProtocolV2
     public const ulong UpstreamDefinedCapabilities =
         CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312;
 
-    /// <summary>Upstream capability positions implemented end-to-end by the plain latest Transport and offered by ordinary relay, socks5/http and exit sessions. CapBack is only added for look sessions with relay-owned resting; CapHops is enabled only by a relay middle (--next) or an explicit --hops query. CapCarry remains recognition-only.</summary>
+    /// <summary>Ordinary public profile implemented end-to-end by latest Transport and offered by plain relay, socks5/http and ordinary exit sessions, and negotiated by the inner session of a carried proxy. CapBack is only added for look sessions with relay-owned resting; CapHops and CapCarry are opt-in profiles below.</summary>
     public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
 
-    /// <summary>Opt-in relay-middle profile: ordinary public capabilities plus CapHops. Upstream CapHops is responder-only and reports the middle's measured onward hop plus shifted reports from the next hop. Plain exit relays, socks5/http clients and baseline sessions never use this mask unless --hops explicitly asks a middle for reports.</summary>
-    public const ulong MiddleImplementedCapabilities = UpstreamImplementedCapabilities | CapHops;
+    /// <summary>Outer session of an explicit CapCarry chain hop (client --via or relay --carry-listen): Phase1 keys plus the raw classed-channel seam only; no stream lanes. The inner proxied session still negotiates <see cref="UpstreamImplementedCapabilities"/>.</summary>
+    public const ulong CarryOuterCapabilities = CapPq | CapCarry | Cap312;
+
+    /// <summary>Relay-middle profile (--next): ordinary capabilities plus CapHops and CapCarry. Upstream CapHops is responder-only; CapCarry forwards authenticated channels/opaque payloads without terminating the carried inner session. Plain exits, look sessions and baseline sessions never use this mask unless an explicit role enables the relevant bits.</summary>
+    public const ulong MiddleImplementedCapabilities = UpstreamImplementedCapabilities | CapHops | CapCarry;
 
     /// <summary>Capabilities offered by a relay look session with the client's resting lifecycle enabled. The look handshake negotiates CapBack separately from the Transport mask, which remains <see cref="UpstreamImplementedCapabilities"/>; the installed phase-one keys are reused after a rest.</summary>
     public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack;
 
-    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here; none may appear in any advertisement.</summary>
+    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here. All are implemented by an explicit profile, so this is zero; no other upstream bit may become an advertisement.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
         UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities;
 

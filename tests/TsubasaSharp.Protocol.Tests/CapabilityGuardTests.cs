@@ -39,10 +39,14 @@ public sealed class CapabilityGuardTests
             ProtocolV2.GivenUpCapabilities | ProtocolV2.LookImplementedCapabilities | ProtocolV2.MiddleImplementedCapabilities | ProtocolV2.UnimplementedUpstreamCapabilities);
         Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312,
             ProtocolV2.UpstreamImplementedCapabilities);
-        Assert.Equal(ProtocolV2.CapCarry, ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(0x81D9UL, ProtocolV2.MiddleImplementedCapabilities);
+        Assert.Equal(0UL, ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(0x81F9UL, ProtocolV2.MiddleImplementedCapabilities);
         Assert.Equal(ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.CapHops);
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities);
+        Assert.Equal(ProtocolV2.CapCarry, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.CapCarry);
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops | ProtocolV2.CapCarry, ProtocolV2.MiddleImplementedCapabilities);
+        Assert.Equal(0x8021UL, ProtocolV2.CarryOuterCapabilities);
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312, ProtocolV2.CarryOuterCapabilities);
+        Assert.Equal(0UL, ProtocolV2.CarryOuterCapabilities & (ProtocolV2.CapStream | ProtocolV2.CapHops | ProtocolV2.CapBack));
         Assert.Equal(0x9199UL, ProtocolV2.LookImplementedCapabilities);
         Assert.Equal(ProtocolV2.CapBack, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapBack);
         Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream, ProtocolV2.BaselineCapabilities);
@@ -87,7 +91,7 @@ public sealed class CapabilityGuardTests
             defaultsChecked++;
         }
         Assert.True(defaultsChecked >= 1, "expected BaselineCapabilities to be covered");
-        // Cap312, Cap310 and datagram-on-streams are implemented; CapBack is look-only; CapHops is opt-in middle only; CapCarry remains off.
+        // Cap312, Cap310 and datagram-on-streams are ordinary; CapBack is look-only; CapHops/CapCarry are explicit middle/chain profiles.
         Assert.Equal(ProtocolV2.Cap312, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap312);
         Assert.Equal(ProtocolV2.Cap310, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap310);
         Assert.Equal(ProtocolV2.CapDatagram, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapDatagram);
@@ -95,7 +99,8 @@ public sealed class CapabilityGuardTests
         Assert.Equal(ProtocolV2.CapBack, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapBack);
         Assert.Equal(0UL, ProtocolV2.LookImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
-        Assert.Equal(ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
+        Assert.Equal(ProtocolV2.CapHops | ProtocolV2.CapCarry, ProtocolV2.MiddleImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
+        Assert.Equal(ProtocolV2.CapCarry, ProtocolV2.CarryOuterCapabilities & ProtocolV2.CapCarry);
     }
 
     [Fact]

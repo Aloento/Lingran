@@ -14,8 +14,10 @@ public sealed class CliCapCarryTests
     private const string InnerPassword = "cap-carry-inner-session-password-0123456789";
     private const string OuterPassword = "cap-carry-outer-chain-password-different-9876543210";
 
-    [Fact]
-    public async Task CarriedProxy_TcpAndUdpEchoThroughFinalCarryListener_WithPublicInnerCapsAndCarryOuter()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CarriedProxy_TcpAndUdpEchoThroughFinalCarryListener_WithPublicInnerCapsAndCarryOuter(bool obfuscated)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
         CancellationToken ct = timeout.Token;
@@ -24,12 +26,14 @@ public sealed class CliCapCarryTests
         await using var echo = new EchoFixture();
         int port = FreeUdpPort();
         var endpoint = new IPEndPoint(IPAddress.Loopback, port);
-        await using var exit = new RelayCarriedExit(new[] { endpoint }, innerPsk, outerPsk, 8);
+        using ObfsCodec? clientObfs = obfuscated ? new ObfsCodec(outerPsk) : null;
+        using ObfsCodec? serverObfs = obfuscated ? new ObfsCodec(outerPsk) : null;
+        await using var exit = new RelayCarriedExit(new[] { endpoint }, innerPsk, outerPsk, 8, obfs: serverObfs);
         await exit.StartAsync(ct);
         RelayStreamClient? client = null;
         try
         {
-            client = await RelayStreamClient.ConnectCarriedAsync(endpoint, outerPsk, innerPsk, options: new RelayStreamClientOptions
+            client = await RelayStreamClient.ConnectCarriedAsync(endpoint, outerPsk, innerPsk, obfs: clientObfs, options: new RelayStreamClientOptions
             {
                 Carrier = CarrierSelectionMode.Udp,
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
@@ -68,6 +72,61 @@ public sealed class CliCapCarryTests
             if (client is not null) await client.DisposeAsync();
         }
         await WaitUntilAsync(() => exit.ActiveChannelCount == 0, TimeSpan.FromSeconds(10), ct);
+    }
+
+    [Fact]
+    public async Task RunRelay_WithCarryListen_KeepsOrdinaryExitAndServesCarriedClientsConcurrently()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        CancellationToken ct = timeout.Token;
+        byte[] innerPsk = PasswordKeyDerivation.DerivePsk(InnerPassword);
+        byte[] carryPsk = PasswordKeyDerivation.DerivePsk(OuterPassword);
+        await using var echo = new EchoFixture();
+        var ordinaryEndpoint = new IPEndPoint(IPAddress.Loopback, FreeUdpPort());
+        var carryEndpoint = new IPEndPoint(IPAddress.Loopback, FreeUdpPort());
+        using var stopRelay = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int> relay = Task.Run(() => StreamRelayRuntime.RunRelayAsync(ordinaryEndpoint, innerPsk, stopRelay.Token,
+            transport: CarrierSelectionMode.Udp, onReady: () => ready.TrySetResult(), maxPeers: 8,
+            carryListens: new[] { carryEndpoint }, carryPsk: carryPsk), ct);
+        RelayStreamClient? ordinaryClient = null;
+        RelayStreamClient? carriedClient = null;
+        try
+        {
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(20), ct);
+            ordinaryClient = await RelayStreamClient.ConnectAsync(ordinaryEndpoint, innerPsk, options: new RelayStreamClientOptions
+            {
+                Carrier = CarrierSelectionMode.Udp,
+                HandshakeTimeout = TimeSpan.FromSeconds(15),
+            }, ct: ct);
+            carriedClient = await RelayStreamClient.ConnectCarriedAsync(carryEndpoint, carryPsk, innerPsk, options: new RelayStreamClientOptions
+            {
+                Carrier = CarrierSelectionMode.Udp,
+                HandshakeTimeout = TimeSpan.FromSeconds(15),
+            }, ct: ct);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, ordinaryClient.NegotiatedCapabilities);
+            Assert.True(carriedClient.SupportsCapCarry);
+            Assert.Equal(ProtocolV2.CarryOuterCapabilities, carriedClient.OuterNegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, carriedClient.NegotiatedCapabilities);
+
+            foreach (RelayStreamClient proxy in new[] { ordinaryClient, carriedClient })
+            {
+                byte[] tcpPayload = new byte[8192];
+                new Random(8510).NextBytes(tcpPayload);
+                await using Stream stream = await proxy.OpenStreamAsync("127.0.0.1", echo.TcpPort, ct);
+                await stream.WriteAsync(tcpPayload, ct);
+                byte[] echoed = new byte[tcpPayload.Length];
+                await stream.ReadExactlyAsync(echoed, ct);
+                Assert.Equal(tcpPayload, echoed);
+            }
+        }
+        finally
+        {
+            if (ordinaryClient is not null) await ordinaryClient.DisposeAsync();
+            if (carriedClient is not null) await carriedClient.DisposeAsync();
+            stopRelay.Cancel();
+            Assert.Equal(0, await relay.WaitAsync(TimeSpan.FromSeconds(20), CancellationToken.None));
+        }
     }
 
     [Fact]

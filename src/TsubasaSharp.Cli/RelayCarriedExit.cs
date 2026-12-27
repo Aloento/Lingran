@@ -113,6 +113,9 @@ internal sealed class RelayCarriedExit : IAsyncDisposable
                 var port = new OuterPort { Listen = endpoint, Server = server, Front = front };
                 _ports.Add(port);
                 server.SessionClosed += ended => OnOuterSessionClosed(port, ended);
+                server.SessionOpened += info => Log($"carry outer session {info.SessionId:x8} opened peer={info.RemoteEndPoint} established={info.IsEstablished} caps=0x{info.NegotiatedCapabilities:x}");
+                server.SessionUpdated += info => { if (info.IsEstablished) Log($"carry outer session {info.SessionId:x8} established peer={info.RemoteEndPoint} caps=0x{info.NegotiatedCapabilities:x}"); };
+                server.SessionClosed += ended => Log($"carry outer session {ended.SessionId:x8} closed: {ended.Reason}");
                 server.CarryStreamPacketReceived += packet => OnOuterCarryStream(port, packet);
                 server.PayloadReceived += packet => OnOuterPayload(port, packet);
             }

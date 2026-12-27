@@ -76,7 +76,7 @@ internal static class StreamRelayRuntime
         try
         {
             CliLog.Info(scope, carried
-                ? $"connecting via={server} carrier={CarrierText(carrier)} outer-caps=0x{((ulong)(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312)):x} inner-caps=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}"
+                ? $"connecting via={server} carrier={CarrierText(carrier)} outer-caps=0x{ProtocolV2.CarryOuterCapabilities:x} inner-caps=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}"
                 : $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
             try
             {
@@ -413,13 +413,22 @@ internal static class StreamRelayRuntime
             if (middle is not null) throw new ArgumentException("--carry-listen cannot be combined with --next middle mode", nameof(carryListens));
             if (carryPsk.Length != 32) throw new ArgumentException("carry listener PSK must be exactly 32 bytes", nameof(carryPsk));
             if (lookSite is not null || lookShape is not null) throw new NotSupportedException("CapCarry listener outer hops currently support plain or obfuscated UDP only; Look is not wired on carried listeners.");
+            if (transport == CarrierSelectionMode.FakeTcp) throw new NotSupportedException("CapCarry listener outer hops currently support plain or obfuscated UDP only; fake-TCP outer hops are not wired.");
+            if (carryListens.Any(endpoint => endpoint.Port == listen.Port))
+                throw new ArgumentException("--listen and --carry-listen must use different UDP ports", nameof(carryListens));
+            using ObfsCodec? normalObfs = obfs is null ? null : new ObfsCodec(psk.Span, obfs.PrefixStyle);
             var carryExit = new RelayCarriedExit(carryListens, psk, carryPsk, maxPeers, taskTracker, obfs: obfs);
+            RelayTransportHost? ordinary = null;
             using var carryLink = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {
+                ordinary = new RelayTransportHost(listen, psk, maxPeers, taskTracker, onSessionClosed, normalObfs, lookSite: null, lookShape: null,
+                    carrier: transport, middle: null);
+                await ordinary.StartAsync(carryLink.Token).ConfigureAwait(false);
                 await carryExit.StartAsync(carryLink.Token).ConfigureAwait(false);
                 string endpoints = string.Join(',', carryExit.LocalEndPoints.Select(e => e.ToString()));
-                CliLog.Info("relay", $"carry ready listen={endpoints} outer-caps=0x{((ulong)(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312)):x} capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream carrier-mode={CarrierText(transport)}");
+                CliLog.Info("relay", $"ready listen={ordinary.LocalEndPoint} carriers={ordinary.CarrierSummary} carrier-mode={CarrierText(transport)} capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream");
+                CliLog.Info("relay", $"carry ready listen={endpoints} outer-caps=0x{ProtocolV2.CarryOuterCapabilities:x} capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream carrier-mode={CarrierText(transport)}");
                 onReady?.Invoke();
                 try { await Task.Delay(Timeout.InfiniteTimeSpan, carryLink.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (carryLink.IsCancellationRequested) { }
@@ -427,6 +436,11 @@ internal static class StreamRelayRuntime
             finally
             {
                 carryLink.Cancel();
+                if (ordinary is not null)
+                {
+                    try { await ordinary.DisposeAsync().ConfigureAwait(false); }
+                    catch (Exception ex) { CliLog.Error("relay", $"cleanup: {ex.Message}"); }
+                }
                 try { await carryExit.DisposeAsync().ConfigureAwait(false); }
                 catch (Exception ex) { CliLog.Error("relay", $"carry cleanup: {ex.Message}"); }
                 CliLog.Info("relay", "stopped");
@@ -440,7 +454,7 @@ internal static class StreamRelayRuntime
         try
         {
             await host.StartAsync(link.Token).ConfigureAwait(false);
-            string middleText = middle is null ? string.Empty : $" middle-next={middle.NextHop} capabilities=0x{(RelayTransportHost.PublicCapabilities | ProtocolV2.CapHops | ProtocolV2.CapCarry):x}";
+            string middleText = middle is null ? string.Empty : $" middle-next={middle.NextHop} capabilities=0x{ProtocolV2.MiddleImplementedCapabilities:x}";
             CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers={host.CarrierSummary} carrier-mode={CarrierText(transport)} capabilities=0x{RelayTransportHost.PublicCapabilities:x}{middleText} streams=upstream udp=stream");
             onReady?.Invoke();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, link.Token).ConfigureAwait(false); }

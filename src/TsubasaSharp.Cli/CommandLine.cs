@@ -84,9 +84,15 @@ internal static class CommandLine
         writer.WriteLine("Relay/socks5 provide local proxy servers on the latest authenticated UDP or fake-TCP transport and negotiate");
         writer.WriteLine("public upstream capabilities only: CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN)");
         writer.WriteLine("and Cap312 0x8000. Cap310 bits 7 and 8 are offered together. Ordinary sessions never advertise the private");
-        writer.WriteLine("multiplexing, CapCarry or CapHops bits. A relay started with --next is a middle and offers CapHops 0x40 so");
-        writer.WriteLine("socks5/http clients started with --hops can request measured current-hop and shifted onward-hop reports. --hops is");
-        writer.WriteLine("not an exit/server flag; CapCarry remains unimplemented. A QUIC or TLS-record look session also offers CapBack 0x1000 by default:");
+        writer.WriteLine("multiplexing bits or CapCarry/CapHops: an ordinary exit and an inner carried session offer 0x8199. A relay started with --next");
+        writer.WriteLine("is a middle and offers CapHops 0x40 plus CapCarry 0x20 (0x81f9 with the base bits): socks5/http --hops requests measured");
+        writer.WriteLine("current-hop and shifted onward reports, and carried channels/opaque payloads are forwarded to the next hop.");
+        writer.WriteLine("A relay with --carry-listen HOST:FIRST-LAST also keeps --listen as an ordinary exit and opens carry listeners on separate UDP");
+        writer.WriteLine("ports under --carry-password: the outer session offers Pq|Carry|312 (0x8021), and each authenticated channel runs an inner");
+        writer.WriteLine("0x8199 session under --password. socks5/http --via HOST:PORT --via-password PW replace --server and reach the final carry");
+        writer.WriteLine("listener through an explicit CapCarry outer hop (plain or --obfs UDP, optional --paths extra outer paths; --look, --hops and");
+        writer.WriteLine("fake-TCP outer hops are not wired). The inner proxy session negotiates 0x8199 and its traffic/keys are end to end. A QUIC or");
+        writer.WriteLine("TLS-record look session also offers CapBack 0x1000 by default:");
         writer.WriteLine("after 29 seconds without application activity it rests, and the next stream or UDP flow resumes the same session");
         writer.WriteLine("with a fresh Back look flow. Plain and obfuscated sessions do not rest. Streams use the upstream Tsubasa stream layer and are opened as TCP");
         writer.WriteLine("connections or, for udp: targets, as datagram streams. socks5 binds one mixed no-auth port by default for");
@@ -109,6 +115,10 @@ internal static class CommandLine
         writer.WriteLine("  --hops                 (socks5 and http) Offer CapHops and ask a relay middle for measured hop reports; exit relays never offer it.");
         writer.WriteLine("  --next HOST:PORT       (relay) Act as a middle toward this next hop, offering CapHops and forwarding streams, UDP targets and raw IP.");
         writer.WriteLine("  --up-password PW       (relay --next) Credential for the onward session; falls back to --password if omitted.");
+        writer.WriteLine("  --carry-listen HOST:FIRST-LAST (relay) Also serve CapCarry chain clients on UDP ports FIRST..LAST (or a single port), with --listen kept as the ordinary exit.");
+        writer.WriteLine("  --carry-password PW    (relay --carry-listen) Chain outer-hop password; differs from --password; falls back to TSUBASA_CARRY_PASSWORD.");
+        writer.WriteLine("  --via HOST:PORT        (socks5/http) Reach the final relay through an explicit CapCarry chain at this first hop; replaces --server.");
+        writer.WriteLine("  --via-password PW      (socks5/http --via) Chain outer-hop password; falls back to TSUBASA_VIA_PASSWORD. Inner password remains --password.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5, http and tun: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    relay/socks5/http with --obfs, or tun: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
@@ -134,13 +144,20 @@ internal static class CommandLine
 
     public static void WriteRelay(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]] [--next HOST:PORT [--up-password PW]]");
+        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]] [--next HOST:PORT [--up-password PW]] [--carry-listen HOST:FIRST-LAST --carry-password PW]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
         writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
-        writer.WriteLine("No private TSMS bits are advertised. Ordinary exit relays do not offer CapCarry or CapHops. With --next this relay is");
-        writer.WriteLine("a middle: it offers CapHops (0x40), opens one onward session to the next hop, forwards reliable streams, udp: streams and raw");
+        writer.WriteLine("No private TSMS bits are advertised. Ordinary exit relays offer 0x8199 without CapCarry or CapHops. With --next this relay is");
+        writer.WriteLine("a middle: it offers CapHops (0x40) and CapCarry (0x20), opens one onward session to the next hop, forwards reliable streams, udp: streams and raw");
         writer.WriteLine("IP payloads, and answers authenticated WantHops fields with its measured onward hop plus the next hop's shifted reports.");
+        writer.WriteLine("It also forwards CapCarry bare channel STREAM packets and prefixed DATA payloads between its downstream and onward hops.");
+        writer.WriteLine("With --carry-listen HOST:FIRST-LAST and --carry-password PW (distinct from --password; or TSUBASA_CARRY_PASSWORD) this relay");
+        writer.WriteLine("keeps --listen as an ordinary exit and adds outer CapCarry listeners on the separate UDP ports FIRST..LAST. An outer");
+        writer.WriteLine("session offers CapPq|CapCarry|Cap312 (0x8021); its bare channel STREAM packets or u16-channel-prefixed DATA packets each");
+        writer.WriteLine("feed a virtual path of an inner latest session authenticated with --password and offering 0x8199. The inner session uses");
+        writer.WriteLine("the same TCP/udp: proxy targets as an ordinary exit. Carry outer hops currently support plain or obfuscated UDP only:");
+        writer.WriteLine("--look and fake-TCP carry outer hops are not wired; --carry-listen cannot be combined with --next on one process.");
         writer.WriteLine("QUIC and TLS-record look sessions additionally negotiate");
         writer.WriteLine("CapBack 0x1000 and rest after 29 seconds without application activity; a fresh Back look flow resumes the same resting");
         writer.WriteLine("session. Plain and obfuscated sessions never advertise CapBack. Each accepted upstream stream is opened as a");
@@ -167,7 +184,7 @@ internal static class CommandLine
 
     public static void WriteSocks5(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("Usage: tsubasa-sharp socks5 --listen HOST:PORT (--server HOST:PORT | --via HOST:PORT --via-password PW) [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("       tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen TCP as one mixed no-auth SOCKS5 + HTTP proxy port by default: the first byte 0x05");
@@ -183,6 +200,11 @@ internal static class CommandLine
         writer.WriteLine("Only HTTP is supported on the proxy port, not HTTPS interception: CONNECT stays opaque and clients negotiate TLS end-to-end.");
         writer.WriteLine("With --protocol http the listener accepts only HTTP; with --protocol socks5 it accepts only SOCKS5.");
         writer.WriteLine("With --obfs, the link to the relay is wrapped in the PSK obfuscation layer.");
+        writer.WriteLine("With --via HOST:PORT and --via-password PW (or TSUBASA_VIA_PASSWORD), --server is replaced: the local proxy first joins an");
+        writer.WriteLine("explicit CapCarry outer session to the chain's first relay using the via password and plain or --obfs UDP (--paths applies");
+        writer.WriteLine("to that outer hop and --carrier auto/udp is supported). The inner proxy session under --password rides in channel 1 and");
+        writer.WriteLine("negotiates 0x8199 at the final relay started with --carry-listen. --look, --hops and fake-TCP outer hops are not wired with");
+        writer.WriteLine("--via yet. The chain password and server password must differ.");
         writer.WriteLine("With --look quic and --look-name NAME the session uses the look handshake: QUIC look over UDP, or");
         writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto look stays on UDP). Look replaces");
         writer.WriteLine("obfuscation and cannot be combined with --obfs. A profile with lookName enables look implicitly.");
