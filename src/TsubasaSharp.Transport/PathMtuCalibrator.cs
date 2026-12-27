@@ -95,7 +95,7 @@ internal readonly record struct PathMtuCalibrationResult(PathMtuWindow Window, i
 /// confirms every suspected drop next to a size already known to arrive, narrows both
 /// window edges by bisection, and finally probes the path MTU above the window. Each
 /// question is one PROBEREQ emitted through the send callback; replies enter through
-/// <see cref="OnProbe"/>. Driving <see cref="Tick"/> from a caller-supplied clock makes
+/// <see cref="OnProbe(PathMtuProbeFrame)"/>. Driving <see cref="Tick"/> from a caller-supplied clock makes
 /// the whole process deterministic; <see cref="RunAsync"/> runs the same machine from
 /// the real clock.
 /// </summary>
