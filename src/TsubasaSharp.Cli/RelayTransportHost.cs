@@ -62,7 +62,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     }
 
     private readonly UdpTransportServer _server;
-    private readonly RelayUdpFront _front;
+    private readonly RelayUdpFront? _front;
     private readonly RelayFakeTcpLookFront? _fakeTcpLook;
     private readonly RelayFakeTcpCarrierFront? _fakeTcpPlain;
     private readonly ObfsCodec? _ownedObfs;
@@ -150,7 +150,29 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _tickTask = Task.Run(TickLoopAsync);
     }
 
-    public IPEndPoint LocalEndPoint => _front.LocalEndPoint;
+    /// <summary>
+    /// Attaches the relay stream engine to an already constructed UdpTransportServer owned by another
+    /// runtime (for example the raw-IP gateway). No UDP socket, obfs or fake-TCP ingress is created or
+    /// started here. The caller starts and disposes the server; this host only unsubscribes and disposes
+    /// its own stream connections, sessions and tick loop.
+    /// </summary>
+    internal RelayTransportHost(UdpTransportServer server, PeerTaskTracker? tasks = null,
+        Action<uint>? onSessionClosed = null, TimeProvider? timeProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        _server = server;
+        _tasks = tasks ?? new PeerTaskTracker();
+        _onSessionClosed = onSessionClosed;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _lookRestSilence = TimeSpan.FromSeconds(29);
+        _server.SessionOpened += OnSessionOpened;
+        _server.SessionUpdated += OnSessionUpdated;
+        _server.SessionClosed += OnSessionClosed;
+        _server.StreamPacketReceived += OnStreamPacket;
+        _tickTask = Task.Run(TickLoopAsync);
+    }
+
+    public IPEndPoint LocalEndPoint => _front?.LocalEndPoint ?? _server.LocalEndPoint;
     internal string CarrierSummary => _fakeTcpLook is not null || _fakeTcpPlain is not null ? "udp,fake-tcp" : "udp";
     internal bool FakeTcpIngressEnabled => _fakeTcpLook is not null || _fakeTcpPlain is not null;
     public int ActiveSessions => _server.ActiveSessionCount;
@@ -163,6 +185,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     public async Task StartAsync(CancellationToken ct = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_front is null) return;
         await _server.StartAsync(ct).ConfigureAwait(false);
         _front.Start(ct);
         _fakeTcpLook?.Start(ct);
@@ -568,8 +591,15 @@ internal sealed class RelayTransportHost : IAsyncDisposable
                 try { stream.Connection.Close(); } catch { }
             }
         }
-        try { await _server.DisposeAsync().ConfigureAwait(false); } catch { }
-        try { await _front.DisposeAsync().ConfigureAwait(false); } catch { }
+        _server.SessionOpened -= OnSessionOpened;
+        _server.SessionUpdated -= OnSessionUpdated;
+        _server.SessionClosed -= OnSessionClosed;
+        _server.StreamPacketReceived -= OnStreamPacket;
+        if (_front is not null)
+        {
+            try { await _server.DisposeAsync().ConfigureAwait(false); } catch { }
+            try { await _front.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
         if (_fakeTcpLook is not null) { try { await _fakeTcpLook.DisposeAsync().ConfigureAwait(false); } catch { } }
         if (_fakeTcpPlain is not null) { try { await _fakeTcpPlain.DisposeAsync().ConfigureAwait(false); } catch { } }
         try { await _tickTask.ConfigureAwait(false); } catch { }
