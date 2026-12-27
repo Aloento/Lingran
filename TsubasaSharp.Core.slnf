@@ -18,6 +18,7 @@
       "src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj",
       "src/TsubasaSharp.V1.HttpLane/TsubasaSharp.V1.HttpLane.csproj",
       "src/TsubasaSharp.V1.SplitTun/TsubasaSharp.V1.SplitTun.csproj",
+      "src/TsubasaSharp.V1.Policy/TsubasaSharp.V1.Policy.csproj",
       "src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj",
       "tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj",
       "tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj",
@@ -33,6 +34,7 @@
       "tests/TsubasaSharp.V1.Cover.Tests/TsubasaSharp.V1.Cover.Tests.csproj",
       "tests/TsubasaSharp.V1.HttpLane.Tests/TsubasaSharp.V1.HttpLane.Tests.csproj",
       "tests/TsubasaSharp.V1.SplitTun.Tests/TsubasaSharp.V1.SplitTun.Tests.csproj",
+      "tests/TsubasaSharp.V1.Policy.Tests/TsubasaSharp.V1.Policy.Tests.csproj",
       "tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj"
     ]
   }

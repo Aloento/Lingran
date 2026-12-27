@@ -15,6 +15,7 @@
   <Project Path="src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj" />
   <Project Path="src/TsubasaSharp.V1.HttpLane/TsubasaSharp.V1.HttpLane.csproj" />
   <Project Path="src/TsubasaSharp.V1.SplitTun/TsubasaSharp.V1.SplitTun.csproj" />
+  <Project Path="src/TsubasaSharp.V1.Policy/TsubasaSharp.V1.Policy.csproj" />
   <Project Path="src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
   <Project Path="tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj" />
@@ -30,5 +31,6 @@
   <Project Path="tests/TsubasaSharp.V1.Cover.Tests/TsubasaSharp.V1.Cover.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.HttpLane.Tests/TsubasaSharp.V1.HttpLane.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.SplitTun.Tests/TsubasaSharp.V1.SplitTun.Tests.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.Policy.Tests/TsubasaSharp.V1.Policy.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj" />
 </Solution>

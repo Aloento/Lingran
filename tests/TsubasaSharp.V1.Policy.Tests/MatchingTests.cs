@@ -174,17 +174,17 @@ public sealed class MatchingTests
     }
 
     [Theory]
-    [InlineData("example.com", true)]
-    [InlineData("api.example.com", true)]
-    [InlineData("EXAMPLE.COM.", true)]
-    [InlineData("notexample.com", false)]
-    [InlineData("example.com.evil.test", false)]
-    [InlineData("example.net", false)]
+    [InlineData("example.test", true)]
+    [InlineData("api.example.test", true)]
+    [InlineData("EXAMPLE.TEST.", true)]
+    [InlineData("notexample.test", false)]
+    [InlineData("example.test.evil.test", false)]
+    [InlineData("example.invalid", false)]
     public void Domain_suffix_hits_apex_and_label_subdomains_only(string domain, bool matches)
     {
         CompiledPolicySnapshot snapshot = RuleSnapshot(
         [
-            Rule("suffix", PolicyMatcher.DomainSuffix(".Example.COM."), PolicyActionDefinition.Block()),
+            Rule("suffix", PolicyMatcher.DomainSuffix(".Example.TEST."), PolicyActionDefinition.Block()),
             CatchAll(PolicyActionDefinition.Direct()),
         ]);
         PolicyDecision decision = PolicyEvaluator.Evaluate(snapshot, Facts(domain));
@@ -263,7 +263,7 @@ public sealed class MatchingTests
         Assert.Equal(PolicyDecisionKind.Block, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "192.0.2.255")).Kind);
         Assert.Equal(PolicyDecisionKind.Block, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "::ffff:192.0.2.9")).Kind);
         Assert.Equal(PolicyDecisionKind.Block, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "192.0.2.0")).Kind);
-        Assert.Equal(PolicyDecisionKind.Direct, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "192.0.3.0")).Kind);
+        Assert.Equal(PolicyDecisionKind.Direct, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "198.51.100.1")).Kind);
         Assert.Equal(PolicyDecisionKind.Reject, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "2001:db8:1:ffff::1")).Kind);
         Assert.Equal(PolicyDecisionKind.Direct, PolicyEvaluator.Evaluate(snapshot, Facts(destination: "2001:db8:2::1")).Kind);
         Assert.Equal(PolicyDecisionKind.Direct, PolicyEvaluator.Evaluate(snapshot, FlowFacts.Empty).Kind);

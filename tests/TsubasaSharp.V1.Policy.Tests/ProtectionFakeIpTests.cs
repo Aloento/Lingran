@@ -1,3 +1,5 @@
+// privacy-scan: allow-file ip.public ip.private ip.linklocal ip.cgnat reason="Synthetic policy fixtures use private, link-local, CGNAT and numeric boundary addresses only; no network operations or deployed endpoints"
+
 namespace TsubasaSharp.V1.Policy.Tests;
 
 public sealed class ProtectionAndFakeIpTests
@@ -281,11 +283,11 @@ public sealed class ProtectionAndFakeIpTests
     [Fact]
     public void FakeIpBindingConstructorValidatesVirtualRangeAndTargetDomain()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() => new FakeIpBinding("api.example.com", IPAddress.Parse("93.184.216.34")));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new FakeIpBinding("api.example.com", IPAddress.Parse("203.0.113.42")));
         Assert.Throws<ArgumentException>(() => new FakeIpBinding("not a domain", IPAddress.Parse("198.18.0.1")));
-        FakeIpBinding mapped = new("api.example.com", IPAddress.Parse("::ffff:198.18.0.1"), IPAddress.Parse("::ffff:93.184.216.34"));
+        FakeIpBinding mapped = new("api.example.com", IPAddress.Parse("::ffff:198.18.0.1"), IPAddress.Parse("::ffff:203.0.113.42"));
         Assert.Equal("198.18.0.1", mapped.VirtualAddress.ToString());
-        Assert.Equal("93.184.216.34", mapped.ResolvedAddress!.ToString());
+        Assert.Equal("203.0.113.42", mapped.ResolvedAddress!.ToString());
     }
 
     [Fact]
@@ -301,7 +303,7 @@ public sealed class ProtectionAndFakeIpTests
             [Route("route", ExitSelector.Auto())]);
         CompiledPolicySnapshot snapshot = Snapshot(document);
         FlowFacts facts = Facts(destination: "198.18.0.10").ToBuilder()
-            .SetFakeIpBinding(new FakeIpBinding("api.example.com", IPAddress.Parse("198.18.0.10"), IPAddress.Parse("93.184.216.34"), sessionId: "session-1"))
+            .SetFakeIpBinding(new FakeIpBinding("api.example.com", IPAddress.Parse("198.18.0.10"), IPAddress.Parse("203.0.113.42"), sessionId: "session-1"))
             .Build();
 
         PolicyDecision decision = PolicyEvaluator.Evaluate(snapshot, facts, HealthyContext());
@@ -320,11 +322,11 @@ public sealed class ProtectionAndFakeIpTests
         [
             Rule("allocated-domain", PolicyMatcher.DomainExact("api.example.com"), PolicyActionDefinition.Direct()),
             Rule("virtual-range-ip", PolicyMatcher.DestinationPrefix("198.18.0.0/15"), PolicyActionDefinition.Block()),
-            Rule("resolved-target-ip", PolicyMatcher.DestinationPrefix("93.184.216.34/32"), PolicyActionDefinition.Reject()),
+            Rule("resolved-target-ip", PolicyMatcher.DestinationPrefix("203.0.113.42/32"), PolicyActionDefinition.Reject()),
             CatchAll(PolicyActionDefinition.Direct()),
         ]));
         FlowFacts otherAllocation = Facts(destination: "198.18.0.10").ToBuilder()
-            .SetFakeIpBinding(new FakeIpBinding("other.example.com", IPAddress.Parse("198.18.0.10"), IPAddress.Parse("93.184.216.34")))
+            .SetFakeIpBinding(new FakeIpBinding("other.example.com", IPAddress.Parse("198.18.0.10"), IPAddress.Parse("203.0.113.42")))
             .Build();
         FlowFacts allocated = Facts(destination: "198.18.0.10").ToBuilder()
             .SetFakeIpBinding(new FakeIpBinding("api.example.com", IPAddress.Parse("198.18.0.10")))

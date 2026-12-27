@@ -148,7 +148,7 @@ public sealed class NormalizationTests
         Assert.Equal("192.0.2.0/24", mapped.ToString());
         Assert.True(mapped.Contains(IPAddress.Parse("192.0.2.99")));
         Assert.True(mapped.Contains(IPAddress.Parse("::ffff:192.0.2.99")));
-        Assert.False(mapped.Contains(IPAddress.Parse("192.0.3.1")));
+        Assert.False(mapped.Contains(IPAddress.Parse("198.51.100.1")));
     }
 
     [Theory]
@@ -156,8 +156,8 @@ public sealed class NormalizationTests
     [InlineData("192.0.2.0/-1")]
     [InlineData("192.0.2.0/")]
     [InlineData("192.0.2.0/24/8")]
-    [InlineData("fe80::/129")]
-    [InlineData("fe80::/%")]
+    [InlineData("2001:db8::/129")]
+    [InlineData("2001:db8::/%")]
     [InlineData("example.com/24")]
     [InlineData("")]
     public void Cidr_parser_rejects_overflow_garbage_and_missing_lengths(string input)
@@ -171,7 +171,7 @@ public sealed class NormalizationTests
     [InlineData("192.0.2.128/25", "192.0.2.127", false)]
     [InlineData("192.0.2.128/25", "192.0.2.128", true)]
     [InlineData("192.0.2.128/25", "192.0.2.255", true)]
-    [InlineData("192.0.2.128/25", "192.0.3.0", false)]
+    [InlineData("192.0.2.128/25", "198.51.100.1", false)]
     [InlineData("2001:db8::/32", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff", true)]
     [InlineData("2001:db8::/32", "2001:db9::1", false)]
     [InlineData("2001:db8::/127", "2001:db8::1", true)]

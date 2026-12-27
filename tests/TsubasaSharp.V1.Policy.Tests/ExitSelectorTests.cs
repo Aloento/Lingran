@@ -419,12 +419,12 @@ public sealed class ExitSelectorTests
         CompiledPolicySnapshot snapshot = SnapshotFor(ExitSelector.LoadBalance(StickyScope.Target), ("node-a", 1.0), ("node-b", 1.0));
         ExitStickyState sticky = new();
         PolicyEvaluationContext context = new() { Health = new ExitHealthSnapshot([Healthy("node-a"), Healthy("node-b")]), Sticky = sticky };
-        FlowFacts facts = Facts(destination: "93.184.216.34");
+        FlowFacts facts = Facts(destination: "203.0.113.42");
 
         PolicyDecision first = PolicyEvaluator.Evaluate(snapshot, facts, context);
         PolicyDecision second = PolicyEvaluator.Evaluate(snapshot, facts, context);
 
-        Assert.Equal("route|target:ip:93.184.216.34", first.Exit!.StickyKey);
+        Assert.Equal("route|target:ip:203.0.113.42", first.Exit!.StickyKey);
         Assert.Equal(first.Exit.SelectedNodeId, second.Exit!.SelectedNodeId);
         Assert.True(second.Exit.Assessments.Single(a => a.NodeId == second.Exit.SelectedNodeId).StickyPreserved);
     }
