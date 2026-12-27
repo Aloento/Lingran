@@ -44,6 +44,10 @@ class AffectedComponentsTests(unittest.TestCase):
     def test_desktop_program_file_only_triggers_desktop(self) -> None:
         self.assertComponents(("src/TsubasaSharp.App.Avalonia/Program.cs",), {"desktop", "checks"})
         self.assertComponents(("src/TsubasaSharp.App.Avalonia/Assets/app.ico",), {"desktop", "checks"})
+        for path in ("AvaloniaUpdateService.cs", "DesktopElevationService.cs", "AvaloniaSystemProxyService.cs"):
+            self.assertComponents(("src/TsubasaSharp.App.Avalonia/" + path,), {"desktop", "checks"})
+        # The locator is desktop-only at compile time, and its linked contract test lives in the core suite.
+        self.assertComponents(("src/TsubasaSharp.App.Avalonia/BundledCliLocator.cs",), {"core", "desktop", "checks"})
 
     def test_client_core_change_triggers_every_dependent(self) -> None:
         self.assertComponents(("src/TsubasaSharp.Client.Core/ClientOptions.cs",), {"core", "desktop", "android", "ios", "checks"})
@@ -52,10 +56,20 @@ class AffectedComponentsTests(unittest.TestCase):
         for path in ("src/TsubasaSharp.Dns/DnsClient.cs", "src/TsubasaSharp.Tun.Runtime/TunRuntime.cs"):
             self.assertComponents((path,), {"core", "checks"})
 
-    def test_linked_app_sources_trigger_their_core_test_projects(self) -> None:
-        self.assertComponents(("src/TsubasaSharp.App.Avalonia/Platforms/iOS/Shared/IosTunnelConstants.cs",), {"core", "ios", "checks"})
-        self.assertComponents(("src/TsubasaSharp.App.Avalonia/Platforms/iOS/IosTunnelSessionMapping.cs",), {"core", "ios", "checks"})
-        self.assertComponents(("src/TsubasaSharp.App.Avalonia/Platforms/Android/TsubasaVpnOptions.cs",), {"core", "android", "checks"})
+    def test_linked_app_sources_run_only_their_own_client_tests(self) -> None:
+        self.assertComponents(("src/TsubasaSharp.App.Avalonia/Platforms/iOS/Shared/IosTunnelConstants.cs",), {"ios", "checks"})
+        self.assertComponents(("src/TsubasaSharp.App.Avalonia/Platforms/iOS/IosTunnelSessionMapping.cs",), {"ios", "checks"})
+        self.assertComponents(("src/TsubasaSharp.App.Avalonia/Platforms/Android/TsubasaVpnOptions.cs",), {"android", "checks"})
+        for path in (
+            "src/TsubasaSharp.App.Avalonia/Platforms/iOS/Extension/IosTunnelSession.cs",
+            "tests/TsubasaSharp.App.iOS.Tests/IosTunnelSessionMappingTests.cs",
+        ):
+            self.assertComponents((path,), {"ios", "checks"})
+        for path in (
+            "src/TsubasaSharp.App.Avalonia/Platforms/Android/TsubasaVpnAndroidEngine.cs",
+            "tests/TsubasaSharp.Android.Rules.Tests/TsubasaVpnLayer3AdapterTests.cs",
+        ):
+            self.assertComponents((path,), {"android", "checks"})
 
     def test_desktop_only_dependency_does_not_trigger_mobile(self) -> None:
         self.assertComponents(("src/TsubasaSharp.SystemProxy/WindowsProxy.cs",), {"core", "desktop", "checks"})
@@ -119,6 +133,8 @@ class AffectedComponentsTests(unittest.TestCase):
         self.assertEqual(affected._app_targets_for_file("Program.cs"), ("desktop",))
         self.assertEqual(affected._app_targets_for_file("Assets/app.ico"), ("desktop",))
         self.assertEqual(affected._app_targets_for_file("Assets/logo.png"), ("desktop", "android", "ios"))
+        for name in affected.APP_DESKTOP_ONLY_FILES:
+            self.assertEqual(affected._app_targets_for_file(name), ("desktop",), name)
         self.assertEqual(affected._app_targets_for_file("Styles/Theme.axaml"), ("desktop", "android", "ios"))
 
     def test_msbuild_condition_subset(self) -> None:
@@ -208,9 +224,18 @@ class SolutionFilterTests(unittest.TestCase):
         data = json.loads(filter_path.read_text(encoding="utf-8"))
         self.assertEqual(data["solution"]["path"], "TsubasaSharp.slnx")
         graph = affected.load_graph(ROOT)
-        expected = [project for project in graph.solution_projects if project != affected.APP_PROJECT]
+        expected = [project for project in graph.solution_projects
+                    if project != affected.APP_PROJECT and project not in affected.CLIENT_TEST_PROJECTS]
         self.assertEqual(data["solution"]["projects"], expected)
         self.assertNotIn(affected.APP_PROJECT, data["solution"]["projects"])
+        self.assertEqual(set(affected.CLIENT_TEST_PROJECTS), {
+            "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj",
+            "tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj",
+        })
+        for project in affected.CLIENT_TEST_PROJECTS:
+            self.assertNotIn(project, data["solution"]["projects"])
+            self.assertNotIn(project, graph.core_projects)
+            self.assertIn(project, graph.solution_projects)
         self.assertTrue(any(project.startswith("tests/") for project in data["solution"]["projects"]))
 
 

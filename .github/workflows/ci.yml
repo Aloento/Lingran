@@ -241,37 +241,81 @@ jobs:
         run: dotnet build src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj -c Release --nologo
 
   android-sanity:
-    name: Android project sanity
+    name: Android contracts and tests
     needs: changes
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Validate Android project metadata
         run: python3 scripts/ci/check-mobile-metadata.py android
 
+      # The Android head links these sources into a plain .NET test assembly.
+      - name: Restore Android contract tests
+        run: dotnet restore tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj
+
+      - name: Build Android contract tests (Release)
+        run: dotnet build tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj -c Release --no-restore --nologo
+
+      - name: Test Android contract tests (Release)
+        run: dotnet test tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
+
   ios-sanity:
-    name: iOS project sanity
+    name: iOS contracts and tests
     needs: changes
     if: needs.changes.outputs.ios == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Validate iOS project metadata
         run: python3 scripts/ci/check-mobile-metadata.py ios
 
       - name: Validate iOS packet tunnel extension and entitlements
         run: python3 scripts/ci/validate_ios_tunnel.py
+
+      # These shared iOS sources compile in a plain .NET test assembly here and in the extension.
+      - name: Restore iOS contract tests
+        run: dotnet restore tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj
+
+      - name: Build iOS contract tests (Release)
+        run: dotnet build tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj -c Release --no-restore --nologo
+
+      - name: Test iOS contract tests (Release)
+        run: dotnet test tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
 
   docs:
     name: Documentation links

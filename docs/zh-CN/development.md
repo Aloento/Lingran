@@ -32,7 +32,7 @@ dotnet build TsubasaSharp.Core.slnf -c Release --no-restore
 dotnet test TsubasaSharp.Core.slnf -c Release --no-build --no-restore
 ```
 
-`TsubasaSharp.Core.slnf` 覆盖服务端/客户端工作所需的核心项目与测试；完整 `TsubasaSharp.slnx` 还需要 .NET Android 与 iOS 工作负载。CI 在 Linux 与 Windows x64 上设置 `TSUBASA_AEAD_REQUIRE_NATIVE=1`，让缺失的 AWS-LC 后端直接失败，而不是静默回退。桌面与 CLI 基本检查：
+`TsubasaSharp.Core.slnf` 覆盖服务端与客户端共用的核心项目及跨平台测试；桌面端单独构建。Android 与 iOS 的契约测试工程不在这个过滤器内，只在各自客户端 CI 任务中运行，因此只改某个客户端的代码不会启动核心矩阵。完整 `TsubasaSharp.slnx` 还需要 .NET Android 与 iOS 工作负载。CI 在 Linux 与 Windows x64 上设置 `TSUBASA_AEAD_REQUIRE_NATIVE=1`，让缺失的 AWS-LC 后端直接失败，而不是静默回退。桌面与 CLI 基本检查：
 
 ```bash
 dotnet build src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj -c Release

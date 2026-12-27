@@ -34,6 +34,12 @@ APP_PROJECT = "src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj"
 CLI_PROJECT = "src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj"
 CRYPTO_PROJECT = "src/TsubasaSharp.Crypto/TsubasaSharp.Crypto.csproj"
 COMPONENTS = ("core", "desktop", "android", "ios", "docs", "checks")
+# These host-neutral test assemblies compile linked client-head sources. Each runs
+# in its own client job, outside the cross-platform core matrix and solution filter.
+CLIENT_TEST_PROJECTS: Dict[str, str] = {
+    "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj": "android",
+    "tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj": "ios",
+}
 WINTUN_RIDS = frozenset({"win-x64", "win-arm64"})
 WINDIVERT_FILES = frozenset({
     "native/win-x64/WinDivert.dll", "native/win-x64/WinDivert64.sys",
@@ -60,7 +66,10 @@ APP_TARGET_PROPERTIES = {
         "IsMobileTarget": "true",
     },
 }
-APP_DESKTOP_ONLY_FILES = frozenset({"Program.cs", "Assets/app.ico"})
+APP_DESKTOP_ONLY_FILES = frozenset({
+    "Program.cs", "Assets/app.ico", "AvaloniaUpdateService.cs",
+    "BundledCliLocator.cs", "DesktopElevationService.cs", "AvaloniaSystemProxyService.cs",
+})
 APP_DESKTOP_ONLY_PREFIXES: Tuple[str, ...] = ()
 BUILD_ROOT_FILES = frozenset({
     "Directory.Build.props",
@@ -301,7 +310,10 @@ def load_graph(root: Path | str = ROOT) -> Graph:
                 connected.add(neighbour)
                 stack.append(neighbour)
     connected_projects = frozenset(node for node in connected if node in projects and node != APP_PROJECT)
-    core_projects = tuple(project for project in solution_projects if project != APP_PROJECT and project in projects)
+    core_projects = tuple(
+        project for project in solution_projects
+        if project != APP_PROJECT and project not in CLIENT_TEST_PROJECTS and project in projects
+    )
     owners = tuple(sorted(((info.directory, rel) for rel, info in projects.items()), key=lambda item: (item[0].count("/"), item[0]), reverse=True))
     return Graph(
         root=root,
@@ -477,11 +489,14 @@ def compute(
         result["changed_files"] = list(files)
         return result
     affected = _propagate(seeds, graph)
+    client_components = {
+        component for project, component in CLIENT_TEST_PROJECTS.items() if project in affected
+    }
     components = {
         "core": any(node in graph.core_projects for node in affected),
         "desktop": APP_TARGET_NODES["desktop"] in affected,
-        "android": APP_TARGET_NODES["android"] in affected,
-        "ios": APP_TARGET_NODES["ios"] in affected,
+        "android": APP_TARGET_NODES["android"] in affected or "android" in client_components,
+        "ios": APP_TARGET_NODES["ios"] in affected or "ios" in client_components,
         "docs": docs,
         "checks": True,
     }
