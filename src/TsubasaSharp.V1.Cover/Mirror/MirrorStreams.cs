@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 
 namespace TsubasaSharp.V1.Cover;
 
@@ -126,4 +127,47 @@ internal sealed class MaxBytesReadStream : Stream
     }
 
     public override ValueTask DisposeAsync() => _inner.DisposeAsync();
+}
+/// <summary>
+/// Exposes the original upstream stream as response content. Unlike StreamContent, reading this
+/// content yields the stream itself, so WebSocket upgrades keep their writable transport.
+/// </summary>
+internal sealed class RelayHttpContent : HttpContent
+{
+    private readonly Stream _stream;
+
+    public RelayHttpContent(Stream stream, HttpContentHeaders sourceHeaders)
+    {
+        _stream = stream;
+        foreach (var header in sourceHeaders.NonValidated)
+        {
+            foreach (var value in header.Value) Headers.TryAddWithoutValidation(header.Key, value);
+        }
+    }
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+        => _stream.CopyToAsync(stream);
+
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        => _stream.CopyToAsync(stream, cancellationToken);
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = 0;
+        return false;
+    }
+
+    protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult(_stream);
+
+    protected override Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(_stream);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _stream.Dispose();
+        base.Dispose(disposing);
+    }
 }

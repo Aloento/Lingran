@@ -13,6 +13,7 @@ using Xunit;
 
 namespace TsubasaSharp.V1.Cover.Tests;
 
+[Collection("CoverServer")]
 public sealed class CoverServerTests
 {
     private static string Fingerprint(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
@@ -23,6 +24,7 @@ public sealed class CoverServerTests
         ListenAddress = IPAddress.Loopback,
         ListenPort = 0,
         ManagementPort = 0,
+        TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         Certificates = new CoverCertificateOptions
         {
             Source = source,
@@ -254,6 +256,7 @@ public sealed class CoverServerTests
             ListenPort = chosenPort,
             EnableHttp1 = false,
             EnableHttp2 = true,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Certificates = new CoverCertificateOptions
             {
                 Source = SelfSignedCertificateSource.Create(["cover.example"]),
@@ -319,6 +322,7 @@ public sealed class CoverServerTests
             ListenAddress = IPAddress.IPv6Loopback,
             ListenPort = 0,
             EnableHttp2 = false,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Certificates = new CoverCertificateOptions
             {
                 Source = SelfSignedCertificateSource.Create(["cover.example"]),
@@ -397,6 +401,7 @@ public sealed class CoverServerTests
             Mode = CoverSiteMode.Static,
             ListenAddress = IPAddress.Loopback,
             ListenPort = 0,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Static = new StaticSiteOptions { RootDirectory = root.DirectoryOf("site"), PathPrefix = "/site" },
             Certificates = new CoverCertificateOptions
             {

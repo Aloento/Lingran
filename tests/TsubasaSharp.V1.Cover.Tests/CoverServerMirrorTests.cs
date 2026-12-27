@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -22,6 +23,7 @@ public sealed class CoverServerMirrorTests
         ListenAddress = IPAddress.Loopback,
         ListenPort = 0,
         ManagementPort = 0,
+        TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         Mirror = mirror,
         Certificates = new CoverCertificateOptions
         {

@@ -226,12 +226,7 @@ internal sealed class MirrorUpstreamHandler : DelegatingHandler
         try
         {
             if (limitBody) body = new MaxBytesReadStream(body, _options.MaxResponseBodyBytes, state);
-            var replacement = new StreamContent(body);
-            foreach (var header in original.Headers.NonValidated)
-            {
-                foreach (var value in header.Value) replacement.Headers.TryAddWithoutValidation(header.Key, value);
-            }
-            response.Content = replacement;
+            response.Content = new RelayHttpContent(body, original.Headers);
             return response;
         }
         catch

@@ -1,27 +1,48 @@
+
 # TsubasaSharp.V1.Cover
 
-Prototype cover-site library for the independent Tsubasa-Sharp v1.0.0 line. It runs three
-public HTTPS site modes on Kestrel (welcome, static directory, or a constrained reverse proxy)
-and supplies certificate loading, validation, hot-reload and persistent risk reporting.
-It is a library: host composition, configuration parsing, authentication and ACME issuance are
-integration responsibilities rather than part of this project.
+Cover-site library for the independent Tsubasa-Sharp v1 line. It runs three public HTTPS site
+modes on Kestrel (welcome, static directory, or a constrained reverse proxy) and supplies
+certificate loading, validation, hot-reload and persistent risk reporting. It is a library:
+host composition, configuration parsing, authentication and ACME issuance are integration
+responsibilities rather than part of this project.
 
 ## Modes
 
 - **Welcome** (`CoverSiteMode.Welcome`): a self-contained, configurable multi-page site with
   local CSS/SVG assets, no external scripts or fonts, and a Content Security Policy. The default
-  brand and contact address (`example.com`) are fictional placeholders.
+  copy presents an ordinary small studio; its `Example Studio` name and `example.com` contact
+  address are reserved placeholders and should be replaced with the operator's own identity.
 - **Static** (`CoverSiteMode.Static`, `StaticSiteOptions.RootDirectory`): serves only files under
   an existing operator-supplied directory. Directory traversal, dot files, escaping symlinks and
   non-web file extensions are rejected; directory listings are not generated. Byte ranges,
   conditional requests and Brotli/gzip compression are supported.
 - **Mirror** (`CoverSiteMode.Mirror`, `MirrorSiteOptions.Upstream`): a read-only reverse proxy
-  for one configured, unrelated public HTTP or HTTPS origin. No affiliation or authorization is
-  assumed; the operator remains responsible for the upstream's terms and content.
+  for one configured, unrelated public HTTP or HTTPS origin on any port. No affiliation or
+  authorization is assumed; the operator remains responsible for the upstream's terms and content.
 
-The public listener supports HTTP/1.1 and HTTP/2 over HTTPS, TLS 1.2 and TLS 1.3 (TLS 1.3 is
-negotiated when the operating system's TLS stack provides it), an arbitrary local bind address
-and any port (0 requests an ephemeral port). HTTP/3 is not enabled.
+The default public transport is configured for TLS 1.3 only with HTTP/1.1 and HTTP/2. It
+requires an operating system TLS stack with TLS 1.3 support; older stacks refuse the handshake
+instead of falling back to TLS 1.2. HTTP/3 is not enabled. Public listeners are configured as
+an explicit array; every enabled entry can use its own address, port (0 requests an ephemeral
+port), HTTP protocol selection and metadata hostnames:
+
+```csharp
+Listeners = new[]
+{
+    new CoverListenerOptions { Id = "public", ListenAddress = IPAddress.Any, ListenPort = 443 },
+};
+```
+
+The legacy single-listener properties (`ListenAddress`, `ListenPort`, `EnableHttp1`,
+`EnableHttp2`) remain supported when `Listeners` is null. Setting `Listeners` to an empty array
+or an array with no enabled entry is rejected. Startup is rolled back as a whole if any
+listener fails to bind.
+
+TLS 1.2 can be enabled only by explicitly setting `TlsProtocols` to include it for legacy
+interoperability or local tests. Such a configuration repeatedly reports a warning through
+status and logs and sets `AntiDetectionEligible` to false. TLS 1.2 is not a conforming public
+transport for the anti-detection target.
 
 ## Minimal usage
 
@@ -34,8 +55,7 @@ await using var server = new CoverServer(new CoverServerOptions
 {
     Mode = CoverSiteMode.Static,
     Static = new StaticSiteOptions { RootDirectory = "/srv/public-site" },
-    ListenAddress = IPAddress.Any,
-    ListenPort = 443,
+    Listeners = [new CoverListenerOptions { Id = "public", ListenAddress = IPAddress.Any, ListenPort = 443 }],
     Certificates = new CoverCertificateOptions
     {
         Source = ManualCertificateSource.Create(new ManualCertificateOptions
@@ -65,24 +85,36 @@ Mirror = new MirrorSiteOptions
     PathPrefix = "/",
     MaxResponseBodyBytes = 16L * 1024 * 1024,
     MaxRedirects = 3,
+    TotalRequestTimeout = TimeSpan.FromMinutes(5),
 }
 ```
 
-The mirror accepts only GET and HEAD, never forwards request bodies, and does not forward
+The mirror uses the YARP 2.3.0 direct HTTP forwarder with a custom security boundary around
+every hop and stream. It accepts only GET and HEAD, rejects requests that carry a body,
+and does not forward
 `Authorization`, `Cookie`, `Proxy-Authorization` or other client credentials to the upstream.
 Only an allowlist of presentation/conditional headers is forwarded. Upstream `Set-Cookie`,
 `WWW-Authenticate`, `Location` and other sensitive or hop-by-hop response headers are not
-returned, cookies are not stored, and there is no shared cookie jar.
+returned, cookies are not stored by the proxy and there is no shared cookie jar. Range,
+conditional request headers and their response headers are forwarded, and response bodies are
+streamed without buffering (including Server-Sent Events). A WebSocket upgrade on GET is
+forwarded end to end with credential isolation and a validated upstream accept; non-WebSocket
+Upgrades are rejected before contact.
 
 Before every upstream connection, initial target or redirect hop, the target is checked as a
 public internet destination and its DNS answers are revalidated; the actual socket connects to
 the checked address, which closes the validation-to-connect DNS-rebinding gap. Loopback,
 private, link-local, CGNAT, multicast and other non-public or reserved ranges, including cloud
-metadata addresses, are rejected. Only default HTTP/HTTPS ports (80/443) are accepted, system
-proxies and automatic redirects are disabled, redirect chains are bounded and loop-checked, and
-HTTPS upstream certificates use normal platform validation. Response size, header/connect/read
-timeouts and concurrency are bounded. A response already in progress is aborted if it exceeds a
-limit rather than being completed or replaced with a misleading error body.
+metadata addresses, are rejected. Explicit http/https upstream ports from 1 to 65535 are
+accepted; system proxies and automatic redirects are disabled. Redirects are followed only to
+the same scheme, host and port (cross-origin and HTTPS-to-HTTP redirects are refused), never
+for an upgraded request, and are bounded by `MaxRedirects` with loop detection. HTTPS upstream
+certificates use normal platform validation. Response size, header/connect/read/idle and total
+request timeouts, and concurrency are bounded; excess concurrent requests receive 503 with
+`Retry-After: 1`. A declared `Content-Length` over the limit is refused before the body is read;
+a streamed response is aborted if it exceeds the limit rather than being completed or replaced
+with a misleading error body. Browser-facing failures are plain 502/504 responses that reveal
+no upstream address, resolver output or stack trace.
 
 ### Certificates
 
@@ -98,9 +130,14 @@ Self-signed service exists only for local development and requires both
 remain in status/logging while the certificate is active; it is never counted as an
 anti-detection capability and is not a substitute for a publicly trusted certificate.
 
+When no logger factory is supplied, warnings (including a high-risk self-signed certificate and
+TLS 1.2 compatibility mode) are written to standard error at startup; otherwise they go through
+the supplied logger. `CoverServerStatus.Warnings` and `HighRiskSelfSignedInUse` remain available
+at runtime and through the status listener.
+
 `ICertificateSource` is the integration point for ACME or another renewal mechanism. No ACME
-client, account handling, HTTP-01/TLS-ALPN challenge serve and no embedded token are included in
-this prototype. `CertificateStatus.Warnings` and `LastReloadError` must be surfaced by the host.
+client, account handling, HTTP-01/TLS-ALPN challenge serving or embedded credentials are included
+in this library. `CertificateStatus.Warnings` and `LastReloadError` must be surfaced by the host.
 
 ### Local status listener
 
@@ -114,12 +151,16 @@ cover mode instead.
 ## Known boundaries
 
 - No standalone executable, CLI, configuration-file schema or TCP/UDP tunnel integration is included.
-- Mirror upstream requests use HTTP/1.1; WebSocket/HTTP Upgrade proxying is not implemented.
+- Mirror upstream requests use HTTP/1.1. WebSocket proxying is verified for HTTP/1.1 on both sides;
+  HTTP/2 extended-CONNECT WebSocket, HTTP/3 and forward proxy mode are not implemented. Public
+  clients still negotiate HTTP/2 with the cover listener.
 - `Preprocessor` is the public-route hook for host-owned authentication or control endpoints; it
   runs before the cover handler and must finish its own response. It is not reachable via the
-  mirror or loopback listener.
+  mirror or loopback management listener. No authentication implementation is bundled here.
 - Static and mirror modes are public-content features. Do not configure them with private or
   authentication-only content.
+- The in-memory proxy does not cache public responses. Upstream cache headers are relayed, while
+  `Cache-Control: no-store` is sent on error responses and WebSocket handshakes.
 
 ## Verify
 

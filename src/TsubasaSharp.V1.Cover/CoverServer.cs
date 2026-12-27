@@ -24,17 +24,19 @@ public sealed class CoverServerStartupException : Exception
 }
 
 /// <summary>
-/// Hosts one HTTPS cover listener (welcome, static directory or public reverse proxy) on a
-/// configurable local address and port using Kestrel, with TLS 1.3/1.2, HTTP/1.1 and HTTP/2.
+/// Hosts public HTTPS cover listeners (welcome, static directory or public reverse proxy) on
+/// configurable local addresses and ports using Kestrel, with HTTP/1.1 and HTTP/2. TLS 1.3 is
+/// the default; TLS 1.2 is available only as an explicit compatibility mode.
 /// Certificates come only from the configured <see cref="ICertificateSource"/>; the server never
 /// generates a self-signed certificate implicitly. Certificate reloads keep the previous
 /// certificate active on failure and are picked up per TLS handshake. An optional loopback-only
 /// HTTP status listener exposes <c>/health</c> and <c>/status</c>, fully separated from the
-/// public site. This class is a single server prototype; it is not an authentication or VPN
-/// data-plane implementation.
+/// public site. This library is not an authentication or VPN data-plane implementation.
 /// </summary>
 public sealed class CoverServer : IAsyncDisposable
 {
+    internal const string Tls12CompatibilityWarning =
+        "TLS 1.2 is explicitly enabled for legacy or test compatibility. Public HTTPS requires TLS 1.3 only; this configuration is not anti-detection eligible.";
     private const string JsonContentType = "application/json; charset=utf-8";
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly JsonSerializerOptions StatusJsonOptions = new(JsonSerializerDefaults.Web)
@@ -43,6 +45,7 @@ public sealed class CoverServer : IAsyncDisposable
     };
 
     private readonly CoverServerOptions _options;
+    private readonly IReadOnlyList<CoverListenerOptions> _listeners;
     private readonly CertificateManager _certificates;
     private readonly WelcomeSiteHandler? _welcome;
     private readonly StaticSiteHandler? _static;
@@ -55,6 +58,7 @@ public sealed class CoverServer : IAsyncDisposable
     private bool _disposed;
     private int _boundPort;
     private int? _boundManagementPort;
+    private IReadOnlyList<CoverListenerStatus>? _boundListeners;
 
     public CoverServer(CoverServerOptions options, ILoggerFactory? loggerFactory = null)
     {
@@ -66,15 +70,14 @@ public sealed class CoverServer : IAsyncDisposable
         if (options.Certificates is null) throw new ArgumentException("Certificates options must be configured.", nameof(options));
         if (options.Certificates.Source is null)
             throw new ArgumentException("CoverCertificateOptions.Source is required. The cover server never generates or falls back to a self-signed certificate implicitly.", nameof(options));
-        if (options.ListenAddress is null) throw new ArgumentException("ListenAddress must be configured.", nameof(options));
-        if (options.ListenPort is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "ListenPort must be between 0 and 65535.");
         if (options.ManagementPort is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "ManagementPort must be between 0 and 65535.");
-        if (options.ManagementPort is int managementPort && options.ListenPort != 0 && managementPort == options.ListenPort)
-            throw new ArgumentException("ManagementPort must differ from the public ListenPort.", nameof(options));
-        if (!options.EnableHttp1 && !options.EnableHttp2) throw new ArgumentException("At least one of EnableHttp1 or EnableHttp2 must be true.", nameof(options));
         const SslProtocols allowedTls = SslProtocols.Tls12 | SslProtocols.Tls13;
         if (options.TlsProtocols == SslProtocols.None || (options.TlsProtocols & ~allowedTls) != 0)
             throw new ArgumentException("TlsProtocols must contain TLS 1.2 and/or TLS 1.3 only; older SSL/TLS versions are not supported.", nameof(options));
+        _listeners = BuildListeners(options);
+        if (options.ManagementPort is int managementPort && managementPort != 0
+            && _listeners.Any(listener => listener.ListenPort == managementPort))
+            throw new ArgumentException("ManagementPort must differ from every enabled public listen port.", nameof(options));
 
         _certificates = new CertificateManager(options.Certificates, loggerFactory?.CreateLogger<CertificateManager>());
         try
@@ -109,6 +112,10 @@ public sealed class CoverServer : IAsyncDisposable
     /// <summary>Actual loopback management port when enabled, otherwise null.</summary>
     public int? BoundManagementPort => _boundManagementPort;
 
+    /// <summary>All enabled public listeners with their actual bound ports after start; planned ports before start.</summary>
+    public IReadOnlyList<CoverListenerStatus> BoundListeners =>
+        _boundListeners ?? _listeners.Select(listener => CreateListenerStatus(listener, listener.ListenPort)).ToArray();
+
     /// <summary>Latest certificate health snapshot. Self-signed warnings persist in this status.</summary>
     public CertificateStatus CertificateStatus => _certificates.Status;
 
@@ -137,16 +144,33 @@ public sealed class CoverServer : IAsyncDisposable
             app = BuildApplication();
             await app.StartAsync(cancellationToken).ConfigureAwait(false);
             var reportedAddresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? [];
-            var publicPort = _options.ListenPort == 0 ? FindBoundPort(reportedAddresses, "https") : _options.ListenPort;
-            if (publicPort is null or 0) throw new InvalidOperationException("Kestrel did not report the bound HTTPS port for the ephemeral listener.");
+            var reportedHttpsPorts = FindBoundPorts(reportedAddresses, "https");
+            if (reportedHttpsPorts.Count < _listeners.Count)
+                throw new InvalidOperationException("Kestrel did not report a bound HTTPS port for every listener.");
+            var boundListeners = new List<CoverListenerStatus>(_listeners.Count);
+            for (var index = 0; index < _listeners.Count; index++)
+            {
+                var listener = _listeners[index];
+                var port = listener.ListenPort;
+                if (port == 0)
+                {
+                    // Kestrel reports bound addresses in listener configuration order, including
+                    // duplicate port numbers on distinct local addresses.
+                    port = reportedHttpsPorts[index];
+                }
+                if (port is <= 0 or > 65535)
+                    throw new InvalidOperationException("Kestrel reported an invalid HTTPS port.");
+                boundListeners.Add(CreateListenerStatus(listener, port));
+            }
             int? managementPort = null;
             if (_options.ManagementPort is int requestedManagementPort)
             {
                 managementPort = requestedManagementPort == 0 ? FindBoundPort(reportedAddresses, "http") : requestedManagementPort;
                 if (managementPort is null or 0) throw new InvalidOperationException("Kestrel did not report the bound HTTP port for the ephemeral management listener.");
             }
-            _boundPort = publicPort.Value;
+            _boundPort = boundListeners[0].ListenPort;
             _boundManagementPort = managementPort;
+            _boundListeners = boundListeners;
             _app = app;
             app = null;
             lock (_sync) { _state = 2; }
@@ -207,25 +231,28 @@ public sealed class CoverServer : IAsyncDisposable
     public CoverServerStatus GetStatus()
     {
         var certificate = _certificates.Status;
-        var httpProtocols = new List<string>(2);
-        if (_options.EnableHttp1) httpProtocols.Add("HTTP/1.1");
-        if (_options.EnableHttp2) httpProtocols.Add("HTTP/2");
         var tlsProtocols = new List<string>(2);
         if ((_options.TlsProtocols & SslProtocols.Tls13) != 0) tlsProtocols.Add("TLS 1.3");
         if ((_options.TlsProtocols & SslProtocols.Tls12) != 0) tlsProtocols.Add("TLS 1.2");
+        var tls12Enabled = (_options.TlsProtocols & SslProtocols.Tls12) != 0;
+        var listeners = BoundListeners;
+        var primary = listeners[0];
+        var warnings = certificate.Warnings.Select(warning => warning.Message).ToList();
+        if (tls12Enabled) warnings.Add(Tls12CompatibilityWarning);
         return new CoverServerStatus
         {
             Running = Volatile.Read(ref _state) == 2,
             Mode = _options.Mode,
-            ListenAddress = _options.ListenAddress.ToString(),
-            ListenPort = _boundPort != 0 ? _boundPort : _options.ListenPort,
+            ListenAddress = primary.ListenAddress,
+            ListenPort = primary.ListenPort,
             ManagementPort = _boundManagementPort,
-            HttpProtocols = httpProtocols,
+            HttpProtocols = primary.HttpProtocols,
             TlsProtocols = tlsProtocols,
+            Listeners = listeners,
             Certificate = certificate,
-            AntiDetectionEligible = certificate.HasActiveCertificate && certificate.AntiDetectionEligible,
+            AntiDetectionEligible = certificate.HasActiveCertificate && certificate.AntiDetectionEligible && !tls12Enabled,
             HighRiskSelfSignedInUse = certificate.HighRiskSelfSignedInUse,
-            Warnings = certificate.Warnings.Select(warning => warning.Message).ToArray(),
+            Warnings = warnings,
         };
     }
 
@@ -256,27 +283,29 @@ public sealed class CoverServer : IAsyncDisposable
             kestrel.Limits.MaxRequestHeaderCount = 100;
             kestrel.Limits.MaxRequestLineSize = 8 * 1024;
 
-            var protocols = GetHttpProtocols();
-            kestrel.Listen(_options.ListenAddress, _options.ListenPort, listen =>
+            foreach (var listener in _listeners)
             {
-                listen.Protocols = protocols;
-                listen.UseHttps(https =>
+                kestrel.Listen(listener.ListenAddress, listener.ListenPort, listen =>
                 {
-                    // Certificate selection happens per TLS handshake through OnAuthenticate so the
-                    // SslStreamCertificateContext can carry intermediates to clients. Do not also set
-                    // ServerCertificateSelector: Kestrel would install a competing selection callback.
-                    https.OnAuthenticate = (_, sslOptions) =>
+                    listen.Protocols = GetHttpProtocols(listener);
+                    listen.UseHttps(https =>
                     {
-                        var snapshot = _certificates.Current;
-                        if (snapshot is null) return;
-                        if (snapshot.ServerCertificateContext is not null) sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
-                        else sslOptions.ServerCertificate = snapshot.Certificate;
-                    };
-                    https.SslProtocols = _options.TlsProtocols;
-                    https.ClientCertificateMode = ClientCertificateMode.NoCertificate;
-                    https.HandshakeTimeout = TimeSpan.FromSeconds(10);
+                        // Certificate selection happens per TLS handshake through OnAuthenticate so the
+                        // SslStreamCertificateContext can carry intermediates to clients. Do not also set
+                        // ServerCertificateSelector: Kestrel would install a competing selection callback.
+                        https.OnAuthenticate = (_, sslOptions) =>
+                        {
+                            var snapshot = _certificates.Current;
+                            if (snapshot is null) return;
+                            if (snapshot.ServerCertificateContext is not null) sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
+                            else sslOptions.ServerCertificate = snapshot.Certificate;
+                        };
+                        https.SslProtocols = _options.TlsProtocols;
+                        https.ClientCertificateMode = ClientCertificateMode.NoCertificate;
+                        https.HandshakeTimeout = TimeSpan.FromSeconds(10);
+                    });
                 });
-            });
+            }
             if (_options.ManagementPort is int managementPort)
             {
                 kestrel.Listen(IPAddress.Loopback, managementPort, listen =>
@@ -299,19 +328,125 @@ public sealed class CoverServer : IAsyncDisposable
         }
     }
 
-    private HttpProtocols GetHttpProtocols()
+    private static HttpProtocols GetHttpProtocols(CoverListenerOptions listener)
     {
-        if (_options.EnableHttp1 && _options.EnableHttp2) return HttpProtocols.Http1AndHttp2;
-        return _options.EnableHttp2 ? HttpProtocols.Http2 : HttpProtocols.Http1;
+        if (listener.EnableHttp1 && listener.EnableHttp2) return HttpProtocols.Http1AndHttp2;
+        return listener.EnableHttp2 ? HttpProtocols.Http2 : HttpProtocols.Http1;
     }
 
     private static int? FindBoundPort(IEnumerable<string> addresses, string scheme)
     {
+        var ports = FindBoundPorts(addresses, scheme);
+        return ports.Count == 0 ? null : ports[0];
+    }
+
+    private static List<int> FindBoundPorts(IEnumerable<string> addresses, string scheme)
+    {
+        var ports = new List<int>();
         foreach (var address in addresses)
         {
-            if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && string.Equals(uri.Scheme, scheme, StringComparison.OrdinalIgnoreCase) && uri.Port > 0) return uri.Port;
+            if (Uri.TryCreate(address, UriKind.Absolute, out var uri)
+                && string.Equals(uri.Scheme, scheme, StringComparison.OrdinalIgnoreCase)
+                && uri.Port > 0) ports.Add(uri.Port);
         }
-        return null;
+        return ports;
+    }
+
+    private static CoverListenerStatus CreateListenerStatus(CoverListenerOptions listener, int port) => new()
+    {
+        Id = listener.Id,
+        ListenAddress = listener.ListenAddress.ToString(),
+        ListenPort = port,
+        HttpProtocols = DescribeHttpProtocols(listener),
+        PublicHostNames = listener.PublicHostNames.ToArray(),
+    };
+
+    private static IReadOnlyList<string> DescribeHttpProtocols(CoverListenerOptions listener)
+    {
+        var protocols = new List<string>(2);
+        if (listener.EnableHttp1) protocols.Add("HTTP/1.1");
+        if (listener.EnableHttp2) protocols.Add("HTTP/2");
+        return protocols;
+    }
+
+    private static IReadOnlyList<CoverListenerOptions> BuildListeners(CoverServerOptions options)
+    {
+        IReadOnlyList<CoverListenerOptions> source;
+        if (options.Listeners is not null)
+        {
+            source = options.Listeners;
+        }
+        else
+        {
+            if (options.ListenAddress is null) throw new ArgumentException("ListenAddress must be configured.", nameof(options));
+            source =
+            [
+                new CoverListenerOptions
+                {
+                    Id = "public",
+                    ListenAddress = options.ListenAddress,
+                    ListenPort = options.ListenPort,
+                    EnableHttp1 = options.EnableHttp1,
+                    EnableHttp2 = options.EnableHttp2,
+                },
+            ];
+        }
+
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var endpoints = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalized = new List<CoverListenerOptions>(source.Count);
+        var enabledCount = 0;
+        foreach (var listener in source)
+        {
+            if (listener is null) throw new ArgumentException("Listener entries must not be null.", nameof(options));
+            var id = listener.Id?.Trim();
+            if (string.IsNullOrEmpty(id) || id.Length > 64 || id.Any(character => char.IsControl(character) || char.IsWhiteSpace(character)))
+                throw new ArgumentException("Every listener requires an Id of at most 64 characters without whitespace or control characters.", nameof(options));
+            if (!ids.Add(id)) throw new ArgumentException("Listener Id values must be unique (comparison is case-insensitive).", nameof(options));
+            if (listener.ListenAddress is null) throw new ArgumentException("Every listener requires a ListenAddress.", nameof(options));
+            if (listener.ListenPort is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(options), "Every listener ListenPort must be between 0 and 65535.");
+            if (!listener.EnableHttp1 && !listener.EnableHttp2) throw new ArgumentException("Every listener must enable HTTP/1.1, HTTP/2 or both.", nameof(options));
+            var hostNames = ValidatePublicHostNames(listener.PublicHostNames, id);
+            if (listener.Enabled)
+            {
+                enabledCount++;
+                if (listener.ListenPort != 0)
+                {
+                    var endpoint = listener.ListenAddress + "|" + listener.ListenPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    if (!endpoints.Add(endpoint)) throw new ArgumentException("Enabled listeners must not bind the same address and port.", nameof(options));
+                }
+            }
+            normalized.Add(new CoverListenerOptions
+            {
+                Id = id,
+                ListenAddress = listener.ListenAddress,
+                ListenPort = listener.ListenPort,
+                Enabled = listener.Enabled,
+                EnableHttp1 = listener.EnableHttp1,
+                EnableHttp2 = listener.EnableHttp2,
+                PublicHostNames = hostNames,
+            });
+        }
+        if (enabledCount == 0) throw new ArgumentException("At least one public listener must be enabled.", nameof(options));
+        return normalized.Where(listener => listener.Enabled).ToArray();
+    }
+
+    private static string[] ValidatePublicHostNames(IReadOnlyList<string>? declared, string listenerId)
+    {
+        if (declared is null) throw new ArgumentException("Listener PublicHostNames must be a non-null collection (use an empty collection when none are declared).", nameof(declared));
+        var result = new string[declared.Count];
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < declared.Count; index++)
+        {
+            var host = declared[index]?.Trim();
+            if (string.IsNullOrEmpty(host) || host.Length > 253 || !host.Contains('.') || host.StartsWith('.') || host.EndsWith('.')
+                || host.Split('.').Any(label => label.Length is 0 or > 63 || label[0] == '-' || label[^1] == '-'
+                    || !label.All(character => char.IsAsciiLetterOrDigit(character) || character == '-')))
+                throw new ArgumentException("Listener '" + listenerId + "' declares an invalid public host name. Use a plain DNS name such as cover.example.", nameof(declared));
+            if (!seen.Add(host)) throw new ArgumentException("Listener '" + listenerId + "' declares the same public host name more than once.", nameof(declared));
+            result[index] = host;
+        }
+        return result;
     }
 
     private async Task DispatchAsync(HttpContext context)
@@ -415,14 +550,23 @@ public sealed class CoverServer : IAsyncDisposable
 
     private void LogStartup(ICollection<string> reportedAddresses)
     {
+        var status = GetStatus();
         _logger.LogInformation(
             "Cover server listening. Mode={Mode}; Address={Address}; Port={Port}; ManagementPort={ManagementPort}; HTTP={HttpProtocols}; TLS={TlsProtocols}; CertificateSource={CertificateSource}; Trust={TrustLevel}; AntiDetectionEligible={AntiDetectionEligible}; ReportedEndpoints={ReportedEndpoints}",
-            _options.Mode, _options.ListenAddress, _boundPort, _boundManagementPort, string.Join(",", GetStatus().HttpProtocols), string.Join(",", GetStatus().TlsProtocols),
-            _certificates.Status.SourceName, _certificates.Status.TrustLevel, _certificates.Status.AntiDetectionEligible, reportedAddresses.Count);
-        if (_certificates.Status.HighRiskSelfSignedInUse)
+            status.Mode, status.ListenAddress, status.ListenPort, status.ManagementPort, string.Join(",", status.HttpProtocols), string.Join(",", status.TlsProtocols),
+            status.Certificate.SourceName, status.Certificate.TrustLevel, status.AntiDetectionEligible, reportedAddresses.Count);
+        foreach (var warning in status.Warnings)
         {
-            _logger.LogWarning(
-                "Cover server HIGH RISK: a self-signed certificate is in use. This is not anti-detection eligible and browsers or active probes can distinguish it from a publicly trusted certificate. Clients must explicitly trust this certificate or CA and keep certificate validation enabled.");
+            if (_loggerFactory is null)
+            {
+                // With no logging configured, stderr is the process's main diagnostic output. The
+                // warning must still be visible when the process starts in that default mode.
+                Console.Error.WriteLine("Cover server WARNING: " + warning);
+            }
+            else
+            {
+                _logger.LogWarning("{Warning}", warning);
+            }
         }
     }
 }

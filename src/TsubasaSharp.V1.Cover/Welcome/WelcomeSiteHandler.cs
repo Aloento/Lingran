@@ -6,8 +6,8 @@ using System.Text.Unicode;
 namespace TsubasaSharp.V1.Cover;
 
 /// <summary>
-/// Built-in, self-contained welcome site for public HTTPS cover pages. It renders a small
-/// multi-page template (home, about, contact), its own CSS and SVG icon, and a styled 404
+/// Built-in, self-contained public welcome site. It renders a small multi-page site
+/// (home, about, contact), its own CSS and SVG icon, and a styled 404
 /// response. All branding and copy are validated, HTML-encoded configuration values; there
 /// are no third-party resources, forms, scripts, cookies, or external links.
 /// </summary>
@@ -50,7 +50,7 @@ public sealed class WelcomeSiteHandler
                 await WriteHtmlAsync(context, StatusCodes.Status200OK, Layout("Home", _options.Description, "home", BuildHomeBody()), "no-cache", true).ConfigureAwait(false);
                 return;
             case "/about":
-                await WriteHtmlAsync(context, StatusCodes.Status200OK, Layout("About", "About " + _options.BrandName + " and this cover site template.", "about", BuildAboutBody()), "no-cache", true).ConfigureAwait(false);
+                await WriteHtmlAsync(context, StatusCodes.Status200OK, Layout("About", "About " + _options.BrandName + " and how the studio works.", "about", BuildAboutBody()), "no-cache", true).ConfigureAwait(false);
                 return;
             case "/contact":
                 await WriteHtmlAsync(context, StatusCodes.Status200OK, Layout("Contact", "Contact details for " + _options.BrandName + ".", "contact", BuildContactBody()), "no-cache", true).ConfigureAwait(false);
@@ -159,11 +159,11 @@ public sealed class WelcomeSiteHandler
         sb.Append("<div class=\"actions\"><a class=\"button button-primary\" href=\"/about\">See what guides us</a><a class=\"button button-secondary\" href=\"/contact\">Get in touch</a></div>\n</div>\n");
         sb.Append(WelcomeSiteAssets.HeroArtSvg).Append("\n</section>\n");
         sb.Append("<section class=\"principles\" aria-labelledby=\"principles-title\">\n<div class=\"section-head\"><p class=\"eyebrow\">Our approach</p><h2 id=\"principles-title\">Small things, considered.</h2></div>\n<div class=\"card-grid\">\n");
-        AppendCard(sb, WelcomeSiteAssets.CompassIconSvg, "Clarity first", "Plain language and a calm layout help every visitor find what they need without hunting for it.");
-        AppendCard(sb, WelcomeSiteAssets.FeatherIconSvg, "Light by default", "No external fonts, scripts, or trackers. Every page is served from this site alone and loads quickly.");
-        AppendCard(sb, WelcomeSiteAssets.PencilIconSvg, "Yours to shape", "Brand name, headline, body copy, and contact address are settings, not hard-coded facts.");
+        AppendCard(sb, WelcomeSiteAssets.CompassIconSvg, "Clarity first", "We start by narrowing the question, so every page, product, and conversation has a clear purpose.");
+        AppendCard(sb, WelcomeSiteAssets.FeatherIconSvg, "Light by default", "We favour simple structures, direct language, and fewer unnecessary steps so good work feels easy to approach.");
+        AppendCard(sb, WelcomeSiteAssets.PencilIconSvg, "Built to last", "Careful foundations and steady details keep a project useful long after the first launch.");
         sb.Append("</div>\n</section>\n");
-        sb.Append("<section class=\"cta\" aria-labelledby=\"cta-title\">\n<div><p class=\"eyebrow\">Keep reading</p><h2 id=\"cta-title\">The story behind the page.</h2><p class=\"cta-text\">Learn what this template is, how it is meant to be used, and how to make it your own.</p></div>\n<a class=\"button button-primary\" href=\"/about\">About this site</a>\n</section>");
+        sb.Append("<section class=\"cta\" aria-labelledby=\"cta-title\">\n<div><p class=\"eyebrow\">Keep reading</p><h2 id=\"cta-title\">A little more about how we work.</h2><p class=\"cta-text\">Read about the ideas behind the studio and the way we approach each project.</p></div>\n<a class=\"button button-primary\" href=\"/about\">About the studio</a>\n</section>");
         return sb.ToString();
     }
 
@@ -176,14 +176,14 @@ public sealed class WelcomeSiteHandler
         foreach (var paragraph in options.AboutParagraphs) sb.Append("<p>").Append(E(paragraph)).Append("</p>");
         sb.Append("</div>\n<aside class=\"fact-card\" aria-labelledby=\"facts-title\"><h2 id=\"facts-title\">At a glance</h2><dl class=\"facts\">");
         AppendFact(sb, "Brand", options.BrandName);
-        AppendFact(sb, "Pages", "Home, About, Contact");
-        AppendFact(sb, "External requests", "None");
-        AppendFact(sb, "Template", "Cover site");
+        AppendFact(sb, "Focus", "Research and design");
+        AppendFact(sb, "Working style", "Small and focused");
+        AppendFact(sb, "Based", "Online");
         sb.Append("</dl></aside>\n</section>\n");
-        sb.Append("<section class=\"values\" aria-labelledby=\"values-title\"><div class=\"section-head\"><p class=\"eyebrow\">Principles</p><h2 id=\"values-title\">How this page is put together.</h2></div>\n<div class=\"value-list\">");
-        AppendValue(sb, "01", "Readable anywhere", "Fluid type, a comfortable measure, and high-contrast colors keep the text legible on small and large screens, in light and dark color schemes.");
-        AppendValue(sb, "02", "Nothing hidden", "No analytics, no third-party embeds, and no external fonts. What you see is all that this template loads.");
-        AppendValue(sb, "03", "Meant to be replaced", "Every line of copy is a sensible default. Change it to fit the site you want this address to present.");
+        sb.Append("<section class=\"values\" aria-labelledby=\"values-title\"><div class=\"section-head\"><p class=\"eyebrow\">Principles</p><h2 id=\"values-title\">How we approach the work.</h2></div>\n<div class=\"value-list\">");
+        AppendValue(sb, "01", "Start with the question", "Clear goals and an honest brief make everything that follows simpler. We take time to understand the problem before proposing a solution.");
+        AppendValue(sb, "02", "Keep it simple", "No unnecessary layers, jargon, or noise. We choose the smallest useful structure and make it work well.");
+        AppendValue(sb, "03", "Finish carefully", "Details matter. We check our work, leave room for feedback, and stay available after launch.");
         sb.Append("</div></section>");
         return sb.ToString();
     }
@@ -192,9 +192,9 @@ public sealed class WelcomeSiteHandler
     {
         var options = _options;
         var sb = new StringBuilder(1024);
-        sb.Append("<section class=\"page-head\"><p class=\"eyebrow\">Contact</p><h1>Say hello.</h1><p class=\"lead narrow\">Questions, corrections, or a note about the template are welcome.</p></section>\n");
+        sb.Append("<section class=\"page-head\"><p class=\"eyebrow\">Contact</p><h1>Say hello.</h1><p class=\"lead narrow\">Questions, project ideas, or a note about our work are welcome.</p></section>\n");
         var mailto = Uri.EscapeDataString(options.ContactEmail).Replace("%40", "@", StringComparison.Ordinal);
-        sb.Append("<section class=\"contact-card\" aria-labelledby=\"contact-title\"><div><h2 id=\"contact-title\">Email</h2><p class=\"contact-email\"><a href=\"mailto:").Append(E(mailto)).Append("\">").Append(E(options.ContactEmail)).Append("</a></p><p class=\"contact-note\">This address comes from the site configuration. The default template uses the reserved example.com domain, so replace it before publishing your own copy.</p></div></section>");
+        sb.Append("<section class=\"contact-card\" aria-labelledby=\"contact-title\"><div><h2 id=\"contact-title\">Email</h2><p class=\"contact-email\"><a href=\"mailto:").Append(E(mailto)).Append("\">").Append(E(options.ContactEmail)).Append("</a></p><p class=\"contact-note\">We usually reply within two working days. For a new project, a short note about what you have in mind is the perfect place to start.</p></div></section>");
         return sb.ToString();
     }
 

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
@@ -33,6 +34,7 @@ public sealed class CoverServerCertificateTests
             ListenAddress = IPAddress.Loopback,
             ListenPort = 0,
             ManagementPort = 0,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Certificates = new CoverCertificateOptions
             {
                 Source = ManualCertificateSource.Create(new ManualCertificateOptions { PemPath = pemPath, WatchForChanges = false }),

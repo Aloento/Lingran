@@ -44,18 +44,31 @@ public sealed class CoverServerOptions
     /// </summary>
     public CoverCertificateOptions Certificates { get; init; } = new();
 
-    /// <summary>Local address to bind the public HTTPS listener to. Any local IPv4 or IPv6 address is allowed.</summary>
+    /// <summary>
+    /// Explicit public HTTPS listener array. When this array is non-null it supersedes
+    /// <see cref="ListenAddress"/>, <see cref="ListenPort"/>, <see cref="EnableHttp1"/> and
+    /// <see cref="EnableHttp2"/> for public listeners; an empty array is invalid and at least one listener must be enabled. Each
+    /// listener has its own address, port, HTTP protocol set and public host-name declaration.
+    /// </summary>
+    public IReadOnlyList<CoverListenerOptions>? Listeners { get; init; }
+
+    /// <summary>Local address to bind the single public HTTPS listener when <see cref="Listeners"/> is unused. Any local IPv4 or IPv6 address is allowed.</summary>
     public IPAddress ListenAddress { get; init; } = IPAddress.Any;
 
-    /// <summary>TCP port for the public HTTPS listener. 0 asks the OS for an ephemeral port; 443 is only the default.</summary>
+    /// <summary>TCP port for the single public HTTPS listener when <see cref="Listeners"/> is unused. 0 asks the OS for an ephemeral port; 443 is only the default.</summary>
     public int ListenPort { get; init; } = 443;
 
     public bool EnableHttp1 { get; init; } = true;
 
     public bool EnableHttp2 { get; init; } = true;
 
-    /// <summary>Enabled TLS versions. Only TLS 1.2 and TLS 1.3 are accepted; TLS 1.3 is enabled by default and negotiated when the OS supports it.</summary>
-    public SslProtocols TlsProtocols { get; init; } = SslProtocols.Tls12 | SslProtocols.Tls13;
+    /// <summary>
+    /// Enabled TLS versions. TLS 1.3 is the default and the only protocol eligible for a public
+    /// deployment. TLS 1.2 can be enabled explicitly for legacy or test interoperability, but it
+    /// emits a persistent warning and makes <see cref="CoverServerStatus.AntiDetectionEligible"/> false.
+    /// Older SSL/TLS versions are rejected.
+    /// </summary>
+    public SslProtocols TlsProtocols { get; init; } = SslProtocols.Tls13;
 
     /// <summary>
     /// When set, enables a separate plain-HTTP status-only listener on 127.0.0.1 at this port (0 picks an
