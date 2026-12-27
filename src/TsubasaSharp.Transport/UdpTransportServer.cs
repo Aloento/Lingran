@@ -33,6 +33,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public SessionWireEmitter? InlineEmitter { get; set; }
         public Dictionary<byte, IPEndPoint> PathRemotes { get; } = new();
         public Dictionary<byte, CarrierLink> PathCarriers { get; } = new();
+        /// <summary>Session output produced before a carrier exposed the path of its first authenticated packet.</summary>
+        public Dictionary<byte, PendingCarrierOutput>? PendingCarrierOutputs { get; set; }
         /// <summary>Carriers that delivered in-pieces handshake datagrams and have not (yet) been bound to a session path.</summary>
         public HashSet<CarrierLink> HandshakeCarriers { get; } = new();
         public HashSet<byte> FakeTcpPaths { get; } = new();
@@ -146,6 +148,18 @@ public sealed class UdpTransportServer : IAsyncDisposable
             }
         }
     }
+
+    private sealed class PendingCarrierOutput
+    {
+        public Queue<byte[]> Wires { get; } = new();
+        public int Bytes { get; set; }
+    }
+
+    // A one-round-trip session is established as soon as its handshake completes, before the
+    // client's first authenticated packet reveals which relay source port carries path zero.
+    // Keep a bounded amount of that early session output until the carrier is known.
+    private const int MaxPendingCarrierWiresPerPath = 64;
+    private const int MaxPendingCarrierWireBytesPerPath = 256 * 1024;
 
     private readonly TransportOptions _options;
     private readonly Socket? _socket;
@@ -1567,6 +1581,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
         if (link.Kind == TransportCarrierKind.FakeTcp) entry.FakeTcpPaths.Add(path);
         else entry.FakeTcpPaths.Remove(path);
         ApplyApartLocked(entry);
+        if (entry.PendingCarrierOutputs is { } pendingOutputs
+            && pendingOutputs.Remove(path, out PendingCarrierOutput? pending))
+        {
+            foreach (byte[] wire in pending.Wires) link.Send(wire);
+        }
         return true;
     }
 
@@ -1948,12 +1967,28 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 carrier.Send(wire);
                 continue;
             }
-            if (_socket == null) continue;
+            if (_socket == null)
+            {
+                QueuePendingCarrierWireLocked(entry, path, wire);
+                continue;
+            }
             if (!entry.PathRemotes.TryGetValue(path, out IPEndPoint? remote)) remote = entry.RemoteEndPoint;
             try { _socket.SendTo(wire, SocketFlags.None, remote); }
             catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
             catch (ObjectDisposedException) { }
         }
+    }
+
+    private static void QueuePendingCarrierWireLocked(SessionEntry entry, byte path, byte[] wire)
+    {
+        entry.PendingCarrierOutputs ??= new Dictionary<byte, PendingCarrierOutput>();
+        if (!entry.PendingCarrierOutputs.TryGetValue(path, out PendingCarrierOutput? pending))
+            entry.PendingCarrierOutputs[path] = pending = new PendingCarrierOutput();
+        pending.Wires.Enqueue(wire);
+        pending.Bytes += wire.Length;
+        while (pending.Wires.Count > MaxPendingCarrierWiresPerPath || pending.Bytes > MaxPendingCarrierWireBytesPerPath)
+            pending.Bytes -= pending.Wires.Dequeue().Length;
+        if (pending.Wires.Count == 0) entry.PendingCarrierOutputs.Remove(path);
     }
 
     /// <summary>

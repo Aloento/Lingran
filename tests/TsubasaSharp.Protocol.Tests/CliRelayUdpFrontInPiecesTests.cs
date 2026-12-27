@@ -101,6 +101,14 @@ public sealed class CliRelayUdpFrontInPiecesTests
         };
         await using var server = new UdpTransportServer(options);
         var serverPayloads = new ConcurrentQueue<ServerPayload>();
+        byte[] greeting = Enumerable.Range(1, 24).Select(i => (byte)(0x80 + i)).ToArray();
+        // The hybrid session is established when the last key piece arrives, before the
+        // first authenticated packet names the relay carrier of path zero. Higher layers
+        // already send at SessionOpened; that output must not be dropped on the floor.
+        server.SessionOpened += info =>
+        {
+            if (info.IsEstablished) _ = server.SendPayloadAsync(info.SessionId, greeting);
+        };
         server.PayloadReceived += payload =>
         {
             serverPayloads.Enqueue(payload);
@@ -115,10 +123,15 @@ public sealed class CliRelayUdpFrontInPiecesTests
         for (int round = 0; round < 3; round++)
         {
             var received = new ConcurrentQueue<TransportPayload>();
+            var greetings = new ConcurrentQueue<TransportPayload>();
             uint sessionId;
             await using (var client = new UdpTransportClient(front.LocalEndPoint, options))
             {
-                client.PayloadReceived += payload => received.Enqueue(payload);
+                client.PayloadReceived += payload =>
+                {
+                    if (payload.Payload.AsSpan().SequenceEqual(greeting)) greetings.Enqueue(payload);
+                    else received.Enqueue(payload);
+                };
                 await client.StartAsync(timeout.Token).WaitAsync(TimeSpan.FromSeconds(10), timeout.Token);
                 sessionId = client.SessionId;
                 Assert.True(client.IsEstablished, "round " + round + " was not established");
@@ -132,6 +145,8 @@ public sealed class CliRelayUdpFrontInPiecesTests
                     Assert.Equal(1, CompletedPieceHandshakeCount(server));
                     Assert.Equal(4, HandshakeCarrierCount(server));
                 }
+                await WaitUntilAsync(() => greetings.Count > 0, TimeSpan.FromSeconds(5), "early server payload round " + round);
+                Assert.Equal(greeting, Assert.Single(greetings).Payload);
                 byte[] payload = Enumerable.Range(1, 48).Select(i => (byte)(i + round)).ToArray();
                 await client.SendPayloadAsync(payload, 0, timeout.Token);
                 await WaitUntilAsync(() => received.Count > 0, TimeSpan.FromSeconds(5), "relay-udp-front payload echo round " + round);
