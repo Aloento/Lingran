@@ -338,12 +338,19 @@ internal sealed class CongestionEstimator
                 {
                     TimeSpan interval = tag.Clocked ? receiveAt - tag.RecvAt : now - _epoch - tag.SentAt;
                     interval = TimeSpan.FromTicks(Math.Max(interval.Ticks, (si.At - tag.SentAt).Ticks));
-                    TimeSpan floor = rate.MinRtt;
-                    if (floor <= TimeSpan.Zero) floor = TimeSpan.FromMilliseconds(1);
-                    TimeSpan half = floor / 2;
-                    if (interval > half && ack.Bytes > tag.Delivered)
-                        rs = rs with { Rate = (ack.Bytes - tag.Delivered) / interval.TotalSeconds };
-                    rs = rs with { PriorDelivered = tag.Delivered, AppLimited = tag.Limited, Cruised = tag.Phase == 1 };
+                TimeSpan floor = rate.MinRtt;
+                if (floor <= TimeSpan.Zero) floor = TimeSpan.FromMilliseconds(1);
+                TimeSpan half = floor / 2;
+                if (interval > TimeSpan.Zero && ack.Bytes > tag.Delivered)
+                {
+                    // Match latest upstream: a short sample is never thrown away. The
+                    // elapsed interval is raised to at least half the counted round trip,
+                    // so a fast loopback that answers in under a millisecond still yields
+                    // a real delivery rate instead of a permanently unknown path.
+                    TimeSpan measured = interval > half ? interval : half;
+                    rs = rs with { Rate = (ack.Bytes - tag.Delivered) / measured.TotalSeconds };
+                }
+                rs = rs with { PriorDelivered = tag.Delivered, AppLimited = tag.Limited, Cruised = tag.Phase == 1 };
                 }
                 if (si.Sum > _ackSum) _ackSum = si.Sum;
                 _lastSentAt = si.At;

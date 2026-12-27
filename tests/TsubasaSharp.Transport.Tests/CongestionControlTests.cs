@@ -147,6 +147,26 @@ public sealed class CongestionControlTests
     }
 
     [Fact]
+    public void Estimator_ShortLoopbackDelivery_ClampsToHalfRttInsteadOfDiscardingTheRateSample()
+    {
+        var p = new SimPath();
+        TimeSpan micro = TimeSpan.FromMicroseconds(100);
+        p.Send(1, 1000, TimeSpan.Zero);
+        // The whole exchange takes 0.2 ms. Before the first sample the rate controller
+        // has no path minimum RTT, so its floor is 1 ms and the sample interval is smaller
+        // than half that floor. It must be counted over that half-floor, not skipped.
+        p.Ack(1, micro, TimeSpan.Zero, micro);
+        Assert.Equal(2_000_000, p.Estimator.Bandwidth, 0);
+        Assert.True(p.Estimator.View().Rate.PathSampled);
+
+        // A zero-length interval carries no timing information and is still ignored.
+        var zero = new SimPath();
+        zero.Send(1, 1000, TimeSpan.Zero);
+        zero.Ack(1, TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero);
+        Assert.Equal(0.0, zero.Estimator.Bandwidth);
+    }
+
+    [Fact]
     public void Estimator_LossFigure_TracksLossAndRecoversAfterLossStops()
     {
         var p = new SimPath();
