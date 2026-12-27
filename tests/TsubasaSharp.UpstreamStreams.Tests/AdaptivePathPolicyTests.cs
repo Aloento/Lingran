@@ -2,13 +2,26 @@ using Xunit;
 
 namespace TsubasaSharp.UpstreamStreams.Tests;
 
-/// <summary>Deterministic main/trial/helper selection, shared-line yield, and restart learning.</summary>
+/// <summary>Deterministic main/trial/helper selection, paired statistics, shared-line yield, and restart learning.</summary>
 public sealed class AdaptivePathPolicyTests
 {
     private static StreamPathObservation Obs(byte id, double rtt = 100, double minRtt = 100, double rate = 100_000,
         long cwnd = 1_000_000, long inflight = 0, double loss = 0, long sent = 0, long delivered = 0,
-        double queueDelay = 0, bool available = true, bool doubt = false) =>
-        new(id, available, doubt, rtt, minRtt, rate, cwnd, inflight, loss, sent, delivered, queueDelay);
+        double queueDelay = 0, bool available = true, bool doubt = false, bool steady = false,
+        long deliveredAt = -1, long backlog = -1) =>
+        new(id, available, doubt, rtt, minRtt, rate, cwnd, inflight, loss, sent, delivered, queueDelay)
+        {
+            Steady = steady,
+            DeliveredAtMilliseconds = deliveredAt,
+            BacklogBytes = backlog,
+        };
+
+    private static StreamPathObservation MainObs(long delivered, long at) =>
+        Obs(0, rate: 100_000, delivered: delivered, steady: true, deliveredAt: at, backlog: 5_000_000);
+
+    private static StreamPathObservation TrialObs(long delivered, long at) =>
+        Obs(1, rtt: 120, minRtt: 120, rate: 50_000, delivered: delivered, steady: true,
+            deliveredAt: at, backlog: 5_000_000);
 
     private static StreamPathView View(byte id, double rtt = 100, double rate = 100_000, double yield = 1,
         long cwnd = 100_000, long inflight = 0, double tokens = 10_000, bool pacing = true,
@@ -20,6 +33,13 @@ public sealed class AdaptivePathPolicyTests
             IsTrialPath = trial,
             YieldFraction = yield,
         };
+
+    private static void BeginTrialMeasurement(AdaptivePathPolicy policy)
+    {
+        policy.Observe(new[] { MainObs(0, 0), TrialObs(0, 0) }, 0);
+        policy.Observe(new[] { MainObs(0, 10), TrialObs(0, 10) }, 10);
+        Assert.True(policy.TrialIsMeasuring);
+    }
 
     [Fact]
     public void MainPathMovesOnlyOnSignificantPredictionGainAndMovesBack()
@@ -45,75 +65,190 @@ public sealed class AdaptivePathPolicyTests
     }
 
     [Fact]
-    public void SecondaryTrialBecomesHelperAfterDeliveryReports()
+    public void WidenWaitsForSustainedBacklogAndSteadyComparablePaths()
     {
         AdaptivePathPolicy policy = new();
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120) }, 0);
-        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision before) && before.IsTrial && !before.Helps);
-        policy.OnBulkPacketSent(1, 10);
-
-        for (int i = 1; i <= 2; i++)
+        policy.Observe(new[]
         {
-            long now = 10 + i * 20;
-            policy.OnAck(1, now, deliveredBytes: 800, lostPackets: 0, queueDelayMilliseconds: 0, deliveryRateBytesPerSecond: 50_000);
-            policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, sent: i, delivered: i * 800) }, now);
-        }
+            Obs(0, steady: true, deliveredAt: 0, backlog: 10_000),
+            Obs(1, rtt: 120, minRtt: 120, rate: 50_000, steady: true, deliveredAt: 0, backlog: 10_000),
+        }, 0);
+        Assert.False(policy.IsWidening);
+        Assert.Null(policy.ActiveTrialPathId);
+        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision eligible)
+            && eligible.IsTrial && !eligible.IsTrialActive);
+        Assert.Equal(0, eligible.TrialRateShareBytesPerSecond);
 
-        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision after) && after.Helps && !after.IsMain && !after.IsTrial);
-        Assert.Equal(1.0, after.YieldFraction);
+        // Sustained backlog alone is not enough while the incumbent's rate is recovering.
+        policy.Observe(new[]
+        {
+            Obs(0, rate: 100_000, steady: false, deliveredAt: 10, backlog: 50_000_000),
+            Obs(1, rtt: 120, minRtt: 120, rate: 50_000, steady: true, deliveredAt: 10, backlog: 50_000_000),
+        }, 10);
+        Assert.True(policy.IsWidening);
+        Assert.Null(policy.ActiveTrialPathId);
+
+        policy.Observe(new[] { MainObs(0, 20), TrialObs(0, 20) }, 20);
+        Assert.Equal((byte)0, policy.MainPathId);
+        Assert.Equal(1, policy.ActiveTrialPathId);
+        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision selected)
+            && selected.IsTrialActive && !selected.Helps && !selected.IsTrialMeasuring);
+        Assert.Equal(25_000, selected.TrialRateShareBytesPerSecond, 3);
+    }
+
+    [Fact]
+    public void PairedTopExcessMustExceedSamplingErrorToBecomeHelper()
+    {
+        AdaptivePathPolicy policy = new();
+        BeginTrialMeasurement(policy);
+        long now = 10;
+        long mainDelivered = 0, trialDelivered = 0;
+        for (int pair = 0; pair < 2; pair++)
+        {
+            // First interval in each pair: beside main, with the trial lane limited to
+            // a quarter of main's delivery rate. The on-top interval adds 5 KB of trial
+            // delivery per 100 ms; half of that is discounted as the trial's own share.
+            now += 100;
+            mainDelivered += 10_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            Assert.True(policy.TrialIsOnTop);
+            policy.OnBulkPacketSent(1, now + 1, 1_000);
+            policy.OnBulkPacketSent(1, now + 2, 1_000);
+
+            now += 100;
+            mainDelivered += 10_000;
+            trialDelivered += 5_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            if (pair == 0)
+            {
+                Assert.True(policy.TrialIsMeasuring);
+                Assert.Equal(1, policy.TrialPairsCompleted);
+                Assert.Equal(2_000, policy.TrialLoanBytes);
+                Assert.False(policy.Decisions[1].Helps);
+            }
+        }
+        Assert.Equal(2, policy.TrialPairsCompleted);
+        Assert.Equal(25_000, policy.TrialMeanExcessBytesPerSecond, 3);
+        Assert.Equal(0, policy.TrialStandardErrorBytesPerSecond, 3);
+        Assert.Null(policy.ActiveTrialPathId);
+        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision helper)
+            && helper.Helps && !helper.IsMain && !helper.IsTrial && !helper.IsTrialActive);
+        Assert.Equal(1.0, helper.YieldFraction);
+        Assert.Equal(0, policy.TakeTrialLoanRepayment());
         StreamPathMemory memory = policy.CaptureMemory();
         Assert.Equal((byte)0, memory.MainPathId);
         Assert.True(memory.Paths.Single(entry => entry.PathId == 1).Helps);
     }
 
     [Fact]
-    public void FailedTrialWaitsAndDoublesItsRetryCooldown()
+    public void LosingTrialRepaysTopLoanAndDoublesStatisticallyEarnedCooldown()
     {
         AdaptivePathPolicy policy = new();
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120) }, 0);
-        policy.OnBulkPacketSent(1, 100);
-        policy.OnAck(1, 110, 0, 1, 0, 0);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 1) }, 120);
-        policy.OnAck(1, 130, 0, 1, 0, 0);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 140);
-        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision stillTrying) && stillTrying.IsTrial);
+        BeginTrialMeasurement(policy);
+        long now = 10;
+        long mainDelivered = 0, trialDelivered = 0;
+        for (int pair = 0; pair < 2; pair++)
+        {
+            now += 100;
+            mainDelivered += 10_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            Assert.True(policy.TrialIsOnTop);
+            policy.OnBulkPacketSent(1, now + 1, 1_000);
+            policy.OnBulkPacketSent(1, now + 2, 1_000);
 
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 5_100);
-        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision backedOff) && !backedOff.IsTrial && !backedOff.Helps);
-        Assert.Equal(15_100, policy.CaptureMemory().Paths.Single(entry => entry.PathId == 1).RetryAtMilliseconds);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 15_099);
+            // On top, the extra 2 KB from the trial coincides with 4 KB less main
+            // delivery: the excess is -3 KB/sample after discounting half the trial rate.
+            now += 100;
+            mainDelivered += 6_000;
+            trialDelivered += 2_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            if (pair == 0)
+            {
+                Assert.True(policy.TrialIsMeasuring);
+                Assert.Equal(1, policy.TrialPairsCompleted);
+                Assert.Equal(2_000, policy.TrialLoanBytes);
+            }
+        }
+        Assert.Equal(2, policy.TrialPairsCompleted);
+        Assert.Equal(-30_000, policy.TrialMeanExcessBytesPerSecond, 3);
+        Assert.True(policy.TrialStandardErrorBytesPerSecond >= 0);
+        Assert.Null(policy.ActiveTrialPathId);
+        Assert.Equal(4_000, policy.PendingTrialRepaymentBytes);
+        Assert.Equal(4_000, policy.TakeTrialLoanRepayment());
+        Assert.Equal(0, policy.TakeTrialLoanRepayment());
+        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision backedOff)
+            && !backedOff.IsTrial && !backedOff.Helps && !backedOff.IsTrialActive);
+        long firstRetryAt = now + 10_000;
+        Assert.Equal(firstRetryAt, policy.CaptureMemory().Paths.Single(entry => entry.PathId == 1).RetryAtMilliseconds);
+        policy.Observe(new[] { MainObs(mainDelivered, firstRetryAt - 1), TrialObs(trialDelivered, firstRetryAt - 1) }, firstRetryAt - 1);
+        Assert.Null(policy.ActiveTrialPathId);
+        policy.Observe(new[] { MainObs(mainDelivered, firstRetryAt), TrialObs(trialDelivered, firstRetryAt) }, firstRetryAt);
+        Assert.Equal(1, policy.ActiveTrialPathId);
+        Assert.True(policy.Decisions[1].IsTrialActive);
+        policy.Observe(new[] { MainObs(mainDelivered, firstRetryAt + 10), TrialObs(trialDelivered, firstRetryAt + 10) }, firstRetryAt + 10);
+        Assert.True(policy.TrialIsMeasuring);
+        now = firstRetryAt + 10;
+        for (int pair = 0; pair < 2; pair++)
+        {
+            now += 100;
+            mainDelivered += 10_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            now += 100;
+            mainDelivered += 6_000;
+            trialDelivered += 2_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+        }
+        Assert.Null(policy.ActiveTrialPathId);
+        Assert.Equal(now + 20_000, policy.CaptureMemory().Paths.Single(entry => entry.PathId == 1).RetryAtMilliseconds);
         Assert.False(policy.Decisions[1].IsTrial);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 15_100);
-        Assert.True(policy.Decisions[1].IsTrial);
+    }
 
-        policy.OnBulkPacketSent(1, 15_100);
-        policy.OnAck(1, 15_110, 0, 1, 0, 0);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 15_120);
-        policy.OnAck(1, 15_130, 0, 1, 0, 0);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 15_140);
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 120, minRtt: 120, rate: 50_000, loss: 0.5, sent: 2) }, 20_100);
-        Assert.Equal(40_100, policy.CaptureMemory().Paths.Single(entry => entry.PathId == 1).RetryAtMilliseconds);
-        Assert.False(policy.Decisions[1].IsTrial);
+    [Fact]
+    public void UnresolvedNoisyTrialStopsAtEightPairsAndTakesFavorableOwnLineFallback()
+    {
+        AdaptivePathPolicy policy = new();
+        BeginTrialMeasurement(policy);
+        long now = 10;
+        long mainDelivered = 0, trialDelivered = 0;
+        for (int pair = 0; pair < 8; pair++)
+        {
+            now += 100;
+            mainDelivered += 10_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            now += 100;
+            mainDelivered += pair % 2 == 0 ? 13_000 : 7_000;
+            policy.Observe(new[] { MainObs(mainDelivered, now), TrialObs(trialDelivered, now) }, now);
+            if (pair == 1)
+            {
+                Assert.Equal(2, policy.TrialPairsCompleted);
+                Assert.Equal(0, policy.TrialMeanExcessBytesPerSecond, 3);
+                Assert.True(policy.TrialStandardErrorBytesPerSecond > 0);
+                Assert.True(policy.TrialIsMeasuring);
+            }
+            if (pair < 7) Assert.NotNull(policy.ActiveTrialPathId);
+        }
+        Assert.Equal(8, policy.TrialPairsCompleted);
+        Assert.Equal(0, policy.TrialMeanExcessBytesPerSecond, 3);
+        Assert.Null(policy.ActiveTrialPathId);
+        Assert.True(policy.TryGetDecision(1, out AdaptiveLaneDecision helper)
+            && helper.Helps && !helper.IsTrial && !helper.IsTrialActive);
     }
 
     [Fact]
     public void CorrelatedQueueGrowthYieldsHelperAndSustainedFloorDropsHelp()
     {
+        StreamPathMemory memory = new((byte)0, new[]
+        {
+            new StreamPathMemoryEntry(0, Helps: false, RestartRateBytesPerSecond: 0, RetryAtMilliseconds: 0),
+            new StreamPathMemoryEntry(1, Helps: true, RestartRateBytesPerSecond: 0, RetryAtMilliseconds: 0),
+        });
         AdaptivePathPolicy policy = new(new AdaptivePathPolicyOptions
         {
             YieldCycleRounds = 2,
             LineMinimumIntervalMilliseconds = 31.25,
-        });
-        policy.Observe(new[] { Obs(0), Obs(1, rtt: 110, minRtt: 110) }, 0);
-        policy.OnBulkPacketSent(1, 10);
-        for (int i = 1; i <= 2; i++)
-        {
-            long now = 10 + i * 20;
-            policy.OnAck(1, now, 800, 0, 0, 100_000);
-            policy.Observe(new[] { Obs(0), Obs(1, rtt: 110, minRtt: 110, sent: i, delivered: i * 800) }, now);
-        }
+        }, memory);
+        policy.Observe(new[] { Obs(0, rtt: 110, minRtt: 110), Obs(1, rtt: 110, minRtt: 110) }, 0);
         Assert.True(policy.Decisions[1].Helps);
-
         double[] mainDelay = { 5, 20, 80, 10, 60 };
         double[] laneDelay = { 7, 22, 95, 13, 70 };
         for (int i = 0; i < mainDelay.Length; i++)
@@ -122,12 +257,7 @@ public sealed class AdaptivePathPolicyTests
             policy.OnAck(0, now, 0, 0, mainDelay[i], 100_000);
             policy.OnAck(1, now, 0, 0, laneDelay[i], 100_000);
         }
-        StreamPathObservation[] congested =
-        {
-            Obs(0, sent: 0, queueDelay: 60),
-            Obs(1, rtt: 110, minRtt: 110, sent: 2, delivered: 1_600, queueDelay: 70),
-        };
-        policy.Observe(congested, 300);
+        policy.Observe(new[] { Obs(0, rtt: 110, minRtt: 110, queueDelay: 60), Obs(1, rtt: 110, minRtt: 110, queueDelay: 70) }, 300);
         AdaptiveLaneDecision yielded = policy.Decisions[1];
         Assert.True(yielded.Helps);
         Assert.True(yielded.SharedLine);
@@ -135,7 +265,7 @@ public sealed class AdaptivePathPolicyTests
 
         // Another fully loaded cycle at the floor retires the helper's role; it must stay
         // quiet through its retry cooldown instead of immediately probing again.
-        policy.Observe(congested, 600);
+        policy.Observe(new[] { Obs(0, rtt: 110, minRtt: 110, queueDelay: 60), Obs(1, rtt: 110, minRtt: 110, queueDelay: 70) }, 600);
         AdaptiveLaneDecision retired = policy.Decisions[1];
         Assert.False(retired.Helps);
         Assert.False(retired.SharedLine);
@@ -210,6 +340,52 @@ public sealed class AdaptivePathPolicyTests
     }
 
     [Fact]
+    public void SchedulerRoutesBesideTrialThroughMainBudgetAndLendsOnTopOnlyWithBacklog()
+    {
+        PriorityLatencyScheduler scheduler = new();
+        StreamSendDemand bulk = new(false, false, true, 1_200, 200) { PendingBulkBytes = 100_000 };
+        StreamPathView main = View(0, main: true, tokens: 5_000);
+        StreamPathView trial = View(1, rtt: 20, rate: 500_000, tokens: 100_000, trial: true);
+        trial = trial with
+        {
+            IsTrialActive = true,
+            IsTrialMeasuring = true,
+            TrialIsOnTop = false,
+            TrialRateShareBytesPerSecond = 50_000,
+        };
+        StreamSendDecision beside = scheduler.Choose(bulk, new[] { main, trial });
+        Assert.Equal(StreamSendClass.Bulk, beside.Class);
+        Assert.Equal(1, beside.PathId);
+
+        // The trial's own tokens are not enough authority: the main path's pacer must
+        // also be able to pay for a packet sent in place of main traffic.
+        StreamSendDecision unpaid = scheduler.Choose(bulk, new[] { main with { PacingTokens = 500 }, trial });
+        Assert.Equal(StreamSendClass.None, unpaid.Class);
+
+        StreamPathView onTop = trial with { TrialIsOnTop = true };
+        StreamSendDecision lent = scheduler.Choose(bulk, new[] { main, onTop });
+        Assert.Equal(StreamSendClass.Bulk, lent.Class);
+        Assert.Equal(1, lent.PathId);
+        StreamSendDecision noBacklog = scheduler.Choose(new StreamSendDemand(false, false, true, 1_200, 200),
+            new[] { main, onTop });
+        Assert.Equal(StreamSendClass.Bulk, noBacklog.Class);
+        Assert.Equal(0, noBacklog.PathId);
+    }
+
+    [Fact]
+    public void FailedTrialRepaymentCreatesRealPacerDebtPaidByLaterRefills()
+    {
+        PacingShaper pacer = new(1_000);
+        pacer.Prime(0);
+        pacer.TryReserve(0, 100_000, 1_500);
+        pacer.Repay(1_000);
+        double tokensAfterDebt = pacer.Tokens;
+        Assert.True(tokensAfterDebt < 0);
+        Assert.False(pacer.TryReserve(10, 100_000, 1_000));
+        Assert.True(pacer.TryReserve(100, 100_000, 1_000));
+    }
+
+    [Fact]
     public async Task ConnectionAppliesSeededHelperRoleAndRetainsItUntilMainDisappears()
     {
         long now = 0;
@@ -258,65 +434,5 @@ public sealed class AdaptivePathPolicyTests
         Assert.Equal((byte)1, connection.CapturePathMemory().MainPathId);
         Assert.NotEmpty(sent.Skip(originalSent));
         Assert.All(sent.Skip(originalSent), item => Assert.Equal((byte)1, item.Path));
-    }
-
-    [Fact]
-    public async Task ConnectionPromotesOverflowTrialAfterDeliveryReports()
-    {
-        long now = 0;
-        List<(byte Path, byte[] Bytes)> sent = new();
-        List<StreamPathEndpoint> endpoints = new()
-        {
-            new StreamPathEndpoint(0, data => sent.Add(((byte)0, data.ToArray()))),
-            new StreamPathEndpoint(1, data => sent.Add(((byte)1, data.ToArray()))),
-        };
-        StreamConnection client = new(new StreamConnectionOptions
-        {
-            Reads312 = true, MaxPacketCopies = 0, NowMilliseconds = () => now,
-            PathProvider = () => endpoints,
-            AdaptivePathPolicy = new AdaptivePathPolicyOptions { MainSwitchImprovement = 1.0 },
-        }, _ => throw new InvalidOperationException("unexpected fallback"));
-        StreamChannel channel = client.Open("adaptive");
-        await channel.WriteAsync(new byte[128 * 1024]);
-
-        static List<StreamPacket> PathPackets(List<(byte Path, byte[] Bytes)> wire, byte path) =>
-            wire.Where(item => item.Path == path)
-                .Select(item => StreamPacket.Parse(item.Bytes))
-                .Where(packet => packet.PacketNumber != 0)
-                .OrderBy(packet => packet.PacketNumber).ToList();
-
-        List<StreamPacket> firstFlight = PathPackets(sent, 1);
-        Assert.True(firstFlight.Count >= 2, string.Join(" | ", client.GetPathStatistics()));
-        StreamPathStatistics before = client.GetPathStatistics().Single(path => path.PathId == 1);
-        Assert.True(before.IsTrialPath);
-        Assert.False(before.IsHelpingPath);
-        Assert.True(client.GetPathStatistics().Single(path => path.PathId == 0).IsMainPath);
-
-        // Two delivery reports acknowledge separate batches of trial packets. The reports
-        // also acknowledge the main route's lower numbers, as a peer tally does.
-        now = 100;
-        ulong firstTarget = firstFlight[firstFlight.Count / 2].PacketNumber;
-        client.ReceivePacket(StreamPacket.ReportOnly(
-            new TallyFrame(firstTarget, firstTarget + 1, firstTarget + 1, Array.Empty<TallyStripe>())).Encode());
-        Assert.False(client.GetPathStatistics().Single(path => path.PathId == 1).IsHelpingPath);
-
-        now = 200;
-        List<StreamPacket> remaining = PathPackets(sent, 1);
-        Assert.True(remaining.Count >= 2, string.Join(" | ", client.GetPathStatistics()));
-        ulong secondTarget = remaining[^1].PacketNumber;
-        Assert.True(secondTarget > firstTarget);
-        client.ReceivePacket(StreamPacket.ReportOnly(
-            new TallyFrame(secondTarget, secondTarget + 1, secondTarget + 1, Array.Empty<TallyStripe>())).Encode());
-
-        IReadOnlyList<StreamPathStatistics> stats = client.GetPathStatistics();
-        StreamPathStatistics main = stats.Single(path => path.PathId == 0);
-        StreamPathStatistics helper = stats.Single(path => path.PathId == 1);
-        Assert.True(main.IsMainPath, string.Join(" | ", stats));
-        Assert.True(helper.IsHelpingPath, string.Join(" | ", stats));
-        Assert.False(helper.IsTrialPath, string.Join(" | ", stats));
-        Assert.True(helper.PacketsSent > 0, string.Join(" | ", stats));
-        Assert.True(helper.EstimatedBandwidthBytesPerSecond > 0, string.Join(" | ", stats));
-        StreamPathMemory memory = client.CapturePathMemory();
-        Assert.True(memory.Paths.Single(entry => entry.PathId == 1).Helps);
     }
 }

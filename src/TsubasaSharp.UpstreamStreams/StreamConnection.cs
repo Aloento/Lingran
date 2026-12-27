@@ -381,6 +381,10 @@ public sealed class StreamConnection
                     IsTrialPath = decision.IsTrial,
                     YieldFraction = decision.YieldFraction,
                     SharedLine = decision.SharedLine,
+                    IsTrialActive = decision.IsTrialActive,
+                    IsTrialMeasuring = decision.IsTrialMeasuring,
+                    TrialIsOnTop = decision.TrialIsOnTop,
+                    TrialRateShareBytesPerSecond = decision.TrialRateShareBytesPerSecond,
                     HasteLearnedRateBytesPerSecond = lane.Haste.LearnedRateBytesPerSecond,
                     HasteBurstActive = lane.Haste.BurstActive,
                     HasteBurstComplete = lane.Haste.BurstComplete,
@@ -405,8 +409,19 @@ public sealed class StreamConnection
         if (lane.Haste.BurstActive && !lane.Haste.BurstComplete)
             return Math.Max(0.0, lane.Haste.CurrentPaceBytesPerSecond);
         AdaptiveLaneDecision decision = LaneDecisionLocked(lane);
+        double rate = lane.Congestion.PacingRateBytesPerSecond;
+        if (decision.IsTrialActive && !decision.TrialIsOnTop
+            && decision.TrialRateShareBytesPerSecond > 0)
+            rate = Math.Min(rate, decision.TrialRateShareBytesPerSecond);
         double yield = decision.YieldFraction > 0 ? Math.Min(1.0, decision.YieldFraction) : 1.0;
-        return lane.Congestion.PacingRateBytesPerSecond * yield;
+        return rate * yield;
+    }
+
+    private StreamLane? MainLaneLocked()
+    {
+        foreach (StreamLane lane in _lanes)
+            if (LaneDecisionLocked(lane).IsMain) return lane;
+        return null;
     }
 
     private StreamHasteView HasteViewLocked(StreamLane lane)
@@ -454,9 +469,25 @@ public sealed class StreamConnection
                 lane.Congestion.SmoothedLossFraction,
                 lane.PacketsSent,
                 lane.Congestion.DeliveredBytes,
-                queueDelay));
+                queueDelay)
+            {
+                Steady = lane.Congestion.Phase != CongestionControlPhase.Recovery
+                    && lane.Congestion.HasRoundTripSample
+                    && lane.Congestion.EstimatedBandwidthBytesPerSecond > 0,
+                DeliveredAtMilliseconds = now,
+                BacklogBytes = PendingBulkBytesLocked(),
+            });
         }
         _pathPolicy.Observe(observations, now);
+        long debt = _pathPolicy.PendingTrialRepaymentBytes;
+        if (debt > 0)
+        {
+            StreamLane? main = MainLaneLocked();
+            if (main is not null && main.Pacer.IsPrimed)
+            {
+                main.Pacer.Repay(_pathPolicy.TakeTrialLoanRepayment());
+            }
+        }
     }
 
     /// <summary>Returns learned main/helping roles, trial cooldowns, and restart burst rates.</summary>
@@ -2257,6 +2288,10 @@ public sealed class StreamConnection
             IsHelpingPath = LaneDecisionLocked(lane).Helps,
             IsTrialPath = LaneDecisionLocked(lane).IsTrial,
             YieldFraction = LaneDecisionLocked(lane).YieldFraction,
+            IsTrialActive = LaneDecisionLocked(lane).IsTrialActive,
+            IsTrialMeasuring = LaneDecisionLocked(lane).IsTrialMeasuring,
+            TrialIsOnTop = LaneDecisionLocked(lane).TrialIsOnTop,
+            TrialRateShareBytesPerSecond = LaneDecisionLocked(lane).TrialRateShareBytesPerSecond,
         };
     }
 
@@ -2576,6 +2611,7 @@ public sealed class StreamConnection
             long pendingBulkForBurst = PendingBulkBytesLocked();
             if (!repair && decision.Class == StreamSendClass.Bulk && inflight == 0
                 && lane.Haste.CanBegin && !HasUrgentWorkLocked()
+                && !LaneDecisionLocked(lane).IsTrialActive
                 && pendingBulkForBurst > 0 && pendingBulkForBurst <= StreamHasteController.FirstBurstBytes)
             {
                 double burstRtt = lane.Congestion.HasRoundTripSample
@@ -2867,6 +2903,21 @@ public sealed class StreamConnection
                 if (!reserved) throw new InvalidOperationException("send scheduler admitted a packet that pacing rejected");
                 if (wireReservation > wireBytes) lane.Pacer.Refund(wireReservation - wireBytes);
             }
+            AdaptiveLaneDecision laneRole = LaneDecisionLocked(lane);
+            if (!repair && !brief && !beside && decision.Class == StreamSendClass.Bulk
+                && packetHasBulkFrame && laneRole.IsTrialActive && !laneRole.TrialIsOnTop)
+            {
+                // A beside-trial packet substitutes for main traffic. The trial lane has its
+                // own share-limited pacer; the main route also pays for the bytes it lent.
+                StreamLane? mainLane = MainLaneLocked();
+                if (mainLane is not null && !ReferenceEquals(mainLane, lane) && mainLane.Pacer.IsPrimed)
+                {
+                    double mainRate = EffectivePacingRateLocked(mainLane);
+                    if (!mainLane.Pacer.TryReserve(now, mainRate, wireReservation))
+                        throw new InvalidOperationException("send scheduler admitted a trial packet that main pacing rejected");
+                    if (wireReservation > wireBytes) mainLane.Pacer.Refund(wireReservation - wireBytes);
+                }
+            }
             lane.Congestion.OnSend(now, pn, wireBytes);
             lane.PacketsSent++;
             lane.WireBytesSent += wireBytes;
@@ -2918,7 +2969,7 @@ public sealed class StreamConnection
             outbox.Add(new OutgoingStreamPacket(lane.Id, bytes, lane.Send));
             if (!repair && !brief && !beside && decision.Class == StreamSendClass.Bulk)
             {
-                if (packetHasBulkFrame) _pathPolicy.OnBulkPacketSent(lane.Id, now);
+                if (packetHasBulkFrame) _pathPolicy.OnBulkPacketSent(lane.Id, now, wireBytes);
                 TryQueueCopiesLocked(lane, bytes, pn, now, outbox);
             }
         }

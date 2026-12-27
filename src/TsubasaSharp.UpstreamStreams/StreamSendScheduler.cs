@@ -64,6 +64,18 @@ public readonly record struct StreamPathView(
 
     /// <summary>Share of the lane's rate after accounting for a queue shared with the main path.</summary>
     public double YieldFraction { get; init; } = 1.0;
+
+    /// <summary>True after WIDEN selected this lane as the route currently being tried.</summary>
+    public bool IsTrialActive { get; init; }
+
+    /// <summary>True while paired beside/top interval measurements are running.</summary>
+    public bool IsTrialMeasuring { get; init; }
+
+    /// <summary>True while the trial's on-top half is sending above the main path's rate.</summary>
+    public bool TrialIsOnTop { get; init; }
+
+    /// <summary>Rate limit while the trial sends in place of the main path, or zero when uncapped.</summary>
+    public double TrialRateShareBytesPerSecond { get; init; }
 }
 
 /// <summary>Admission decision for the next packet, including any bounded urgent override.</summary>
@@ -140,6 +152,26 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
         List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> atRank = candidates.Where(item => item.Rank == rank).ToList();
         if (rank == ClassRank(StreamSendClass.Bulk) && anyRoles)
         {
+            // A trial plateau sends a bounded share in place of main traffic. Its lane
+            // has its own trial-rate token budget; the main pacer must also be able to
+            // pay for the packet because the trial is substituting for that path.
+            int mainIndex = -1;
+            for (int i = 0; i < paths.Count; i++)
+                if (paths[i].IsMainPath) { mainIndex = i; break; }
+            bool mainCanPay = true;
+            if (mainIndex >= 0)
+            {
+                StreamPathView mainView = paths[mainIndex];
+                mainCanPay = !mainView.PacingActive || mainView.PacingTokens >= required;
+                if (!mainCanPay)
+                {
+                    atRank.RemoveAll(item => !paths[item.Order].IsMainPath
+                        && paths[item.Order].IsTrialPath && paths[item.Order].IsTrialActive
+                        && !paths[item.Order].TrialIsOnTop);
+                    if (atRank.Count == 0)
+                        return new StreamSendDecision(StreamSendClass.None, -1, false, 0);
+                }
+            }
             List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> mainBulk = atRank
                 .Where(item => paths[item.Order].IsMainPath).ToList();
             if (mainBulk.Count > 0)
@@ -150,24 +182,37 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
                     // first, including a path that has not yet earned a helper role.
                     return atRank.OrderBy(item => item.Cost).ThenBy(item => item.Order).First().Decision;
                 }
+
+                if (mainCanPay)
+                {
+                    var besideTrial = atRank
+                        .Where(item => !paths[item.Order].IsMainPath
+                            && paths[item.Order].IsTrialPath && paths[item.Order].IsTrialActive
+                            && !paths[item.Order].TrialIsOnTop)
+                        .OrderBy(item => item.Cost).ThenBy(item => item.Order).FirstOrDefault();
+                    if (besideTrial.Decision.Class == StreamSendClass.Bulk) return besideTrial.Decision;
+                }
+
                 if (demand.PendingBulkBytes > 0)
                 {
                     // A helper takes from the tail of the main path's line even while the
                     // main window still has room, if it gets the next flit there sooner than
-                    // the main route finishes what waits. Without a backlog prediction the
-                    // incumbent keeps ordinary traffic and a helper only receives overflow.
+                    // the main route finishes what waits. An on-top trial interval behaves
+                    // like a helper for this comparison; a beside interval never does.
                     var main = mainBulk[0];
                     double mainDrain = EstimateCompletionMilliseconds(paths[main.Order], required)
                         + EstimateSerializationMilliseconds(paths[main.Order], demand.PendingBulkBytes);
                     var assistant = atRank
                         .Where(item => !paths[item.Order].IsMainPath
-                            && paths[item.Order].IsHelpingPath
+                            && (paths[item.Order].IsHelpingPath
+                                || (paths[item.Order].IsTrialPath && paths[item.Order].IsTrialMeasuring
+                                    && paths[item.Order].TrialIsOnTop))
                             && item.Cost < mainDrain)
                         .OrderBy(item => item.Cost).ThenBy(item => item.Order).FirstOrDefault();
                     if (assistant.Decision.Class == StreamSendClass.Bulk) return assistant.Decision;
                 }
-                // A trial does not displace an incumbent just by cost when it is not faster
-                // than the incumbent's remaining work.
+                // Without a spawned trial, a merely eligible secondary route still does not
+                // displace an incumbent just by cost; it can only take overflow.
                 atRank = mainBulk;
             }
         }
@@ -201,8 +246,12 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
 
     private static double EffectiveRate(StreamPathView path)
     {
+        double rate = Math.Max(0, path.PacingRateBytesPerSecond);
+        if (path.IsTrialPath && path.IsTrialActive && !path.TrialIsOnTop
+            && path.TrialRateShareBytesPerSecond > 0)
+            rate = Math.Min(rate, path.TrialRateShareBytesPerSecond);
         double yield = path.YieldFraction > 0 ? Math.Min(1.0, path.YieldFraction) : 1.0;
-        return Math.Max(0, path.PacingRateBytesPerSecond) * yield;
+        return rate * yield;
     }
 
     private StreamSendDecision DecidePath(StreamSendDemand demand, StreamPathView path, int required, bool anyRoles)

@@ -43,6 +43,18 @@ public sealed record StreamPathStatistics(
     /// <summary>True while the lane may receive a bounded trial as a secondary route.</summary>
     public bool IsTrialPath { get; init; }
 
+    /// <summary>True after WIDEN selected this lane as the route currently being tried.</summary>
+    public bool IsTrialActive { get; init; }
+
+    /// <summary>True while paired beside/top intervals are being measured for the trial.</summary>
+    public bool IsTrialMeasuring { get; init; }
+
+    /// <summary>True during a measured interval where the trial is sent above the main rate.</summary>
+    public bool TrialIsOnTop { get; init; }
+
+    /// <summary>Rate cap while the trial substitutes for the main route, or zero when uncapped.</summary>
+    public double TrialRateShareBytesPerSecond { get; init; }
+
     /// <summary>Pacing share after subtracting queue shared with the main route (1 means full rate).</summary>
     public double YieldFraction { get; init; } = 1.0;
 

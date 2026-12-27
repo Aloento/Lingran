@@ -110,6 +110,15 @@ public sealed class PacingShaper
         return true;
     }
 
+    /// <summary>
+    /// Adds pacing debt after a speculative trial failed. The debt is paid by later refills
+    /// before ordinary bulk sends spend tokens again.
+    /// </summary>
+    public void Repay(long bytes)
+    {
+        if (_primed && bytes > 0) _tokens -= bytes;
+    }
+
     /// <summary>Returns the unused part of a reservation when the built packet was shorter.</summary>
     public void Refund(int bytes)
     {
