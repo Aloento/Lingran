@@ -129,7 +129,7 @@ internal static class CommandLine
         writer.WriteLine("Latest transport sessions negotiate CapPq and Cap312. Proxy commands use the upstream stream layer;");
         writer.WriteLine("tun uses the latest raw-IP lanes and the unified serve command hosts raw-IP plus upstream streams by default.");
         writer.WriteLine("UDP listeners auto-detect plain latest packets, per-credential PSK obfuscation and QUIC Look, including named-peer keys.");
-        writer.WriteLine("Unified serve keeps fake-TCP plain; TLS-record Look over fake-TCP is available on the explicit relay fake-TCP front.");
+        writer.WriteLine("Fake-TCP listeners auto-detect plain signed carriers and TLS-record Look for every shared or named key; obfuscation stays UDP-only.");
     }
 
     public static void WriteRelay(TextWriter writer)

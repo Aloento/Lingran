@@ -1,9 +1,13 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Cli;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Crypto;
+using TsubasaSharp.DatagramCarrier;
+using TsubasaSharp.FakeTcp;
 using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Protocol.Tests;
@@ -90,5 +94,117 @@ public sealed partial class CliServerProductTests
                 name => name == environmentName ? password : null);
         });
         Assert.Contains("Look uses one look path", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnifiedFakeTcpListener_ServesPlainCarriersAndTlsLookWithNamedOrSharedKeys(bool named)
+    {
+        if (!FakeTcpCapabilities.Probe(AddressFamily.InterNetwork).Supported) return;
+        int port = GetUnusedUdpPort();
+        ServerConfigFile config = LatestTestConfig(
+            peers: named ? NamedPeerFixtures() : null,
+            password: named ? null : LatestTestPassword,
+            transport: "faketcp",
+            listenPort: port);
+        using var dir = new TempDir();
+        const string environmentName = "TSUBASA_TUN_FAKETCP_LOOK_PASSWORD";
+        string plainPassword = named ? BobPeerPassword : LatestTestPassword;
+        string lookPassword = named ? AlicePeerPassword : LatestTestPassword;
+        IPAddress plainV4 = IPAddress.Parse(named ? "10.111.222.9" : "10.111.222.1");
+        IPAddress plainV6 = IPAddress.Parse(named ? "fd74:7375:6261::9" : "fd74:7375:6261::1");
+        IPAddress lookV4 = IPAddress.Parse(named ? "10.111.222.5" : "10.111.222.3");
+        IPAddress gatewayV4 = IPAddress.Parse("10.111.222.2");
+        IPAddress gatewayV6 = IPAddress.Parse("fd74:7375:6261::2");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+        await using var gateway = new LatestLayer3Gateway(config.ListenEndpoint, config, credentials);
+        await gateway.StartAsync(timeout.Token);
+        Assert.Equal(port, gateway.LocalEndPoint.Port);
+        byte[] plainPsk = PasswordKeyDerivation.DerivePsk(plainPassword);
+        try
+        {
+            FakeTcpDatagramCarrier carrier = await FakeTcpDatagramCarrier.ConnectAsync(gateway.LocalEndPoint, plainPsk,
+                new FakeTcpDatagramCarrierOptions { DialTimeout = TimeSpan.FromSeconds(8) }, timeout.Token);
+            await using var plain = new UdpTransportClient(carrier, gateway.LocalEndPoint,
+                RawClientOptions(plainPsk, config, new InnerPrefix(plainV4, 32), new InnerPrefix(plainV6, 128)),
+                TransportCarrierKind.FakeTcp);
+            await plain.StartAsync(timeout.Token);
+
+            string profilePath = SaveLatestTunProfile(dir, port, environmentName);
+            var arguments = new List<string>
+            {
+                "--profile", profilePath, "--transport", "faketcp", "--ipv6", "off", "--look-name", "example.test",
+            };
+            if (named) arguments.AddRange(["--address", lookV4.ToString()]);
+            using TunPreparedOptions prepared = await TunCommand.PrepareAsync(
+                TunCommand.Parse(arguments.ToArray()), timeout.Token,
+                _ => throw new InvalidOperationException("a literal profile endpoint must not be resolved"),
+                name => name == environmentName ? lookPassword : null);
+            await using TunCarrierSession carried = await TunCarrierSession.ConnectAsync(prepared, timeout.Token);
+            Assert.Equal("faketcp", carried.Transport);
+            Assert.Equal("look-tls", carried.Front);
+            await WaitUntilCliAsync(() => gateway.ActiveSessionCount == 2, "plain and TLS Look fake-TCP sessions");
+
+            await AssertEchoRoundTripAsync(plain, plainV4, gatewayV4, "plain-faketcp-v4", timeout.Token);
+            await AssertEchoRoundTripAsync(plain, plainV6, gatewayV6, "plain-faketcp-v6", timeout.Token);
+            await AssertEchoRoundTripAsync(carried.Client, lookV4, gatewayV4, "tls-look-faketcp-v4", timeout.Token);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plainPsk);
+        }
+    }
+
+    [Fact]
+    public async Task ReplayCarrier_PreservesClassificationDatagramsAndClosedOrdering()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var inner = new ManualReplayInnerCarrier();
+        await using var replay = new ReplayDatagramCarrier(inner);
+        await replay.SendAsync(Encoding.UTF8.GetBytes("up"));
+        inner.Receive("one");
+        inner.Receive("two");
+        ReadOnlyMemory<byte> peek = await replay.PeekAsync(timeout.Token);
+        Assert.Equal("one", Encoding.UTF8.GetString(peek.Span));
+        var received = new List<string>();
+        var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        replay.DatagramReceived += datagram => received.Add(Encoding.UTF8.GetString(datagram.Span));
+        replay.Closed += error => closed.TrySetResult(error);
+        inner.Close();
+        Exception? terminal = await closed.Task.WaitAsync(timeout.Token);
+        Assert.Null(terminal);
+        Assert.Equal(new[] { "one", "two" }, received);
+        Assert.Equal("up", Encoding.UTF8.GetString(Assert.Single(inner.Sent)));
+    }
+
+    private sealed class ManualReplayInnerCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+    {
+        private bool _open = true;
+        public List<byte[]> Sent { get; } = new();
+        public string Name => "manual";
+        public bool IsOpen => _open;
+        public IPEndPoint LocalEndPoint => new(IPAddress.Loopback, 1);
+        public IPEndPoint? RemoteEndPoint => new(IPAddress.Loopback, 2);
+        public TransportCarrierKind Kind => TransportCarrierKind.Other;
+        public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+        public event Action<Exception?>? Closed;
+        public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
+        {
+            Sent.Add(wire.ToArray());
+            return ValueTask.CompletedTask;
+        }
+        public void Receive(string text) => DatagramReceived?.Invoke(Encoding.UTF8.GetBytes(text));
+        public void Close()
+        {
+            _open = false;
+            Closed?.Invoke(null);
+        }
+        public ValueTask DisposeAsync()
+        {
+            _open = false;
+            return ValueTask.CompletedTask;
+        }
     }
 }

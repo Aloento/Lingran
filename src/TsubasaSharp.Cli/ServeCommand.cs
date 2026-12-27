@@ -275,8 +275,8 @@ internal static class ServeCommand
         writer.WriteLine("(both on one numeric port with the same credential keyring).");
         writer.WriteLine("Every UDP listener auto-detects plain latest packets, PSK-obfuscated packets for each shared or named");
         writer.WriteLine("credential, and QUIC Look handshakes, including named-key selection inside one Look front.");
-        writer.WriteLine("Fake-TCP flows remain plain authenticated Transport carriers; TLS-record Look over fake-TCP stays on the");
-        writer.WriteLine("explicit relay front. Obfuscated and Look sessions reply with the authenticated wrapper they arrived in.");
+        writer.WriteLine("Every fake-TCP listener auto-detects plain signed Transport carriers and TLS-record Look handshakes for");
+        writer.WriteLine("every shared or named key. Obfuscated and Look sessions reply with the authenticated wrapper they arrived in.");
         writer.WriteLine("It forwards allowed IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
         writer.WriteLine("requests, and routes replies to the client and declared source address that sent the request.");
         writer.WriteLine("");

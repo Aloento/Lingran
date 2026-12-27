@@ -115,6 +115,17 @@ internal static class TlsLookCarrierAcceptor
         ReadOnlyMemory<byte> psk, TlsLookSegmentAcceptor acceptor, ulong offeredCapabilities, CancellationToken ct,
         Action<uint, bool>? onSessionAdopted = null)
     {
+        byte[] key = psk.ToArray();
+        try { await AcceptAsync(carrier, remote, server, new[] { key }, acceptor, offeredCapabilities, ct, onSessionAdopted).ConfigureAwait(false); }
+        finally { CryptographicOperations.ZeroMemory(key); }
+    }
+
+    /// <summary>Accepts one TLS-record look handshake using the key selected by the multi-key Look server.</summary>
+    public static async Task AcceptAsync(ITransportDatagramCarrier carrier, IPEndPoint remote, UdpTransportServer server,
+        IReadOnlyList<byte[]> psks, TlsLookSegmentAcceptor acceptor, ulong offeredCapabilities, CancellationToken ct,
+        Action<uint, bool>? onSessionAdopted = null)
+    {
+        ArgumentNullException.ThrowIfNull(psks);
         var datagrams = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
         {
             SingleReader = true,
@@ -144,6 +155,8 @@ internal static class TlsLookCarrierAcceptor
                 }
             }
 
+            if (offer.KeyIndex < 0 || offer.KeyIndex >= psks.Count) return;
+            ReadOnlyMemory<byte> psk = psks[offer.KeyIndex];
             if (offer.Path is null && offer.NegotiatedSession is { } negotiated)
             {
                 var shaped = new TlsRecordLookCarrier(carrier, new TlsLookRecordShaper(psk.Span, shortHeaders: true), TransportCarrierKind.FakeTcp, start: false);
