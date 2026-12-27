@@ -5,7 +5,7 @@ namespace TsubasaSharp.Protocol.Tests;
 
 public sealed class CapabilityGuardTests
 {
-    private const ulong RecognitionOnlyOrUnimplemented =
+    private const ulong OptInOrUnimplemented =
         ProtocolV2.CapCarry | ProtocolV2.CapHops;
 
     [Fact]
@@ -32,21 +32,22 @@ public sealed class CapabilityGuardTests
     [Fact]
     public void GivenUpBits_AreDisjointFromImplementedAndUnimplemented()
     {
-        Assert.Equal(0UL, ProtocolV2.GivenUpCapabilities & ProtocolV2.LookImplementedCapabilities);
+        Assert.Equal(0UL, ProtocolV2.GivenUpCapabilities & (ProtocolV2.LookImplementedCapabilities | ProtocolV2.MiddleImplementedCapabilities));
         Assert.Equal(0UL, ProtocolV2.GivenUpCapabilities & ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(0UL, ProtocolV2.LookImplementedCapabilities & ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(0UL, (ProtocolV2.LookImplementedCapabilities | ProtocolV2.MiddleImplementedCapabilities) & ProtocolV2.UnimplementedUpstreamCapabilities);
         Assert.Equal(ProtocolV2.UpstreamDefinedCapabilities,
-            ProtocolV2.GivenUpCapabilities | ProtocolV2.LookImplementedCapabilities | ProtocolV2.UnimplementedUpstreamCapabilities);
+            ProtocolV2.GivenUpCapabilities | ProtocolV2.LookImplementedCapabilities | ProtocolV2.MiddleImplementedCapabilities | ProtocolV2.UnimplementedUpstreamCapabilities);
         Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312,
             ProtocolV2.UpstreamImplementedCapabilities);
-        Assert.Equal(0x60UL, ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.CapCarry | ProtocolV2.CapHops,
-            ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(ProtocolV2.CapCarry, ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(0x81D9UL, ProtocolV2.MiddleImplementedCapabilities);
+        Assert.Equal(ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.CapHops);
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities);
         Assert.Equal(0x9199UL, ProtocolV2.LookImplementedCapabilities);
         Assert.Equal(ProtocolV2.CapBack, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapBack);
         Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream, ProtocolV2.BaselineCapabilities);
         Assert.NotEqual(ProtocolV2.UpstreamImplementedCapabilities, ProtocolV2.BaselineCapabilities);
-        Assert.Equal(0UL, ProtocolV2.BaselineCapabilities & RecognitionOnlyOrUnimplemented);
+        Assert.Equal(0UL, ProtocolV2.BaselineCapabilities & OptInOrUnimplemented);
     }
 
     [Fact]
@@ -73,7 +74,7 @@ public sealed class CapabilityGuardTests
     }
 
     [Fact]
-    public void Defaults_DoNotAdvertiseRecognitionOnlyOrUnimplementedBits()
+    public void Defaults_DoNotAdvertiseOptInOrUnimplementedBits()
     {
         ulong defaultsChecked = 0;
         foreach (FieldInfo field in typeof(ProtocolV2).GetFields(BindingFlags.Public | BindingFlags.Static))
@@ -82,11 +83,11 @@ public sealed class CapabilityGuardTests
             if (!field.Name.Contains("Default", StringComparison.Ordinal) &&
                 !field.Name.StartsWith("Baseline", StringComparison.Ordinal)) continue;
             ulong value = (ulong)field.GetRawConstantValue()!;
-            Assert.Equal(0UL, value & RecognitionOnlyOrUnimplemented);
+            Assert.Equal(0UL, value & OptInOrUnimplemented);
             defaultsChecked++;
         }
         Assert.True(defaultsChecked >= 1, "expected BaselineCapabilities to be covered");
-        // Cap312, Cap310 and datagram-on-streams are implemented; CapBack is look-only and CapCarry/Hops remain off.
+        // Cap312, Cap310 and datagram-on-streams are implemented; CapBack is look-only; CapHops is opt-in middle only; CapCarry remains off.
         Assert.Equal(ProtocolV2.Cap312, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap312);
         Assert.Equal(ProtocolV2.Cap310, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.Cap310);
         Assert.Equal(ProtocolV2.CapDatagram, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapDatagram);
@@ -94,6 +95,7 @@ public sealed class CapabilityGuardTests
         Assert.Equal(ProtocolV2.CapBack, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapBack);
         Assert.Equal(0UL, ProtocolV2.LookImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
+        Assert.Equal(ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
     }
 
     [Fact]
@@ -105,9 +107,9 @@ public sealed class CapabilityGuardTests
         using var b = Session.CreateFromKeys(1, false, 2, ProtocolV2.BaselineCapabilities, ProtocolV2.BaselineCapabilities, c2s, s2c);
         Assert.False(a.UsesShortHeaders);
         Assert.False(b.UsesShortHeaders);
-        Assert.Equal(0UL, a.NegotiatedCapabilities & RecognitionOnlyOrUnimplemented);
+        Assert.Equal(0UL, a.NegotiatedCapabilities & OptInOrUnimplemented);
         Assert.Equal(0UL, a.LocalCapabilities & (ProtocolV2.Cap310 | ProtocolV2.CapBack | ProtocolV2.Cap312));
-        Assert.Equal(0UL, a.PeerCapabilities & RecognitionOnlyOrUnimplemented);
+        Assert.Equal(0UL, a.PeerCapabilities & OptInOrUnimplemented);
         Assert.Equal(ProtocolConstants.DataHeaderSize, a.HeaderSize);
         Assert.Equal(ProtocolConstants.DataOverhead, a.Overhead);
     }

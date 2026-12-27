@@ -64,5 +64,6 @@ public sealed class CommandLinePostQuantumTests
         // proxy commands expose the remaining auto/require policy choice.
         Assert.Contains("--pq auto|require", text);
         Assert.Contains("--pq MODE", text);
+        Assert.DoesNotContain("--pq off", text);
     }
 }

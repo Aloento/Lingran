@@ -8,6 +8,7 @@ using TsubasaSharp.FakeTcp;
 using TsubasaSharp.L3Vpn;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Protocol;
+using TsubasaSharp.RelayPaths;
 using TsubasaSharp.Streams;
 using TsubasaSharp.Transport;
 using TsubasaSharp.UpstreamStreams;
@@ -32,6 +33,10 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private readonly byte[]? _psk;
     private readonly ulong _lookNegotiatedCapabilities;
     private readonly bool _lookRests;
+    private readonly RelayHopTracker _hopTracker = new();
+    private readonly RelayHopSampler _hopSampler = new();
+    private readonly SemaphoreSlim _hopQueryGate = new(1, 1);
+    private TaskCompletionSource<IReadOnlyList<HopStatus>>? _hopQuery;
     private readonly SemaphoreSlim _restGate = new(1, 1);
     private long _lastActivityTimestamp;
     private int _activeApplications;
@@ -48,13 +53,14 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private bool _autoStartedOnFakeTcp;
 
     internal static ulong RequiredCapabilities(RelayStreamClientOptions options, CarrierKind carrier) =>
-        ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312;
+        ProtocolV2.Cap312 | (options.RequireStreamLane ? ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 : 0UL);
 
     internal static ulong OfferedCapabilities(RelayStreamClientOptions options, CarrierKind carrier, bool autoSelection = false) =>
-        PublicStreamCapabilities;
+        PublicStreamCapabilities | (options.EnableHopMetrics ? ProtocolV2.CapHops : 0);
 
     internal static ulong LookOfferedCapabilities(RelayStreamClientOptions options) =>
-        options is { LookRests: true, LookName: not null } ? ProtocolV2.LookImplementedCapabilities : PublicStreamCapabilities;
+        (options is { LookRests: true, LookName: not null } ? ProtocolV2.LookImplementedCapabilities : PublicStreamCapabilities) |
+        (options.EnableHopMetrics ? ProtocolV2.CapHops : 0);
 
     internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider,
         RelayStreamClientOptions? options = null, ReadOnlyMemory<byte> psk = default, ulong lookNegotiatedCapabilities = 0)
@@ -76,6 +82,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
             PathProvider = GetStreamPaths,
         }, packet => SendStreamPacket(packet, 0));
         _transport.StreamPacketReceived += OnStreamPacketReceived;
+        _transport.FieldsReceived += OnFieldsReceived;
+        _transport.DatagramReceived += datagram => RawIpDatagramReceived?.Invoke(datagram);
         _transport.PathClosed += OnPathClosed;
     }
 
@@ -89,7 +97,14 @@ public sealed class RelayStreamClient : IAsyncDisposable
     public bool SupportsCap312 => (NegotiatedCapabilities & ProtocolV2.Cap312) == ProtocolV2.Cap312;
 
     /// <summary>True when both ends negotiated CapDatagram; UDP stream targets require it.</summary>
+    public bool SupportsCapStream => (NegotiatedCapabilities & ProtocolV2.CapStream) == ProtocolV2.CapStream;
     public bool SupportsCapDatagram => (NegotiatedCapabilities & ProtocolV2.CapDatagram) == ProtocolV2.CapDatagram;
+
+    /// <summary>True when this client explicitly requested relay hop reports and the upstream responder announced latest CapHops. Upstream treats CapHops as responder-announced, so it need not appear in the intersection of offered bits.</summary>
+    public bool SupportsCapHops => _options?.EnableHopMetrics == true && _transport.SupportsCapHops;
+
+    /// <summary>Own measured hop 0 and the latest relay-relative hops, each shifted outward by one relay.</summary>
+    public IReadOnlyList<HopStatus> HopStatuses => _hopTracker.Snapshot();
 
     /// <summary>True when a look handshake negotiated CapBack and this client enables resting; next application work resumes the same session.</summary>
     public bool SupportsCapBack => _lookRests && (NegotiatedCapabilities & ProtocolV2.CapBack) == ProtocolV2.CapBack;
@@ -174,6 +189,16 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>Raised once when the client ends, with the terminal fault or null for clean disposal.</summary>
     public event Action<Exception?>? Faulted;
 
+    /// <summary>Raw IPv4/IPv6 datagrams delivered by the upstream transport; used by a relay middle forwarding a raw-IP downstream session.</summary>
+    public event Action<RawIpDatagram>? RawIpDatagramReceived;
+
+    /// <summary>Sends one complete raw IPv4/IPv6 datagram over the upstream transport (for relay middle forwarding).</summary>
+    public Task SendRawIpDatagramAsync(ReadOnlyMemory<byte> rawIp, CancellationToken ct = default)
+    {
+        ThrowIfUnavailable();
+        return _transport.SendAsync(rawIp, ct);
+    }
+
     /// <summary>Connects to a latest relay and installs the public upstream stream lane.</summary>
     /// <remarks><see cref="CarrierSelectionMode.Auto"/> starts on UDP and, where the raw fake-TCP probe succeeds, adds a second plain fake-TCP carrier for measured fallback. Auto look/obfs sessions remain UDP-only to preserve their wrappers. <see cref="CarrierSelectionMode.FakeTcp"/> without look uses plain fake-TCP as path 0 and rejects obfs. With <see cref="RelayStreamClientOptions.LookName"/> it runs the TLS-record look instead. Retired private Layer 3 options are rejected.</remarks>
     public static async ValueTask<RelayStreamClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs = null, RelayStreamClientOptions? options = null, CancellationToken ct = default)
@@ -201,6 +226,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
             StreamLaneEnabled = true,
             StreamDatagramEnabled = true,
             StreamCap310Enabled = true,
+            CapHopsEnabled = options.EnableHopMetrics,
             FecEnabled = false,
             ReorderEnabled = false,
             ConnectTimeout = connectTimeout,
@@ -420,7 +446,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
     {
         await _transport.StartAsync(ct).ConfigureAwait(false);
         ulong negotiated = _transport.NegotiatedCapabilities;
-        ulong required = ProtocolV2.CapPq | PublicStreamCapabilities;
+        bool requireStreams = _options?.RequireStreamLane ?? true;
+        ulong required = ProtocolV2.CapPq | ProtocolV2.Cap312 |
+            (requireStreams ? ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 : 0UL);
         if ((negotiated & required) != required)
         {
             string missing = (negotiated & ProtocolV2.Cap312) == 0 ? "Cap312 short wire capability"
@@ -432,6 +460,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         }
         NegotiatedCapabilities = _lookNegotiatedCapabilities != 0 ? _lookNegotiatedCapabilities : negotiated;
         SessionId = _transport.SessionId;
+        RefreshOwnHop();
         _lastActivityTimestamp = _timeProvider.GetTimestamp();
         lock (_stateGate)
         {
@@ -618,6 +647,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         StreamLaneEnabled = true,
         StreamDatagramEnabled = true,
         StreamCap310Enabled = true,
+        CapHopsEnabled = _options?.EnableHopMetrics == true,
         FecEnabled = false,
         ReorderEnabled = false,
     };
@@ -669,6 +699,67 @@ public sealed class RelayStreamClient : IAsyncDisposable
         catch (Exception ex) { SignalFault(ex); }
     }
 
+    private void OnFieldsReceived(TransportFields packet)
+    {
+        if (!SupportsCapHops) return;
+        bool updated = false;
+        foreach (TransportField field in packet.Fields)
+        {
+            if (field.Tag != RelayHopFields.Hops) continue;
+            _hopTracker.ReplacePeerReply(field.Value);
+            updated = true;
+        }
+        if (updated) _hopQuery?.TrySetResult(_hopTracker.Snapshot());
+    }
+
+    private void RefreshOwnHop()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_transport.IsEstablished) return;
+        _hopTracker.SetOwn(_hopSampler.Sample(_transport.PathStatistics, _timeProvider.GetUtcNow().UtcDateTime));
+    }
+
+    /// <summary>Asks a CapHops relay for its relative hop picture. The reply arrives asynchronously and updates HopStatuses.</summary>
+    public async ValueTask RequestHopsAsync(CancellationToken ct = default)
+    {
+        if (!SupportsCapHops || !_transport.IsEstablished || _transport.IsResting) return;
+        await _transport.SendFieldsAsync(RelayHopFields.RequestTransportFields(), 0, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Asks for a fresh hop picture and waits for the peer's authenticated Hops reply, or returns local state for a peer without CapHops.</summary>
+    public async ValueTask<IReadOnlyList<HopStatus>> QueryHopsAsync(CancellationToken ct)
+    {
+        if (!SupportsCapHops || !_transport.IsEstablished || _transport.IsResting) return HopStatuses;
+        await _hopQueryGate.WaitAsync(ct).ConfigureAwait(false);
+        var waiter = new TaskCompletionSource<IReadOnlyList<HopStatus>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            _hopQuery = waiter;
+            await _transport.SendFieldsAsync(RelayHopFields.RequestTransportFields(), 0, ct).ConfigureAwait(false);
+            return await waiter.Task.WaitAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (ReferenceEquals(_hopQuery, waiter)) _hopQuery = null;
+            _hopQueryGate.Release();
+        }
+    }
+
+    private void AskHops()
+    {
+        if (!SupportsCapHops || !_transport.IsEstablished || _transport.IsResting) return;
+        try
+        {
+            Task send = _transport.SendFieldsAsync(RelayHopFields.RequestTransportFields(), 0, _tickCancellation.Token);
+            if (!send.IsCompletedSuccessfully) _ = ObserveHopsSendAsync(send);
+        }
+        catch { }
+    }
+
+    private async Task ObserveHopsSendAsync(Task send)
+    {
+        try { await send.ConfigureAwait(false); } catch { }
+    }
+
     private void OnPathClosed(byte path, Exception? error)
     {
         if (error is null || Volatile.Read(ref _disposed) != 0) return;
@@ -687,6 +778,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
                     throw new TimeoutException($"relay look session {SessionId:x8} expired while resting.");
                 if (_transport.IsResting) continue;
                 if (!_transport.IsEstablished) break;
+                RefreshOwnHop();
                 _streams.Tick();
                 await TryRestAsync().ConfigureAwait(false);
             }
@@ -762,6 +854,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
         try
         {
             await EnsureAwakeCoreLockedAsync(ct).ConfigureAwait(false);
+            if (!SupportsCapStream)
+                throw new InvalidOperationException($"relay did not negotiate the CapStream upstream stream capability (negotiated=0x{NegotiatedCapabilities:x})");
             try
             {
                 StreamChannel channel = _streams.Open(FormatUpstreamAddress(host, port));

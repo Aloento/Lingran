@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false);
 
 internal static class CommandLine
 {
@@ -84,7 +84,9 @@ internal static class CommandLine
         writer.WriteLine("Relay/socks5 provide local proxy servers on the latest authenticated UDP or fake-TCP transport and negotiate");
         writer.WriteLine("public upstream capabilities only: CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN)");
         writer.WriteLine("and Cap312 0x8000. Cap310 bits 7 and 8 are offered together. Ordinary sessions never advertise the private");
-        writer.WriteLine("multiplexing, CapCarry or CapHops bits. A QUIC or TLS-record look session also offers CapBack 0x1000 by default:");
+        writer.WriteLine("multiplexing, CapCarry or CapHops bits. A relay started with --next is a middle and offers CapHops 0x40 so");
+        writer.WriteLine("socks5/http clients started with --hops can request measured current-hop and shifted onward-hop reports. --hops is");
+        writer.WriteLine("not an exit/server flag; CapCarry remains unimplemented. A QUIC or TLS-record look session also offers CapBack 0x1000 by default:");
         writer.WriteLine("after 29 seconds without application activity it rests, and the next stream or UDP flow resumes the same session");
         writer.WriteLine("with a fresh Back look flow. Plain and obfuscated sessions do not rest. Streams use the upstream Tsubasa stream layer and are opened as TCP");
         writer.WriteLine("connections or, for udp: targets, as datagram streams. socks5 binds one mixed no-auth port by default for");
@@ -104,6 +106,9 @@ internal static class CommandLine
         writer.WriteLine("  --system-proxy         (socks5 mixed and http) Apply this machine's manual system proxy to the bound listener once the listener and relay session are up; restore the original settings when the session exits.");
         writer.WriteLine("  --system-proxy-data-dir DIR  With --system-proxy: directory holding the restore ledger (default: the shared app-data directory).");
         writer.WriteLine("  --paths N              relay/socks5 clients: open N ordinary paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP; an automatic plain session's measured fake-TCP shadow carrier is additional.");
+        writer.WriteLine("  --hops                 (socks5 and http) Offer CapHops and ask a relay middle for measured hop reports; exit relays never offer it.");
+        writer.WriteLine("  --next HOST:PORT       (relay) Act as a middle toward this next hop, offering CapHops and forwarding streams, UDP targets and raw IP.");
+        writer.WriteLine("  --up-password PW       (relay --next) Password for the onward session; defaults to --password when omitted.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5 and http: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    With --obfs: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
@@ -128,15 +133,18 @@ internal static class CommandLine
 
     public static void WriteRelay(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
+        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]] [--next HOST:PORT [--up-password PW]]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
         writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
-        writer.WriteLine("No private TSMS, CapCarry or CapHops bits are advertised. QUIC and TLS-record look sessions additionally negotiate");
+        writer.WriteLine("No private TSMS bits are advertised. Ordinary exit relays do not offer CapCarry or CapHops. With --next this relay is");
+        writer.WriteLine("a middle: it offers CapHops (0x40), opens one onward session to the next hop, forwards reliable streams, udp: streams and raw");
+        writer.WriteLine("IP payloads, and answers authenticated WantHops fields with its measured onward hop plus the next hop's shifted reports.");
+        writer.WriteLine("QUIC and TLS-record look sessions additionally negotiate");
         writer.WriteLine("CapBack 0x1000 and rest after 29 seconds without application activity; a fresh Back look flow resumes the same resting");
         writer.WriteLine("session. Plain and obfuscated sessions never advertise CapBack. Each accepted upstream stream is opened as a");
         writer.WriteLine("TCP connection to host:port or a UDP target for udp:host:port; datagram streams carry the UDP payloads.");
-        writer.WriteLine("Domain names are resolved on this relay. No outer FEC or reorder. With --pq off CapPq is not advertised.");
+        writer.WriteLine("Domain names are resolved on this relay. No outer FEC or reorder; CapPq is mandatory for latest sessions.");
         writer.WriteLine("A UDP relay auto-detects plain upstream packets, the PSK obfuscation prefix and QUIC look per client.");
         writer.WriteLine("With --look quic --look-site HOST:PORT the UDP relay answers the QUIC look handshake, shapes data as");
         writer.WriteLine("QUIC 1-RTT short headers and carries unrecognized UDP datagrams to the look site (site fallback is UDP only).");
@@ -177,7 +185,7 @@ internal static class CommandLine
         writer.WriteLine("With --look quic and --look-name NAME the session uses the look handshake: QUIC look over UDP, or");
         writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto look stays on UDP). Look replaces");
         writer.WriteLine("obfuscation and cannot be combined with --obfs. A profile with lookName enables look implicitly.");
-        writer.WriteLine("Look always negotiates CapPq (hybrid), so --pq off is refused with --look; auto and require work.");
+        writer.WriteLine("Look always negotiates CapPq (hybrid), and every latest session requires it; --pq auto and require are accepted.");
         writer.WriteLine("Look negotiates CapBack 0x1000 and rests after 29 seconds without open relays or UDP flows. Opening the next");
         writer.WriteLine("stream or flow uses a fresh Back look handshake to resume the same session, keys, counters and paths.");
         writer.WriteLine("");
@@ -210,7 +218,7 @@ internal static class CommandLine
         writer.WriteLine("With --system-proxy, a leftover restore ledger is recovered before the session applies its own endpoint; control ready is emitted after the system proxy is applied;");
         writer.WriteLine("restoring the original settings happens before the listener and relay session are disposed. Without");
         writer.WriteLine("--system-proxy, no operating-system proxy setting is read or changed.");
-        writer.WriteLine("  --pq MODE              off, auto (default) or require: control CapPq advertisement and the ML-KEM-768 exchange.");
+        writer.WriteLine("  --pq MODE              auto (default) or require: latest sessions always require CapPq with the ML-KEM-768 exchange.");
         writer.WriteLine("");
         writer.WriteLine("Precedence: explicit CLI flags override values derived from --profile. --server overrides the");
         writer.WriteLine("profile endpoint, --listen overrides the default bind address, --password PW overrides the profile's");
@@ -313,6 +321,9 @@ internal static class CommandLine
         LookFirstFlightShape? lookShape = null;
         string? proxyUsername = null;
         string? proxyPassphrase = null;
+        IPEndPoint? nextHop = null;
+        string? upstreamPassword = null;
+        bool enableHopMetrics = false;
 
         static int ParseInteger(string text, string option, int min, int max)
         {
@@ -403,6 +414,16 @@ internal static class CommandLine
                 case "--look-site" when command == "relay":
                     lookSite = ParseEndpoint(TakeValue(), "--look-site");
                     break;
+                case "--next" when command == "relay":
+                    nextHop = ParseEndpoint(TakeValue(), "--next");
+                    break;
+                case "--next":
+                    throw new CommandLineException("--next is only supported by the relay command (middle mode)");
+                case "--up-password" when command == "relay":
+                    upstreamPassword = TakeValue();
+                    break;
+                case "--up-password":
+                    throw new CommandLineException("--up-password is only supported by the relay command with --next");
                 case "--look-site":
                     throw new CommandLineException("--look-site is only supported by the relay command");
                 case "--look-shape" when command == "relay":
@@ -470,6 +491,11 @@ internal static class CommandLine
                     if (!isClient && !isLocalProxy) throw new CommandLineException("--paths is only supported by client transports");
                     paths = ParseInteger(TakeValue(), "--paths", 1, ProtocolConstants.MaxPaths);
                     break;
+                case "--hops" when command is "socks5" or "http":
+                    enableHopMetrics = true;
+                    break;
+                case "--hops":
+                    throw new CommandLineException("--hops is only supported by socks5 and http clients (relay --next is automatically a middle)");
                 case "--carry" when isTunnel:
                     if (!isClient) throw new CommandLineException("--carry is only supported by the client");
                     carry = ParseInteger(TakeValue(), "--carry", 0, ProtocolConstants.MaxPaths);
@@ -587,6 +613,8 @@ internal static class CommandLine
             : null;
         CarrierSelectionMode effectiveCarrier = carrier ?? profile?.Carrier ?? CarrierSelectionMode.Auto;
 
+        if (upstreamPassword is not null && nextHop is null)
+            throw new CommandLineException("--up-password requires --next");
         if (look is null && (lookName is not null || lookSite is not null || lookShapePath is not null))
             throw new CommandLineException("--look-name, --look-site and --look-shape require --look quic");
         if (lookName is not null && !ClientProfile.IsValidLookName(lookName))
@@ -651,7 +679,10 @@ internal static class CommandLine
             lookShape,
             effectiveProtocol,
             proxyUsername,
-            proxyPassphrase);
+            proxyPassphrase,
+            nextHop,
+            upstreamPassword,
+            enableHopMetrics);
     }
 
     private static PostQuantumPolicy ParsePostQuantum(string text) => text.ToLowerInvariant() switch

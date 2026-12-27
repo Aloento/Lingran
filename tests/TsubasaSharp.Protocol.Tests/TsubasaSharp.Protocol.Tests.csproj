@@ -13,6 +13,7 @@
     <ProjectReference Include="../../src/TsubasaSharp.Protocol/TsubasaSharp.Protocol.csproj" />
     <ProjectReference Include="../../src/TsubasaSharp.Crypto/TsubasaSharp.Crypto.csproj" />
     <ProjectReference Include="../../src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.RelayPaths/TsubasaSharp.RelayPaths.csproj" />
     <Content Include="Vectors/**/*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../TsubasaSharp.Crypto.Tests/Vectors/session-key-schedule.json" Link="Vectors/session-key-schedule.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

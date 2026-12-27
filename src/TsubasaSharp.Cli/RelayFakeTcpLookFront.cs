@@ -153,7 +153,7 @@ internal static class TlsLookCarrierAcceptor
                 try
                 {
                     var session = new TransportNegotiatedSession(negotiated.SessionId, isClient: false,
-                        negotiated.NegotiatedCapabilities & ProtocolV2.UpstreamImplementedCapabilities,
+                        negotiated.NegotiatedCapabilities & (ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops),
                         negotiated.ClientToServerKey, negotiated.ServerToClientKey);
                     await server.AdoptSessionAsync(session, psk, shaped, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
                     adopted = true;

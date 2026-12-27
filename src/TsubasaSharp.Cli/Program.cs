@@ -322,11 +322,17 @@ internal static class Program
             Console.CancelKeyPress += handler;
             CliLog.Info(options.Command, "deriving password key (Argon2id)...");
             byte[] psk = PasswordKeyDerivation.DerivePsk(options.Password);
+            byte[]? upstreamPsk = null;
             try
             {
                 using ObfsCodec? obfs = options.Obfs is { } obfsStyle ? new ObfsCodec(psk, obfsStyle) : null;
                 if (options.Command is "socks5" or "http")
-                    return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.Target!, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths);
+                    return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.Target!, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths, enableHopMetrics: options.EnableHopMetrics);
+                if (options.NextHop is not null)
+                {
+                    upstreamPsk = options.UpstreamPassword is null ? psk : PasswordKeyDerivation.DerivePsk(options.UpstreamPassword);
+                    return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, nextHop: options.NextHop, upstreamPsk: upstreamPsk);
+                }
                 return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape);
             }
             catch (CliOperationException ex)
@@ -335,6 +341,7 @@ internal static class Program
             }
             finally
             {
+                if (upstreamPsk is not null && !ReferenceEquals(upstreamPsk, psk)) CryptographicOperations.ZeroMemory(upstreamPsk);
                 CryptographicOperations.ZeroMemory(psk);
                 Console.CancelKeyPress -= handler;
             }

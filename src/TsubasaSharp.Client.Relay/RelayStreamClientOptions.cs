@@ -106,4 +106,20 @@ public sealed class RelayStreamClientOptions
     /// is additional to this count.
     /// </summary>
     public int Paths { get; init; } = 1;
+
+    /// <summary>
+    /// Request and accept authenticated latest Hops reports so <see cref="RelayStreamClient.HopStatuses"/>
+    /// can describe this hop and chain links beyond it. Defaults to false for ordinary proxy and exit sessions;
+    /// a relay middle enables it on its upstream client, and socks5/http --hops enables it for the first relay.
+    /// Upstream CapHops is responder-announced: the peer must announce it, but the negotiation intersection may omit it.
+    /// </summary>
+    public bool EnableHopMetrics { get; init; }
+
+    /// <summary>
+    /// Require CapStream, CapDatagram and Cap310 on the peer. Defaults to true for ordinary relay proxy clients.
+    /// A relay middle may set false to use a raw-IP-only next hop (for example a pinned upstream middle, which
+    /// strips stream capabilities); raw-IP forwarding still works, while OpenStreamAsync/OpenUdpAsync fail
+    /// explicitly because the negotiated session lacks those stream capabilities.
+    /// </summary>
+    public bool RequireStreamLane { get; init; } = true;
 }

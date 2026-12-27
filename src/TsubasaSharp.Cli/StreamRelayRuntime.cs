@@ -44,7 +44,7 @@ internal static class StreamRelayRuntime
     private static readonly TimeSpan HealthProbeInterval = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1)
+    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false)
     {
         string scope = string.IsNullOrEmpty(commandName) ? "socks5" : commandName;
         if (protocol == ProxyProtocolMode.Socks5Only && systemProxy)
@@ -74,7 +74,7 @@ internal static class StreamRelayRuntime
             CliLog.Info(scope, $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
             try
             {
-                client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName, Paths = paths }, ct).ConfigureAwait(false);
+                client = await RelayStreamClient.ConnectAsync(server, psk, obfs, new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName, Paths = paths, EnableHopMetrics = enableHopMetrics }, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is PlatformNotSupportedException or NotSupportedException)
             {
@@ -380,8 +380,16 @@ internal static class StreamRelayRuntime
 
 
     /// <summary>Runs the latest-only UDP relay with public upstream stream targets and datagram targets.</summary>
-    public static async Task<int> RunRelayAsync(IPEndPoint listen, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, CarrierSelectionMode transport = CarrierSelectionMode.Auto, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, L3VpnGateway? vpnGateway = null, TimeSpan? postQuantumExchangeTimeout = null, Action<uint>? onSessionClosed = null, int maxPeers = DefaultMaxPeers, PeerTaskTracker? taskTracker = null, RelayDatagramServerOptions? relayDatagramOptions = null, RelayL3DatagramSessionHandler? l3DatagramHandler = null, TunnelDatagramRailOptions? l3DatagramRailOptions = null, Action? onReady = null)
+    public static async Task<int> RunRelayAsync(IPEndPoint listen, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, CarrierSelectionMode transport = CarrierSelectionMode.Auto, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, L3VpnGateway? vpnGateway = null, TimeSpan? postQuantumExchangeTimeout = null, Action<uint>? onSessionClosed = null, int maxPeers = DefaultMaxPeers, PeerTaskTracker? taskTracker = null, RelayDatagramServerOptions? relayDatagramOptions = null, RelayL3DatagramSessionHandler? l3DatagramHandler = null, TunnelDatagramRailOptions? l3DatagramRailOptions = null, Action? onReady = null, IPEndPoint? nextHop = null, ReadOnlyMemory<byte> upstreamPsk = default)
     {
+        RelayMiddleOptions? middle = null;
+        if (nextHop is not null)
+        {
+            if (upstreamPsk.IsEmpty) upstreamPsk = psk;
+            if (upstreamPsk.Length != 32) throw new ArgumentException("middle upstream PSK must be exactly 32 bytes", nameof(upstreamPsk));
+            middle = new RelayMiddleOptions(nextHop, upstreamPsk.ToArray());
+        }
+        else if (!upstreamPsk.IsEmpty) throw new ArgumentException("an upstream PSK requires a middle next hop", nameof(upstreamPsk));
         if (maxPeers < 1) throw new ArgumentOutOfRangeException(nameof(maxPeers));
         if (postQuantumExchangeTimeout is { } timeout && timeout != Timeout.InfiniteTimeSpan && timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(postQuantumExchangeTimeout), "post-quantum exchange timeout must be positive or infinite");
@@ -392,12 +400,13 @@ internal static class StreamRelayRuntime
         if (relayDatagramOptions is not null) throw new NotSupportedException("Private relay datagrams are retired; use public upstream udp: streams.");
         if (postQuantum == PostQuantumPolicy.Disabled) throw new NotSupportedException("Latest relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
         var host = new RelayTransportHost(listen, psk, maxPeers, taskTracker, onSessionClosed, obfs, lookSite, lookShape,
-            carrier: transport);
+            carrier: transport, middle: middle);
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
             await host.StartAsync(link.Token).ConfigureAwait(false);
-            CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers={host.CarrierSummary} carrier-mode={CarrierText(transport)} capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream");
+            string middleText = middle is null ? string.Empty : $" middle-next={middle.NextHop} capabilities=0x{(RelayTransportHost.PublicCapabilities | ProtocolV2.CapHops):x}";
+            CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers={host.CarrierSummary} carrier-mode={CarrierText(transport)} capabilities=0x{RelayTransportHost.PublicCapabilities:x}{middleText} streams=upstream udp=stream");
             onReady?.Invoke();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, link.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (link.IsCancellationRequested) { }

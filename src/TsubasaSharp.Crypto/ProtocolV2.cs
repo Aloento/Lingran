@@ -25,15 +25,18 @@ public static class ProtocolV2
     public const ulong UpstreamDefinedCapabilities =
         CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312;
 
-    /// <summary>Upstream capability positions implemented end-to-end by the plain latest Transport and offered by ordinary relay sessions. CapBack is only added for look sessions with relay-owned resting, so it is not in this ordinary mask. CapCarry and CapHops remain recognition-only.</summary>
+    /// <summary>Upstream capability positions implemented end-to-end by the plain latest Transport and offered by ordinary relay, socks5/http and exit sessions. CapBack is only added for look sessions with relay-owned resting; CapHops is enabled only by a relay middle (--next) or an explicit --hops query. CapCarry remains recognition-only.</summary>
     public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
+
+    /// <summary>Opt-in relay-middle profile: ordinary public capabilities plus CapHops. Upstream CapHops is responder-only and reports the middle's measured onward hop plus shifted reports from the next hop. Plain exit relays, socks5/http clients and baseline sessions never use this mask unless --hops explicitly asks a middle for reports.</summary>
+    public const ulong MiddleImplementedCapabilities = UpstreamImplementedCapabilities | CapHops;
 
     /// <summary>Capabilities offered by a relay look session with the client's resting lifecycle enabled. The look handshake negotiates CapBack separately from the Transport mask, which remains <see cref="UpstreamImplementedCapabilities"/>; the installed phase-one keys are reused after a rest.</summary>
     public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack;
 
     /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here; none may appear in any advertisement.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
-        UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities;
+        UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities;
 
     /// <summary>Low 16 bits are the upstream capability space; extensions live only in private bits 32–63.</summary>
     public const ulong UpstreamCapabilitySpaceMask = 0xFFFFUL;

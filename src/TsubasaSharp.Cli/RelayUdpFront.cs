@@ -479,7 +479,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             carrier.SetLookShaper(new QuicLookDataShaper(_lookPsk!, client: false, shortHeaders: true));
             var session = new TransportNegotiatedSession(
-                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & ProtocolV2.UpstreamImplementedCapabilities,
+                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & (ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops),
                 negotiated.ClientToServerKey, negotiated.ServerToClientKey);
             await _server.AdoptSessionAsync(session, _lookPsk!, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
             adopted = true;
