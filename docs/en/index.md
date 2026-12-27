@@ -2,57 +2,54 @@
 
 **English** | [简体中文](../zh-CN/index.md) · [Project README](../../README.md)
 
-Tsubasa-Sharp is an independently implemented encrypted tunnel in C# 15/.NET 11. A relay opens outbound connections on behalf of authenticated clients. Clients capture traffic with a local TUN interface, a system proxy, or local SOCKS5/HTTP listeners, and carry it to the relay over UDP or fake-TCP. The repository builds one NativeAOT CLI, an Avalonia desktop app, and Android and iOS apps with native VPN entry points.
+Tsubasa-Sharp is a self-hosted network tunnel. A client captures traffic as a raw-IP Layer 3 TUN device or exposes a local SOCKS5/HTTP proxy; an authenticated session carries it to a server you operate, and the server forwards allowed traffic to the Internet.
 
-<p align="center"><img src="../../assets/diagrams/architecture.svg" alt="Tsubasa-Sharp architecture: clients, shared core, carriers, relay and upstream network" width="900" /></p>
+This documentation describes **v0.5.0**, a preview release built around the current latest-v2 transport. Older configuration files, profiles, commands and screenshots do not describe this release. The v1.0.0 measured-performance gate has **not** been passed.
 
 ## Documentation map
 
-| Page | Contents |
+| Guide | Read it for |
 | --- | --- |
-| [Getting Started](getting-started.md) | Start a relay, import a client profile, verify the path |
-| [Server](server.md) | `setup server`, `serve`, services, upgrades and rollback |
-| [Client](client.md) | Desktop capture, profiles, Android/iOS, CLI tunnels |
-| [CLI Reference](cli.md) | Commands, options, control events, JSON output and exit codes |
-| [Configuration](configuration.md) | Server JSON, profiles, capture preferences, sharing, TUN rules and journals |
-| [Protocol](protocol.md) | Session, cryptography, post-quantum frames, streams, carriers, Look, Layer 3 and upstream compatibility |
-| [Security & Privacy](security.md) | Trust boundaries, secrets, privileged helpers, signing and reporting |
-| [Development](development.md) | Toolchains, builds, tests, CI and release pipeline |
-| [Operations & Troubleshooting](operations.md) | Diagnostics, service state, TUN recovery, updates and failure modes |
+| [Getting Started](getting-started.md) | A working server, desktop client and first tunnel |
+| [Server](server.md) | `setup server`, the unified `serve` gateway and keyrings |
+| [Client](client.md) | Desktop capture modes, profiles, mobile and CLI TUN |
+| [CLI Reference](cli.md) | Commands, options, control output and exit codes |
+| [Configuration](configuration.md) | Strict server schema v4, client profiles, capture preferences |
+| [Protocol](protocol.md) | Latest-v2 transport, carriers, framing, capabilities and limits |
+| [Security & Privacy](security.md) | Secrets, trust boundaries, privileges, signing and data handling |
+| [Development](development.md) | Build, test, structure, CI and release workflow |
+| [Operations & Troubleshooting](operations.md) | Diagnostics, metrics, recovery, rollouts and common failures |
 
-Packaging and supply-chain details are in [packaging/README.md](../../packaging/README.md) and the [update feed contract](../../packaging/UPDATE-CONTRACT.md). Third-party components are listed in [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md).
+## What is in v0.5.0
 
-## Components
+- **Raw-IP Layer 3 TUN.** `tsubasa-sharp tun` creates an operating-system TUN device and carries complete IPv4/IPv6 packets, including TCP, UDP and ICMP, through the latest authenticated transport. It is the normal client data plane, not an optional legacy mode.
+- **One unified server.** `tsubasa-sharp serve` serves the raw-IP Layer 3 gateway and, when streams are enabled, the upstream-compatible reliable stream relay on one listener, keyring and session admission path.
+- **Ordinary local proxies.** `socks5` exposes a mixed SOCKS5/HTTP listener with CONNECT, HTTP forwarding and SOCKS5 UDP ASSOCIATE. `http` exposes an HTTP-only proxy. Both carry streams over upstream CapStream with the latest carrier.
+- **Current wire generation.** Public capabilities include CapPq, CapStream, CapDatagram, Cap310 and Cap312. Hybrid ML-KEM-768 is mandatory, short headers are negotiated, and FEC/HARQ/reorder and path-MTU calibration belong to the data path.
+- **Optional network shape controls.** UDP or an unreliable fake-TCP carrier, automatic carrier selection, PSK obfuscation, QUIC-shaped or TLS-record-shaped Look, multiple paths, experimental per-path congestion control, CapHops via a middle relay and CapCarry via `--via` / `--carry-listen`.
+- **Desktop and mobile clients.** The desktop app has three capture modes — TUN, System proxy and Local proxy only. Android and iOS use the latest raw-IP Transport client; neither is validated on physical hardware in this repository.
 
-- **CLI (`tsubasa-sharp`).** The relay entry points are `serve` (configuration file) and `relay` (flags). `client` and `server` speak the direct UDP tunnel; `socks5` exposes a local mixed proxy; `tun` creates a routed interface, normal proxy capture, or a Layer 3 VPN client. The same executable creates server configuration, manages the shared profile catalog, validates share URIs, controls update staging and system-proxy state, and verifies release rollouts.
-- **Desktop app.** An Avalonia GUI on Windows x64/arm64, Linux x64/arm64 and macOS arm64. It launches the bundled CLI for the session, stores profiles and capture preferences, requests elevation for TUN capture, and stages verified update archives on request.
-- **Android app.** A universal arm64-v8a + x86_64 APK with a real `VpnService` engine, the shared managed tunnel pipeline, DNS/rule handling and relay client. Fresh profiles default to dual-stack IPv4/IPv6 TUN settings; the runtime is not validated on physical devices here.
-- **iOS app and extension.** Profile management plus an embedded Network Extension packet-tunnel provider. The release IPA is ad-hoc signed unless configured with paid Apple signing material. A stock device cannot activate the extension without suitable re-signing; runtime validation is not part of the repository checks.
-- **In-process TUN netstack.** Normal TUN and Layer 3 VPN use the built-in .NET managed netstack in the native host process.
+## Removed from earlier releases
 
-## Platform and capability matrix
+The old TSMS/1 stream mux, TSLV/1 gateway framing, CapTsm, the private relay datagram and other private capability profiles, the reliable fake-TCP transport, the old normal TUN packet pipeline and gVisor are gone. So are the old server presets, `postQuantum` config field, `tun --l3-vpn`, rules/fake-IP/DNS-transport flags, the direct `client` and `server` commands, and `upstreamStreams` in profiles.
 
-| Capability | Windows | Linux | macOS | Android | iOS |
-| --- | --- | --- | --- | --- | --- |
-| Server `serve` / `setup server` | x64, arm64 | x64, arm64 | arm64 CLI | — | — |
-| Desktop app | x64, arm64 | x64, arm64 | arm64 | — | — |
-| Normal TUN capture | `wintun.dll` + elevation, x64/arm64 | `iproute2`, `resolvectl` or `resolvconf`, privileges | `utun`, elevation or networking entitlement | `VpnService` | `NEPacketTunnelProvider` after suitable signing |
-| TUN data plane | in-process managed netstack | in-process managed netstack | in-process managed netstack | in-process managed netstack | in-process managed netstack |
-| TUN IPv6 (`--ipv6`) | normal TUN dual-stack host support | normal TUN dual-stack host support | not supported in normal TUN | dual-stack default | extension IPv6 configuration; runtime unvalidated |
-| Fake-TCP carrier | x64 only, WinDivert, Administrator | x64/arm64 raw sockets | unsupported | rejected when unsupported | rejected when unsupported |
-| System proxy capture | WinINet roles | supported desktop backend | supported desktop backend | n/a | n/a |
-| Direct UDP multipath (`--paths`, `--carry`) | yes | yes | CLI arm64 | no separate CLI | no separate CLI |
-| Layer 3 VPN `tun --l3-vpn` | CLI with gateway | CLI with gateway | CLI with gateway | no | no |
-| Background service packaging | Windows SCM service | systemd unit + signed rollout | none, manual supervisor | n/a | n/a |
+Do not carry forward commands or documents from v0.4 or earlier. A strict v4 server config or current client profile is required. Start from [Configuration](configuration.md) when migrating.
 
-Release archives cover Windows x64, Windows arm64, Linux x64, Linux arm64, and macOS arm64 for both server CLI and desktop app. The Windows archives include official Wintun for both Windows RIDs; WinDivert runtime files are included only in win-x64. Mobile apps are separate assets.
+## Release status and validation boundaries
 
-## Boundaries that define the product
+| Area | v0.5.0 status |
+| --- | --- |
+| Wire protocol | Targets upstream `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d` (v312.25 generation); independent implementation, no upstream source vendored in v0.5.0 |
+| Performance | **v1.0.0 gate not passed.** Residual fake-TCP/automatic-carrier CPU is about 1.3×; automatic delivery is 94 versus 96; clean-path baseline throughput and tail measurements remain short of the goal. Treat performance as preview quality |
+| Platform hardening | Linux service/rollout packaging and Windows service path are statically tested and fixture-tested; live systemd and real-world upgrade paths are not verified here |
+| Hardware | Desktop and mobile TUN implementations are not validated on physical hardware in this repository. iOS needs a signed tunnel entitlement to use the extension |
+| Features | Experimental: per-path congestion control (`--cc on`), Look/TLS-record Look, obfs, multipath, CapHops/CapCarry. No feature is a censorship-bypass, anonymity or uptime guarantee |
 
-- **Compatibility is layered.** Real-binary loopback tests show the base v2 UDP datagram session (with the hybrid ML-KEM exchange) and UpstreamStreams/CapStream interoperable with pinned upstream tsubasa, in both directions. TSMS/1, the relay UDP extension, Look, Layer 3 TSLV, local TUN and multipath remain independent implementations; do not assume upstream interop outside what the [compatibility matrix](protocol.md#upstream-compatibility) states.
-- **TUN is local capture, not a VPN gateway protocol.** Normal TUN proxies TCP through TSMS/1 or CapStream and UDP through the authenticated relay extension, with policy-based DNS. Layer 3 VPN instead carries raw IPv4/IPv6 packets in TSLV/1 through a configured `serve` gateway. Mobile apps use the managed in-process stack.
-- **Carriers have explicit limits.** No live migration between carriers, and no plain TCP/TLS fallback for the relay. Fake-TCP has platform and privilege requirements.
-- **Connections remain inspectable at the exit.** The relay terminates your tunnel and sees destination addresses and, unless your application uses its own end-to-end encryption, application data. Local proxy listeners on loopback have no authentication. See [Security & Privacy](security.md).
-- **Some platform paths have limited live validation.** Automated tests cover protocol state machines, host logic with injected process runners, CLI and packaging. The repository does not claim live end-to-end validation of privileged TUN routing, fake-TCP across physical networks, Android VPN on hardware, iOS extension execution, or Layer 3 gateway operations.
+See [Security & Privacy](security.md) for the threat model and [Development](development.md) for what CI proves.
 
-Start with [Getting Started](getting-started.md), or read [Security & Privacy](security.md) before exposing a relay to the internet.
+## Related files
+
+- [Release and packaging](../../packaging/README.md) — archives, installers, signing and CI.
+- [Update feed contract](../../packaging/UPDATE-CONTRACT.md) — signed feed schema and staging rules.
+- [Third-party notices](../../THIRD-PARTY-NOTICES.md) — dependencies and provenance.
+- [License](../../LICENSE) — GNU AGPL-3.0-only.

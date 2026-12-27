@@ -8,7 +8,7 @@ The checker is read-only and uses only the Python standard library. It checks:
 * every relative Markdown/HTML link and image resolves to a file in the
   repository, and anchors on Markdown targets exist;
 * README language switches and documentation links are present, and the
-  required dashboard/architecture images are embedded;
+  required architecture diagram is embedded;
 * README files end with the required License section and statement;
 * links to removed documentation paths are rejected.
 
@@ -36,14 +36,8 @@ README_NAMES = {"en": "README.md", "zh-CN": "README.zh-CN.md"}
 FINAL_LINE_SHA256 = "9c225508e2b0e6b7b4e3f9335b8af700b7eb63fc9c8da41d5f836de13961f01b"
 
 REQUIRED_IMAGES = {
-    "en": (
-        "assets/screenshots/dashboard-en.png",
-        "assets/diagrams/architecture.svg",
-    ),
-    "zh-CN": (
-        "assets/screenshots/dashboard-zh.png",
-        "assets/diagrams/architecture.svg",
-    ),
+    "en": ("assets/diagrams/architecture.svg",),
+    "zh-CN": ("assets/diagrams/architecture.svg",),
 }
 
 PAGE_TITLES = {
@@ -627,7 +621,7 @@ class DocsChecker:
                 if scan is not None:
                     self.check_switch(scan, lang, page)
 
-        for image in ("assets/screenshots/dashboard-en.png", "assets/screenshots/dashboard-zh.png", "assets/diagrams/architecture.svg"):
+        for image in ("assets/diagrams/architecture.svg",):
             path = self.root / image
             if not path.is_file():
                 self.add(image, "required image asset is missing")

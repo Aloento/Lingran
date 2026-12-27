@@ -22,7 +22,7 @@ One-click install (already-elevated PowerShell 5.1+):
   The bootstrap resolves the latest non-prerelease release (or the version in $env:TSUBASA_VERSION, without a leading v), downloads the matching win-x64/win-arm64 server archive and release SHA256SUMS, verifies SHA-256 and runs this archive's bundled install-server.ps1. The service install requires the elevated prompt. For a bare irm|iex use the English wrapper: the localized install-server-zh-CN.ps1 file starts with a UTF-8 BOM and works when run as a downloaded file. A downloaded copy of install-server-en.ps1 also accepts -Version and an offline archive when SHA256SUMS and tsubasa-sharp-<version>-win-<arch>.zip sit next to it.
 
   To pin from PowerShell, set the environment variable before the pipeline:
-    $env:TSUBASA_VERSION = '0.4.0'; irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.ps1 | iex
+    $env:TSUBASA_VERSION = '0.5.0'; irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.ps1 | iex
 
 The bootstrap scripts are not executed on a real Windows install path in this repository's local checks; CI exercises their logic with local fixture servers. Manual install from this archive:
 
@@ -38,7 +38,9 @@ Quick install (PowerShell 5.1+, elevated Administrator prompt):
   - Scheduled Tasks created by earlier installers are stopped and unregistered when found; their config is copied to ProgramData when the target config is new.
   - Options: -Port 443 -Listen 0.0.0.0:443 -HostName <host> -ConfigPath <path> -NoService -NoStart -SkipVerify -Force. -NoTask is a compatibility alias for -NoService; it installs files and config without registering a service and defaults InstallDir to %LOCALAPPDATA%\Programs\Tsubasa-Sharp\server.
 
-Setup output includes the share URI and server password. Keep it private and share it only with people who should connect. The server config is JSON containing the password; protect the file with administrator/system permissions. `-NoService` is for staged files and does not create a service or Scheduled Task. The default `recommended` preset uses TLS-record outer obfuscation (`obfsPrefix: tls`) and `postQuantum: require`; clients must offer hybrid PQ and matching obfuscation. For older clients, create the config with `setup server --preset upstream-compatible` (alias `basic`), which writes `obfsPrefix: off` and `postQuantum: auto`. Explicit `--pq` overrides the policy. `--look-site HOST:PORT` enables optional Look instead, forces obfuscation off and requires UDP-compatible transport; it is resolved but not probed and has no fallback. Existing configs keep their values.
+v0.5.0 preview: setup writes a strict config version 4 for the unified latest-only server: raw-IP Layer 3 gateway (IPv4/IPv6 TCP/UDP forwarding, local DNS, gateway-local ICMP echo) and streams enabled, on one listener with hybrid ML-KEM-768 mandatory for every current client. There are no `--preset`, `--pq`, `postQuantum` or `--look-site` setup options and no old TSMS/TSLV peers. Clients choose carrier, obfs or Look per connection; UDP auto-detects plain, obfuscated and QUIC-Look traffic using the credential keyring. Add repeatable `--peer NAME:CIDR` for named users; use `{name}` in `--uri-file`/`--qr-png` paths when several peers exist. Existing config files are refused unless `--force` is passed.
+
+Setup output includes the share URI and server password. Keep it private and share it only with people who should connect. The server config is JSON containing the password; protect the file with administrator/system permissions. `-NoService` is for staged files and does not create a service or Scheduled Task. setup does not start a service or change firewall rules. The v1.0.0 measured-performance gate has not passed; see the shipped docs and Protocol for preview limits.
 
 Using the one-click installers (release assets):
 
@@ -47,7 +49,7 @@ Using the one-click installers (release assets):
 Manual use and options:
 
   .\tsubasa-sharp.exe --help
-  .\tsubasa-sharp.exe setup server --port 443
+  .\tsubasa-sharp.exe setup server --host <public-host-or-ip> --port 443 --name my-server
   .\tsubasa-sharp.exe serve --config .\server.json --state-file .\status.json
 
 Manage the installed service:
@@ -57,7 +59,7 @@ Manage the installed service:
   Stop-Service -Name TsubasaSharpServer
   Restart-Service -Name TsubasaSharpServer
 
-Firewall and carriers: the installer and serve do not change firewall rules. If clients connect from other hosts, allow the UDP port you chose (for example 443/UDP) in Windows Firewall with Advanced Security. Windows x64 can additionally serve fake-TCP when `serve` runs as Administrator with the WinDivert runtime files beside the executable; `transport: auto` keeps UDP available if fake-TCP setup fails, while explicit `fake-tcp` needs those prerequisites and a firewall/network that admits the raw TCP-looking carrier traffic. Windows arm64 does not support fake-TCP and rejects an explicit request with `E_TRANSPORT_UNSUPPORTED`. An installed LocalSystem service has the privilege for WinDivert if the files are present, but transport is still governed by the config.
+Firewall and carriers: the installer and serve do not change firewall rules. If clients connect from other hosts, allow the UDP port you chose (for example 443/UDP) in Windows Firewall with Advanced Security. Windows x64 can additionally serve fake-TCP when `serve` runs as Administrator with the WinDivert runtime files beside the executable; `transport: auto` keeps UDP available if fake-TCP setup fails, while explicit `faketcp` needs those prerequisites and a firewall/network that admits the raw TCP-looking carrier traffic. Windows arm64 does not support fake-TCP and rejects an explicit request with `E_TRANSPORT_UNSUPPORTED`. An installed LocalSystem service has the privilege for WinDivert if the files are present, but transport is still governed by the config.
 
 Update: run the installer from the newer server archive again. Existing server.json is kept and the Windows service is replaced and restarted for the new payload. To roll back manually, stop the service and install a previously verified server archive with its matching files. There is no signed rollout controller on Windows.
 
