@@ -13,7 +13,7 @@ Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、
 | systemd 单元 | Linux x64/arm64 | 服务端安装器准备加固的 systemd 单元；单元带 `CAP_NET_BIND_SERVICE`、`CAP_NET_RAW`、`CAP_NET_ADMIN` 与 `AF_NETLINK` 等能力。 |
 | 当前用户 CLI | macOS arm64 | macOS 安装脚本安装 CLI 与起始配置，打印前台 `serve` 命令；不注册 launchd。 |
 
-前台 `serve` 以控制台身份运行无需管理员权限；需要 fake-TCP 载体时，Linux 需要原始套接字能力、Windows x64 需要管理员运行 WinDivert。安装系统服务需要管理员/root。
+前台 `serve` 以控制台身份运行通常不需要管理员权限，除非绑定特权端口（如 Linux 的 1024 以下端口）或需要 fake-TCP 原始捕获；需要 fake-TCP 载体时，Linux 需要原始套接字能力，Windows x64 需要管理员运行 WinDivert。安装系统服务需要管理员/root。
 
 ## 生成配置
 

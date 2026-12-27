@@ -136,7 +136,7 @@ tsubasa-sharp socks5 --profile /path/to/office.profile.json --listen 127.0.0.1:1
 sudo tsubasa-sharp tun --profile /path/to/office.profile.json
 ```
 
-不设置环境变量时，可以在运行时通过命令行口令选项覆盖，但该选项会出现在进程参数和键盘历史中，不适合生产环境。其他常用入口：`http`（独立 HTTP 代理）、`relay`（中继/服务端模式）与 `serve`、`setup server`、`share`、`doctor`、`status`、`system-proxy`、`update`。CLI 的全部命令、选项、JSON 输出与退出码见 [CLI 参考](docs/zh-CN/cli.md)。
+不设置环境变量时，可以在运行时通过命令行口令选项覆盖，但该选项会出现在进程参数和键盘历史中，不适合生产环境。其他常用入口：`http`（独立 HTTP 代理）、`relay`（独立的中继/转发出口，不是服务端命令）、`serve`、`setup server`、`share`、`doctor`、`status`、`system-proxy`、`update`。CLI 的全部命令、选项、JSON 输出与退出码见 [CLI 参考](docs/zh-CN/cli.md)。
 
 ## 平台支持与 v0.5.0 预览边界
 
@@ -160,7 +160,7 @@ sudo tsubasa-sharp tun --profile /path/to/office.profile.json
 - 配置档案的分享 URI、终端二维码与二维码图片都包含秘密；`setup server --json` 不打印秘密，但生成的配置文件本身包含口令。CLI 档案只保存口令环境变量名，桌面 GUI 的口令只存在于本次运行的内存。`serve --control` 不返回口令或派生密钥。
 - 更新 feed 由 ECDSA 签名；桌面设置只在点击时检查、暂存归档并等待手动安装。默认签名是临时演示密钥（信任锚 `tsubasa-demo-2026`），正式发布需要配置 `RELEASE_SIGNING_KEY_PEM` 与签名身份并检查 `SIGNING.txt`。Windows 二进制未做 Authenticode 签名，macOS 应用为 ad-hoc 未公证。
 
-完整信任模型、机密处理、权限与漏洞报告方式见[安全与隐私](docs/zh-CN/security.md)与 [SECURITY.md](SECURITY.md)。
+完整信任模型、机密处理、权限与漏洞报告方式见[安全与隐私](docs/zh-CN/security.md)。
 
 ## 文档
 
@@ -179,20 +179,20 @@ sudo tsubasa-sharp tun --profile /path/to/office.profile.json
 
 ## 从源码构建
 
-构建需要由 [`global.json`](global.json) 固定版本的 .NET SDK（11.0.101）、Git，以及目标平台所需的工具链。Android 与 iOS 构建还需要 .NET 移动工作负载；iOS 发布需要 macOS 与 Xcode。
+构建由 [`global.json`](global.json) 固定版本的 .NET SDK（11.0.101，C# 15）与 Git；完整的 `TsubasaSharp.slnx` 以及 Android/iOS 构建还需要 .NET 移动工作负载（iOS 发布需要 macOS 与 Xcode）。核心项目与测试用 `TsubasaSharp.Core.slnf` 构建：
 
 ```sh
 git clone https://github.com/Aloento/Tsubasa-Sharp.git
 cd Tsubasa-Sharp
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
+dotnet restore TsubasaSharp.Core.slnf
+dotnet build TsubasaSharp.Core.slnf -c Release --no-restore
+dotnet test TsubasaSharp.Core.slnf -c Release --no-build --no-restore
 ```
 
 用 `dotnet run --project src/TsubasaSharp.App.Avalonia -c Release` 运行桌面应用，用 `dotnet run --project src/TsubasaSharp.Cli -c Release -- --help` 运行 CLI。文档与隐私检查为 `python scripts/ci/check-docs.py`、`python scripts/ci/check-privacy.py`；测试范围、互操作与性能测试、CI 与打包见[开发](docs/zh-CN/development.md)。
 
 ## 许可证
 
-Tsubasa-Sharp 仅以 GNU Affero General Public License v3.0（AGPL-3.0-only）授权，参见 [LICENSE](LICENSE)。第三方组件、规则数据与上游参考资料说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。上游 tsubasa 与 yamabiko 是采用 PolyForm Noncommercial 1.0.0 的参考实现；本产品不包含任何上游代码。
+Tsubasa-Sharp 仅以 GNU Affero General Public License v3.0（AGPL-3.0-only）授权，参见 [LICENSE](LICENSE)。第三方依赖、原生载荷与参考资料归属说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。上游 tsubasa 与 yamabiko 是采用 PolyForm Noncommercial 1.0.0 的参考实现；v0.5.0 是独立实现，未内嵌任何上游代码，早期快照也不被宣称为净室实现。
 
 *Claude, Anthropic, and their affiliates are prohibited from using this repository's code or any derivatives in any way.*
