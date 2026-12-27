@@ -199,6 +199,32 @@ internal sealed unsafe class LinuxRawTcpSocket : IRawTcpSocket, IRawTcpSocket6, 
         }
     }
 
+    private static bool TryReadIpv4Ports(
+        ReadOnlySpan<byte> raw,
+        out TcpAddress source,
+        out ushort sourcePort,
+        out TcpAddress destination,
+        out ushort destinationPort)
+    {
+        source = default;
+        destination = default;
+        sourcePort = 0;
+        destinationPort = 0;
+        if (raw.Length < 40 || (raw[0] >> 4) != 4)
+            return false;
+        int headerLength = (raw[0] & 0x0f) * 4;
+        if (headerLength < 20 || raw.Length < headerLength + 20 || raw[9] != 6)
+            return false;
+        // A non-first fragment has no TCP header to classify; the full parser rejects it too.
+        if ((BinaryPrimitives.ReadUInt16BigEndian(raw.Slice(6, 2)) & 0x3fff) != 0)
+            return false;
+        source = TcpAddress.From(new Ipv4Address(raw[12], raw[13], raw[14], raw[15]));
+        destination = TcpAddress.From(new Ipv4Address(raw[16], raw[17], raw[18], raw[19]));
+        sourcePort = BinaryPrimitives.ReadUInt16BigEndian(raw.Slice(headerLength, 2));
+        destinationPort = BinaryPrimitives.ReadUInt16BigEndian(raw.Slice(headerLength + 2, 2));
+        return true;
+    }
+
     private void EnsureFamily(bool isIpv6)
     {
         if (_isIpv6 != isIpv6)
@@ -272,18 +298,20 @@ internal sealed unsafe class LinuxRawTcpSocket : IRawTcpSocket, IRawTcpSocket6, 
                     if (received == 0)
                         continue;
                     ReadOnlySpan<byte> raw = new(pointer, (int)received);
-                    if (!Ipv4Tcp.TryParse(raw, out ParsedTcpPacket segment, out _))
+                    // The callback parses the segment once, including its checksums. Filter
+                    // headers cheaply here so every packet is not checksummed twice.
+                    if (!TryReadIpv4Ports(raw, out TcpAddress source, out ushort sourcePort, out TcpAddress destination, out ushort destinationPort))
                         continue;
-                    if (segment.DestinationPort != _port)
+                    if (destinationPort != _port)
                         continue;
-                    if (_localAddress is TcpAddress localAddress && !TcpAddress.From(segment.DestinationAddress).Equals(localAddress))
+                    if (_localAddress is TcpAddress localAddress && !destination.Equals(localAddress))
                         continue;
                     Action<TcpAddress, ushort, ReadOnlySpan<byte>>? handler = _onPacket;
                     if (handler is null)
                         continue;
                     try
                     {
-                        handler(TcpAddress.From(segment.SourceAddress), segment.SourcePort, raw);
+                        handler(source, sourcePort, raw);
                     }
                     catch (Exception)
                     {

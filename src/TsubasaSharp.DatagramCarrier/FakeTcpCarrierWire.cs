@@ -43,7 +43,7 @@ internal interface IInlineFakeTcpCarrierWire : IFakeTcpCarrierWire
 }
 
 /// <summary>Adapts the established unreliable DatagramTcpConnection to the carrier wire boundary.</summary>
-internal sealed class DatagramTcpConnectionWire : IFakeTcpCarrierWire
+internal sealed class DatagramTcpConnectionWire : IFakeTcpCarrierWire, IInlineFakeTcpCarrierWire
 {
     private readonly DatagramTcpConnection _connection;
 
@@ -81,4 +81,17 @@ internal sealed class DatagramTcpConnectionWire : IFakeTcpCarrierWire
     public byte[]? ReceiveBlocking(CancellationToken cancellationToken) => _connection.ReceiveBlocking(cancellationToken);
 
     public void Close() => _connection.Close();
+
+    public void AttachInlineCarrier(FakeTcpDatagramCarrier carrier)
+    {
+        ArgumentNullException.ThrowIfNull(carrier);
+        _connection.AttachInlineNotifications(carrier.OnInlineWireChanged);
+    }
+
+    public bool TryTakeInline(out byte[]? payload, out bool ended, out Exception? error) =>
+        _connection.TryTakeInline(out payload, out ended, out error);
+
+    public bool InlineEnded => _connection.InlineEnded;
+    public bool InlineClosed => _connection.InlineClosed;
+    public Exception? InlineCloseError => _connection.InlineCloseError;
 }

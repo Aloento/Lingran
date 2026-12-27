@@ -222,7 +222,7 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
 
         try
         {
-            return new FakeTcpDatagramCarrier(new DatagramTcpConnectionWire(connection), options.UsesCap312);
+            return new FakeTcpDatagramCarrier(new DatagramTcpConnectionWire(connection), options.UsesCap312, inlineDelivery: true);
         }
         catch
         {

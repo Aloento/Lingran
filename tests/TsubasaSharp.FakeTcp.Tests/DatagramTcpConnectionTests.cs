@@ -676,4 +676,38 @@ public sealed class DatagramTcpConnectionTests
         Assert.Equal(record.Length, link.Connection.Send(record, lastInRun: false));
         Assert.Equal(TcpFlags.Ack | TcpFlags.Psh, DatagramTcpTestKit.Parse(link.FromClient[link.FromClient.Count - 1]).Flags);
     }
+
+    [Fact]
+    public void InlineTake_DeliversQueuedDatagramsOnNotify_AndReportsCloseAfterThem()
+    {
+        var link = new InMemoryLink();
+        link.Handshake();
+        int notified = 0;
+        link.Connection.AttachInlineNotifications(() => notified++);
+        byte[] first = TestHelpers.Pattern(37, 1);
+        byte[] second = TestHelpers.Pattern(53, 2);
+        link.SendFromServer(first);
+        link.SendFromServer(second);
+        Assert.Equal(2, notified);
+        Assert.False(link.Connection.InlineClosed);
+        Assert.False(link.Connection.InlineEnded);
+        Assert.True(link.Connection.TryTakeInline(out byte[]? taken, out bool ended, out Exception? error));
+        Assert.Equal(first, taken);
+        Assert.False(ended);
+        Assert.Null(error);
+        link.Connection.Close();
+        Assert.True(link.Connection.InlineClosed);
+        Assert.False(link.Connection.InlineEnded);
+        Assert.NotNull(link.Connection.InlineCloseError);
+        Assert.True(link.Connection.TryTakeInline(out taken, out ended, out error));
+        Assert.Equal(second, taken);
+        Assert.False(ended);
+        Assert.Null(error);
+        Assert.True(link.Connection.InlineEnded);
+        Assert.False(link.Connection.TryTakeInline(out taken, out ended, out error));
+        Assert.Null(taken);
+        Assert.True(ended);
+        Assert.IsType<IOException>(error);
+        Assert.True(notified >= 3);
+    }
 }

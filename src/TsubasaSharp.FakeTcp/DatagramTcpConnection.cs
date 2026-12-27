@@ -71,7 +71,8 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
     private readonly Queue<DatagramTcpFrame> _received;
     private readonly int _receiveQueueCapacity;
 
-    private TaskCompletionSource<bool> _signal = NewSignal();
+    private TaskCompletionSource<bool>? _signal;
+    private Action? _inlineDatagramQueued;
     private bool _receiveClosed;
     private bool _peerClosed;
     private int _transportClosed;
@@ -539,7 +540,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
                     throw ClosedException();
                 if (_receiveClosed)
                     throw ReceiveClosedExceptionLocked();
-                signal = _signal.Task;
+                signal = (_signal ??= NewSignal()).Task;
             }
             await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -596,7 +597,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
                     throw ClosedException();
                 if (_receiveClosed)
                     throw ReceiveClosedExceptionLocked();
-                signal = _signal.Task;
+                signal = (_signal ??= NewSignal()).Task;
             }
             await signal.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -631,6 +632,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
             _receiveClosed = true;
             SignalLocked();
         }
+        NotifyInline();
         try
         {
             _release?.Invoke();
@@ -708,10 +710,12 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
             lock (_gate)
                 SignalLocked();
         }
+        NotifyInline();
     }
 
     private void EnqueueReceived(byte[] datagram, bool push)
     {
+        bool queued = false;
         lock (_gate)
         {
             if (_receiveClosed || Volatile.Read(ref _disposed) != 0)
@@ -725,7 +729,10 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
             Interlocked.Increment(ref _datagramsReceived);
             Interlocked.Add(ref _bytesReceived, datagram.Length);
             SignalLocked();
+            queued = true;
         }
+        if (queued)
+            NotifyInline();
     }
 
     internal void OnTransportClosed()
@@ -737,6 +744,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
             _transportError ??= _rawSocket?.ReceiveError ?? _rawSocket6?.ReceiveError;
             SignalLocked();
         }
+        NotifyInline();
     }
 
     private void SendPacket(ReadOnlySpan<byte> packet, TcpAddress destination)
@@ -788,7 +796,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
             TimeSpan wait = due < remaining ? due : remaining;
             Task signal;
             lock (_gate)
-                signal = _signal.Task;
+                signal = (_signal ??= NewSignal()).Task;
             using CancellationTokenSource delayCancellation = new();
             Task delay = Task.Delay(wait, timeProvider, delayCancellation.Token);
             _ = Task.WhenAny(signal, delay).GetAwaiter().GetResult();
@@ -831,10 +839,75 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
 
     private void SignalLocked()
     {
-        TaskCompletionSource<bool> previous = _signal;
-        _signal = NewSignal();
-        previous.TrySetResult(true);
+        TaskCompletionSource<bool>? previous = _signal;
+        _signal = null;
+        previous?.TrySetResult(true);
         Monitor.PulseAll(_gate);
+    }
+
+    internal void AttachInlineNotifications(Action notify)
+    {
+        ArgumentNullException.ThrowIfNull(notify);
+        Volatile.Write(ref _inlineDatagramQueued, notify);
+    }
+
+    private void NotifyInline()
+    {
+        Volatile.Read(ref _inlineDatagramQueued)?.Invoke();
+    }
+
+    internal bool TryTakeInline(out byte[]? payload, out bool ended, out Exception? error)
+    {
+        lock (_gate)
+        {
+            if (_received.TryDequeue(out DatagramTcpFrame? frame))
+            {
+                payload = frame.Payload;
+                ended = false;
+                error = null;
+                return true;
+            }
+            if (_receiveClosed || Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _transportClosed) != 0)
+            {
+                payload = null;
+                ended = true;
+                error = ReceiveClosedExceptionLocked();
+                return false;
+            }
+            payload = null;
+            ended = false;
+            error = null;
+            return false;
+        }
+    }
+
+    internal bool InlineClosed
+    {
+        get
+        {
+            lock (_gate)
+                return _receiveClosed || Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _transportClosed) != 0;
+        }
+    }
+
+    internal bool InlineEnded
+    {
+        get
+        {
+            lock (_gate)
+                return (_receiveClosed || Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _transportClosed) != 0) && _received.Count == 0;
+        }
+    }
+
+    internal Exception? InlineCloseError
+    {
+        get
+        {
+            lock (_gate)
+                return _receiveClosed || Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _transportClosed) != 0
+                    ? ReceiveClosedExceptionLocked()
+                    : null;
+        }
     }
 
     private static Ipv4Address ResolveLocalAddress(Ipv4EndPoint server)

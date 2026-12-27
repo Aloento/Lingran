@@ -23,6 +23,15 @@ internal interface IFakeTcpListenerWire
     bool IsPeerEstablished(IPEndPoint remote);
     void Close();
 
+    bool Send(TcpAddress remote, ushort port, ReadOnlyMemory<byte> datagram) =>
+        Send(new IPEndPoint(remote.ToIPAddress(), port), datagram);
+    bool SetUsesCap312(TcpAddress remote, ushort port, bool value) =>
+        SetUsesCap312(new IPEndPoint(remote.ToIPAddress(), port), value);
+    bool ClosePeer(TcpAddress remote, ushort port) =>
+        ClosePeer(new IPEndPoint(remote.ToIPAddress(), port));
+    bool IsPeerEstablished(TcpAddress remote, ushort port) =>
+        IsPeerEstablished(new IPEndPoint(remote.ToIPAddress(), port));
+
     /// <summary>
     /// Installs a direct datagram sink when the wire supports it. Returns false so the
     /// adapter keeps its receive pump for wires that only expose ReceiveBlocking.
@@ -65,6 +74,14 @@ internal sealed class DatagramTcpListenerWire : IFakeTcpListenerWire
     public bool ClosePeer(IPEndPoint remote) => _listener.ClosePeer(remote);
 
     public bool IsPeerEstablished(IPEndPoint remote) => _listener.IsPeerEstablished(remote);
+    public bool Send(TcpAddress remote, ushort port, ReadOnlyMemory<byte> datagram) =>
+        _listener.SendTo(new TcpFlowEndPoint(remote, port), datagram.Span, lastInRun: true);
+    public bool SetUsesCap312(TcpAddress remote, ushort port, bool value) =>
+        _listener.SetPeerUsesCap312(new TcpFlowEndPoint(remote, port), value);
+    public bool ClosePeer(TcpAddress remote, ushort port) =>
+        _listener.ClosePeer(new TcpFlowEndPoint(remote, port));
+    public bool IsPeerEstablished(TcpAddress remote, ushort port) =>
+        _listener.IsPeerEstablished(new TcpFlowEndPoint(remote, port));
 
     public bool TryInstallDatagramSink(Action<DatagramTcpDatagram> sink, Action<Exception?> closed)
     {

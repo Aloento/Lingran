@@ -29,7 +29,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
 {
     private readonly IFakeTcpListenerWire _wire;
     private readonly object _gate = new();
-    private readonly Dictionary<IPEndPoint, Flow> _flows = new();
+    private readonly Dictionary<TcpFlowEndPoint, Flow> _flows = new();
     private readonly Channel<Flow> _accepted = Channel.CreateUnbounded<Flow>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly CancellationTokenSource _cts = new();
@@ -266,7 +266,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
 
     private void Dispatch(DatagramTcpDatagram datagram)
     {
-        IPEndPoint remote = datagram.RemoteIPEndPoint;
+        TcpFlowEndPoint remote = datagram.RemoteFlowEndPoint;
         Flow? flow = null;
         bool createdFlow = false;
         lock (_gate)
@@ -276,7 +276,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         }
         if (flow is null)
         {
-            if (!_wire.IsPeerEstablished(remote))
+            if (!_wire.IsPeerEstablished(remote.Address, remote.Port))
             {
                 Interlocked.Increment(ref _droppedDatagrams);
                 return;
@@ -286,7 +286,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
                 if (!_open) return;
                 if (!_flows.TryGetValue(remote, out flow))
                 {
-                    flow = new Flow(this, remote, _flowQueueCapacity);
+                    flow = new Flow(this, remote.Address, remote.Port, _flowQueueCapacity);
                     _flows.Add(remote, flow);
                     createdFlow = true;
                 }
@@ -350,17 +350,18 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     private bool FlowClosed(Flow flow)
     {
         bool removed;
+        TcpFlowEndPoint key = new(flow.RemoteAddress, flow.RemotePort);
         lock (_gate)
         {
-            removed = _flows.TryGetValue(flow.RemoteEndPoint, out Flow? current) &&
+            removed = _flows.TryGetValue(key, out Flow? current) &&
                 ReferenceEquals(current, flow) &&
-                _flows.Remove(flow.RemoteEndPoint);
+                _flows.Remove(key);
         }
         if (removed && IsOpen)
         {
             try
             {
-                _wire.ClosePeer(flow.RemoteEndPoint);
+                _wire.ClosePeer(flow.RemoteAddress, flow.RemotePort);
             }
             catch (Exception)
             {
@@ -371,20 +372,24 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
 
     internal void NotifyPeerClosed(IPEndPoint remote)
     {
+        ArgumentNullException.ThrowIfNull(remote);
+        TcpAddress address = remote.AddressFamily == AddressFamily.InterNetwork
+            ? TcpAddress.From(Ipv4Address.FromIPAddress(remote.Address))
+            : TcpAddress.From(Ipv6Address.FromIPAddress(remote.Address));
         Flow? flow;
         lock (_gate)
-            _flows.Remove(remote, out flow);
+            _flows.Remove(new TcpFlowEndPoint(address, (ushort)remote.Port), out flow);
         flow?.Abort(new IOException("the fake-TCP server peer is no longer established"));
     }
 
-    private bool Send(IPEndPoint remote, ReadOnlyMemory<byte> datagram)
+    private bool Send(TcpAddress remote, ushort port, ReadOnlyMemory<byte> datagram)
     {
-        return _wire.Send(remote, datagram);
+        return _wire.Send(remote, port, datagram);
     }
 
-    private bool SetUsesCap312(IPEndPoint remote, bool value)
+    private bool SetUsesCap312(TcpAddress remote, ushort port, bool value)
     {
-        return _wire.SetUsesCap312(remote, value);
+        return _wire.SetUsesCap312(remote, port, value);
     }
 
     private bool FlowUsesCap312 => _initialUsesCap312;
@@ -402,6 +407,8 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     private sealed class Flow : IInlineFakeTcpCarrierWire
     {
         private readonly FakeTcpDatagramCarrierListener _owner;
+        private readonly TcpAddress _remoteAddress;
+        private readonly ushort _remotePort;
         private readonly Queue<byte[]> _queue = new();
         private FakeTcpDatagramCarrier? _inlineCarrier;
         private readonly SemaphoreSlim _available = new(0);
@@ -411,16 +418,20 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         private bool _carrierCreated;
         private Exception? _abortError;
 
-        public Flow(FakeTcpDatagramCarrierListener owner, IPEndPoint remoteEndPoint, int capacity)
+        public Flow(FakeTcpDatagramCarrierListener owner, TcpAddress remoteAddress, ushort remotePort, int capacity)
         {
             _owner = owner;
-            RemoteEndPoint = remoteEndPoint;
+            _remoteAddress = remoteAddress;
+            _remotePort = remotePort;
+            RemoteEndPoint = new IPEndPoint(remoteAddress.ToIPAddress(), remotePort);
             _capacity = capacity;
         }
 
         public AddressFamily AddressFamily => RemoteEndPoint.AddressFamily;
         public IPEndPoint LocalEndPoint => _owner.LocalEndPoint;
         public IPEndPoint RemoteEndPoint { get; }
+        internal TcpAddress RemoteAddress => _remoteAddress;
+        internal ushort RemotePort => _remotePort;
 
         public bool IsOpen
         {
@@ -579,7 +590,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
             if (!IsOpen) return false;
             try
             {
-                return _owner.Send(RemoteEndPoint, datagram);
+                return _owner.Send(_remoteAddress, _remotePort, datagram);
             }
             catch (Exception ex)
             {
@@ -595,7 +606,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
             bool sent;
             try
             {
-                sent = _owner.Send(RemoteEndPoint, datagram);
+                sent = _owner.Send(_remoteAddress, _remotePort, datagram);
             }
             catch (Exception ex)
             {
@@ -611,7 +622,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
             return ValueTask.CompletedTask;
         }
 
-        public void SetUsesCap312(bool value) => _owner.SetUsesCap312(RemoteEndPoint, value);
+        public void SetUsesCap312(bool value) => _owner.SetUsesCap312(_remoteAddress, _remotePort, value);
 
         public void Close()
         {

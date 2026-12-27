@@ -303,6 +303,12 @@ public sealed class DatagramTcpListener : IDisposable
             return _peers.ContainsKey(flow);
     }
 
+    internal bool IsPeerEstablished(TcpFlowEndPoint peer)
+    {
+        lock (_gate)
+            return _peers.ContainsKey(peer);
+    }
+
     public int QueuedDatagrams
     {
         get
@@ -395,7 +401,7 @@ public sealed class DatagramTcpListener : IDisposable
         return SetPeerUsesCap312(new TcpFlowEndPoint(address, (ushort)peer.Port), usesCap312);
     }
 
-    private bool SetPeerUsesCap312(TcpFlowEndPoint peer, bool usesCap312)
+    internal bool SetPeerUsesCap312(TcpFlowEndPoint peer, bool usesCap312)
     {
         if (Volatile.Read(ref _disposed) != 0)
             throw ListenerClosedException();
@@ -411,7 +417,7 @@ public sealed class DatagramTcpListener : IDisposable
         return true;
     }
 
-    private bool SendTo(TcpFlowEndPoint peer, ReadOnlySpan<byte> datagram, bool lastInRun)
+    internal bool SendTo(TcpFlowEndPoint peer, ReadOnlySpan<byte> datagram, bool lastInRun)
     {
         if (datagram.Length == 0)
             throw new ArgumentException("a fake-TCP datagram must contain at least one byte", nameof(datagram));
@@ -562,7 +568,7 @@ public sealed class DatagramTcpListener : IDisposable
         return ClosePeer(new TcpFlowEndPoint(address, (ushort)peer.Port));
     }
 
-    private bool ClosePeer(TcpFlowEndPoint peer)
+    internal bool ClosePeer(TcpFlowEndPoint peer)
     {
         if (Volatile.Read(ref _disposed) != 0)
             throw ListenerClosedException();

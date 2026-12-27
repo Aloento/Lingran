@@ -10,6 +10,7 @@
     <ProjectReference Include="..\TsubasaSharp.Crypto\TsubasaSharp.Crypto.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Protocol\TsubasaSharp.Protocol.csproj" />
     <InternalsVisibleTo Include="TsubasaSharp.FakeTcp.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.DatagramCarrier" />
   </ItemGroup>
   <!--
     WinDivert x64 is the Windows raw-TCP transport. It is copied only when the target RID

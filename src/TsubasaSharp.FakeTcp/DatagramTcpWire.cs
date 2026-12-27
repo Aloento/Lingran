@@ -58,6 +58,9 @@ public sealed class DatagramTcpDatagram
     /// <summary>The peer flow (address and port) in either address family.</summary>
     public IPEndPoint RemoteIPEndPoint => new(_remoteAddress.ToIPAddress(), _remotePort);
 
+    /// <summary>The peer flow in either address family without allocating an endpoint.</summary>
+    internal TcpFlowEndPoint RemoteFlowEndPoint => new(_remoteAddress, _remotePort);
+
     /// <summary>The payload bytes, already copied out of the receive buffer.</summary>
     public byte[] Payload { get; }
 
