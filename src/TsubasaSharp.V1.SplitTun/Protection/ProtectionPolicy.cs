@@ -19,6 +19,7 @@ public enum ProtectionKind
     LocalService,
     PrivateNetwork,
     RelayEndpoint,
+    PlatformReserved,
 }
 
 /// <summary>A single non-editable protection rule. All kinds except PrivateNetwork are never-proxy.</summary>
@@ -145,11 +146,14 @@ public sealed class ProtectionPolicy
     /// <summary>
     /// Builds a protection policy. Opt-ins accept only CIDR prefixes wholly inside RFC1918, CGNAT or IPv6 ULA space.
     /// Relay endpoints are always bypassed. Local interfaces protect the interface address and IPv4 subnet broadcast.
+    /// Platform-reserved prefixes let an adapter add OS-reserved, self-management or other non-proxy ranges to the union of
+    /// never-proxy protections; they are never opt-in candidates.
     /// </summary>
     public static ProtectionPolicy Create(
         IEnumerable<IpPrefix>? remotePrivateOptIns = null,
         IEnumerable<IPAddress>? relayEndpoints = null,
-        IEnumerable<LocalInterface>? localInterfaces = null)
+        IEnumerable<LocalInterface>? localInterfaces = null,
+        IEnumerable<IpPrefix>? platformReservedPrefixes = null)
     {
         List<ProtectionRule> rules = [.. BaseRules()];
         HashSet<string> knownIds = new(rules.Select(rule => rule.Id), StringComparer.Ordinal);
@@ -197,6 +201,33 @@ public sealed class ProtectionPolicy
                         rules.Add(broadcastRule);
                     }
                 }
+            }
+        }
+
+        if (platformReservedPrefixes is not null)
+        {
+            List<IpPrefix> reserved = [];
+            foreach (IpPrefix prefix in platformReservedPrefixes)
+            {
+                if (prefix.Network is null)
+                {
+                    throw new ArgumentException("A platform-reserved prefix is not initialized.", nameof(platformReservedPrefixes));
+                }
+                reserved.Add(prefix);
+            }
+            int reservedIndex = 0;
+            foreach (IpPrefix prefix in IpPrefixMath.Coalesce(reserved))
+            {
+                rules.Add(new ProtectionRule
+                {
+                    Id = $"reserved.{reservedIndex++}",
+                    Name = "Platform-reserved " + prefix,
+                    Kind = ProtectionKind.PlatformReserved,
+                    Prefix = prefix,
+                    Priority = 1800,
+                    Explanation = "This prefix is reserved by the current platform or an explicit local-management input. " +
+                                  "It stays outside TUN and can never be opted in to proxy handling.",
+                });
             }
         }
 

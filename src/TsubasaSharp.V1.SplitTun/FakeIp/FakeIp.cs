@@ -148,7 +148,7 @@ public sealed class FakeIpTable
             builder.Add(key, mapping);
         }
         _byAddress = builder.ToImmutable();
-        Mappings = [.. _byAddress.Values];
+        Mappings = [.. _byAddress.Values.OrderBy(mapping => IpAddressNormalizer.Key(mapping.VirtualAddress), StringComparer.Ordinal)];
     }
 
     public static FakeIpTable Empty(FakeIpConfiguration configuration)

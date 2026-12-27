@@ -42,7 +42,7 @@ public readonly record struct IpPrefix
 {
     public IPAddress Network { get; }
     public int PrefixLength { get; }
-    public AddressFamily Family => Network.AddressFamily;
+    public AddressFamily Family => Network?.AddressFamily ?? AddressFamily.Unknown;
     public bool IsIPv4 => Family == AddressFamily.InterNetwork;
     public bool IsIPv6 => Family == AddressFamily.InterNetworkV6;
     public int AddressBitLength => IsIPv4 ? 32 : 128;
@@ -153,6 +153,10 @@ public readonly record struct IpPrefix
     public bool Contains(IPAddress address)
     {
         ArgumentNullException.ThrowIfNull(address);
+        if (Network is null)
+        {
+            return false;
+        }
         IPAddress candidate = IpAddressNormalizer.Normalize(address);
         if (candidate.AddressFamily != Family)
         {
@@ -176,6 +180,10 @@ public readonly record struct IpPrefix
 
     public bool Contains(ReadOnlySpan<byte> addressBytes)
     {
+        if (Network is null)
+        {
+            return false;
+        }
         int expectedLength = IsIPv4 ? 4 : 16;
         if (addressBytes.Length != expectedLength)
         {
@@ -198,7 +206,7 @@ public readonly record struct IpPrefix
 
     public bool IsSupersetOf(IpPrefix other)
     {
-        if (other.Network is null || Family != other.Family || PrefixLength > other.PrefixLength)
+        if (Network is null || other.Network is null || Family != other.Family || PrefixLength > other.PrefixLength)
         {
             return false;
         }

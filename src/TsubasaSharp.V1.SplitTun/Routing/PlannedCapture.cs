@@ -34,8 +34,25 @@ public sealed class PlannedCapture
     /// <summary>All capture rules with provenance: configured routes first, then explicit remote-private opt-ins.</summary>
     public ImmutableArray<CaptureRouteRule> RouteRules { get; }
 
-    /// <summary>Coalesced canonical prefixes configured by the mode or include list, before opt-ins or protections.</summary>
+    /// <summary>
+    /// Coalesced semantic coverage configured by the mode or include list, before opt-ins or protections.
+    /// The omitted default's IPv6 halves therefore appear here as ::/0; inspect RouteRules or
+    /// DefaultIpv6HalfRoutes to see the half-default installation form.
+    /// </summary>
     public ImmutableArray<IpPrefix> ConfiguredRoutes { get; }
+
+    /// <summary>The two IPv6 halves used by omitted/default capture: ::/1 and 8000::/1.</summary>
+    public static ImmutableArray<IpPrefix> Ipv6HalfDefaultRoutes { get; } =
+    [
+        IpPrefix.Parse("::/1"),
+        IpPrefix.Parse("8000::/1"),
+    ];
+
+    /// <summary>True when the omitted/default configuration is represented by the IPv6 half-defaults.</summary>
+    public bool UsesIpv6HalfDefault => Mode == CaptureMode.Default;
+
+    /// <summary>The IPv6 half-default prefixes actually configured by this plan, or an empty list otherwise.</summary>
+    public ImmutableArray<IpPrefix> DefaultIpv6HalfRoutes => UsesIpv6HalfDefault ? Ipv6HalfDefaultRoutes : [];
 
     /// <summary>Effective remote-private opt-in prefixes that are actually captured (protected exclusions already removed).</summary>
     public ImmutableArray<IpPrefix> EffectivePrivateOptInRoutes { get; }
@@ -45,18 +62,16 @@ public sealed class PlannedCapture
 
     public ImmutableArray<IpPrefix> NeverProxyPrefixes => Protections.NeverProxyPrefixes;
 
-    /// <summary>True when the configured routes (ignoring opt-ins) include IPv4 default 0.0.0.0/0.</summary>
+    /// <summary>True when configured routes cover every IPv4 destination (0.0.0.0/0 or equivalent).</summary>
     public bool HasFullIpv4Route => ConfiguredRoutes.Any(prefix => prefix.IsIPv4 && prefix.PrefixLength == 0);
 
-    /// <summary>True when the configured routes (ignoring opt-ins) include IPv6 default ::/0.</summary>
+    /// <summary>
+    /// True when configured routes cover every IPv6 destination. This includes the omitted default's
+    /// ::/1 plus 8000::/1 half-default form and an explicit ::/0 or equivalent include set.
+    /// </summary>
     public bool HasFullIpv6Route => ConfiguredRoutes.Any(prefix => prefix.IsIPv6 && prefix.PrefixLength == 0);
 
-    /// <summary>
-    /// True for IPv4 default without IPv6 default. This plans capture only; it does not enable IPv6 on any host.
-    /// </summary>
-    public bool IsHalfDefault => HasFullIpv4Route && !HasFullIpv6Route;
-
-    /// <summary>True when both address-family default routes are present in the configured routes.</summary>
+    /// <summary>True when both address families are fully covered by configured routes.</summary>
     public bool IsDualStackDefault => HasFullIpv4Route && HasFullIpv6Route;
 
     /// <summary>Builds the immutable capture plan without involving Fake-IP or an OS adapter.</summary>
@@ -77,16 +92,17 @@ public sealed class PlannedCapture
                         "Default capture mode does not accept an include list. Use FullTunnel for an explicit full tunnel, " +
                         "SplitEmpty for an explicit empty split list, or Split for an explicit list.");
                 }
-                AddFullDefaultRules(rules, rawConfigured, "capture.default");
+                AddOmittedDefaultRules(rules, rawConfigured);
                 break;
 
             case CaptureMode.FullTunnel:
-                if (configuration.IncludedRoutes is { Count: > 0 })
+                if (configuration.IncludedRoutes is not null)
                 {
                     throw new SplitTunConfigurationException(
-                        "Full-tunnel capture mode does not accept include routes. Use Split mode for an explicit include list.");
+                        "Full-tunnel capture mode does not accept an include list (not even an empty one). " +
+                        "Use Split mode for an explicit include list, or SplitEmpty for an explicit empty split.");
                 }
-                AddFullDefaultRules(rules, rawConfigured, "capture.full");
+                AddExplicitFullRules(rules, rawConfigured, "capture.full");
                 break;
 
             case CaptureMode.SplitTunnel:
@@ -205,7 +221,38 @@ public sealed class PlannedCapture
         return best;
     }
 
-    private static void AddFullDefaultRules(
+    private static void AddOmittedDefaultRules(
+        ImmutableArray<CaptureRouteRule>.Builder rules,
+        List<IpPrefix> rawConfigured)
+    {
+        IpPrefix ipv4 = IpPrefix.IPv4All;
+        rawConfigured.Add(ipv4);
+        rules.Add(new CaptureRouteRule
+        {
+            Id = "capture.default.ipv4",
+            Prefix = ipv4,
+            Source = CaptureRouteSource.FullTunnelDefault,
+            Order = rules.Count,
+        });
+
+        // The omitted/default dual-stack plan installs IPv6 as two halves rather than ::/0. Semantic coverage
+        // is still all IPv6; keeping the halves in RouteRules preserves that platform-facing distinction.
+        string[] halfIds = ["capture.default.ipv6.lower", "capture.default.ipv6.upper"];
+        for (int index = 0; index < Ipv6HalfDefaultRoutes.Length; index++)
+        {
+            IpPrefix ipv6Half = Ipv6HalfDefaultRoutes[index];
+            rawConfigured.Add(ipv6Half);
+            rules.Add(new CaptureRouteRule
+            {
+                Id = halfIds[index],
+                Prefix = ipv6Half,
+                Source = CaptureRouteSource.FullTunnelDefault,
+                Order = rules.Count,
+            });
+        }
+    }
+
+    private static void AddExplicitFullRules(
         ImmutableArray<CaptureRouteRule>.Builder rules,
         List<IpPrefix> rawConfigured,
         string idPrefix)

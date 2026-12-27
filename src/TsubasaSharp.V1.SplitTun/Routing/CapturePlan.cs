@@ -63,7 +63,6 @@ public sealed class CapturePlan
     /// <exception cref="ArgumentException">
     /// The query has no destination, or the FakeIpTable configuration differs from this plan's Fake-IP prefixes.
     /// </exception>
-    /// <exception cref="SplitTunConfigurationException">A Fake-IP destination has no live mapping (reported as an assessment, not thrown).</exception>
     public RouteAssessment Assess(FlowQuery query, FakeIpTable? fakeIpTable = null, IFlowPolicyMatcher? policyMatcher = null)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -152,6 +151,7 @@ public sealed class CapturePlan
                 Code = "protection.fakeip-not-real",
                 Message = "A recognized Fake-IP virtual address is not a real destination and is exempt from real-destination protection matching. " +
                           "Plan creation already required every Fake-IP prefix to be inside effective capture and outside never-proxy protections.",
+                Matched = true,
             });
         }
         else
@@ -331,12 +331,15 @@ public sealed class CapturePlan
         };
         PolicyAttribution attribution = policyMatcher.Match(facts)
             ?? throw new InvalidOperationException("The policy matcher returned null; a PolicyAttribution is required for every captured flow.");
+        string policyDetail = $"action {attribution.Action}" +
+                             (attribution.RuleId is null ? string.Empty : $" by rule {attribution.RuleId}") +
+                             (attribution.Policy is null ? string.Empty : $" in policy {attribution.Policy}") +
+                             (attribution.Reason is null ? string.Empty : $": {attribution.Reason}");
         trace.Add(new TraceStep
         {
             Stage = TraceStage.Policy,
             Code = "policy.attributed",
-            Message = $"Policy matcher attributed action {attribution.Action}" +
-                      (attribution.RuleId is null ? "." : $" to rule {attribution.RuleId}."),
+            Message = $"Policy matcher returned {policyDetail}.",
             Reference = attribution.RuleId,
             Matched = true,
         });
@@ -352,7 +355,7 @@ public sealed class CapturePlan
             MatchedCaptureRule = captureRule,
             AppliedPrivateOptIn = appliedOptIn,
             Policy = attribution,
-            Reason = capturedReason,
+            Reason = capturedReason + $" Policy attribution: {policyDetail}.",
             Trace = trace.ToImmutable(),
         };
     }
