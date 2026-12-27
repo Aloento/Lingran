@@ -109,6 +109,22 @@ Use `tun --address 10.111.222.1/30` only when you need a different local address
 
 This is a self-hosted tunnel, not an anonymity service. The server can see traffic metadata and unencrypted destinations. Obfuscation adds AES-256-CTR without a tag; Look provides a synthetic front, not TLS or a blocking guarantee. The default release bundle uses a demo signing key when no release signing material is configured; Windows binaries are not Authenticode-signed, and the macOS app is ad-hoc signed and not notarized. Read [Security & Privacy](docs/en/security.md) before exposing a relay. No updater installs automatically: CLI and desktop verify/stage updates with their configured trust material and show the path.
 
+## Mesh core (offline preview)
+
+The clean-room v313.05 mesh core is available as the `TsubasaSharp.Mesh` library and an offline `tsubasa-sharp mesh` command group. It covers Ed25519/X25519 identities, signed membership certificates and node records, deterministic membership reduction, signed invitations, one-use port/exit share grants with expiry and revocation, the section 10 wire codecs, and owner-only local state. These commands never open a network connection: hole punching, DHT, live map exchange, the node dataplane, `serve --mesh` integration, control API/UI, and automatic closure of existing connections on share revocation are not implemented yet.
+
+```sh
+tsubasa-sharp mesh init ./root-state --name root --json
+tsubasa-sharp mesh invite ./root-state --can own --line-out ./invite.line --json
+tsubasa-sharp mesh map export ./root-state --out ./root-map.bin --json
+tsubasa-sharp mesh join ./laptop-state --name laptop --line-file ./invite.line --map ./root-map.bin --json
+tsubasa-sharp mesh members ./root-state
+tsubasa-sharp mesh share grant ./root-state root:443 --lifetime 3600 --line-out ./port.line --json
+tsubasa-sharp mesh share list ./root-state --json
+```
+
+Run `tsubasa-sharp mesh --help` for the full syntax. State directories are private (0700/0600 on Unix; current-user-only ACLs on Windows). JSON output and logs omit owner tokens, invitation/share secrets and signatures; secret-bearing text output prints a token line unless an owner-only `--owner-token-out`, `--line-out` or `--out` file is requested. Share-line secrets are never stored in the owner-only `shares.bin` metadata file. The TsubasaSharp-defined v1 formats and exact coverage boundaries are documented in the [mesh README](src/TsubasaSharp.Mesh/README.md).
+
 ## Documentation
 
 | Guide | Contents |

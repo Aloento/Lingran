@@ -11,8 +11,10 @@ namespace TsubasaSharp.Mesh;
 /// Owner-only file store for the mesh core. A state directory holds:
 /// <list type="bullet">
 /// <item><c>owner.token</c> - the network owner key as a <see cref="MeshOwnerToken"/> text token (secret).</item>
+/// <item><c>owner.pub</c> - the 32-byte network owner public key as lowercase hex (not secret; present on joined nodes that do not hold the owner token).</item>
 /// <item><c>node.seed</c> - the 32-byte node seed (secret; both Ed25519 and X25519 derive from it).</item>
 /// <item><c>map.bin</c> - certificates and records, in the version-1 TsubasaSharp container below (public data).</item>
+/// <item><c>shares.bin</c> - optional share-grant records (see <see cref="MeshShareFile"/>).</item>
 /// </list>
 /// On Unix the directory is mode 0700 and files are created mode 0600. On Windows new
 /// files are created with a protected DACL granting FullControl only to the current
@@ -35,6 +37,7 @@ namespace TsubasaSharp.Mesh;
 public static class MeshFileStore
 {
     public const string OwnerTokenFileName = "owner.token";
+    public const string OwnerPublicKeyFileName = "owner.pub";
     public const string NodeSeedFileName = "node.seed";
     public const string MapFileName = "map.bin";
 
@@ -122,6 +125,43 @@ public static class MeshFileStore
         finally
         {
             CryptographicOperations.ZeroMemory(seed);
+        }
+    }
+
+    /// <summary>Saves the network owner public key as lowercase hex in <c>owner.pub</c> (not secret).</summary>
+    public static void SaveOwnerPublicKey(string directory, ReadOnlySpan<byte> ownerPublicKey)
+    {
+        if (ownerPublicKey.Length != MeshFormat.KeySize)
+            throw new ArgumentException("an owner public key is 32 bytes", nameof(ownerPublicKey));
+        EnsurePrivateDirectory(directory);
+        byte[] bytes = Encoding.ASCII.GetBytes(Convert.ToHexString(ownerPublicKey).ToLowerInvariant() + "\n");
+        WriteOwnerOnlyAtomic(directory, OwnerPublicKeyFileName, bytes);
+    }
+
+    /// <summary>Loads the 32-byte network owner public key from <c>owner.pub</c>.</summary>
+    public static byte[] LoadOwnerPublicKey(string directory)
+    {
+        string path = Path.Combine(RequireDirectory(directory), OwnerPublicKeyFileName);
+        byte[] bytes = ReadFileBounded(path, 256);
+        try
+        {
+            int length = bytes.Length;
+            while (length > 0 && (bytes[length - 1] == (byte)'\n' || bytes[length - 1] == (byte)'\r')) length--;
+            if (length != MeshFormat.KeySize * 2)
+                throw new InvalidDataException("owner public key file must contain 64 hex characters");
+            string hex = Encoding.ASCII.GetString(bytes, 0, length);
+            try
+            {
+                return Convert.FromHexString(hex);
+            }
+            catch (FormatException ex)
+            {
+                throw new InvalidDataException("owner public key file is not valid hex", ex);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
         }
     }
 
@@ -278,9 +318,20 @@ public static class MeshFileStore
         return Path.GetFullPath(directory);
     }
 
-    private static void WriteOwnerOnlyAtomic(string directory, string fileName, ReadOnlySpan<byte> content)
+    /// <summary>
+    /// Atomically writes an owner-only file at an explicit path. The parent directory must
+    /// already exist and must already be private; its permissions are not changed here.
+    /// On Unix the temporary and final files are mode 0600; on Windows they carry a
+    /// protected current-user-only DACL.
+    /// </summary>
+    public static void WriteOwnerOnlyFile(string path, ReadOnlySpan<byte> content)
     {
-        string path = Path.Combine(directory, fileName);
+        if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("a destination path is required", nameof(path));
+        string fullPath = Path.GetFullPath(path);
+        string? directory = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            throw new DirectoryNotFoundException("the destination directory does not exist");
+        string fileName = Path.GetFileName(fullPath);
         string temp = Path.Combine(directory, "." + fileName + "." + Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant() + ".tmp");
         try
         {
@@ -290,8 +341,8 @@ public static class MeshFileStore
                 stream.Flush(flushToDisk: true);
             }
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temp, PrivateFileMode);
-            File.Move(temp, path, overwrite: true);
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, PrivateFileMode);
+            File.Move(temp, fullPath, overwrite: true);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(fullPath, PrivateFileMode);
         }
         catch
         {
@@ -299,6 +350,9 @@ public static class MeshFileStore
             throw;
         }
     }
+
+    private static void WriteOwnerOnlyAtomic(string directory, string fileName, ReadOnlySpan<byte> content) =>
+        WriteOwnerOnlyFile(Path.Combine(directory, fileName), content);
 
     private static FileStream CreateOwnerOnlyNewFile(string path)
     {
@@ -318,8 +372,24 @@ public static class MeshFileStore
     private static FileStream CreateOwnerOnlyNewFileWindows(string path)
     {
         SecurityIdentifier user = CurrentUserSid();
+        try
+        {
+            return CreateOwnerOnlyNewFileWindowsCore(path, user, setOwner: true);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Some redirected/virtual filesystems allow a protected DACL but deny embedding an explicit owner.
+            // The creator is already the owner; retry with the same protected current-user-only DACL.
+            try { File.Delete(path); } catch { /* the temporary has a unique name and may not exist yet */ }
+            return CreateOwnerOnlyNewFileWindowsCore(path, user, setOwner: false);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static FileStream CreateOwnerOnlyNewFileWindowsCore(string path, SecurityIdentifier user, bool setOwner)
+    {
         var security = new FileSecurity();
-        security.SetOwner(user);
+        if (setOwner) security.SetOwner(user);
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
         return FileSystemAclExtensions.Create(
@@ -336,8 +406,23 @@ public static class MeshFileStore
     private static void RestrictDirectoryWindows(string path)
     {
         SecurityIdentifier user = CurrentUserSid();
+        try
+        {
+            FileSystemAclExtensions.SetAccessControl(new DirectoryInfo(path), BuildDirectorySecurity(user, setOwner: true));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // On redirected/virtual filesystems SetSecurityInfo may refuse owner changes while still accepting a DACL.
+            // Never weaken the DACL: retry only with the same protected current-user-only rule, without the owner field.
+            FileSystemAclExtensions.SetAccessControl(new DirectoryInfo(path), BuildDirectorySecurity(user, setOwner: false));
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static DirectorySecurity BuildDirectorySecurity(SecurityIdentifier user, bool setOwner)
+    {
         var security = new DirectorySecurity();
-        security.SetOwner(user);
+        if (setOwner) security.SetOwner(user);
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
         security.AddAccessRule(new FileSystemAccessRule(
             user,
@@ -345,7 +430,7 @@ public static class MeshFileStore
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
-        FileSystemAclExtensions.SetAccessControl(new DirectoryInfo(path), security);
+        return security;
     }
 
     [SupportedOSPlatform("windows")]
@@ -374,7 +459,7 @@ public static class MeshFileStore
         return identity.User ?? throw new InvalidOperationException("The current Windows identity does not have a user SID.");
     }
 
-    private static byte[] ReadFileBounded(string path, int maxBytes)
+    internal static byte[] ReadFileBounded(string path, int maxBytes)
     {
         var info = new FileInfo(path);
         if (!info.Exists) throw new FileNotFoundException("mesh state file was not found", path);

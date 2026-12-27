@@ -306,6 +306,15 @@ internal static class Program
                 Console.Error.WriteLine($"tsubasa-sharp: command '{args[0]}' has been removed; use 'tun' for a desktop raw-IP VPN or 'serve' for a latest-only gateway.");
                 return 2;
             }
+            if (args[0] == "mesh")
+            {
+                if (CommandLine.HasHelpFlag(args.AsSpan(1)))
+                {
+                    MeshCommand.WriteHelp(Console.Out);
+                    return 0;
+                }
+                return MeshCommand.Run(args.AsSpan(1), Console.Out, Console.Error);
+            }
             if (args[0] == "relay")
             {
                 if (CommandLine.HasHelpFlag(args.AsSpan(1)))

@@ -27,12 +27,14 @@
     <ProjectReference Include="../TsubasaSharp.DatagramCarrier/TsubasaSharp.DatagramCarrier.csproj" />
     <ProjectReference Include="../TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj" />
     <ProjectReference Include="../TsubasaSharp.Presentation/TsubasaSharp.Presentation.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Mesh/TsubasaSharp.Mesh.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Protocol.Tests" />
     <!-- The desktop workspace reuses the strict v6 server config parser, validator, and secure save path. -->
     <InternalsVisibleTo Include="TsubasaSharp.App.Avalonia" />
     <InternalsVisibleTo Include="TsubasaSharp.SelfUpdate.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.Mesh.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- Tier-0 datapath code stays uninstrumented so the runtime does not spend CPU collecting

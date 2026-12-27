@@ -63,6 +63,7 @@ internal static class CommandLine
         writer.WriteLine("      Explicit signed self-update with a dated trial and .before backup; no polling and no built-in trust anchor.");
         writer.WriteLine("      'serve --self-update-*' or TSUBASA_SELF_UPDATE_* enables host recovery, trial confirmation and /v1/update control.");
         writer.WriteLine("  tsubasa-sharp system-proxy <status|enable|disable|recover> [--endpoint HOST:PORT] [--data-dir DIR] [--json]");
+        writer.WriteLine("  tsubasa-sharp mesh <init|new|identity|owner|invite|join|status|show|members|record|map|share> [options]   (offline v313.05 mesh core; no dataplane yet)");
         writer.WriteLine("");
         writer.WriteLine("Version prints build/runtime metadata (--version --json is the JSON form);");
         writer.WriteLine("doctor runs offline preflight checks and lists runtime-only/unavailable checks in notRun;");
@@ -90,6 +91,7 @@ internal static class CommandLine
         writer.WriteLine("update feed URL comes from --feed or TSUBASA_UPDATE_FEED (none is built in or contacted at startup); run 'tsubasa-sharp update --help' for channels, JSON schemas and exit codes.");
         writer.WriteLine("system-proxy applies or restores this machine's manual system proxy through the same platform backend and restore ledger as the desktop app;");
         writer.WriteLine("system-proxy enable requires --endpoint HOST:PORT and keeps the ledger until disable or recover; socks5 --system-proxy applies its bound listener (mixed mode) and http --system-proxy applies its bound HTTP-capable listener once ready, and both restore the original settings on exit.");
+        writer.WriteLine("mesh manages offline v313.05 mesh identity, signed certificates/records, the deterministic membership map, invitations and one-use share grants; it never starts a tunnel or hole-punching/dataplane. Run 'tsubasa-sharp mesh --help' for secret handling, commands and JSON schemas; 'mesh --help' exit 0, usage errors 2, operational errors 1.");
         writer.WriteLine("");
         writer.WriteLine("Relay/socks5 provide local proxy servers on the latest authenticated UDP or fake-TCP transport and negotiate");
         writer.WriteLine("public upstream capabilities only: CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN)");
