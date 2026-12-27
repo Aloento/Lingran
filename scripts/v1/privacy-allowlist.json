@@ -535,6 +535,51 @@
       "rule": "secret.auth",
       "path": "src/TsubasaSharp.V1.Auth/README.md",
       "reason": "Documentation names the standard authentication header scheme without a credential"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/TsubasaSharp.Acme/AcmeCertificates.cs",
+      "reason": "ASN.1 subject alternative name object identifier is misdetected as a dotted public address"
+    },
+    {
+      "rule": "domain.url",
+      "path": "src/TsubasaSharp.Acme/CloudflareDns01Provider.cs",
+      "reason": "Official public DNS provider API base URL is a documented service endpoint, not a private deployment"
+    },
+    {
+      "rule": "domain.url",
+      "path": "src/TsubasaSharp.Acme/README.md",
+      "reason": "Library documentation describes the official DNS provider API endpoint; no private identifier"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Acme.Tests/AcmeChallengeTests.cs",
+      "reason": "Reviewed synthetic token literal for a local challenge unit test; never a real secret"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Acme.Tests/AcmeSecretStoreTests.cs",
+      "reason": "Reviewed synthetic token and dummy PEM field in local persistence tests; never real credentials"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.Acme.Tests/CertificateTestHelpers.cs",
+      "reason": "ASN.1 subject alternative name object identifier in a test helper is misdetected as a public IPv4 address"
+    },
+    {
+      "rule": "domain.url",
+      "path": "tests/TsubasaSharp.Acme.Tests/CloudflareDns01ProviderTests.cs",
+      "reason": "Fake HTTP handler test exercises the public DNS provider API path with synthetic responses only"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Acme.Tests/ListenerAdapterTests.cs",
+      "reason": "Reviewed synthetic challenge token fixture in local listener adapter unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.Acme.Tests/MockAcmeServer.cs",
+      "reason": "ASN.1 subject alternative name object identifier in mock CA code is misdetected as a public IPv4 address"
     }
   ]
 }

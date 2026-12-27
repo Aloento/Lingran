@@ -20,6 +20,7 @@ public static class PublicAddressPolicy
         new(0x64400000, 10),  // 100.64.0.0/10 - carrier-grade NAT
         new(0x7F000000, 8),   // 127.0.0.0/8 - loopback
         new(0xA9FE0000, 16),  // 169.254.0.0/16 - link-local and cloud metadata
+        new(0xA83F8110, 32),  // 168.63.129.16/32 - Azure WireServer host communication address
         new(0xAC100000, 12),  // 172.16.0.0/12 - private
         new(0xC0000000, 24),  // 192.0.0.0/24 - IETF protocol assignments
         new(0xC0000200, 24),  // 192.0.2.0/24 - documentation

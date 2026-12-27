@@ -110,7 +110,9 @@ internal static class CertificateInspection
             chain.ChainPolicy.ExtraStore.Add(certificate);
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             chain.ChainPolicy.DisableCertificateDownloads = true;
-            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+            // Validity windows are enforced separately by CertificateManager (including clock skew);
+            // this check is about issuer signature and chain structure only.
+            chain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority | X509VerificationFlags.IgnoreNotTimeValid;
             if (!chain.Build(certificate)) return false;
             var elements = chain.ChainElements;
             return elements.Count == 2
@@ -126,11 +128,11 @@ internal static class CertificateInspection
     public static bool ValidateChainOrder(X509Certificate2 leaf, IReadOnlyList<X509Certificate2> chain, out string? error)
     {
         error = null;
-        if (chain.Count == 0)
-        {
-            error = "The certificate chain is missing: the intermediate certificate that issued the leaf must be supplied.";
-            return false;
-        }
+        // An empty chain is valid input: the leaf may be self-signed or issued directly by a root
+        // that is not sent over TLS (roots live in trust stores). Trust classification and system
+        // chain building decide whether such a leaf is accepted as publicly trusted or warned as
+        // untrusted. Any supplied chain entries must still form the exact leaf-to-root order.
+        if (chain.Count == 0) return true;
         X509Certificate2 issuer = leaf;
         for (var index = 0; index < chain.Count; index++)
         {
