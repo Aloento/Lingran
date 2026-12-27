@@ -388,7 +388,8 @@ internal sealed class LatestSession : IDisposable
         {
             ProcessPhase1(plaintext, now, path);
         }
-        if (!_closed && IsEstablished && _seenToAck.Count > 0) SendPhase1Frame(FrameCodec.BuildNone(), now);
+        // Declaration acknowledgements ride on the next outgoing frame (or the 25 ms tick
+        // when the path is idle) instead of costing a separate sealed datagram each.
         if (!_closed && IsEstablished) FlushWantedReports(now);
     }
 
