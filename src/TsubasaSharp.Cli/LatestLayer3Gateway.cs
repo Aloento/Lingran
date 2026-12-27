@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Crypto;
 using TsubasaSharp.DatagramCarrier;
 using TsubasaSharp.FakeTcp;
 using TsubasaSharp.L3Vpn;
@@ -37,6 +38,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 {
     private const int QueueCapacity = 512;
     private readonly UdpTransportServer _server;
+    private readonly RelayUdpFront? _udpFront;
     private readonly RelayTransportHost? _streams;
     private readonly List<FakeTcpDatagramCarrierListener> _fakeTcpListeners = new();
     private readonly List<Task> _carrierAcceptLoops = new();
@@ -81,17 +83,25 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
         CarrierSelectionMode carrierMode = config.CarrierMode;
         TransportOptions transportOptions = config.ToTransportOptions();
-        _server = carrierMode == CarrierSelectionMode.FakeTcp
-            ? new UdpTransportServer(transportOptions, credentials.Keyring)
-            : new UdpTransportServer(listenEndPoint, transportOptions, credentials.Keyring);
+        _server = new UdpTransportServer(transportOptions, credentials.Keyring);
+        RelayUdpFront? udpFront = null;
         RelayTransportHost? streams = null;
         try
         {
             _forwarder = new L3VpnUserspaceForwarder(forwarderOptions);
+            if (carrierMode != CarrierSelectionMode.FakeTcp)
+            {
+                RelayUdpFrontKey[] keys = credentials.DerivedPsks
+                    .Select((psk, index) => new RelayUdpFrontKey(psk, credentials.HasSharedKey && index == 0))
+                    .ToArray();
+                ulong lookOffered = ProtocolV2.LookImplementedCapabilities | LatestCapabilities.OfferedBy(transportOptions);
+                udpFront = new RelayUdpFront(listenEndPoint, _server, keys, lookOfferedCapabilities: lookOffered);
+                _udpFront = udpFront;
+            }
             if (carrierMode != CarrierSelectionMode.Udp)
             {
-                int port = carrierMode == CarrierSelectionMode.Auto && _server.LocalEndPoint.Port > 0
-                    ? _server.LocalEndPoint.Port
+                int port = carrierMode == CarrierSelectionMode.Auto && udpFront is not null
+                    ? udpFront.LocalEndPoint.Port
                     : listenEndPoint.Port;
                 if (port is < 1 or > 65535)
                     throw new ArgumentOutOfRangeException(nameof(listenEndPoint), "a fake-TCP listener requires an explicit port in 1..65535.");
@@ -103,6 +113,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         catch
         {
             if (streams is not null) streams.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            if (udpFront is not null) udpFront.DisposeAsync().AsTask().GetAwaiter().GetResult();
             DisposeBoundFakeTcpListenersAsync().AsTask().GetAwaiter().GetResult();
             _server.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
@@ -119,7 +130,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     {
         get
         {
-            if (_server.UdpListenerEnabled) return _server.LocalEndPoint;
+            if (_udpFront is not null) return _udpFront.LocalEndPoint;
             return _fakeTcpListeners.Count > 0 ? _fakeTcpListeners[0].LocalEndPoint : _server.LocalEndPoint;
         }
     }
@@ -146,6 +157,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         {
             await _server.StartAsync(cancellationToken).ConfigureAwait(false);
             if (_streams is not null) await _streams.StartAsync(cancellationToken).ConfigureAwait(false);
+            _udpFront?.Start(cancellationToken);
             _worker = Task.Factory.StartNew(WorkerLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             foreach (FakeTcpDatagramCarrierListener listener in _fakeTcpListeners)
             {
@@ -586,6 +598,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         if (_streams is not null)
         {
             try { await _streams.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+        if (_udpFront is not null)
+        {
+            try { await _udpFront.DisposeAsync().ConfigureAwait(false); }
             catch (Exception) { }
         }
         _queue.Complete();

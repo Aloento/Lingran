@@ -43,7 +43,10 @@ internal sealed record TunCliOptions(
     int? ConnectTimeoutMs = null,
     int? IdleTimeoutMs = null,
     string? MetricsAddress = null,
-    TimeSpan? ReportInterval = null);
+    TimeSpan? ReportInterval = null,
+    bool? ObfsEnabled = null,
+    ObfsPrefix? ObfsStyle = null,
+    string? LookName = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed class TunPreparedOptions : IDisposable
@@ -54,6 +57,8 @@ internal sealed class TunPreparedOptions : IDisposable
     public required TunnelIpv6Policy Ipv6Policy { get; init; }
     public required CarrierSelectionMode Transport { get; init; }
     public int Paths { get; init; } = 1;
+    public ObfsPrefix ObfsStyle { get; init; } = ObfsPrefix.Off;
+    public string? LookName { get; init; }
 
     public void Dispose()
     {
@@ -84,6 +89,7 @@ internal static class TunCommand
         writer.WriteLine("           [--transport udp|faketcp|auto] [--paths N] [--fec-repairs N] [--fec-generation N]");
         writer.WriteLine("           [--fec-flush-ms N] [--harq on|off] [--reorder on|off] [--reorder-hold-ms N]");
         writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
+        writer.WriteLine("           [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]");
         writer.WriteLine("");
         writer.WriteLine("Opens a real OS TUN adapter and pumps complete raw IPv4/IPv6 packets (TCP, UDP, ICMP) over");
         writer.WriteLine("the latest authenticated raw-IP transport over UDP or the unreliable fake-TCP DatagramTcp carrier.");
@@ -103,6 +109,13 @@ internal static class TunCommand
         writer.WriteLine("fails with the capability reason before any device or OS route is opened. --paths N adds N-1");
         writer.WriteLine("extra local UDP paths to the same session (1..16, default 1); all use the resolved server endpoint.");
         writer.WriteLine("Extra paths require a server UDP listener; the selected carrier policy remains unchanged.");
+        writer.WriteLine("--obfs and --obfs-prefix select the latest envelope wrapper, overriding the profile's obfsPrefix.");
+        writer.WriteLine("Obfuscated UDP sessions stay on UDP even under --transport auto; obfuscation cannot combine with");
+        writer.WriteLine("fake-TCP. --look-name NAME (or a profile lookName) enables the QUIC Look handshake over UDP and");
+        writer.WriteLine("cannot combine with obfs. With an explicit --transport fake-tcp, lookName selects TLS-record");
+        writer.WriteLine("Look over fake-TCP instead and requires raw fake-TCP privileges. Auto look sessions stay on UDP.");
+        writer.WriteLine("Look sessions do not support --paths above 1; obfuscated UDP extra paths use wrapped UDP sockets.");
+        writer.WriteLine("The server must enable the matching outer front using the same derived PSK.");
         writer.WriteLine("--fec-repairs, --fec-generation and --fec-flush-ms override the profile transport FEC settings.");
         writer.WriteLine("FEC is adaptive whenever enabled and there is no fixed-mode switch. --fec auto keeps the profile");
         writer.WriteLine("repairs and --fec off disables FEC (and HARQ unless --harq on is rejected explicitly). --harq");
@@ -138,6 +151,7 @@ internal static class TunCommand
         writer.WriteLine("--control writes newline-delimited JSON on stdout: ready (command=tun, interface, ipv6,");
         writer.WriteLine("ipv6Mode, ipv6Status=active|blocked|disabled, mtu, l3=true, backend=raw-ip-udp|raw-ip-faketcp|");
         writer.WriteLine("raw-ip-auto, transport=udp|faketcp|auto, activePaths, postQuantum=true, server), stats every 500 ms");
+        writer.WriteLine("and front=off|obfs-tls|obfs-random|look-quic|look-tls identifies the active outer front.");
         writer.WriteLine("(timestampMs, activeConnections, totalConnections, bytesUp, bytesDown, packetsUp, packetsDown,");
         writer.WriteLine("ipv6BlockedPackets, droppedPackets, activePaths, effective transport and measured carrier auto state,");
         writer.WriteLine("selected Transport counters and per-path carrier/delivery/loss/RTT measurements), and stopped.");
@@ -196,7 +210,7 @@ internal static class TunCommand
         {
             try
             {
-                await AddAdditionalUdpPathsAsync(transport, parsed.Paths, runToken).ConfigureAwait(false);
+                await carried.AddAdditionalUdpPathsAsync(parsed.Paths, runToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (runToken.IsCancellationRequested)
             {
@@ -225,11 +239,11 @@ internal static class TunCommand
             if (control is not null)
             {
                 control.WriteReady(activeInterface, host.Ipv6Active, server, ipv6Mode, ipv6Status, prepared.HostOptions.Mtu,
-                    transport: carried.Transport, backend: carried.Backend, activePaths: transport.GetActivePaths().Count);
+                    transport: carried.Transport, backend: carried.Backend, activePaths: transport.GetActivePaths().Count, front: carried.Front);
             }
             else
             {
-                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend={carried.Backend} transport={carried.Transport} activePaths={transport.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
+                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend={carried.Backend} transport={carried.Transport} front={carried.Front} activePaths={transport.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
             }
 
             if (parsed.Ipv6Policy == TunnelIpv6Policy.Auto && host.Ipv6Status == TunnelIpv6Status.Blocked &&
@@ -352,21 +366,6 @@ internal static class TunCommand
         while (host.State == TunnelHostState.Running)
             await Task.Delay(100, cancellationToken).ConfigureAwait(false);
         return host.State != TunnelHostState.Stopped;
-    }
-
-    private static async Task AddAdditionalUdpPathsAsync(UdpTransportClient transport, int paths, CancellationToken cancellationToken)
-    {
-        for (int i = 1; i < paths; i++)
-            await transport.AddUdpPathAsync(cancellationToken).ConfigureAwait(false);
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (transport.GetActivePaths().Count < paths)
-        {
-            if (!transport.IsEstablished)
-                throw new InvalidOperationException("the latest transport session closed while enabling the additional UDP paths");
-            if (DateTime.UtcNow >= deadline)
-                throw new TimeoutException($"only {transport.GetActivePaths().Count} of {paths} UDP paths became active");
-            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
-        }
     }
 
     /// <summary>Formats the configured IPv6 policy for status and diagnostics.</summary>
@@ -548,6 +547,24 @@ internal static class TunCommand
             throw new CommandLineException($"profile '{profile.Name}': fecRepairs {profile.FecRepairs} exceeds the latest transport maximum of 64. No tunnel was started.");
         if (profile.FecGeneration is < 1 or > 256)
             throw new CommandLineException($"profile '{profile.Name}': fecGeneration must be in 1..256 for the latest transport. No tunnel was started.");
+        ObfsPrefix obfsStyle = parsed.ObfsStyle
+            ?? (parsed.ObfsEnabled == true && profile.ObfsPrefix == ObfsPrefix.Off ? ObfsPrefix.Random : profile.ObfsPrefix);
+        string? lookName = parsed.LookName ?? profile.LookName;
+        if (lookName is not null && obfsStyle != ObfsPrefix.Off)
+            throw new CommandLineException("Look cannot be combined with obfuscation: set --obfs-prefix none or use a profile whose obfsPrefix is off. No tunnel was started.");
+        CarrierSelectionMode effectiveTransport = parsed.Transport ?? profile.Carrier;
+        if (lookName is not null && effectiveTransport == CarrierSelectionMode.Auto)
+        {
+            effectiveTransport = CarrierSelectionMode.Udp;
+        }
+        if (obfsStyle != ObfsPrefix.Off)
+        {
+            if (effectiveTransport == CarrierSelectionMode.FakeTcp)
+                throw new CommandLineException("obfuscation is not supported over fake-TCP: use --transport udp or auto. No tunnel was started.");
+            if (effectiveTransport == CarrierSelectionMode.Auto) effectiveTransport = CarrierSelectionMode.Udp;
+        }
+        if (lookName is not null && parsed.Paths > 1)
+            throw new CommandLineException("--paths above 1 is not supported with Look: raw-IP Look uses one look path. No tunnel was started.");
         string fecMode = parsed.FecMode ?? "auto";
         if (fecMode is not ("auto" or "adaptive" or "off"))
             throw new CommandLineException($"--fec: expected auto or off, got '{fecMode}'. No tunnel was started.");
@@ -661,8 +678,10 @@ internal static class TunCommand
                 TransportOptions = transportOptions,
                 ServerEndPoint = serverEndPoint,
                 Ipv6Policy = parsed.Ipv6Policy,
-                Transport = parsed.Transport ?? profile.Carrier,
+                Transport = effectiveTransport,
                 Paths = parsed.Paths,
+                ObfsStyle = obfsStyle,
+                LookName = lookName,
             };
         }
         catch
@@ -747,6 +766,9 @@ internal static class TunCommand
         int? idleTimeoutMs = null;
         string? metricsAddress = null;
         TimeSpan? reportInterval = null;
+        bool? obfsEnabled = null;
+        ObfsPrefix? obfsStyle = null;
+        string? lookName = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -865,6 +887,23 @@ internal static class TunCommand
                 case "--report":
                     reportInterval = ParseReportInterval(TakeValue());
                     break;
+                case "--obfs":
+                    if (inline is not null) throw new CommandLineException("--obfs takes no value; use --obfs-prefix random|tls to select the prefix style");
+                    obfsEnabled = true;
+                    break;
+                case "--obfs-prefix":
+                    string styleText = TakeValue().ToLowerInvariant();
+                    obfsStyle = styleText switch
+                    {
+                        "none" or "off" => ObfsPrefix.Off,
+                        "random" => ObfsPrefix.Random,
+                        "tls" => ObfsPrefix.Tls,
+                        _ => throw new CommandLineException($"--obfs-prefix: expected none, random or tls, got '{styleText}'"),
+                    };
+                    break;
+                case "--look-name":
+                    lookName = TakeValue();
+                    break;
                 case "--ipv6":
                     string ipv6Text;
                     if (inline is not null) ipv6Text = inline;
@@ -913,6 +952,12 @@ internal static class TunCommand
         if (journalPath is not null && journalPath.Length == 0) throw new CommandLineException("--journal requires a non-empty path");
         if (wintunDll is not null && wintunDll.Length == 0) throw new CommandLineException("--wintun-dll requires a non-empty path");
         if (password is not null && password.Length == 0) throw new CommandLineException("--password: value must not be empty");
+        if (lookName is not null && !ClientProfile.IsValidLookName(lookName))
+            throw new CommandLineException("--look-name: expected a DNS host name of ASCII letters, digits, hyphens and dots, not an IP address.");
+        if (lookName is not null && obfsEnabled == true)
+            throw new CommandLineException("--look-name cannot be combined with --obfs; Look replaces outer obfuscation. No tunnel was started.");
+        if (lookName is not null && obfsStyle is { } explicitStyle && explicitStyle != ObfsPrefix.Off)
+            throw new CommandLineException("--look-name cannot be combined with --obfs-prefix random|tls; Look replaces outer obfuscation. No tunnel was started.");
         if (ipv6Policy == TunnelIpv6Policy.Off && ipv6Address is not null)
             throw new CommandLineException("--ipv6-address cannot be combined with --ipv6 off because IPv6 is never offered in that mode.");
         if (ipv6Policy != TunnelIpv6Policy.Off && mtu < RawIpTunnelHostOptions.MinimumIpv6Mtu)
@@ -926,7 +971,7 @@ internal static class TunCommand
         return new TunCliOptions(profilePath, password, interfaceName, mtu, journalPath, wintunDll, linuxDnsBackend,
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
             fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
-            connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval);
+            connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName);
     }
 
     /// <summary>

@@ -38,7 +38,7 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp http --listen HOST:PORT --server HOST:PORT --password PW [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
-        writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--paths N] [--ipv6 [auto|off|require]]");
+        writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--obfs-prefix STYLE] [--look-name NAME] [--paths N] [--ipv6 [auto|off|require]]");
         writer.WriteLine("      [--interface NAME] [--mtu N] [--journal PATH] [--wintun-dll PATH] [--address IP] [--ipv6-address IP]");
         writer.WriteLine("      [--linux-dns-backend resolvectl|resolvconf] [--control] [--stop-on-stdin-eof] [--run-seconds N]");
         writer.WriteLine("  tsubasa-sharp version [--json]");
@@ -93,7 +93,7 @@ internal static class CommandLine
         writer.WriteLine("SOCKS5 CONNECT and HTTP proxy clients; http binds an HTTP-only no-auth port by default (CONNECT, absolute-form HTTP/1.x, keep-alive, chunked bodies and Upgrade/101 passthrough).");
         writer.WriteLine("--protocol mixed|http|socks5 selects the accepted protocol on either command, relaying through that session.");
         writer.WriteLine("Target host names are resolved by the relay, never by the local proxy client. socks5 and http read carrier and lookName from a profile;");
-        writer.WriteLine("tun reads server, password environment reference, FEC/HARQ/reorder and carrier settings from a profile; obfs and look profiles are not supported yet.");
+        writer.WriteLine("tun reads server, password environment reference, FEC/HARQ/reorder, carrier and obfsPrefix/lookName from a profile; --obfs-prefix and --look-name override its outer front.");
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --listen HOST:PORT     Local UDP address to bind (both commands).");
@@ -110,8 +110,8 @@ internal static class CommandLine
         writer.WriteLine("  --next HOST:PORT       (relay) Act as a middle toward this next hop, offering CapHops and forwarding streams, UDP targets and raw IP.");
         writer.WriteLine("  --up-password PW       (relay --next) Credential for the onward session; falls back to --password if omitted.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
-        writer.WriteLine("  --obfs                 relay, socks5 and http: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
-        writer.WriteLine("  --obfs-prefix STYLE    With --obfs: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
+        writer.WriteLine("  --obfs                 relay, socks5, http and tun: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
+        writer.WriteLine("  --obfs-prefix STYLE    relay/socks5/http with --obfs, or tun: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
         writer.WriteLine("  --carrier MODE         relay, socks5 and http only: udp, fake-tcp or auto (default). Plain auto starts on UDP and, where raw fake-TCP");
         writer.WriteLine("                         support is available, adds a fake-TCP carrier for measured switching/fallback; look and obfuscated auto sessions stay on UDP.");
         writer.WriteLine("                         Explicit fake-tcp selects the plain carrier, or with --look quic the TLS-record look over fake-TCP. Raw fake-TCP needs");
@@ -120,7 +120,7 @@ internal static class CommandLine
         writer.WriteLine("                         auto (default) and require are accepted, while off is rejected because CapPq is mandatory.");
         writer.WriteLine("  --look quic            relay, socks5 and http only: establish the relay session with the look handshake. UDP uses the");
         writer.WriteLine("                         QUIC look; explicit --carrier fake-tcp uses the TLS-record look over fake-TCP. Replaces --obfs and cannot be combined with it.");
-        writer.WriteLine("  --look-name NAME       socks5/http (or a local proxy profile): site name used as the SNI of the look ClientHello.");
+        writer.WriteLine("  --look-name NAME       socks5/http/tun (or a profile): site name used as the SNI of the look ClientHello.");
         writer.WriteLine("  --look-site HOST:PORT  relay: real HTTP/3 site that datagrams without a look handshake of this relay are carried to.");
         writer.WriteLine("  --look-shape PATH      relay with --look quic: schemaVersion 1 calibration JSON whose first valid sample sets the server first-flight datagram sizes, packet classes and padding (default: two 1250-byte datagrams).");
         writer.WriteLine("  -h, --help             Show help; also works after a command name.");
@@ -128,7 +128,8 @@ internal static class CommandLine
         writer.WriteLine("Readiness and errors go to stderr. Stop with Ctrl+C.");
         writer.WriteLine("Latest transport sessions negotiate CapPq and Cap312. Proxy commands use the upstream stream layer;");
         writer.WriteLine("tun uses the latest raw-IP lanes and the unified serve command hosts raw-IP plus upstream streams by default.");
-        writer.WriteLine("Raw-IP TUN and unified serve currently accept plain UDP and fake-TCP carriers; obfs and Look fronts are not wired yet.");
+        writer.WriteLine("UDP listeners auto-detect plain latest packets, per-credential PSK obfuscation and QUIC Look, including named-peer keys.");
+        writer.WriteLine("Unified serve keeps fake-TCP plain; TLS-record Look over fake-TCP is available on the explicit relay fake-TCP front.");
     }
 
     public static void WriteRelay(TextWriter writer)

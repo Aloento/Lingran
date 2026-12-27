@@ -9,6 +9,9 @@ using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Cli;
 
+/// <summary>One configured UDP ingress credential, in Transport keyring order.</summary>
+internal sealed record RelayUdpFrontKey(byte[] Psk, bool IsShared);
+
 /// <summary>
 /// UDP ingress for a latest relay. One bound socket receives every client flow; each remote
 /// endpoint gets a latest-transport carrier. Plain latest wires pass through unchanged while
@@ -29,6 +32,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         private readonly IPEndPoint _remote;
         private int _closed;
         private int _mode;
+        private FrontKey? _key;
         private QuicLookDataShaper? _lookShaper;
         private byte[]? _firstHandshake;
 
@@ -49,6 +53,8 @@ internal sealed class RelayUdpFront : IAsyncDisposable
 
         public int Mode => Volatile.Read(ref _mode);
         public void SetMode(int mode) => Volatile.Write(ref _mode, mode);
+        public FrontKey? Key => Volatile.Read(ref _key);
+        public void SetKey(FrontKey? key) => Volatile.Write(ref _key, key);
         public bool IsLookData => Volatile.Read(ref _lookShaper) is not null;
         public void RememberHandshake(byte[] inner) => Volatile.Write(ref _firstHandshake, inner);
         public bool IsHandshakeRetransmit(byte[] inner)
@@ -77,7 +83,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             if (!IsOpen) throw new ObjectDisposedException(Name);
             QuicLookDataShaper? look = Volatile.Read(ref _lookShaper);
             byte[]? shaped = look?.Wrap(wire.Span);
-            bool sent = shaped is null ? _front.Send(_remote, wire.Span, Mode) : _front.SendRaw(_remote, shaped);
+            bool sent = shaped is null ? _front.Send(_remote, wire.Span, Mode, Volatile.Read(ref _key)) : _front.SendRaw(_remote, shaped);
             if (!sent)
                 throw new ObjectDisposedException(Name);
             return ValueTask.CompletedTask;
@@ -97,14 +103,23 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         }
     }
 
+    private sealed class FrontKey
+    {
+        public required byte[] Psk { get; init; }
+        public required ObfsCodec Obfs { get; init; }
+        public required bool OwnsObfs { get; init; }
+        public required bool IsShared { get; init; }
+    }
+
     private readonly Socket _socket;
     private readonly IPEndPoint _local;
     private readonly UdpTransportServer _server;
-    private readonly ObfsCodec _obfs;
+    private readonly FrontKey[] _keys;
+    private readonly bool _ownsKeys;
     private readonly QuicLookServerFront? _look;
     private readonly QuicLookSiteRelay? _siteRelay;
-    private readonly byte[]? _lookPsk;
-    private readonly QuicLookDataShaper? _lookServerShaper;
+    private readonly QuicLookDataShaper[] _lookShapers = [];
+    private readonly Dictionary<uint, int> _lookSessionKeys = new();
     private readonly ulong _lookOfferedCapabilities;
     private readonly Action<uint, bool>? _onLookSessionAdopted;
     private readonly object _gate = new();
@@ -116,42 +131,109 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     public RelayUdpFront(IPEndPoint listen, UdpTransportServer server, ObfsCodec obfs,
         ReadOnlyMemory<byte> psk = default, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null,
         TimeProvider? timeProvider = null, ulong lookOfferedCapabilities = 0, Action<uint, bool>? onLookSessionAdopted = null)
+        : this(listen, server, CreateSingleKey(obfs, psk, lookSite, lookOfferedCapabilities), false, lookSite, lookShape,
+            timeProvider, lookOfferedCapabilities, onLookSessionAdopted, lookSite is not null)
+    {
+    }
+
+    /// <summary>Creates auto-detecting plain, obfuscated, and QUIC Look ingress for every configured keyring credential.</summary>
+    internal RelayUdpFront(IPEndPoint listen, UdpTransportServer server, IReadOnlyList<RelayUdpFrontKey> credentials,
+        IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null,
+        ulong lookOfferedCapabilities = 0, Action<uint, bool>? onLookSessionAdopted = null)
+        : this(listen, server, CreateKeys(credentials), true, lookSite, lookShape, timeProvider, lookOfferedCapabilities,
+            onLookSessionAdopted, enableLook: true)
+    {
+    }
+
+    private static FrontKey[] CreateSingleKey(ObfsCodec obfs, ReadOnlyMemory<byte> psk, IPEndPoint? lookSite, ulong lookOfferedCapabilities)
+    {
+        ArgumentNullException.ThrowIfNull(obfs);
+        if (lookSite is not null)
+        {
+            if (psk.Length != 32) throw new ArgumentException("look ingress requires the 32-byte PSK", nameof(psk));
+            if (lookOfferedCapabilities == 0) throw new ArgumentException("look ingress requires the transport's offered capabilities", nameof(lookOfferedCapabilities));
+        }
+        return [new FrontKey { Psk = psk.ToArray(), Obfs = obfs, OwnsObfs = false, IsShared = true }];
+    }
+
+    private static FrontKey[] CreateKeys(IReadOnlyList<RelayUdpFrontKey> credentials)
+    {
+        ArgumentNullException.ThrowIfNull(credentials);
+        if (credentials.Count == 0 || credentials.Count > 64) throw new ArgumentException("one to 64 ingress credentials are required", nameof(credentials));
+        var keys = new FrontKey[credentials.Count];
+        int created = 0;
+        try
+        {
+            for (int index = 0; index < keys.Length; index++)
+            {
+                byte[] psk = credentials[index].Psk ?? throw new ArgumentException("ingress credential PSK is required", nameof(credentials));
+                if (psk.Length != 32) throw new ArgumentException("ingress credentials require 32-byte PSKs", nameof(credentials));
+                var codec = new ObfsCodec(psk);
+                keys[index] = new FrontKey { Psk = psk.ToArray(), Obfs = codec, OwnsObfs = true, IsShared = credentials[index].IsShared };
+                created++;
+            }
+            return keys;
+        }
+        catch
+        {
+            for (int index = 0; index < created; index++)
+            {
+                CryptographicOperations.ZeroMemory(keys[index].Psk);
+                if (keys[index].OwnsObfs) keys[index].Obfs.Dispose();
+            }
+            throw;
+        }
+    }
+
+    private RelayUdpFront(IPEndPoint listen, UdpTransportServer server, FrontKey[] keys, bool ownsKeys,
+        IPEndPoint? lookSite, LookFirstFlightShape? lookShape, TimeProvider? timeProvider,
+        ulong lookOfferedCapabilities, Action<uint, bool>? onLookSessionAdopted, bool enableLook)
     {
         ArgumentNullException.ThrowIfNull(listen);
         ArgumentNullException.ThrowIfNull(server);
-        ArgumentNullException.ThrowIfNull(obfs);
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay UDP listen endpoint must be IPv4 or IPv6", nameof(listen));
         _server = server;
         _onLookSessionAdopted = onLookSessionAdopted;
-        _obfs = obfs;
+        _keys = keys;
+        _ownsKeys = ownsKeys;
         _socket = new Socket(listen.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
         try
         {
+            if (listen.Address.Equals(IPAddress.IPv6Any)) _socket.DualMode = true;
             _socket.Bind(listen);
             _local = (IPEndPoint)_socket.LocalEndPoint!;
-            if (lookSite is not null)
+            if (enableLook && lookOfferedCapabilities != 0)
             {
-                if (psk.Length != 32) throw new ArgumentException("look ingress requires the 32-byte PSK", nameof(psk));
-                if (lookOfferedCapabilities == 0) throw new ArgumentException("look ingress requires the transport's offered capabilities", nameof(lookOfferedCapabilities));
-                _lookPsk = psk.ToArray();
                 _lookOfferedCapabilities = lookOfferedCapabilities;
-                _lookServerShaper = new QuicLookDataShaper(_lookPsk, client: false, shortHeaders: true);
-                _look = new QuicLookServerFront(_lookPsk, lookOfferedCapabilities, timeProvider: timeProvider,
-                    flightShape: lookShape, here: IsKnownSession);
-                _siteRelay = new QuicLookSiteRelay(lookSite, SendSiteReplyAsync, new QuicLookSiteRelayOptions
+                _look = new QuicLookServerFront(keys.Select(key => key.Psk).ToArray(), lookOfferedCapabilities,
+                    timeProvider: timeProvider, flightShape: lookShape, here: IsKnownSession);
+                var shapers = new QuicLookDataShaper[keys.Length];
+                for (int index = 0; index < shapers.Length; index++) shapers[index] = _look.CreateServerShaper(index, shortHeaders: true);
+                _lookShapers = shapers;
+                if (lookSite is not null)
                 {
-                    TimeProvider = timeProvider ?? TimeProvider.System,
-                });
+                    _siteRelay = new QuicLookSiteRelay(lookSite, SendSiteReplyAsync, new QuicLookSiteRelayOptions
+                    {
+                        TimeProvider = timeProvider ?? TimeProvider.System,
+                    });
+                }
             }
         }
         catch
         {
             _look?.Dispose();
             _siteRelay?.Dispose();
-            if (_lookPsk is not null) CryptographicOperations.ZeroMemory(_lookPsk);
             _socket.Dispose();
             _stop.Dispose();
+            if (ownsKeys)
+            {
+                foreach (FrontKey key in keys)
+                {
+                    CryptographicOperations.ZeroMemory(key.Psk);
+                    if (key.OwnsObfs) key.Obfs.Dispose();
+                }
+            }
             throw;
         }
     }
@@ -230,17 +312,17 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         // packet names an existing session and path, while its CID proves it belongs to this
         // look front. Accept that carrier before the generic classifier mistakes the short
         // look header for a plain or obfuscated transport packet.
-        if (existing is null && _lookServerShaper is not null &&
-            TryTakeLookPathData(datagram, out byte[] pathInner, out uint pathSession, out byte pathId))
+        if (existing is null && _lookShapers.Length > 0 &&
+            TryTakeLookPathData(datagram, out byte[] pathInner, out uint pathSession, out byte pathId, out int lookKeyIndex))
         {
-            await AcceptLookPathDatagramAsync(remote, pathInner, pathSession, pathId, ct).ConfigureAwait(false);
+            await AcceptLookPathDatagramAsync(remote, pathInner, pathSession, pathId, lookKeyIndex, ct).ConfigureAwait(false);
             return;
         }
 
-        byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, out int mode);
+        byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, existing?.Key, out int mode, out FrontKey? key);
         if (inner is not null)
         {
-            await DeliverTransportAsync(remote, existing, inner, mode, ct).ConfigureAwait(false);
+            await DeliverTransportAsync(remote, existing, inner, mode, key, ct).ConfigureAwait(false);
             return;
         }
 
@@ -250,7 +332,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         if (_look is not null) await HandleLookDatagramAsync(remote, datagram, ct).ConfigureAwait(false);
     }
 
-    private async Task DeliverTransportAsync(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, CancellationToken ct)
+    private async Task DeliverTransportAsync(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, FrontKey? key, CancellationToken ct)
     {
         InboundCarrier? carrier = existing;
         bool created = false;
@@ -295,6 +377,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             }
         }
         carrier.SetMode(mode);
+        carrier.SetKey(key);
         if (created)
         {
             try
@@ -331,8 +414,10 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                     SendLookDatagrams(remote, answer.Datagrams);
                     return;
                 case QuicLookServerVerdict.Replied:
+                    if (answer.KeyIndex < 0 || answer.KeyIndex >= _lookShapers.Length) return;
                     if (answer.Path is { } pathJoin)
                     {
+                        if (!IsLookSessionKey(pathJoin.SessionId, answer.KeyIndex)) return;
                         SendLookDatagrams(remote, answer.Datagrams);
                         CliLog.Info("relay", $"look path join from {remote} session={pathJoin.SessionId:x8} path={pathJoin.Path} answered");
                         return;
@@ -342,7 +427,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                         CliLog.Error("relay", $"look handshake from {remote} produced no negotiated session");
                         return;
                     }
-                    await AdoptLookSessionAsync(remote, answer.NegotiatedSession, ct).ConfigureAwait(false);
+                    await AdoptLookSessionAsync(remote, answer.NegotiatedSession, answer.KeyIndex, ct).ConfigureAwait(false);
                     SendLookDatagrams(remote, answer.Datagrams);
                     return;
             }
@@ -377,24 +462,30 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         catch (ObjectDisposedException) { return false; }
     }
 
-    private bool TryTakeLookPathData(byte[] datagram, out byte[] inner, out uint sessionId, out byte path)
+    private bool TryTakeLookPathData(byte[] datagram, out byte[] inner, out uint sessionId, out byte path, out int keyIndex)
     {
         inner = [];
         sessionId = 0;
         path = 0;
-        QuicLookDataShaper? shaper = _lookServerShaper;
-        if (shaper is null || !shaper.TryUnwrap(datagram, out byte[] decoded) || decoded.Length < 8) return false;
-        uint candidateSession = BinaryPrimitives.ReadUInt32BigEndian(decoded);
-        byte candidate = (byte)(decoded[4] & 0x7f);
-        if (candidate >= 16 || !IsEstablishedSession(candidateSession)) return false;
-        // Additional paths are 1..15, but a Back flow may return the session's primary path 0.
-        // A concurrent Back on path 1 can resume the session before path 0's keepalive arrives,
-        // so accept path 0 whenever the session is resting or still has no active primary.
-        if (candidate == 0 && !_server.IsSessionResting(candidateSession) && _server.GetActivePaths(candidateSession).Contains((byte)0)) return false;
-        inner = decoded;
-        sessionId = candidateSession;
-        path = candidate;
-        return true;
+        keyIndex = 0;
+        for (int candidateKey = 0; candidateKey < _lookShapers.Length; candidateKey++)
+        {
+            if (!_lookShapers[candidateKey].TryUnwrap(datagram, out byte[] decoded) || decoded.Length < 8) continue;
+            uint candidateSession = BinaryPrimitives.ReadUInt32BigEndian(decoded);
+            if (!IsLookSessionKey(candidateSession, candidateKey) || !IsEstablishedSession(candidateSession)) continue;
+            byte candidate = (byte)(decoded[4] & 0x7f);
+            if (candidate >= 16) continue;
+            // Additional paths are 1..15, but a Back flow may return the session's primary path 0.
+            // A concurrent Back on path 1 can resume the session before path 0's keepalive arrives,
+            // so accept path 0 whenever the session is resting or still has no active primary.
+            if (candidate == 0 && !_server.IsSessionResting(candidateSession) && _server.GetActivePaths(candidateSession).Contains((byte)0)) continue;
+            inner = decoded;
+            sessionId = candidateSession;
+            path = candidate;
+            keyIndex = candidateKey;
+            return true;
+        }
+        return false;
     }
 
     private bool IsEstablishedSession(uint sessionId)
@@ -403,7 +494,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         catch (ObjectDisposedException) { return false; }
     }
 
-    private async Task AcceptLookPathDatagramAsync(IPEndPoint remote, byte[] inner, uint sessionId, byte path, CancellationToken ct)
+    private async Task AcceptLookPathDatagramAsync(IPEndPoint remote, byte[] inner, uint sessionId, byte path, int keyIndex, CancellationToken ct)
     {
         InboundCarrier carrier;
         lock (_gate)
@@ -422,7 +513,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 existing.Close(new IOException("superseded by an authenticated look path from the same endpoint"));
             }
             carrier = new InboundCarrier(this, remote, InboundCarrier.ModeLookData);
-            carrier.SetLookShaper(_lookServerShaper!);
+            carrier.SetLookShaper(_lookShapers[keyIndex]);
             _carriers.Add(remote, carrier);
         }
         bool accepted = false;
@@ -456,8 +547,14 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         }
     }
 
-    private async Task AdoptLookSessionAsync(IPEndPoint remote, QuicLookNegotiatedSession negotiated, CancellationToken ct)
+    private bool IsLookSessionKey(uint sessionId, int keyIndex)
     {
+        lock (_gate) return _lookSessionKeys.TryGetValue(sessionId, out int selected) && selected == keyIndex;
+    }
+
+    private async Task AdoptLookSessionAsync(IPEndPoint remote, QuicLookNegotiatedSession negotiated, int keyIndex, CancellationToken ct)
+    {
+        if (keyIndex < 0 || keyIndex >= _lookShapers.Length) throw new InvalidOperationException("the look answer did not select a configured ingress credential");
         InboundCarrier carrier;
         lock (_gate)
         {
@@ -473,32 +570,40 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             }
             carrier = new InboundCarrier(this, remote, InboundCarrier.ModeLookData);
             _carriers.Add(remote, carrier);
+            _lookSessionKeys[negotiated.SessionId] = keyIndex;
         }
         bool adopted = false;
         try
         {
-            carrier.SetLookShaper(new QuicLookDataShaper(_lookPsk!, client: false, shortHeaders: true));
+            carrier.SetLookShaper(_lookShapers[keyIndex]);
             var session = new TransportNegotiatedSession(
                 negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & (ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops),
                 negotiated.ClientToServerKey, negotiated.ServerToClientKey);
-            await _server.AdoptSessionAsync(session, _lookPsk!, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
+            byte[] psk = _look!.CopyPreSharedKey(keyIndex);
+            try { await _server.AdoptSessionAsync(session, psk, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }
+            finally { CryptographicOperations.ZeroMemory(psk); }
             adopted = true;
             try { _onLookSessionAdopted?.Invoke(negotiated.SessionId, (negotiated.NegotiatedCapabilities & ProtocolV2.CapBack) != 0); }
             catch (Exception ex) { CliLog.Error("relay", $"look session {negotiated.SessionId:x8} rest registration failed: {ex.Message}"); }
         }
         finally
         {
-            if (!adopted) carrier.Close(null);
+            if (!adopted)
+            {
+                lock (_gate) _lookSessionKeys.Remove(negotiated.SessionId);
+                carrier.Close(null);
+            }
         }
     }
 
-    private byte[]? Unwrap(byte[] datagram, int previousMode, out int mode)
+    private byte[]? Unwrap(byte[] datagram, int previousMode, FrontKey? previousKey, out int mode, out FrontKey? key)
     {
         // A handshake init is long-Obfs wrapped. Once Cap312 is negotiated the very next
         // packet (the PQ upgrade) and all session data are short-Obfs wrapped, so an
         // obfuscated remote changes form during one session. Try the form that remote is
         // expected to use next first, then the other wrappers, and finally the bare wire.
-        if (previousMode != InboundCarrier.ModePlain && TryUnwrapShort(datagram, out byte[]? shortInner))
+        key = previousKey;
+        if (previousMode != InboundCarrier.ModePlain && previousKey is not null && TryUnwrapShort(previousKey, datagram, out byte[]? shortInner))
         {
             mode = InboundCarrier.ModeShort;
             return shortInner;
@@ -506,31 +611,42 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         if (previousMode == InboundCarrier.ModePlain && IsLatestWire(datagram))
         {
             mode = InboundCarrier.ModePlain;
+            key = null;
             return datagram;
         }
-        if (_obfs.TryUnwrap(datagram, out byte[]? longInner) && IsLatestWire(longInner))
+        foreach (FrontKey candidate in _keys)
         {
-            mode = InboundCarrier.ModeLong;
-            return longInner;
+            if (candidate.Obfs.TryUnwrap(datagram, out byte[]? longInner) && IsLatestWire(longInner))
+            {
+                mode = InboundCarrier.ModeLong;
+                key = candidate;
+                return longInner;
+            }
         }
-        if (TryUnwrapShort(datagram, out byte[]? fallbackShort))
+        foreach (FrontKey candidate in _keys)
         {
-            mode = InboundCarrier.ModeShort;
-            return fallbackShort;
+            if (TryUnwrapShort(candidate, datagram, out byte[]? fallbackShort))
+            {
+                mode = InboundCarrier.ModeShort;
+                key = candidate;
+                return fallbackShort;
+            }
         }
         if (IsLatestWire(datagram))
         {
             mode = InboundCarrier.ModePlain;
+            key = null;
             return datagram;
         }
         mode = previousMode;
+        key = previousKey;
         return null;
     }
 
-    private bool TryUnwrapShort(byte[] datagram, out byte[]? inner)
+    private bool TryUnwrapShort(FrontKey key, byte[] datagram, out byte[]? inner)
     {
         inner = null;
-        if (!_obfs.TryUnwrapShort(datagram, out byte[] decoded) || !IsLatestWire(decoded)) return false;
+        if (!key.Obfs.TryUnwrapShort(datagram, out byte[] decoded) || !IsLatestWire(decoded)) return false;
         inner = decoded;
         return true;
     }
@@ -550,12 +666,12 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         return false;
     }
 
-    private bool Send(IPEndPoint remote, ReadOnlySpan<byte> wire, int mode)
+    private bool Send(IPEndPoint remote, ReadOnlySpan<byte> wire, int mode, FrontKey? key)
     {
         byte[] datagram = mode switch
         {
-            InboundCarrier.ModeShort => _obfs.WrapShort(wire),
-            InboundCarrier.ModeLong => _obfs.Wrap(wire),
+            InboundCarrier.ModeShort => (key ?? throw new InvalidOperationException("short obfuscation requires the authenticated ingress key")).Obfs.WrapShort(wire),
+            InboundCarrier.ModeLong => (key ?? throw new InvalidOperationException("long obfuscation requires the authenticated ingress key")).Obfs.Wrap(wire),
             _ => wire.ToArray(),
         };
         return SendRaw(remote, datagram);
@@ -602,14 +718,19 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         }
         _look?.Dispose();
         _siteRelay?.Dispose();
-        if (_lookPsk is not null) CryptographicOperations.ZeroMemory(_lookPsk);
         List<InboundCarrier> carriers;
         lock (_gate)
         {
             carriers = new List<InboundCarrier>(_carriers.Values);
             _carriers.Clear();
+            _lookSessionKeys.Clear();
         }
         foreach (InboundCarrier carrier in carriers) carrier.Close(null);
+        foreach (FrontKey key in _keys)
+        {
+            CryptographicOperations.ZeroMemory(key.Psk);
+            if (_ownsKeys && key.OwnsObfs) key.Obfs.Dispose();
+        }
         _stop.Dispose();
     }
 }

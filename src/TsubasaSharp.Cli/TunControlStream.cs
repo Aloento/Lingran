@@ -32,7 +32,7 @@ internal sealed class TunControlStream : IDisposable
     }
 
     public void WriteReady(string interfaceName, bool ipv6, string server, string ipv6Mode, string ipv6Status, int mtu,
-        string transport = "udp", string backend = "raw-ip-udp", int activePaths = 1)
+        string transport = "udp", string backend = "raw-ip-udp", int activePaths = 1, string front = "off")
     {
         WriteLine(string.Concat(
             "{\"v\":1,\"event\":\"ready\",\"command\":\"tun\",\"interface\":\"",
@@ -48,6 +48,8 @@ internal sealed class TunControlStream : IDisposable
             ",\"l3\":true,\"backend\":\"", JsonEncodedText.Encode(backend).ToString(),
             "\",\"transport\":\"", JsonEncodedText.Encode(transport).ToString(),
             "\",\"activePaths\":", activePaths.ToString(CultureInfo.InvariantCulture),
+            ",\"front\":\"", JsonEncodedText.Encode(front).ToString(),
+            "\"",
             ",\"postQuantum\":true,\"server\":\"",
             JsonEncodedText.Encode(server).ToString(),
             "\"}"));
@@ -68,6 +70,7 @@ internal sealed class TunControlStream : IDisposable
         if (carrier is not null)
         {
             line.Append(",\"transport\":\"").Append(carrier.Transport).Append('"');
+            line.Append(",\"front\":\"").Append(carrier.Front).Append('"');
             line.Append(",\"carrierAutoSelectionEnabled\":").Append(carrier.AutoSelectionEnabled ? "true" : "false");
             line.Append(",\"carrierAutoSelectedPath\":");
             if (carrier.AutoSelectedPath is { } selected) line.Append(selected.ToString(CultureInfo.InvariantCulture));
