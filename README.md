@@ -32,16 +32,16 @@ On Windows and Linux x64, AES-GCM tests can require the checked-in AWS-LC backen
 
 ## Preserved capabilities under migration
 
-The rewrite does not remove the product capabilities listed below. Their source remains in the repository, but these modules are intentionally outside the current solution and are not built, tested as a product, packaged or supported at this commit. Some still depend on removed protocol APIs or legacy schemas and will not compile until they are migrated to new specifications.
+The rewrite keeps the product goals, but not every old source module. The modules below are intentionally outside the current solution and are not built, tested as a product, packaged or supported at this commit. Some still depend on removed protocol APIs or legacy schemas and will not compile until they are migrated to new specifications.
 
-- Mesh identity, keys, invitations, sharing grants and ledger; old wire codecs and raw-message codecs are removed.
-- Layer 3 VPN, kernel gateway, TUN runtime and Windows TUN driver assets.
-- Client profiles and presets, sharing/export, presentation layer, system proxy, update and self-update.
-- The CLI, Avalonia desktop app and mobile heads with their retained commands, screens and platform glue.
+- **Removed completely; rebuild from new specifications:** Mesh identity, keys, invitations, sharing grants and ledger (`TsubasaSharp.Mesh` and tests); the Layer 3 VPN protocol, gateway and peer control plane (`TsubasaSharp.L3Vpn` and tests); and legacy sharing/export with its URI, JSON and preset formats (`TsubasaSharp.Share` and tests). No source from these modules is retained in this tree.
+- Kernel gateway, TUN runtime (excluding the removed Layer 3 VPN module) and Windows TUN driver assets.
+- Client profiles and presets (legacy transport fields still need redesign), presentation layer (still references the removed sharing module and legacy fields), system proxy, update and self-update.
+- The CLI, Avalonia desktop app and mobile heads with their retained commands, screens and platform glue; several files still reference removed protocol, Mesh, Layer 3 VPN or sharing APIs and need migration.
 - Telemetry, health reporting and the management/control API: the retained code still mirrors upstream yamabiko-style routes and field names and needs a v1 re-specification.
-- Release, signing and packaging scripts; the previous release workflow was removed until a v1 pipeline exists.
+- Release, signing and packaging scripts: the previous release workflow was removed and this pre-v1 pipeline is not run by CI or the current build. It still checks removed compatibility payloads (WinDivert) and packages old product assumptions; treat it as un-migrated source until rewritten and validated for v1.
 
-Each excluded project, the reason it cannot enter the current build, the legacy APIs or schema fields it still contains, and the migration target are tracked in the project's v1 run ledger (not shipped in this repository). New v1 modules must not reintroduce old protocol projects, namespaces, fixtures or compatibility switches.
+Each excluded or removed project and the reason it cannot enter the current build, including legacy APIs or schema fields that must not be carried forward, is tracked in the project's v1 run ledger (not shipped in this repository). New v1 modules must not reintroduce old protocol projects, namespaces, fixtures or compatibility switches.
 
 ## License
 

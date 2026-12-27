@@ -13,7 +13,16 @@ ROOT = Path(__file__).resolve().parents[2]
 # name and update this guard deliberately rather than restoring an old project.
 REMOVED_PROJECTS = ("Protocol", "Carrier", "DatagramCarrier", "Transport", "Client.Transport",
     "Streams", "UpstreamStreams", "Obfs", "Look", "FakeTcp", "Client.Relay",
-    "RelayPaths", "RelayRuntime", "Benchmarks")
+    "RelayPaths", "RelayRuntime", "Benchmarks", "L3Vpn", "Mesh", "Share")
+
+# These modules were removed entirely after the provenance audit, not merely
+# excluded from the solution: their old wire/profile designs must not be
+# migrated or revived by copying source from this tree.
+REMOVED_DIRECTORIES = (
+    "src/TsubasaSharp.L3Vpn", "tests/TsubasaSharp.L3Vpn.Tests",
+    "src/TsubasaSharp.Mesh", "tests/TsubasaSharp.Mesh.Tests",
+    "src/TsubasaSharp.Share", "tests/TsubasaSharp.Share.Tests",
+)
 
 
 def fail(message: str) -> int:
@@ -32,6 +41,16 @@ def main() -> int:
         return fail("TsubasaSharp.Core.slnf must contain exactly the current TsubasaSharp.slnx projects")
     if not solution_projects:
         return fail("solution has no projects")
+    for relative in REMOVED_DIRECTORIES:
+        if (ROOT / relative).exists():
+            return fail(f"removed legacy module is present: {relative}")
+    for project in ROOT.rglob("*.csproj"):
+        if any(part in ("bin", "obj") for part in project.parts):
+            continue
+        text = project.read_text(encoding="utf-8", errors="replace")
+        for name in REMOVED_PROJECTS:
+            if f"TsubasaSharp.{name}" in text:
+                return fail(f"removed legacy project reference in {project.relative_to(ROOT)}: TsubasaSharp.{name}")
     for relative in solution_projects:
         path = ROOT / relative
         if not path.is_file():

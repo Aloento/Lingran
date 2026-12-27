@@ -10,6 +10,5 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
-    <ProjectReference Include="../../src/TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
   </ItemGroup>
 </Project>

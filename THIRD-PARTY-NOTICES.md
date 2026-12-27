@@ -4,7 +4,7 @@ Tsubasa-Sharp is released under the GNU Affero General Public License v3.0 only 
 
 ## Status of the v1.0.0 tree
 
-This branch is Phase 0 of a v1.0.0 rewrite. Earlier revisions of this notice described the project as an independent implementation, cited upstream protocol compatibility, and said that no upstream source was vendored. Those statements are withdrawn here pending completion of the source and provenance review. This notice makes no clean-room, non-infringement, feature-parity or performance-parity claim. The old protocol implementations, interoperability fixtures and their dependencies have been removed from the current tree; only dependencies of the currently included projects and retained assets are listed below.
+This branch is Phase 0 of a v1.0.0 rewrite. Earlier revisions of this notice described the project as an independent implementation, cited upstream protocol compatibility, and said that no upstream source was vendored. Those statements are withdrawn here pending completion of the source and provenance review. This notice makes no clean-room, non-infringement, feature-parity or performance-parity claim. The old protocol implementations, interoperability fixtures and their dependencies have been removed from the current tree; the legacy Mesh, Layer 3 VPN and Share modules and their tests were also removed completely for rebuild from new specifications. Only dependencies of the currently included projects and retained assets are listed below.
 
 ## Dependencies of the currently included projects
 
