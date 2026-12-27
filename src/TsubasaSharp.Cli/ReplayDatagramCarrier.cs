@@ -1,22 +1,23 @@
 using System.Net;
-using System.Threading.Channels;
 using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Cli;
 
-/// <summary>Replays a freshly accepted carrier from its first received datagram so a front can classify it before Transport owns it.</summary>
-internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+/// <summary>Replays a freshly accepted carrier from its first received datagram so a front can classify it before Transport owns it, then hands later datagrams straight to the subscriber on the carrier's thread.</summary>
+internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
 {
     private readonly ITransportDatagramCarrier _inner;
-    private readonly Channel<byte[]> _queue = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
     private readonly TaskCompletionSource<ReadOnlyMemory<byte>> _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Queue<byte[]> _pending = new();
     private readonly object _gate = new();
+    private readonly object _deliver = new();
     private Action<ReadOnlyMemory<byte>>? _datagramReceived;
     private Action<Exception?>? _closedHandlers;
     private bool _closedDelivered;
+    private bool _closedPending;
     private Exception? _closeError;
-    private bool _pumpStarted;
-    private Task? _pump;
+    private bool _drainScheduled;
+    private bool _directDelivery;
     private int _disposed;
 
     public ReplayDatagramCarrier(ITransportDatagramCarrier inner)
@@ -41,11 +42,7 @@ internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransp
             lock (_gate)
             {
                 _datagramReceived += value;
-                if (!_pumpStarted)
-                {
-                    _pumpStarted = true;
-                    _pump = Task.Run(PumpAsync);
-                }
+                StartDrainLocked();
             }
         }
         remove
@@ -76,9 +73,13 @@ internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransp
         }
     }
 
-    /// <summary>Returns a copy of the first datagram without consuming it from the replay.</summary>
+    /// <summary>Returns the first datagram without consuming it from the replay.</summary>
     public async ValueTask<ReadOnlyMemory<byte>> PeekAsync(CancellationToken cancellationToken)
         => await _first.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    public bool TrySend(ReadOnlyMemory<byte> wire)
+        => Volatile.Read(ref _disposed) == 0 && _inner is ISynchronousDatagramCarrier synchronous && synchronous.TrySend(wire);
 
     public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
     {
@@ -87,52 +88,124 @@ internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransp
         return _inner.SendAsync(wire, cancellationToken);
     }
 
+    private void StartDrainLocked()
+    {
+        if (_drainScheduled || _directDelivery || _datagramReceived is null) return;
+        _drainScheduled = true;
+        _ = Task.Run(DrainPendingAsync);
+    }
+
     private void OnInnerDatagram(ReadOnlyMemory<byte> datagram)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        byte[] owned = datagram.ToArray();
-        _first.TrySetResult(owned);
-        _queue.Writer.TryWrite(owned);
+        lock (_deliver)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            Action<ReadOnlyMemory<byte>>? handlers;
+            lock (_gate)
+            {
+                if (_closedPending || _closedDelivered) return;
+                if (!_directDelivery)
+                {
+                    byte[] owned = datagram.ToArray();
+                    _first.TrySetResult(owned);
+                    _pending.Enqueue(owned);
+                    StartDrainLocked();
+                    return;
+                }
+                handlers = _datagramReceived;
+                if (handlers is null) return;
+            }
+            InvokeDatagrams(handlers, datagram);
+        }
     }
 
-    private void OnInnerClosed(Exception? error)
-    {
-        _first.TrySetException(error ?? new IOException("the carrier closed before its first datagram arrived"));
-        _queue.Writer.TryComplete(error);
-    }
-
-    private async Task PumpAsync()
+    private void DrainPendingAsync()
     {
         try
         {
-            while (await _queue.Reader.WaitToReadAsync().ConfigureAwait(false))
+            lock (_deliver)
             {
-                while (_queue.Reader.TryRead(out byte[]? packet))
+                while (true)
                 {
-                    Action<ReadOnlyMemory<byte>>? handlers;
-                    lock (_gate) handlers = _datagramReceived;
-                    if (handlers is null) continue;
-                    try { handlers(packet.AsMemory()); } catch (Exception) { }
+                    byte[]? next = null;
+                    Action<ReadOnlyMemory<byte>>? handlers = null;
+                    Action<Exception?>? closed = null;
+                    Exception? error = null;
+                    lock (_gate)
+                    {
+                        if (Volatile.Read(ref _disposed) != 0) return;
+                        if (_pending.Count > 0)
+                        {
+                            next = _pending.Dequeue();
+                            handlers = _datagramReceived;
+                        }
+                        else if (_closedPending)
+                        {
+                            _closedPending = false;
+                            _closedDelivered = true;
+                            _directDelivery = false;
+                            closed = _closedHandlers;
+                            _closedHandlers = null;
+                            error = _closeError;
+                        }
+                        else
+                        {
+                            _directDelivery = _datagramReceived is not null;
+                            return;
+                        }
+                    }
+                    if (next is not null)
+                    {
+                        if (handlers is not null) InvokeDatagrams(handlers, next.AsMemory());
+                        continue;
+                    }
+                    if (closed is not null)
+                    {
+                        foreach (Action<Exception?> handler in closed.GetInvocationList())
+                        {
+                            try { handler(error); } catch (Exception) { }
+                        }
+                    }
+                    return;
                 }
             }
         }
         catch (Exception)
         {
         }
-        Exception? error = null;
-        try { await _queue.Reader.Completion.ConfigureAwait(false); } catch (Exception ex) { error = ex; }
-        Action<Exception?>? closed;
-        lock (_gate)
+    }
+
+    private static void InvokeDatagrams(Action<ReadOnlyMemory<byte>> handlers, ReadOnlyMemory<byte> datagram)
+    {
+        try { handlers(datagram); } catch (Exception) { }
+    }
+
+    private void OnInnerClosed(Exception? error)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        lock (_deliver)
         {
-            _closedDelivered = true;
-            _closeError = error;
-            closed = _closedHandlers;
-            _closedHandlers = null;
-        }
-        if (closed is null) return;
-        foreach (Action<Exception?> handler in closed.GetInvocationList())
-        {
-            try { handler(error); } catch (Exception) { }
+            Action<Exception?>? closed = null;
+            lock (_gate)
+            {
+                if (_closedPending || _closedDelivered) return;
+                _closeError = error;
+                _closedPending = true;
+                if (_directDelivery && _pending.Count == 0)
+                {
+                    _directDelivery = false;
+                    _closedPending = false;
+                    _closedDelivered = true;
+                    closed = _closedHandlers;
+                    _closedHandlers = null;
+                }
+            }
+            if (closed is null) return;
+            foreach (Action<Exception?> handler in closed.GetInvocationList())
+            {
+                try { handler(error); } catch (Exception) { }
+            }
         }
     }
 
@@ -143,11 +216,5 @@ internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransp
         _inner.Closed -= OnInnerClosed;
         _first.TrySetCanceled();
         await _inner.DisposeAsync().ConfigureAwait(false);
-        _queue.Writer.TryComplete();
-        Task? pump = _pump;
-        if (pump is not null)
-        {
-            try { await pump.ConfigureAwait(false); } catch (Exception) { }
-        }
     }
 }

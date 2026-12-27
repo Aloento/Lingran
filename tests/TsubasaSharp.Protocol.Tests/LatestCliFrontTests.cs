@@ -181,6 +181,81 @@ public sealed partial class CliServerProductTests
         Assert.Equal("up", Encoding.UTF8.GetString(Assert.Single(inner.Sent)));
     }
 
+    [Fact]
+    public async Task ReplayCarrier_DeliversLaterDatagramsOnTheSenderThread_AndSendsInline()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var inner = new InlineReplayInnerCarrier();
+        await using var replay = new ReplayDatagramCarrier(inner);
+        inner.Receive("first");
+        ReadOnlyMemory<byte> peek = await replay.PeekAsync(timeout.Token);
+        Assert.Equal("first", Encoding.UTF8.GetString(peek.Span));
+        var delivered = new List<(string Text, int Thread)>();
+        var firstDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondDelivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        replay.DatagramReceived += datagram =>
+        {
+            lock (delivered)
+            {
+                delivered.Add((Encoding.UTF8.GetString(datagram.Span), Environment.CurrentManagedThreadId));
+                if (delivered.Count == 1) firstDelivered.TrySetResult();
+                else if (delivered.Count == 2) secondDelivered.TrySetResult();
+            }
+        };
+        await firstDelivered.Task.WaitAsync(timeout.Token);
+        inner.Receive("second");
+        await secondDelivered.Task.WaitAsync(timeout.Token);
+        int senderThread = Environment.CurrentManagedThreadId;
+        inner.Receive("third");
+        lock (delivered)
+        {
+            Assert.Equal(3, delivered.Count);
+            Assert.Equal(senderThread, delivered[2].Thread);
+            Assert.Equal(new[] { "first", "second", "third" }, delivered.Select(x => x.Text).ToArray());
+        }
+        Assert.True(replay.TrySend(Encoding.UTF8.GetBytes("inline")));
+        Assert.Equal("inline", Encoding.UTF8.GetString(inner.Sent[^1]));
+        var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        replay.Closed += error => closed.TrySetResult(error);
+        inner.Close();
+        Assert.Null(await closed.Task.WaitAsync(timeout.Token));
+    }
+
+    private sealed class InlineReplayInnerCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
+    {
+        private bool _open = true;
+        public List<byte[]> Sent { get; } = new();
+        public string Name => "inline-manual";
+        public bool IsOpen => _open;
+        public IPEndPoint LocalEndPoint => new(IPAddress.Loopback, 1);
+        public IPEndPoint? RemoteEndPoint => new(IPAddress.Loopback, 2);
+        public TransportCarrierKind Kind => TransportCarrierKind.Other;
+        public event Action<ReadOnlyMemory<byte>>? DatagramReceived;
+        public event Action<Exception?>? Closed;
+        public bool TrySend(ReadOnlyMemory<byte> wire)
+        {
+            if (!_open) return false;
+            Sent.Add(wire.ToArray());
+            return true;
+        }
+        public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
+        {
+            Sent.Add(wire.ToArray());
+            return ValueTask.CompletedTask;
+        }
+        public void Receive(string text) => DatagramReceived?.Invoke(Encoding.UTF8.GetBytes(text));
+        public void Close()
+        {
+            _open = false;
+            Closed?.Invoke(null);
+        }
+        public ValueTask DisposeAsync()
+        {
+            _open = false;
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class ManualReplayInnerCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
     {
         private bool _open = true;
