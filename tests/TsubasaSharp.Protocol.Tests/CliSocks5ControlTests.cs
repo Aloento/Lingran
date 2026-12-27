@@ -396,7 +396,9 @@ public sealed class CliSocks5ControlTests
                 JsonElement activeStats;
                 (activeIndex, activeStats) = await child.WaitForEventAsync(
                     "stats", immediateIndex + 1,
-                    root => root.GetProperty("activeConnections").GetInt64() == 1,
+                    root => root.GetProperty("activeConnections").GetInt64() == 1 &&
+                        root.GetProperty("bytesUp").GetInt64() == payload.Length &&
+                        root.GetProperty("bytesDown").GetInt64() == payload.Length,
                     EventTimeout);
                 Assert.Equal(1, activeStats.GetProperty("totalConnections").GetInt64());
                 Assert.Equal((long)payload.Length, activeStats.GetProperty("bytesUp").GetInt64());

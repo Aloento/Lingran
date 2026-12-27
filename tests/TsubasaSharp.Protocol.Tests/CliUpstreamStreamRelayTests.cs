@@ -50,7 +50,7 @@ public sealed class CliUpstreamStreamRelayTests
             string? Environment(string name) => name == environmentName ? SamplePassword : null;
             RunOptions options = CommandLine.Parse(new[] { "socks5", "--profile", profilePath }, Environment);
 
-            int relayPort = GetFreeTcpPort();
+            int relayPort = GetFreeUdpPort();
             int proxyPort = GetFreeTcpPort();
             byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
             using var relayCts = new CancellationTokenSource();
@@ -90,7 +90,7 @@ public sealed class CliUpstreamStreamRelayTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         CancellationToken ct = timeout.Token;
-        int relayPort = GetFreeTcpPort();
+        int relayPort = GetFreeUdpPort();
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
         using var relayCts = new CancellationTokenSource();
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
@@ -233,6 +233,12 @@ public sealed class CliUpstreamStreamRelayTests
             throw new Xunit.Sdk.XunitException("relay did not stop within 20 seconds after cancellation");
         }
         Assert.Equal(0, code);
+    }
+
+    private static int GetFreeUdpPort()
+    {
+        using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)socket.Client.LocalEndPoint!).Port;
     }
 
     private static int GetFreeTcpPort()
