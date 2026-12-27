@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Firewall;
 using TsubasaSharp.SelfUpdate;
 using TsubasaSharp.Telemetry;
@@ -9,7 +11,8 @@ namespace TsubasaSharp.Cli;
 
 internal sealed record ServeOptions(
     string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
-    bool CongestionControl = false, bool? Firewall = null, bool Check = false, SelfUpdateCliInputs? SelfUpdate = null);
+    bool CongestionControl = false, bool? Firewall = null, bool Check = false, SelfUpdateCliInputs? SelfUpdate = null,
+    bool? TailRepair = null, long? MaxRateBitsPerSecond = null, int Workers = 1);
 
 /// <summary>
 /// Runs the latest unified server from a strict v6 config over UDP, unreliable fake-TCP, or both. One
@@ -23,6 +26,7 @@ internal static class ServeCommand
     public static async Task<int> RunAsync(string[] args, CancellationToken cancellationToken)
     {
         ServeOptions options = Parse(args);
+        ValidateWorkers(options);
         if (options.Check)
         {
             try
@@ -51,6 +55,7 @@ internal static class ServeCommand
     /// <summary>Runs the unified server until cancellation; the method name is retained for the Windows service host.</summary>
     internal static async Task<int> RunRelayAsync(ServeOptions options, CancellationToken cancellationToken, Action? onRunning = null)
     {
+        ValidateWorkers(options);
         var logRing = new ManagementLogRing();
         using IDisposable logSink = CliLog.AddSink(logRing.Add);
 
@@ -127,6 +132,14 @@ internal static class ServeCommand
             {
                 throw ListenFailure(config, ex);
             }
+
+            StreamWireShaperStatistics shaper = gateway.GetStatistics().StreamShaper ?? StreamWireShaperStatistics.Disabled;
+            if (shaper.Enabled)
+            {
+                CliLog.Info("serve", $"stream wire cap {shaper.MaxBitsPerSecond} bits/s shared by all clients (IP and UDP headers counted; queue {shaper.MaxQueuedPackets} packets, {shaper.MaxQueuedPacketsPerSession} per session)");
+            }
+            bool tailRepair = options.TailRepair ?? config.Tuning.TailRepairEnabled ?? true;
+            CliLog.Info("serve", $"stream tail-repair {(tailRepair ? "on" : "off")}");
 
             bool firewallEnabled = options.Firewall ?? config.Firewall;
             if (!firewallEnabled)
@@ -372,7 +385,22 @@ internal static class ServeCommand
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(credentials);
-        return new LatestLayer3Gateway(config.ListenEndpoint, config, credentials, options.CongestionControl);
+        long? effectiveMaxRate = options.MaxRateBitsPerSecond switch
+        {
+            null => config.Tuning.MaxRateBitsPerSecond,
+            0 => null,
+            long specified => specified,
+        };
+        bool? effectiveTailRepair = options.TailRepair ?? config.Tuning.TailRepairEnabled;
+        return new LatestLayer3Gateway(config.ListenEndpoint, config, credentials, options.CongestionControl,
+            effectiveMaxRate, effectiveTailRepair);
+    }
+
+    private static void ValidateWorkers(ServeOptions options)
+    {
+        if (options.Workers == 1) return;
+        throw new CliOperationException("E_SERVE_WORKERS_UNSUPPORTED",
+            $"--workers {options.Workers} is not supported: parallel SO_REUSEPORT receive workers cannot preserve this server's single UDP socket, shared session/handshake state and per-session replay/nonce ordering. Use --workers 1; the option is refused before any socket is bound.");
     }
 
     private static async Task DisposeControlBestEffortAsync(ManagementHost? host, ServeObservability? observability)
@@ -411,6 +439,10 @@ internal static class ServeCommand
         bool? firewall = null;
         bool check = false;
         SelfUpdateCliInputBuilder? selfUpdate = null;
+        bool? tailRepair = null;
+        long? maxRate = null;
+        int workers = 1;
+        bool workersSpecified = false;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -469,6 +501,27 @@ internal static class ServeCommand
                         _ => throw new CommandLineException($"--firewall: expected on or off, got '{firewallText}'"),
                     };
                     break;
+                case "--tail-repair":
+                    if (tailRepair is not null) throw new CommandLineException("--tail-repair may be specified only once");
+                    string tailText = TakeValue().ToLowerInvariant();
+                    tailRepair = tailText switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => throw new CommandLineException($"--tail-repair: expected on or off, got '{tailText}'"),
+                    };
+                    break;
+                case "--max-rate":
+                    if (maxRate is not null) throw new CommandLineException("--max-rate may be specified only once");
+                    maxRate = ParseMaxRate(TakeValue());
+                    break;
+                case "--workers":
+                    if (workersSpecified) throw new CommandLineException("--workers may be specified only once");
+                    string workerText = TakeValue();
+                    if (!int.TryParse(workerText, NumberStyles.None, CultureInfo.InvariantCulture, out workers) || workers is < 1 or > 256)
+                        throw new CommandLineException($"--workers: expected an integer in 1..256, got '{workerText}'");
+                    workersSpecified = true;
+                    break;
                 default:
                     if (option.StartsWith("--self-update-", StringComparison.Ordinal))
                     {
@@ -495,14 +548,31 @@ internal static class ServeCommand
 
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
         if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
-        if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
         return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress,
-            congestionControl == true, firewall, check, selfUpdate?.ToInputs());
+            congestionControl == true, firewall, check, selfUpdate?.ToInputs(), tailRepair, maxRate, workers);
+    }
+
+    private static long ParseMaxRate(string text)
+    {
+        string value = text.Trim().ToLowerInvariant();
+        if (value is "off" or "none" or "unlimited" or "0") return 0;
+        long multiplier = 1;
+        if (value.Length > 1 && value[^1] is 'k' or 'm' or 'g' or 't')
+        {
+            multiplier = value[^1] switch { 'k' => 1_000L, 'm' => 1_000_000L, 'g' => 1_000_000_000L, _ => 1_000_000_000_000L };
+            value = value[..^1];
+        }
+        if (!decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number) || number <= 0)
+            throw new CommandLineException($"--max-rate: expected a positive rate in bits per second (for example 100M) or off, got '{text}'");
+        decimal bits = number * multiplier;
+        if (bits != decimal.Truncate(bits) || bits > TuningOptions.MaxRateLimitBitsPerSecond)
+            throw new CommandLineException($"--max-rate: expected a whole number of bits per second in 1..{TuningOptions.MaxRateLimitBitsPerSecond}, got '{text}'");
+        return (long)bits;
     }
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--check]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
         writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
@@ -541,6 +611,16 @@ internal static class ServeCommand
         writer.WriteLine("client session, using delivery-rate, RTT, queue-delay and loss reports with bounded queues.");
         writer.WriteLine("It is off by default and should be enabled on clients too. This invocation override updates the");
         writer.WriteLine("transport started by serve; it is not a field in the strict v6 config and requires a restart.");
+        writer.WriteLine("--tail-repair on|off overrides the config's optional tuning.tailRepairEnabled (default on) for this run.");
+        writer.WriteLine("--max-rate RATE caps aggregate outgoing STREAM traffic across shaped UDP carriers for all clients.");
+        writer.WriteLine("RATE is bits per second, optionally with a decimal K/M/G/T suffix (for example 100M), or off/none/unlimited/0");
+        writer.WriteLine("to clear a configured cap for this run. The emitted UDP datagram plus UDP and IP headers is charged against");
+        writer.WriteLine("one shared budget; non-empty clients take turns one datagram at a time; queues are bounded and excess is dropped.");
+        writer.WriteLine("Raw-IP datagrams, control/handshake packets and generic carriers such as fake-TCP are not shaped; UDP carriers such as the built-in gateways' front are charged by prepared wire size. When unset, nothing changes.");
+        writer.WriteLine("GET /v1/status exposes streamShaper counters (sent/dropped packets, queued, full-wire bytes). RATE also accepts");
+        writer.WriteLine("a config tuning.maxRateBitsPerSecond field; the CLI flag overrides that field for this invocation.");
+        writer.WriteLine("--workers N accepts only 1 in this build. N>1 is refused before binding with E_SERVE_WORKERS_UNSUPPORTED:");
+        writer.WriteLine("SO_REUSEPORT receive workers would split one UDP socket's shared session, handshake and nonce state.");
         writer.WriteLine("--firewall on|off overrides the config's optional firewall boolean (default true) for this invocation.");
         writer.WriteLine("On Linux, serve manages only its own nftables table 'inet tsubasa_<listenPort>' through nft and");
         writer.WriteLine("needs CAP_NET_ADMIN (root or the packaged service unit). New TCP/UDP traffic to the listen port is");

@@ -40,7 +40,7 @@ To pin 0.7.0, put `TSUBASA_VERSION=0.7.0` in the shell-side environment before t
 
 ## 2. Prepare the server
 
-`setup server` writes a strict v4 configuration, a share URI containing a generated password, and optionally a QR image. It does not start or install a service.
+`setup server` writes a strict version 6 configuration, a share URI containing a generated password, and optionally a QR image. It does not start or install a service.
 
 ```sh
 tsubasa-sharp setup server --host vpn.example.com --port 443

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/server.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由或 DNS，也不执行任意本机命令；Linux 下 `serve` 默认仅管理自己的 nftables 反洪水表（见下文）。
+Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格服务端配置（当前版本 6）；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由或 DNS，也不执行任意本机命令；Linux 下 `serve` 默认仅管理自己的 nftables 反洪水表（见下文）。
 
 ## 运行方式
 
@@ -40,10 +40,10 @@ v0.7.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-7
 
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
-
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
 ```
 
-`serve` 读取严格校验的 `tsubasa-sharp.server.config` **version 4**，`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
+`serve` 读取严格校验的 `tsubasa-sharp.server.config` 版本 **4、5 或 6**（`setup server` 写 6），`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
 
 - `transport`：`udp`、`faketcp` 或 `auto`；`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。`streams`（必填布尔）：是否在 Layer 3 网关之外提供上游流中继。`firewall`（可选布尔，默认 `true`）：Linux 下是否为监听端口安装并清理自己的 nftables 反洪水表。
 - `listen`、`advertise`、`name`、`password`（共享口令，可为 null）、`peers`（每项 `name`、`password`、`allowedClientPrefixes`）。
@@ -67,6 +67,12 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 ### 实验性拥塞控制
 
 `--cc on|off` 是实验性的上游风格每会话/每路径拥塞控制与整形器，**默认关闭**。它不在 v4 配置文件中，只作为启动参数，修改后需要重启；要与客户端同时开启。它是可选的实验性机制，不构成实测性能对等声明。
+
+`--tail-repair on|off` 覆盖本次启动的 `tuning.tailRepairEnabled`，控制流 FEC 的尾部修复，默认开启；`socks5`、`http` 与 `relay` 也接受同一选项，客户端档案可保存 `tuning.tailRepairEnabled`。
+
+`--max-rate RATE` 为所有客户端共享的服务端 STREAM UDP 出站总带宽上限。RATE 以 bit/s 为单位，可带十进制 `K`/`M`/`G`/`T` 后缀（1000 的幂），必须换算为 1–1,000,000,000,000 的整数；`off` 在本次运行取消已配置的上限。每个数据报按其完整 wire 字节数（含 Look 或混淆外框）再加 IPv4/IPv6 与 UDP 头计入预算。同一会话的下一个 STREAM 数据报要等前一个的配额时间结束；有数据的会话按每个数据报轮流出队。未发出的数据报进入有界的每会话与全局队列，满了即丢弃。`--max-rate` 覆盖 `tuning.maxRateBitsPerSecond`；两者都未设置时不启用队列与整形。覆盖率支持 prepared stream datagram 的 UDP 载体（包括网关 UDP 前端）；raw-IP、握手/控制流量以及 fake-TCP 等通用载体不受此上限约束。`GET /v1/status` 的文本扩展与 JSON 都提供 `streamShaper` 计数（排队包/会话、入队与已发包/字节、队列丢弃）。
+
+`--workers N` 只接受 `1`。本版本不启用 SO_REUSEPORT 并行接收：单 UDP 套接字承载共享会话、握手以及每会话重放/nonce 顺序状态，拆到多个套接字会破坏这些保证。其他值会在绑定套接字前以 `E_SERVE_WORKERS_UNSUPPORTED` 被拒绝。
 
 ### Linux nftables 反洪水保护
 

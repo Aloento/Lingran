@@ -14,7 +14,7 @@ tsubasa-sharp status --json
 
 `status` is a local snapshot (no network connection); use `doctor` for environment checks. `doctor --check` performs active checks, and `--listen HOST:PORT --transport udp|tcp` checks a local listener/socket. Neither command should print a password or share URI; redact hostnames and addresses before sharing JSON.
 
-Exit codes are `0` success, `1` operational/restore failure and `2` usage/config failure. Error codes are more useful than message text. Typical areas: missing/invalid profile or environment variable, strict v4 config rejection, unsupported carrier/platform, bind/permission denial, Look/obfs conflict, failed routing/DNS install or a signature/checksum failure. Keep stderr, the command and features used.
+Exit codes are `0` success, `1` operational/restore failure and `2` usage/config failure. Error codes are more useful than message text. Typical areas: missing/invalid profile or environment variable, strict server-config rejection, unsupported carrier/platform, bind/permission denial, Look/obfs conflict, failed routing/DNS install or a signature/checksum failure. Keep stderr, the command and features used.
 
 ## TUN
 
@@ -44,7 +44,7 @@ The local server endpoint should be the loopback address of your `socks5` (defau
 
 ## Unified server
 
-`serve` reads a strict schema `tsubasa-sharp.server.config` version 4 file with `mode: "server"`; unknown or misspelled fields fail rather than being ignored. The default Linux path is `/etc/tsubasa-sharp/server.json`; Windows service uses the configured `program-data` equivalent when no `--config` is supplied by the service wrapper. `--state-file PATH` selects the service-state JSON (schema `tsubasa-sharp.service-state`, version 1): it reports one of the states and a liveness heartbeat every 5 seconds; unknown health is explicit. `--windows-service` runs as the Windows service host entry and should be chosen by the service manager/installer, not an interactive shell.
+`serve` reads a strict schema `tsubasa-sharp.server.config` file with `mode: "server"`; versions 4, 5 and 6 are accepted and setup writes version 6. Unknown or misspelled fields fail rather than being ignored. The default Linux path is `/etc/tsubasa-sharp/server.json`; Windows service uses the configured `program-data` equivalent when no `--config` is supplied by the service wrapper. `--state-file PATH` selects the service-state JSON (schema `tsubasa-sharp.service-state`, version 1): it reports one of the states and a liveness heartbeat every 5 seconds; unknown health is explicit. `--windows-service` runs as the Windows service host entry and should be chosen by the service manager/installer, not an interactive shell.
 
 **Manage locally.** `serve --control ADDRESS` enables a read-only-ish local management server (plus reload). ADDRESS must be a loopback host with a port or `unix:PATH`: `127.0.0.1:PORT`, `[::1]:PORT`, `localhost:PORT` or a Unix socket path. It is not authenticated at the HTTP layer; bind only loopback/owner-only socket, and protect the host account. Responses contain no passwords/share URIs but do contain session addresses and counters.
 

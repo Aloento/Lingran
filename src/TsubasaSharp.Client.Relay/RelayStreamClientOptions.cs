@@ -128,4 +128,7 @@ public sealed class RelayStreamClientOptions
     /// explicitly because the negotiated session lacks those stream capabilities.
     /// </summary>
     public bool RequireStreamLane { get; init; } = true;
+
+    /// <summary>Send upstream tail repairs sized to measured loss (default true). False repairs only after loss has been found.</summary>
+    public bool TailRepairEnabled { get; init; } = true;
 }

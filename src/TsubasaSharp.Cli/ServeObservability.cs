@@ -125,6 +125,7 @@ internal sealed class ServeObservability : IDisposable
                 ["transport"] = transport,
                 ["sessions"] = stats.ActiveSessions,
                 ["clients"] = clients,
+                ["streamShaper"] = StreamShaperNode(stats.StreamShaper),
             },
         };
     }
@@ -171,6 +172,8 @@ internal sealed class ServeObservability : IDisposable
             writer.WriteNumber("ownership_conflicts", stats.OwnershipConflicts);
             writer.WriteNumber("unauthorized_sources", stats.UnauthorizedSources);
             writer.WriteEndObject();
+            writer.WritePropertyName("streamShaper");
+            WriteStreamShaper(writer, stats.StreamShaper ?? StreamWireShaperStatistics.Disabled);
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray()) + "\n";
@@ -191,6 +194,44 @@ internal sealed class ServeObservability : IDisposable
     public IReadOnlyList<SettingInfo> Settings()
     {
         lock (_gate) return ServeSettingsCatalog.Describe(_config, _controlAddress, _congestionControl);
+    }
+
+    private static JsonObject StreamShaperNode(StreamWireShaperStatistics? statistics)
+    {
+        StreamWireShaperStatistics shaper = statistics ?? StreamWireShaperStatistics.Disabled;
+        return new JsonObject
+        {
+            ["enabled"] = shaper.Enabled,
+            ["maxBitsPerSecond"] = shaper.MaxBitsPerSecond,
+            ["maxQueuedPackets"] = shaper.MaxQueuedPackets,
+            ["maxQueuedPacketsPerSession"] = shaper.MaxQueuedPacketsPerSession,
+            ["queuedPackets"] = shaper.QueuedPackets,
+            ["queuedSessions"] = shaper.QueuedSessions,
+            ["enqueuedPackets"] = shaper.EnqueuedPackets,
+            ["enqueuedWireBytes"] = shaper.EnqueuedWireBytes,
+            ["sentPackets"] = shaper.SentPackets,
+            ["sentWireBytes"] = shaper.SentWireBytes,
+            ["droppedQueueFull"] = shaper.DroppedQueueFull,
+            ["droppedSessionClosed"] = shaper.DroppedSessionClosed,
+        };
+    }
+
+    private static void WriteStreamShaper(Utf8JsonWriter writer, StreamWireShaperStatistics shaper)
+    {
+        writer.WriteStartObject();
+        writer.WriteBoolean("enabled", shaper.Enabled);
+        writer.WriteNumber("maxBitsPerSecond", shaper.MaxBitsPerSecond);
+        writer.WriteNumber("maxQueuedPackets", shaper.MaxQueuedPackets);
+        writer.WriteNumber("maxQueuedPacketsPerSession", shaper.MaxQueuedPacketsPerSession);
+        writer.WriteNumber("queuedPackets", shaper.QueuedPackets);
+        writer.WriteNumber("queuedSessions", shaper.QueuedSessions);
+        writer.WriteNumber("enqueuedPackets", shaper.EnqueuedPackets);
+        writer.WriteNumber("enqueuedWireBytes", shaper.EnqueuedWireBytes);
+        writer.WriteNumber("sentPackets", shaper.SentPackets);
+        writer.WriteNumber("sentWireBytes", shaper.SentWireBytes);
+        writer.WriteNumber("droppedQueueFull", shaper.DroppedQueueFull);
+        writer.WriteNumber("droppedSessionClosed", shaper.DroppedSessionClosed);
+        writer.WriteEndObject();
     }
 
     /// <summary>

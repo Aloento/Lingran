@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace TsubasaSharp.Client.Core;
 
 /// <summary>
@@ -37,8 +39,15 @@ public sealed record TuningOptions
     public long ConnectionWindowBytes { get; init; } = 64L * 1024 * 1024;
     /// <summary>Reliable stream receive window per stream in bytes.</summary>
     public long StreamWindowBytes { get; init; } = 32L * 1024 * 1024;
+    /// <summary>Optional server-wide aggregate cap for upstream stream traffic on the wire, in bits per second (IP and UDP headers counted). Null leaves streams uncapped.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? MaxRateBitsPerSecond { get; init; }
+    /// <summary>Optional stream tail-repair policy; null uses the engine default (enabled). False sends repairs only for measured loss.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? TailRepairEnabled { get; init; }
 
     public const int MaxStreamWindowBytes = 1024 * 1024 * 1024;
+    public const long MaxRateLimitBitsPerSecond = 1_000_000_000_000;
 
     /// <summary>Validates bounds only; cross-field engine constraints are validated when options are built.</summary>
     public void Validate()
@@ -63,6 +72,8 @@ public sealed record TuningOptions
         }
         if (ConnectionWindowBytes is < 1 or > MaxStreamWindowBytes) throw Error(nameof(ConnectionWindowBytes), $"connectionWindowBytes must be in 1..{MaxStreamWindowBytes}.");
         if (StreamWindowBytes is < 1 or > MaxStreamWindowBytes) throw Error(nameof(StreamWindowBytes), $"streamWindowBytes must be in 1..{MaxStreamWindowBytes}.");
+        if (MaxRateBitsPerSecond is { } maxRate && (maxRate < 1 || maxRate > MaxRateLimitBitsPerSecond))
+            throw Error(nameof(MaxRateBitsPerSecond), $"maxRateBitsPerSecond must be in 1..{MaxRateLimitBitsPerSecond}.");
     }
 
     private static ClientProfileValidationException Error(string field, string message) => new(field, message);

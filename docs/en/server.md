@@ -61,10 +61,10 @@ QR output is limited to 2331 UTF-8 bytes. `--uri-file` and `--qr-png` are secret
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
   [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
-
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
 ```
 
-`--config` is required. The strict v4 file schema and every field are documented in [Configuration](configuration.md#server-configuration-v4). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Configuration is strict v4; regenerate the file with `setup server --force` or update it to the v4 schema before starting.
+`--config` is required. The strict server file schema (versions 4, 5 and 6 are accepted; setup writes 6) is documented in [Configuration](configuration.md#server-configuration-versions-46). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Regenerate the file with `setup server --force` when its version is not accepted.
 
 ### Transport and protocol admission
 
@@ -77,6 +77,12 @@ The `transport` field chooses a carrier; there is no separate obfuscation or Loo
 Every accepted session negotiates CapPq (ML-KEM-768) and Cap312 (short headers/frames). There is no non-PQ mode. The configuration's `fecGeneration`, `fecRepairs`, `harq` and `reorder` are used for raw-IP transport recovery and affect transport sessions. Stream traffic has its own reliability and pacing; stream-client profiles do not control the outer transport tuning.
 
 `--cc on` enables the experimental upstream-style per-path congestion controller and pacer for every session; default is off. The server and client both must opt in. It is an invocation option, not a config field, and changing it needs a restart.
+
+`--tail-repair on|off` overrides `tuning.tailRepairEnabled` for stream FEC tail repair; the default is on. `socks5`, `http` and `relay` accept the same override, and a client profile can set `tuning.tailRepairEnabled`.
+
+`--max-rate RATE` sets a server-wide cap on outgoing STREAM UDP datagrams, shared by all clients. RATE is bits per second with an optional decimal `K`, `M`, `G` or `T` suffix (powers of 1000), must resolve to a whole number from 1 to 1,000,000,000,000, and `off` removes a configured cap for this invocation. Each datagram is charged its complete wire bytes (including Look or obfuscation framing) plus its IPv4/IPv6 and UDP headers. A session's next STREAM datagram waits until its previous one has been charged; non-empty sessions take turns one datagram at a time. Unsent datagrams wait in bounded per-session and global queues and are dropped when those bounds are reached. `--max-rate` overrides `tuning.maxRateBitsPerSecond`; with neither set nothing is queued or paced differently. STREAM traffic over UDP carriers that support prepared stream datagrams is covered, including the gateway's UDP front; raw-IP, handshake/control traffic and generic carriers such as fake-TCP are not. `GET /v1/status` exposes `streamShaper` counters in its text extensions and JSON (queued packets and sessions, enqueued and sent packets/wire bytes, and queue drops).
+
+`--workers N` accepts only `1`. Parallel SO_REUSEPORT receive workers are not enabled: one UDP socket carries the shared session, handshake and per-session replay/nonce ordering state, and splitting it would lose those guarantees. Any other value fails with `E_SERVE_WORKERS_UNSUPPORTED` before a socket is bound.
 
 `--windows-service` is for the Service Control Manager. Running the console command needs no administrator privileges unless fake-TCP raw capture or privileged port binding is selected.
 

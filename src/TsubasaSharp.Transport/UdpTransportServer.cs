@@ -154,6 +154,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private readonly Counters _serverCounters = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly Func<TransportPeer, TransportPeerAdmission>? _peerAdmission;
+    private readonly StreamWireShaper? _streamShaper;
     private TransportPeerKeyring _keyring;
     private BlockingDatagramPump? _receivePump;
     private BlockingDatagramPump? _tickPump;
@@ -168,7 +169,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     /// <summary>Single-PSK server: the shared key of options.Psk serves all clients, with options.AllowedClientPrefixes as policy.</summary>
     public UdpTransportServer(IPEndPoint listenEndPoint, TransportOptions options)
-        : this(listenEndPoint, options, CreateSingleKeyring(options), null) { }
+        : this(listenEndPoint, options, CreateSingleKeyring(options), null, null) { }
+
+    /// <summary>Single-PSK server with an aggregate cap for STREAM traffic sent on its primary UDP socket, in bits per second (IP and UDP headers counted).</summary>
+    public UdpTransportServer(IPEndPoint listenEndPoint, TransportOptions options, long maxStreamWireBitsPerSecond)
+        : this(listenEndPoint, options, CreateSingleKeyring(options), null, maxStreamWireBitsPerSecond) { }
 
     /// <summary>Carrier-only single-PSK server: no UDP socket is opened; sessions arrive through AcceptCarrierAsync.</summary>
     public UdpTransportServer(TransportOptions options)
@@ -188,7 +193,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     /// key: return Allow to serve it or RefuseSilently to leave the handshake unanswered.
     /// </summary>
     public UdpTransportServer(IPEndPoint listenEndPoint, TransportOptions options, TransportPeerKeyring keyring,
-        Func<TransportPeer, TransportPeerAdmission>? peerAdmission = null)
+        Func<TransportPeer, TransportPeerAdmission>? peerAdmission = null, long? maxStreamWireBitsPerSecond = null)
     {
         ArgumentNullException.ThrowIfNull(listenEndPoint);
         ArgumentNullException.ThrowIfNull(options);
@@ -200,6 +205,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         _keyring = keyring;
         _peerAdmission = peerAdmission;
         _listenEndPoint = listenEndPoint;
+        if (maxStreamWireBitsPerSecond is { } maxRate)
+            _streamShaper = new StreamWireShaper(maxRate, SendShapedStreamWire);
         if (options.UdpListenerEnabled)
         {
             _socket = new Socket(listenEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
@@ -219,7 +226,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     /// accepted with AcceptCarrierAsync carry path 0 and any further latest paths of each session.
     /// </summary>
     public UdpTransportServer(TransportOptions options, TransportPeerKeyring keyring,
-        Func<TransportPeer, TransportPeerAdmission>? peerAdmission = null)
+        Func<TransportPeer, TransportPeerAdmission>? peerAdmission = null,
+        long? maxStreamWireBitsPerSecond = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(keyring);
@@ -229,6 +237,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         _peerAdmission = peerAdmission;
         _listenEndPoint = null;
         _socket = null;
+        if (maxStreamWireBitsPerSecond is { } maxRate)
+            _streamShaper = new StreamWireShaper(maxRate, SendShapedStreamWire);
     }
 
     /// <summary>Raised on a background thread for each validated, in-order raw-IP datagram that is not client-to-client routed.</summary>
@@ -563,6 +573,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Counters for the configured server-wide STREAM wire-rate shaper, including queue drops and full-wire bytes sent.</summary>
+    public StreamWireShaperStatistics StreamWireShaperStatistics
+        => _streamShaper?.Snapshot() ?? StreamWireShaperStatistics.Disabled;
+
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -770,7 +784,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = entry.Session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
-            SendToLocked(wires, entry);
+            SendStreamToLocked(wires, entry);
         }
         return Task.CompletedTask;
     }
@@ -785,7 +799,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = entry.Session.SendCarryStreamPacket(channel, streamPacket.ToArray(), path, DateTime.UtcNow);
-            SendToLocked(wires, entry);
+            SendStreamToLocked(wires, entry);
         }
         return Task.CompletedTask;
     }
@@ -1641,6 +1655,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     {
         if (!entry.Session.IsClosed) return null;
         _sessions.Remove(entry.SessionId);
+        _streamShaper?.RemoveSession(entry.SessionId);
         string reason = entry.Session.FaultReason ?? "session closed";
         entry.Session.Dispose();
         ended ??= new List<SessionEnded>();
@@ -1695,6 +1710,55 @@ public sealed class UdpTransportServer : IAsyncDisposable
             catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
             catch (ObjectDisposedException) { }
         }
+    }
+
+    /// <summary>
+    /// Routes outbound STREAM wires. Primary-UDP paths go through the optional shared wire-rate shaper;
+    /// external-carrier paths and profiles without a cap retain the direct send path. Called under _gate.
+    /// </summary>
+    private void SendStreamToLocked(List<byte[]> wires, SessionEntry entry)
+    {
+        if (_streamShaper is null)
+        {
+            SendToLocked(wires, entry);
+            return;
+        }
+        foreach (byte[] wire in wires)
+        {
+            byte path = wire.Length >= 5 ? (byte)(wire[4] & 0x7f) : (byte)0;
+            if (entry.PathCarriers.TryGetValue(path, out CarrierLink? carrier))
+            {
+                if (carrier.Carrier is IStreamDatagramCarrier streamCarrier)
+                {
+                    if (!streamCarrier.TryPrepareStream(wire, out byte[] datagram)) continue;
+                    if (!entry.PathRemotes.TryGetValue(path, out IPEndPoint? carrierRemote)) carrierRemote = entry.RemoteEndPoint;
+                    int carrierCount = StreamWireShaper.CountedWireBytes(datagram.Length, carrierRemote);
+                    _streamShaper.Enqueue(entry.SessionId, datagram, carrierRemote, carrierCount, streamCarrier.SendPrepared);
+                }
+                else
+                {
+                    // The optional capability is the wire-aware path; generic carriers such as
+                    // fake-TCP keep their existing send semantics rather than pretending a UDP
+                    // header estimate is their wire rate.
+                    carrier.Send(wire);
+                }
+                continue;
+            }
+            if (_socket == null) continue;
+            if (!entry.PathRemotes.TryGetValue(path, out IPEndPoint? remote)) remote = entry.RemoteEndPoint;
+            int counted = StreamWireShaper.CountedWireBytes(wire.Length, remote);
+            _streamShaper.Enqueue(entry.SessionId, wire, remote, counted);
+        }
+    }
+
+    /// <summary>Runs on the shaper worker, outside _gate: sends one paced, already-sealed primary-UDP STREAM wire.</summary>
+    private void SendShapedStreamWire(byte[] wire, IPEndPoint remote)
+    {
+        Socket? socket = _socket;
+        if (socket is null) return;
+        try { socket.SendTo(wire, SocketFlags.None, remote); }
+        catch (SocketException) { }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>Sends one already-sealed wire synchronously on the plain UDP path; the buffer is only borrowed for this call.</summary>
@@ -1782,6 +1846,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         tickPump?.Stop();
         receivePump?.Dispose();
         tickPump?.Dispose();
+        _streamShaper?.Dispose();
         try { _cts.Cancel(); } catch (ObjectDisposedException) { }
         try { _socket?.Dispose(); } catch (ObjectDisposedException) { }
         foreach (CarrierLink link in links) RetireCarrierLinkAsync(link).GetAwaiter().GetResult();

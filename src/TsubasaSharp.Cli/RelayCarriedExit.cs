@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Relay;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.Obfs;
@@ -48,7 +49,7 @@ internal sealed class RelayCarriedExit : IAsyncDisposable
     internal RelayTransportHost InnerHost => _innerHost;
 
     public RelayCarriedExit(IReadOnlyList<IPEndPoint> listenAddresses, ReadOnlyMemory<byte> innerPsk, ReadOnlyMemory<byte> carryPsk,
-        int maxPeers = 1, PeerTaskTracker? tasks = null, TimeProvider? timeProvider = null, ObfsCodec? obfs = null)
+        int maxPeers = 1, PeerTaskTracker? tasks = null, TimeProvider? timeProvider = null, ObfsCodec? obfs = null, TuningOptions? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(listenAddresses);
         if (listenAddresses.Count == 0) throw new ArgumentException("at least one carry listener endpoint is required", nameof(listenAddresses));
@@ -86,7 +87,7 @@ internal sealed class RelayCarriedExit : IAsyncDisposable
             RequireDeclaredSource = false,
         };
         _innerServer = new UdpTransportServer(innerOptions);
-        _innerHost = new RelayTransportHost(_innerServer, tasks, onSessionClosed: null, timeProvider: clock);
+        _innerHost = new RelayTransportHost(_innerServer, tasks, onSessionClosed: null, timeProvider: clock, tuning: tuning);
         try
         {
             foreach (IPEndPoint endpoint in listenAddresses)

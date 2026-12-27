@@ -37,15 +37,16 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--nam
     [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]
 ```
 
-生成并原子写入严格 v4 服务端配置，打印/写出秘密分享 URI 与二维码。默认 `name=latest-v1`、`transport=udp`、`streams on`、FEC 16/2、HARQ/reorder 开启、`*:PORT` 双栈监听、无外层混淆、`enableIpv6=true`。`--peer` 可重复，为每个命名对端生成独立口令并绑定其 `/32` 或 `/128` 源前缀；存在命名对端时不使用共享口令。多个对端时 `--uri-file`/`--qr-png` 必须含 `{name}`。`--json` 不含秘密（`shareUri=null`、`containsSecret=false`），`--force` 才覆盖文件。它不安装/启动服务，不修改防火墙。**不接受** `--preset`、`--pq`、`--obfs`、`--look-site`。字段规则与示例见[服务端](server.md#生成配置)与[配置](configuration.md#服务端配置)。
+生成并原子写入严格当前版本（6）服务端配置，打印/写出秘密分享 URI 与二维码。默认 `name=latest-v1`、`transport=udp`、`streams on`、FEC 16/2、HARQ/reorder 开启、`*:PORT` 双栈监听、无外层混淆、`enableIpv6=true`。`--peer` 可重复，为每个命名对端生成独立口令并绑定其 `/32` 或 `/128` 源前缀；存在命名对端时不使用共享口令。多个对端时 `--uri-file`/`--qr-png` 必须含 `{name}`。`--json` 不含秘密（`shareUri=null`、`containsSecret=false`），`--force` 才覆盖文件。它不安装/启动服务，不修改防火墙。**不接受** `--preset`、`--pq`、`--obfs`、`--look-site`。字段规则与示例见[服务端](server.md#生成配置)与[配置](configuration.md#服务端配置)。
 
 ## serve
 
 ```text
-tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--check]
+tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
 ```
 
-运行 v4 统一服务端：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`GET /v1/about`、`GET /v1/logs`、`GET/POST /v1/settings`、`POST /v1/reload`；`--check` 在真正启动前检查配置、凭据、平台与监听可绑定性（退出码 0 通过、1 失败、2 用法错误，且不能与 `--windows-service` 同用）；`--cc` 是实验性拥塞控制。控制/状态/重载/预检细节见[服务端](server.md#控制-api-与状态)。
+运行统一服务端（接受严格配置版本 4、5、6，`setup server` 当前写入版本 6）：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`GET /v1/about`、`GET /v1/logs`、`GET/POST /v1/settings`、`POST /v1/reload`；`--check` 在真正启动前检查配置、凭据、平台与监听可绑定性（退出码 0 通过、1 失败、2 用法错误，且不能与 `--windows-service` 同用）；`--cc` 是实验性拥塞控制；`--firewall on|off` 覆盖配置的 Linux nftables 反洪水保护。`--tail-repair on|off` 覆盖 `tuning.tailRepairEnabled`；`--max-rate RATE` 设置所有客户端共享的 STREAM UDP wire 级速率上限（bit/s，可带十进制 K/M/G/T 后缀，`off` 取消，最大 1,000,000,000,000 bit/s），`--workers` 只接受 `1`（并行接收 worker 在绑定前被明确拒绝）。控制/状态/重载/预检细节见[服务端](server.md#控制-api-与状态)。
 可选的 `--self-update-*` 参数或 `TSUBASA_SELF_UPDATE_*` 环境变量启用显式签名自更新宿主：启动监听前恢复未完成事务，监听就绪后确认未决试验（否则回滚并以 `E_SELF_UPDATE_TRIAL_FAILED` 退出）；配合 `--control` 提供仅回环的 `GET /v1/update` 与 `POST /v1/update/trigger|keep|rollback`。触发与回滚在响应后停止服务并以 `E_SELF_UPDATE_RESTART_REQUIRED` 退出，由服务管理器重新启动磁盘上的二进制；没有零停机或进程内重启。详见 [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md)。
 
 ## profile
@@ -87,6 +88,7 @@ tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal]
 
 ```text
 tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require]
+    [--tail-repair on|off]
     [--obfs [--obfs-prefix none|random|tls]]
     [--look quic --look-site HOST:PORT [--look-shape PATH]]
     [--next HOST:PORT[,HOST:PORT...] [--up-password PW]
@@ -103,6 +105,7 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|a
 ```text
 tsubasa-sharp socks5 --listen HOST:PORT (--server HOST:PORT | --via HOST:PORT --via-password PW) [--password PW]
     [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]]
+    [--tail-repair on|off]
     [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]]
     [--pq auto|require] [--paths N] [--hops]
     [--proxy-username NAME --proxy-passphrase VALUE]
@@ -115,6 +118,8 @@ tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [相
 ```
 
 默认监听：`socks5` 为 `127.0.0.1:1080` 且 `--protocol mixed`；`http` 为 `127.0.0.1:8080` 且 `--protocol http`。`--server` 是服务端地址（UDP，或 fake-TCP 时同端口）；`--profile PATH` 从档案读取服务器、混淆、口令环境变量、载体与 Look 名称，命令行覆盖优先。`--listen HOST:PORT` 可取端口 0；`--control` 的 `ready` 会给出实际 `listen` 端点。
+
+流 FEC 尾部修复默认开启；`--tail-repair on|off` 覆盖档案中的 `tuning.tailRepairEnabled`（`http` 与 `relay` 同样接受该选项）。
 
 - **SOCKS5**：CONNECT（IPv4、IPv6 或域名）、UDP ASSOCIATE（仅 FRAG=0）与认证（`--proxy-username`/`--proxy-passphrase`，各 1–255 个 UTF-8 字节）；BIND 被拒绝。
 - **HTTP**：CONNECT（不透明字节流）、绝对形式 HTTP/1.x 转发、分块请求体、keep-alive、1xx 响应与 Upgrade/101；120 秒空闲超时。

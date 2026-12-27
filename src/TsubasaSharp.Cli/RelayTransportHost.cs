@@ -77,6 +77,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
                 Reads310 = true,
                 StreamWindow = host._streamWindow,
                 ConnectionWindow = host._connectionWindow,
+                TailRepairEnabled = host._tailRepairEnabled,
                 PathProvider = () => host.GetPaths(session.Id, token),
             }, packet => host.SendStream(session.Id, token, packet, 0));
         }
@@ -98,6 +99,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private readonly RelayMiddleOptions? _middle;
     private readonly ulong _streamWindow;
     private readonly ulong _connectionWindow;
+    private readonly bool _tailRepairEnabled;
     private int _disposed;
 
     public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks,
@@ -116,6 +118,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         if (tuning is not null) tuning.Validate();
         _streamWindow = (ulong)(tuning?.StreamWindowBytes ?? 32L * 1024 * 1024);
         _connectionWindow = (ulong)(tuning?.ConnectionWindowBytes ?? 64L * 1024 * 1024);
+        _tailRepairEnabled = tuning?.TailRepairEnabled ?? true;
         if (_lookRestSilence <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(lookRestSilence));
         if (middle is not null)
         {
@@ -222,6 +225,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         if (tuning is not null) tuning.Validate();
         _streamWindow = (ulong)(tuning?.StreamWindowBytes ?? 32L * 1024 * 1024);
         _connectionWindow = (ulong)(tuning?.ConnectionWindowBytes ?? 64L * 1024 * 1024);
+        _tailRepairEnabled = tuning?.TailRepairEnabled ?? true;
         _server.SessionOpened += OnSessionOpened;
         _server.SessionUpdated += OnSessionUpdated;
         _server.SessionClosed += OnSessionClosed;
@@ -399,6 +403,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             EnableHopMetrics = true,
             RequireStreamLane = false,
             HandshakeTimeout = TimeSpan.FromSeconds(15),
+            TailRepairEnabled = _tailRepairEnabled,
         };
         int failedIndex = session.MiddleUpstreamIndex;
         int round = 0;

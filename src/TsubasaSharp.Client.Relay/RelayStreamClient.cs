@@ -84,6 +84,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
             Reads310 = true,
             StreamWindow = (ulong)(options?.StreamReceiveWindowBytes ?? 32L * 1024 * 1024),
             ConnectionWindow = (ulong)(options?.ConnectionReceiveWindowBytes ?? 64L * 1024 * 1024),
+            TailRepairEnabled = options?.TailRepairEnabled ?? true,
             PathProvider = GetStreamPaths,
         }, packet => SendStreamPacket(packet, 0));
         _transport.StreamPacketReceived += OnStreamPacketReceived;

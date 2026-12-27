@@ -41,7 +41,7 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 Use the public hostname/IP and reachable UDP port in place of the example; allow them through your firewall, and open TCP as well if you select fake-TCP. `serve` runs the **unified server**: one listener and credential keyring for raw-IP Layer 3 TUN clients and, when `streams` is true, SOCKS5/HTTP upstream streams. Hybrid ML-KEM-768 is mandatory for every current client; there is no post-quantum-off switch. Add `--peer office:10.111.222.10/32` (repeatable) for named users; each gets its own password and usable addresses inside the generated gateway network. `--uri-file` and `--qr-png` save shares, using `{name}` in the path when there are several peers. Keep shares private: they contain the password.
 
-Need setup without the service wrapper, a custom strict v4 config, multiple prefixes, or service control? The [Server guide](docs/en/server.md) and [Configuration reference](docs/en/configuration.md#server-configuration-v4) cover every field. Run `tsubasa-sharp setup server --help` and `tsubasa-sharp serve --help` for the installed CLI's syntax.
+Need setup without the service wrapper, a custom strict config, multiple prefixes, or service control? The [Server guide](docs/en/server.md) and [Configuration reference](docs/en/configuration.md#server-configuration-versions-46) cover every field. Run `tsubasa-sharp setup server --help` and `tsubasa-sharp serve --help` for the installed CLI's syntax.
 
 ## Client
 
@@ -100,7 +100,7 @@ Use `tun --address 10.111.222.1/30` only when you need a different local address
 
 - **One latest-v2 stack.** Raw-IP Layer 3 TUN, upstream stream relay and both on one server use mandatory hybrid post-quantum key exchange and authenticated AES-256-GCM sessions. Public caps are CapPq, CapStream, CapDatagram, Cap310/Cap312 and, where applicable, CapBack, CapCarry and CapHops.
 - **Raw IPv4/IPv6 packets.** `tun` and the mobile clients use the raw-IP client over UDP or unreliable fake-TCP. Server `serve` forwards TCP/UDP, resolves through configured upstream DNS, and answers gateway-local ICMP echo; policy drops spoofed/disallowed packets. Optional IPv6 auto-probes and rolls back safely. This is a gateway, not a general-purpose VPN appliance; source routing and arbitrary protocols are not supported.
-- **One server, two kinds of client.** The strict v4 `server.json` gateway configuration works unchanged with `serve`. Streams can be disabled for raw-IP-only service. Named peers, live config reload, local control endpoints and telemetry make operation observable without exposing secrets.
+- **One server, two kinds of client.** The strict `server.json` gateway configuration works unchanged with `serve`. Streams can be disabled for raw-IP-only service. Named peers, live config reload, local control endpoints and telemetry make operation observable without exposing secrets.
 - **Optional outer machinery, clearly experimental.** UDP is baseline. Fake-TCP exists on Linux x64/arm64 and Windows x64 only. PSK obfuscation is a non-AEAD UDP wrapper and cannot combine with Look. Look is synthetic QUIC-shaped handshake over UDP or TLS-record-shaped look over explicit fake-TCP; it is not TLS and has no fallback. FEC (default 16/2), HARQ, reorder, multipath, CapHops via `relay --next`, CapCarry via `--carry-listen/--via`, PMTU calibration, optional `--cc on|off` (default off), metrics and scorecards are experimental or diagnostic machinery. No measured performance or censorship-resistance guarantee follows from enabling them.
 
 ## Validation limits

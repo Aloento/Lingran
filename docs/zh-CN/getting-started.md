@@ -80,7 +80,7 @@ tsubasa-sharp setup server --host vpn.example.com --port 443
 tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 ```
 
-`--host` 应填写客户端能够访问的地址或域名，并会写入分享 URI；`--port` 是客户端连接的端口。`setup server` 生成随机口令与严格 v4 配置，并在终端打印**包含明文口令**的分享 URI 与二维码。不要记录或发布它们。请把 URI 或主机、端口、口令交给客户端。
+`--host` 应填写客户端能够访问的地址或域名，并会写入分享 URI；`--port` 是客户端连接的端口。`setup server` 生成随机口令与严格当前版本（6）配置，并在终端打印**包含明文口令**的分享 URI 与二维码。不要记录或发布它们。请把 URI 或主机、端口、口令交给客户端。
 
 Linux 默认配置路径是 `/etc/tsubasa-sharp/server.json`；Windows 与 macOS 使用当前用户配置目录下的 `TsubasaSharp/server.json`（可用 `--config PATH` 显式指定）。`serve --config PATH` 使用你生成的路径。Linux 上 `/etc` 下的默认文件通常需要相应权限才能读写。
 

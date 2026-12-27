@@ -12,8 +12,8 @@ The `tsubasa-sharp` executable is shared by server archives, desktop bundles and
 | `socks5` | Mixed SOCKS5/HTTP local proxy (default protocol Mixed), stream relay client |
 | `http` | Second local proxy entry point (default protocol HTTP) |
 | `tun` | Raw-IP Layer 3 VPN using an OS TUN adapter |
-| `setup server` | Generate strict v4 server config, share URI and QR |
-| `serve` | Run unified raw-IP gateway and stream server from strict v4 config |
+| `setup server` | Generate strict version 6 server config, share URI and QR |
+| `serve` | Run unified raw-IP gateway and stream server from strict config (versions 4–6 accepted) |
 | `profile` | Create and manage profiles in the shared GUI catalog |
 | `share` | Inspect, export or render a share URI/file as a QR |
 | `doctor`, `status`, `version` | Offline preflight, heartbeat status, build metadata |
@@ -27,6 +27,7 @@ The `tsubasa-sharp` executable is shared by server archives, desktop bundles and
 ```text
 tsubasa-sharp relay --listen HOST:PORT [--password PW]
   [--carrier udp|fake-tcp|auto] [--pq auto|require]
+  [--tail-repair on|off]
   [--look quic --look-site HOST:PORT [--look-shape PATH]]
   [--next HOST:PORT[,HOST:PORT...] [--up-password PW]
    [--up-transport udp|faketcp|auto] [--paths N]]
@@ -44,6 +45,7 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW]
 - `--carry-listen HOST:FIRST-LAST --carry-password PW`: in addition to the ordinary exit, open outer CapCarry listeners on a port range with a different carry password. Outer carry uses plain or obfuscated UDP only and cannot be combined with `--next` or `--look`.
 - `--hop DURATION` is not implemented: rotating a session while streams survive needs handover support. It is rejected and is not a hop selector; use `--next` or `--server` for endpoint selection. `--hop-limit` is also rejected.
 - `--paths N` (1–16): add local paths for plain/obfs UDP, QUIC Look, or TLS-record Look over fake-TCP. `--control` emits NDJSON stdout events; logs go to stderr.
+- `--tail-repair on|off`: stream FEC tail repair for this relay's forwarded streams; default on. On `socks5`/`http` it overrides the profile's `tuning.tailRepairEnabled`.
 
 ## socks5 and http
 
@@ -51,6 +53,7 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW]
 tsubasa-sharp socks5 [--profile PATH] [--listen HOST:PORT]
   [--server HOST:PORT[,HOST:PORT...] | --via HOST:PORT --via-password PW]
   [--password PW] [--protocol mixed|http|socks5]
+  [--tail-repair on|off]
   [--proxy-username USER --proxy-passphrase PW]
   [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]]
   [--look quic --look-name NAME] [--pq auto|require]
@@ -63,6 +66,7 @@ tsubasa-sharp http [--profile PATH] [--listen HOST:PORT]
 ```
 
 `socks5` defaults to `127.0.0.1:1080`; `http` with a profile defaults to `127.0.0.1:8080`. Without a profile, `--listen` and an endpoint (`--server` or `--via`) are required. `--server` accepts 1–16 ordered comma-separated `HOST:PORT` entries and a profile may store the same list in `servers[]`; one relay session is active, and a failed session tries later entries before earlier candidates without migrating existing streams. A profile supplies server, password-environment name, carrier, obfs prefix and Look name. `--server`, `--password`, `--carrier`, `--obfs`/`--obfs-prefix` and `--look` override matching profile values. Profile FEC, HARQ and reorder fields are ignored with a warning on stream commands.
+`socks5` defaults to `127.0.0.1:1080`; `http` with a profile defaults to `127.0.0.1:8080`. Without a profile, `--listen` and an endpoint (`--server` or `--via`) are required. `--server` accepts 1–16 ordered comma-separated `HOST:PORT` entries and a profile may store the same list in `servers[]`; one relay session is active, and a failed session tries later entries before earlier candidates without migrating existing streams. A profile supplies server, password-environment name, carrier, obfs prefix and Look name. `--server`, `--password`, `--carrier`, `--obfs`/`--obfs-prefix` and `--look` override matching profile values. Profile FEC, HARQ and reorder fields are ignored with a warning on stream commands. Stream FEC tail repair defaults to on; `--tail-repair on|off` overrides a profile's `tuning.tailRepairEnabled` for this run.
 
 - **Protocols.** `socks5` defaults to `mixed`; `http` defaults to `http`. `mixed` accepts SOCKS5 and HTTP proxy requests on one listener. `socks5` accepts SOCKS5 no-auth CONNECT (IPv4/IPv6/domain), UDP ASSOCIATE with FRAG=0 and refuses BIND. `http` accepts CONNECT, absolute-form HTTP/1.x forwarding, keep-alive, chunked bodies, 1xx, HEAD/204/304, Expect: 100-continue and Upgrade/101 with strict framing. TLS is end-to-end; no interception. Idle connections time out after 120 seconds.
 - **Proxy authentication.** `--proxy-username` and `--proxy-passphrase` enable RFC 1929 SOCKS5 authentication on mixed or SOCKS5 listeners only. HTTP proxy requests do not use that authentication.
@@ -113,14 +117,16 @@ Full signatures and options are in [Server](server.md). Summary:
 ```text
 tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT]
   [--name NAME] [--transport udp|faketcp|auto] [--streams on|off]
+  [--firewall on|off]
   [--peer NAME:CIDR[,CIDR...]]... [--config PATH] [--uri-file PATH]
   [--qr-png PATH] [--force] [--json]
 
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
-  [--control ADDRESS] [--cc on|off] [--check]
+  [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
 ```
 
-`setup server` writes schema `tsubasa-sharp.server.config` v4 and refuses existing output files without `--force`. `serve` accepts strict v4 config only; `--control` is loopback TCP or `unix:PATH` and adds `GET /v1/about`, `GET /v1/logs`, `GET/POST /v1/settings` and reload; `--check` runs the side-effect-free startup preflight (exit 0 pass, 1 fail, 2 usage) and cannot be combined with `--windows-service`; `--cc on` is experimental and needs clients to opt in. See [Server](server.md#management-control).
+`setup server` writes schema `tsubasa-sharp.server.config` v6 and refuses existing output files without `--force`. `serve` accepts strict versions 4, 5 and 6; `--control` is loopback TCP or `unix:PATH` and adds `GET /v1/about`, `GET /v1/logs`, `GET/POST /v1/settings` and reload; `--check` runs the side-effect-free startup preflight (exit 0 pass, 1 fail, 2 usage) and cannot be combined with `--windows-service`; `--cc on` is experimental and needs clients to opt in. `--firewall` controls the Linux anti-flood table. `--tail-repair` overrides `tuning.tailRepairEnabled`. `--max-rate` sets the shared wire-level STREAM UDP cap (bits/s or a decimal K/M/G/T suffix; `off` removes it; the aggregate limit admits whole numbers up to 1,000,000,000,000 bits/s) and `--workers` accepts only `1` (parallel receive workers are refused before binding). See [Server](server.md#serve).
 With opt-in `--self-update-*` flags or `TSUBASA_SELF_UPDATE_*` environment variables, `serve` also recovers an interrupted self-update before binding, confirms a pending signed trial after listening (or rolls it back on start failure), and with `--control` exposes loopback-only `GET /v1/update` and `POST /v1/update/trigger|keep|rollback`; see [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md). Trigger and rollback stop the server after their response (`E_SELF_UPDATE_RESTART_REQUIRED`) so the service manager starts the on-disk binary; there is no zero-downtime switch.
 
 ## Profiles

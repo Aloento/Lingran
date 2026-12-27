@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/configuration.md) · [项目 README](../../README.zh-CN.md)
 
-本页列出 v0.7.0 的持久配置与机密边界：服务端 v4 配置、分享 URI、客户端配置档案、桌面捕获首选项、系统代理恢复账本、更新信任与环境变量。命令参数见 [CLI 参考](cli.md)。
+本页列出 v0.7.0 的持久配置与机密边界：服务端配置（当前版本 6，兼容读取版本 4/5）、分享 URI、客户端配置档案、桌面捕获首选项、系统代理恢复账本、更新信任与环境变量。命令参数见 [CLI 参考](cli.md)。
 
 ## 文件位置
 
@@ -20,11 +20,11 @@
 
 ## 服务端配置
 
-`serve` 只接受严格 JSON，schema 为 `tsubasa-sharp.server.config`、`version` 为 **4**、`mode` 为 `server`。对象不允许未知或重复成员，除可选的 `firewall` 外所有字段都必须出现（`password` 可为 `null`）；未知、缺失、重复、类型错误或超范围都会使启动失败，错误不回显配置内容。顶层字段：
+`serve` 只接受严格 JSON，schema 为 `tsubasa-sharp.server.config`、`version` 为 **4、5 或 6**（`setup server` 当前写入 **6**）、`mode` 为 `server`。对象不允许未知或重复成员，除可选的 `firewall` 与 `tuning` 外所有字段都必须出现（`password` 可为 `null`）；未知、缺失、重复、类型错误或超范围都会使启动失败，错误不回显配置内容。版本 6 的 `tuning` 保存传输与流调优；省略时取既有默认值。顶层字段：
 
 | 字段 | 类型与规则 |
 | --- | --- |
-| `schema`、`version`、`mode` | 必须分别为 `"tsubasa-sharp.server.config"`、`4`、`"server"`。 |
+| `schema`、`version`、`mode` | 必须分别为 `"tsubasa-sharp.server.config"`、`4`/`5`/`6`（兼容迁移；setup 写 6）和 `"server"`。版本 5 允许 `listen` 端口范围；版本 6 增加可选 `tuning`。 |
 | `transport` | `udp`、`faketcp` 或 `auto`。`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。 |
 | `streams` | 必填布尔值。`true` 时同一监听器还提供上游可靠 TCP 流与 `udp:` 数据报流；`false` 只提供 raw-IP 网关。 |
 | `firewall` | 可选布尔值，缺省或省略时为 `true`，非布尔值被拒绝。Linux 下 `serve` 在具备有效 `CAP_NET_ADMIN` 且能找到 `nft` 时，为监听的 TCP/UDP 端口安装并清理自己带标记的 nftables 反洪水表；`false` 或 `serve --firewall off` 禁用。缺少能力、缺少 `nft` 或安装失败只记录日志并继续无保护运行；非 Linux 不做更改。`setup server --firewall on\|off` 写入此字段。详见[服务端](server.md#linux-nftables-反洪水保护)。 |
@@ -35,7 +35,10 @@
 | `peers` | 数组，每项 `{ "name", "password", "allowedClientPrefixes" }`：名称 1–64 个 ASCII 字母/数字/`_`/`-` 且唯一；口令非空且独立；允许前缀 1–64 个，位于 `gateway.clientNetworks` 内，互不重复/重叠，且不同对端的前缀不重叠。`setup server --peer` 要求每个前缀是对端的 `/32` 或 `/128` 主机地址。 |
 | `fecGeneration`、`fecRepairs` | Transport 外层 FEC；生成数 1–256，修复数 0–64。`setup server` 默认 16/2。 |
 | `harq`、`reorder` | 布尔值；`setup server` 默认都为 `true`。`harq=true` 要求 `fecRepairs>0`。 |
+| `tuning` | 版本 6 可选对象，省略时取既有默认值；不允许未知成员。包含传输与流调优，见下文。 |
 | `gateway` | 见下表。 |
+
+`tuning.maxRateBitsPerSecond` 可选，是 1–1,000,000,000,000 的正整数：所有客户端共享的服务端 STREAM UDP 出站总带宽上限（bit/s）；`null` 或缺省为不限。`tuning.tailRepairEnabled` 可选布尔值，控制流 FEC 尾部修复，生效默认值为 `true`。`serve --max-rate RATE` 与 `--tail-repair on|off` 覆盖本次启动的值；客户端档案也可保存 `tuning.tailRepairEnabled`。两项未设置时不会写出（保持既有版本 6 序列化形状）；类型错误或超出范围会以 `E_SERVER_CONFIG_INVALID` 被拒绝。速率上限的 wire 字节计费、队列边界与载体范围见[服务端](server.md#serve)。
 
 `gateway` 字段：
 

@@ -21,7 +21,7 @@ internal sealed record RelayUdpFrontKey(byte[] Psk, bool IsShared);
 /// </summary>
 internal sealed class RelayUdpFront : IAsyncDisposable
 {
-    private sealed class InboundCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
+    private sealed class InboundCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier, IStreamDatagramCarrier
     {
         public const int ModePlain = 0;
         public const int ModeLong = 1;
@@ -91,6 +91,35 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (!TrySend(wire)) throw new ObjectDisposedException(Name);
             return ValueTask.CompletedTask;
+        }
+
+        public bool TryPrepareStream(byte[] wire, out byte[] datagram)
+        {
+            datagram = [];
+            if (!IsOpen) return false;
+            QuicLookDataShaper? look = Volatile.Read(ref _lookShaper);
+            if (look is not null)
+            {
+                byte[]? shaped = look.Wrap(wire);
+                if (shaped is null) return false;
+                datagram = shaped;
+                return true;
+            }
+            int mode = Mode;
+            FrontKey? key = Key;
+            datagram = mode switch
+            {
+                ModePlain => wire,
+                ModeShort => (key ?? throw new InvalidOperationException("short obfuscation requires the authenticated ingress key")).Obfs.WrapShort(wire),
+                ModeLong => (key ?? throw new InvalidOperationException("long obfuscation requires the authenticated ingress key")).Obfs.Wrap(wire),
+                _ => wire,
+            };
+            return true;
+        }
+
+        public void SendPrepared(byte[] datagram)
+        {
+            if (IsOpen) _front.SendRaw(_remote, datagram);
         }
 
         public void Close(Exception? error)

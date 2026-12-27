@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null, IReadOnlyList<IPEndPoint>? NextHops = null, CarrierSelectionMode? UpTransport = null);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null, bool? TailRepair = null, IReadOnlyList<IPEndPoint>? NextHops = null, CarrierSelectionMode? UpTransport = null);
 
 internal static class CommandLine
 {
@@ -50,7 +50,7 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp profile <list|show|use|delete|import|export|create> [options]");
         writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME] [--transport udp|faketcp|auto] [--streams on|off] [--firewall on|off]");
         writer.WriteLine("      [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
-        writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--cc on|off] [--firewall on|off]");
+        writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--cc on|off] [--firewall on|off] [--tail-repair on|off] [--max-rate RATE] [--workers 1]");
         writer.WriteLine("  tsubasa-sharp share inspect (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share export  (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal] [--json] [--force]   (SECRET OUTPUT)");
@@ -78,6 +78,8 @@ internal static class CommandLine
         writer.WriteLine("setup server performs no service install/start, and Windows services use 'serve --windows-service --config PATH';");
         writer.WriteLine("serve runs that unified server (raw-IP gateway plus upstream streams when configured) over the configured latest Transport carrier and maintains a service state file consumed by status;");
         writer.WriteLine("the server config's optional firewall boolean (default true; setup --firewall on|off) enables serve's Linux-only nftables anti-flood table for its listen port; serve --firewall on|off overrides it for that run; Windows and non-Linux hosts are unchanged;");
+        writer.WriteLine("serve --max-rate RATE (bits/s, decimal K/M/G/T suffix; off clears) caps aggregate outgoing STREAM wire traffic across clients with bounded fair queues and exposes streamShaper in /v1/status; tuning.maxRateBitsPerSecond stores it in config; raw IP and control packets are never shaped;");
+        writer.WriteLine("serve --tail-repair on|off (config tuning.tailRepairEnabled, socks5/http/relay also accept the flag) selects tail repairs for streams; serve --workers N accepts only 1 and refuses parallel SO_REUSEPORT workers before binding;");
         writer.WriteLine("tun and serve accept --cc on|off: the experimental upstream-style per-path congestion controller and pacer is off by default and should be enabled on both peers; serve scopes pacing to each session.");
         writer.WriteLine("tun captures raw IPv4/IPv6 packets through the OS TUN adapter and transports them through the latest UDP or fake-TCP Transport carriers; --ipv6 auto activates IPv6 only after a gateway ICMPv6 reachability probe succeeds;");
         writer.WriteLine("share inspect/export validates a share URI or file and prints only a secret-free description; share qr emits secret QR/PNG intentionally (never in JSON).");
@@ -131,6 +133,7 @@ internal static class CommandLine
         writer.WriteLine("  --via-password PW      (socks5/http/tun --via) Chain outer-hop password; falls back to TSUBASA_VIA_PASSWORD. Inner password remains --password and must differ.");
         writer.WriteLine("  --conn-window SIZE     socks5/http stream relay: shared connection receive window (default 64MiB, maximum 1GiB). SIZE accepts bytes or K/M/G/KiB/MiB/GiB; an explicit flag overrides profile tuning.");
         writer.WriteLine("  --stream-window SIZE   socks5/http stream relay: per-stream receive window (default 32MiB, maximum 1GiB). Profile tuning seeds a non-default value; a share URI cannot carry profile tuning.");
+        writer.WriteLine("  --tail-repair on|off   socks5/http/relay stream tail-repair policy (default on). On sizes repairs behind each stripe from measured loss; off sends repairs only after loss is found. A profile tuning.tailRepairEnabled seeds socks5/http; an explicit flag overrides it.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5, http and tun: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    relay/socks5/http with --obfs, or tun: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
@@ -374,6 +377,7 @@ internal static class CommandLine
         IReadOnlyList<IPEndPoint>? serverEndpoints = null;
         long? connectionWindowBytes = null;
         long? streamWindowBytes = null;
+        bool? tailRepair = null;
 
         static int ParseInteger(string text, string option, int min, int max)
         {
@@ -556,6 +560,16 @@ internal static class CommandLine
                 case "--stream-window" when isLocalProxy:
                     streamWindowBytes = ParseByteSize(TakeValue(), name);
                     break;
+                case "--tail-repair" when isLocalProxy || command == "relay":
+                    tailRepair = TakeValue().ToLowerInvariant() switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        string value => throw new CommandLineException($"--tail-repair: expected on or off, got '{value}'"),
+                    };
+                    break;
+                case "--tail-repair":
+                    throw new CommandLineException("--tail-repair is only supported by socks5, http and relay");
                 case "--hops" when command is "socks5" or "http":
                     enableHopMetrics = true;
                     break;
@@ -669,6 +683,7 @@ internal static class CommandLine
             {
                 connectionWindowBytes ??= profileTuning.ConnectionWindowBytes;
                 streamWindowBytes ??= profileTuning.StreamWindowBytes;
+                tailRepair ??= profileTuning.TailRepairEnabled;
             }
             if (profile.LookName is { } profileLookName)
             {
@@ -825,6 +840,7 @@ internal static class CommandLine
             serverEndpoints,
             connectionWindowBytes,
             streamWindowBytes,
+            tailRepair,
             nextHops,
             upTransport);
     }

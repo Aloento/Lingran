@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.DatagramCarrier;
 using TsubasaSharp.FakeTcp;
@@ -25,7 +26,8 @@ internal sealed record LatestLayer3GatewayStatistics(
     long OwnershipConflicts,
     long UnauthorizedSources,
     int ActiveSessions,
-    TransportCounters Transport);
+    TransportCounters Transport,
+    StreamWireShaperStatistics? StreamShaper = null);
 
 /// <summary>
 /// Latest-only unified server core. One keyring-backed UdpTransportServer authenticates raw-IP
@@ -72,7 +74,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 
     /// <summary>Binds the UDP socket and prepares forwarding; call <see cref="StartAsync"/> to begin serving.</summary>
     /// <param name="congestionControl">Enable opt-in per-session latest-transport congestion control and pacing.</param>
-    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials, bool congestionControl = false)
+    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials, bool congestionControl = false,
+        long? maxStreamWireBitsPerSecond = null, bool? tailRepairEnabled = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(credentials);
@@ -84,7 +87,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         CarrierSelectionMode carrierMode = config.CarrierMode;
         TransportOptions transportOptions = config.ToTransportOptions();
         if (congestionControl) transportOptions = transportOptions with { CongestionControlEnabled = true };
-        _server = new UdpTransportServer(transportOptions, credentials.Keyring);
+        TuningOptions tuning = config.Tuning with { TailRepairEnabled = tailRepairEnabled ?? config.Tuning.TailRepairEnabled };
+        _server = new UdpTransportServer(transportOptions, credentials.Keyring, null, maxStreamWireBitsPerSecond);
         RelayTransportHost? streams = null;
         try
         {
@@ -116,7 +120,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
                     BindFakeTcpFronts(endpoint.Address, port, credentials.DerivedPsks, transportOptions);
                 }
             }
-            if (config.Streams) streams = new RelayTransportHost(_server, tuning: config.Tuning);
+            if (config.Streams) streams = new RelayTransportHost(_server, tuning: tuning);
             _streams = streams;
         }
         catch
@@ -195,7 +199,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         Interlocked.Read(ref _ownershipConflicts),
         Interlocked.Read(ref _unauthorizedSources),
         _server.ActiveSessionCount,
-        _server.Statistics);
+        _server.Statistics,
+        _server.StreamWireShaperStatistics);
 
     private void BindFakeTcpFronts(IPAddress address, int port, IReadOnlyList<byte[]> psks, TransportOptions transportOptions)
     {

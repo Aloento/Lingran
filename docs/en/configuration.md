@@ -2,11 +2,11 @@
 
 **English** | [简体中文](../zh-CN/configuration.md) · [Project README](../../README.md)
 
-v0.7.0 reads a strict v5 server configuration (version 4 accepted for compatibility) and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit except the documented optional `firewall` boolean (default `true` when absent), so there are no other hidden compatibility defaults.
+v0.7.0 reads a strict server configuration (current version 6; versions 4 and 5 are accepted for migration) and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Version 6 adds an optional `tuning` object; generated files include it, while older schemas without it load defaults. The only other optional top-level member is `firewall` (default `true` when absent).
 
-## Server configuration v4
+## Server configuration (versions 4–6)
 
-`serve --config PATH` accepts one UTF-8 JSON object of at most 64 KiB, nesting depth 16, without comments or trailing commas. Required top-level fields are `schema`, `version`, `mode`, `transport`, `streams`, `listen`, `advertise`, `name`, `password`, `peers`, `fecGeneration`, `fecRepairs`, `harq`, `reorder` and `gateway`; the optional `firewall` boolean defaults to `true` when omitted. The credentials below are intentionally omitted to keep this page secret-free; the shape is **not runnable until a password or peers are populated**.
+`serve --config PATH` accepts one UTF-8 JSON object of at most 64 KiB, nesting depth 16, without comments or trailing commas. Required top-level fields are `schema`, `version`, `mode`, `transport`, `streams`, `listen`, `advertise`, `name`, `password`, `peers`, `fecGeneration`, `fecRepairs`, `harq`, `reorder` and `gateway`; `firewall` and `tuning` are optional. `firewall` defaults to `true` when omitted; `tuning` defaults to the previous behaviour when omitted. `setup server` currently writes version 6 and a `tuning` object. The version 4 example below remains accepted for migration; credentials are intentionally omitted to keep this page secret-free, so the shape is **not runnable until a password or peers are populated**.
 
 ```json
 {
@@ -44,8 +44,8 @@ v0.7.0 reads a strict v5 server configuration (version 4 accepted for compatibil
 | Field | Type and rules |
 | --- | --- |
 | `schema` | Exactly `tsubasa-sharp.server.config`. |
-| `version` | Exactly `4`. |
-| `mode` | Exactly `server` (strict v4 unified mode). |
+| `version` | `4`, `5` or `6` (migration is accepted); setup writes `6`. Version 5 allows `listen` port ranges; version 6 adds the optional `tuning` object. Fields unknown to the declared version are rejected. |
+| `mode` | Exactly `server` (unified server mode). |
 | `transport` | `udp` (default from setup), `faketcp`, or `auto`. `auto` attaches fake-TCP where available while always keeping UDP. |
 | `streams` | Boolean. `true` offers CapStream/CapDatagram/Cap310 stream relay on the same session admission; `false` leaves only the raw-IP gateway. |
 | `firewall` | Optional boolean, default `true` when absent; non-boolean values are rejected. On Linux, `serve` installs and removes its own marked nftables anti-flood table for the listen port when effective `CAP_NET_ADMIN` and `nft` are available; `false` (or `serve --firewall off`) disables this. Missing capability or nft is logged and skipped. Non-Linux hosts are unaffected. `setup server --firewall on|off` writes this field. See [Server](server.md#linux-nftables-anti-flood-protection). |
@@ -58,6 +58,11 @@ v0.7.0 reads a strict v5 server configuration (version 4 accepted for compatibil
 | `fecRepairs` | Outer FEC repair symbols, 0–64. `harq: true` requires at least one repair. |
 | `harq` | Boolean; enables NACK-driven retransmission when FEC is enabled. |
 | `reorder` | Boolean; enables the receive reorder buffer for raw-IP transport packets. |
+| `tuning` | Optional object present in version 6 (defaults apply when omitted; unknown members are rejected). It carries transport and stream tuning. For stream controls see [Stream tuning](#stream-tuning-version-6). |
+
+### Stream tuning (version 6)
+
+`tuning.maxRateBitsPerSecond` is an optional positive integer from 1 to 1,000,000,000,000: the server-wide cap in bits per second on outgoing STREAM UDP datagrams, shared by all clients. `null` or absent means no cap. `tuning.tailRepairEnabled` is an optional boolean controlling stream FEC tail repair; effective default is `true`. `serve --max-rate RATE` and `--tail-repair on|off` override these values for one run. A client profile can also store `tuning.tailRepairEnabled`. Both fields are omitted when unset (preserving the existing version 6 serialization shape) and are rejected with `E_SERVER_CONFIG_INVALID` when they have the wrong type or out-of-range value. See [Server](server.md#serve) for the wire-byte accounting, queue bounds and carrier scope of the rate cap.
 
 At least one credential must be usable: a non-empty shared `password`, or a non-empty `peers` array with peer passwords. Every password in the file must be distinct. Peer names are 1–64 characters of letters, digits, `_` and `-`, are unique, and each peer has 1–64 CIDR prefixes inside `gateway.clientNetworks`; peer prefix sets must not overlap. A client declared from the shared credential cannot claim an address reserved by any peer. Each peer can have an independent `allowedClientPrefixes` list. The keyring is reloadable at runtime (see [Server](server.md#management-control)).
 

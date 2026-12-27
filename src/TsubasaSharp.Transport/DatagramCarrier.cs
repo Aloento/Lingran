@@ -55,3 +55,18 @@ public interface ISynchronousDatagramCarrier
     /// <summary>Attempts one send without parking work on the thread pool; false asks the caller to use SendAsync.</summary>
     bool TrySend(ReadOnlyMemory<byte> wire);
 }
+
+/// <summary>
+/// Optional capability for a carrier that can prepare the exact outbound datagram for a STREAM wire
+/// (including its wire framing / obfuscation / look wrapper) before the shared STREAM rate shaper
+/// queues it. The transport charges the actual prepared datagram size plus IP and UDP headers and
+/// calls <see cref="TrySendPrepared"/> later, on the shaper worker. Implementations must be thread-safe.
+/// </summary>
+public interface IStreamDatagramCarrier
+{
+    /// <summary>Prepares one complete datagram for a STREAM transport wire; returns false when the carrier cannot accept it.</summary>
+    bool TryPrepareStream(byte[] wire, out byte[] datagram);
+
+    /// <summary>Sends one datagram previously returned by <see cref="TryPrepareStream"/>; a closed carrier or refused socket is a dropped send.</summary>
+    void SendPrepared(byte[] datagram);
+}

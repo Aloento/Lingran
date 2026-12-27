@@ -366,6 +366,8 @@ internal sealed record ServerConfigFile
             else writer.WriteNumber("pathMtuWindowHigh", Tuning.PathMtuWindowHigh.Value);
             writer.WriteNumber("connectionWindowBytes", Tuning.ConnectionWindowBytes);
             writer.WriteNumber("streamWindowBytes", Tuning.StreamWindowBytes);
+            if (Tuning.MaxRateBitsPerSecond is { } maxRate) writer.WriteNumber("maxRateBitsPerSecond", maxRate);
+            if (Tuning.TailRepairEnabled is { } tailRepair) writer.WriteBoolean("tailRepairEnabled", tailRepair);
             writer.WriteEndObject();
             writer.WritePropertyName("gateway");
             writer.WriteStartObject();
@@ -489,7 +491,7 @@ internal sealed record ServerConfigFile
             "keepaliveMs", "connectTimeoutMs", "sessionIdleTimeoutMs", "restRetentionSeconds",
             "restOnCarrierLoss", "maxRetainedSessions", "pathMtuCalibrationEnabled", "pathMtuDiscoveryEnabled",
             "sizingPolicy", "maxWireDatagram", "pathMtuWindowLow", "pathMtuWindowHigh",
-            "connectionWindowBytes", "streamWindowBytes",
+            "connectionWindowBytes", "streamWindowBytes", "maxRateBitsPerSecond", "tailRepairEnabled",
         ];
         Dictionary<string, JsonElement> values = ReadObject(element, Array.Empty<string>(), "tuning", properties);
         TuningOptions result = new()
@@ -513,6 +515,8 @@ internal sealed record ServerConfigFile
             PathMtuWindowHigh = OptionalNullableInt(values, "pathMtuWindowHigh"),
             ConnectionWindowBytes = OptionalLong(values, "connectionWindowBytes", 64L * 1024 * 1024),
             StreamWindowBytes = OptionalLong(values, "streamWindowBytes", 32L * 1024 * 1024),
+            MaxRateBitsPerSecond = OptionalNullableLong(values, "maxRateBitsPerSecond"),
+            TailRepairEnabled = OptionalNullableBool(values, "tailRepairEnabled"),
         };
         try { result.Validate(); }
         catch (ClientProfileValidationException ex) { throw Invalid("tuning." + ex.Field + ": " + ex.Message); }
@@ -619,6 +623,23 @@ internal sealed record ServerConfigFile
     {
         if (!values.TryGetValue(key, out JsonElement value) || value.ValueKind == JsonValueKind.Null) return null;
         return StrictInt(value, "tuning." + key);
+    }
+
+    private static long? OptionalNullableLong(Dictionary<string, JsonElement> values, string key)
+    {
+        if (!values.TryGetValue(key, out JsonElement value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out long parsed) ||
+            !string.Equals(value.GetRawText(), parsed.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            throw Invalid("tuning." + key + " must be an integer.");
+        return parsed;
+    }
+
+    private static bool? OptionalNullableBool(Dictionary<string, JsonElement> values, string key)
+    {
+        if (!values.TryGetValue(key, out JsonElement value)) return null;
+        if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Invalid("tuning." + key + " must be a boolean.");
+        return value.GetBoolean();
     }
 
     private static long OptionalLong(Dictionary<string, JsonElement> values, string key, long fallback)

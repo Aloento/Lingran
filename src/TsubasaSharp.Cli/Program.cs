@@ -371,13 +371,13 @@ internal static class Program
                 byte[] outerPsk = viaPsk ?? carryPsk ?? psk;
                 using ObfsCodec? obfs = options.Obfs is { } obfsStyle ? new ObfsCodec(outerPsk, obfsStyle) : null;
                 if (options.Command is "socks5" or "http")
-                    return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.ServerEndpoints ?? new[] { options.Target! }, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths, enableHopMetrics: options.EnableHopMetrics, viaPsk: viaPsk ?? default, connectionWindowBytes: options.ConnectionWindowBytes ?? 0, streamWindowBytes: options.StreamWindowBytes ?? 0);
+                    return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.ServerEndpoints ?? new[] { options.Target! }, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths, enableHopMetrics: options.EnableHopMetrics, viaPsk: viaPsk ?? default, connectionWindowBytes: options.ConnectionWindowBytes ?? 0, streamWindowBytes: options.StreamWindowBytes ?? 0, tailRepair: options.TailRepair);
                 if (options.NextHop is not null)
                 {
                     upstreamPsk = options.UpstreamPassword is null ? psk : PasswordKeyDerivation.DerivePsk(options.UpstreamPassword);
-                    return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, nextHops: options.NextHops ?? new[] { options.NextHop }, upstreamPsk: upstreamPsk, upTransport: options.UpTransport, upstreamPaths: options.Paths);
+                    return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, nextHops: options.NextHops ?? new[] { options.NextHop }, upstreamPsk: upstreamPsk, upTransport: options.UpTransport, upstreamPaths: options.Paths, tailRepair: options.TailRepair);
                 }
-                return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, carryListens: options.CarryListens, carryPsk: carryPsk ?? default);
+                return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, carryListens: options.CarryListens, carryPsk: carryPsk ?? default, tailRepair: options.TailRepair);
             }
             catch (CliOperationException ex)
             {

@@ -7,7 +7,7 @@ using Xunit;
 namespace TsubasaSharp.Transport.Tests;
 
 /// <summary>In-memory bidirectional carrier used to exercise explicit-primary construction without opening a socket.</summary>
-internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, IStreamDatagramCarrier
 {
     private readonly Channel<byte[]> _incoming = Channel.CreateUnbounded<byte[]>();
     private readonly object _gate = new();
@@ -32,6 +32,7 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
     /// <summary>Number of following outbound sends to discard, to model a lost answer on a persistent carrier.</summary>
     internal int DropOutbound;
     internal bool DeliverBufferedOnSubscribe { get; set; }
+    internal readonly ConcurrentQueue<int> PreparedStreamLengths = new();
     internal void Connect(MemoryCarrier peer) => _peer = peer;
 
     public event Action<ReadOnlyMemory<byte>>? DatagramReceived
@@ -67,6 +68,23 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
         if (Volatile.Read(ref DropOutbound) > 0 && Interlocked.Decrement(ref DropOutbound) >= 0) return ValueTask.CompletedTask;
         peer._incoming.Writer.TryWrite(wire.ToArray());
         return ValueTask.CompletedTask;
+    }
+
+    public bool TryPrepareStream(byte[] wire, out byte[] datagram)
+    {
+        datagram = wire;
+        if (!IsOpen) return false;
+        PreparedStreamLengths.Enqueue(wire.Length);
+        return true;
+    }
+
+    public void SendPrepared(byte[] datagram)
+    {
+        MemoryCarrier? peer = _peer;
+        if (peer is null || !IsOpen || !peer.IsOpen) return;
+        if (Blackhole) return;
+        if (Volatile.Read(ref DropOutbound) > 0 && Interlocked.Decrement(ref DropOutbound) >= 0) return;
+        peer._incoming.Writer.TryWrite(datagram);
     }
 
     private void StartPump()
