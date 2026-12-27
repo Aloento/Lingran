@@ -5,7 +5,7 @@ namespace TsubasaSharp.Acme;
 
 /// <summary>
 /// Creates certificate objects whose private keys can be used as TLS server credentials on all
-/// supported platforms. Windows Schannel rejects ephemoral keys for server authentication, so
+/// supported platforms. Windows Schannel rejects ephemeral keys for server authentication, so
 /// on Windows the certificate is round-tripped through an in-memory PKCS#12 with a temporary
 /// user key-store entry. The entry is not persisted after the returned certificate is disposed
 /// (no PersistKeySet flag) and the transient PKCS#12 bytes are zeroed after loading.
@@ -52,7 +52,7 @@ internal static class TlsServerCertificateFactory
         try
         {
             // UserKeySet asks Windows for a key container; omitting PersistKeySet lets the
-            // certificate dispose its temporary key when the bundle/registry releases it.
+            // certificate disposes its temporary key when the certificate object is disposed.
             return X509CertificateLoader.LoadPkcs12(pkcs12, password: null, X509KeyStorageFlags.UserKeySet);
         }
         finally
@@ -61,4 +61,3 @@ internal static class TlsServerCertificateFactory
         }
     }
 }
-
