@@ -25,6 +25,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 RIDS = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-arm64")
 DESKTOP_APP_PROJECT = "src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj"
+CLIENT_TEST_PROJECTS = {
+    "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj",
+    "tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj",
+}
 INSTALLERS = (
     "install-server-en.ps1", "install-server-zh-CN.ps1",
     "install-server-en.sh", "install-server-zh-CN.sh",
@@ -658,12 +662,26 @@ def check_ci_workflow(report: Report, ci: Dict[str, Any]) -> None:
 
     android = job(jobs, "android-sanity")
     assert_gate("android-sanity", "android")
-    report.check("scripts/ci/check-mobile-metadata.py android" in run_text(android), "CI android sanity validates the Android project metadata")
+    android_runs = run_text(android)
+    report.check("scripts/ci/check-mobile-metadata.py android" in android_runs, "CI android sanity validates the Android project metadata")
+    report.check(
+        "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj" in android_runs
+        and "dotnet restore" in android_runs and "dotnet build" in android_runs and "dotnet test" in android_runs,
+        "CI Android job restores, builds and tests its linked-source contract tests",
+        "runs=%r" % (android_runs,),
+    )
 
     ios = job(jobs, "ios-sanity")
     assert_gate("ios-sanity", "ios")
-    report.check("scripts/ci/check-mobile-metadata.py ios" in run_text(ios), "CI iOS sanity validates the iOS project metadata")
-    report.check("scripts/ci/validate_ios_tunnel.py" in run_text(ios), "CI iOS sanity validates the packet tunnel extension, entitlements and source contracts")
+    ios_runs = run_text(ios)
+    report.check("scripts/ci/check-mobile-metadata.py ios" in ios_runs, "CI iOS sanity validates the iOS project metadata")
+    report.check("scripts/ci/validate_ios_tunnel.py" in ios_runs, "CI iOS sanity validates the packet tunnel extension, entitlements and source contracts")
+    report.check(
+        "tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj" in ios_runs
+        and "dotnet restore" in ios_runs and "dotnet build" in ios_runs and "dotnet test" in ios_runs,
+        "CI iOS job restores, builds and tests its linked-source contract tests",
+        "runs=%r" % (ios_runs,),
+    )
 
     docs = job(jobs, "docs")
     assert_gate("docs", "docs")
@@ -703,14 +721,16 @@ def check_solution_filter(report: Report, root: Path) -> None:
     except Exception as exc:
         report.check(False, "core solution filter parses", "%s: %s" % (type(exc).__name__, exc))
         return
-    expected = [path for path in solution_projects if path != DESKTOP_APP_PROJECT]
+    expected = [path for path in solution_projects if path != DESKTOP_APP_PROJECT and path not in CLIENT_TEST_PROJECTS]
     report.check(isinstance(filter_solution, dict) and filter_solution.get("path") == "TsubasaSharp.slnx",
                  "core solution filter points at TsubasaSharp.slnx")
     report.check(isinstance(filter_projects, list) and filter_projects == expected,
-                 "core solution filter contains every solution project except App.Avalonia",
+                 "core solution filter contains every solution project except the app and client-only test jobs",
                  "filter=%r expected=%r" % (filter_projects, expected))
-    report.check(isinstance(filter_projects, list) and DESKTOP_APP_PROJECT not in filter_projects and len(filter_projects) == len(expected),
-                 "core solution filter excludes only the desktop app and keeps the test projects")
+    report.check(isinstance(filter_projects, list) and len(filter_projects) == len(expected)
+                 and DESKTOP_APP_PROJECT not in filter_projects and CLIENT_TEST_PROJECTS.isdisjoint(filter_projects)
+                 and all(project in solution_projects for project in CLIENT_TEST_PROJECTS),
+                 "core filter excludes the desktop app and both client test projects while the full solution keeps them")
 
 
 def check_ci_change_detection(report: Report, root: Path) -> None:
@@ -736,8 +756,11 @@ def check_ci_change_detection(report: Report, root: Path) -> None:
         ("shared client core triggers every dependent", ("src/TsubasaSharp.Client.Core/ClientOptions.cs",), {"core", "desktop", "android", "ios", "checks"}),
         ("shared app file triggers all app heads without core build", ("src/TsubasaSharp.App.Avalonia/MainWindow.axaml",), {"desktop", "android", "ios", "checks"}),
         ("packet runtime dependencies stay in core tests", ("src/TsubasaSharp.Dns/DnsClient.cs", "src/TsubasaSharp.Tun.Runtime/TunRuntime.cs"), {"core", "checks"}),
-        ("linked iOS tunnel source triggers its desktop test project", ("src/TsubasaSharp.App.Avalonia/Platforms/iOS/Shared/IosTunnelConstants.cs",), {"core", "ios", "checks"}),
-        ("linked Android rule source triggers its desktop test project", ("src/TsubasaSharp.App.Avalonia/Platforms/Android/TsubasaVpnOptions.cs",), {"core", "android", "checks"}),
+        ("desktop-only update UI triggers only desktop", ("src/TsubasaSharp.App.Avalonia/AvaloniaUpdateService.cs",), {"desktop", "checks"}),
+        ("linked iOS tunnel source triggers only iOS client tests", ("src/TsubasaSharp.App.Avalonia/Platforms/iOS/Shared/IosTunnelConstants.cs",), {"ios", "checks"}),
+        ("linked Android rule source triggers only Android client tests", ("src/TsubasaSharp.App.Avalonia/Platforms/Android/TsubasaVpnOptions.cs",), {"android", "checks"}),
+        ("iOS-only test edit does not start the core matrix", ("tests/TsubasaSharp.App.iOS.Tests/IosTunnelSessionMappingTests.cs",), {"ios", "checks"}),
+        ("Android-only test edit does not start the core matrix", ("tests/TsubasaSharp.Android.Rules.Tests/TsubasaVpnLayer3AdapterTests.cs",), {"android", "checks"}),
         ("desktop-only dependency does not trigger mobile", ("src/TsubasaSharp.SystemProxy/WindowsProxy.cs",), {"core", "desktop", "checks"}),
         ("docs-only change builds no code", ("docs/en/development.md", "README.md"), {"docs", "checks"}),
         ("packaging change is documentation-only", ("packaging/linux/install.sh",), {"docs", "checks"}),

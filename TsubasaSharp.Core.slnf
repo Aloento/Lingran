@@ -65,9 +65,7 @@
       "src/TsubasaSharp.Update/TsubasaSharp.Update.csproj",
       "tests/TsubasaSharp.Update.Tests/TsubasaSharp.Update.Tests.csproj",
       "src/TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj",
-      "tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj",
-      "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj",
-      "tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj"
+      "tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj"
     ]
   }
 }

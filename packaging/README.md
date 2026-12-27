@@ -12,7 +12,7 @@ This directory holds installer scripts, service units and static checks for the 
 - `docs`: `scripts/ci/check-docs.py`, for documentation, packaging inputs and the documentation checker itself.
 - `build-test`: Windows and Ubuntu matrix; restores, builds and tests `TsubasaSharp.Core.slnf` in Release with `TSUBASA_AEAD_REQUIRE_NATIVE=1` on x64. Runs when core code or shared inputs affect it, so server-only changes do not compile the desktop app.
 - `desktop-sanity`: builds the Avalonia desktop head for the default TFM when desktop or shared inputs change.
-- `android-sanity`, `ios-sanity`: validate Android metadata/manifest and iOS project switches/plist without publishing mobile apps; each runs only for its platform or shared inputs.
+- `android-sanity`, `ios-sanity`: validate Android metadata/manifest and iOS project switches/plist, then restore, build and run their own client-specific contract tests. Each runs only for its platform or shared inputs; those test projects are outside `TsubasaSharp.Core.slnf`, so editing a client-only source does not start the core matrix.
 
 Changes are mapped through project references in `TsubasaSharp.slnx`: shared projects and common app files select dependents, Android-only or iOS-only paths select that target, and unknown/global build inputs fall back to full coverage. The final `CI result` job succeeds only when every dependency succeeded or was skipped as unaffected; require it in branch protection.
 

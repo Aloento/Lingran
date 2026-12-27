@@ -31,7 +31,7 @@ dotnet build TsubasaSharp.Core.slnf -c Release --no-restore
 dotnet test TsubasaSharp.Core.slnf -c Release --no-build --no-restore
 ```
 
-`TsubasaSharp.Core.slnf` covers the core projects and tests used for server/client work; the desktop head is built separately. CI sets `TSUBASA_AEAD_REQUIRE_NATIVE=1` on Linux and Windows x64 so a missing expected AWS-LC backend fails instead of silently falling back. The full `TsubasaSharp.slnx` additionally needs the .NET Android and iOS workloads. Desktop sanity:
+`TsubasaSharp.Core.slnf` covers the core projects and cross-platform tests used for server/client work; the desktop head is built separately. The Android and iOS contract test projects live outside this filter and run only in their own client CI jobs, so a client-only edit does not start the core matrix. CI sets `TSUBASA_AEAD_REQUIRE_NATIVE=1` on Linux and Windows x64 so a missing expected AWS-LC backend fails instead of silently falling back. The full `TsubasaSharp.slnx` additionally needs the .NET Android and iOS workloads. Desktop sanity:
 
 ```bash
 dotnet build src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj -c Release
