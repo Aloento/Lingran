@@ -59,6 +59,13 @@ internal sealed class TestCarrierWire : IFakeTcpCarrierWire
             await handler(datagram, cancellationToken).ConfigureAwait(false);
     }
 
+    public bool TrySend(ReadOnlyMemory<byte> datagram)
+    {
+        if (Volatile.Read(ref _closeCalls) != 0 || SendHandler is not null) return false;
+        lock (_gate) _sent.Add(datagram.ToArray());
+        return true;
+    }
+
     public void SetUsesCap312(bool value)
     {
         lock (_gate) _capCalls.Add(value);

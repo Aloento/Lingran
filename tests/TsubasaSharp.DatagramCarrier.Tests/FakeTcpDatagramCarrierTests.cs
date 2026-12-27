@@ -108,6 +108,23 @@ public sealed class FakeTcpDatagramCarrierTests
     }
 
     [Fact]
+    public async Task TrySend_UsesInlineWireSend_AndRefusesClosedOrDeferredWires()
+    {
+        TestCarrierWire wire = new();
+        FakeTcpDatagramCarrier carrier = new(wire);
+        ISynchronousDatagramCarrier sync = carrier;
+        Assert.True(sync.TrySend(new byte[] { 4, 5 }));
+        Assert.Equal(new byte[] { 4, 5 }, Assert.Single(wire.Sent));
+        wire.SendHandler = async (_, token) => await Task.Delay(1, token);
+        Assert.False(sync.TrySend(new byte[] { 6 }));
+        Assert.Single(wire.Sent);
+        wire.SendHandler = null;
+        await carrier.DisposeAsync();
+        Assert.False(sync.TrySend(new byte[] { 7 }));
+        Assert.Single(wire.Sent);
+    }
+
+    [Fact]
     public async Task SendAsync_ForwardsOneDatagramPerCall()
     {
         TestCarrierWire wire = new();

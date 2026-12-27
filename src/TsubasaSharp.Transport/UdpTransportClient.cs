@@ -40,6 +40,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         public void Send(byte[] wire)
         {
             if (Carrier is UdpSocketDatagramCarrier udp) { udp.TrySend(wire); return; }
+            if (Carrier is ISynchronousDatagramCarrier synchronous && synchronous.TrySend(wire)) return;
             Enqueue(wire);
         }
         public void Complete() => _outbound.Writer.TryComplete();

@@ -464,6 +464,27 @@ public sealed class DatagramTcpListener : IDisposable
         }
     }
 
+    /// <summary>
+    /// Blocks the calling thread until the next payload datagram arrives, the listener closes,
+    /// or the token is cancelled. Used by the carrier listener pump on a dedicated thread so a
+    /// received datagram does not wake a thread-pool worker.
+    /// </summary>
+    public DatagramTcpDatagram ReceiveBlocking(CancellationToken cancellationToken = default)
+    {
+        lock (_receiveGate)
+        {
+            while (true)
+            {
+                if (_received.TryDequeue(out DatagramTcpDatagram? datagram))
+                    return datagram;
+                if (Volatile.Read(ref _disposed) != 0 || _receiveClosed)
+                    throw ListenerClosedException();
+                cancellationToken.ThrowIfCancellationRequested();
+                Monitor.Wait(_receiveGate, 50);
+            }
+        }
+    }
+
     public bool TryReceive(out DatagramTcpDatagram? datagram)
     {
         lock (_receiveGate)
@@ -766,6 +787,7 @@ public sealed class DatagramTcpListener : IDisposable
         TaskCompletionSource<bool> previous = _signal;
         _signal = NewSignal();
         previous.TrySetResult(true);
+        Monitor.PulseAll(_receiveGate);
     }
 
     private sealed class Peer

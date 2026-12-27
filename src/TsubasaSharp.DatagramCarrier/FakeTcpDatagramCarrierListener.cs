@@ -35,7 +35,8 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly int _flowQueueCapacity;
     private readonly bool _initialUsesCap312;
-    private readonly Task _pumpTask;
+    private readonly Thread _pumpThread;
+    private readonly TaskCompletionSource _pumpDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _open = true;
     private Exception? _closingError;
     private Exception? _terminalError;
@@ -47,7 +48,12 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         _wire = wire;
         _flowQueueCapacity = flowQueueCapacity;
         _initialUsesCap312 = usesCap312;
-        _pumpTask = Task.Run(PumpAsync);
+        _pumpThread = new Thread(PumpLoop)
+        {
+            IsBackground = true,
+            Name = "tsubasa-faketcp-listener",
+        };
+        _pumpThread.Start();
     }
 
     /// <summary>
@@ -156,7 +162,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     public int PeerCount => _wire.PeerCount;
 
     /// <summary>For tests that need to observe the listener pump exiting after disposal.</summary>
-    internal Task PumpCompletion => _pumpTask;
+    internal Task PumpCompletion => _pumpDone.Task;
 
     /// <summary>
     /// Waits for the next admitted remote flow and returns its carrier. The returned carrier
@@ -187,10 +193,10 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     {
         RequestClose(null);
         if (Environment.CurrentManagedThreadId != Volatile.Read(ref _pumpThreadId))
-            await _pumpTask.ConfigureAwait(false);
+            await _pumpDone.Task.ConfigureAwait(false);
     }
 
-    private async Task PumpAsync()
+    private void PumpLoop()
     {
         Volatile.Write(ref _pumpThreadId, Environment.CurrentManagedThreadId);
         try
@@ -201,7 +207,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
                 DatagramTcpDatagram? datagram;
                 try
                 {
-                    datagram = await _wire.ReceiveAsync(_cts.Token).ConfigureAwait(false);
+                    datagram = _wire.ReceiveBlocking(_cts.Token);
                 }
                 catch (OperationCanceledException) when (_cts.IsCancellationRequested)
                 {
@@ -252,6 +258,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         finally
         {
             Finish();
+            _pumpDone.TrySetResult();
         }
     }
 
@@ -352,7 +359,9 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     private sealed class Flow : IFakeTcpCarrierWire
     {
         private readonly FakeTcpDatagramCarrierListener _owner;
-        private readonly Channel<byte[]> _incoming;
+        private readonly Queue<byte[]> _queue = new();
+        private readonly SemaphoreSlim _available = new(0);
+        private readonly int _capacity;
         private readonly object _gate = new();
         private bool _closed;
         private bool _carrierCreated;
@@ -362,12 +371,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         {
             _owner = owner;
             RemoteEndPoint = remoteEndPoint;
-            _incoming = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(capacity)
-            {
-                SingleReader = true,
-                SingleWriter = true,
-                FullMode = BoundedChannelFullMode.Wait,
-            });
+            _capacity = capacity;
         }
 
         public AddressFamily AddressFamily => RemoteEndPoint.AddressFamily;
@@ -388,8 +392,12 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
             lock (_gate)
             {
                 if (_closed) return false;
-                return _incoming.Writer.TryWrite(payload);
+                if (_queue.Count >= _capacity) return false;
+                _queue.Enqueue(payload);
+                Monitor.PulseAll(_gate);
             }
+            _available.Release();
+            return true;
         }
 
         public bool TryPublish(ChannelWriter<Flow> writer)
@@ -426,18 +434,54 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
 
         public async ValueTask<byte[]?> ReceiveAsync(CancellationToken cancellationToken)
         {
+            while (true)
+            {
+                lock (_gate)
+                {
+                    if (_queue.Count > 0) return _queue.Dequeue();
+                    if (_closed)
+                    {
+                        Exception? error = _abortError;
+                        if (error is not null)
+                            throw new IOException("the fake-TCP listener flow ended", error);
+                        return null;
+                    }
+                }
+                await _available.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        public byte[]? ReceiveBlocking(CancellationToken cancellationToken)
+        {
+            lock (_gate)
+            {
+                while (true)
+                {
+                    if (_queue.Count > 0) return _queue.Dequeue();
+                    if (_closed)
+                    {
+                        Exception? error = _abortError;
+                        if (error is not null)
+                            throw new IOException("the fake-TCP listener flow ended", error);
+                        return null;
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Monitor.Wait(_gate, 50);
+                }
+            }
+        }
+
+        public bool TrySend(ReadOnlyMemory<byte> datagram)
+        {
+            if (!IsOpen) return false;
             try
             {
-                return await _incoming.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                return _owner.Send(RemoteEndPoint, datagram);
             }
-            catch (ChannelClosedException)
+            catch (Exception ex)
             {
-                Exception? error;
-                lock (_gate)
-                    error = _abortError;
-                if (error is not null)
-                    throw new IOException("the fake-TCP listener flow ended", error);
-                return null;
+                Abort(ex);
+                return false;
             }
         }
 
@@ -475,10 +519,14 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
                 {
                     _closed = true;
                     notify = true;
-                    _incoming.Writer.TryComplete();
+                    Monitor.PulseAll(_gate);
                 }
             }
-            if (notify) _owner.FlowClosed(this);
+            if (notify)
+            {
+                _available.Release();
+                _owner.FlowClosed(this);
+            }
         }
 
         public void Abort(Exception? error)
@@ -488,8 +536,9 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
                 if (_closed) return;
                 _closed = true;
                 _abortError = error;
-                _incoming.Writer.TryComplete();
+                Monitor.PulseAll(_gate);
             }
+            _available.Release();
         }
     }
 }

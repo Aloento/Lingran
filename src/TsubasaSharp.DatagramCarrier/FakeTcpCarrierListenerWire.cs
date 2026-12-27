@@ -12,6 +12,11 @@ internal interface IFakeTcpListenerWire
     int Port { get; }
     int PeerCount { get; }
     ValueTask<DatagramTcpDatagram?> ReceiveAsync(CancellationToken cancellationToken);
+
+    /// <summary>Blocking receive for the listener pump's dedicated thread; test wires fall back to their signal task.</summary>
+    DatagramTcpDatagram? ReceiveBlocking(CancellationToken cancellationToken) =>
+        ReceiveAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
+
     bool Send(IPEndPoint remote, ReadOnlyMemory<byte> datagram);
     bool SetUsesCap312(IPEndPoint remote, bool value);
     bool ClosePeer(IPEndPoint remote);
@@ -42,6 +47,9 @@ internal sealed class DatagramTcpListenerWire : IFakeTcpListenerWire
     {
         return await _listener.ReceiveAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    public DatagramTcpDatagram? ReceiveBlocking(CancellationToken cancellationToken) =>
+        _listener.ReceiveBlocking(cancellationToken);
 
     public bool Send(IPEndPoint remote, ReadOnlyMemory<byte> datagram) =>
         _listener.SendTo(remote, datagram.Span);

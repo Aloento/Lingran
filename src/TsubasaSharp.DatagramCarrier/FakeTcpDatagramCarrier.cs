@@ -24,13 +24,14 @@ public sealed record FakeTcpDatagramCarrierOptions
 /// each received payload as one serialized datagram event. It does not perform session
 /// cryptography, path selection, retransmission, ordering or reliable stream delivery.
 /// </summary>
-public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
 {
     private readonly IFakeTcpCarrierWire _wire;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
-    private readonly Task _pumpTask;
+    private readonly Thread _pumpThread;
+    private readonly TaskCompletionSource _pumpDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly string _name;
     private Action<ReadOnlyMemory<byte>>? _datagramReceived;
     private Action<Exception?>? _closed;
@@ -50,7 +51,12 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
         _usesCap312 = usesCap312;
         if (usesCap312)
             wire.SetUsesCap312(true);
-        _pumpTask = Task.Run(PumpAsync);
+        _pumpThread = new Thread(PumpLoop)
+        {
+            IsBackground = true,
+            Name = "tsubasa-faketcp-carrier",
+        };
+        _pumpThread.Start();
     }
 
     /// <summary>Stable carrier name for the selected address family ("faketcp-ipv4" or "faketcp-ipv6").</summary>
@@ -100,7 +106,10 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
         {
             if (value is null) return;
             lock (_gate)
+            {
                 _datagramReceived += value;
+                Monitor.PulseAll(_gate);
+            }
             _subscriberReady.TrySetResult(true);
         }
         remove
@@ -108,6 +117,7 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
             lock (_gate)
             {
                 _datagramReceived -= value;
+                Monitor.PulseAll(_gate);
                 if (_datagramReceived is null)
                     _subscriberReady = NewSignal();
             }
@@ -144,7 +154,7 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
     }
 
     /// <summary>For tests that need to observe the pump exiting after local disposal.</summary>
-    internal Task PumpCompletion => _pumpTask;
+    internal Task PumpCompletion => _pumpDone.Task;
 
     /// <summary>
     /// Dials a fake-TCP carrier to <paramref name="server"/> using a SYN token derived from
@@ -242,112 +252,167 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
         }
     }
 
+    /// <inheritdoc />
+    public bool TrySend(ReadOnlyMemory<byte> wire)
+    {
+        if (wire.IsEmpty) return false;
+        int maxPayload = AddressFamily == AddressFamily.InterNetworkV6 ? Ipv6Tcp.MaxPayload : Ipv4Tcp.MaxPayload;
+        if (wire.Length > maxPayload) return false;
+        if (!_sendGate.Wait(0)) return false;
+        try
+        {
+            lock (_gate)
+            {
+                if (!_open) return false;
+            }
+            // Wires that complete inline (the production connections and accepted flows) send on
+            // the caller's thread; anything that would wait or faults falls back to SendAsync
+            // through the carrier's queued send loop, which keeps the existing close semantics.
+            try
+            {
+                return _wire.TrySend(wire);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+        finally
+        {
+            _sendGate.Release();
+        }
+    }
+
     /// <summary>Locally closes the carrier, releases its wire and completes once the pump has exited and Closed has been dispatched.</summary>
     public async ValueTask DisposeAsync()
     {
         RequestClose(null);
         if (Environment.CurrentManagedThreadId != Volatile.Read(ref _pumpThreadId))
-            await _pumpTask.ConfigureAwait(false);
+            await _pumpDone.Task.ConfigureAwait(false);
     }
 
-    private async Task PumpAsync()
+    private void PumpLoop()
     {
         Volatile.Write(ref _pumpThreadId, Environment.CurrentManagedThreadId);
         Queue<byte[]> pending = new();
-        Task<byte[]?> receiveTask = ReceiveNextAsync();
         try
         {
             while (true)
             {
-                if (pending.Count > 0)
+                while (true)
                 {
                     Action<ReadOnlyMemory<byte>>? handlers;
+                    byte[]? buffered = null;
                     lock (_gate)
                     {
-                        if (!_open) break;
+                        if (!_open) return;
                         handlers = _datagramReceived;
+                        if (handlers is not null && pending.Count > 0) buffered = pending.Dequeue();
                     }
-                    if (handlers is not null)
-                    {
-                        byte[] payload = pending.Dequeue();
-                        try
-                        {
-                            handlers(payload.AsMemory());
-                        }
-                        catch (Exception ex)
-                        {
-                            if (IsOpen) RequestClose(ex);
-                            break;
-                        }
-                        continue;
-                    }
-                }
-
-                if (receiveTask.IsCompleted)
-                {
-                    byte[]? payload;
+                    if (buffered is null) break;
                     try
                     {
-                        payload = await receiveTask.ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-                    {
-                        break;
+                        handlers!(buffered.AsMemory());
                     }
                     catch (Exception ex)
                     {
                         if (IsOpen) RequestClose(ex);
-                        break;
+                        return;
                     }
-                    if (payload is null)
+                }
+
+                // With datagrams buffered and no subscriber yet, wait for a subscriber here instead of
+                // blocking inside the wire receive; a late subscriber then sees the buffered datagrams
+                // immediately and only afterwards does the pump read the wire again.
+                bool waitingForSubscriber;
+                lock (_gate)
+                {
+                    if (!_open) return;
+                    waitingForSubscriber = pending.Count > 0 && _datagramReceived is null;
+                }
+                if (waitingForSubscriber)
+                {
+                    if (!_wire.IsOpen)
                     {
-                        if (pending.Count > 0)
+                        // The wire closed before a subscriber attached. Drain any payload the wire
+                        // still holds, then surface its terminal state (thrown error, or null for a
+                        // graceful end after the buffered datagrams have been delivered).
+                        bool ended;
+                        try
                         {
-                            // The wire can reach EOF before any subscriber attaches. Early datagrams
-                            // must still be delivered in order before Closed; wait for a subscriber
-                            // (or local disposal) instead of discarding the buffered packets.
-                            Task subscriberReady;
-                            lock (_gate)
-                            {
-                                if (!_open) break;
-                                subscriberReady = _subscriberReady.Task;
-                            }
-                            await subscriberReady.ConfigureAwait(false);
-                            continue;
+                            byte[]? probed = _wire.ReceiveBlocking(_cts.Token);
+                            if (probed is not null) pending.Enqueue(probed);
+                            ended = probed is null;
                         }
-                        RequestClose(null);
-                        break;
+                        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        catch (Exception ex)
+                        {
+                            RequestClose(ex);
+                            return;
+                        }
+                        if (ended)
+                        {
+                            if (pending.Count > 0)
+                            {
+                                lock (_gate)
+                                {
+                                    while (_open && _datagramReceived is null) Monitor.Wait(_gate, 50);
+                                }
+                                continue;
+                            }
+                            RequestClose(null);
+                            return;
+                        }
+                        continue;
                     }
-                    pending.Enqueue(payload);
-                    receiveTask = ReceiveNextAsync();
+                    lock (_gate)
+                    {
+                        if (_open && pending.Count > 0 && _datagramReceived is null) Monitor.Wait(_gate, 50);
+                    }
                     continue;
                 }
 
-                if (pending.Count > 0)
+                byte[]? payload;
+                try
                 {
-                    Task subscriberReady;
-                    lock (_gate)
+                    payload = _wire.ReceiveBlocking(_cts.Token);
+                }
+                catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    if (IsOpen) RequestClose(ex);
+                    break;
+                }
+                if (payload is null)
+                {
+                    if (pending.Count > 0)
                     {
-                        if (!_open) break;
-                        subscriberReady = _subscriberReady.Task;
+                        // The wire can reach EOF before any subscriber attaches. Early datagrams
+                        // must still be delivered in order before Closed; wait for a subscriber
+                        // (or local disposal) instead of discarding the buffered packets.
+                        lock (_gate)
+                        {
+                            while (_open && _datagramReceived is null) Monitor.Wait(_gate, 50);
+                        }
+                        continue;
                     }
-                    await Task.WhenAny(receiveTask, subscriberReady).ConfigureAwait(false);
+                    RequestClose(null);
+                    break;
                 }
-                else
-                {
-                    await Task.WhenAny(receiveTask).ConfigureAwait(false);
-                }
+                pending.Enqueue(payload);
             }
         }
         finally
         {
             Finish();
+            _pumpDone.TrySetResult();
         }
-    }
-
-    private async Task<byte[]?> ReceiveNextAsync()
-    {
-        return await _wire.ReceiveAsync(_cts.Token).ConfigureAwait(false);
     }
 
     private void RequestClose(Exception? error)
@@ -358,6 +423,7 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
             _open = false;
             _closingError = error;
             _subscriberReady.TrySetResult(true);
+            Monitor.PulseAll(_gate);
         }
         try
         {
@@ -388,6 +454,7 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
             handlers = _closed;
             _closed = null;
             _subscriberReady.TrySetResult(true);
+            Monitor.PulseAll(_gate);
         }
         if (handlers is null) return;
         foreach (Action<Exception?> handler in handlers.GetInvocationList())

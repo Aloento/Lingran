@@ -15,6 +15,13 @@ internal interface IFakeTcpCarrierWire
     ValueTask<byte[]?> ReceiveAsync(CancellationToken cancellationToken);
     void SetUsesCap312(bool value);
     void Close();
+
+    /// <summary>One synchronous send attempt for wires that finish inline without parking work on the thread pool.</summary>
+    bool TrySend(ReadOnlyMemory<byte> datagram);
+
+    /// <summary>Blocking receive for the carrier's dedicated receive thread; test wires fall back to their signal task.</summary>
+    byte[]? ReceiveBlocking(CancellationToken cancellationToken) =>
+        ReceiveAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 }
 
 /// <summary>Adapts the established unreliable DatagramTcpConnection to the carrier wire boundary.</summary>
@@ -46,6 +53,14 @@ internal sealed class DatagramTcpConnectionWire : IFakeTcpCarrierWire
     }
 
     public void SetUsesCap312(bool value) => _connection.UsesCap312 = value;
+
+    public bool TrySend(ReadOnlyMemory<byte> datagram)
+    {
+        _connection.Send(datagram.Span);
+        return true;
+    }
+
+    public byte[]? ReceiveBlocking(CancellationToken cancellationToken) => _connection.ReceiveBlocking(cancellationToken);
 
     public void Close() => _connection.Close();
 }

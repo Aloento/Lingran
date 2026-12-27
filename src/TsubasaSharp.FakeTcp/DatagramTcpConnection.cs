@@ -545,6 +545,29 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Blocks the calling thread until the next payload datagram arrives, the connection closes,
+    /// or the token is cancelled. A dedicated receive thread uses this instead of the task-signalled
+    /// asynchronous path so a received datagram does not schedule a thread-pool continuation.
+    /// </summary>
+    public byte[] ReceiveBlocking(CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            while (true)
+            {
+                if (_received.TryDequeue(out DatagramTcpFrame? frame))
+                    return frame.Payload;
+                if (Volatile.Read(ref _disposed) != 0)
+                    throw ClosedException();
+                if (_receiveClosed)
+                    throw ReceiveClosedExceptionLocked();
+                cancellationToken.ThrowIfCancellationRequested();
+                Monitor.Wait(_gate, 50);
+            }
+        }
+    }
+
     public bool TryReceive(out byte[]? datagram)
     {
         lock (_gate)
@@ -811,6 +834,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
         TaskCompletionSource<bool> previous = _signal;
         _signal = NewSignal();
         previous.TrySetResult(true);
+        Monitor.PulseAll(_gate);
     }
 
     private static Ipv4Address ResolveLocalAddress(Ipv4EndPoint server)
