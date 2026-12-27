@@ -7,6 +7,212 @@
         x:DataType="vm:ShellViewModel"
         Classes="shell">
     <UserControl.DataTemplates>
+        <!-- ============================ Server (desktop) ============================ -->
+        <DataTemplate DataType="vm:ServerViewModel" x:DataType="vm:ServerViewModel">
+            <StackPanel Spacing="16">
+                <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Classes="section" Text="{ui:Loc Server.Config.Title}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Config.Hint}" />
+                        <StackPanel Spacing="3">
+                            <TextBlock Classes="label" Text="{ui:Loc Server.Config.Path}" />
+                            <SelectableTextBlock Text="{Binding ConfigPathDisplay}" TextWrapping="Wrap" />
+                            <TextBlock Classes="caption" Text="{ui:Loc Server.Config.Unsaved}" IsVisible="{Binding IsDirty}" />
+                        </StackPanel>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="ghost" Margin="0,0,8,4" Content="{ui:Loc Server.Config.Open}" Click="OnOpenServerConfigClick" AutomationProperties.Name="{ui:Loc Server.Config.Open}" />
+                            <Button Classes="ghost" Margin="0,0,8,4" Content="{ui:Loc Server.Config.New}" Command="{Binding NewCommand}" AutomationProperties.Name="{ui:Loc Server.Config.New}" />
+                            <Button Classes="primary" Margin="0,0,8,4" Content="{ui:Loc Server.Config.Save}" Click="OnSaveServerConfigClick" AutomationProperties.Name="{ui:Loc Server.Config.Save}" />
+                            <Button Classes="ghost" Margin="0,0,8,4" Content="{ui:Loc Server.Config.SaveAs}" Click="OnSaveServerConfigAsClick" AutomationProperties.Name="{ui:Loc Server.Config.SaveAs}" />
+                            <Button Classes="ghost" Margin="0,0,0,4" Content="{ui:Loc Server.Config.Validate}" Command="{Binding ValidateCommand}" AutomationProperties.Name="{ui:Loc Server.Config.Validate}" />
+                        </WrapPanel>
+                        <Border Classes="notice" IsVisible="{Binding HasPendingDiscard}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Classes="section" TextWrapping="Wrap" Text="{Binding PendingDiscardTitle}" />
+                                <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding PendingDiscardBody}" />
+                                <WrapPanel Orientation="Horizontal">
+                                    <Button Classes="danger" Margin="0,0,8,4" Content="{ui:Loc Server.Discard.Confirm}" Command="{Binding ConfirmDiscardCommand}" AutomationProperties.Name="{ui:Loc Server.Discard.Confirm}" />
+                                    <Button Classes="ghost" Margin="0,0,0,4" Content="{ui:Loc Server.Discard.Cancel}" Command="{Binding CancelDiscardCommand}" AutomationProperties.Name="{ui:Loc Server.Discard.Cancel}" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Classes="error" IsVisible="{Binding HasErrorFeedback}">
+                            <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding FeedbackText}" />
+                        </Border>
+                        <Border Classes="notice" IsVisible="{Binding HasSuccessFeedback}">
+                            <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding FeedbackText}" />
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="3">
+                                <TextBlock Classes="section" Text="{ui:Loc Server.Process.Title}" />
+                                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.Hint}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Classes="caption" Text="{ui:Loc Server.Process.State}" />
+                                <TextBlock Classes="section" Text="{Binding ProcessStateText}" />
+                            </StackPanel>
+                        </Grid>
+                        <WrapPanel Orientation="Horizontal">
+                            <Button Classes="primary" Margin="0,0,8,4" Content="{ui:Loc Server.Process.Start}" Command="{Binding StartCommand}" AutomationProperties.Name="{ui:Loc Server.Process.Start}" />
+                            <Button Classes="ghost" Margin="0,0,0,4" Content="{ui:Loc Server.Process.Stop}" Command="{Binding StopCommand}" AutomationProperties.Name="{ui:Loc Server.Process.Stop}" />
+                        </WrapPanel>
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{Binding ProcessMessage}" IsVisible="{Binding HasProcessMessage}" />
+                        <Separator Margin="0,4" />
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                            <StackPanel Spacing="2">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.LogsTitle}" />
+                                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.LogsHint}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Classes="ghost" VerticalAlignment="Center" Content="{ui:Loc Server.Process.ClearLogs}" Command="{Binding ClearLogsCommand}" AutomationProperties.Name="{ui:Loc Server.Process.ClearLogs}" />
+                        </Grid>
+                        <TextBlock Classes="caption" Text="{ui:Loc Server.Process.LogsEmpty}" IsVisible="{Binding HasNoLogs}" />
+                        <TextBox Text="{Binding LogText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                                 MinHeight="180" MaxHeight="360" Classes="mono" IsVisible="{Binding HasLogs}"
+                                 AutomationProperties.Name="{ui:Loc Server.Process.LogsTitle}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Classes="section" Text="{ui:Loc Server.General.Title}" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="14" RowSpacing="10">
+                            <CheckBox Content="{ui:Loc Server.Field.UseSharedPassword}" IsChecked="{Binding UseSharedPassword, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.UseSharedPassword}" />
+                            <CheckBox Grid.Column="1" Content="{ui:Loc Server.Field.Streams}" IsChecked="{Binding Streams, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Streams}" />
+                            <StackPanel Grid.Row="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.Password}" />
+                                <TextBox Text="{Binding Password, Mode=TwoWay}" PasswordChar="●" IsEnabled="{Binding CanEditSharedPassword}" AutomationProperties.Name="{ui:Loc Server.Field.Password}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.Transport}" />
+                                <ComboBox ItemsSource="{Binding TransportOptions}" SelectedItem="{Binding Transport, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Transport}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="2" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.Name}" />
+                                <TextBox Text="{Binding Name, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Name}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.ListenHost}" />
+                                <TextBox Text="{Binding ListenHost, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.ListenHost}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="3" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.ListenPort}" />
+                                <TextBox Text="{Binding ListenPort, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.ListenPort}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="3" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.ListenPortEnd}" />
+                                <TextBox Text="{Binding ListenPortEnd, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.ListenPortEnd}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="4" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.AdvertiseHost}" />
+                                <TextBox Text="{Binding AdvertiseHost, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.AdvertiseHost}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="4" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.AdvertisePort}" />
+                                <TextBox Text="{Binding AdvertisePort, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.AdvertisePort}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="5" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.FecGeneration}" />
+                                <TextBox Text="{Binding FecGeneration, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.FecGeneration}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="5" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Field.FecRepairs}" />
+                                <TextBox Text="{Binding FecRepairs, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.FecRepairs}" />
+                            </StackPanel>
+                            <CheckBox Grid.Row="6" Content="{ui:Loc Server.Field.Harq}" IsChecked="{Binding Harq, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Harq}" />
+                            <CheckBox Grid.Row="6" Grid.Column="1" Content="{ui:Loc Server.Field.Reorder}" IsChecked="{Binding Reorder, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Reorder}" />
+                        </Grid>
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Hint.Credentials}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Hint.Listen}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Hint.Transport}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="3">
+                                <TextBlock Classes="section" Text="{ui:Loc Server.Peers.Title}" />
+                                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Peers.Hint}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" VerticalAlignment="Center" Classes="ghost" Content="{ui:Loc Server.Peers.Add}" Command="{Binding AddPeerCommand}" AutomationProperties.Name="{ui:Loc Server.Peers.Add}" />
+                        </Grid>
+                        <TextBlock Classes="caption" Text="{ui:Loc Server.Peers.Empty}" IsVisible="{Binding HasNoPeers}" />
+                        <ItemsControl ItemsSource="{Binding Peers}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ServerPeerViewModel">
+                                    <Border Classes="notice" Margin="0,0,0,8">
+                                        <StackPanel Spacing="8">
+                                            <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="10">
+                                                <StackPanel Spacing="4">
+                                                    <TextBlock Classes="label" Text="{ui:Loc Server.Peer.Name}" />
+                                                    <TextBox Text="{Binding Name, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Peer.Name}" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Spacing="4">
+                                                    <TextBlock Classes="label" Text="{ui:Loc Server.Peer.Password}" />
+                                                    <TextBox Text="{Binding Password, Mode=TwoWay}" PasswordChar="●" AutomationProperties.Name="{ui:Loc Server.Peer.Password}" />
+                                                </StackPanel>
+                                                <Button Grid.Column="2" Classes="ghost" VerticalAlignment="Bottom" Content="{ui:Loc Server.Peer.Remove}" Command="{Binding RemoveCommand}" AutomationProperties.Name="{ui:Loc Server.Peer.Remove}" />
+                                            </Grid>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Classes="label" Text="{ui:Loc Server.Peer.Prefixes}" />
+                                                <TextBox Text="{Binding AllowedClientPrefixes, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="60" AutomationProperties.Name="{ui:Loc Server.Peer.Prefixes}" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Classes="section" Text="{ui:Loc Server.Gateway.Title}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Gateway.Hint}" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="14" RowSpacing="10">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.AllowedNetworks}" />
+                                <TextBox Text="{Binding AllowedNetworksText, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" AutomationProperties.Name="{ui:Loc Server.Gateway.AllowedNetworks}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.ClientNetworks}" />
+                                <TextBox Text="{Binding ClientNetworksText, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" AutomationProperties.Name="{ui:Loc Server.Gateway.ClientNetworks}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.LocalAddresses}" />
+                                <TextBox Text="{Binding LocalAddressesText, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" AutomationProperties.Name="{ui:Loc Server.Gateway.LocalAddresses}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.DnsUpstream}" />
+                                <TextBox Text="{Binding DnsUpstreamText, Mode=TwoWay}" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64" AutomationProperties.Name="{ui:Loc Server.Gateway.DnsUpstream}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="2" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.MaxPacketBytes}" />
+                                <TextBox Text="{Binding MaxPacketBytes, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.MaxPacketBytes}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.MaxSessions}" />
+                                <TextBox Text="{Binding MaxSessions, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.MaxSessions}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="3" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.MaxPrefixes}" />
+                                <TextBox Text="{Binding MaxDeclaredPrefixesPerClient, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.MaxPrefixes}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="3" Grid.Column="1" Spacing="6">
+                                <CheckBox Content="{ui:Loc Server.Gateway.EnableIpv6}" IsChecked="{Binding EnableIpv6, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.EnableIpv6}" />
+                                <CheckBox Content="{ui:Loc Server.Gateway.ClientToClient}" IsChecked="{Binding ClientToClient, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.ClientToClient}" />
+                            </StackPanel>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </DataTemplate>
+
         <!-- ============================ Dashboard ============================ -->
         <DataTemplate DataType="vm:DashboardViewModel" x:DataType="vm:DashboardViewModel">
             <StackPanel Spacing="16">

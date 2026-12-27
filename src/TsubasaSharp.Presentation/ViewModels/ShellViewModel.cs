@@ -10,6 +10,7 @@ public enum ShellPage
     Connections = 2,
     Logs = 3,
     Settings = 4,
+    Server = 5,
 }
 
 /// <summary>One entry in the sidebar or bottom navigation. Labels follow the current language.</summary>
@@ -41,6 +42,7 @@ public sealed class NavigationItemViewModel : ObservableObject
         ShellPage.Connections => LocKeys.NavConnections,
         ShellPage.Logs => LocKeys.NavLogs,
         ShellPage.Settings => LocKeys.NavSettings,
+        ShellPage.Server => LocKeys.NavServer,
         _ => LocKeys.NavDashboard,
     };
 
@@ -65,7 +67,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         AppInfo appInfo,
         TimeSpan? latencyTimeout = null,
         ProfilePasswordStore? passwords = null,
-        IUpdateService? updateService = null)
+        IUpdateService? updateService = null,
+        IServerWorkspaceService? serverWorkspace = null)
     {
         ArgumentNullException.ThrowIfNull(loc);
         ArgumentNullException.ThrowIfNull(session);
@@ -82,15 +85,19 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Dashboard.SetFirstRunReady(false);
         Connections = new ConnectionsViewModel(session, loc);
         Logs = new LogsViewModel(session, loc);
+        Server = serverWorkspace is null ? null : new ServerViewModel(serverWorkspace, loc);
 
-        NavigationItems =
-        [
+        var navigation = new List<NavigationItemViewModel>
+        {
             new(loc, ShellPage.Dashboard, Navigate),
             new(loc, ShellPage.Nodes, Navigate),
             new(loc, ShellPage.Connections, Navigate),
             new(loc, ShellPage.Logs, Navigate),
             new(loc, ShellPage.Settings, Navigate),
-        ];
+        };
+        if (Server is not null)
+            navigation.Add(new(loc, ShellPage.Server, Navigate));
+        NavigationItems = navigation;
 
         _loc.LanguageChanged += OnLanguageChanged;
         Settings.ThemeChanged += OnThemeChanged;
@@ -107,6 +114,8 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
     public ConnectionsViewModel Connections { get; }
     public LogsViewModel Logs { get; }
     public SettingsViewModel Settings { get; }
+    /// <summary>Desktop-only local server workspace; null on mobile or when no server service is supplied.</summary>
+    public ServerViewModel? Server { get; }
     public IReadOnlyList<NavigationItemViewModel> NavigationItems { get; }
 
     public ShellPage CurrentPage => _currentPage;
@@ -116,6 +125,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ShellPage.Connections => Connections,
         ShellPage.Logs => Logs,
         ShellPage.Settings => Settings,
+        ShellPage.Server when Server is not null => Server,
         _ => Dashboard,
     };
 
@@ -199,6 +209,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ShellPage.Connections => LocKeys.PageConnectionsTitle,
         ShellPage.Logs => LocKeys.PageLogsTitle,
         ShellPage.Settings => LocKeys.PageSettingsTitle,
+        ShellPage.Server => LocKeys.PageServerTitle,
         _ => LocKeys.PageDashboardTitle,
     };
 
@@ -208,6 +219,7 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         ShellPage.Connections => LocKeys.PageConnectionsSubtitle,
         ShellPage.Logs => LocKeys.PageLogsSubtitle,
         ShellPage.Settings => LocKeys.PageSettingsSubtitle,
+        ShellPage.Server => LocKeys.PageServerSubtitle,
         _ => LocKeys.PageDashboardSubtitle,
     };
 
@@ -224,5 +236,6 @@ public sealed class ShellViewModel : ObservableObject, IDisposable
         Connections.Dispose();
         Logs.Dispose();
         Settings.Dispose();
+        Server?.Dispose();
     }
 }

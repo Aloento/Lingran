@@ -76,7 +76,12 @@ public partial class MainShellView : UserControl
         base.OnKeyDown(e);
         if (e.Key != Key.Escape)
             return;
-        if (_shell?.Nodes.Export.IsOpen == true)
+        if (_shell?.Server?.HasPendingDiscard == true)
+        {
+            e.Handled = true;
+            _shell.Server.CancelDiscard();
+        }
+        else if (_shell?.Nodes.Export.IsOpen == true)
         {
             e.Handled = true;
             _shell.Nodes.Export.Close();
@@ -157,6 +162,105 @@ public partial class MainShellView : UserControl
         catch (Exception)
         {
             share.ReportFilePickerUnavailable();
+        }
+    }
+
+    private async void OnOpenServerConfigClick(object? sender, RoutedEventArgs e)
+    {
+        ServerViewModel? server = _shell?.Server;
+        if (server is null || server.IsBusy)
+            return;
+        try
+        {
+            IStorageProvider? storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (storage is null)
+            {
+                server.ReportPickerUnavailable();
+                return;
+            }
+            var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = _shell!.Localization[LocKeys.ServerConfigOpen],
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType(_shell.Localization[LocKeys.ServerConfigPath]) { Patterns = new[] { "*.json" } },
+                },
+            });
+            if (files.Count == 0)
+                return;
+            string? path = files[0].TryGetLocalPath();
+            if (string.IsNullOrEmpty(path))
+            {
+                server.ReportPickerUnavailable();
+                return;
+            }
+            server.RequestOpen(path);
+        }
+        catch (Exception)
+        {
+            server.ReportPickerUnavailable();
+        }
+    }
+
+    private async void OnSaveServerConfigClick(object? sender, RoutedEventArgs e)
+    {
+        ServerViewModel? server = _shell?.Server;
+        if (server is null || server.IsBusy)
+            return;
+        if (server.HasConfigPath)
+        {
+            await server.SaveAsync(server.ConfigPath);
+            return;
+        }
+        await PickAndSaveServerConfigAsync(server);
+    }
+
+    private async void OnSaveServerConfigAsClick(object? sender, RoutedEventArgs e)
+    {
+        ServerViewModel? server = _shell?.Server;
+        if (server is null || server.IsBusy)
+            return;
+        await PickAndSaveServerConfigAsync(server);
+    }
+
+    private async Task PickAndSaveServerConfigAsync(ServerViewModel server)
+    {
+        try
+        {
+            IStorageProvider? storage = TopLevel.GetTopLevel(this)?.StorageProvider;
+            if (storage is null || _shell is null)
+            {
+                server.ReportPickerUnavailable();
+                return;
+            }
+            IStorageFile? file = await storage.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = _shell.Localization[LocKeys.ServerConfigSaveAs],
+                SuggestedFileName = server.SuggestedConfigFileName,
+                DefaultExtension = "json",
+                FileTypeChoices = new[]
+                {
+                    new FilePickerFileType(_shell.Localization[LocKeys.ServerConfigPath])
+                    {
+                        Patterns = new[] { "*.json" },
+                        MimeTypes = new[] { "application/json" },
+                    },
+                },
+            });
+            if (file is null)
+                return;
+            string? path = file.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path))
+            {
+                server.ReportPickerUnavailable();
+                return;
+            }
+            await server.SaveAsync(path);
+        }
+        catch (Exception)
+        {
+            server.ReportPickerUnavailable();
         }
     }
 

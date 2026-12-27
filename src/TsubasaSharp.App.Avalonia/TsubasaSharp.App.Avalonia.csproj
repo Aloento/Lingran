@@ -94,6 +94,8 @@
     <!-- Mobile hosts derive the raw-IP session PSK before establishing the platform TUN. -->
     <ProjectReference Include="..\TsubasaSharp.Crypto\TsubasaSharp.Crypto.csproj" Condition="'$(IsMobileTarget)' == 'true'" />
     <ProjectReference Include="..\TsubasaSharp.Update\TsubasaSharp.Update.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
+    <!-- Desktop server workspace: reuse the CLI's v5 server config contract and run its serve process. -->
+    <ProjectReference Include="..\TsubasaSharp.Cli\TsubasaSharp.Cli.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
     <!-- Packet-tunnel Network Extension. The iOS SDK builds this app extension and embeds its .appex in PlugIns.
          The extension references Client.Core itself for the raw-IP contract and local interface planner. -->
     <ProjectReference Include="Platforms\iOS\Extension\TsubasaSharp.App.iOS.Extension.csproj"
@@ -106,6 +108,7 @@
     <Compile Remove="Platforms/Android/**/*.cs" />
     <Compile Remove="Platforms/iOS/**/*.cs" />
     <Compile Remove="AvaloniaUpdateService.cs" Condition="'$(IsMobileTarget)' == 'true'" />
+    <Compile Remove="AvaloniaServerWorkspaceService.cs" Condition="'$(IsMobileTarget)' == 'true'" />
     <AvaloniaResource Include="Assets/logo.png" />
     <AvaloniaResource Include="Assets/app.ico" Condition="'$(IsMobileTarget)' != 'true'" />
   </ItemGroup>

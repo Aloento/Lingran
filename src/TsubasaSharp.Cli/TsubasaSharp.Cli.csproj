@@ -28,6 +28,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Protocol.Tests" />
+    <!-- The desktop workspace reuses the strict v5 server config parser, validator, and secure save path. -->
+    <InternalsVisibleTo Include="TsubasaSharp.App.Avalonia" />
   </ItemGroup>
   <ItemGroup>
     <!-- Tier-0 datapath code stays uninstrumented so the runtime does not spend CPU collecting

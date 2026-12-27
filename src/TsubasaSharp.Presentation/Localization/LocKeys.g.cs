@@ -992,4 +992,148 @@ public static class LocKeys
     public const string NodesEditorPresetUpstreamCompatible = "Nodes.Editor.PresetUpstreamCompatible";
     /// <summary><c>Nodes.Editor.PresetUpstreamCompatibleHint</c></summary>
     public const string NodesEditorPresetUpstreamCompatibleHint = "Nodes.Editor.PresetUpstreamCompatibleHint";
+    /// <summary><c>Nav.Server</c></summary>
+    public const string NavServer = "Nav.Server";
+    /// <summary><c>Page.Server.Title</c></summary>
+    public const string PageServerTitle = "Page.Server.Title";
+    /// <summary><c>Page.Server.Subtitle</c></summary>
+    public const string PageServerSubtitle = "Page.Server.Subtitle";
+    /// <summary><c>Server.Config.Title</c></summary>
+    public const string ServerConfigTitle = "Server.Config.Title";
+    /// <summary><c>Server.Config.Hint</c></summary>
+    public const string ServerConfigHint = "Server.Config.Hint";
+    /// <summary><c>Server.Config.Path</c></summary>
+    public const string ServerConfigPath = "Server.Config.Path";
+    /// <summary><c>Server.Config.Unnamed</c></summary>
+    public const string ServerConfigUnnamed = "Server.Config.Unnamed";
+    /// <summary><c>Server.Config.Open</c></summary>
+    public const string ServerConfigOpen = "Server.Config.Open";
+    /// <summary><c>Server.Config.New</c></summary>
+    public const string ServerConfigNew = "Server.Config.New";
+    /// <summary><c>Server.Config.Save</c></summary>
+    public const string ServerConfigSave = "Server.Config.Save";
+    /// <summary><c>Server.Config.SaveAs</c></summary>
+    public const string ServerConfigSaveAs = "Server.Config.SaveAs";
+    /// <summary><c>Server.Config.Validate</c></summary>
+    public const string ServerConfigValidate = "Server.Config.Validate";
+    /// <summary><c>Server.Config.Unsaved</c></summary>
+    public const string ServerConfigUnsaved = "Server.Config.Unsaved";
+    /// <summary><c>Server.Config.LoadSuccess</c></summary>
+    public const string ServerConfigLoadSuccess = "Server.Config.LoadSuccess";
+    /// <summary><c>Server.Config.NewDefaults</c></summary>
+    public const string ServerConfigNewDefaults = "Server.Config.NewDefaults";
+    /// <summary><c>Server.Config.SaveSuccess</c></summary>
+    public const string ServerConfigSaveSuccess = "Server.Config.SaveSuccess";
+    /// <summary><c>Server.Config.ValidationSuccess</c></summary>
+    public const string ServerConfigValidationSuccess = "Server.Config.ValidationSuccess";
+    /// <summary><c>Server.Config.PickerUnavailable</c></summary>
+    public const string ServerConfigPickerUnavailable = "Server.Config.PickerUnavailable";
+    /// <summary><c>Server.Discard.Title</c></summary>
+    public const string ServerDiscardTitle = "Server.Discard.Title";
+    /// <summary><c>Server.Discard.Body</c></summary>
+    public const string ServerDiscardBody = "Server.Discard.Body";
+    /// <summary><c>Server.Discard.Confirm</c></summary>
+    public const string ServerDiscardConfirm = "Server.Discard.Confirm";
+    /// <summary><c>Server.Discard.Cancel</c></summary>
+    public const string ServerDiscardCancel = "Server.Discard.Cancel";
+    /// <summary><c>Server.General.Title</c></summary>
+    public const string ServerGeneralTitle = "Server.General.Title";
+    /// <summary><c>Server.Field.Name</c></summary>
+    public const string ServerFieldName = "Server.Field.Name";
+    /// <summary><c>Server.Field.UseSharedPassword</c></summary>
+    public const string ServerFieldUseSharedPassword = "Server.Field.UseSharedPassword";
+    /// <summary><c>Server.Field.Password</c></summary>
+    public const string ServerFieldPassword = "Server.Field.Password";
+    /// <summary><c>Server.Field.ListenHost</c></summary>
+    public const string ServerFieldListenHost = "Server.Field.ListenHost";
+    /// <summary><c>Server.Field.ListenPort</c></summary>
+    public const string ServerFieldListenPort = "Server.Field.ListenPort";
+    /// <summary><c>Server.Field.ListenPortEnd</c></summary>
+    public const string ServerFieldListenPortEnd = "Server.Field.ListenPortEnd";
+    /// <summary><c>Server.Field.AdvertiseHost</c></summary>
+    public const string ServerFieldAdvertiseHost = "Server.Field.AdvertiseHost";
+    /// <summary><c>Server.Field.AdvertisePort</c></summary>
+    public const string ServerFieldAdvertisePort = "Server.Field.AdvertisePort";
+    /// <summary><c>Server.Field.Transport</c></summary>
+    public const string ServerFieldTransport = "Server.Field.Transport";
+    /// <summary><c>Server.Field.Streams</c></summary>
+    public const string ServerFieldStreams = "Server.Field.Streams";
+    /// <summary><c>Server.Field.FecGeneration</c></summary>
+    public const string ServerFieldFecGeneration = "Server.Field.FecGeneration";
+    /// <summary><c>Server.Field.FecRepairs</c></summary>
+    public const string ServerFieldFecRepairs = "Server.Field.FecRepairs";
+    /// <summary><c>Server.Field.Harq</c></summary>
+    public const string ServerFieldHarq = "Server.Field.Harq";
+    /// <summary><c>Server.Field.Reorder</c></summary>
+    public const string ServerFieldReorder = "Server.Field.Reorder";
+    /// <summary><c>Server.Hint.Listen</c></summary>
+    public const string ServerHintListen = "Server.Hint.Listen";
+    /// <summary><c>Server.Hint.Credentials</c></summary>
+    public const string ServerHintCredentials = "Server.Hint.Credentials";
+    /// <summary><c>Server.Hint.Transport</c></summary>
+    public const string ServerHintTransport = "Server.Hint.Transport";
+    /// <summary><c>Server.Peers.Title</c></summary>
+    public const string ServerPeersTitle = "Server.Peers.Title";
+    /// <summary><c>Server.Peers.Hint</c></summary>
+    public const string ServerPeersHint = "Server.Peers.Hint";
+    /// <summary><c>Server.Peers.Empty</c></summary>
+    public const string ServerPeersEmpty = "Server.Peers.Empty";
+    /// <summary><c>Server.Peers.Add</c></summary>
+    public const string ServerPeersAdd = "Server.Peers.Add";
+    /// <summary><c>Server.Peer.Name</c></summary>
+    public const string ServerPeerName = "Server.Peer.Name";
+    /// <summary><c>Server.Peer.Password</c></summary>
+    public const string ServerPeerPassword = "Server.Peer.Password";
+    /// <summary><c>Server.Peer.Prefixes</c></summary>
+    public const string ServerPeerPrefixes = "Server.Peer.Prefixes";
+    /// <summary><c>Server.Peer.Remove</c></summary>
+    public const string ServerPeerRemove = "Server.Peer.Remove";
+    /// <summary><c>Server.Gateway.Title</c></summary>
+    public const string ServerGatewayTitle = "Server.Gateway.Title";
+    /// <summary><c>Server.Gateway.Hint</c></summary>
+    public const string ServerGatewayHint = "Server.Gateway.Hint";
+    /// <summary><c>Server.Gateway.AllowedNetworks</c></summary>
+    public const string ServerGatewayAllowedNetworks = "Server.Gateway.AllowedNetworks";
+    /// <summary><c>Server.Gateway.ClientNetworks</c></summary>
+    public const string ServerGatewayClientNetworks = "Server.Gateway.ClientNetworks";
+    /// <summary><c>Server.Gateway.LocalAddresses</c></summary>
+    public const string ServerGatewayLocalAddresses = "Server.Gateway.LocalAddresses";
+    /// <summary><c>Server.Gateway.DnsUpstream</c></summary>
+    public const string ServerGatewayDnsUpstream = "Server.Gateway.DnsUpstream";
+    /// <summary><c>Server.Gateway.MaxPacketBytes</c></summary>
+    public const string ServerGatewayMaxPacketBytes = "Server.Gateway.MaxPacketBytes";
+    /// <summary><c>Server.Gateway.MaxSessions</c></summary>
+    public const string ServerGatewayMaxSessions = "Server.Gateway.MaxSessions";
+    /// <summary><c>Server.Gateway.MaxPrefixes</c></summary>
+    public const string ServerGatewayMaxPrefixes = "Server.Gateway.MaxPrefixes";
+    /// <summary><c>Server.Gateway.EnableIpv6</c></summary>
+    public const string ServerGatewayEnableIpv6 = "Server.Gateway.EnableIpv6";
+    /// <summary><c>Server.Gateway.ClientToClient</c></summary>
+    public const string ServerGatewayClientToClient = "Server.Gateway.ClientToClient";
+    /// <summary><c>Server.Process.Title</c></summary>
+    public const string ServerProcessTitle = "Server.Process.Title";
+    /// <summary><c>Server.Process.Hint</c></summary>
+    public const string ServerProcessHint = "Server.Process.Hint";
+    /// <summary><c>Server.Process.State</c></summary>
+    public const string ServerProcessState = "Server.Process.State";
+    /// <summary><c>Server.Process.Start</c></summary>
+    public const string ServerProcessStart = "Server.Process.Start";
+    /// <summary><c>Server.Process.Stop</c></summary>
+    public const string ServerProcessStop = "Server.Process.Stop";
+    /// <summary><c>Server.Process.LogsTitle</c></summary>
+    public const string ServerProcessLogsTitle = "Server.Process.LogsTitle";
+    /// <summary><c>Server.Process.LogsHint</c></summary>
+    public const string ServerProcessLogsHint = "Server.Process.LogsHint";
+    /// <summary><c>Server.Process.LogsEmpty</c></summary>
+    public const string ServerProcessLogsEmpty = "Server.Process.LogsEmpty";
+    /// <summary><c>Server.Process.ClearLogs</c></summary>
+    public const string ServerProcessClearLogs = "Server.Process.ClearLogs";
+    /// <summary><c>Server.State.Stopped</c></summary>
+    public const string ServerStateStopped = "Server.State.Stopped";
+    /// <summary><c>Server.State.Starting</c></summary>
+    public const string ServerStateStarting = "Server.State.Starting";
+    /// <summary><c>Server.State.Running</c></summary>
+    public const string ServerStateRunning = "Server.State.Running";
+    /// <summary><c>Server.State.Failed</c></summary>
+    public const string ServerStateFailed = "Server.State.Failed";
 }

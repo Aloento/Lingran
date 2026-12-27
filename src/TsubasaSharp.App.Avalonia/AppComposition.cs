@@ -28,6 +28,9 @@ public sealed class AppComposition : IDisposable
 {
     private readonly IClientSessionService _session;
     private readonly ISystemProxyService? _proxyService;
+#if !ANDROID && !IOS
+    private readonly AvaloniaServerWorkspaceService _serverWorkspace;
+#endif
 #if ANDROID
     private readonly IDisposable _passwordProviderRegistration;
 #endif
@@ -38,6 +41,9 @@ public sealed class AppComposition : IDisposable
         FileUiPreferencesStore preferences,
         IClientSessionService session,
         ISystemProxyService? proxyService
+#if !ANDROID && !IOS
+        , AvaloniaServerWorkspaceService serverWorkspace
+#endif
 #if ANDROID
         , IDisposable passwordProviderRegistration
 #endif
@@ -47,6 +53,9 @@ public sealed class AppComposition : IDisposable
         Preferences = preferences;
         _session = session;
         _proxyService = proxyService;
+#if !ANDROID && !IOS
+        _serverWorkspace = serverWorkspace;
+#endif
 #if ANDROID
         _passwordProviderRegistration = passwordProviderRegistration;
 #endif
@@ -166,9 +175,12 @@ public sealed class AppComposition : IDisposable
             "Avalonia " + avaloniaVersion,
             RuntimeInformation.OSDescription);
         IUpdateService? updateService = null;
+        IServerWorkspaceService? serverWorkspace = null;
 #if !ANDROID && !IOS
         // Desktop only: mobile heads compile Presentation as source and do not reference the Update library.
         updateService = AvaloniaUpdateService.CreateDefault(info.Version);
+        // Desktop only: reuse the CLI's strict server configuration and its real serve process.
+        serverWorkspace = new AvaloniaServerWorkspaceService(cliOverride, action => Dispatcher.UIThread.Post(action));
 #endif
         var shell = new ShellViewModel(
             loc,
@@ -180,14 +192,15 @@ public sealed class AppComposition : IDisposable
             info,
             TimeSpan.FromSeconds(3),
             passwords,
-            updateService);
+            updateService,
+            serverWorkspace);
 #if ANDROID
         // Share the exact in-memory store owned by the shell and password prompt with the VPN engine host.
         IDisposable passwordProviderRegistration = TsubasaVpnAndroidHost.RegisterPasswordProvider(
             (profileId, profile) => passwords.ResolveFor(profileId, profile));
         return new AppComposition(shell, preferences, session, proxyService, passwordProviderRegistration);
 #else
-        return new AppComposition(shell, preferences, session, proxyService);
+        return new AppComposition(shell, preferences, session, proxyService, (AvaloniaServerWorkspaceService)serverWorkspace!);
 #endif
     }
 
@@ -219,6 +232,17 @@ public sealed class AppComposition : IDisposable
         {
             // Never let UI teardown prevent the engine and proxy from being restored.
         }
+
+#if !ANDROID && !IOS
+        try
+        {
+            _serverWorkspace.Dispose();
+        }
+        catch (Exception)
+        {
+            // Best-effort teardown stops the CLI serve process and removes the app-owned state file.
+        }
+#endif
 
         bool sessionCleaned = false;
         try
