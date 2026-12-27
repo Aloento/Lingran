@@ -18,8 +18,16 @@ using UpstreamStreamResetException = TsubasaSharp.UpstreamStreams.StreamResetExc
 
 namespace TsubasaSharp.Cli;
 
-/// <summary>Upstream onward session settings for a relay middle; PSK authenticates only the next hop.</summary>
-internal sealed record RelayMiddleOptions(IPEndPoint NextHop, ReadOnlyMemory<byte> Psk);
+/// <summary>Ordered next-hop and transport settings for a relay middle; the PSK authenticates only onward sessions.</summary>
+internal sealed record RelayMiddleOptions(IReadOnlyList<IPEndPoint> NextHops, ReadOnlyMemory<byte> Psk,
+    CarrierSelectionMode UpstreamCarrier = CarrierSelectionMode.Udp, int Paths = 1)
+{
+    /// <summary>Compatibility constructor for one next hop.</summary>
+    public RelayMiddleOptions(IPEndPoint nextHop, ReadOnlyMemory<byte> psk)
+        : this(new[] { nextHop }, psk) { }
+    /// <summary>First configured next hop, for single-hop diagnostics and compatibility.</summary>
+    public IPEndPoint NextHop => NextHops[0];
+}
 
 /// <summary>
 /// Latest-only relay stream host. One UdpTransportServer owns all latest sessions and paths; each
@@ -42,8 +50,10 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         public long LastRelayActivity;
         public Task<RelayStreamClient>? MiddleUpstreamTask;
         public RelayStreamClient? MiddleClient;
+        public int MiddleUpstreamIndex = -1;
         public Task<RelayCarriedLink>? MiddleCarryTask;
         public RelayCarriedLink? MiddleCarryLink;
+        public int MiddleCarryIndex = -1;
         public SessionState(uint id, CancellationToken hostToken)
         {
             Id = id;
@@ -109,11 +119,20 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         if (_lookRestSilence <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(lookRestSilence));
         if (middle is not null)
         {
-            if (middle.NextHop.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
-                throw new ArgumentException("middle next hop must be IPv4 or IPv6", nameof(middle));
-            if (middle.NextHop.Port is < 1 or > 65535) throw new ArgumentException("middle next hop port must be 1..65535", nameof(middle));
+            if (middle.NextHops is null || middle.NextHops.Count is < 1 or > EndpointSpecs.MaxClientEndpoints)
+                throw new ArgumentException($"middle next hops must contain 1..{EndpointSpecs.MaxClientEndpoints} endpoints", nameof(middle));
+            foreach (IPEndPoint endpoint in middle.NextHops)
+            {
+                if (endpoint is null) throw new ArgumentException("middle next hop cannot be null", nameof(middle));
+                if (endpoint.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+                    throw new ArgumentException("middle next hop must be IPv4 or IPv6", nameof(middle));
+                if (endpoint.Port is < 1 or > 65535) throw new ArgumentException("middle next hop port must be 1..65535", nameof(middle));
+            }
             if (middle.Psk.Length != 32) throw new ArgumentException("middle upstream PSK must be exactly 32 bytes", nameof(middle));
-            _middle = middle with { Psk = middle.Psk.ToArray() };
+            if (middle.UpstreamCarrier is not (CarrierSelectionMode.Udp or CarrierSelectionMode.FakeTcp or CarrierSelectionMode.Auto))
+                throw new ArgumentOutOfRangeException(nameof(middle), "middle upstream carrier must be udp, fake-tcp or auto");
+            if (middle.Paths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(middle), "middle upstream paths must be 1..16");
+            _middle = middle with { NextHops = middle.NextHops.ToArray(), Psk = middle.Psk.ToArray() };
         }
         bool fakeTcpLook = carrier == CarrierSelectionMode.FakeTcp && lookSite is not null;
         var options = new TransportOptions
@@ -356,40 +375,105 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     private Task<RelayStreamClient> GetMiddleUpstreamTask(SessionState session)
     {
-        lock (_gate) return session.MiddleUpstreamTask ??= ConnectMiddleUpstreamAsync(session);
+        lock (_gate)
+        {
+            if (session.MiddleClient is { IsAlive: true } active) return Task.FromResult(active);
+            if (session.MiddleUpstreamTask is { IsCompleted: false } pending) return pending;
+            session.MiddleClient = null;
+            Task<RelayStreamClient> task = ConnectMiddleUpstreamAsync(session);
+            session.MiddleUpstreamTask = task;
+            return task;
+        }
     }
 
     private async Task<RelayStreamClient> ConnectMiddleUpstreamAsync(SessionState session)
     {
         if (_middle is null) throw new InvalidOperationException("this relay is not a middle");
+        CancellationToken ct = session.Stop.Token;
         var options = new RelayStreamClientOptions
         {
-            Carrier = CarrierSelectionMode.Udp,
+            Carrier = _middle.UpstreamCarrier,
+            Paths = _middle.Paths,
             ConnectionReceiveWindowBytes = (long)_connectionWindow,
             StreamReceiveWindowBytes = (long)_streamWindow,
             EnableHopMetrics = true,
             RequireStreamLane = false,
             HandshakeTimeout = TimeSpan.FromSeconds(15),
         };
-        RelayStreamClient upstream = await RelayStreamClient.ConnectAsync(_middle.NextHop, _middle.Psk, options: options, ct: session.Stop.Token).ConfigureAwait(false);
-        bool keep = false;
-        try
+        int failedIndex = session.MiddleUpstreamIndex;
+        int round = 0;
+        while (true)
         {
-            upstream.RawIpDatagramReceived += datagram => OnMiddleUpstreamDatagram(session, upstream, datagram);
-            lock (_gate)
+            ct.ThrowIfCancellationRequested();
+            IEnumerable<int> candidates = round == 0
+                ? (failedIndex < 0 ? Enumerable.Range(0, _middle.NextHops.Count) : OrderedEndpointFailover.FailoverOrder(_middle.NextHops.Count, failedIndex))
+                : Enumerable.Range(0, _middle.NextHops.Count);
+            foreach (int index in candidates)
             {
-                keep = !session.Stop.IsCancellationRequested && _sessions.TryGetValue(session.Id, out SessionState? current) && ReferenceEquals(current, session);
-                if (keep) session.MiddleClient = upstream;
+                IPEndPoint endpoint = _middle.NextHops[index];
+                RelayStreamClient? upstream = null;
+                try
+                {
+                    upstream = await RelayStreamClient.ConnectAsync(endpoint, _middle.Psk, options: options, ct: ct).ConfigureAwait(false);
+                    RelayStreamClient ready = upstream;
+                    ready.RawIpDatagramReceived += datagram => OnMiddleUpstreamDatagram(session, ready, datagram);
+                    bool keep;
+                    lock (_gate)
+                    {
+                        keep = !ct.IsCancellationRequested && _sessions.TryGetValue(session.Id, out SessionState? current) && ReferenceEquals(current, session);
+                        if (keep)
+                        {
+                            session.MiddleClient = upstream;
+                            session.MiddleUpstreamIndex = index;
+                        }
+                    }
+                    if (!keep) throw new OperationCanceledException(ct);
+                    CliLog.Info("relay", $"middle session {session.Id:x8} upstream ready next={endpoint} index={index}/{_middle.NextHops.Count} carrier={_middle.UpstreamCarrier} paths={_middle.Paths} caps=0x{upstream.NegotiatedCapabilities:x} hops={upstream.SupportsCapHops}");
+                    Task monitor = MonitorMiddleUpstreamAsync(session, ready);
+                    _tasks.Add(monitor);
+                    _ = ObserveLoopAsync(monitor, $"middle session {session.Id:x8} upstream monitor");
+                    return ready;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    if (upstream is not null) await upstream.DisposeAsync().ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    if (upstream is not null) await upstream.DisposeAsync().ConfigureAwait(false);
+                    CliLog.Info("relay", $"middle session {session.Id:x8} next={endpoint} index={index} unavailable ({ex.GetType().Name}: {ex.Message}); trying the next ordered next hop");
+                }
             }
-            if (!keep) throw new OperationCanceledException(session.Stop.Token);
-            CliLog.Info("relay", $"middle session {session.Id:x8} upstream ready next={_middle.NextHop} caps=0x{upstream.NegotiatedCapabilities:x} hops={upstream.SupportsCapHops}");
-            return upstream;
+            round++;
+            await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
         }
-        catch
+    }
+
+    private async Task MonitorMiddleUpstreamAsync(SessionState session, RelayStreamClient upstream)
+    {
+        try { await upstream.Completion.WaitAsync(session.Stop.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { return; }
+        catch (Exception) { }
+        bool reconnect = false;
+        lock (_gate)
         {
-            await upstream.DisposeAsync().ConfigureAwait(false);
-            throw;
+            if (session.Stop.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+            if (ReferenceEquals(session.MiddleClient, upstream))
+            {
+                session.MiddleClient = null;
+                if (session.MiddleUpstreamTask is null || session.MiddleUpstreamTask.IsCompleted)
+                    session.MiddleUpstreamTask = null;
+                reconnect = true;
+            }
         }
+        if (!reconnect) return;
+        CliLog.Info("relay", $"middle session {session.Id:x8} upstream next hop was lost; reconnecting to the ordered next-hop list");
+        try { await upstream.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception) { }
+        try { await GetMiddleUpstreamTask(session).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
+        catch (Exception ex) { CliLog.Error("relay", $"middle session {session.Id:x8} upstream reconnect failed: {ex.Message}"); }
     }
 
     private async Task DisposeMiddleSessionAsync(SessionState session, RelayStreamClient? client, Task<RelayStreamClient>? pending)
@@ -427,32 +511,99 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     private Task<RelayCarriedLink> GetMiddleCarryTask(SessionState session)
     {
-        lock (_gate) return session.MiddleCarryTask ??= ConnectMiddleCarryAsync(session);
+        lock (_gate)
+        {
+            if (session.MiddleCarryLink is { IsAlive: true } active) return Task.FromResult(active);
+            if (session.MiddleCarryTask is { IsCompleted: false } pending) return pending;
+            session.MiddleCarryLink = null;
+            Task<RelayCarriedLink> task = ConnectMiddleCarryAsync(session);
+            session.MiddleCarryTask = task;
+            return task;
+        }
     }
 
     private async Task<RelayCarriedLink> ConnectMiddleCarryAsync(SessionState session)
     {
         if (_middle is null) throw new InvalidOperationException("this relay is not a middle");
-        RelayCarriedLink link = await RelayCarriedLink.ConnectAsync(_middle.NextHop, _middle.Psk, null, _timeProvider,
-            TimeSpan.FromSeconds(15), CarrierSelectionMode.Udp, 1, session.Stop.Token).ConfigureAwait(false);
-        bool keep = false;
-        try
+        CancellationToken ct = session.Stop.Token;
+        int failedIndex = session.MiddleCarryIndex;
+        int round = 0;
+        while (true)
         {
-            link.ChannelReceived += packet => { _ = ForwardMiddleCarriedFromHopAsync(session, link, packet); };
-            lock (_gate)
+            ct.ThrowIfCancellationRequested();
+            IEnumerable<int> candidates = round == 0
+                ? (failedIndex < 0 ? Enumerable.Range(0, _middle.NextHops.Count) : OrderedEndpointFailover.FailoverOrder(_middle.NextHops.Count, failedIndex))
+                : Enumerable.Range(0, _middle.NextHops.Count);
+            foreach (int index in candidates)
             {
-                keep = !session.Stop.IsCancellationRequested && _sessions.TryGetValue(session.Id, out SessionState? current) && ReferenceEquals(current, session);
-                if (keep) session.MiddleCarryLink = link;
+                IPEndPoint endpoint = _middle.NextHops[index];
+                RelayCarriedLink? link = null;
+                try
+                {
+                    // Existing CapCarry links are plain UDP; --up-transport applies to the ordinary onward client.
+                    link = await RelayCarriedLink.ConnectAsync(endpoint, _middle.Psk, null, _timeProvider,
+                        TimeSpan.FromSeconds(15), CarrierSelectionMode.Udp, _middle.Paths, ct).ConfigureAwait(false);
+                    RelayCarriedLink ready = link;
+                    ready.ChannelReceived += packet => { _ = ForwardMiddleCarriedFromHopAsync(session, ready, packet); };
+                    ready.Closed += error => OnMiddleCarryClosed(session, ready, error);
+                    bool keep;
+                    lock (_gate)
+                    {
+                        keep = !ct.IsCancellationRequested && _sessions.TryGetValue(session.Id, out SessionState? current) && ReferenceEquals(current, session);
+                        if (keep)
+                        {
+                            session.MiddleCarryLink = link;
+                            session.MiddleCarryIndex = index;
+                        }
+                    }
+                    if (!keep) throw new OperationCanceledException(ct);
+                    CliLog.Info("relay", $"middle session {session.Id:x8} carry hop ready next={endpoint} index={index}/{_middle.NextHops.Count} paths={_middle.Paths} caps=0x{ready.NegotiatedCapabilities:x} carry={ready.SupportsCapCarry}");
+                    return ready;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    if (link is not null) await link.DisposeAsync().ConfigureAwait(false);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    if (link is not null) await link.DisposeAsync().ConfigureAwait(false);
+                    CliLog.Info("relay", $"middle session {session.Id:x8} carry next={endpoint} index={index} unavailable ({ex.GetType().Name}: {ex.Message}); trying the next ordered next hop");
+                }
             }
-            if (!keep) throw new OperationCanceledException(session.Stop.Token);
-            CliLog.Info("relay", $"middle session {session.Id:x8} carry hop ready next={_middle.NextHop} caps=0x{link.NegotiatedCapabilities:x} carry={link.SupportsCapCarry}");
-            return link;
+            round++;
+            await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
         }
-        catch
+    }
+
+    private void OnMiddleCarryClosed(SessionState session, RelayCarriedLink link, Exception? error)
+    {
+        bool reconnect = false;
+        lock (_gate)
         {
-            await link.DisposeAsync().ConfigureAwait(false);
-            throw;
+            if (session.Stop.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+            if (ReferenceEquals(session.MiddleCarryLink, link))
+            {
+                session.MiddleCarryLink = null;
+                if (session.MiddleCarryTask is null || session.MiddleCarryTask.IsCompleted)
+                    session.MiddleCarryTask = null;
+                reconnect = true;
+            }
         }
+        if (!reconnect) return;
+        CliLog.Info("relay", $"middle session {session.Id:x8} carry next hop was lost ({error?.Message ?? "closed"}); reconnecting to the ordered list");
+        Task task = ReconnectMiddleCarryAsync(session, link);
+        _tasks.Add(task);
+        _ = ObserveLoopAsync(task, $"middle session {session.Id:x8} carry reconnect");
+    }
+
+    private async Task ReconnectMiddleCarryAsync(SessionState session, RelayCarriedLink lostLink)
+    {
+        try { await lostLink.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception) { }
+        try { await GetMiddleCarryTask(session).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
+        catch (Exception ex) { CliLog.Error("relay", $"middle session {session.Id:x8} carry reconnect failed: {ex.Message}"); }
     }
 
     private async Task DisposeMiddleCarryAsync(SessionState session, RelayCarriedLink? link, Task<RelayCarriedLink>? pending)
@@ -525,6 +676,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private async Task ForwardMiddleCarriedFromHopAsync(SessionState session, RelayCarriedLink link, CarriedChannelPacket packet)
     {
         if (session.Stop.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+        lock (_gate)
+            if (!ReferenceEquals(session.MiddleCarryLink, link)) return;
         try
         {
             byte path = ResolveServerPath(session.Id, packet.PathId);
@@ -548,6 +701,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private void OnMiddleUpstreamDatagram(SessionState session, RelayStreamClient upstream, RawIpDatagram datagram)
     {
         if (session.Stop.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+        lock (_gate)
+            if (!ReferenceEquals(session.MiddleClient, upstream)) return;
         try
         {
             Task send = _server.SendAsync(session.Id, datagram.Payload, session.Stop.Token);

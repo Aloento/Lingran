@@ -27,7 +27,8 @@ The `tsubasa-sharp` executable is shared by server archives, desktop bundles and
 tsubasa-sharp relay --listen HOST:PORT [--password PW]
   [--carrier udp|fake-tcp|auto] [--pq auto|require]
   [--look quic --look-site HOST:PORT [--look-shape PATH]]
-  [--next HOST:PORT [--up-password PW]]
+  [--next HOST:PORT[,HOST:PORT...] [--up-password PW]
+   [--up-transport udp|faketcp|auto] [--paths N]]
   [--carry-listen HOST:FIRST-LAST --carry-password PW]
   [--obfs [--obfs-prefix none|random|tls]]
   [--control] [--paths N] [--hops]
@@ -38,15 +39,16 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW]
 - `--carrier udp|fake-tcp|auto`: UDP is the default. `auto` adds unstable fake-TCP where supported and switches on measured conditions. `--obfs` and Look force UDP unless explicit Look rules apply.
 - `--pq auto|require`: both request the hybrid exchange; `off` is rejected by these commands. Every current session negotiates PQ.
 - `--look quic --look-site HOST:PORT`: enables a Look front. `--look-shape PATH` supplies a v1 calibration JSON; with none the first flight is two 1250-byte datagrams. `--look-name` is a client-side flag; the relay side uses `--look-site`.
-- `--next HOST:PORT [--up-password PW]`: run as a middle hop that forwards to an upstream relay. It offers CapHops and CapCarry. `--hops` asks for measured hop reports (client-side on `socks5`/`http`).
+- `--next HOST:PORT[,HOST:PORT...] [--up-password PW]`: run as a middle hop that forwards to an ordered list of 1–16 upstream relays. It offers CapHops and CapCarry. An unavailable or lost ordinary onward session tries later entries, then earlier candidates; existing streams are not migrated. `--up-transport udp|faketcp|auto` selects the ordinary onward carrier (default `udp`) and `--paths N` (1–16) sets its path count at connection time. CapCarry forwarding sublinks remain UDP. `--hops` asks for measured hop reports (client-side on `socks5`/`http`).
 - `--carry-listen HOST:FIRST-LAST --carry-password PW`: in addition to the ordinary exit, open outer CapCarry listeners on a port range with a different carry password. Outer carry uses plain or obfuscated UDP only and cannot be combined with `--next` or `--look`.
+- `--hop DURATION` is not implemented: rotating a session while streams survive needs handover support. It is rejected and is not a hop selector; use `--next` or `--server` for endpoint selection. `--hop-limit` is also rejected.
 - `--paths N` (1–16): add local paths for plain/obfs UDP, QUIC Look, or TLS-record Look over fake-TCP. `--control` emits NDJSON stdout events; logs go to stderr.
 
 ## socks5 and http
 
 ```text
 tsubasa-sharp socks5 [--profile PATH] [--listen HOST:PORT]
-  [--server HOST:PORT | --via HOST:PORT --via-password PW]
+  [--server HOST:PORT[,HOST:PORT...] | --via HOST:PORT --via-password PW]
   [--password PW] [--protocol mixed|http|socks5]
   [--proxy-username USER --proxy-passphrase PW]
   [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]]
@@ -55,11 +57,11 @@ tsubasa-sharp socks5 [--profile PATH] [--listen HOST:PORT]
   [--system-proxy [--system-proxy-data-dir DIR]]
 
 tsubasa-sharp http [--profile PATH] [--listen HOST:PORT]
-  [--server HOST:PORT | --via HOST:PORT --via-password PW]
+  [--server HOST:PORT[,HOST:PORT...] | --via HOST:PORT --via-password PW]
   [--password PW] [--protocol http|mixed|socks5] ...
 ```
 
-`socks5` defaults to `127.0.0.1:1080`; `http` with a profile defaults to `127.0.0.1:8080`. Without a profile, `--listen` and an endpoint (`--server` or `--via`) are required. A profile supplies server, password-environment name, carrier, obfs prefix and Look name. `--server`, `--password`, `--carrier`, `--obfs`/`--obfs-prefix` and `--look` override matching profile values. Profile FEC, HARQ and reorder fields are ignored with a warning on stream commands.
+`socks5` defaults to `127.0.0.1:1080`; `http` with a profile defaults to `127.0.0.1:8080`. Without a profile, `--listen` and an endpoint (`--server` or `--via`) are required. `--server` accepts 1–16 ordered comma-separated `HOST:PORT` entries and a profile may store the same list in `servers[]`; one relay session is active, and a failed session tries later entries before earlier candidates without migrating existing streams. A profile supplies server, password-environment name, carrier, obfs prefix and Look name. `--server`, `--password`, `--carrier`, `--obfs`/`--obfs-prefix` and `--look` override matching profile values. Profile FEC, HARQ and reorder fields are ignored with a warning on stream commands.
 
 - **Protocols.** `socks5` defaults to `mixed`; `http` defaults to `http`. `mixed` accepts SOCKS5 and HTTP proxy requests on one listener. `socks5` accepts SOCKS5 no-auth CONNECT (IPv4/IPv6/domain), UDP ASSOCIATE with FRAG=0 and refuses BIND. `http` accepts CONNECT, absolute-form HTTP/1.x forwarding, keep-alive, chunked bodies, 1xx, HEAD/204/304, Expect: 100-continue and Upgrade/101 with strict framing. TLS is end-to-end; no interception. Idle connections time out after 120 seconds.
 - **Proxy authentication.** `--proxy-username` and `--proxy-passphrase` enable RFC 1929 SOCKS5 authentication on mixed or SOCKS5 listeners only. HTTP proxy requests do not use that authentication.
@@ -75,7 +77,7 @@ tsubasa-sharp http [--profile PATH] [--listen HOST:PORT]
 tsubasa-sharp tun --profile PATH [--password PW]
   [--interface NAME] [--mtu N] [--address IPv4] [--ipv6-address IPv6]
   [--ipv6 [auto|off|require]]
-  [--journal PATH] [--wintun-dll PATH]
+  [--routes CIDR[,CIDR...]] [--journal PATH] [--wintun-dll PATH]
   [--linux-dns-backend resolvectl|resolvconf]
   [--run-seconds N] [--control] [--stop-on-stdin-eof]
   [--metrics ADDRESS] [--report DURATION]
@@ -86,11 +88,20 @@ tsubasa-sharp tun --profile PATH [--password PW]
   [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]
   [--cc on|off] [--obfs] [--obfs-prefix none|random|tls]
   [--look-name NAME]
+  [--server HOST:PORT[,HOST:PORT...] | --via HOST:PORT --via-password PW]
+  [--reconnect on|off] [--reconnect-initial-delay-ms N] [--reconnect-max-delay-ms N]
+  [--reconnect-attempts N] [--reconnect-timeout-ms N] [--reconnect-health-ms N]
 ```
 
 `--profile` is required and supplies endpoint/password-environment/carrier/obfs/Look. `--password` overrides the environment lookup. There is no PQ-off switch; hybrid PQ is mandatory. `--address`/`--l3-address` default to `10.111.222.1/30`; `--ipv6-address`/`--l3-ipv6-address` default to `fd74:7375:6261::1/64`. `--ipv6` defaults to auto and probes gateway-local ICMPv6 before activation; `off` installs leak-block routes; `require` fails and restores on no valid reply. MTU default is 1380 (1280–1380 with IPv6 auto/require; 576–1380 with IPv6 off). Interface defaults to `tsubasa0` on Linux/Windows and an OS-assigned `utun` on macOS.
 
 `--transport` overrides the profile carrier. `auto` prefers UDP, adds fake-TCP where supported and switches on measured conditions; when fake-TCP is unavailable it remains UDP. Obfuscation forces UDP. `--look-name` selects QUIC Look over UDP, or TLS-record Look with explicit `fake-tcp`; auto Look stays UDP. `--paths` adds up to 16 paths for UDP; more than one path is rejected with Look. `--fec auto` uses the profile, `off` disables FEC (and HARQ when not explicitly conflicting). Generation overrides must be valid; repairs above 64 are rejected. `--cc on` opts into experimental per-path congestion control and pacing. `--report 30s` (or `5m`, `0` to disable) prints a path scorecard. Unknown flags are rejected by the parser.
+
+`--server HOST:PORT[,HOST:PORT...]` replaces the profile's ordered endpoint list; a lost session tries later servers then earlier candidates, without migrating existing flows. `--reconnect on` (the default) re-resolves endpoint names on failure and when the active name moves to another address, then reapplies routes, bypass and DNS while the TUN device and journal stay in place. `--reconnect off` attempts only the first endpoint once and stops on transport failure, with no DNS-change or failover recovery. Backoff and liveness are controlled by `--reconnect-initial-delay-ms`, `--reconnect-max-delay-ms`, `--reconnect-attempts` (0 means unlimited), `--reconnect-timeout-ms` and `--reconnect-health-ms`.
+
+`--routes CIDR[,CIDR...]` selects split-tunnel destinations: only those prefixes are sent through the interface (`0.0.0.0/0` or `::/0` selects a full IPv4 or IPv6 tunnel). When omitted, the existing default IPv4 tunnel and IPv6 behavior are installed. Split routes add to existing routes; the relay endpoint bypass is pinned through the original upstream path and wins over an equal host route. Routes are recorded in the journal and removed on restore.
+
+`--via HOST:PORT --via-password PW` instead joins a final CapCarry raw-IP listener through one outer UDP relay (plain or `--obfs`), with `--paths` applying to that outer link. Via uses `TSUBASA_VIA_PASSWORD` as a fallback, requires an outer password different from the inner `--password`, needs a single-server profile, and cannot combine with `--look`, explicit fake-TCP, a multi-server profile or an explicit `--server` override. Removed or unimplemented flags such as `--l3-vpn`, `--rules`, `--hop`/`--hop-limit`, DNS-transport options and `--relay-ip` are rejected by the current parser.
 
 `--journal PATH` names the OS restore journal. `--run-seconds` is 1–86400; `--stop-on-stdin-eof` supports supervision; `--control` writes NDJSON `ready`, 500 ms `stats`, and `stopped`. `--metrics ADDRESS` accepts a loopback TCP endpoint or `unix:PATH` and serves JSON at `/`, Prometheus at `/metrics`, `/healthz` and `/readyz`. Bound metrics addresses are reported on stderr. With `--control`, the scorecard goes to stderr. Errors use `E_TUN_OPTIONS_INVALID`, `E_TUN_SERVER_ADDRESS`, `E_TUN_CONNECT_FAILED`, `E_TUN_IPV6_UNAVAILABLE`, `E_TUN_METRICS_FAILED`, `E_TUN_RUN_FAILED`, `E_TUN_STOP_FAILED`, `E_TUN_RESTORE_PENDING`. See [Client](client.md#command-line-tun) for the data path and privilege requirements.
 

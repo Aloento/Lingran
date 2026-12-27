@@ -88,13 +88,14 @@ tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal]
 tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require]
     [--obfs [--obfs-prefix none|random|tls]]
     [--look quic --look-site HOST:PORT [--look-shape PATH]]
-    [--next HOST:PORT [--up-password PW]]
+    [--next HOST:PORT[,HOST:PORT...] [--up-password PW]
+     [--up-transport udp|faketcp|auto] [--paths N]]
     [--carry-listen HOST:FIRST-LAST --carry-password PW]
 ```
 
 独立的中继出口/中间节点。`--listen` 监听认证 Transport；`--password`（或 `TSUBASA_PASSWORD`）是共享口令。`--carrier` 默认 `auto`：明文 auto 从 UDP 开始，在具备 raw fake-TCP 的平台添加测量式切换/回退；`--obfs` 或 Look 的 auto 会话留在 UDP。`--look quic --look-site HOST:PORT`：UDP 时提供 QUIC Look，显式 `--carrier fake-tcp` 时提供 TLS 记录 Look；`--look-site` 是未带本中继 Look 握手的 UDP 数据报被转到的真实 HTTP/3 站点，fake-TCP Look 没有无认证站点回退。`--look-shape PATH` 是 `schemaVersion=1` 的校准 JSON，其首个有效样本决定首包长度/类别/填充（默认两个 1250 字节数据报）。`--look` 不能与 `--obfs` 同用。
 
-`--next HOST:PORT` 让中继作为中间节点指向下一跳，提供 CapHops `0x40` 与 CapCarry `0x20`（加基础位为 `0x81f9`）；`--up-password PW` 是下一跳口令，缺省沿用 `--password`。`--carry-listen HOST:FIRST-LAST` 在另外的 UDP 端口范围（也可单端口）打开 CapCarry 监听，外层使用 `--carry-password`（或 `TSUBASA_CARRY_PASSWORD`，必须与内层口令不同），每个认证通道内跑使用 `--password` 的 `0x8199` 会话；`--listen` 仍是普通出口。`--carry-listen` 不能与 `--next` 在同一进程组合。兼容性细节见[协议](protocol.md#能力协商)。
+`--next HOST:PORT[,HOST:PORT...]` 让中继作为中间节点按顺序指向 1–16 个下一跳，提供 CapHops `0x40` 与 CapCarry `0x20`（加基础位为 `0x81f9`）；`--up-password PW` 是下一跳口令，缺省沿用 `--password`。普通上行会话不可用或丢失后按顺序尝试后续节点，再回绕到更早候选，已有流不迁移。`--up-transport udp|faketcp|auto` 只选择普通上行客户端的载体（默认 `udp`）；`--paths N`（1–16）在连接时指定其路径数。CapCarry 转发子链接仍为 UDP。`--carry-listen HOST:FIRST-LAST` 在另外的 UDP 端口范围（也可单端口）打开 CapCarry 监听，外层使用 `--carry-password`（或 `TSUBASA_CARRY_PASSWORD`，必须与内层口令不同），每个认证通道内跑使用 `--password` 的 `0x8199` 会话；`--listen` 仍是普通出口。`--carry-listen` 不能与 `--next` 在同一进程组合。`--hop DURATION` 未实现：在流存活时轮换会话需要交接支持；因此直接拒绝，它也不是跳数选择器，端点选择请用 `--next` 或 `--server`。`--hop-limit` 同样被拒绝。兼容性细节见[协议](protocol.md#能力协商)。
 
 ## socks5 与 http
 
@@ -126,17 +127,27 @@ tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [相
 
 ```text
 tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]
-    [--address IPv4] [--ipv6-address IPv6] [--ipv6 [auto|off|require]] [--journal PATH]
-    [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf] [--run-seconds N]
+    [--address IPv4] [--ipv6-address IPv6] [--ipv6 [auto|off|require]]
+    [--routes CIDR[,CIDR...]] [--journal PATH] [--wintun-dll PATH]
+    [--linux-dns-backend resolvectl|resolvconf] [--run-seconds N]
     [--control] [--stop-on-stdin-eof] [--metrics ADDRESS] [--report DURATION]
     [--transport udp|faketcp|auto] [--paths N]
     [--fec-repairs N] [--fec-generation N] [--fec-flush-ms N]
     [--harq on|off] [--reorder on|off] [--reorder-hold-ms N] [--reorder-depth N]
     [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]
     [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]
+    [--server HOST:PORT[,HOST:PORT...] | --via HOST:PORT --via-password PW]
+    [--reconnect on|off] [--reconnect-initial-delay-ms N] [--reconnect-max-delay-ms N]
+    [--reconnect-attempts N] [--reconnect-timeout-ms N] [--reconnect-health-ms N]
 ```
 
-打开真实 OS TUN 适配器，把完整 IPv4/IPv6 TCP/UDP/ICMP 包通过 raw-IP Transport 发送到服务端 Layer 3 网关；**这是 Layer 3 VPN，不是本地 TCP 栈或代理**。`--profile` 提供服务器、口令环境变量、FEC/HARQ/重排、载体与 `obfsPrefix`/`lookName`；只有当服务端 v4 配置启用了同名密钥与对应网关策略时才可连接。前台运行；Ctrl+C、`--run-seconds N`（1–86400）或 `--stop-on-stdin-eof` 触发优雅停止并恢复 OS 状态。
+打开真实 OS TUN 适配器，把完整 IPv4/IPv6 TCP/UDP/ICMP 包通过最新 raw-IP Transport 发送到服务端 Layer 3 网关；**这是 Layer 3 VPN，不是本地 TCP 栈或代理**。`--profile` 提供服务器、口令环境变量、FEC/HARQ/重排、载体与 `obfsPrefix`/`lookName`；只有当服务端 v4 配置启用了同名密钥与对应网关策略时才可连接。前台运行；Ctrl+C、`--run-seconds N`（1–86400）或 `--stop-on-stdin-eof` 触发优雅停止并恢复 OS 状态。
+
+`--server HOST:PORT[,HOST:PORT...]` 覆盖档案的 1–16 个有序端点；会话丢失后新建会话并按顺序尝试后续服务器，再尝试更早候选，已有流不迁移。`--reconnect on`（默认）在恢复时重新解析端点名，并在活动端点名称解析到新地址时重新应用路由、旁路与 DNS，TUN 设备与 journal 保持不关闭；`--reconnect off` 只尝试首个端点一次，传输失败即停止，也不做 DNS 变化或故障转移恢复。`--reconnect-initial-delay-ms`、`--reconnect-max-delay-ms`、`--reconnect-attempts`（0 表示不限次数）、`--reconnect-timeout-ms` 和 `--reconnect-health-ms` 分别控制退避与存活/DNS 轮询。
+
+`--routes CIDR[,CIDR...]` 选择分流目的地：只把列出的前缀经接口发送（`0.0.0.0/0` 或 `::/0` 选择完整 IPv4 或 IPv6 隧道）；省略时保留既有默认 IPv4 隧道与 IPv6 行为。分流路由添加到现有路由，不移动其他路由；中继端点旁路始终经原始上游路径固定，且优先于等前缀的主机路由。这些路由记入 journal，并在恢复时移除。
+
+`--via HOST:PORT --via-password PW` 通过一个外层 UDP 中继（plain 或 `--obfs`）上的显式 CapCarry 链连接最终 raw-IP 监听器，`--paths` 在连接时应用到该外层链路；外层口令也可用 `TSUBASA_VIA_PASSWORD`，必须不同于内层 `--password`。它要求档案只列一个服务器，不能与 `--look`、显式 fake-TCP、多服务器档案或显式 `--server` 覆盖组合；`--via-password` 必须与 `--via` 同用。不再支持的选项（如 `--l3-vpn`、`--rules`、`--hop`/`--hop-limit`、DNS 传输选项和 `--relay-ip`）由当前解析器拒绝。
 
 ### 地址、IPv6 与 MTU
 

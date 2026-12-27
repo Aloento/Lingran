@@ -28,15 +28,17 @@ internal sealed class TunCarrierSession : IAsyncDisposable
     private static readonly TimeSpan FakeTcpAttachGrace = TimeSpan.FromMilliseconds(750);
     private readonly UdpTransportClient _client;
     private readonly ObfsCodec? _ownedObfs;
+    private readonly RelayCarriedTransport? _carried;
 
     private TunCarrierSession(UdpTransportClient client, CarrierSelectionMode requested, string transport,
-        string front = "off", ObfsCodec? ownedObfs = null)
+        string front = "off", ObfsCodec? ownedObfs = null, RelayCarriedTransport? carried = null)
     {
         _client = client;
         Requested = requested;
         Transport = transport;
         Front = front;
         _ownedObfs = ownedObfs;
+        _carried = carried;
     }
 
     public UdpTransportClient Client => _client;
@@ -58,6 +60,8 @@ internal sealed class TunCarrierSession : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(prepared);
         cancellationToken.ThrowIfCancellationRequested();
         IPEndPoint endpoint = serverEndPoint ?? prepared.ServerEndPoint;
+        if (prepared.UsingVia)
+            return await ConnectViaAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false);
         if (prepared.LookName is not null)
             return await ConnectLookAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false);
         if (prepared.ObfsStyle != ObfsPrefix.Off)
@@ -93,6 +97,12 @@ internal sealed class TunCarrierSession : IAsyncDisposable
     public async Task AddAdditionalUdpPathsAsync(int totalPaths, CancellationToken cancellationToken)
     {
         if (totalPaths <= 1) return;
+        if (_carried is not null)
+        {
+            if (_carried.ActiveOuterPaths.Count < totalPaths)
+                throw new InvalidOperationException($"the carried via link opened {_carried.ActiveOuterPaths.Count} of {totalPaths} outer paths; additional paths must be requested when the session connects");
+            return;
+        }
         if (Front.StartsWith("look-", StringComparison.Ordinal))
             throw new InvalidOperationException("Look raw-IP sessions support only their look path");
         for (int i = 1; i < totalPaths; i++)
@@ -131,8 +141,39 @@ internal sealed class TunCarrierSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        try { await _client.DisposeAsync().ConfigureAwait(false); }
+        try
+        {
+            if (_carried is not null) await _carried.DisposeAsync().ConfigureAwait(false);
+            else await _client.DisposeAsync().ConfigureAwait(false);
+        }
         finally { _ownedObfs?.Dispose(); }
+    }
+
+    private static async Task<TunCarrierSession> ConnectViaAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)
+    {
+        if (prepared.ViaPsk is null) throw new InvalidOperationException("carried TUN session has no via PSK");
+        ObfsCodec? outerObfs = null;
+        RelayCarriedTransport? carried = null;
+        try
+        {
+            string front = "off";
+            if (prepared.ObfsStyle != ObfsPrefix.Off)
+            {
+                ObfsPrefixStyle style = prepared.ObfsStyle == ObfsPrefix.Tls ? ObfsPrefixStyle.TlsRecord : ObfsPrefixStyle.Random;
+                outerObfs = new ObfsCodec(prepared.ViaPsk, style);
+                front = style == ObfsPrefixStyle.TlsRecord ? "obfs-tls" : "obfs-random";
+            }
+            carried = await RelayCarriedTransport.ConnectRawIpAsync(endpoint, prepared.ViaPsk, outerObfs,
+                prepared.TransportOptions, prepared.Paths, prepared.TransportOptions.ConnectTimeout, cancellationToken).ConfigureAwait(false);
+            await carried.Inner.StartAsync(cancellationToken).ConfigureAwait(false);
+            return new TunCarrierSession(carried.Inner, CarrierSelectionMode.Udp, "udp", front, outerObfs, carried);
+        }
+        catch
+        {
+            if (carried is not null) await carried.DisposeAsync().ConfigureAwait(false);
+            outerObfs?.Dispose();
+            throw;
+        }
     }
 
     private static async Task<TunCarrierSession> ConnectLookAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)

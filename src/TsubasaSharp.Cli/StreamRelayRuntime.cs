@@ -406,16 +406,31 @@ internal static class StreamRelayRuntime
 
 
     /// <summary>Runs the latest-only UDP relay with public upstream stream targets and datagram targets.</summary>
-    public static async Task<int> RunRelayAsync(IPEndPoint listen, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, CarrierSelectionMode transport = CarrierSelectionMode.Auto, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, L3VpnGateway? vpnGateway = null, TimeSpan? postQuantumExchangeTimeout = null, Action<uint>? onSessionClosed = null, int maxPeers = DefaultMaxPeers, PeerTaskTracker? taskTracker = null, RelayDatagramServerOptions? relayDatagramOptions = null, RelayL3DatagramSessionHandler? l3DatagramHandler = null, TunnelDatagramRailOptions? l3DatagramRailOptions = null, Action? onReady = null, IPEndPoint? nextHop = null, ReadOnlyMemory<byte> upstreamPsk = default, IReadOnlyList<IPEndPoint>? carryListens = null, ReadOnlyMemory<byte> carryPsk = default)
+    public static async Task<int> RunRelayAsync(IPEndPoint listen, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, CarrierSelectionMode transport = CarrierSelectionMode.Auto, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, L3VpnGateway? vpnGateway = null, TimeSpan? postQuantumExchangeTimeout = null, Action<uint>? onSessionClosed = null, int maxPeers = DefaultMaxPeers, PeerTaskTracker? taskTracker = null, RelayDatagramServerOptions? relayDatagramOptions = null, RelayL3DatagramSessionHandler? l3DatagramHandler = null, TunnelDatagramRailOptions? l3DatagramRailOptions = null, Action? onReady = null, IPEndPoint? nextHop = null, ReadOnlyMemory<byte> upstreamPsk = default, IReadOnlyList<IPEndPoint>? carryListens = null, ReadOnlyMemory<byte> carryPsk = default, IReadOnlyList<IPEndPoint>? nextHops = null, CarrierSelectionMode? upTransport = null, int upstreamPaths = 1)
     {
+        if (nextHop is not null && nextHops is not null)
+            throw new ArgumentException("pass either nextHop or nextHops, not both", nameof(nextHops));
+        IReadOnlyList<IPEndPoint>? orderedNext = nextHops ?? (nextHop is null ? null : new[] { nextHop });
         RelayMiddleOptions? middle = null;
-        if (nextHop is not null)
+        if (orderedNext is not null)
         {
+            if (orderedNext.Count is < 1 or > EndpointSpecs.MaxClientEndpoints)
+                throw new ArgumentException($"middle next hops must contain 1..{EndpointSpecs.MaxClientEndpoints} endpoints", nameof(nextHops));
+            if (orderedNext.Any(endpoint => endpoint is null)) throw new ArgumentException("middle next hop cannot be null", nameof(nextHops));
             if (upstreamPsk.IsEmpty) upstreamPsk = psk;
             if (upstreamPsk.Length != 32) throw new ArgumentException("middle upstream PSK must be exactly 32 bytes", nameof(upstreamPsk));
-            middle = new RelayMiddleOptions(nextHop, upstreamPsk.ToArray());
+            CarrierSelectionMode onwardCarrier = upTransport ?? CarrierSelectionMode.Udp;
+            if (onwardCarrier is not (CarrierSelectionMode.Udp or CarrierSelectionMode.FakeTcp or CarrierSelectionMode.Auto))
+                throw new ArgumentOutOfRangeException(nameof(upTransport), "middle upstream carrier must be udp, fake-tcp or auto");
+            if (upstreamPaths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(upstreamPaths), "middle upstream paths must be 1..16");
+            middle = new RelayMiddleOptions(orderedNext.ToArray(), upstreamPsk.ToArray(), onwardCarrier, upstreamPaths);
         }
-        else if (!upstreamPsk.IsEmpty) throw new ArgumentException("an upstream PSK requires a middle next hop", nameof(upstreamPsk));
+        else
+        {
+            if (!upstreamPsk.IsEmpty) throw new ArgumentException("an upstream PSK requires a middle next hop", nameof(upstreamPsk));
+            if (upTransport is not null) throw new ArgumentException("an upstream transport requires a middle next hop", nameof(upTransport));
+            if (upstreamPaths != 1) throw new ArgumentException("upstream paths require a middle next hop", nameof(upstreamPaths));
+        }
         if (maxPeers < 1) throw new ArgumentOutOfRangeException(nameof(maxPeers));
         if (postQuantumExchangeTimeout is { } timeout && timeout != Timeout.InfiniteTimeSpan && timeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(postQuantumExchangeTimeout), "post-quantum exchange timeout must be positive or infinite");
@@ -471,7 +486,7 @@ internal static class StreamRelayRuntime
         try
         {
             await host.StartAsync(link.Token).ConfigureAwait(false);
-            string middleText = middle is null ? string.Empty : $" middle-next={middle.NextHop} capabilities=0x{ProtocolV2.MiddleImplementedCapabilities:x}";
+            string middleText = middle is null ? string.Empty : $" middle-next={string.Join(',', middle.NextHops)} middle-carrier={middle.UpstreamCarrier} middle-paths={middle.Paths} capabilities=0x{ProtocolV2.MiddleImplementedCapabilities:x}";
             CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers={host.CarrierSummary} carrier-mode={CarrierText(transport)} capabilities=0x{RelayTransportHost.PublicCapabilities:x}{middleText} streams=upstream udp=stream");
             onReady?.Invoke();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, link.Token).ConfigureAwait(false); }

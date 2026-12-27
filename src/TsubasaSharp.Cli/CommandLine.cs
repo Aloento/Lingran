@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null, IReadOnlyList<IPEndPoint>? NextHops = null, CarrierSelectionMode? UpTransport = null);
 
 internal static class CommandLine
 {
@@ -108,7 +108,7 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --listen HOST:PORT     Local UDP address to bind (both commands).");
-        writer.WriteLine("  --server HOST:PORT     Server UDP address (client only).");
+        writer.WriteLine("  --server HOST:PORT[,...] Server endpoint list (socks5/http/tun; 1..16 ordered failover entries, not for relay --next).");
         writer.WriteLine("  --upstream HOST:PORT   Target UDP address for decrypted datagrams (server only).");
         writer.WriteLine("  --password PW          Password; if omitted, TSUBASA_PASSWORD is used.");
         writer.WriteLine("  --profile PATH         (socks5 and http) Load a version-1 client profile; supplies server, obfs prefix, password environment variable, carrier and lookName.");
@@ -116,14 +116,16 @@ internal static class CommandLine
         writer.WriteLine("  --control              (socks5 and http) Emit newline-delimited JSON ready/stats/health/stopped events on stdout; logs stay on stderr.");
         writer.WriteLine("  --system-proxy         (socks5 mixed and http) Apply this machine's manual system proxy to the bound listener once the listener and relay session are up; restore the original settings when the session exits.");
         writer.WriteLine("  --system-proxy-data-dir DIR  With --system-proxy: directory holding the restore ledger (default: the shared app-data directory).");
-        writer.WriteLine("  --paths N              relay/socks5 clients: open N ordinary paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP; an automatic plain session's measured fake-TCP shadow carrier is additional.");
+        writer.WriteLine("  --paths N              client and relay --next: open N paths (1..16, default 1) to --server/--via or the first --next hop. Extra paths join over QUIC look, TLS look over fake-TCP, or plain/obfs UDP; relay carry sublinks remain UDP.");
         writer.WriteLine("  --hops                 (socks5 and http) Offer CapHops and ask a relay middle for measured hop reports; exit relays never offer it.");
-        writer.WriteLine("  --next HOST:PORT       (relay) Act as a middle toward this next hop, offering CapHops and forwarding streams, UDP targets and raw IP.");
+        writer.WriteLine("  --next HOST:PORT[,...] (relay) Act as a middle toward these ordered next hops (1..16), offering CapHops and forwarding streams, UDP targets and raw IP. A lost onward session tries later hops, then wraps earlier candidates; existing streams are not migrated.");
         writer.WriteLine("  --up-password PW       (relay --next) Credential for the onward session; falls back to --password if omitted.");
+        writer.WriteLine("  --up-transport MODE    (relay --next) Onward ordinary session carrier: udp, faketcp (fake-tcp accepted) or auto; default udp. CapCarry forwarding sublinks remain UDP.");
+        writer.WriteLine("  --hop DURATION         Rejected: upstream session rotation while streams survive is not implemented. This is not a hop selector; use --next/--server.");
         writer.WriteLine("  --carry-listen HOST:FIRST-LAST (relay) Also serve CapCarry chain clients on UDP ports FIRST..LAST (or a single port), with --listen kept as the ordinary exit.");
         writer.WriteLine("  --carry-password PW    (relay --carry-listen) Chain outer-hop password; differs from --password; falls back to TSUBASA_CARRY_PASSWORD.");
-        writer.WriteLine("  --via HOST:PORT        (socks5/http) Reach the final relay through an explicit CapCarry chain at this first hop; replaces --server.");
-        writer.WriteLine("  --via-password PW      (socks5/http --via) Chain outer-hop password; falls back to TSUBASA_VIA_PASSWORD. Inner password remains --password.");
+        writer.WriteLine("  --via HOST:PORT        (socks5/http/tun) Reach the final relay through an explicit CapCarry chain at this first UDP hop; replaces --server. Current boundaries: one outer endpoint, plain/obfs UDP only, no Look or CapHops.");
+        writer.WriteLine("  --via-password PW      (socks5/http/tun --via) Chain outer-hop password; falls back to TSUBASA_VIA_PASSWORD. Inner password remains --password and must differ.");
         writer.WriteLine("  --conn-window SIZE     socks5/http stream relay: shared connection receive window (default 64MiB, maximum 1GiB). SIZE accepts bytes or K/M/G/KiB/MiB/GiB; an explicit flag overrides profile tuning.");
         writer.WriteLine("  --stream-window SIZE   socks5/http stream relay: per-stream receive window (default 32MiB, maximum 1GiB). Profile tuning seeds a non-default value; a share URI cannot carry profile tuning.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
@@ -151,14 +153,18 @@ internal static class CommandLine
 
     public static void WriteRelay(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]] [--next HOST:PORT [--up-password PW]] [--carry-listen HOST:FIRST-LAST --carry-password PW]");
+        writer.WriteLine("Usage: tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]] [--next HOST:PORT[,...] [--up-password PW] [--up-transport udp|faketcp|auto] [--paths N]] [--carry-listen HOST:FIRST-LAST --carry-password PW]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
         writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
         writer.WriteLine("No private TSMS bits are advertised. Ordinary exit relays offer 0x8199 without CapCarry or CapHops. With --next this relay is");
-        writer.WriteLine("a middle: it offers CapHops (0x40) and CapCarry (0x20), opens one onward session to the next hop, forwards reliable streams, udp: streams and raw");
+        writer.WriteLine("a middle: it offers CapHops (0x40) and CapCarry (0x20), opens one onward session to --next, forwards reliable streams, udp: streams and raw");
         writer.WriteLine("IP payloads, and answers authenticated WantHops fields with its measured onward hop plus the next hop's shifted reports.");
         writer.WriteLine("It also forwards CapCarry bare channel STREAM packets and prefixed DATA payloads between its downstream and onward hops.");
+        writer.WriteLine("--next accepts 1..16 comma-separated HOST:PORT entries in order. A lost or unavailable onward session tries");
+        writer.WriteLine("later entries, then wraps to earlier candidates; existing streams are not migrated. --up-transport selects");
+        writer.WriteLine("udp (default), faketcp or auto for the ordinary onward client only; CapCarry forwarding sublinks remain UDP.");
+        writer.WriteLine("--paths N opens N paths to the selected next hop at connection time (1..16; fake-TCP auto selection may not add paths).");
         writer.WriteLine("With --carry-listen HOST:FIRST-LAST and --carry-password PW (distinct from --password; or TSUBASA_CARRY_PASSWORD) this relay");
         writer.WriteLine("keeps --listen as an ordinary exit and adds outer CapCarry listeners on the separate UDP ports FIRST..LAST. An outer");
         writer.WriteLine("session offers CapPq|CapCarry|Cap312 (0x8021); its bare channel STREAM packets or u16-channel-prefixed DATA packets each");
@@ -343,6 +349,7 @@ internal static class CommandLine
         bool systemProxy = false;
         string? systemProxyDataDirectory = null;
         int paths = 1;
+        bool pathsSpecified = false;
         int? carry = null;
         PostQuantumPolicy? postQuantum = null;
         string? look = null;
@@ -353,6 +360,8 @@ internal static class CommandLine
         string? proxyUsername = null;
         string? proxyPassphrase = null;
         IPEndPoint? nextHop = null;
+        IReadOnlyList<IPEndPoint>? nextHops = null;
+        CarrierSelectionMode? upTransport = null;
         string? upstreamPassword = null;
         bool enableHopMetrics = false;
         IPEndPoint? via = null;
@@ -416,6 +425,8 @@ internal static class CommandLine
                 case "--server" when isClient || isLocalProxy:
                     target = TakeValue();
                     break;
+                case "--server" when command == "relay":
+                    throw new CommandLineException("relay has no --server option: use --next HOST:PORT[,...] for its ordered onward relay endpoints. A local client names the relay it dials with --server.");
                 case "--upstream" when command == "server":
                     target = TakeValue();
                     break;
@@ -453,10 +464,16 @@ internal static class CommandLine
                     lookSite = ParseEndpoint(TakeValue(), "--look-site");
                     break;
                 case "--next" when command == "relay":
-                    nextHop = ParseEndpoint(TakeValue(), "--next");
+                    nextHops = ParseEndpointList(TakeValue(), "--next");
+                    nextHop = nextHops[0];
                     break;
                 case "--next":
                     throw new CommandLineException("--next is only supported by the relay command (middle mode)");
+                case "--up-transport" when command == "relay":
+                    upTransport = ParseCarrier(TakeValue(), "--up-transport");
+                    break;
+                case "--up-transport":
+                    throw new CommandLineException("--up-transport is only supported by relay --next (order of onward carriers: udp, faketcp or auto)");
                 case "--up-password" when command == "relay":
                     upstreamPassword = TakeValue();
                     break;
@@ -525,9 +542,10 @@ internal static class CommandLine
                     reorderEnabled = true;
                     reorderLateMs = ParseMilliseconds(TakeValue(), "--reorder-late", 0, 600000);
                     break;
-                case "--paths" when isTunnel || isLocalProxy:
-                    if (!isClient && !isLocalProxy) throw new CommandLineException("--paths is only supported by client transports");
+                case "--paths" when isTunnel || isLocalProxy || command == "relay":
+                    if (!isClient && !isLocalProxy && command != "relay") throw new CommandLineException("--paths is only supported by client transports and relay --next");
                     paths = ParseInteger(TakeValue(), "--paths", 1, ProtocolConstants.MaxPaths);
+                    pathsSpecified = true;
                     break;
                 case "--conn-window" when isLocalProxy:
                     connectionWindowBytes = ParseByteSize(TakeValue(), name);
@@ -540,6 +558,10 @@ internal static class CommandLine
                     break;
                 case "--hops":
                     throw new CommandLineException("--hops is only supported by socks5 and http clients (relay --next is automatically a middle)");
+                case "--hop":
+                    throw new CommandLineException("--hop (upstream session rotation duration) is not implemented: rotating a session while streams continue needs new session-handover dataplane support. --hop does not select a hop; use --next/--server for endpoint selection.");
+                case "--hop-limit":
+                    throw new CommandLineException("--hop-limit is not a current transport setting; use ordered endpoints and path measurements instead.");
                 case "--via" when isLocalProxy:
                     via = ParseEndpoint(TakeValue(), "--via");
                     break;
@@ -697,6 +719,10 @@ internal static class CommandLine
             : null;
         CarrierSelectionMode effectiveCarrier = carrier ?? profile?.Carrier ?? CarrierSelectionMode.Auto;
 
+        if (upTransport is not null && nextHops is null)
+            throw new CommandLineException("--up-transport: requires --next HOST:PORT[,...]");
+        if (command == "relay" && pathsSpecified && nextHops is null)
+            throw new CommandLineException("--paths on relay controls onward paths and requires --next HOST:PORT[,...]");
         if (upstreamPassword is not null && nextHop is null)
             throw new CommandLineException("--up-password: requires --next");
         if (via is not null)
@@ -795,7 +821,9 @@ internal static class CommandLine
             carryPassword,
             serverEndpoints,
             connectionWindowBytes,
-            streamWindowBytes);
+            streamWindowBytes,
+            nextHops,
+            upTransport);
     }
 
     private static long ParseByteSize(string text, string option)
@@ -828,10 +856,20 @@ internal static class CommandLine
     private static CarrierSelectionMode ParseCarrier(string text, string option) => text.ToLowerInvariant() switch
     {
         "udp" => CarrierSelectionMode.Udp,
-        "fake-tcp" => CarrierSelectionMode.FakeTcp,
+        "fake-tcp" or "faketcp" => CarrierSelectionMode.FakeTcp,
         "auto" => CarrierSelectionMode.Auto,
-        _ => throw new CommandLineException($"{option}: expected udp, fake-tcp or auto, got '{text}'"),
+        _ => throw new CommandLineException($"{option}: expected udp, fake-tcp (faketcp) or auto, got '{text}'"),
     };
+
+    public static IReadOnlyList<IPEndPoint> ParseEndpointList(string value, string optionName)
+    {
+        if (!EndpointSpecs.TryParseClientEndpoints(value, out EndpointSpec[] specs, out string error))
+            throw new CommandLineException(optionName + ": " + error);
+        var endpoints = new IPEndPoint[specs.Length];
+        for (int i = 0; i < specs.Length; i++)
+            endpoints[i] = ParseEndpoint(specs[i].ToString(), optionName);
+        return endpoints;
+    }
 
     public static IPEndPoint ParseEndpoint(string value, string optionName, bool allowPortZero = false)
     {

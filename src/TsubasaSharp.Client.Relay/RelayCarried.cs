@@ -29,7 +29,10 @@ internal sealed class RelayCarriedLink : IAsyncDisposable
     private RelayCarriedLink(UdpTransportClient transport) => _transport = transport;
 
     public event Action<CarriedChannelPacket>? ChannelReceived;
-    internal event Action<Exception?>? Closed;
+    /// <summary>Raised once when the outer transport ends or its last active path closes.</summary>
+    public event Action<Exception?>? Closed;
+    /// <summary>True while the outer transport is established and has not completed.</summary>
+    public bool IsAlive => Volatile.Read(ref _disposed) == 0 && _transport.IsEstablished && !_transport.Completion.IsCompleted;
     public uint SessionId => _transport.SessionId;
     public ulong NegotiatedCapabilities => _transport.NegotiatedCapabilities;
     public bool SupportsCapCarry => _transport.SupportsCapCarry;
@@ -278,8 +281,8 @@ public sealed class CarriedChannelCarrier : ITransportDatagramCarrier
     }
 }
 
-/// <summary>Client side carried transport: an inner public stream session rides in channel 1 of an explicit CapCarry outer hop.</summary>
-internal sealed class RelayCarriedTransport : IAsyncDisposable
+/// <summary>Client side carried transport: an inner public session rides in channel 1 of an explicit CapCarry outer hop.</summary>
+public sealed class RelayCarriedTransport : IAsyncDisposable
 {
     public const int InnerMaxWireDatagram = 1378;
     private readonly RelayCarriedLink _link;
@@ -296,6 +299,8 @@ internal sealed class RelayCarriedTransport : IAsyncDisposable
 
     public UdpTransportClient Inner => _inner;
     public ulong OuterNegotiatedCapabilities => _link.NegotiatedCapabilities;
+    /// <summary>Active outer channel paths; a raw-IP tunnel passes its --paths count here at connection time.</summary>
+    public IReadOnlyList<byte> ActiveOuterPaths => _link.ActivePaths;
 
     public static async Task<RelayCarriedTransport> ConnectAsync(IPEndPoint via, ReadOnlyMemory<byte> viaPsk, ReadOnlyMemory<byte> innerPsk,
         ObfsCodec? outerObfs, RelayStreamClientOptions options, CancellationToken ct)
@@ -308,21 +313,11 @@ internal sealed class RelayCarriedTransport : IAsyncDisposable
             throw new NotSupportedException("CapHops reports are not wired on the outer hop of a carried session.");
         if (via.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("via endpoint must be IPv4 or IPv6", nameof(via));
-        RelayCarriedLink link = await RelayCarriedLink.ConnectAsync(via, viaPsk, outerObfs, options.TimeProvider,
-            options.HandshakeTimeout, options.Carrier, options.Paths, ct).ConfigureAwait(false);
-        CarriedChannelCarrier? carrier = null;
+        (RelayCarriedLink link, CarriedChannelCarrier carrier) = await ConnectChannelAsync(via, viaPsk, outerObfs,
+            options.TimeProvider, options.HandshakeTimeout, options.Carrier, options.Paths, ct).ConfigureAwait(false);
         UdpTransportClient? inner = null;
         try
         {
-            if (!link.SupportsCapCarry)
-                throw new InvalidOperationException("the first relay did not negotiate CapCarry on the outer session; a carried session cannot start");
-            carrier = new CarriedChannelCarrier("carried-channel-1", 1,
-                (wire, token) => link.SendNextPathAsync(1, wire, token));
-            link.ChannelReceived += packet =>
-            {
-                if (packet.Channel == 1) carrier.Inject(packet.Payload, packet.PathId);
-            };
-            link.Closed += error => carrier.Close(error);
             TimeSpan timeout = options.HandshakeTimeout == Timeout.InfiniteTimeSpan ? TimeSpan.FromDays(45) : options.HandshakeTimeout;
             var innerOptions = new TransportOptions
             {
@@ -344,6 +339,74 @@ internal sealed class RelayCarriedTransport : IAsyncDisposable
         catch
         {
             if (inner is not null) await inner.DisposeAsync().ConfigureAwait(false);
+            await carrier.DisposeAsync().ConfigureAwait(false);
+            await link.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Opens a channel-1 carrier for a raw-IP TransportOptions configuration. The caller owns StartAsync
+    /// and must dispose the returned owner. Wire sizing is bounded to the carried channel's 1378-byte
+    /// inner datagram ceiling; all other supplied transport policy (prefixes, FEC, reorder, queue) is kept.
+    /// </summary>
+    public static async Task<RelayCarriedTransport> ConnectRawIpAsync(IPEndPoint via, ReadOnlyMemory<byte> viaPsk, ObfsCodec? outerObfs,
+        TransportOptions innerOptions, int paths, TimeSpan handshakeTimeout, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(via);
+        ArgumentNullException.ThrowIfNull(innerOptions);
+        if (viaPsk.Length != 32) throw new ArgumentException("via PSK must be exactly 32 bytes", nameof(viaPsk));
+        if (innerOptions.Psk.Length != 32) throw new ArgumentException("inner PSK must be exactly 32 bytes", nameof(innerOptions));
+        if (paths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(paths), "Paths must be between 1 and 16.");
+        if (handshakeTimeout != Timeout.InfiniteTimeSpan && handshakeTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(handshakeTimeout));
+        if (innerOptions.PathMtuWindowHigh is { } high && high >= InnerMaxWireDatagram)
+            throw new ArgumentException($"a raw-IP carried via session needs its PMTU window ceiling below {InnerMaxWireDatagram}; choose a lower wire window or clear it", nameof(innerOptions));
+        TransportOptions bounded = innerOptions with
+        {
+            MaxWireDatagram = Math.Min(innerOptions.MaxWireDatagram, InnerMaxWireDatagram),
+            InnerMtu = Math.Min(innerOptions.InnerMtu, 1300),
+        };
+        (RelayCarriedLink link, CarriedChannelCarrier carrier) = await ConnectChannelAsync(via, viaPsk, outerObfs,
+            TimeProvider.System, handshakeTimeout, CarrierSelectionMode.Udp, paths, ct).ConfigureAwait(false);
+        UdpTransportClient? inner = null;
+        try
+        {
+            inner = new UdpTransportClient(carrier, via, bounded, TransportCarrierKind.Other);
+            return new RelayCarriedTransport(link, carrier, inner);
+        }
+        catch
+        {
+            if (inner is not null) await inner.DisposeAsync().ConfigureAwait(false);
+            await carrier.DisposeAsync().ConfigureAwait(false);
+            await link.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task<(RelayCarriedLink Link, CarriedChannelCarrier Carrier)> ConnectChannelAsync(IPEndPoint via,
+        ReadOnlyMemory<byte> viaPsk, ObfsCodec? outerObfs, TimeProvider timeProvider, TimeSpan handshakeTimeout,
+        CarrierSelectionMode carrierMode, int paths, CancellationToken ct)
+    {
+        RelayCarriedLink link = await RelayCarriedLink.ConnectAsync(via, viaPsk, outerObfs, timeProvider,
+            handshakeTimeout, carrierMode, paths, ct).ConfigureAwait(false);
+        CarriedChannelCarrier? carrier = null;
+        try
+        {
+            if (!link.SupportsCapCarry)
+                throw new InvalidOperationException("the first relay did not negotiate CapCarry on the outer session; a carried session cannot start");
+            carrier = new CarriedChannelCarrier("carried-channel-1", 1,
+                (wire, token) => link.SendNextPathAsync(1, wire, token));
+            CarriedChannelCarrier owned = carrier;
+            link.ChannelReceived += packet =>
+            {
+                if (packet.Channel == 1) owned.Inject(packet.Payload, packet.PathId);
+            };
+            link.Closed += error => owned.Close(error);
+            return (link, owned);
+        }
+        catch
+        {
             if (carrier is not null) await carrier.DisposeAsync().ConfigureAwait(false);
             await link.DisposeAsync().ConfigureAwait(false);
             throw;

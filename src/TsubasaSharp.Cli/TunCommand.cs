@@ -63,7 +63,9 @@ internal sealed record TunCliOptions(
     int ReconnectMaxDelayMs = 30000,
     int ReconnectAttempts = 0,
     int ReconnectTimeoutMs = 30000,
-    int ReconnectHealthMs = 2000);
+    int ReconnectHealthMs = 2000,
+    IPEndPoint? Via = null,
+    string? ViaPassword = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed record TunPreparedOptions : IDisposable
@@ -80,10 +82,14 @@ internal sealed record TunPreparedOptions : IDisposable
     public int Paths { get; init; } = 1;
     public ObfsPrefix ObfsStyle { get; init; } = ObfsPrefix.Off;
     public string? LookName { get; init; }
+    /// <summary>Outer relay PSK when --via is used. ServerEndPoints then contains the ordered via endpoints, not the final server.</summary>
+    public byte[]? ViaPsk { get; init; }
+    public bool UsingVia => ViaPsk is not null;
 
     public void Dispose()
     {
         if (TransportOptions.Psk is { } psk) CryptographicOperations.ZeroMemory(psk);
+        if (ViaPsk is { } viaPsk) CryptographicOperations.ZeroMemory(viaPsk);
     }
 }
 
@@ -118,6 +124,7 @@ internal static class TunCommand
         writer.WriteLine("           [--server HOST:PORT[,HOST:PORT...]]");
         writer.WriteLine("           [--reconnect on|off] [--reconnect-initial-delay-ms N] [--reconnect-max-delay-ms N]");
         writer.WriteLine("           [--reconnect-attempts N] [--reconnect-timeout-ms N] [--reconnect-health-ms N]");
+        writer.WriteLine("           [--via HOST:PORT --via-password PW]");
         writer.WriteLine("");
         writer.WriteLine("tun recover restores a pending TUN recovery journal without opening a device or transport,");
         writer.WriteLine("holding the same exclusive lock and idempotent platform restore used at host startup.");
@@ -138,6 +145,12 @@ internal static class TunCommand
         writer.WriteLine("variable or --password and is derived into the transport PSK with Argon2id. Profile FEC/HARQ/");
         writer.WriteLine("reorder values configure the latest transport; FEC repair counts above 64 are rejected. Every");
         writer.WriteLine("session uses hybrid post-quantum key establishment; there is no policy switch to disable it.");
+        writer.WriteLine("--via HOST:PORT --via-password PW replaces --server and instead joins the final raw-IP relay through an");
+        writer.WriteLine("explicit CapCarry chain at this one outer relay (plain or obfuscated UDP). The outer password also");
+        writer.WriteLine("comes from TSUBASA_VIA_PASSWORD and must differ from the inner --password; the profile must name one");
+        writer.WriteLine("server. Via cannot combine with Look, explicit fake-TCP or a multi-server profile, and uses a single");
+        writer.WriteLine("carried outer link with --paths applied when it connects. CapHops reports and session rotation are not");
+        writer.WriteLine("available on carried raw-IP sessions. --hop DURATION is rejected: session rotation with continuing streams is not implemented.");
         writer.WriteLine("--transport selects the latest carrier policy (default: the profile carrier). udp uses only UDP.");
         writer.WriteLine("faketcp uses only the raw-TCP-shaped fake-TCP carrier and requires Linux raw sockets with RST");
         writer.WriteLine("suppression (CAP_NET_RAW/CAP_NET_ADMIN) or Windows x64 WinDivert as Administrator. auto prefers UDP");
@@ -605,12 +618,27 @@ internal static class TunCommand
             throw new CommandLineException($"profile '{profile.Name}': fecRepairs {profile.FecRepairs} exceeds the latest transport maximum of 64. No tunnel was started.");
         if (profile.FecGeneration is < 1 or > 256)
             throw new CommandLineException($"profile '{profile.Name}': fecGeneration must be in 1..256 for the latest transport. No tunnel was started.");
+        if (parsed.Via is not null && parsed.ServerList is not null)
+            throw new CommandLineException("--via replaces --server and cannot be combined with it. No tunnel was started.");
+        if (parsed.Via is null && parsed.ViaPassword is not null)
+            throw new CommandLineException("--via-password requires --via HOST:PORT. No tunnel was started.");
+        if (parsed.Via is not null && profile.GetServerEndpoints().Count > 1)
+            throw new CommandLineException("--via replaces --server and cannot be combined with a multi-server profile; pass --server HOST:PORT as the one carried endpoint or use a single-server profile. No tunnel was started.");
         ObfsPrefix obfsStyle = parsed.ObfsStyle
             ?? (parsed.ObfsEnabled == true && profile.ObfsPrefix == ObfsPrefix.Off ? ObfsPrefix.Random : profile.ObfsPrefix);
         string? lookName = parsed.LookName ?? profile.LookName;
         if (lookName is not null && obfsStyle != ObfsPrefix.Off)
             throw new CommandLineException("Look cannot be combined with obfuscation: set --obfs-prefix none or use a profile whose obfsPrefix is off. No tunnel was started.");
         CarrierSelectionMode effectiveTransport = parsed.Transport ?? profile.Carrier;
+        if (parsed.Via is not null)
+        {
+            if (lookName is not null)
+                throw new CommandLineException("--via cannot be combined with Look: existing carried outer hops support plain or obfuscated UDP only. No tunnel was started.");
+            if (effectiveTransport == CarrierSelectionMode.FakeTcp)
+                throw new CommandLineException("--via cannot use fake-TCP on its outer hop: existing carried hops support plain or obfuscated UDP only; use --transport udp or auto. No tunnel was started.");
+            // Existing carried hops are UDP-based; Auto uses their plain UDP outer path.
+            effectiveTransport = CarrierSelectionMode.Udp;
+        }
         if (lookName is not null && effectiveTransport == CarrierSelectionMode.Auto)
         {
             effectiveTransport = CarrierSelectionMode.Udp;
@@ -705,7 +733,11 @@ internal static class TunCommand
             throw new CommandLineException($"missing password: environment variable {profile.PasswordEnvironmentVariable} named by profile '{profile.Name}' is not set or empty (or pass --password PW)");
 
         EndpointSpec[] serverSpecs;
-        if (parsed.ServerList is not null)
+        if (parsed.Via is not null)
+        {
+            serverSpecs = new[] { new EndpointSpec(parsed.Via.Address.ToString(), parsed.Via.Port) };
+        }
+        else if (parsed.ServerList is not null)
         {
             if (!EndpointSpecs.TryParseClientEndpoints(parsed.ServerList, out serverSpecs, out string serverError))
                 throw new CommandLineException("--server: " + serverError);
@@ -735,9 +767,20 @@ internal static class TunCommand
         if (v4Gateway is null || v6Gateway is null)
             throw new CommandLineException("--address/--ipv6-address: the configured prefix has no usable gateway peer address.");
 
+        string? viaCredential = null;
+        if (parsed.Via is not null)
+        {
+            viaCredential = parsed.ViaPassword ?? environment("TSUBASA_VIA_PASSWORD");
+            if (string.IsNullOrEmpty(viaCredential))
+                throw new CommandLineException("--via requires --via-password PW or TSUBASA_VIA_PASSWORD. No tunnel was started.");
+            if (string.Equals(viaCredential, credential, StringComparison.Ordinal))
+                throw new CommandLineException("--via-password must differ from the inner session password. No tunnel was started.");
+        }
         byte[] psk = PasswordKeyDerivation.DerivePsk(credential!);
+        byte[]? viaPsk = null;
         try
         {
+            if (viaCredential is not null) viaPsk = PasswordKeyDerivation.DerivePsk(viaCredential);
             var innerPrefixes = new List<InnerPrefix> { new(tunnelAddress, 32) };
             if (parsed.Ipv6Policy != TunnelIpv6Policy.Off) innerPrefixes.Add(new InnerPrefix(ipv6Address, 128));
             var transportOptions = new TransportOptions
@@ -820,10 +863,12 @@ internal static class TunCommand
                 Paths = parsed.Paths,
                 ObfsStyle = obfsStyle,
                 LookName = lookName,
+                ViaPsk = viaPsk,
             };
         }
         catch
         {
+            if (viaPsk is not null) CryptographicOperations.ZeroMemory(viaPsk);
             CryptographicOperations.ZeroMemory(psk);
             throw;
         }
@@ -927,6 +972,8 @@ internal static class TunCommand
         List<TunnelCidr>? routes = null;
         bool reconnectEnabled = true;
         int reconnectInitialDelayMs = 1000, reconnectMaxDelayMs = 30000, reconnectAttempts = 0, reconnectTimeoutMs = 30000, reconnectHealthMs = 2000;
+        IPEndPoint? via = null;
+        string? viaPassword = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -980,6 +1027,12 @@ internal static class TunCommand
                     break;
                 case "--server":
                     serverList = TakeValue();
+                    break;
+                case "--via":
+                    via = CommandLine.ParseEndpoint(TakeValue(), "--via");
+                    break;
+                case "--via-password":
+                    viaPassword = TakeValue();
                     break;
                 case "--interface":
                     interfaceName = TakeValue();
@@ -1078,8 +1131,9 @@ internal static class TunCommand
                     idleTimeoutMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
                     break;
                 case "--hop-limit":
+                    throw new CommandLineException("--hop-limit is not supported: it is not a current TransportOptions setting. Use --server/--via endpoint lists for failover. No tunnel was started.");
                 case "--hop":
-                    throw new CommandLineException($"{name} is not supported: the current latest TransportOptions has no hop-limit setting. No tunnel was started.");
+                    throw new CommandLineException("--hop (upstream session rotation duration) is not implemented: rotating a session while streams continue needs new session-handover dataplane support. --hop does not select a hop; use --server or --via for endpoint selection. No tunnel was started.");
                 case "--journal":
                     journalPath = TakeValue();
                     break;
@@ -1199,7 +1253,7 @@ internal static class TunCommand
             connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName,
             congestionControl, serverList, fecMinRepairs, fecResidualTarget, pathMtuCalibration, pathMtuDiscovery,
             sizingPolicy, maxWireDatagram, pathMtuWindow, routes, reconnectEnabled, reconnectInitialDelayMs,
-            reconnectMaxDelayMs, reconnectAttempts, reconnectTimeoutMs, reconnectHealthMs);
+            reconnectMaxDelayMs, reconnectAttempts, reconnectTimeoutMs, reconnectHealthMs, via, viaPassword);
     }
 
     /// <summary>

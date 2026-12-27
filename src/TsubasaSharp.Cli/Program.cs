@@ -355,7 +355,7 @@ internal static class Program
                 if (options.NextHop is not null)
                 {
                     upstreamPsk = options.UpstreamPassword is null ? psk : PasswordKeyDerivation.DerivePsk(options.UpstreamPassword);
-                    return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, nextHop: options.NextHop, upstreamPsk: upstreamPsk);
+                    return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, nextHops: options.NextHops ?? new[] { options.NextHop }, upstreamPsk: upstreamPsk, upTransport: options.UpTransport, upstreamPaths: options.Paths);
                 }
                 return await StreamRelayRuntime.RunRelayAsync(options.Listen, psk, cts.Token, obfs, options.Carrier, options.PostQuantum, options.LookSite, options.LookShape, carryListens: options.CarryListens, carryPsk: carryPsk ?? default);
             }
