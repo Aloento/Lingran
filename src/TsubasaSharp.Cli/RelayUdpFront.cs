@@ -68,7 +68,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             return shaper is not null && shaper.TryUnwrap(datagram, out inner) && inner.Length != 0;
         }
 
-        public void Deliver(byte[] inner)
+        public void Deliver(ReadOnlyMemory<byte> inner)
         {
             if (Volatile.Read(ref _closed) != 0) return;
             DatagramReceived?.Invoke(inner);
@@ -293,10 +293,13 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 break;
             }
             if (received <= 0 || remote is not IPEndPoint ipRemote) continue;
-            byte[] datagram = buffer.AsSpan(0, received).ToArray();
             try
             {
-                HandleDatagram(ipRemote, datagram, ct);
+                if (!TryDeliverPlainDatagram(ipRemote, buffer.AsMemory(0, received)))
+                {
+                    byte[] datagram = buffer.AsSpan(0, received).ToArray();
+                    HandleDatagram(ipRemote, datagram, ct);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
@@ -304,6 +307,24 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 if (!ct.IsCancellationRequested) CliLog.Error("relay", $"udp ingress datagram from {ipRemote} failed: {ex.Message}");
             }
         }
+    }
+
+    /// <summary>
+    /// Delivers an established plain-wire session datagram straight from the receive buffer.
+    /// The carrier's synchronous handler copies what it keeps (plaintext, session payloads and
+    /// FEC sources), so the steady plain path needs no wrapper array of its own. Handshakes,
+    /// look traffic, obfuscated wires and unknown peers still take the classifying path below.
+    /// </summary>
+    private bool TryDeliverPlainDatagram(IPEndPoint remote, ReadOnlyMemory<byte> wire)
+    {
+        InboundCarrier? carrier;
+        lock (_gate) _carriers.TryGetValue(remote, out carrier);
+        if (carrier is null || carrier.IsLookData || carrier.Mode != InboundCarrier.ModePlain) return false;
+        ReadOnlySpan<byte> span = wire.Span;
+        if (span.Length < 4 || BinaryPrimitives.ReadUInt32BigEndian(span) == 0) return false;
+        if (!IsLatestWire(span)) return false;
+        carrier.Deliver(wire);
+        return true;
     }
 
     private void HandleDatagram(IPEndPoint remote, byte[] datagram, CancellationToken ct)
