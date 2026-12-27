@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+// originResponseHeaderTimeout bounds waiting for the fixed origin to start a response.
+// It is a variable so integration tests can lower it; production keeps 10s.
+var originResponseHeaderTimeout = 10 * time.Second
+
 // bodyLimitKey carries a per-request flag from serveProxy to the proxy
 // transport ErrorHandler. The outbound request keeps the inbound context.
 type bodyLimitKey struct{}
@@ -58,7 +62,7 @@ func buildProxy(cfg Config, origin *url.URL, logger *slog.Logger) *httputil.Reve
 		MaxIdleConns:           64,
 		MaxIdleConnsPerHost:    32,
 		IdleConnTimeout:        30 * time.Second,
-		ResponseHeaderTimeout:  10 * time.Second,
+		ResponseHeaderTimeout:  originResponseHeaderTimeout,
 		MaxResponseHeaderBytes: 32 << 10,
 		DisableCompression:     true,
 		ExpectContinueTimeout:  time.Second,
