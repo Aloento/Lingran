@@ -197,7 +197,7 @@ internal sealed class DomainConditionSet
     }
 
     /// <summary>Domain is already canonical. Matches exact, suffix at label boundaries, keyword, regex.</summary>
-    public bool Matches(string domain)
+    public bool Matches(string domain, ref bool regexTimedOut)
     {
         if (_exact.Contains(domain))
         {
@@ -230,9 +230,13 @@ internal sealed class DomainConditionSet
 
         foreach (Regex regex in _regexes)
         {
-            if (regex.IsMatch(domain))
+            try
             {
-                return true;
+                if (regex.IsMatch(domain)) return true;
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                regexTimedOut = true;
             }
         }
 
@@ -499,7 +503,7 @@ internal static class RegexFactory
         budget.ReserveMemory(512UL + (ulong)pattern.Length * 32UL, "compiled regex estimate");
         try
         {
-            return new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+            return new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, limits.RegexMatchTimeout);
         }
         catch (NotSupportedException ex)
         {

@@ -19,6 +19,7 @@ public sealed record RuleSetLimits
     public const int HardMaxRegexLength = 64 * 1024;
     public const int HardMaxDecompressionRatio = 10_000;
     public const int HardMaxAccountedMemoryBytes = 1024 * 1024 * 1024;
+    public static readonly TimeSpan HardMaxRegexMatchTimeout = TimeSpan.FromSeconds(30);
     public const int HardMaxAdGuardWildcardPatterns = 65_536;
     public const int HardMaxAdGuardWildcardCharacters = 1_000_000;
     public static readonly TimeSpan HardMaxElapsed = TimeSpan.FromSeconds(120);
@@ -45,6 +46,12 @@ public sealed record RuleSetLimits
     /// are implementation-dependent. Decoding stops before adding more charged allocations.
     /// </summary>
     public int MaxAccountedMemoryBytes { get; init; } = 128 * 1024 * 1024;
+    /// <summary>
+    /// Per-regex evaluation timeout. A timed-out predicate is reported as Skipped (unknown),
+    /// never as a silent false match. NonBacktracking already gives linear-time evaluation;
+    /// this is a hard wall-clock guard for very large caller-supplied strings.
+    /// </summary>
+    public TimeSpan RegexMatchTimeout { get; init; } = TimeSpan.FromSeconds(2);
     /// <summary>Maximum wildcard-bearing AdGuard keys; wildcard matching is linear per key per domain.</summary>
     public int MaxAdGuardWildcardPatterns { get; init; } = 1_024;
     /// <summary>Maximum total UTF-16 code units in wildcard-bearing AdGuard keys (repeated stars count once).</summary>
@@ -75,6 +82,10 @@ public sealed record RuleSetLimits
         Check(MaxAccountedMemoryBytes, nameof(MaxAccountedMemoryBytes), HardMaxAccountedMemoryBytes);
         Check(MaxAdGuardWildcardPatterns, nameof(MaxAdGuardWildcardPatterns), HardMaxAdGuardWildcardPatterns);
         Check(MaxAdGuardWildcardCharacters, nameof(MaxAdGuardWildcardCharacters), HardMaxAdGuardWildcardCharacters);
+        if (RegexMatchTimeout <= TimeSpan.Zero || RegexMatchTimeout > HardMaxRegexMatchTimeout)
+        {
+            throw new ArgumentOutOfRangeException(nameof(RegexMatchTimeout), "Must be positive and within the hard cap.");
+        }
         if (MaxElapsed <= TimeSpan.Zero || MaxElapsed > HardMaxElapsed)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxElapsed), "Must be positive and within the hard cap.");

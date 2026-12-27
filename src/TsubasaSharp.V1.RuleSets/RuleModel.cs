@@ -204,13 +204,29 @@ internal sealed class DefaultRuleNode : RuleNode
         if (ProcessPathRegexes != null)
         {
             if (facts.ProcessPath == null) unknown = true;
-            else if (!MatchesAny(ProcessPathRegexes, facts.ProcessPath)) return ApplyInvert(MatchOutcome.NotMatched);
+            else
+            {
+                bool timedOut = false;
+                if (!MatchesAny(ProcessPathRegexes, facts.ProcessPath, ref timedOut))
+                {
+                    if (timedOut) unknown = true;
+                    else return ApplyInvert(MatchOutcome.NotMatched);
+                }
+            }
         }
 
         if (PackageNameRegexes != null)
         {
             if (facts.PackageName == null) unknown = true;
-            else if (!MatchesAny(PackageNameRegexes, facts.PackageName)) return ApplyInvert(MatchOutcome.NotMatched);
+            else
+            {
+                bool timedOut = false;
+                if (!MatchesAny(PackageNameRegexes, facts.PackageName, ref timedOut))
+                {
+                    if (timedOut) unknown = true;
+                    else return ApplyInvert(MatchOutcome.NotMatched);
+                }
+            }
         }
 
         if (NetworkTypes != null)
@@ -276,10 +292,13 @@ internal sealed class DefaultRuleNode : RuleNode
         {
             if (facts.Domain != null && DomainText.TryNormalize(facts.Domain, out string domain))
             {
-                if ((Domains != null && Domains.Matches(domain)) || (AdGuard != null && AdGuard.Matches(domain)))
+                bool regexTimedOut = false;
+                if ((Domains != null && Domains.Matches(domain, ref regexTimedOut)) || (AdGuard != null && AdGuard.Matches(domain)))
                 {
                     return MatchOutcome.Matched;
                 }
+
+                if (regexTimedOut) unknown = true;
             }
             else
             {
@@ -315,11 +334,18 @@ internal sealed class DefaultRuleNode : RuleNode
         return ports.Contains(port) ? MatchOutcome.Matched : MatchOutcome.NotMatched;
     }
 
-    private static bool MatchesAny(Regex[] regexes, string value)
+    private static bool MatchesAny(Regex[] regexes, string value, ref bool timedOut)
     {
         foreach (Regex regex in regexes)
         {
-            if (regex.IsMatch(value)) return true;
+            try
+            {
+                if (regex.IsMatch(value)) return true;
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                timedOut = true;
+            }
         }
 
         return false;
