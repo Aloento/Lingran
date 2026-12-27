@@ -164,6 +164,7 @@ internal sealed class LatestSession : IDisposable
     private bool _restExpired;
     private bool _disposed;
     private readonly bool _adoptedEstablished;
+    private readonly bool _supportsCapHops;
     private string? _faultReason;
 
     public LatestSession(byte[] psk, bool isClient, uint sessionId, byte[] ephC, byte[] ephS, byte[] x25519SharedSecret,
@@ -185,6 +186,13 @@ internal sealed class LatestSession : IDisposable
             if (negotiatedSession.NegotiatedCapabilities != shared) throw new ArgumentException("negotiated capabilities do not match", nameof(peerCapabilities));
         }
         NegotiatedCapabilities = shared;
+        // CapHops is responder-announced upstream, not a symmetric intersection: the
+        // initiator asks whenever it sees the responder's bit, even though its own
+        // initiator capabilities omit CapHops. Keep NegotiatedCapabilities as the wire
+        // intersection, while availability answers the role-specific question.
+        _supportsCapHops = isClient
+            ? (peerCapabilities & LatestCapabilities.CapHops) != 0
+            : (localCapabilities & LatestCapabilities.CapHops) != 0;
         _options = options;
         _credentialAllowedPrefixes = credentialAllowedPrefixes;
         _addressReserved = addressReserved;
@@ -237,7 +245,8 @@ internal sealed class LatestSession : IDisposable
     public bool SupportsStreamDatagrams => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.CapDatagram) != 0;
     public bool SupportsCap310 => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.Cap310) == LatestCapabilities.Cap310;
     public bool SupportsCapCarry => (NegotiatedCapabilities & LatestCapabilities.CapCarry) != 0;
-    public bool SupportsCapHops => (NegotiatedCapabilities & LatestCapabilities.CapHops) != 0;
+    /// <summary>Whether raw WantHops/Hops fields may be sent and received: a responder announces CapHops, and an initiator may ask a responder that announced it without announcing it itself.</summary>
+    public bool SupportsCapHops => _supportsCapHops;
     public bool IsClient => _isClient;
     public bool IsEstablished => _adoptedEstablished || _pq.Done;
     public bool IsClosed => _closed;
@@ -569,7 +578,7 @@ internal sealed class LatestSession : IDisposable
         try
         {
             EnsureEstablishedForSend();
-            if (!SupportsCapHops) throw new NotSupportedException("CapHops was not negotiated by both endpoints");
+            if (!SupportsCapHops) throw new NotSupportedException("CapHops is unavailable: it is announced by a relay responder and accepted from that responder");
             EnsureActivePath(path);
             byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fieldBytes);
             ulong number = _layer.NextSendNumber(1, path);

@@ -85,7 +85,7 @@ public sealed record TransportOptions
     public bool StreamDatagramEnabled { get; init; }
     /// <summary>With CapStream, also offers latest Cap310 (both bits). Disabled until the stream layer verifies that protocol.</summary>
     public bool StreamCap310Enabled { get; init; }
-    /// <summary>Advertise and accept latest CapHops. The caller owns relay health state; Transport only carries authenticated WantHops/Hops fields.</summary>
+    /// <summary>Advertise responder latest CapHops on the server and accept raw WantHops/Hops fields on a session with it. Upstream initiators need not announce CapHops to ask a responder that did. The caller owns relay health state; Transport only carries authenticated fields.</summary>
     public bool CapHopsEnabled { get; init; }
     /// <summary>Advertise and accept latest CapCarry. The caller owns carried-session lifecycle; Transport only carries raw classed STREAM packets.</summary>
     public bool CapCarryEnabled { get; init; }

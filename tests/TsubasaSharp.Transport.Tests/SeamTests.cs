@@ -175,4 +175,82 @@ public sealed class SeamTests
         Assert.Equal(raw, (await TestSupport.WithTimeout(echoed.Task)).Payload);
         Assert.False(carrySeen);
     }
+
+    [Fact]
+    public async Task ResponderAnnouncedCapHops_AllowsDefaultInitiatorToAskWithoutSharingTheBit()
+    {
+        byte[] hopReply = new byte[13];
+        for (int i = 0; i < hopReply.Length; i++) hopReply[i] = (byte)(0x40 + i);
+        await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0),
+            new TransportOptions
+            {
+                Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5),
+                CapHopsEnabled = true,
+            });
+        var serverFields = new ConcurrentQueue<ServerFields>();
+        var serverRaw = new ConcurrentQueue<ServerDatagram>();
+        server.FieldsReceived += message =>
+        {
+            serverFields.Enqueue(message);
+            if (message.Fields.Any(f => f.Tag == 0x03))
+            {
+                try { _ = server.SendFieldsAsync(message.SessionId, new[] { new TransportField(0x04, hopReply) }, message.PathId); }
+                catch { }
+            }
+        };
+        server.DatagramReceived += d =>
+        {
+            serverRaw.Enqueue(d);
+            try { _ = server.SendAsync(d.SessionId, d.Datagram.Payload); }
+            catch { }
+        };
+        await server.StartAsync();
+
+        // This initiator offers only the baseline: it does not announce CapHops.
+        var options = new TransportOptions
+        {
+            Psk = TestSupport.Psk, InnerPrefixes = new[] { new InnerPrefix(IPAddress.Parse("10.9.0.2"), 32) },
+            ReorderHold = TimeSpan.FromMilliseconds(5), ConnectTimeout = TimeSpan.FromSeconds(10),
+        };
+        await using var client = new UdpTransportClient(server.LocalEndPoint, options);
+        var clientFields = new ConcurrentQueue<TransportFields>();
+        var clientRaw = new ConcurrentQueue<RawIpDatagram>();
+        client.FieldsReceived += message => clientFields.Enqueue(message);
+        client.DatagramReceived += d => clientRaw.Enqueue(d);
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await client.StartAsync(cts.Token);
+
+        Assert.Equal(LatestCapabilities.Offered, client.NegotiatedCapabilities);
+        Assert.Equal(LatestCapabilities.Offered, server.GetNegotiatedCapabilities(client.SessionId));
+        Assert.True(server.SupportsCapHops(client.SessionId));
+        Assert.True(client.SupportsCapHops);
+        Assert.False(client.SupportsCapCarry);
+        Assert.False(server.SupportsCapCarry(client.SessionId));
+
+        // The initiator can ask because the responder announced CapHops, despite the
+        // intersection above not containing the bit. The responder can answer it.
+        await client.SendFieldsAsync(new[] { new TransportField(0x03, Array.Empty<byte>()) });
+        await TestSupport.WaitUntilAsync(() => clientFields.Count > 0 && serverFields.Count > 0, TimeSpan.FromSeconds(10), "responder-announced CapHops fields");
+        Assert.True(serverFields.TryDequeue(out ServerFields? gotQuestion));
+        Assert.Equal(client.SessionId, gotQuestion!.SessionId);
+        Assert.Equal((byte)0x03, Assert.Single(gotQuestion.Fields).Tag);
+        Assert.Empty(gotQuestion.Fields[0].Value);
+        Assert.True(clientFields.TryDequeue(out TransportFields? gotReply));
+        Assert.Equal((byte)0, gotReply!.PathId);
+        Assert.Equal((byte)0x04, Assert.Single(gotReply.Fields).Tag);
+        Assert.Equal(hopReply, gotReply.Fields[0].Value);
+
+        // An initiator that omitted CapHops may still deliver Hops to the responder.
+        byte[] initiatorHops = { 0, 0, 0, 7, 0, 0, 0x2A, 1 };
+        await client.SendFieldsAsync(new[] { new TransportField(0x04, initiatorHops) });
+        await TestSupport.WaitUntilAsync(() => serverFields.Count > 0, TimeSpan.FromSeconds(10), "initiator Hops delivered to responder");
+        Assert.True(serverFields.TryDequeue(out ServerFields? gotIncomingHop));
+        Assert.Equal((byte)0x04, Assert.Single(gotIncomingHop!.Fields).Tag);
+        Assert.Equal(initiatorHops, gotIncomingHop.Fields[0].Value);
+
+        byte[] raw = TestSupport.V4("10.9.0.2", "198.51.100.10", 72);
+        await client.SendAsync(raw);
+        await TestSupport.WaitUntilAsync(() => clientRaw.Count > 0, TimeSpan.FromSeconds(10), "raw-IP echo beside responder CapHops");
+        Assert.Equal(raw, Assert.Single(clientRaw).Payload);
+    }
 }
