@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TsubasaSharp.V1.RuleSets.Tool</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.RuleSets.Tool</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.RuleSets.Tool.Tests" />
+  </ItemGroup>
+</Project>
