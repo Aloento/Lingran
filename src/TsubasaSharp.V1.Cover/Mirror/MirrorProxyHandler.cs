@@ -45,7 +45,15 @@ public sealed class MirrorProxyHandler : IDisposable
         if (!string.IsNullOrEmpty(upstream.UserInfo)) throw new ArgumentException("The mirror upstream must not contain userinfo or credentials.", nameof(options));
         if (upstream.Port != (upstream.Scheme == Uri.UriSchemeHttps ? 443 : 80)) throw new ArgumentException("The mirror upstream must use the default public port for its scheme (80 or 443).", nameof(options));
         if (!string.IsNullOrEmpty(upstream.Query) || !string.IsNullOrEmpty(upstream.Fragment)) throw new ArgumentException("The mirror upstream origin must not contain a query or fragment.", nameof(options));
-        ValidateTargetUri(upstream);
+        try
+        {
+            ValidateTargetUri(upstream);
+        }
+        catch (MirrorPolicyException exception)
+        {
+            // Configuration errors are argument errors; request-time policy failures stay 502 responses.
+            throw new ArgumentException(exception.Message, nameof(options), exception);
+        }
         var prefix = options.PathPrefix;
         if (string.IsNullOrEmpty(prefix) || prefix[0] != '/' || prefix.Contains("//", StringComparison.Ordinal) || prefix.Contains('\\', StringComparison.Ordinal) || prefix.Contains('?', StringComparison.Ordinal) || prefix.Contains('#', StringComparison.Ordinal) || prefix.Any(char.IsWhiteSpace) || prefix.Any(char.IsControl) || prefix.Split('/').Any(segment => segment is "." or ".."))
             throw new ArgumentException("PathPrefix must be an absolute URL path beginning with / without empty, dot, query or fragment segments.", nameof(options));
@@ -77,8 +85,7 @@ public sealed class MirrorProxyHandler : IDisposable
         }
         if (!_concurrency.Wait(0))
         {
-            context.Response.Headers.RetryAfter = "1";
-            await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable, "The mirror is busy. Try again shortly.").ConfigureAwait(false);
+            await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable, "The mirror is busy. Try again shortly.", retryAfter: "1").ConfigureAwait(false);
             return;
         }
         try
@@ -150,22 +157,29 @@ public sealed class MirrorProxyHandler : IDisposable
     {
         using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         connectTimeout.CancelAfter(_options.ConnectTimeout);
-        var addresses = await ResolveAndValidateAsync(context.DnsEndPoint.Host, connectTimeout.Token).ConfigureAwait(false);
-        var address = addresses[0];
-        if (_options.TestStreamConnector is not null)
-        {
-            return await _options.TestStreamConnector(address, context.DnsEndPoint.Port, connectTimeout.Token).ConfigureAwait(false);
-        }
-        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         try
         {
-            await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), connectTimeout.Token).ConfigureAwait(false);
-            return new NetworkStream(socket, ownsSocket: true);
+            var addresses = await ResolveAndValidateAsync(context.DnsEndPoint.Host, connectTimeout.Token).ConfigureAwait(false);
+            var address = addresses[0];
+            if (_options.TestStreamConnector is not null)
+            {
+                return await _options.TestStreamConnector(address, context.DnsEndPoint.Port, connectTimeout.Token).ConfigureAwait(false);
+            }
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), connectTimeout.Token).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
         }
-        catch
+        catch (OperationCanceledException) when (connectTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            socket.Dispose();
-            throw;
+            throw new MirrorTimeoutException();
         }
     }
 
@@ -253,6 +267,8 @@ public sealed class MirrorProxyHandler : IDisposable
         {
             if (rawPath.Length == 0 || rawPath[0] != '/' || rawPath.StartsWith("//", StringComparison.Ordinal) || rawPath.Contains('\\') || rawPath.Any(char.IsControl))
                 throw new MirrorPolicyException("The request target is not an acceptable origin-form path.");
+            if (ContainsDotSegment(rawPath))
+                throw new MirrorPolicyException("The request path must not contain dot segments or encoded path separators.");
             localPath = rawPath;
         }
         else
@@ -262,7 +278,10 @@ public sealed class MirrorProxyHandler : IDisposable
             var remainder = decoded[_options.PathPrefix.Length..];
             if (remainder.Length == 0) remainder = "/";
             if (remainder[0] != '/') throw new MirrorNotFoundException();
-            localPath = string.Join('/', remainder.Split('/').Select(Uri.EscapeDataString));
+            var segments = remainder.Split('/');
+            if (segments.Any(segment => segment is "." or ".."))
+                throw new MirrorPolicyException("The request path must not contain dot segments.");
+            localPath = string.Join('/', segments.Select(Uri.EscapeDataString));
         }
 
         localPath = localPath.Replace("#", "%23", StringComparison.Ordinal);
@@ -282,7 +301,30 @@ public sealed class MirrorProxyHandler : IDisposable
             || result.Port != upstream.Port
             || !string.IsNullOrEmpty(result.UserInfo))
             throw new MirrorPolicyException("The constructed request URI escaped the configured upstream origin.");
+        if (basePath.Length > 0
+            && !string.Equals(result.AbsolutePath, basePath, StringComparison.Ordinal)
+            && !result.AbsolutePath.StartsWith(basePath + "/", StringComparison.Ordinal))
+            throw new MirrorPolicyException("The constructed request URI escaped the configured upstream base path.");
         return result;
+    }
+
+    private static bool ContainsDotSegment(string rawPath)
+    {
+        foreach (var segment in rawPath.Split('/'))
+        {
+            string decoded;
+            try
+            {
+                decoded = Uri.UnescapeDataString(segment);
+            }
+            catch (UriFormatException)
+            {
+                return true;
+            }
+            if (decoded is "." or ".." || decoded.Contains('/') || decoded.Contains('\\') || decoded.Any(char.IsControl))
+                return true;
+        }
+        return false;
     }
 
     private static List<(string Name, string Value)> CaptureForwardHeaders(IHeaderDictionary incoming)
@@ -326,6 +368,10 @@ public sealed class MirrorProxyHandler : IDisposable
                 catch (HttpRequestException exception) when (exception.InnerException is MirrorPolicyException)
                 {
                     throw new MirrorPolicyException("The upstream connection was rejected by the public-target policy.");
+                }
+                catch (HttpRequestException exception) when (exception.InnerException is MirrorTimeoutException)
+                {
+                    throw new MirrorTimeoutException();
                 }
             }
 
@@ -412,7 +458,7 @@ public sealed class MirrorProxyHandler : IDisposable
         }
     }
 
-    private static async Task WriteProblemAsync(HttpContext context, int statusCode, string message, string? allow = null)
+    private static async Task WriteProblemAsync(HttpContext context, int statusCode, string message, string? allow = null, string? retryAfter = null)
     {
         if (context.Response.HasStarted)
         {
@@ -425,6 +471,7 @@ public sealed class MirrorProxyHandler : IDisposable
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
         if (allow is not null) context.Response.Headers.Allow = allow;
+        if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter;
         var bytes = Encoding.UTF8.GetBytes(message);
         context.Response.ContentLength = bytes.Length;
         if (HttpMethods.IsHead(context.Request.Method)) return;
