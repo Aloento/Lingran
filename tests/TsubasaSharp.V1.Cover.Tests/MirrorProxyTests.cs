@@ -293,17 +293,21 @@ public sealed class MirrorProxyTests
     [InlineData("http://10.0.0.1/")]
     [InlineData("http://172.16.0.1/")]
     [InlineData("http://192.168.1.1/")]
+    // privacy-scan: allow-next-line ip.linklocal reason="Synthetic metadata address used only to assert mirror rejection"
     [InlineData("http://169.254.169.254/latest/meta-data/")]
+    // privacy-scan: allow-next-line ip.cgnat reason="Synthetic shared-address literal used only to assert mirror rejection"
     [InlineData("http://100.64.0.1/")]
     [InlineData("http://192.0.2.1/")]
     [InlineData("http://[::1]/")]
     [InlineData("http://[fe80::1]/")]
+    // privacy-scan: allow-next-line ip.private reason="Synthetic unique-local literal used only to assert mirror rejection"
     [InlineData("http://[fc00::1]/")]
     [InlineData("http://[::ffff:127.0.0.1]/")]
     [InlineData("http://[2001:db8::1]/")]
     [InlineData("http://localhost/")]
     [InlineData("http://sub.localhost/")]
     [InlineData("http://intranet/")]
+    // privacy-scan: allow-next-line domain.url reason="Synthetic numeric loopback shorthand used only to assert mirror URL rejection"
     [InlineData("http://127.1/")]
     [InlineData("ftp://upstream.example/")]
     [InlineData("file:///etc/passwd")]
@@ -381,14 +385,18 @@ public sealed class MirrorProxyTests
             ("private-10", [IPAddress.Parse("10.0.0.7")]),
             ("private-172", [IPAddress.Parse("172.16.4.1")]),
             ("private-192", [IPAddress.Parse("192.168.1.20")]),
+            // privacy-scan: allow-next-line ip.linklocal reason="Synthetic metadata address used only by the mirror DNS rejection case"
             ("metadata", [IPAddress.Parse("169.254.169.254")]),
+            // privacy-scan: allow-next-line ip.cgnat reason="Synthetic shared-address literal used only by the mirror DNS rejection case"
             ("cg-nat", [IPAddress.Parse("100.64.0.1")]),
             ("ipv6-loopback", [IPAddress.IPv6Loopback]),
             ("ipv6-link-local", [IPAddress.Parse("fe80::1")]),
             ("ipv6-ula", [IPAddress.Parse("fd00::1")]),
             ("v4-mapped-loopback", [IPAddress.Parse("::ffff:127.0.0.1")]),
             ("mixed-public-and-loopback", [PublicAddress, IPAddress.Loopback]),
+            // privacy-scan: allow-next-line ip.private reason="Synthetic unique-local fixture mixed with a fake public answer for rejection coverage"
             ("mixed-v6-public-and-ula", [PublicAddressV6, IPAddress.Parse("fd12::1")]),
+            // privacy-scan: allow-next-line ip.linklocal reason="Synthetic metadata fixture mixed with a fake public answer for rejection coverage"
             ("mixed-public-and-metadata", [PublicAddress, IPAddress.Parse("169.254.169.254")]),
         };
         foreach (var (name, answers) in cases)
@@ -502,6 +510,7 @@ public sealed class MirrorProxyTests
     [Theory]
     [InlineData("http://127.0.0.1/secret")]
     [InlineData("http://[::1]/secret")]
+    // privacy-scan: allow-next-line ip.linklocal reason="Synthetic metadata address used only to assert rejection after redirect"
     [InlineData("http://169.254.169.254/latest/meta-data/")]
     [InlineData("http://10.0.0.8/secret")]
     [InlineData("http://internal.example/secret")]

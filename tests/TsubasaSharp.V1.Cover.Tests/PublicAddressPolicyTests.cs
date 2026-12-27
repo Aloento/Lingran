@@ -1,6 +1,7 @@
 using System.Net;
 using Xunit;
 
+// privacy-scan: allow-file ip.public ip.private ip.linklocal ip.cgnat reason="Synthetic address table for the public-address classifier; every literal is parsed only to assert accept or reject"
 namespace TsubasaSharp.V1.Cover.Tests;
 
 public sealed class PublicAddressPolicyTests

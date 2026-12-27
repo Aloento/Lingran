@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 namespace TsubasaSharp.V1.Cover.Tests;
 
 /// <summary>Synthetic public answers, a loopback transport seam and option builders for mirror tests.</summary>
+// privacy-scan: allow-file ip.public reason="Synthetic documentation address constants used only as fake public DNS answers in mirror tests"
 internal static class MirrorTestKit
 {
     public static readonly IPAddress PublicAddress = IPAddress.Parse("93.184.216.34");
