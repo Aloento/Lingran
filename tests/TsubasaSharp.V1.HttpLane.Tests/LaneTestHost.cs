@@ -27,7 +27,7 @@ internal sealed class LaneTestHost : IAsyncDisposable
 
     public LaneTestHost(
         HttpLaneServer server,
-        Action<HttpContext>? fallback = null,
+        Func<HttpContext, Task>? fallback = null,
         Action<IServiceCollection>? configureServices = null)
     {
         Server = server;
@@ -51,7 +51,7 @@ internal sealed class LaneTestHost : IAsyncDisposable
 
             if (fallback is not null)
             {
-                fallback(context);
+                await fallback(context);
                 return;
             }
 

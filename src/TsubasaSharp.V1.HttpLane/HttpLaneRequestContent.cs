@@ -60,9 +60,13 @@ internal sealed class HttpLaneRequestContent : HttpContent
                 await stream.FlushAsync(linked.Token).ConfigureAwait(false);
             }
         }
-        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            // The lane or HttpClient is closing locally. Returning ends this content pump without a second failure.
+            // Propagate all cancellation instead of returning normally. Returning would finish the request body
+            // with a clean END_STREAM, making a locally aborted/disposed lane look like a successful half-close.
+            // Also do not report HttpClient's own cancellation after a response ends as a serializer failure:
+            // that would cancel the response reader before it can classify already-buffered frame bytes.
+            throw;
         }
         catch (Exception exception)
         {
