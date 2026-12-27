@@ -56,6 +56,15 @@ public sealed class StreamConnectionOptions
     /// <summary>Tuning for adaptive main-path selection, trials, shared-line yield, and restart learning.</summary>
     public AdaptivePathPolicyOptions? AdaptivePathPolicy { get; init; }
 
+    /// <summary>
+    /// Optional asynchronous batch transport. When set, built stream packets are grouped by path
+    /// and handed to this sender; the default remains the synchronous per-packet send callback.
+    /// </summary>
+    public IStreamPacketBatchSender? BatchSender { get; init; }
+
+    /// <summary>Maximum handed batches awaiting asynchronous completion; further handoffs wait for a slot.</summary>
+    public int MaximumInFlightBatches { get; init; } = 3;
+
     internal void Validate()
     {
         if (StreamWindow == 0) throw new ArgumentOutOfRangeException(nameof(StreamWindow), "the stream window must be positive");
@@ -66,5 +75,7 @@ public sealed class StreamConnectionOptions
         if (SendBuffer < 1) throw new ArgumentOutOfRangeException(nameof(SendBuffer), "the send buffer must be positive");
         if (RetransmitMilliseconds < 1) throw new ArgumentOutOfRangeException(nameof(RetransmitMilliseconds), "the retransmit interval must be positive");
         if (MaxPacketCopies < 0) throw new ArgumentOutOfRangeException(nameof(MaxPacketCopies), "the packet copy limit cannot be negative");
+        if (MaximumInFlightBatches < 1)
+            throw new ArgumentOutOfRangeException(nameof(MaximumInFlightBatches), "at least one batch must be allowed in flight");
     }
 }

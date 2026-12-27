@@ -234,6 +234,7 @@ public sealed class StreamConnection
     private readonly Dictionary<byte, ulong> _recvPathBelow = new();
     private readonly Dictionary<byte, ulong> _peerPathProgress = new();
     private readonly IStreamSendScheduler _scheduler;
+    private readonly StreamPacketBatchDispatcher? _batchDispatcher;
     // Legacy observations and the report cadence describe the primary path. Packet admission,
     // accounting, retransmission and pacing use the selected lane explicitly.
     private PathCongestionEstimator _congestion => _primaryLane.Congestion;
@@ -283,7 +284,17 @@ public sealed class StreamConnection
         _lanes.Add(_primaryLane);
         _laneById.Add(0, _primaryLane);
         _scheduler = options.SendScheduler ?? new PriorityLatencyScheduler();
+        _batchDispatcher = options.BatchSender is null
+            ? null
+            : new StreamPacketBatchDispatcher(options.BatchSender, options.MaximumInFlightBatches);
     }
+
+    /// <summary>Counters for the optional asynchronous packet-batch transport, or default when unset.</summary>
+    public StreamPacketBatchStatistics PacketBatchStatistics =>
+        _batchDispatcher?.GetStatistics() ?? default;
+
+    /// <summary>Completes when all packets handed to the optional batch transport have completed or failed.</summary>
+    public Task DrainPacketBatchesAsync() => _batchDispatcher?.DrainAsync() ?? Task.CompletedTask;
 
     /// <summary>Reads the provider's current route snapshot, retaining estimator state by path id.</summary>
     private void RefreshPathsLocked()
@@ -2976,6 +2987,14 @@ public sealed class StreamConnection
     }
     internal void Dispatch(List<OutgoingStreamPacket> outbox)
     {
+        if (_batchDispatcher is not null)
+        {
+            StreamPacketBatchItem[] items = new StreamPacketBatchItem[outbox.Count];
+            for (int i = 0; i < outbox.Count; i++)
+                items[i] = new StreamPacketBatchItem(outbox[i].PathId, outbox[i].Bytes, outbox[i].Filler);
+            _batchDispatcher.Dispatch(items);
+            return;
+        }
         for (int i = 0; i < outbox.Count; i++) outbox[i].Send(outbox[i].Bytes);
     }
 }
