@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.Protocol/TsubasaSharp.Protocol.csproj" />
+    <ProjectReference Include="../TsubasaSharp.RelayPaths/TsubasaSharp.RelayPaths.csproj" />
     <ProjectReference Include="../TsubasaSharp.Crypto/TsubasaSharp.Crypto.csproj" />
     <ProjectReference Include="../TsubasaSharp.Streams/TsubasaSharp.Streams.csproj" />
     <ProjectReference Include="../TsubasaSharp.UpstreamStreams/TsubasaSharp.UpstreamStreams.csproj" />
