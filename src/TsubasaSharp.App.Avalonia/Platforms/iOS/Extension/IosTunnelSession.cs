@@ -299,7 +299,11 @@ internal sealed class IosTunnelSession : IAsyncDisposable
             return;
         }
 
-        bool reachable = await probe.ProbeIpv6GatewayAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        IPAddress? ipv6Gateway = plan.Ipv6Address is { } localIpv6
+            ? TunnelSubnetPeer.Find(localIpv6.Address, localIpv6.PrefixLength)
+            : null;
+        bool reachable = ipv6Gateway is not null &&
+            await probe.ProbeIpv6GatewayAsync(ipv6Gateway, cancellationToken: cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (!client.IsActive || _completion.Task.IsCompleted)
             throw new IosTunnelSetupException(IosTunnelErrorCodes.DataPlane, "The Layer 3 tunnel data plane stopped during startup.");

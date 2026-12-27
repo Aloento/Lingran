@@ -48,7 +48,9 @@ public readonly record struct L3VpnDnsSinkSnapshot(
     long ServerFailures,
     long MalformedQueries,
     long TcpQueries,
-    int ActiveTcpConnections);
+    int ActiveTcpConnections,
+    long TcpFallbackAttempts,
+    long TcpFallbackResponses);
 
 /// <summary>
 /// In-tunnel DNS sink for the userspace Layer 3 gateway. UDP questions intercepted by the forwarder
@@ -73,6 +75,8 @@ public sealed class L3VpnDnsSink : IDnsInterceptor, IAsyncDisposable
     private long _serverFailures;
     private long _malformedQueries;
     private long _tcpQueries;
+    private long _tcpFallbackAttempts;
+    private long _tcpFallbackResponses;
     private int _disposed;
 
     public L3VpnDnsSink(L3VpnDnsSinkOptions options)
@@ -93,7 +97,9 @@ public sealed class L3VpnDnsSink : IDnsInterceptor, IAsyncDisposable
                 Interlocked.Read(ref _serverFailures),
                 Interlocked.Read(ref _malformedQueries),
                 Interlocked.Read(ref _tcpQueries),
-                _tcpConnections);
+                _tcpConnections,
+                Interlocked.Read(ref _tcpFallbackAttempts),
+                Interlocked.Read(ref _tcpFallbackResponses));
         }
     }
 
@@ -144,6 +150,16 @@ public sealed class L3VpnDnsSink : IDnsInterceptor, IAsyncDisposable
                     byte[]? response = await ExchangeUdpAsync(payload, query, upstream, attempt.Token).ConfigureAwait(false);
                     if (response is not null)
                     {
+                        if (DnsCodec.TryParse(response, out DnsMessage? parsed, out _) && parsed.Truncated)
+                        {
+                            Interlocked.Increment(ref _tcpFallbackAttempts);
+                            byte[]? tcpResponse = await ExchangeTcpAsync(payload, query, upstream, attempt.Token).ConfigureAwait(false);
+                            if (tcpResponse is not null)
+                            {
+                                Interlocked.Increment(ref _tcpFallbackResponses);
+                                response = tcpResponse;
+                            }
+                        }
                         Interlocked.Increment(ref _upstreamResponses);
                         return response;
                     }
@@ -188,6 +204,36 @@ public sealed class L3VpnDnsSink : IDnsInterceptor, IAsyncDisposable
                 return copy;
             }
         }
+    }
+
+    /// <summary>Retries one truncated UDP answer over TCP (two-byte length prefix) on the same upstream and budget.</summary>
+    private async Task<byte[]?> ExchangeTcpAsync(ReadOnlyMemory<byte> payload, DnsMessage query, IPAddress upstream, CancellationToken cancellationToken)
+    {
+        using var socket = new Socket(upstream.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        await socket.ConnectAsync(new IPEndPoint(upstream, _options.UpstreamPort), cancellationToken).ConfigureAwait(false);
+        byte[] frame = new byte[2 + payload.Length];
+        BinaryPrimitives.WriteUInt16BigEndian(frame, (ushort)payload.Length);
+        payload.Span.CopyTo(frame.AsSpan(2));
+        await socket.SendAsync(frame, SocketFlags.None, cancellationToken).ConfigureAwait(false);
+        byte[] lengthBytes = new byte[2];
+        if (await ReadExactAsync(socket, lengthBytes, cancellationToken).ConfigureAwait(false) != 2) return null;
+        int length = BinaryPrimitives.ReadUInt16BigEndian(lengthBytes);
+        if (length < DnsHeaderBytes) return null;
+        byte[] response = new byte[length];
+        if (await ReadExactAsync(socket, response, cancellationToken).ConfigureAwait(false) != length) return null;
+        return IsValidResponse(query, response) ? response : null;
+    }
+
+    private static async Task<int> ReadExactAsync(Socket socket, Memory<byte> target, CancellationToken cancellationToken)
+    {
+        int total = 0;
+        while (total < target.Length)
+        {
+            int read = await socket.ReceiveAsync(target[total..], SocketFlags.None, cancellationToken).ConfigureAwait(false);
+            if (read == 0) break;
+            total += read;
+        }
+        return total;
     }
 
     private static bool IsValidResponse(DnsMessage query, ReadOnlySpan<byte> response)

@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using TsubasaSharp.Client.Core.Tunneling;
 using Xunit;
 
 namespace TsubasaSharp.TunnelHost.Tests;
@@ -694,6 +695,44 @@ public sealed class MacOsTunnelPlatformTests
         Assert.False(state.HasV6);
         Assert.False(state.HasRoute(UpstreamIface, Dns4 + "/32"));
         Assert.True(state.HasRoute(UpstreamIface, Relay4 + "/32"));
+        Assert.Equal(["192.168.1.1"], state.Enabled["Wi-Fi"]);
+        Assert.Empty(state.Enabled["Ethernet"]);
+    }
+
+    [Fact]
+    public async Task Explicit_routes_apply_only_listed_prefixes_and_restore_all_tunnel_routes()
+    {
+        (MacOsTunnelPlatform platform, MacOsFakeState state) = CreatePlatform();
+        TunnelPlatformRequest request = TestPlatformRequests.CreateIpv6(Iface) with
+        {
+            Routes =
+            [
+                TunnelCidr.Parse("10.0.0.0/8"),
+                TunnelCidr.Parse("2001:db8:10::/48"),
+                TunnelCidr.Parse("192.0.2.53/32"),
+            ],
+        };
+        TunnelPlatformSnapshot snapshot = await platform.CaptureAsync(request);
+
+        await platform.ApplyAsync(snapshot, request);
+
+        Assert.True(state.HasRoute(Iface, "10.0.0.0/8"));
+        Assert.True(state.HasRoute(Iface, "2001:db8:10::/48"));
+        Assert.False(state.HasRoute(Iface, "0.0.0.0/1"));
+        Assert.False(state.HasRoute(Iface, "8000::/1"));
+        Assert.False(state.HasRoute(Iface, "2000::/4"));
+        Assert.False(state.HasRoute(Iface, "3000::/4"));
+        Assert.False(state.HasRoute(Iface, "fc00::/7"));
+        string[] applied = state.Commands();
+        Assert.Contains("/sbin/route -n add -inet -net 10.0.0.0/8 -interface " + Iface, applied);
+        Assert.Contains("/sbin/route -n add -inet6 -net 2001:db8:10::/48 -interface " + Iface, applied);
+        Assert.DoesNotContain("/sbin/route -n add -inet -net 192.0.2.53/32 -interface " + Iface, applied);
+        Assert.True(state.HasRoute(UpstreamIface, Dns4 + "/32"));
+
+        await platform.RestoreAsync(snapshot, request);
+
+        Assert.Equal(0, state.CountRoutes(Iface));
+        Assert.False(state.HasRoute(UpstreamIface, Dns4 + "/32"));
         Assert.Equal(["192.168.1.1"], state.Enabled["Wi-Fi"]);
         Assert.Empty(state.Enabled["Ethernet"]);
     }

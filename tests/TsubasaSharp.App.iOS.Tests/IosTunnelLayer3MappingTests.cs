@@ -79,12 +79,32 @@ public sealed class IosTunnelLayer3MappingTests
         Assert.Equal(1380, configuration.Mtu);
         Assert.True(configuration.Validate(out string? error), error);
 
+        TunnelInterfacePlan dualStack = configuration.CreatePlan(Array.Empty<System.Net.IPAddress>());
+        Assert.Equal(new[] { System.Net.IPAddress.Parse("10.111.222.2"), System.Net.IPAddress.Parse("fd74:7375:6261::2") }, dualStack.DnsServers);
+        Assert.Equal(System.Net.IPAddress.Parse("fd74:7375:6261::2"), TunnelSubnetPeer.Find(dualStack.Ipv6Address!.Value));
+
         IosTunnelConfiguration withoutIpv6 = configuration with { Ipv6Enabled = false };
         TunnelInterfacePlan v4Only = withoutIpv6.CreatePlan(Array.Empty<System.Net.IPAddress>());
         Assert.False(v4Only.Ipv6Enabled);
         Assert.True(v4Only.Ipv6BlockedLocally);
+        Assert.Equal(new[] { System.Net.IPAddress.Parse("10.111.222.2") }, v4Only.DnsServers);
 
         IosTunnelConfiguration fakeTcp = configuration with { Carrier = 1 };
         Assert.False(fakeTcp.Validate(out _));
+    }
+
+    [Fact]
+    public void CustomIpv6Address_UsesTheConfiguredGatewayForDnsAndProbeDerivation()
+    {
+        IosTunnelConfiguration configuration = IosTunnelSessionMapping.CreateConfiguration(CreateProfile(), "profile-1") with
+        {
+            TunAddr = "10.44.0.1/30,fd00:1234::1/64",
+        };
+        Assert.True(configuration.Validate(out string? error), error);
+        TunnelInterfacePlan plan = configuration.CreatePlan(Array.Empty<System.Net.IPAddress>());
+
+        Assert.Equal(new[] { System.Net.IPAddress.Parse("10.44.0.2"), System.Net.IPAddress.Parse("fd00:1234::2") }, plan.DnsServers);
+        Assert.Equal(System.Net.IPAddress.Parse("fd00:1234::2"), TunnelSubnetPeer.Find(plan.Ipv6Address!.Value));
+        Assert.NotEqual(System.Net.IPAddress.Parse("fd74:7375:6261::2"), TunnelSubnetPeer.Find(plan.Ipv6Address!.Value));
     }
 }

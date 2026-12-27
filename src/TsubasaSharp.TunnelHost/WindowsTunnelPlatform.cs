@@ -313,6 +313,7 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
         string dnsJson = JsonSerializer.Serialize(request.DnsServers.Select(static a => a.ToString()).ToArray(), TunnelHostJsonContext.Default.StringArray);
         string addJson = JsonSerializer.Serialize(toAdd, TunnelHostJsonContext.Default.StringArray);
         string addJson6 = JsonSerializer.Serialize(toAdd6, TunnelHostJsonContext.Default.StringArray);
+        string routesJson = SerializeTunnelRoutes(request);
         string script = Fill(
             ApplyTemplate,
             ("__NAME_B64__", B64(request.InterfaceName)),
@@ -332,7 +333,8 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
             ("__TUNNEL_PREFIX6__", request.EnableIpv6 ? GetIpv6TunnelNetworkPrefix(request) : "::/0"),
             ("__ADD_BYPASS6_B64__", B64(addJson6)),
             ("__GATEWAY6_B64__", B64(request.EnableIpv6 ? state.Ipv6UpstreamGateway ?? "::" : "::")),
-            ("__UP_INDEX6__", (request.EnableIpv6 ? state.Ipv6UpstreamInterfaceIndex : 0).ToString(CultureInfo.InvariantCulture)));
+            ("__UP_INDEX6__", (request.EnableIpv6 ? state.Ipv6UpstreamInterfaceIndex : 0).ToString(CultureInfo.InvariantCulture)),
+            ("__TUNNEL_ROUTES_B64__", B64(routesJson)));
         await RunJsonScriptAsync(script, "apply", cancellationToken).ConfigureAwait(false);
     }
 
@@ -347,6 +349,7 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
         string[] toRemove6 = request.EnableIpv6 && !request.BlockIpv6 ? GetBypassToMutate(state, ipv6: true) : [];
         string removeJson = JsonSerializer.Serialize(toRemove, TunnelHostJsonContext.Default.StringArray);
         string removeJson6 = JsonSerializer.Serialize(toRemove6, TunnelHostJsonContext.Default.StringArray);
+        string routesJson = SerializeTunnelRoutes(request);
         string script = Fill(
             RestoreTemplate,
             ("__NAME_B64__", B64(request.InterfaceName)),
@@ -368,7 +371,8 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
             ("__UP_INDEX6__", (request.EnableIpv6 ? state.Ipv6UpstreamInterfaceIndex : 0).ToString(CultureInfo.InvariantCulture)),
             ("__REMOVE_BYPASS6_B64__", B64(removeJson6)),
             ("__DHCP6_B64__", B64(request.EnableIpv6 ? state.Ipv6Dhcp! : "Disabled")),
-            ("__ORIGINAL_MTU6__", (request.EnableIpv6 ? state.Ipv6Mtu ?? state.Mtu : state.Mtu).ToString(CultureInfo.InvariantCulture)));
+            ("__ORIGINAL_MTU6__", (request.EnableIpv6 ? state.Ipv6Mtu ?? state.Mtu : state.Mtu).ToString(CultureInfo.InvariantCulture)),
+            ("__TUNNEL_ROUTES_B64__", B64(routesJson)));
         await RunJsonScriptAsync(script, "restore", cancellationToken).ConfigureAwait(false);
     }
 
@@ -385,6 +389,11 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
     }
 
     internal static string B64(string value) => Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+
+    private static string SerializeTunnelRoutes(TunnelPlatformRequest request) =>
+        JsonSerializer.Serialize(
+            TunnelPlatformRoutePlanner.Create(request).TunnelRoutes.Select(static r => r.ToString()).ToArray(),
+            TunnelHostJsonContext.Default.StringArray);
 
     internal static string GetTunnelNetworkPrefix(TunnelPlatformRequest request)
     {
@@ -748,6 +757,7 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
         $addBypass6 = Decode-B64StringArray '__ADD_BYPASS6_B64__'
         $gateway6 = Decode-B64 '__GATEWAY6_B64__'
         $upIndex6 = __UP_INDEX6__
+        $tunnelRoutes = Decode-B64StringArray '__TUNNEL_ROUTES_B64__'
         $adapter = @(Get-NetAdapter -Name $name -ErrorAction SilentlyContinue)
         if ($adapter.Count -eq 0) { throw ('TUN interface not found: ' + $name) }
         $ifIndex = [int]$adapter[0].ifIndex
@@ -776,11 +786,12 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
                 New-NetRoute -DestinationPrefix ([string]$entry + '/128') -InterfaceIndex $upIndex6 -NextHop $gateway6 -AddressFamily IPv6 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
             }
         }
-        New-NetRoute -DestinationPrefix '0.0.0.0/1' -InterfaceIndex $ifIndex -NextHop '0.0.0.0' -AddressFamily IPv4 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-        New-NetRoute -DestinationPrefix '128.0.0.0/1' -InterfaceIndex $ifIndex -NextHop '0.0.0.0' -AddressFamily IPv4 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-        if ($enableIpv6) {
-            New-NetRoute -DestinationPrefix '::/1' -InterfaceIndex $ifIndex -NextHop '::' -AddressFamily IPv6 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
-            New-NetRoute -DestinationPrefix '8000::/1' -InterfaceIndex $ifIndex -NextHop '::' -AddressFamily IPv6 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+        foreach ($destination in $tunnelRoutes) {
+            if ([string]$destination -like '*:*') {
+                New-NetRoute -DestinationPrefix ([string]$destination) -InterfaceIndex $ifIndex -NextHop '::' -AddressFamily IPv6 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+            } else {
+                New-NetRoute -DestinationPrefix ([string]$destination) -InterfaceIndex $ifIndex -NextHop '0.0.0.0' -AddressFamily IPv4 -RouteMetric 1 -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+            }
         }
         '{"ok":true}'
         """;
@@ -816,6 +827,7 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
         $removeBypass6 = Decode-B64StringArray '__REMOVE_BYPASS6_B64__'
         $dhcp6Original = Decode-B64 '__DHCP6_B64__'
         $originalMtu6 = __ORIGINAL_MTU6__
+        $tunnelRoutes = Decode-B64StringArray '__TUNNEL_ROUTES_B64__'
         foreach ($entry in $removeBypass) {
             $prefix32 = [string]$entry + '/32'
             # Only remove the host route this session installed: same destination, captured upstream
@@ -845,7 +857,8 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
             '{"ok":true,"interfacePresent":false}'
             exit 0
         }
-        foreach ($destination in @('0.0.0.0/1', '128.0.0.0/1', $tunnelPrefix)) {
+        $destinations4 = @($tunnelRoutes | Where-Object { [string]$_ -notlike '*:*' }) + @($tunnelPrefix)
+        foreach ($destination in $destinations4) {
             $routes = @(Get-NetRoute -DestinationPrefix $destination -InterfaceIndex $ifIndex -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
             foreach ($route in $routes) {
                 Remove-NetRoute -DestinationPrefix $destination -InterfaceIndex $ifIndex -AddressFamily IPv4 -PolicyStore ActiveStore -Confirm:$false -ErrorAction Stop | Out-Null
@@ -856,7 +869,7 @@ public sealed class WindowsTunnelPlatform : ITunnelPlatform
             Remove-NetIPAddress -InterfaceIndex $ifIndex -AddressFamily IPv4 -IPAddress $address -PrefixLength $prefix -Confirm:$false -ErrorAction Stop | Out-Null
         }
         if ($enableIpv6) {
-            foreach ($destination6 in @('::/1', '8000::/1', $tunnelPrefix6)) {
+            foreach ($destination6 in @($tunnelRoutes | Where-Object { [string]$_ -like '*:*' }) + @($tunnelPrefix6)) {
                 $routes = @(Get-NetRoute -DestinationPrefix $destination6 -InterfaceIndex $ifIndex -AddressFamily IPv6 -PolicyStore ActiveStore -ErrorAction SilentlyContinue)
                 foreach ($route in $routes) {
                     Remove-NetRoute -DestinationPrefix $destination6 -InterfaceIndex $ifIndex -AddressFamily IPv6 -PolicyStore ActiveStore -Confirm:$false -ErrorAction Stop | Out-Null

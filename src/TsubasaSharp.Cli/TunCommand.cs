@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.Tun;
@@ -55,7 +56,14 @@ internal sealed record TunCliOptions(
     bool? PathMtuDiscovery = null,
     string? SizingPolicy = null,
     int? MaxWireDatagram = null,
-    string? PathMtuWindow = null);
+    string? PathMtuWindow = null,
+    IReadOnlyList<TunnelCidr>? Routes = null,
+    bool ReconnectEnabled = true,
+    int ReconnectInitialDelayMs = 1000,
+    int ReconnectMaxDelayMs = 30000,
+    int ReconnectAttempts = 0,
+    int ReconnectTimeoutMs = 30000,
+    int ReconnectHealthMs = 2000);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed record TunPreparedOptions : IDisposable
@@ -65,6 +73,8 @@ internal sealed record TunPreparedOptions : IDisposable
     public required IPEndPoint ServerEndPoint { get; init; }
     /// <summary>Ordered relay endpoints selected from the profile, or overridden by --server.</summary>
     public required IReadOnlyList<IPEndPoint> ServerEndPoints { get; init; }
+    /// <summary>Original host names, ports and typed endpoints for DNS refresh and recovery re-resolution.</summary>
+    public required IReadOnlyList<EndpointSpec> ServerSpecs { get; init; }
     public required TunnelIpv6Policy Ipv6Policy { get; init; }
     public required CarrierSelectionMode Transport { get; init; }
     public int Paths { get; init; } = 1;
@@ -92,9 +102,11 @@ internal static class TunCommand
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]");
+        writer.WriteLine("Usage: tsubasa-sharp tun recover [--journal PATH] [--linux-dns-backend resolvectl|resolvconf]");
+        writer.WriteLine("       tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]");
         writer.WriteLine("           [--address IPv4] [--ipv6-address IPv6] [--ipv6 [auto|off|require]] [--journal PATH]");
-        writer.WriteLine("           [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf] [--run-seconds N]");
+        writer.WriteLine("           [--routes CIDR[,CIDR...]] [--wintun-dll PATH] [--linux-dns-backend resolvectl|resolvconf]");
+        writer.WriteLine("           [--run-seconds N]");
         writer.WriteLine("           [--control] [--stop-on-stdin-eof]");
         writer.WriteLine("           [--metrics ADDRESS] [--report DURATION]");
         writer.WriteLine("           [--transport udp|faketcp|auto] [--paths N] [--fec-repairs N] [--fec-generation N]");
@@ -104,15 +116,25 @@ internal static class TunCommand
         writer.WriteLine("           [--policy auto|padup|split] [--wire-mtu N] [--window auto|none|LO-HI]");
         writer.WriteLine("           [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]");
         writer.WriteLine("           [--server HOST:PORT[,HOST:PORT...]]");
+        writer.WriteLine("           [--reconnect on|off] [--reconnect-initial-delay-ms N] [--reconnect-max-delay-ms N]");
+        writer.WriteLine("           [--reconnect-attempts N] [--reconnect-timeout-ms N] [--reconnect-health-ms N]");
         writer.WriteLine("");
+        writer.WriteLine("tun recover restores a pending TUN recovery journal without opening a device or transport,");
+        writer.WriteLine("holding the same exclusive lock and idempotent platform restore used at host startup.");
         writer.WriteLine("Opens a real OS TUN adapter and pumps complete raw IPv4/IPv6 packets (TCP, UDP, ICMP) over");
         writer.WriteLine("the latest authenticated raw-IP transport over UDP or the unreliable fake-TCP DatagramTcp carrier.");
         writer.WriteLine("This is a Layer 3 VPN, not a local TCP stack or proxy.");
         writer.WriteLine("Ordered relay endpoints come from the profile servers[] list, or --server replaces that list");
-        writer.WriteLine("(comma-separated, 1..16 entries). Each host resolves once preferring IPv4, then IPv6 when that");
-        writer.WriteLine("is the only resolved family. Route bypasses for all resolved relay addresses are captured with");
+        writer.WriteLine("(comma-separated, 1..16 entries). Each host is resolved preferring IPv4, then IPv6 when that");
+        writer.WriteLine("is the only resolved family. Bypass routes for all resolved relay addresses are captured with");
         writer.WriteLine("the other OS state. One relay session is active; when it is lost a fresh session is opened on");
-        writer.WriteLine("the next server in order, then earlier candidates. Existing streams are not migrated. The profile password comes from its environment");
+        writer.WriteLine("the next server in order, then earlier candidates. Existing streams are not migrated.");
+        writer.WriteLine("--reconnect on (default) also re-resolves endpoint names on failure and when the active name");
+        writer.WriteLine("moves to another address, applies routes, bypass and DNS again while the TUN device and");
+        writer.WriteLine("journal stay in place. Backoff is bounded by --reconnect-initial-delay-ms, --reconnect-max-delay-ms,");
+        writer.WriteLine("--reconnect-attempts (0 means unlimited) and --reconnect-timeout-ms; --reconnect-health-ms sets the");
+        writer.WriteLine("liveness/DNS poll interval. --reconnect off attempts only the first endpoint once and stops on");
+        writer.WriteLine("transport failure; it performs no DNS-change or failover recovery. The profile password comes from its environment");
         writer.WriteLine("variable or --password and is derived into the transport PSK with Argon2id. Profile FEC/HARQ/");
         writer.WriteLine("reorder values configure the latest transport; FEC repair counts above 64 are rejected. Every");
         writer.WriteLine("session uses hybrid post-quantum key establishment; there is no policy switch to disable it.");
@@ -168,6 +190,13 @@ internal static class TunCommand
         writer.WriteLine("capability negotiation is implied; reachability is measured by the echo reply. MTU defaults");
         writer.WriteLine("to 1380 and is 1280..1380 for auto/require, 576..1380 only with --ipv6 off.");
         writer.WriteLine("");
+        writer.WriteLine("--routes CIDR[,CIDR...] selects split-tunnel destinations. Only the listed prefixes are sent through");
+        writer.WriteLine("the interface; 0.0.0.0/0 or ::/0 selects full IPv4 or IPv6 tunnel. When --routes is omitted the full");
+        writer.WriteLine("IPv4 tunnel and the IPv6 half-default block are installed as before. A listed IPv6 route with only IPv4");
+        writer.WriteLine("routes is not implied. Split routes add to existing routes; nothing else is captured and moved.");
+        writer.WriteLine("The relay endpoint bypass is always pinned through the original upstream path and wins over an equal");
+        writer.WriteLine("host route in --routes. Routes are recorded in the journal and removed on restore.");
+        writer.WriteLine("");
         writer.WriteLine("The interface defaults to tsubasa0 on Linux/Windows and utun on macOS. --journal overrides the");
         writer.WriteLine("recovery journal. OS address/route/DNS state captured before changes is restored on Ctrl+C,");
         writer.WriteLine("stop or failure. Linux needs CAP_NET_ADMIN/root plus iproute2 and resolvectl or resolvconf;");
@@ -220,7 +249,9 @@ internal static class TunCommand
         TunCarrierFailover connected;
         try
         {
-            connected = await TunCarrierFailover.ConnectAsync(prepared, runToken, message => stderr.WriteLine("tsubasa-sharp: " + message)).ConfigureAwait(false);
+            connected = await TunCarrierFailover.ConnectAsync(prepared, runToken,
+                message => stderr.WriteLine("tsubasa-sharp: " + message),
+                (spec, token) => ResolveServerEndPointAsync(spec, token, resolveHost)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
         {
@@ -232,7 +263,6 @@ internal static class TunCommand
             return 1;
         }
         await using TunCarrierFailover carried = connected;
-        UdpTransportClient transport = carried.Client;
         if (parsed.Paths > 1)
         {
             try
@@ -266,11 +296,11 @@ internal static class TunCommand
             if (control is not null)
             {
                 control.WriteReady(activeInterface, host.Ipv6Active, server, ipv6Mode, ipv6Status, prepared.HostOptions.Mtu,
-                    transport: carried.Transport, backend: carried.Backend, activePaths: transport.GetActivePaths().Count, front: carried.Front);
+                    transport: carried.Transport, backend: carried.Backend, activePaths: carried.Client.GetActivePaths().Count, front: carried.Front);
             }
             else
             {
-                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend={carried.Backend} transport={carried.Transport} front={carried.Front} activePaths={transport.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
+                stdout.WriteLine($"tun: running interface={activeInterface} state={host.State} l3=true backend={carried.Backend} transport={carried.Transport} front={carried.Front} activePaths={carried.Client.GetActivePaths().Count.ToString(CultureInfo.InvariantCulture)} postQuantum=true ipv6={host.Ipv6Active.ToString().ToLowerInvariant()} ipv6Status={ipv6Status} mtu={prepared.HostOptions.Mtu.ToString(CultureInfo.InvariantCulture)} server={server}");
             }
 
             if (parsed.Ipv6Policy == TunnelIpv6Policy.Auto && host.Ipv6Status == TunnelIpv6Status.Blocked &&
@@ -422,6 +452,7 @@ internal static class TunCommand
         while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+
             UdpTransportClient transport = carried.Client;
             RawIpTunnelStatistics stats = host.Statistics;
             (long active, long total, long bytesUp, long bytesDown) = ReadControlStats(host);
@@ -752,6 +783,16 @@ internal static class TunCommand
                 DnsServers = [v4Gateway, v6Gateway],
                 BypassAddresses = serverEndPoints.Select(endpoint => endpoint.Address).Distinct().ToArray(),
                 LinuxDnsBackend = parsed.LinuxDnsBackend,
+                Routes = parsed.Routes ?? Array.Empty<TunnelCidr>(),
+                Reconnect = new TunnelReconnectOptions
+                {
+                    Enabled = parsed.ReconnectEnabled,
+                    InitialDelay = TimeSpan.FromMilliseconds(parsed.ReconnectInitialDelayMs),
+                    MaxDelay = TimeSpan.FromMilliseconds(parsed.ReconnectMaxDelayMs),
+                    MaxAttempts = parsed.ReconnectAttempts,
+                    AttemptTimeout = TimeSpan.FromMilliseconds(parsed.ReconnectTimeoutMs),
+                    HealthCheckInterval = TimeSpan.FromMilliseconds(parsed.ReconnectHealthMs),
+                },
                 JournalPath = parsed.JournalPath,
                 DeviceOptions = deviceOptions,
                 AutoCreateWindowsAdapter = true,
@@ -773,6 +814,7 @@ internal static class TunCommand
                 TransportOptions = transportOptions,
                 ServerEndPoint = serverEndPoint,
                 ServerEndPoints = serverEndPoints.ToArray(),
+                ServerSpecs = serverSpecs,
                 Ipv6Policy = parsed.Ipv6Policy,
                 Transport = effectiveTransport,
                 Paths = parsed.Paths,
@@ -801,17 +843,25 @@ internal static class TunCommand
         ? $"[{endpoint.Address}]:{endpoint.Port.ToString(CultureInfo.InvariantCulture)}"
         : $"{endpoint.Address}:{endpoint.Port.ToString(CultureInfo.InvariantCulture)}";
 
-    private static async Task<IPEndPoint> ResolveServerEndPointAsync(
+    private static Task<IPEndPoint> ResolveServerEndPointAsync(
         EndpointSpec spec,
+        CancellationToken cancellationToken,
+        Func<string, IPAddress[]>? resolveHost) =>
+        ResolveServerEndpointAsync(spec.Host, spec.Port, cancellationToken, resolveHost);
+
+    /// <summary>Resolves a profile server host (literal or DNS name) and port to the preferred unicast endpoint.</summary>
+    internal static async Task<IPEndPoint> ResolveServerEndpointAsync(
+        string serverHost,
+        int serverPort,
         CancellationToken cancellationToken,
         Func<string, IPAddress[]>? resolveHost)
     {
-        string host = spec.Host.Trim('[', ']');
+        string host = serverHost.Trim('[', ']');
         if (IPAddress.TryParse(host, out IPAddress? literal))
         {
             if (literal.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6 &&
                 !literal.Equals(IPAddress.Any) && !literal.Equals(IPAddress.IPv6Any))
-                return new IPEndPoint(literal, spec.Port);
+                return new IPEndPoint(literal, serverPort);
             throw new CliOperationException("E_TUN_SERVER_ADDRESS", "profile server host must be a unicast IPv4 or IPv6 address or a resolvable DNS name.");
         }
         IPAddress[] addresses;
@@ -829,7 +879,7 @@ internal static class TunCommand
         selected ??= addresses.FirstOrDefault(static a => a.AddressFamily == AddressFamily.InterNetworkV6 && !a.Equals(IPAddress.IPv6Any));
         if (selected is null)
             throw new CliOperationException("E_TUN_SERVER_ADDRESS", "profile server host has no IPv4 or IPv6 address.");
-        return new IPEndPoint(selected, spec.Port);
+        return new IPEndPoint(selected, serverPort);
     }
 
     internal static TunCliOptions Parse(string[] args)
@@ -874,6 +924,9 @@ internal static class TunCommand
         string? sizingPolicy = null;
         int? maxWireDatagram = null;
         string? pathMtuWindow = null;
+        List<TunnelCidr>? routes = null;
+        bool reconnectEnabled = true;
+        int reconnectInitialDelayMs = 1000, reconnectMaxDelayMs = 30000, reconnectAttempts = 0, reconnectTimeoutMs = 30000, reconnectHealthMs = 2000;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -890,6 +943,37 @@ internal static class TunCommand
             {
                 case "--profile":
                     profilePath = TakeValue();
+                    break;
+                case "--routes":
+                case "--route":
+                    string routesText = TakeValue();
+                    if (routesText.Length == 0)
+                        throw new CommandLineException($"{name}: expected at least one CIDR prefix");
+                    foreach (string part in routesText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        if (!TunnelCidr.TryParse(part, out TunnelCidr cidr))
+                            throw new CommandLineException($"{name}: expected a comma-separated IPv4 or IPv6 CIDR such as 10.0.0.0/8 or 0.0.0.0/0, got '{part}'");
+                        routes ??= new List<TunnelCidr>();
+                        routes.Add(cidr);
+                    }
+                    break;
+                case "--reconnect":
+                    reconnectEnabled = ParseToggle(TakeValue(), name);
+                    break;
+                case "--reconnect-initial-delay-ms":
+                    reconnectInitialDelayMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--reconnect-max-delay-ms":
+                    reconnectMaxDelayMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--reconnect-attempts":
+                    reconnectAttempts = ParseBoundedInteger(TakeValue(), name, 0, int.MaxValue);
+                    break;
+                case "--reconnect-timeout-ms":
+                    reconnectTimeoutMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--reconnect-health-ms":
+                    reconnectHealthMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
                     break;
                 case "--password":
                     password = TakeValue();
@@ -1107,12 +1191,15 @@ internal static class TunCommand
         {
             throw new CommandLineException($"--linux-dns-backend: expected resolvectl or resolvconf, got '{linuxDnsBackendText}'");
         }
+        if (reconnectMaxDelayMs < reconnectInitialDelayMs)
+            throw new CommandLineException("--reconnect-max-delay-ms: expected a value of at least --reconnect-initial-delay-ms.");
         return new TunCliOptions(profilePath, password, interfaceName, mtu, journalPath, wintunDll, linuxDnsBackend,
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
             fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
             connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName,
             congestionControl, serverList, fecMinRepairs, fecResidualTarget, pathMtuCalibration, pathMtuDiscovery,
-            sizingPolicy, maxWireDatagram, pathMtuWindow);
+            sizingPolicy, maxWireDatagram, pathMtuWindow, routes, reconnectEnabled, reconnectInitialDelayMs,
+            reconnectMaxDelayMs, reconnectAttempts, reconnectTimeoutMs, reconnectHealthMs);
     }
 
     /// <summary>

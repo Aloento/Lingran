@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Tun.Runtime;
 
 namespace TsubasaSharp.TunnelHost;
@@ -27,6 +28,12 @@ public sealed record TunnelPlatformRequest
     public required IReadOnlyList<IPAddress> DnsServers { get; init; }
     /// <summary>Effective non-loopback IPv4/IPv6 addresses that must bypass the half-default routes.</summary>
     public required IReadOnlyList<IPAddress> BypassAddresses { get; init; }
+    /// <summary>
+    /// Explicit destinations to route through the TUN interface. Null or empty keeps the historical full-tunnel
+    /// default routes; a non-empty list routes only those CIDRs (0.0.0.0/0 or ::/0 split into the two /1 routes).
+    /// Host routes for <see cref="BypassAddresses"/> always win over these prefixes.
+    /// </summary>
+    public IReadOnlyList<TunnelCidr> Routes { get; init; } = Array.Empty<TunnelCidr>();
     /// <summary>DNS ownership backend for Linux platforms; defaults to resolvectl. Other platforms require Resolvectl.</summary>
     public LinuxDnsBackend LinuxDnsBackend { get; init; } = LinuxDnsBackend.Resolvectl;
 }

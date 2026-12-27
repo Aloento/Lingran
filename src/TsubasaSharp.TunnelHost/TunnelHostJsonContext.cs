@@ -15,6 +15,8 @@ internal sealed record TunnelPlatformRequestDocument
     public required int Mtu { get; init; }
     public required string[] DnsServers { get; init; }
     public required string[] BypassAddresses { get; init; }
+    /// <summary>Optional for version 2 journals written before split-tunnel routes existed (null means full tunnel).</summary>
+    public string[]? Routes { get; init; }
     public LinuxDnsBackend LinuxDnsBackend { get; init; }
 }
 

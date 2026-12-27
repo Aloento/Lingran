@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Client.Net;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Tun;
 
 namespace TsubasaSharp.TunnelHost;
@@ -70,6 +71,13 @@ public sealed class RawIpTunnelHostOptions
     /// <summary>Non-tunnel unicast addresses (for example the relay endpoint) that keep their captured route.</summary>
     public IReadOnlyList<IPAddress> BypassAddresses { get; init; } = Array.Empty<IPAddress>();
 
+    /// <summary>
+    /// Explicit destinations to route through the TUN interface, in CIDR form. Null or empty keeps the
+    /// historical full-tunnel defaults (IPv4, plus IPv6 when IPv6 is enabled or blocked). A non-empty list
+    /// is split tunnel: only those CIDRs enter the tunnel, with 0.0.0.0/0 or ::/0 meaning all of that family.
+    /// </summary>
+    public IReadOnlyList<TunnelCidr> Routes { get; init; } = Array.Empty<TunnelCidr>();
+
     /// <summary>Linux DNS ownership backend used by the TUN platform adapter.</summary>
     public LinuxDnsBackend LinuxDnsBackend { get; init; } = LinuxDnsBackend.Resolvectl;
 
@@ -100,6 +108,9 @@ public sealed class RawIpTunnelHostOptions
     /// <summary>Maximum number of received raw-IP packets queued for the TUN device.</summary>
     public int DownloadQueueCapacity { get; init; } = 512;
 
+    /// <summary>Reconnect and network-roaming policy; active only when the transport implements <see cref="IRawIpTransportRecovery"/>.</summary>
+    public TunnelReconnectOptions Reconnect { get; init; } = new();
+
     /// <summary>Validates every option before any OS or device state is touched.</summary>
     public void Validate()
     {
@@ -116,6 +127,20 @@ public sealed class RawIpTunnelHostOptions
             throw new ArgumentOutOfRangeException(nameof(Mtu), $"IPv6 requires Mtu >= {MinimumIpv6Mtu}; use TunnelIpv6Policy.Off or raise Mtu.");
         TunnelHostValidation.ValidateDnsServers(DnsServers, nameof(DnsServers));
         TunnelHostValidation.ValidateBypassAddresses(BypassAddresses, nameof(BypassAddresses));
+        if (Routes is null)
+            throw new ArgumentException("Routes must not be null.", nameof(Routes));
+        if (Routes.Count > 256)
+            throw new ArgumentException("At most 256 tunnel routes are supported.", nameof(Routes));
+        try
+        {
+            _ = TunnelInterfacePlanner.NormalizeRoutePrefixes(Routes);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ArgumentException("Routes must contain valid IPv4 or IPv6 CIDR prefixes: " + ex.Message, nameof(Routes), ex);
+        }
+        if (Ipv6Policy == TunnelIpv6Policy.Off && Routes.Any(static r => r.AddressFamily == AddressFamily.InterNetworkV6))
+            throw new ArgumentException("IPv6 routes cannot be used when IPv6 is disabled.", nameof(Routes));
         if (Ipv6Policy == TunnelIpv6Policy.Off && BypassAddresses.Any(static a => a.AddressFamily == AddressFamily.InterNetworkV6))
             throw new ArgumentException("IPv6 bypass addresses cannot be preserved when IPv6 is disabled.", nameof(BypassAddresses));
         ArgumentNullException.ThrowIfNull(DeviceOptions);
@@ -126,6 +151,8 @@ public sealed class RawIpTunnelHostOptions
         if (Ipv6ProbeTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(Ipv6ProbeTimeout), "Ipv6ProbeTimeout must be positive.");
         if (Ipv6ProbeAttempts is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(Ipv6ProbeAttempts), "Ipv6ProbeAttempts must be in 1..100.");
         if (DownloadQueueCapacity is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(DownloadQueueCapacity), "DownloadQueueCapacity must be in 1..65536.");
+        ArgumentNullException.ThrowIfNull(Reconnect);
+        Reconnect.Validate();
         TunnelHostValidation.ResolveJournalPath(JournalPath);
     }
 }

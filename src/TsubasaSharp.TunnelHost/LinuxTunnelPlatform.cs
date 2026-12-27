@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Tun.Runtime;
 
 namespace TsubasaSharp.TunnelHost;
@@ -185,6 +187,7 @@ public sealed class LinuxTunnelPlatform : ITunnelPlatform
         string upstreamInterface = ValidateUpstreamInterface(state.UpstreamInterface);
         IPAddress? gateway6 = request.EnableIpv6 && state.Ipv6UpstreamGateway is not null ? IPAddress.Parse(state.Ipv6UpstreamGateway) : null;
         string? upstreamInterface6 = request.EnableIpv6 && state.Ipv6UpstreamInterface is not null ? ValidateUpstreamInterface(state.Ipv6UpstreamInterface) : null;
+        TunnelPlatformRoutePlan routePlan = TunnelPlatformRoutePlanner.Create(request);
 
         await RunRequiredAsync(IpExecutable, ["link", "set", "dev", iface, "mtu", request.Mtu.ToString(System.Globalization.CultureInfo.InvariantCulture)], "apply", cancellationToken).ConfigureAwait(false);
         await RunRequiredAsync(IpExecutable, ["-4", "address", "add", FormatAddressPrefix(request.TunnelAddress, request.PrefixLength), "dev", iface], "apply", cancellationToken).ConfigureAwait(false);
@@ -206,12 +209,10 @@ public sealed class LinuxTunnelPlatform : ITunnelPlatform
             await RunRequiredAsync(IpExecutable, [family, "route", "add", GetBypassPrefix(address), "via", bypassGateway, "dev", bypassInterface], "apply", cancellationToken).ConfigureAwait(false);
         }
 
-        await RunRequiredAsync(IpExecutable, ["-4", "route", "add", "0.0.0.0/1", "dev", iface], "apply", cancellationToken).ConfigureAwait(false);
-        await RunRequiredAsync(IpExecutable, ["-4", "route", "add", "128.0.0.0/1", "dev", iface], "apply", cancellationToken).ConfigureAwait(false);
-        if (request.EnableIpv6)
+        foreach (TunnelCidr route in routePlan.TunnelRoutes)
         {
-            await RunRequiredAsync(IpExecutable, ["-6", "route", "add", "::/1", "dev", iface], "apply", cancellationToken).ConfigureAwait(false);
-            await RunRequiredAsync(IpExecutable, ["-6", "route", "add", "8000::/1", "dev", iface], "apply", cancellationToken).ConfigureAwait(false);
+            string family = route.AddressFamily == AddressFamily.InterNetwork ? "-4" : "-6";
+            await RunRequiredAsync(IpExecutable, [family, "route", "add", route.ToString(), "dev", iface], "apply", cancellationToken).ConfigureAwait(false);
         }
 
         if (_dnsBackend == LinuxDnsBackend.Resolvectl)
@@ -239,28 +240,19 @@ public sealed class LinuxTunnelPlatform : ITunnelPlatform
         IPAddress? gateway6 = request.EnableIpv6 && state.Ipv6UpstreamGateway is not null ? IPAddress.Parse(state.Ipv6UpstreamGateway) : null;
         string? upstreamInterface6 = request.EnableIpv6 && state.Ipv6UpstreamInterface is not null ? ValidateUpstreamInterface(state.Ipv6UpstreamInterface) : null;
         bool interfaceExists = _interfaceExists(iface);
+        TunnelPlatformRoutePlan routePlan = TunnelPlatformRoutePlanner.Create(request);
 
         if (interfaceExists)
         {
-            foreach (string halfDefault in new[] { "0.0.0.0/1", "128.0.0.0/1" })
+            foreach (TunnelCidr route in routePlan.TunnelRoutes)
             {
-                JsonElement existingRoutes = await RunJsonAsync(IpExecutable, ["-j", "-4", "route", "show", "exact", halfDefault], "restore", cancellationToken).ConfigureAwait(false);
-                foreach (JsonElement route in existingRoutes.EnumerateArray())
+                string destination = route.ToString();
+                string family = route.AddressFamily == AddressFamily.InterNetwork ? "-4" : "-6";
+                JsonElement existingRoutes = await RunJsonAsync(IpExecutable, ["-j", family, "route", "show", "exact", destination], "restore", cancellationToken).ConfigureAwait(false);
+                foreach (JsonElement existing in existingRoutes.EnumerateArray())
                 {
-                    if (TryGetString(route, "dev") == iface && IsPrefix(TryGetString(route, "dst"), halfDefault))
-                        await RunRequiredAsync(IpExecutable, ["-4", "route", "del", halfDefault, "dev", iface], "restore", cancellationToken).ConfigureAwait(false);
-                }
-            }
-            if (request.EnableIpv6)
-            {
-                foreach (string halfDefault6 in new[] { "::/1", "8000::/1" })
-                {
-                    JsonElement existingRoutes = await RunJsonAsync(IpExecutable, ["-j", "-6", "route", "show", "exact", halfDefault6], "restore", cancellationToken).ConfigureAwait(false);
-                    foreach (JsonElement route in existingRoutes.EnumerateArray())
-                    {
-                        if (TryGetString(route, "dev") == iface && IsPrefix(TryGetString(route, "dst"), halfDefault6))
-                            await RunRequiredAsync(IpExecutable, ["-6", "route", "del", halfDefault6, "dev", iface], "restore", cancellationToken).ConfigureAwait(false);
-                    }
+                    if (TryGetString(existing, "dev") == iface && IsPrefix(TryGetString(existing, "dst"), destination))
+                        await RunRequiredAsync(IpExecutable, [family, "route", "del", destination, "dev", iface], "restore", cancellationToken).ConfigureAwait(false);
                 }
             }
 

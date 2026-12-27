@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using TsubasaSharp.Tun.Runtime;
+using TsubasaSharp.Client.Core.Tunneling;
 using Xunit;
 
 namespace TsubasaSharp.TunnelHost.Tests;
@@ -25,6 +26,7 @@ public sealed class LinuxTunnelPlatformTests
 
         public readonly HashSet<string> HalfRoutes = new(StringComparer.Ordinal);
         public readonly HashSet<string> HalfRoutes6 = new(StringComparer.Ordinal);
+        public readonly HashSet<string> TunnelRoutes = new(StringComparer.Ordinal);
         public readonly HashSet<string> AppliedBypass = new(StringComparer.Ordinal);
         public readonly HashSet<string> AppliedBypass6 = new(StringComparer.Ordinal);
         public readonly HashSet<string> CoveredBypass = new(StringComparer.Ordinal) { Relay };
@@ -59,6 +61,8 @@ public sealed class LinuxTunnelPlatformTests
                     ? "[{\"dst\":\"" + prefix + "\",\"dev\":\"tsubasa0\"}]"
                     : "[]";
             }
+            if (TunnelRoutes.Contains(prefix))
+                return "[{\"dst\":\"" + prefix + "\",\"dev\":\"tsubasa0\"}]";
             if (prefix.Contains(':', StringComparison.Ordinal))
             {
                 string address6 = prefix.EndsWith("/128", StringComparison.Ordinal) ? prefix[..^4] : prefix;
@@ -124,6 +128,11 @@ public sealed class LinuxTunnelPlatformTests
                 HalfRoutes6.Add(a[3]);
                 return FakeTunnelProcessRunner.Ok();
             }
+            if (a.Count == 6 && a[0] is "-4" or "-6" && a[1] == "route" && a[2] == "add" && a[4] == "dev" && a[5] == Iface)
+            {
+                TunnelRoutes.Add(a[3]);
+                return FakeTunnelProcessRunner.Ok();
+            }
             if (a.SequenceEqual(["-4", "route", "add", Dns + "/32", "via", Gateway, "dev", UpstreamDev]))
             {
                 AppliedBypass.Add(Dns);
@@ -142,6 +151,11 @@ public sealed class LinuxTunnelPlatformTests
             if (a.Count == 6 && a[0] == "-6" && a[1] == "route" && a[2] == "del" && a[4] == "dev" && a[5] == Iface && a[3] is "::/1" or "8000::/1")
             {
                 HalfRoutes6.Remove(a[3]);
+                return FakeTunnelProcessRunner.Ok();
+            }
+            if (a.Count == 6 && a[0] is "-4" or "-6" && a[1] == "route" && a[2] == "del" && a[4] == "dev" && a[5] == Iface)
+            {
+                TunnelRoutes.Remove(a[3]);
                 return FakeTunnelProcessRunner.Ok();
             }
             if (a.SequenceEqual(["-4", "address", "del", TunnelCidr, "dev", Iface]))
@@ -598,5 +612,42 @@ public sealed class LinuxTunnelPlatformTests
         Assert.Empty(state.AppliedBypass6);
         Assert.Equal(new[] { LinuxFakeState.Relay6 }, state.CoveredBypass6.ToArray());
         Assert.Equal(new[] { LinuxFakeState.Relay }, state.CoveredBypass.ToArray());
+    }
+
+    [Fact]
+    public async Task Explicit_routes_apply_only_listed_prefixes_and_restore_them_including_ipv6()
+    {
+        var state = new LinuxFakeState();
+        var platform = new LinuxTunnelPlatform(state.Runner, _ => state.InterfaceExists);
+        TunnelPlatformRequest request = TestPlatformRequests.CreateIpv6() with
+        {
+            Routes =
+            [
+                TunnelCidr.Parse("10.0.0.0/8"),
+                TunnelCidr.Parse("2001:db8:10::/48"),
+                TunnelCidr.Parse("192.0.2.53/32"),
+            ],
+        };
+        TunnelPlatformSnapshot snapshot = await platform.CaptureAsync(request);
+        state.Runner.Calls.Clear();
+
+        await platform.ApplyAsync(snapshot, request);
+
+        Assert.Contains(state.Runner.Calls, call => call.Render() == "ip -4 route add 10.0.0.0/8 dev tsubasa0");
+        Assert.Contains(state.Runner.Calls, call => call.Render() == "ip -6 route add 2001:db8:10::/48 dev tsubasa0");
+        Assert.Equal(new[] { "10.0.0.0/8", "2001:db8:10::/48" }, state.TunnelRoutes.OrderBy(static value => value, StringComparer.Ordinal).ToArray());
+        Assert.Empty(state.HalfRoutes);
+        Assert.Empty(state.HalfRoutes6);
+        Assert.DoesNotContain(state.Runner.Calls, call => call.Arguments.Contains("0.0.0.0/1"));
+        Assert.DoesNotContain(state.Runner.Calls, call => call.Arguments.Contains("192.0.2.53/32") && call.Arguments.Contains("dev") && call.Arguments.Contains("tsubasa0"));
+
+        state.Runner.Calls.Clear();
+        await platform.RestoreAsync(snapshot, request);
+
+        Assert.Contains(state.Runner.Calls, call => call.Render() == "ip -4 route del 10.0.0.0/8 dev tsubasa0");
+        Assert.Contains(state.Runner.Calls, call => call.Render() == "ip -6 route del 2001:db8:10::/48 dev tsubasa0");
+        Assert.Empty(state.TunnelRoutes);
+        Assert.False(state.AddressAssigned);
+        Assert.False(state.Address6Assigned);
     }
 }

@@ -282,6 +282,7 @@ internal sealed record IosTunnelConfiguration
         Ipv6Enabled = Ipv6Enabled,
         TunMtu = Mtu,
         ServerAddresses = serverAddresses,
+        DnsServers = TunnelSubnetPeer.GatewayDnsServers(TunAddr, Ipv6Enabled),
     };
 
     internal TunnelInterfacePlan CreatePlan(IReadOnlyList<IPAddress> serverAddresses) =>

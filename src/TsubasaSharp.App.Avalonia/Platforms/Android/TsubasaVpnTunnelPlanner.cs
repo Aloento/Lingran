@@ -23,7 +23,7 @@ internal static class TsubasaVpnTunnelPlanner
                 Ipv6Enabled = options.EnableIpv6,
                 TunMtu = options.Mtu,
                 ServerAddresses = serverAddresses,
-                DnsServers = Array.Empty<IPAddress>(),
+                DnsServers = TunnelSubnetPeer.GatewayDnsServers(tunAddr, options.EnableIpv6),
             });
         }
         catch (Exception ex) when (ex is ArgumentException or FormatException or ArgumentOutOfRangeException)

@@ -152,7 +152,8 @@ internal static class Program
             {
                 if (CommandLine.HasHelpFlag(args.AsSpan(1)))
                 {
-                    TunCommand.WriteHelp(Console.Out);
+                    if (args.Length > 1 && args[1] == "recover") TunRecoverCommand.WriteHelp(Console.Out);
+                    else TunCommand.WriteHelp(Console.Out);
                     return 0;
                 }
                 using var tunCts = new CancellationTokenSource();
@@ -164,6 +165,8 @@ internal static class Program
                 Console.CancelKeyPress += tunHandler;
                 try
                 {
+                    if (args.Length > 1 && args[1] == "recover")
+                        return await TunRecoverCommand.RunAsync(args[2..], Console.Out, Console.Error, tunCts.Token);
                     return await TunCommand.RunAsync(args[1..], Console.Out, Console.Error, tunCts.Token);
                 }
                 catch (CommandLineException ex)

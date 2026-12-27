@@ -168,4 +168,73 @@ public sealed class L3VpnDnsSinkTests
         Assert.Equal(0x2222, parsedNotImplemented.Id);
         Assert.Equal(1, sink.GetSnapshot().MalformedQueries);
     }
+
+    [Fact]
+    public async Task QueryAsync_TruncatedUdpReply_FallsBackToTcpForTheFullAnswer()
+    {
+        var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        int upstreamPort = ((IPEndPoint)tcp.LocalEndpoint).Port;
+        try
+        {
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, upstreamPort));
+            byte[] query = Query(0x3456, "large.example");
+            byte[]? receivedOverTcp = null;
+            Task udpResponder = Task.Run(async () =>
+            {
+                UdpReceiveResult result = await udp.ReceiveAsync();
+                byte[] truncated = (byte[])result.Buffer.Clone();
+                truncated[2] = 0x83; // QR + TC, RD
+                truncated[3] = 0x80;
+                Array.Resize(ref truncated, FindQuestionEnd(result.Buffer));
+                await udp.SendAsync(truncated, result.RemoteEndPoint);
+            });
+            Task tcpResponder = Task.Run(async () =>
+            {
+                using TcpClient client = await tcp.AcceptTcpClientAsync();
+                NetworkStream stream = client.GetStream();
+                byte[] lengthBytes = new byte[2];
+                await stream.ReadExactlyAsync(lengthBytes);
+                int length = BinaryPrimitives.ReadUInt16BigEndian(lengthBytes);
+                byte[] request = new byte[length];
+                await stream.ReadExactlyAsync(request);
+                receivedOverTcp = request;
+                byte[] full = (byte[])request.Clone();
+                full[2] = 0x81;
+                full[3] = 0x80;
+                Array.Resize(ref full, FindQuestionEnd(request));
+                byte[] frame = new byte[2 + full.Length];
+                BinaryPrimitives.WriteUInt16BigEndian(frame, (ushort)full.Length);
+                full.CopyTo(frame, 2);
+                await stream.WriteAsync(frame);
+                await stream.FlushAsync();
+            });
+            await using var sink = new L3VpnDnsSink(new L3VpnDnsSinkOptions
+            {
+                UpstreamServers = [IPAddress.Loopback],
+                UpstreamPort = upstreamPort,
+                Timeout = TimeSpan.FromSeconds(5),
+            });
+
+            byte[]? response = await sink.QueryAsync(query);
+            await Task.WhenAll(udpResponder, tcpResponder).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.NotNull(response);
+            Assert.Equal(query, receivedOverTcp);
+            Assert.True(DnsCodec.TryParse(response, out DnsMessage? parsed, out _));
+            Assert.True(parsed!.IsResponse);
+            Assert.False(parsed.Truncated);
+            Assert.Equal(DnsRCode.NoError, parsed.RCode);
+            Assert.Equal(0x3456, parsed.Id);
+            L3VpnDnsSinkSnapshot snapshot = sink.GetSnapshot();
+            Assert.Equal(1, snapshot.Queries);
+            Assert.Equal(1, snapshot.UpstreamResponses);
+            Assert.Equal(1, snapshot.TcpFallbackAttempts);
+            Assert.Equal(1, snapshot.TcpFallbackResponses);
+        }
+        finally
+        {
+            tcp.Stop();
+        }
+    }
 }

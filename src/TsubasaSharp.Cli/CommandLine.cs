@@ -41,6 +41,7 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--cc on|off] [--obfs-prefix STYLE] [--look-name NAME] [--paths N] [--ipv6 [auto|off|require]]");
         writer.WriteLine("      [--interface NAME] [--mtu N] [--journal PATH] [--wintun-dll PATH] [--address IP] [--ipv6-address IP]");
         writer.WriteLine("      [--linux-dns-backend resolvectl|resolvconf] [--control] [--stop-on-stdin-eof] [--run-seconds N]");
+        writer.WriteLine("  tsubasa-sharp tun recover [--journal PATH]          (restore a pending TUN journal; no new tunnel)");
         writer.WriteLine("  tsubasa-sharp version [--json]");
         writer.WriteLine("  tsubasa-sharp --version [--json]                 (same as version --json)");
         writer.WriteLine("  tsubasa-sharp doctor [--json] [--check] [--profile PATH] [--listen HOST:PORT] [--transport udp|tcp] [--recovery [--data-dir PATH]]");

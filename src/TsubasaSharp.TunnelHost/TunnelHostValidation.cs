@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.TunnelHost;
 
@@ -111,6 +112,25 @@ internal static class TunnelHostValidation
                 throw new ArgumentException("IPv6 bypass addresses require EnableIpv6=true.", nameof(request));
             if (!seen.Add(address))
                 throw new ArgumentException("BypassAddresses must not contain duplicates.", nameof(request));
+        }
+        if (request.Routes is null)
+            throw new ArgumentException("Routes is required.", nameof(request));
+        if (request.Routes.Count > 256)
+            throw new ArgumentException("At most 256 tunnel routes are supported.", nameof(request));
+        foreach (TunnelCidr route in request.Routes)
+        {
+            if (route.Address is null)
+                throw new ArgumentException("Routes must not contain a prefix without a network address.", nameof(request));
+            try
+            {
+                _ = TunnelCidr.Create(route.Address, route.PrefixLength);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException("Routes must contain valid IPv4 or IPv6 CIDR prefixes: " + ex.Message, nameof(request), ex);
+            }
+            if (route.AddressFamily == AddressFamily.InterNetworkV6 && !request.EnableIpv6)
+                throw new ArgumentException("IPv6 routes require EnableIpv6=true.", nameof(request));
         }
     }
 

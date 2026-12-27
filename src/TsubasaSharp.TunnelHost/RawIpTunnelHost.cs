@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading.Channels;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.Transport;
 using TsubasaSharp.Tun;
@@ -30,7 +31,12 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly object _sync = new();
     private readonly RawIpTunnelHostOptions _options;
-    private readonly IRawIpTransport _transport;
+    private IRawIpTransport _transport;
+    private readonly object _recoveryGate = new();
+    private volatile bool _stopRequested;
+    private CancellationTokenSource? _recoveryAttemptCts;
+    private Task? _healthTask;
+    private IPAddress[]? _runtimeRelayAddresses;
     private readonly TunnelJournalStore _journal;
     private TunnelJournalLock? _journalLock;
     private bool _disposed;
@@ -138,6 +144,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         try
         {
             if (_disposed) throw new ObjectDisposedException(nameof(RawIpTunnelHost));
+            _stopRequested = false;
             TunnelHostState state;
             lock (_sync) state = _state;
             if (state == TunnelHostState.Running) return;
@@ -181,6 +188,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     /// <summary>Stops the data plane, restores captured OS state and removes the recovery journal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
+        RequestRecoveryStop();
         await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -228,6 +236,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     /// </summary>
     public async ValueTask DisposeAsync()
     {
+        RequestRecoveryStop();
         await _lifecycle.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -342,18 +351,31 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
                 }
                 else
                 {
+                    // The blocked request drops IPv6 DNS, bypass routes and split routes. Strict platform
+                    // validation ties a snapshot to the exact request that captured it, so restore the
+                    // original state, then capture and journal a fresh snapshot for the blocked request.
                     await platform.RestoreAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
+                    _journal.Delete();
+                    journalWritten = false;
+                    snapshot = null;
+                    _snapshot = null;
+                    _sessionRequest = null;
                     TunnelPlatformRequest blocked = BuildBlockedRequest(request);
                     TunnelHostValidation.ValidatePlatformRequest(blocked);
                     request = blocked;
-                    _sessionRequest = blocked;
+                    snapshot = await platform.CaptureAsync(request, cancellationToken).ConfigureAwait(false);
+                    ValidateCapturedSnapshot(platform, snapshot, request);
+                    _snapshot = snapshot;
+                    _sessionRequest = request;
+                    cancellationToken.ThrowIfCancellationRequested();
                     _journal.Write(new TunnelJournal
                     {
                         CreatedAtUtc = DateTimeOffset.UtcNow,
                         PlatformSnapshot = snapshot,
-                        Request = blocked,
+                        Request = request,
                     });
-                    await platform.ApplyAsync(snapshot, blocked, cancellationToken).ConfigureAwait(false);
+                    journalWritten = true;
+                    await platform.ApplyAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
                     lock (_sync) _ipv6Status = TunnelIpv6Status.Blocked;
                 }
             }
@@ -443,6 +465,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             Mtu = _options.Mtu,
             DnsServers = block ? _options.DnsServers.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : _options.DnsServers.ToArray(),
             BypassAddresses = block ? bypass.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray() : bypass,
+            Routes = TunnelInterfacePlanner.NormalizeRoutePrefixes(_options.Routes),
             LinuxDnsBackend = _options.LinuxDnsBackend,
         };
         if (block) request = BuildBlockedRequest(request);
@@ -452,9 +475,10 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
 
     private IPAddress[] EffectiveBypassAddresses()
     {
-        if (_options.BypassAddresses.Count == 0) return [];
-        var result = new List<IPAddress>(_options.BypassAddresses.Count);
-        foreach (IPAddress address in _options.BypassAddresses)
+        IReadOnlyList<IPAddress> source = _runtimeRelayAddresses ?? (IReadOnlyList<IPAddress>)_options.BypassAddresses;
+        if (source.Count == 0) return [];
+        var result = new List<IPAddress>(source.Count);
+        foreach (IPAddress address in source)
         {
             // Loopback traffic never traverses the TUN, so it needs no captured bypass route and
             // platform ownership requests reject loopback and link-local bypass addresses.
@@ -474,6 +498,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         BlockIpv6 = true,
         DnsServers = request.DnsServers.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray(),
         BypassAddresses = request.BypassAddresses.Where(static a => a.AddressFamily == AddressFamily.InterNetwork).ToArray(),
+        Routes = request.Routes.Where(static r => r.AddressFamily == AddressFamily.InterNetwork).ToArray(),
     };
 
     private TunDeviceOptions BuildDeviceOptions()
@@ -644,7 +669,26 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         _pumpHandlerAttached = true;
         _uploadTask = Task.Factory.StartNew(() => PumpUpload(device, allowIpv6, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         _downloadTask = Task.Factory.StartNew(() => PumpDownload(device, queue, allowIpv6, token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        _pumpMonitor = ObservePumpsAsync(_uploadTask, _downloadTask);
+        _healthTask = _options.Reconnect.Enabled && _transport is IRawIpTransportRecovery
+            ? MonitorTransportHealthAsync(_transport, token)
+            : null;
+        _pumpMonitor = ObservePumpsAsync(_uploadTask, _downloadTask, _healthTask);
+    }
+
+    private async Task MonitorTransportHealthAsync(IRawIpTransport transport, CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            await Task.Delay(_options.Reconnect.HealthCheckInterval, cancellationToken).ConfigureAwait(false);
+            if (!transport.IsEstablished)
+                throw new InvalidOperationException("The raw-IP transport session is no longer established.");
+            if (transport is IRawIpTransportRelayMonitor monitor)
+            {
+                IReadOnlyList<IPAddress>? changed = await monitor.GetChangedRelayAddressesAsync(cancellationToken).ConfigureAwait(false);
+                if (changed is { Count: > 0 })
+                    throw new InvalidOperationException("The raw-IP relay endpoint changed; the session is being re-established.");
+            }
+        }
     }
 
     private void OnDatagram(RawIpDatagram datagram)
@@ -764,12 +808,14 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         }
     }
 
-    private async Task ObservePumpsAsync(Task upload, Task download)
+    private async Task ObservePumpsAsync(Task upload, Task download, Task? health)
     {
         Exception? failure = null;
         try
         {
-            Task first = await Task.WhenAny(upload, download).ConfigureAwait(false);
+            Task first = health is null
+                ? await Task.WhenAny(upload, download).ConfigureAwait(false)
+                : await Task.WhenAny(upload, download, health).ConfigureAwait(false);
             await first.ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -780,19 +826,268 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         try
         {
             if (_disposed || _state != TunnelHostState.Running) return;
+            if (_options.Reconnect.Enabled && _transport is IRawIpTransportRecovery && !_stopRequested)
+            {
+                await RecoverTransportLoopAsync(failure).ConfigureAwait(false);
+                return;
+            }
             lock (_sync) _state = TunnelHostState.Degraded;
             bool restored = await TeardownSessionAsync().ConfigureAwait(false);
             lock (_sync)
             {
-                _lastErrorCode = TunnelHostErrorCode.DataPlaneExited;
-                _lastError = failure?.Message ?? "The TUN data plane stopped unexpectedly.";
-                _state = restored ? TunnelHostState.Degraded : TunnelHostState.Blocked;
+                if (restored)
+                {
+                    _lastErrorCode = TunnelHostErrorCode.DataPlaneExited;
+                    _lastError = failure?.Message ?? "The TUN data plane stopped unexpectedly.";
+                    _state = TunnelHostState.Degraded;
+                }
             }
         }
         finally
         {
             ReleaseJournalLockIfIdle();
             _lifecycle.Release();
+        }
+    }
+
+    private void RequestRecoveryStop()
+    {
+        _stopRequested = true;
+        lock (_recoveryGate)
+        {
+            try { _recoveryAttemptCts?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private bool TryInstallRecoveryCancellation(CancellationTokenSource cts)
+    {
+        lock (_recoveryGate)
+        {
+            if (_stopRequested) return false;
+            _recoveryAttemptCts = cts;
+            return true;
+        }
+    }
+
+    private void ClearRecoveryCancellation(CancellationTokenSource cts)
+    {
+        lock (_recoveryGate)
+        {
+            if (ReferenceEquals(_recoveryAttemptCts, cts)) _recoveryAttemptCts = null;
+        }
+    }
+
+    private async Task<bool> DelayRecoveryAsync(TimeSpan delay)
+    {
+        using var cts = new CancellationTokenSource();
+        if (!TryInstallRecoveryCancellation(cts)) return false;
+        try
+        {
+            await Task.Delay(delay, cts.Token).ConfigureAwait(false);
+            return !_stopRequested;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            ClearRecoveryCancellation(cts);
+        }
+    }
+
+    /// <summary>
+    /// Rebuilds the transport and OS routing state after a network change or transport loss. Runs under
+    /// the lifecycle lock with the TUN device and journal lock held; the device is closed only if recovery
+    /// is abandoned or restoration fails.
+    /// </summary>
+    private async Task RecoverTransportLoopAsync(Exception? initialFailure)
+    {
+        await StopPumpsAsync().ConfigureAwait(false);
+        TunnelReconnectOptions policy = _options.Reconnect;
+        TimeSpan delay = policy.InitialDelay;
+        int attempt = 0;
+        string lastError = initialFailure?.Message ?? "The TUN data plane stopped unexpectedly.";
+        while (true)
+        {
+            if (_stopRequested) return;
+            if (policy.MaxAttempts > 0 && attempt >= policy.MaxAttempts)
+            {
+                await FinishFailedRecoveryAsync(lastError).ConfigureAwait(false);
+                return;
+            }
+            if (!await DelayRecoveryAsync(delay).ConfigureAwait(false)) return;
+            delay = TimeSpan.FromTicks(delay.Ticks >= policy.MaxDelay.Ticks / 2 ? policy.MaxDelay.Ticks : delay.Ticks * 2);
+            attempt++;
+            using var attemptCts = new CancellationTokenSource();
+            if (!TryInstallRecoveryCancellation(attemptCts)) return;
+            try
+            {
+                attemptCts.CancelAfter(policy.AttemptTimeout);
+                if (_transport is not IRawIpTransportRecovery connector)
+                    return;
+                RawIpTransportReconnectResult result = await connector.ReconnectAsync(attemptCts.Token).ConfigureAwait(false);
+                if (result is null) throw new InvalidOperationException("The transport recovery hook returned no result.");
+                IRawIpTransport next = result.Transport ?? _transport;
+                if (!next.IsEstablished) throw new InvalidOperationException("The transport recovery hook did not establish a session.");
+                if (result.RelayAddresses is { Count: > 0 } relay)
+                {
+                    foreach (IPAddress address in relay)
+                    {
+                        if (address is null) throw new InvalidOperationException("The transport recovery hook returned a null relay address.");
+                        if (address.AddressFamily == AddressFamily.InterNetworkV6 && _options.Ipv6Policy == TunnelIpv6Policy.Off)
+                            throw new InvalidOperationException("The relay resolved to IPv6 while IPv6 is disabled.");
+                    }
+                    _runtimeRelayAddresses = relay.Distinct().ToArray();
+                }
+                if (_platform is null) throw new InvalidOperationException("The TUN platform is no longer available.");
+                if (!ReferenceEquals(next, _transport)) _transport = next;
+                await ApplyRecoveredNetworkAsync(_platform, attemptCts.Token).ConfigureAwait(false);
+                ITunDevice device = _device ?? throw new InvalidOperationException("The TUN device is no longer open.");
+                StartPumps(device, _ipv6Status == TunnelIpv6Status.Active);
+                lock (_sync)
+                {
+                    _state = TunnelHostState.Running;
+                    _lastErrorCode = null;
+                    _lastError = null;
+                }
+                return;
+            }
+            catch (OperationCanceledException) when (_stopRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+                if (_state == TunnelHostState.Blocked) return;
+            }
+            finally
+            {
+                ClearRecoveryCancellation(attemptCts);
+            }
+        }
+    }
+
+    private async Task FinishFailedRecoveryAsync(string message)
+    {
+        bool restored = await TeardownSessionAsync().ConfigureAwait(false);
+        if (!restored) return;
+        lock (_sync)
+        {
+            _lastErrorCode = TunnelHostErrorCode.DataPlaneExited;
+            _lastError = message;
+            _state = TunnelHostState.Degraded;
+        }
+    }
+
+    /// <summary>
+    /// Restores the previous OS state, captures the new upstream path, writes the new journal and
+    /// re-applies addresses/routes/DNS on the existing device. On a recoverable failure the newly
+    /// applied state is rolled back and no journal remains, so the retry loop starts from a clean OS.
+    /// </summary>
+    private async Task ApplyRecoveredNetworkAsync(ITunnelPlatform platform, CancellationToken cancellationToken)
+    {
+        if (_snapshot != null && _sessionRequest != null)
+        {
+            await platform.RestoreAsync(_snapshot, _sessionRequest, CancellationToken.None).ConfigureAwait(false);
+            _journal.Delete();
+            _snapshot = null;
+            _sessionRequest = null;
+        }
+        TunnelPlatformRequest request = BuildRequest(blockIpv6: _options.Ipv6Policy == TunnelIpv6Policy.Off);
+        if (_effectiveInterfaceName is { Length: > 0 } actualInterface && !string.Equals(actualInterface, request.InterfaceName, StringComparison.Ordinal))
+            request = request with { InterfaceName = actualInterface };
+        TunnelPlatformRequest restoreRequest = request;
+        TunnelPlatformSnapshot? snapshot = await platform.CaptureAsync(request, cancellationToken).ConfigureAwait(false);
+        ValidateCapturedSnapshot(platform, snapshot, request);
+        _snapshot = snapshot;
+        _sessionRequest = request;
+        try
+        {
+            _journal.Write(new TunnelJournal
+            {
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+                PlatformSnapshot = snapshot,
+                Request = request,
+            });
+            await platform.ApplyAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
+            if (_options.Ipv6Policy != TunnelIpv6Policy.Off)
+            {
+                IPAddress gateway = TunnelHostOptions.GetTunnelPeerAddress(_options.Ipv6TunnelAddress, _options.Ipv6PrefixLength)
+                    ?? throw new ArgumentException("The IPv6 tunnel subnet has no peer gateway address.");
+                bool reachable = await ProbeIpv6Async(_options.Ipv6TunnelAddress, gateway, cancellationToken).ConfigureAwait(false);
+                if (reachable)
+                {
+                    lock (_sync) _ipv6Status = TunnelIpv6Status.Active;
+                }
+                else if (_options.Ipv6Policy == TunnelIpv6Policy.Require)
+                {
+                    throw new TunnelHostException(
+                        TunnelHostErrorCode.Ipv6Unavailable,
+                        $"IPv6 is required but the gateway at {gateway} did not answer the ICMPv6 reachability probe.");
+                }
+                else
+                {
+                    // A relay that itself resolved to IPv6 cannot fall back to blocking IPv6:
+                    // dropping its bypass route would route the carrier through its own tunnel.
+                    // Statically configured IPv6 bypass addresses (not the active relay) may be
+                    // dropped by the blocked request like IPv6 DNS and split routes.
+                    if (_runtimeRelayAddresses is { } runtimeRelay
+                        && runtimeRelay.Any(static a => a.AddressFamily == AddressFamily.InterNetworkV6))
+                        throw new InvalidOperationException("IPv6 is unavailable but the relay endpoint is IPv6; its bypass route cannot be preserved. The reconnect will be retried.");
+                    // Re-capture for the blocked request: it drops IPv6 DNS, bypass routes and split
+                    // routes, while the old snapshot is validated against the original request.
+                    await platform.RestoreAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
+                    _journal.Delete();
+                    snapshot = null;
+                    _snapshot = null;
+                    _sessionRequest = null;
+                    TunnelPlatformRequest blocked = BuildBlockedRequest(request);
+                    TunnelHostValidation.ValidatePlatformRequest(blocked);
+                    request = blocked;
+                    restoreRequest = blocked;
+                    snapshot = await platform.CaptureAsync(request, cancellationToken).ConfigureAwait(false);
+                    ValidateCapturedSnapshot(platform, snapshot, request);
+                    _snapshot = snapshot;
+                    _sessionRequest = request;
+                    _journal.Write(new TunnelJournal
+                    {
+                        CreatedAtUtc = DateTimeOffset.UtcNow,
+                        PlatformSnapshot = snapshot,
+                        Request = request,
+                    });
+                    await platform.ApplyAsync(snapshot, request, cancellationToken).ConfigureAwait(false);
+                    lock (_sync) _ipv6Status = TunnelIpv6Status.Blocked;
+                }
+            }
+            else
+            {
+                lock (_sync) _ipv6Status = TunnelIpv6Status.Disabled;
+            }
+            _sessionRequest = restoreRequest;
+        }
+        catch (Exception ex)
+        {
+            if (snapshot is not null)
+            {
+                try
+                {
+                    await platform.RestoreAsync(snapshot, restoreRequest, CancellationToken.None).ConfigureAwait(false);
+                    _journal.Delete();
+                }
+                catch (Exception rollback)
+                {
+                    SetBlocked(TunnelHostErrorCode.RollbackFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RollbackFailed) + " " + rollback.Message);
+                    throw new TunnelHostException(TunnelHostErrorCode.RollbackFailed, TunnelHostException.FailureMessage(TunnelHostErrorCode.RollbackFailed), rollback);
+                }
+            }
+            _snapshot = null;
+            _sessionRequest = null;
+            lock (_sync) _ipv6Status = TunnelIpv6Status.Disabled;
+            if (ex is OperationCanceledException) throw;
+            throw;
         }
     }
 
@@ -855,6 +1150,8 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         }
         Task? upload = _uploadTask;
         Task? download = _downloadTask;
+        Task? health = _healthTask;
+        _healthTask = null;
         if (upload is not null)
         {
             try
@@ -870,6 +1167,16 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             try
             {
                 await download.ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+            }
+        }
+        if (health is not null)
+        {
+            try
+            {
+                await health.ConfigureAwait(false);
             }
             catch (Exception)
             {

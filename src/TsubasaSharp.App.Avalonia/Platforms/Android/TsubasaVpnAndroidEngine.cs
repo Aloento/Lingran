@@ -242,7 +242,11 @@ internal sealed class TsubasaVpnAndroidEngine : ITsubasaVpnEngine
             bool ipv6Reachable = false;
             if (_plan.Ipv6Enabled && client is IRawIpTunnelClientIpv6Probe probe)
             {
-                ipv6Reachable = await probe.ProbeIpv6GatewayAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                IPAddress? ipv6Gateway = _plan.Ipv6Address is { } localIpv6
+                    ? TunnelSubnetPeer.Find(localIpv6.Address, localIpv6.PrefixLength)
+                    : null;
+                ipv6Reachable = ipv6Gateway is not null &&
+                    await probe.ProbeIpv6GatewayAsync(ipv6Gateway, cancellationToken: cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!client.IsActive || client.Completion.IsCompleted)
                     throw new IOException("The native raw-IP tunnel session stopped during IPv6 reachability probing.");

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.TunnelHost;
 
@@ -30,7 +31,7 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
         public string FamilyFlag => Family == AddressFamily.InterNetworkV6 ? "-inet6" : "-inet";
     }
 
-    private static readonly PlannedRoute[] PlannedRoutes =
+    private static readonly PlannedRoute[] DefaultPlannedRoutes =
     [
         new("0.0.0.0/1", IPAddress.Parse("0.0.0.0"), 1, AddressFamily.InterNetwork),
         new("128.0.0.0/1", IPAddress.Parse("128.0.0.0"), 1, AddressFamily.InterNetwork),
@@ -40,6 +41,37 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
         new("3000::/4", IPAddress.Parse("3000::"), 4, AddressFamily.InterNetworkV6),
         new("fc00::/7", IPAddress.Parse("fc00::"), 7, AddressFamily.InterNetworkV6),
     ];
+
+    private static readonly PlannedRoute[] FullIpv6OverrideRoutes =
+    [
+        new("2000::/4", IPAddress.Parse("2000::"), 4, AddressFamily.InterNetworkV6),
+        new("3000::/4", IPAddress.Parse("3000::"), 4, AddressFamily.InterNetworkV6),
+        new("fc00::/7", IPAddress.Parse("fc00::"), 7, AddressFamily.InterNetworkV6),
+    ];
+
+    /// <summary>
+    /// The empty route list keeps the historical full-tunnel behavior (including the more-specific
+    /// IPv6 routes macOS needs to override an existing IPv6 path). An explicit list installs only
+    /// those CIDRs. A requested IPv6 default also gets those overrides, which all sit inside ::/0.
+    /// </summary>
+    private static PlannedRoute[] GetPlannedRoutes(TunnelPlatformRequest request)
+    {
+        TunnelPlatformRoutePlan plan = TunnelPlatformRoutePlanner.Create(request);
+        if (plan.IsFullTunnel)
+            return DefaultPlannedRoutes;
+        var routes = plan.TunnelRoutes.Select(static cidr => new PlannedRoute(cidr.ToString(), cidr.Address, cidr.PrefixLength, cidr.AddressFamily)).ToList();
+        bool requestedFullIpv6 = request.EnableIpv6 && !request.BlockIpv6
+            && request.Routes.Any(static r => r.AddressFamily == AddressFamily.InterNetworkV6 && r.PrefixLength == 0);
+        if (requestedFullIpv6)
+        {
+            foreach (PlannedRoute extra in FullIpv6OverrideRoutes)
+            {
+                if (!routes.Any(route => route.Cidr == extra.Cidr))
+                    routes.Add(extra);
+            }
+        }
+        return routes.ToArray();
+    }
 
     private sealed record RouteEntry(IPAddress Network, int PrefixLength, string? Gateway, string Interface, string Flags)
     {
@@ -116,7 +148,8 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
             }
         }
 
-        foreach (PlannedRoute planned in PlannedRoutes)
+        PlannedRoute[] plannedRoutes = GetPlannedRoutes(request);
+        foreach (PlannedRoute planned in plannedRoutes)
         {
             if (planned.Family == AddressFamily.InterNetworkV6 && !request.EnableIpv6)
                 continue;
@@ -137,7 +170,7 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
                 ?? throw Failure($"capture failed: no route exists for bypass address {address}.");
             if (string.Equals(probe.Interface, iface, StringComparison.Ordinal))
                 throw Failure($"capture failed: bypass address {address} already routes through {iface}.");
-            int tunnelCover = TunnelPrefixCover(address);
+            int tunnelCover = TunnelRouteCover(plannedRoutes, address);
             bool needsPin = probe.IsKernelSynthesized || probe.PrefixLength <= tunnelCover;
             if (needsPin)
             {
@@ -215,7 +248,7 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
             await EnsurePinnedRouteAsync(address, hop, iface, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (PlannedRoute planned in PlannedRoutes)
+        foreach (PlannedRoute planned in GetPlannedRoutes(request))
         {
             if (planned.Family == AddressFamily.InterNetworkV6 && !request.EnableIpv6)
                 continue;
@@ -248,9 +281,10 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
         string iface = request.InterfaceName;
         if (await IsSessionTunnelInterfaceAsync(iface, request.TunnelAddress, cancellationToken).ConfigureAwait(false))
         {
-            for (int i = PlannedRoutes.Length - 1; i >= 0; i--)
+            PlannedRoute[] plannedRoutes = GetPlannedRoutes(request);
+            for (int i = plannedRoutes.Length - 1; i >= 0; i--)
             {
-                PlannedRoute planned = PlannedRoutes[i];
+                PlannedRoute planned = plannedRoutes[i];
                 if (planned.Family == AddressFamily.InterNetworkV6 && !request.EnableIpv6)
                     continue;
                 await RemoveTunnelRouteIfOwnedAsync(planned, iface, cancellationToken).ConfigureAwait(false);
@@ -704,16 +738,17 @@ public sealed class MacOsTunnelPlatform : ITunnelPlatform
         return new IPAddress(bytes);
     }
 
-    private static int TunnelPrefixCover(IPAddress address)
+    private static int TunnelRouteCover(IReadOnlyList<PlannedRoute> routes, IPAddress address)
     {
-        if (address.AddressFamily == AddressFamily.InterNetwork)
-            return 1;
-        byte[] bytes = address.GetAddressBytes();
-        if ((bytes[0] & 0xFE) == 0xFC)
-            return 7;
-        if ((bytes[0] & 0xF0) is 0x20 or 0x30)
-            return 4;
-        return 1;
+        int cover = 0;
+        foreach (PlannedRoute route in routes)
+        {
+            if (route.Family != address.AddressFamily || route.PrefixLength <= cover)
+                continue;
+            if (TunnelCidr.Create(route.Network, route.PrefixLength).Contains(address))
+                cover = route.PrefixLength;
+        }
+        return cover;
     }
 
     private static void ValidateCleanInterface(string output, string iface)

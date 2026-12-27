@@ -27,6 +27,7 @@ internal sealed class TunObservability
         Func<RawIpTunnelStatistics> tunnelStatistics, Func<bool> isRunning)
         : this(transportOptions, () => client, tunnelStatistics, isRunning)
     {
+        ArgumentNullException.ThrowIfNull(client);
     }
 
     public TunObservability(TransportOptions transportOptions, Func<UdpTransportClient> client,

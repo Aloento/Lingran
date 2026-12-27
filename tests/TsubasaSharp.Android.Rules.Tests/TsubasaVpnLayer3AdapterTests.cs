@@ -42,8 +42,18 @@ public sealed class TsubasaVpnLayer3AdapterTests
         Assert.Contains(TunnelCidr.Parse("::/1"), plan.IncludedRoutes);
         Assert.Contains(TunnelCidr.Parse("8000::/1"), plan.IncludedRoutes);
         Assert.Contains(TunnelCidr.Parse("198.51.100.7/32"), plan.ExcludedRoutes);
-        Assert.Empty(plan.DnsServers);
+        Assert.Equal(new[] { IPAddress.Parse("10.111.222.2"), IPAddress.Parse("fd74:7375:6261::2") }, plan.DnsServers);
+        Assert.Equal(IPAddress.Parse("fd74:7375:6261::2"), TunnelSubnetPeer.Find(plan.Ipv6Address!.Value));
         Assert.Equal(new[] { "10.111.222.1/32", "fd74:7375:6261::1/128" }, plan.InnerAddresses.Select(static prefix => prefix.ToString()));
+    }
+
+    [Fact]
+    public void PointToPointTunPrefixes_HaveNoDerivedDnsPeerAndDoNotThrow()
+    {
+        Assert.Null(TunnelSubnetPeer.Find(IPAddress.Parse("10.0.0.1"), 32));
+        Assert.Null(TunnelSubnetPeer.Find(IPAddress.Parse("10.0.0.1"), 31));
+        Assert.Null(TunnelSubnetPeer.Find(IPAddress.Parse("fd00::1"), 128));
+        Assert.Empty(TunnelSubnetPeer.GatewayDnsServers("10.0.0.1/32,fd00::1/128", includeIpv6: true));
     }
 
     [Fact]
@@ -58,12 +68,33 @@ public sealed class TsubasaVpnLayer3AdapterTests
         Assert.Equal("fd00::1/64", plan.Ipv6BlockAddress.ToString());
         Assert.Contains(TunnelCidr.Parse("::/1"), plan.IncludedRoutes);
         Assert.Contains(TunnelCidr.Parse("8000::/1"), plan.IncludedRoutes);
+        Assert.Equal(new[] { IPAddress.Parse("10.111.222.2") }, plan.DnsServers);
         Assert.Equal(new[] { "10.111.222.1/32" }, plan.InnerAddresses.Select(static prefix => prefix.ToString()));
         ClientTunnelStatus status = plan.ToClientStatus(default, active: true);
         Assert.False(status.Ipv6Enabled);
         Assert.True(status.Ipv6BlockedLocally);
         Assert.Null(status.Ipv6Address);
         Assert.Equal(0, status.Ipv6PrefixLength);
+    }
+
+    [Fact]
+    public void CustomIpv6Address_DnsAndReachabilityGatewayFollowTheConfiguredSubnet()
+    {
+        TsubasaVpnOptions options = new()
+        {
+            SessionName = "Tsubasa-Sharp",
+            Ipv4Address = IPAddress.Parse("10.44.0.1"),
+            Ipv4PrefixLength = 30,
+            Ipv6Address = IPAddress.Parse("fd00:1234::1"),
+            Ipv6PrefixLength = 64,
+            Mtu = 1380,
+        };
+        options.Validate();
+        TunnelInterfacePlan plan = TsubasaVpnTunnelPlanner.Create(options, [Relay]);
+
+        Assert.Equal(new[] { IPAddress.Parse("10.44.0.2"), IPAddress.Parse("fd00:1234::2") }, plan.DnsServers);
+        Assert.Equal(IPAddress.Parse("fd00:1234::2"), TunnelSubnetPeer.Find(plan.Ipv6Address!.Value));
+        Assert.NotEqual(IPAddress.Parse("fd74:7375:6261::2"), TunnelSubnetPeer.Find(plan.Ipv6Address!.Value));
     }
 
     [Fact]

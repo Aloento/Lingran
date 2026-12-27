@@ -2,6 +2,7 @@ using System.Net;
 using System.Security;
 using System.Text.Json;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.TunnelHost;
 
@@ -228,6 +229,7 @@ public sealed class TunnelJournalStore
             Mtu = document.Mtu,
             DnsServers = dns,
             BypassAddresses = bypass,
+            Routes = ParseRouteArray(document.Routes),
             LinuxDnsBackend = document.LinuxDnsBackend,
         };
         TunnelHostValidation.ValidatePlatformRequest(request);
@@ -296,6 +298,7 @@ public sealed class TunnelJournalStore
                 Mtu = request.Mtu,
                 DnsServers = request.DnsServers.Select(static a => a.ToString()).ToArray(),
                 BypassAddresses = request.BypassAddresses.Select(static a => a.ToString()).ToArray(),
+                Routes = request.Routes.Select(static r => r.ToString()).ToArray(),
                 LinuxDnsBackend = request.LinuxDnsBackend,
             },
         };
@@ -320,6 +323,20 @@ public sealed class TunnelJournalStore
             if (!IPAddress.TryParse(values[i], out IPAddress? address))
                 throw new ArgumentException($"{name} contains an invalid IP address.", nameof(values));
             result[i] = address;
+        }
+        return result;
+    }
+
+    private static TunnelCidr[] ParseRouteArray(string[]? values)
+    {
+        if (values is null || values.Length == 0)
+            return Array.Empty<TunnelCidr>();
+        var result = new TunnelCidr[values.Length];
+        for (int i = 0; i < values.Length; i++)
+        {
+            if (!TunnelCidr.TryParse(values[i], out TunnelCidr route))
+                throw new ArgumentException("The journal contains an invalid tunnel route prefix.", nameof(values));
+            result[i] = route;
         }
         return result;
     }

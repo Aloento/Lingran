@@ -53,19 +53,20 @@ internal sealed class TunCarrierSession : IAsyncDisposable
     };
 
     /// <summary>Connects the requested carrier policy. Auto prefers UDP, attaches fake-TCP for measured selection, and falls back to a fake-TCP primary when UDP cannot connect within half the timeout.</summary>
-    public static async Task<TunCarrierSession> ConnectAsync(TunPreparedOptions prepared, CancellationToken cancellationToken)
+    public static async Task<TunCarrierSession> ConnectAsync(TunPreparedOptions prepared, CancellationToken cancellationToken, IPEndPoint? serverEndPoint = null)
     {
         ArgumentNullException.ThrowIfNull(prepared);
         cancellationToken.ThrowIfCancellationRequested();
+        IPEndPoint endpoint = serverEndPoint ?? prepared.ServerEndPoint;
         if (prepared.LookName is not null)
-            return await ConnectLookAsync(prepared, cancellationToken).ConfigureAwait(false);
+            return await ConnectLookAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false);
         if (prepared.ObfsStyle != ObfsPrefix.Off)
-            return await ConnectObfsUdpAsync(prepared, cancellationToken).ConfigureAwait(false);
+            return await ConnectObfsUdpAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false);
         return prepared.Transport switch
         {
-            CarrierSelectionMode.Udp => await ConnectUdpOnlyAsync(prepared, cancellationToken).ConfigureAwait(false),
-            CarrierSelectionMode.FakeTcp => await ConnectFakeTcpPrimaryAsync(prepared, cancellationToken).ConfigureAwait(false),
-            _ => await ConnectAutoAsync(prepared, cancellationToken).ConfigureAwait(false),
+            CarrierSelectionMode.Udp => await ConnectUdpOnlyAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false),
+            CarrierSelectionMode.FakeTcp => await ConnectFakeTcpPrimaryAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false),
+            _ => await ConnectAutoAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -134,9 +135,8 @@ internal sealed class TunCarrierSession : IAsyncDisposable
         finally { _ownedObfs?.Dispose(); }
     }
 
-    private static async Task<TunCarrierSession> ConnectLookAsync(TunPreparedOptions prepared, CancellationToken cancellationToken)
+    private static async Task<TunCarrierSession> ConnectLookAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)
     {
-        IPEndPoint endpoint = prepared.ServerEndPoint;
         TransportOptions options = prepared.TransportOptions;
         string lookName = prepared.LookName!;
         LookClientConnection connection;
@@ -174,9 +174,8 @@ internal sealed class TunCarrierSession : IAsyncDisposable
         }
     }
 
-    private static async Task<TunCarrierSession> ConnectObfsUdpAsync(TunPreparedOptions prepared, CancellationToken cancellationToken)
+    private static async Task<TunCarrierSession> ConnectObfsUdpAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)
     {
-        IPEndPoint endpoint = prepared.ServerEndPoint;
         TransportOptions options = prepared.TransportOptions;
         ObfsPrefixStyle style = prepared.ObfsStyle == ObfsPrefix.Tls ? ObfsPrefixStyle.TlsRecord : ObfsPrefixStyle.Random;
         ObfsCodec? obfs = null;
@@ -202,9 +201,9 @@ internal sealed class TunCarrierSession : IAsyncDisposable
         }
     }
 
-    private static async Task<TunCarrierSession> ConnectUdpOnlyAsync(TunPreparedOptions prepared, CancellationToken cancellationToken)
+    private static async Task<TunCarrierSession> ConnectUdpOnlyAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)
     {
-        var client = new UdpTransportClient(prepared.ServerEndPoint, prepared.TransportOptions);
+        var client = new UdpTransportClient(endpoint, prepared.TransportOptions);
         try
         {
             await client.StartAsync(cancellationToken).ConfigureAwait(false);
@@ -217,9 +216,8 @@ internal sealed class TunCarrierSession : IAsyncDisposable
         }
     }
 
-    private static async Task<TunCarrierSession> ConnectFakeTcpPrimaryAsync(TunPreparedOptions prepared, CancellationToken cancellationToken)
+    private static async Task<TunCarrierSession> ConnectFakeTcpPrimaryAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)
     {
-        IPEndPoint endpoint = prepared.ServerEndPoint;
         TransportOptions options = prepared.TransportOptions;
         FakeTcpCapability capability = FakeTcpCapabilities.Probe(endpoint.AddressFamily);
         if (!capability.Supported)
@@ -264,13 +262,12 @@ internal sealed class TunCarrierSession : IAsyncDisposable
         }
     }
 
-    private static async Task<TunCarrierSession> ConnectAutoAsync(TunPreparedOptions prepared, CancellationToken cancellationToken)
+    private static async Task<TunCarrierSession> ConnectAutoAsync(TunPreparedOptions prepared, IPEndPoint endpoint, CancellationToken cancellationToken)
     {
-        IPEndPoint endpoint = prepared.ServerEndPoint;
         TransportOptions options = prepared.TransportOptions;
         FakeTcpCapability capability = FakeTcpCapabilities.Probe(endpoint.AddressFamily);
         if (!capability.Supported)
-            return await ConnectUdpOnlyAsync(prepared, cancellationToken).ConfigureAwait(false);
+            return await ConnectUdpOnlyAsync(prepared, endpoint, cancellationToken).ConfigureAwait(false);
 
         DateTime deadline = DateTime.UtcNow + options.ConnectTimeout;
         using var dialCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using TsubasaSharp.Tun.Runtime;
+using TsubasaSharp.Client.Core.Tunneling;
 using Xunit;
 
 namespace TsubasaSharp.TunnelHost.Tests;
@@ -141,8 +142,9 @@ public sealed class WindowsTunnelPlatformTests
         Assert.Contains("New-NetIPAddress", applyScript);
         Assert.Contains("Set-DnsClientServerAddress", applyScript);
         Assert.Contains("New-NetRoute", applyScript);
-        Assert.Contains("0.0.0.0/1", applyScript);
-        Assert.Contains("128.0.0.0/1", applyScript);
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray 'WyIwLjAuMC4wLzEiLCIxMjguMC4wLjAvMSJd'", applyScript);
+        Assert.Contains("foreach ($destination in $tunnelRoutes)", applyScript);
+        Assert.DoesNotContain("0.0.0.0/1", applyScript);
         Assert.DoesNotContain("tsubasa0", applyScript);
         Assert.DoesNotContain("192.0.2.53", applyScript);
         Assert.DoesNotContain("203.0.113.10", applyScript);
@@ -156,7 +158,8 @@ public sealed class WindowsTunnelPlatformTests
         Assert.Contains("Remove-NetRoute", restoreScript);
         Assert.Contains("$removeBypass = Decode-B64StringArray '", restoreScript);
         Assert.Contains("$tunnelPrefix = '10.111.222.0/30'", restoreScript);
-        Assert.Contains("@('0.0.0.0/1', '128.0.0.0/1', $tunnelPrefix)", restoreScript);
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray 'WyIwLjAuMC4wLzEiLCIxMjguMC4wLjAvMSJd'", restoreScript);
+        Assert.Contains("$destinations4 = @($tunnelRoutes | Where-Object { [string]$_ -notlike '*:*' }) + @($tunnelPrefix)", restoreScript);
         Assert.DoesNotContain("| ConvertFrom-Json", restoreScript);
         Assert.Contains("ResetServerAddresses", restoreScript);
         Assert.Contains("$originalMtu = 1500", restoreScript);
@@ -396,8 +399,7 @@ public sealed class WindowsTunnelPlatformTests
         Assert.Contains("$upIndex6 = 6", apply);
         Assert.Contains("$addBypass6 = Decode-B64StringArray '" + bypass6 + "'", apply);
         Assert.Contains("New-NetRoute -DestinationPrefix $tunnelPrefix6", apply);
-        Assert.Contains("'::/1'", apply);
-        Assert.Contains("'8000::/1'", apply);
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray 'WyIwLjAuMC4wLzEiLCIxMjguMC4wLjAvMSIsIjo6LzEiLCI4MDAwOjovMSJd'", apply);
         Assert.Contains("AddressFamily IPv6", apply);
         Assert.DoesNotContain("__", apply);
         Assert.DoesNotContain("fd00:111:222::1", apply);
@@ -416,8 +418,7 @@ public sealed class WindowsTunnelPlatformTests
         Assert.Contains("$removeBypass6 = Decode-B64StringArray '" + bypass6 + "'", restore);
         Assert.Contains("$dhcp6Original = Decode-B64 '" + B64("Disabled") + "'", restore);
         Assert.Contains("$originalMtu6 = 1460", restore);
-        Assert.Contains("'::/1'", restore);
-        Assert.Contains("'8000::/1'", restore);
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray 'WyIwLjAuMC4wLzEiLCIxMjguMC4wLjAvMSIsIjo6LzEiLCI4MDAwOjovMSJd'", restore);
         Assert.Contains("AddressFamily IPv6 -Dhcp Disabled", restore);
         Assert.Contains("AddressFamily IPv6 -NlMtuBytes $originalMtu6", restore);
         Assert.DoesNotContain("__", restore);
@@ -481,7 +482,7 @@ public sealed class WindowsTunnelPlatformTests
         Assert.Contains("-InterfaceIndex $upIndex", bypassCleanup);
         Assert.Contains("-InterfaceIndex $upIndex6", bypassCleanup);
         int guard = script.IndexOf("if ($ifIndex -ne $expectedIndex)", StringComparison.Ordinal);
-        int firstMutation = script.IndexOf("foreach ($destination in @('0.0.0.0/1'", StringComparison.Ordinal);
+        int firstMutation = script.IndexOf("foreach ($destination in $destinations4)", StringComparison.Ordinal);
         Assert.True(guard > 0 && guard < firstMutation, "The ifIndex guard must run before adapter mutations.");
         Assert.True(guard > script.IndexOf("$adapter = @(Get-NetAdapter", StringComparison.Ordinal), "Bypass cleanup must run before the adapter guard.");
         Assert.DoesNotContain("__", script);
@@ -743,8 +744,7 @@ public sealed class WindowsTunnelPlatformTests
         string apply = DecodeScript(Assert.Single(runner.Calls));
         Assert.Contains("$enableIpv6 = $true", apply);
         Assert.Contains("$blockIpv6 = $true", apply);
-        Assert.Contains("'::/1'", apply);
-        Assert.Contains("'8000::/1'", apply);
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray 'WyIwLjAuMC4wLzEiLCIxMjguMC4wLjAvMSIsIjo6LzEiLCI4MDAwOjovMSJd'", apply);
         Assert.DoesNotContain("__", apply);
         int guard = apply.IndexOf("if (-not $blockIpv6) {", StringComparison.Ordinal);
         int v6Address = apply.IndexOf("New-NetIPAddress -InterfaceIndex $ifIndex -IPAddress $address6", StringComparison.Ordinal);
@@ -758,9 +758,49 @@ public sealed class WindowsTunnelPlatformTests
         Assert.Contains("$enableIpv6 = $true", restore);
         Assert.Contains("$blockIpv6 = $true", restore);
         Assert.Contains("if (-not $blockIpv6) {", restore);
-        Assert.Contains("'::/1'", restore);
-        Assert.Contains("'8000::/1'", restore);
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray 'WyIwLjAuMC4wLzEiLCIxMjguMC4wLjAvMSIsIjo6LzEiLCI4MDAwOjovMSJd'", restore);
         Assert.DoesNotContain("__", restore);
         Assert.DoesNotContain("2001:db8", restore);
+    }
+
+    [Fact]
+    public async Task Explicit_split_routes_apply_and_restore_without_half_defaults()
+    {
+        var runner = new FakeTunnelProcessRunner { Handler = (_, _) => FakeTunnelProcessRunner.Ok(CleanCaptureJson) };
+        var platform = new WindowsTunnelPlatform(runner);
+        TunnelPlatformRequest request = TestPlatformRequests.Create() with
+        {
+            Routes =
+            [
+                TunnelCidr.Parse("10.0.0.0/8"),
+                TunnelCidr.Parse("172.16.0.0/12"),
+                TunnelCidr.Parse("192.0.2.53/32"),
+            ],
+        };
+        TunnelPlatformSnapshot snapshot = await platform.CaptureAsync(request);
+        runner.Calls.Clear();
+        runner.Handler = (_, arguments) =>
+        {
+            string script = Encoding.Unicode.GetString(Convert.FromBase64String(arguments[6]));
+            return script.Contains("Remove-NetRoute", StringComparison.Ordinal)
+                ? FakeTunnelProcessRunner.Ok("{\"ok\":true,\"interfacePresent\":true}")
+                : FakeTunnelProcessRunner.Ok("{\"ok\":true}");
+        };
+        string payload = B64("[\"10.0.0.0/8\",\"172.16.0.0/12\"]");
+
+        await platform.ApplyAsync(snapshot, request);
+
+        string apply = DecodeScript(Assert.Single(runner.Calls));
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray '" + payload + "'", apply);
+        Assert.DoesNotContain("0.0.0.0/1", apply);
+        Assert.DoesNotContain("::/1", apply);
+
+        runner.Calls.Clear();
+        await platform.RestoreAsync(snapshot, request);
+
+        string restore = DecodeScript(Assert.Single(runner.Calls));
+        Assert.Contains("$tunnelRoutes = Decode-B64StringArray '" + payload + "'", restore);
+        Assert.Contains("$destinations4 = @($tunnelRoutes | Where-Object { [string]$_ -notlike '*:*' }) + @($tunnelPrefix)", restore);
+        Assert.DoesNotContain("0.0.0.0/1", restore);
     }
 }

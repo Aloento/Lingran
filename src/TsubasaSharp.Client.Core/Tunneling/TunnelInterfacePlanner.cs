@@ -446,19 +446,37 @@ public static class TunnelInterfacePlanner
         };
     }
 
-    private static TunnelCidr[]? NormalizeRoutes(IReadOnlyList<TunnelCidr>? routes, string parameterName)
+    /// <summary>
+    /// Canonicalizes configured route prefixes, clearing host bits and rejecting missing network addresses.
+    /// The order is kept and duplicate prefixes are not removed; callers that install routes should deduplicate.
+    /// </summary>
+    public static TunnelCidr[] NormalizeRoutePrefixes(IEnumerable<TunnelCidr>? routes)
     {
         if (routes is null)
-            return null;
-        var normalized = new List<TunnelCidr>(routes.Count);
+            return Array.Empty<TunnelCidr>();
+        var normalized = new List<TunnelCidr>();
         foreach (TunnelCidr route in routes)
         {
             if (route.Address is null)
-                throw new ArgumentException("A route prefix is missing its network address.", parameterName);
+                throw new ArgumentException("A route prefix is missing its network address.", nameof(routes));
             normalized.Add(TunnelCidr.Create(route.Address, route.PrefixLength));
         }
 
         return normalized.ToArray();
+    }
+
+    private static TunnelCidr[]? NormalizeRoutes(IReadOnlyList<TunnelCidr>? routes, string parameterName)
+    {
+        if (routes is null)
+            return null;
+        try
+        {
+            return NormalizeRoutePrefixes(routes);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new ArgumentException(ex.Message, parameterName, ex);
+        }
     }
 
     private static IEnumerable<TunnelCidr> HostRoutes(IReadOnlyList<IPAddress>? addresses, string parameterName)
