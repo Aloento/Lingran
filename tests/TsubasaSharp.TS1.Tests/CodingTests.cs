@@ -251,25 +251,24 @@ public class CodingTests
         static Ts1ErrorCode Code(Action action) => Assert.Throws<Ts1ProtocolException>(action).Code;
         ushort[] lens4 = [5, 5, 5, 5];
         byte[] payload = new byte[5];
-        // non-tail block must declare k == capacity once final is known
+        // A mismatched k after FINISH is dropped and reported (never throws, never poisons the block).
         var a = new RepairBlockDecoder(4, 0, 64);
-        a.ConfirmFinal(8);
-        Assert.Equal(Ts1ErrorCode.FrameError, Code(() => a.AddRepair([1, 0, 0], [5, 5, 5], 5, payload)));
+        Assert.False(a.ConfirmFinal(8));
+        Assert.Equal(RepairIngestStatus.DroppedMismatchedK, a.AddRepair([1, 0, 0], [5, 5, 5], 5, payload));
         Assert.Equal(Ts1ErrorCode.FrameError, Code(() => a.AddRepair([1, 0, 0, 0, 0], [5, 5, 5, 5, 5], 5, payload)));
 
-        // tail block k=2 accepted only when final says so
+        // Tail block k=2 accepted once final says so; a mismatched k is merely dropped.
         var b = new RepairBlockDecoder(4, 8, 64);
-        b.ConfirmFinal(10);
+        Assert.False(b.ConfirmFinal(10));
         Assert.Equal(RepairIngestStatus.Added, b.AddRepair([1, 0], [5, 5], 5, payload));
-        Assert.Equal(Ts1ErrorCode.FrameError, Code(() => b.AddRepair([1, 0, 0], [5, 5, 5], 5, new byte[5])));
+        Assert.Equal(RepairIngestStatus.DroppedMismatchedK, b.AddRepair([1, 0, 0], [5, 5, 5], 5, new byte[5]));
 
         // before final a non-capacity k is tentatively accepted, then final decides
         var c = new RepairBlockDecoder(4, 8, 64);
         Assert.Equal(RepairIngestStatus.Added, c.AddRepair([1, 0], [5, 5], 5, payload));
-        Assert.Throws<Ts1ProtocolException>(() => c.AddRepair([1, 0, 0], [5, 5, 5], 5, new byte[5]));
-        Assert.Equal(Ts1ErrorCode.FrameError, Code(() => c.ConfirmFinal(12)));
-        c.ConfirmFinal(10);
-        Assert.Equal(2, c.BlockLength);
+        Assert.Equal(RepairIngestStatus.DroppedMismatchedK, c.AddRepair([1, 0, 0], [5, 5, 5], 5, new byte[5]));
+        Assert.True(c.ConfirmFinal(12));
+        Assert.Equal(4, c.BlockLength);
         // an out-of-tail source is rejected
         var d = new RepairBlockDecoder(4, 8, 64);
         d.ConfirmFinal(9);

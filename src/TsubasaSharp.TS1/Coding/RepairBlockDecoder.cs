@@ -8,6 +8,8 @@ public enum RepairIngestStatus
     Duplicate,
     /// <summary>The block is already fully solved; additional equations are discarded and counted.</summary>
     DroppedExcess,
+    /// <summary>The equation declares a different block length than equations already held before FINISH; dropped and counted.</summary>
+    DroppedMismatchedK,
 }
 
 public readonly record struct DecodedSourceUnit(int Index, byte[] Data);
@@ -173,7 +175,7 @@ public sealed class RepairBlockDecoder
         ReadOnlySpan<byte> payload)
     {
         int k = coefficients.Length;
-        if (k < 1 || k > _blockK || lens.Length != k || payload.Length != padLen)
+        if (k < 1 || k > _capacity || lens.Length != k || payload.Length != padLen)
         {
             throw Frame("Repair equation geometry does not fit this block.");
         }
@@ -183,14 +185,11 @@ public sealed class RepairBlockDecoder
             throw Frame("Repair symbol size is outside the declared symbol size.");
         }
 
-        if (_finalKnown && k != _blockK)
+        if ((_finalKnown && k != _blockK) || (_claimedK != 0 && k != _claimedK))
         {
-            throw Frame("Repair k does not equal the block's final source count.");
-        }
-
-        if (_claimedK != 0 && k != _claimedK)
-        {
-            throw Frame("Repair equations for one block disagree on k.");
+            // Before FINISH this equation is for a different temporary block length; after FINISH the
+            // expected length was already checked by the caller. Drop it without changing block state.
+            return RepairIngestStatus.DroppedMismatchedK;
         }
 
         bool any = false;
@@ -365,11 +364,12 @@ public sealed class RepairBlockDecoder
     }
 
     /// <summary>Applies a known final_units declaration to validate the block length (tail vs full block).</summary>
-    public void ConfirmFinal(ulong finalUnits)
+    /// <returns>True when equations held for a different temporary k were discarded as bad-tail-k.</returns>
+    public bool ConfirmFinal(ulong finalUnits)
     {
         if (_finalKnown)
         {
-            return;
+            return false;
         }
 
         if (finalUnits <= _start)
@@ -381,16 +381,11 @@ public sealed class RepairBlockDecoder
 
             _blockK = 0;
             _finalKnown = true;
-            return;
+            return _claimedK != 0;
         }
 
         ulong remaining = finalUnits - _start;
         int required = remaining < (ulong)_capacity ? (int)remaining : _capacity;
-        if (_claimedK != 0 && _claimedK != required)
-        {
-            throw Frame("Repair k does not match the block's final source count.");
-        }
-
         foreach (int index in _sources.Keys)
         {
             if (index >= required)
@@ -399,7 +394,38 @@ public sealed class RepairBlockDecoder
             }
         }
 
+        bool droppedMismatch = _claimedK != 0 && _claimedK != required;
         _blockK = required;
         _finalKnown = true;
+        if (droppedMismatch)
+        {
+            ResetBasis(required);
+        }
+
+        return droppedMismatch;
+    }
+
+    private void ResetBasis(int dimension)
+    {
+        _basis = new Row?[dimension];
+        _rank = 0;
+        _padLen = 0;
+        _claimedK = 0;
+        _solved = false;
+
+        foreach (KeyValuePair<int, byte[]> pair in _sources)
+        {
+            if (pair.Key >= dimension)
+            {
+                continue;
+            }
+
+            byte[] coeff = new byte[dimension];
+            coeff[pair.Key] = 1;
+            GrowPad(pair.Value.Length);
+            byte[] rhs = new byte[_padLen];
+            pair.Value.CopyTo(rhs);
+            IngestEquation(coeff, rhs);
+        }
     }
 }

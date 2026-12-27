@@ -11,6 +11,7 @@ public static class Ts1Limits
 
     /// <summary>64 MiB hard upper bound for a reliable receive window (spec §5.1.1).</summary>
     public const int MaxWindowBytes = 64 * 1024 * 1024;
+    public const uint MaxWindowUnits = 1_048_576;
 
     public const int MinSymbolSize = 8;
     public const int MaxSymbolSize = 4096;

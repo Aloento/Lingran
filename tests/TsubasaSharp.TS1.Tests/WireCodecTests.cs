@@ -153,7 +153,7 @@ public class WireCodecTests
         var finish = new FlowFinishRecord(2, 12, 3456);
         var reset = new FlowResetRecord(2, (ushort)Ts1ErrorCode.ReportError, 0xABCD);
         var report = new FlowReportRecord(2, 7, FlowReportRecord.FinReceivedFlag | 0x80, 0x1234, 30, 20, 5000, 8192, 64,
-            [new UnitRange(30, 32), new UnitRange(40, 48)]);
+            [new UnitRange(31, 32), new UnitRange(40, 48)]);
         var close = new SessionCloseRecord((ushort)Ts1ErrorCode.SessionTimeout, 0x1111);
         var ping = new PingRecord(99);
         var pong = new PongRecord(99);

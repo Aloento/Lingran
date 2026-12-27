@@ -29,7 +29,7 @@ internal static class RecordRules
                 return Ts1ErrorCode.ReportError;
             }
 
-            if (range.StartUnit < r.AckUnit)
+            if (range.StartUnit <= r.AckUnit)
             {
                 return Ts1ErrorCode.ReportError;
             }

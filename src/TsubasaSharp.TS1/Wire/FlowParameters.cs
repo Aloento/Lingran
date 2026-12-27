@@ -35,7 +35,7 @@ public static class FlowParameters
             return FlowParameterValidation.Invalid;
         }
 
-        if (p.WindowUnits < 1)
+        if (p.WindowUnits < 1 || p.WindowUnits > Ts1Limits.MaxWindowUnits)
         {
             return FlowParameterValidation.Invalid;
         }
@@ -104,6 +104,10 @@ public static class FlowParameters
 
         return Validate(kind, record.Rx, mps);
     }
+
+    /// <summary>Validates the window fields of a received FLOW_REPORT (bounds only; edge monotonicity is stateful).</summary>
+    public static bool AreReportWindowFieldsInRange(uint windowBytes, uint windowUnits)
+        => windowBytes <= Ts1Limits.MaxWindowBytes && windowUnits >= 1 && windowUnits <= Ts1Limits.MaxWindowUnits;
 
     /// <summary>True when parameters are valid for at least one reliable or unreliable flow kind.</summary>
     public static bool MatchesAnyKnownKind(in FlowReceiveParameters p, int mps)
