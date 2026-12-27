@@ -45,3 +45,13 @@ public interface ITransportDatagramCarrier : IAsyncDisposable
     /// <summary>Raised exactly once after IsOpen becomes false: null for a local/graceful close, otherwise the unexpected fault.</summary>
     event Action<Exception?>? Closed;
 }
+
+/// <summary>
+/// Optional capability for a carrier whose send completes on the caller's thread. A carrier that
+/// returns false is sent through its normal asynchronous path instead.
+/// </summary>
+public interface ISynchronousDatagramCarrier
+{
+    /// <summary>Attempts one send without parking work on the thread pool; false asks the caller to use SendAsync.</summary>
+    bool TrySend(ReadOnlyMemory<byte> wire);
+}

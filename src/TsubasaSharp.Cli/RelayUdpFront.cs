@@ -21,7 +21,7 @@ internal sealed record RelayUdpFrontKey(byte[] Psk, bool IsShared);
 /// </summary>
 internal sealed class RelayUdpFront : IAsyncDisposable
 {
-    private sealed class InboundCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
+    private sealed class InboundCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
     {
         public const int ModePlain = 0;
         public const int ModeLong = 1;
@@ -74,15 +74,22 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             DatagramReceived?.Invoke(inner);
         }
 
+        public bool TrySend(ReadOnlyMemory<byte> wire)
+        {
+            if (!IsOpen) return false;
+            QuicLookDataShaper? look = Volatile.Read(ref _lookShaper);
+            if (look is not null)
+            {
+                byte[]? shaped = look.Wrap(wire.Span);
+                return shaped is not null && _front.SendRaw(_remote, shaped);
+            }
+            return _front.Send(_remote, wire.Span, Mode, Volatile.Read(ref _key));
+        }
+
         public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!IsOpen) throw new ObjectDisposedException(Name);
-            QuicLookDataShaper? look = Volatile.Read(ref _lookShaper);
-            byte[]? shaped = look?.Wrap(wire.Span);
-            bool sent = shaped is null ? _front.Send(_remote, wire.Span, Mode, Volatile.Read(ref _key)) : _front.SendRaw(_remote, shaped);
-            if (!sent)
-                throw new ObjectDisposedException(Name);
+            if (!TrySend(wire)) throw new ObjectDisposedException(Name);
             return ValueTask.CompletedTask;
         }
 
@@ -131,7 +138,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private readonly object _gate = new();
     private readonly Dictionary<IPEndPoint, InboundCarrier> _carriers = new();
     private readonly CancellationTokenSource _stop = new();
-    private Task? _loop;
+    private Thread? _receiveThread;
     private int _disposed;
 
     public RelayUdpFront(IPEndPoint listen, UdpTransportServer server, ObfsCodec obfs,
@@ -250,23 +257,28 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
-        if (_loop is not null) throw new InvalidOperationException("relay UDP front was already started");
-        _loop = Task.Run(() => ReceiveLoopAsync(_stop.Token));
+        if (_receiveThread is not null) throw new InvalidOperationException("relay UDP front was already started");
+        _socket.ReceiveTimeout = 250;
+        var thread = new Thread(ReceiveLoop) { IsBackground = true, Name = "tsubasa-relay-udp-rx" };
+        _receiveThread = thread;
+        thread.Start();
     }
 
-    private async Task ReceiveLoopAsync(CancellationToken ct)
+    private void ReceiveLoop()
     {
+        CancellationToken ct = _stop.Token;
         byte[] buffer = GC.AllocateUninitializedArray<byte>(65535);
-        EndPoint any = new IPEndPoint(_local.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+        IPAddress anyAddress = _local.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
         while (!ct.IsCancellationRequested)
         {
-            SocketReceiveFromResult result;
+            int received;
+            EndPoint remote = new IPEndPoint(anyAddress, 0);
             try
             {
-                result = await _socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, any, ct).ConfigureAwait(false);
+                received = _socket.ReceiveFrom(buffer, SocketFlags.None, ref remote);
             }
-            catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.TimedOut or SocketError.WouldBlock) { continue; }
             catch (SocketException ex) when (ct.IsCancellationRequested || ex.SocketErrorCode is SocketError.OperationAborted or SocketError.Interrupted) { break; }
             catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
             {
@@ -280,21 +292,21 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 CliLog.Error("relay", $"udp ingress receive failed: {ex.Message}");
                 break;
             }
-            if (result.ReceivedBytes <= 0 || result.RemoteEndPoint is not IPEndPoint remote) continue;
-            byte[] datagram = buffer.AsSpan(0, result.ReceivedBytes).ToArray();
+            if (received <= 0 || remote is not IPEndPoint ipRemote) continue;
+            byte[] datagram = buffer.AsSpan(0, received).ToArray();
             try
             {
-                await HandleDatagramAsync(remote, datagram, ct).ConfigureAwait(false);
+                HandleDatagram(ipRemote, datagram, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
             {
-                if (!ct.IsCancellationRequested) CliLog.Error("relay", $"udp ingress datagram from {remote} failed: {ex.Message}");
+                if (!ct.IsCancellationRequested) CliLog.Error("relay", $"udp ingress datagram from {ipRemote} failed: {ex.Message}");
             }
         }
     }
 
-    private async Task HandleDatagramAsync(IPEndPoint remote, byte[] datagram, CancellationToken ct)
+    private void HandleDatagram(IPEndPoint remote, byte[] datagram, CancellationToken ct)
     {
         InboundCarrier? existing;
         lock (_gate) _carriers.TryGetValue(remote, out existing);
@@ -310,7 +322,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 return;
             }
             if (_look is not null && (datagram[0] & 0x80) != 0)
-                await HandleLookDatagramAsync(remote, datagram, ct).ConfigureAwait(false);
+                HandleLookDatagram(remote, datagram, ct);
             return;
         }
 
@@ -321,24 +333,27 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         if (existing is null && _lookShapers.Length > 0 &&
             TryTakeLookPathData(datagram, out byte[] pathInner, out uint pathSession, out byte pathId, out int lookKeyIndex))
         {
-            await AcceptLookPathDatagramAsync(remote, pathInner, pathSession, pathId, lookKeyIndex, ct).ConfigureAwait(false);
+            AcceptLookPathDatagramAsync(remote, pathInner, pathSession, pathId, lookKeyIndex, ct).GetAwaiter().GetResult();
             return;
         }
 
         byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, existing?.Key, out int mode, out FrontKey? key);
         if (inner is not null)
         {
-            await DeliverTransportAsync(remote, existing, inner, mode, key, ct).ConfigureAwait(false);
+            DeliverTransport(remote, existing, inner, mode, key, ct);
             return;
         }
 
         // A datagram that is not a valid latest transport wire (bare or obfs wrapped) may be a
         // look handshake. Only after the latest lanes decline it do we let the look front decide;
         // non-look traffic is handed to the configured site, never silently treated as transport.
-        if (_look is not null) await HandleLookDatagramAsync(remote, datagram, ct).ConfigureAwait(false);
+        if (_look is not null) HandleLookDatagram(remote, datagram, ct);
     }
 
-    private async Task DeliverTransportAsync(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, FrontKey? key, CancellationToken ct)
+    private void HandleLookDatagram(IPEndPoint remote, byte[] datagram, CancellationToken ct)
+        => HandleLookDatagramAsync(remote, datagram, ct).GetAwaiter().GetResult();
+
+    private void DeliverTransport(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, FrontKey? key, CancellationToken ct)
     {
         InboundCarrier? carrier = existing;
         bool created = false;
@@ -388,7 +403,8 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             try
             {
-                await _server.AcceptCarrierAsync(carrier, TransportCarrierKind.Udp).ConfigureAwait(false);
+                Task accept = _server.AcceptCarrierAsync(carrier, TransportCarrierKind.Udp);
+                if (!accept.IsCompletedSuccessfully) accept.GetAwaiter().GetResult();
             }
             catch
             {
@@ -663,17 +679,13 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         uint sid = BinaryPrimitives.ReadUInt32BigEndian(wire);
         if (sid == 0) return wire.Length >= 72 && wire.Length <= 65535;
         if (Volatile.Read(ref _disposed) != 0) return false;
-        try
-        {
-            foreach (ServerSessionInfo session in _server.Sessions)
-                if (session.SessionId == sid) return true;
-        }
-        catch (ObjectDisposedException) { }
-        return false;
+        try { return _server.HasSession(sid); }
+        catch (ObjectDisposedException) { return false; }
     }
 
     private bool Send(IPEndPoint remote, ReadOnlySpan<byte> wire, int mode, FrontKey? key)
     {
+        if (mode == InboundCarrier.ModePlain) return SendRaw(remote, wire);
         byte[] datagram = mode switch
         {
             InboundCarrier.ModeShort => (key ?? throw new InvalidOperationException("short obfuscation requires the authenticated ingress key")).Obfs.WrapShort(wire),
@@ -718,9 +730,10 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { _stop.Cancel(); } catch (ObjectDisposedException) { }
         try { _socket.Dispose(); } catch (ObjectDisposedException) { }
-        if (_loop is not null)
+        Thread? receiveThread = _receiveThread;
+        if (receiveThread is not null && receiveThread != Thread.CurrentThread)
         {
-            try { await _loop.ConfigureAwait(false); } catch (Exception) { }
+            try { receiveThread.Join(TimeSpan.FromSeconds(5)); } catch (Exception) { }
         }
         _look?.Dispose();
         _siteRelay?.Dispose();

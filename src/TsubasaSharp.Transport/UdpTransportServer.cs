@@ -80,6 +80,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public void Send(byte[] wire)
         {
             if (Carrier is UdpSocketDatagramCarrier udp) { udp.TrySend(wire); return; }
+            if (Carrier is ISynchronousDatagramCarrier synchronous && synchronous.TrySend(wire)) return;
             Enqueue(wire);
         }
         public void Complete() => _outbound.Writer.TryComplete();
@@ -1059,7 +1060,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private void HandleCarrierDatagram(CarrierLink link, ReadOnlyMemory<byte> wire)
     {
-        byte[] datagram = wire.ToArray();
+        ReadOnlySpan<byte> datagram = wire.Span;
         List<ServerDatagram>? deliveries = null;
         List<ServerPayload>? payloads = null;
         List<ServerStreamPacket>? streams = null;
@@ -1077,7 +1078,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             uint prefix = BinaryPrimitives.ReadUInt32BigEndian(datagram);
             if (prefix == 0)
             {
-                HandleInitLocked(datagram, remote: null, link, now, ref opened);
+                HandleInitLocked(wire.ToArray(), remote: null, link, now, ref opened);
             }
             else
             {
