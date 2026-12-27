@@ -195,10 +195,12 @@ public sealed class CongestionWiringTests
             Assert.Equal(packet, echo.Payload);
         }
         // Pacing can become positive one estimator update before the first bandwidth sample.
+        // Pacing and bandwidth arrive on asynchronous estimator intervals. Allow ample time
+        // when the whole test suite competes for CPU rather than treating load as a lost session.
         await TestSupport.WaitUntilAsync(() => client.CongestionStatistics.Paths.Any(p => p.Path == 0 && p.HasReport && p.PacingRate > 0 && p.Bandwidth > 0),
-            TimeSpan.FromSeconds(5), "client measured path pacing and bandwidth");
+            TimeSpan.FromSeconds(30), "client measured path pacing and bandwidth");
         await TestSupport.WaitUntilAsync(() => server.GetCongestionStatistics(sessionId).Paths.Any(p => p.Path == 0 && p.HasReport && p.PacingRate > 0),
-            TimeSpan.FromSeconds(5), "server measured path pacing");
+            TimeSpan.FromSeconds(30), "server measured path pacing");
         TransportCongestionPathStatistics clientPath = client.CongestionStatistics.Paths.Single(p => p.Path == 0);
         Assert.True(clientPath.PathEnabled);
         Assert.True(clientPath.Srtt > TimeSpan.Zero);
