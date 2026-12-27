@@ -20,6 +20,7 @@
     <ProjectReference Include="..\TsubasaSharp.Firewall\TsubasaSharp.Firewall.csproj" />
     <ProjectReference Include="..\TsubasaSharp.TunnelHost\TsubasaSharp.TunnelHost.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Update\TsubasaSharp.Update.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.SelfUpdate\TsubasaSharp.SelfUpdate.csproj" />
     <ProjectReference Include="..\TsubasaSharp.SystemProxy\TsubasaSharp.SystemProxy.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Look\TsubasaSharp.Look.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
@@ -31,6 +32,7 @@
     <InternalsVisibleTo Include="TsubasaSharp.Protocol.Tests" />
     <!-- The desktop workspace reuses the strict v6 server config parser, validator, and secure save path. -->
     <InternalsVisibleTo Include="TsubasaSharp.App.Avalonia" />
+    <InternalsVisibleTo Include="TsubasaSharp.SelfUpdate.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- Tier-0 datapath code stays uninstrumented so the runtime does not spend CPU collecting

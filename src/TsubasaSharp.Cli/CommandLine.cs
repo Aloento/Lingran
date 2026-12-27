@@ -59,6 +59,9 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp rollout (status | recover | bootstrap --version SEMVER --release-dir DIR) [options] [--json]");
         writer.WriteLine("  tsubasa-sharp update check [--feed URL] [--channel CHANNEL] [--asset-kind cli|desktop|installer|apk] [--json]");
         writer.WriteLine("  tsubasa-sharp update download [--feed URL] [--channel CHANNEL] [--asset-kind KIND] [--updates-dir DIR] [--json]");
+        writer.WriteLine("  tsubasa-sharp self-update status|check|trigger|keep|rollback|recover|evaluate [options] [--json]");
+        writer.WriteLine("      Explicit signed self-update with a dated trial and .before backup; no polling and no built-in trust anchor.");
+        writer.WriteLine("      'serve --self-update-*' or TSUBASA_SELF_UPDATE_* enables host recovery, trial confirmation and /v1/update control.");
         writer.WriteLine("  tsubasa-sharp system-proxy <status|enable|disable|recover> [--endpoint HOST:PORT] [--data-dir DIR] [--json]");
         writer.WriteLine("");
         writer.WriteLine("Version prints build/runtime metadata (--version --json is the JSON form);");

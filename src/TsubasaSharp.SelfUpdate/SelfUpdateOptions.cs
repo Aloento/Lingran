@@ -58,10 +58,16 @@ public sealed record SelfUpdateOptions
     /// <summary>Bounds enforced by <see cref="ReleaseArchiveExtractor"/> while unpacking the signed asset.</summary>
     public ReleaseArchiveLimits ArchiveLimits { get; init; } = new();
 
+    /// <summary>True only for services created by <see cref="SelfUpdateService.CreateLocal"/>: local state operations without a feed or trust anchor.</summary>
+    internal bool LocalStateOnly { get; init; }
+
     internal void Validate()
     {
-        if (string.IsNullOrWhiteSpace(FeedUrl)) throw new ArgumentException("FeedUrl is required.", nameof(FeedUrl));
-        if (TrustStore is null) throw new ArgumentException("TrustStore is required; this core has no default trust anchor.", nameof(TrustStore));
+        if (!LocalStateOnly)
+        {
+            if (string.IsNullOrWhiteSpace(FeedUrl)) throw new ArgumentException("FeedUrl is required.", nameof(FeedUrl));
+            if (TrustStore is null) throw new ArgumentException("TrustStore is required; this core has no default trust anchor.", nameof(TrustStore));
+        }
         if (string.IsNullOrWhiteSpace(InstalledVersion)) throw new ArgumentException("InstalledVersion is required.", nameof(InstalledVersion));
         if (!UpdateSemanticVersion.TryParse(InstalledVersion, out _))
             throw new ArgumentException("InstalledVersion must be a semantic version such as 1.2.3.", nameof(InstalledVersion));
@@ -69,9 +75,9 @@ public sealed record SelfUpdateOptions
         if (Platform == UpdatePlatform.Android) throw new ArgumentException("Android payloads are not supported by this binary self-update core.", nameof(Platform));
         if (AssetKind is not (UpdateAssetKind.Cli or UpdateAssetKind.Desktop))
             throw new ArgumentException("AssetKind must be Cli or Desktop.", nameof(AssetKind));
-        if (string.IsNullOrWhiteSpace(RuntimeIdentifier))
+        if (!LocalStateOnly && string.IsNullOrWhiteSpace(RuntimeIdentifier))
             throw new ArgumentException("RuntimeIdentifier is required.", nameof(RuntimeIdentifier));
-        if (RuntimeIdentifier.Any(char.IsWhiteSpace) || RuntimeIdentifier.Contains('/') || RuntimeIdentifier.Contains('\\'))
+        if (RuntimeIdentifier is not null && (RuntimeIdentifier.Any(char.IsWhiteSpace) || RuntimeIdentifier.Contains('/') || RuntimeIdentifier.Contains('\\')))
             throw new ArgumentException("RuntimeIdentifier must be a simple runtime identifier such as linux-x64.", nameof(RuntimeIdentifier));
         if (!SelfUpdateLayout.IsSafeRelativePath(PayloadEntryPath))
             throw new ArgumentException("PayloadEntryPath must be a safe forward-slash relative path without dot segments.", nameof(PayloadEntryPath));

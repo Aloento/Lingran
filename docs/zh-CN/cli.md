@@ -46,6 +46,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 ```
 
 运行 v4 统一服务端：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`GET /v1/about`、`GET /v1/logs`、`GET/POST /v1/settings`、`POST /v1/reload`；`--check` 在真正启动前检查配置、凭据、平台与监听可绑定性（退出码 0 通过、1 失败、2 用法错误，且不能与 `--windows-service` 同用）；`--cc` 是实验性拥塞控制。控制/状态/重载/预检细节见[服务端](server.md#控制-api-与状态)。
+可选的 `--self-update-*` 参数或 `TSUBASA_SELF_UPDATE_*` 环境变量启用显式签名自更新宿主：启动监听前恢复未完成事务，监听就绪后确认未决试验（否则回滚并以 `E_SELF_UPDATE_TRIAL_FAILED` 退出）；配合 `--control` 提供仅回环的 `GET /v1/update` 与 `POST /v1/update/trigger|keep|rollback`。触发与回滚在响应后停止服务并以 `E_SELF_UPDATE_RESTART_REQUIRED` 退出，由服务管理器重新启动磁盘上的二进制；没有零停机或进程内重启。详见 [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md)。
 
 ## profile
 
@@ -206,6 +207,18 @@ tsubasa-sharp update download [相同信任与筛选选项] [--updates-dir DIR] 
 `check` 获取并验证 ECDSA P-256 签名的更新 feed（`tsubasa.update-feed` v1）后比较版本；`download` 再下载并**暂存**所选资产，永不安装或执行。feed URL 来自 `--feed` 或 `TSUBASA_UPDATE_FEED`，没有内置 feed，启动时也不会自动请求；必须是 HTTPS。`--channel`（或 `TSUBASA_UPDATE_CHANNEL`）默认 `stable`，格式 `[a-z0-9][a-z0-9-]{0,31}`；`--asset-kind` 默认 `cli`，可为 `desktop`、`installer`、`apk`。
 
 信任：未给出信任选项时保留内置演示密钥 `tsubasa-demo-2026`。要信任其他签发者，必须同时给出 `--public-key FILE`（恰好一个 ECDSA P-256 SubjectPublicKeyInfo 公钥 PEM）与 `--key-id ID`，或同时设置 `TSUBASA_UPDATE_PUBLIC_KEY` 与 `TSUBASA_UPDATE_KEY_ID`。key id 只来自本地信任配置，绝不取自 feed。`download` 仅在大小与 SHA-256 匹配已签名 feed 后原子替换暂存文件，只写入暂存根目录并保存不含秘密的 `state.json`。
+
+## self-update
+
+```text
+tsubasa-sharp self-update status|check|trigger|keep|rollback|recover|evaluate [选项]
+```
+
+显式签名自更新（安装/试验/回滚）：不会轮询，只有 `check` 与 `trigger` 会访问 feed，只有 `trigger` 会下载、解包、暂存并切换二进制。`check`/`trigger` 必须给出 `--feed URL`（HTTPS）与 `--trust FILE`：单个 ECDSA P-256 SPKI 公钥 PEM 加 `--key-id ID`，或 JSON 信任库（`schema: tsubasa.self-update-trust`、`version: 1`、`keys: [{keyId, publicKeyPem}]`）；**没有内置或演示密钥**。`status`/`keep`/`rollback`/`recover`/`evaluate` 只使用布局选项（`--install-dir`、`--state-dir`、`--binary`、`--installed-version`），拒绝 feed/信任/资产选项且不访问网络。
+
+`trigger` 在结果中返回一次性确认票据（`generation`、`confirmationToken`、`deadline` 等）；`keep --ticket FILE`（整个 trigger JSON 或其中的 `ticket` 对象）或 `keep --generation N --token TOKEN` 确认试验；`evaluate --health healthy|start-failed|unhealthy|unreachable` 应用外部健康结论；`rollback` 从 `.before` 恢复上一版本；`recover` 完成中断的事务。所有选项都有 `TSUBASA_SELF_UPDATE_*` 环境默认值（`FEED`、`TRUST`、`KEY_ID`、`CHANNEL`、`PLATFORM`、`RID`、`ASSET_KIND`、`INSTALL_DIR`、`BINARY`、`STATE_DIR`、`PAYLOAD_ENTRY`、`TRIAL_DURATION`、`INSTALLED_VERSION`）。
+
+`--json` 输出 `schema: tsubasa-sharp.self-update`、`v: 1` 的单个对象；确认令牌只在 `trigger` 的 `ticket` 中出现一次，不出现在 `state`、`trial`、状态、keep/rollback 输出或日志中。退出码：0 成功；1 失败（含状态损坏与 check 的 feed/签名错误）；2 用法/配置错误；3 `keep`/`evaluate` 以回滚结束（`trialExpired`、`trialStartFailed`、`trialUnhealthy`、`trialUnreachable`）。`serve` 的宿主接入见 [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md)。
 
 ## 退出码与 JSON 摘要
 

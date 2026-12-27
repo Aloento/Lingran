@@ -19,6 +19,7 @@ The `tsubasa-sharp` executable is shared by server archives, desktop bundles and
 | `doctor`, `status`, `version` | Offline preflight, heartbeat status, build metadata |
 | `system-proxy` | Standalone OS proxy status/apply/restore |
 | `update` | Check/download a signed update asset, stage only |
+| `self-update` | Explicit signed self-update trial: trigger, keep, rollback, recover, evaluate |
 | `upgrade`, `rollback`, `rollout` | Linux signed-manifest deployment and recovery |
 
 ## relay
@@ -120,6 +121,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
 ```
 
 `setup server` writes schema `tsubasa-sharp.server.config` v4 and refuses existing output files without `--force`. `serve` accepts strict v4 config only; `--control` is loopback TCP or `unix:PATH` and adds `GET /v1/about`, `GET /v1/logs`, `GET/POST /v1/settings` and reload; `--check` runs the side-effect-free startup preflight (exit 0 pass, 1 fail, 2 usage) and cannot be combined with `--windows-service`; `--cc on` is experimental and needs clients to opt in. See [Server](server.md#management-control).
+With opt-in `--self-update-*` flags or `TSUBASA_SELF_UPDATE_*` environment variables, `serve` also recovers an interrupted self-update before binding, confirms a pending signed trial after listening (or rolls it back on start failure), and with `--control` exposes loopback-only `GET /v1/update` and `POST /v1/update/trigger|keep|rollback`; see [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md). Trigger and rollback stop the server after their response (`E_SELF_UPDATE_RESTART_REQUIRED`) so the service manager starts the on-disk binary; there is no zero-downtime switch.
 
 ## Profiles
 
@@ -155,6 +157,7 @@ tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal]
 - `tsubasa-sharp status [--json] [--state-file PATH]`: reads a `serve` heartbeat state; reports `stopped`, `running` or `unknown` with evidence. Returns 0 for any reported state, 2 for usage. Not a network probe.
 - `tsubasa-sharp system-proxy status|enable|disable|recover [--endpoint HOST:PORT] [--data-dir DIR] [--json]`: standalone OS proxy management. `enable` requires `--endpoint` and leaves a ledger for `disable` or `recover`; `--data-dir` selects the ledger directory.
 - `tsubasa-sharp update check|download [--feed URL] [--channel CHANNEL] [--asset-kind cli|desktop|installer|apk] [--updates-dir DIR] [--json]`: verifies the signed `tsubasa.update-feed` v1 and stages a hash-verified asset. It never installs or executes it. The CLI has no built-in feed, so `--feed` or `TSUBASA_UPDATE_FEED` is required; trust anchors come from `--public-key`/`--key-id` or matching environment variables where supported. See [Update feed contract](../../packaging/UPDATE-CONTRACT.md).
+- `tsubasa-sharp self-update status|check|trigger|keep|rollback|recover|evaluate [options]`: explicit signed install/trial/rollback. `check`/`trigger` require `--feed` and `--trust` (PEM key plus `--key-id`, or JSON trust store) and have no built-in key; `trigger` prints a one-time confirmation ticket, `keep` confirms it by `--ticket FILE` or `--generation N --token TOKEN`, `evaluate --health ...` rolls back on a bad verdict, `rollback` restores the previous binary. `--json` uses schema `tsubasa-sharp.self-update` v1; exit code 3 means a keep/evaluate ended in rollback. See [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md).
 - Linux rollouts: `upgrade --manifest PATH --artifact-dir DIR [--version SEMVER] [options]`, `rollback [options]`, `rollout status`, `rollout recover`, `rollout bootstrap --version SEMVER --release-dir DIR`. See [Operations](operations.md#updates-rollbacks-and-signed-rollout).
 
 ## Environment variables
@@ -164,6 +167,7 @@ tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal]
 | `TSUBASA_PASSWORD` | Default profile password environment-variable name; any `[A-Z][A-Z0-9_]{0,127}` name can be stored instead |
 | `TSUBASA_CARRY_PASSWORD`, `TSUBASA_VIA_PASSWORD` | Carried hop/chain credentials where supported |
 | `TSUBASA_UPDATE_FEED`, `TSUBASA_UPDATE_PUBLIC_KEY`, `TSUBASA_UPDATE_KEY_ID`, `TSUBASA_UPDATE_CHANNEL` | App/CLI update feed, pinned trust material and channel |
+| `TSUBASA_SELF_UPDATE_*` | Explicit self-update: `FEED`, `TRUST`, `KEY_ID`, `CHANNEL`, `PLATFORM`, `RID`, `ASSET_KIND`, `INSTALL_DIR`, `BINARY`, `STATE_DIR`, `PAYLOAD_ENTRY`, `TRIAL_DURATION`, `INSTALLED_VERSION` |
 | `TSUBASA_VERSION` | Version pin for bootstrap installers (for example `0.7.0`, no leading `v`) |
 | `TSUBASA_CLI_PATH` | CLI executable path for the macOS desktop app with a custom install prefix |
 | `TSUBASA_DEBUG` | Extra diagnostic output where honoured; never use to expose secrets in logs |

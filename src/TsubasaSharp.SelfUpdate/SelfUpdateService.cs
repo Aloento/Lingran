@@ -47,6 +47,26 @@ public sealed partial class SelfUpdateService : IDisposable
         _httpClient = httpClient ?? CreateOwnedHttpClient();
     }
 
+    /// <summary>
+    /// Creates a service restricted to local state operations: status, Keep, explicit rollback, recovery and trial
+    /// evaluation. It carries no feed URL and no trust anchor, so <see cref="TriggerAsync"/> is refused with
+    /// <see cref="SelfUpdateFailureCode.FeedRejected"/>; use the normal constructor with a configured signed feed for
+    /// check/trigger. No network request is ever made by this service.
+    /// </summary>
+    public static SelfUpdateService CreateLocal(SelfUpdateLayout layout, string installedVersion,
+        TimeSpan? trialDuration = null, Func<DateTimeOffset>? utcNow = null)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(installedVersion);
+        return new SelfUpdateService(layout, new SelfUpdateOptions
+        {
+            LocalStateOnly = true,
+            InstalledVersion = installedVersion,
+            TrialDuration = trialDuration ?? SelfUpdateOptions.DefaultTrialDuration,
+            UtcNow = utcNow,
+        });
+    }
+
     public SelfUpdateLayout Layout => _layout;
 
     private static HttpClient CreateOwnedHttpClient()

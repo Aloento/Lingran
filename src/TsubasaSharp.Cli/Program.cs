@@ -240,6 +240,26 @@ internal static class Program
                     Console.CancelKeyPress -= rolloutHandler;
                 }
             }
+            // self-update is intentionally separate from the existing update/rollout commands: it owns
+            // the installed-binary trial lifecycle and must never be triggered by a background poll.
+            if (args[0] == "self-update")
+            {
+                using var selfUpdateCts = new CancellationTokenSource();
+                ConsoleCancelEventHandler selfUpdateHandler = (_, e) =>
+                {
+                    e.Cancel = true;
+                    selfUpdateCts.Cancel();
+                };
+                Console.CancelKeyPress += selfUpdateHandler;
+                try
+                {
+                    return await SelfUpdateCommand.RunAsync(args[1..], Console.Out, Console.Error, selfUpdateCts.Token);
+                }
+                finally
+                {
+                    Console.CancelKeyPress -= selfUpdateHandler;
+                }
+            }
             if (args[0] == "update")
             {
                 using var updateCts = new CancellationTokenSource();

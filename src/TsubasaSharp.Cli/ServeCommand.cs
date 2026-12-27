@@ -1,5 +1,6 @@
 using System.Net;
 using TsubasaSharp.Firewall;
+using TsubasaSharp.SelfUpdate;
 using TsubasaSharp.Telemetry;
 using TsubasaSharp.Telemetry.Management;
 using TsubasaSharp.Transport;
@@ -8,7 +9,7 @@ namespace TsubasaSharp.Cli;
 
 internal sealed record ServeOptions(
     string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
-    bool CongestionControl = false, bool? Firewall = null, bool Check = false);
+    bool CongestionControl = false, bool? Firewall = null, bool Check = false, SelfUpdateCliInputs? SelfUpdate = null);
 
 /// <summary>
 /// Runs the latest unified server from a strict v6 config over UDP, unreliable fake-TCP, or both. One
@@ -52,6 +53,35 @@ internal static class ServeCommand
     {
         var logRing = new ManagementLogRing();
         using IDisposable logSink = CliLog.AddSink(logRing.Add);
+
+        bool selfUpdateEnabled = options.SelfUpdate is not null || SelfUpdateOptionsBuilder.HasEnvironmentConfiguration();
+        if (!selfUpdateEnabled)
+            return await RunRelayCoreAsync(options, cancellationToken, onRunning, null, logRing).ConfigureAwait(false);
+
+        // Opt-in self-update host: recover durable state before any listener binds, expose the explicit
+        // control endpoints, and confirm a pending trial only after the server is actually listening.
+        SelfUpdateHostConfig updateConfig = SelfUpdateOptionsBuilder.Resolve(options.SelfUpdate ?? new SelfUpdateCliInputs());
+        using SelfUpdateServeHost updateHost = SelfUpdateServeHost.Create(updateConfig);
+        bool prepared = false;
+        try
+        {
+            await updateHost.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            prepared = true;
+            int exitCode = await RunRelayCoreAsync(options, cancellationToken, onRunning, updateHost, logRing).ConfigureAwait(false);
+            if (updateHost.HasUnresolvedStartupTrial)
+                await updateHost.EvaluateStartFailureBestEffortAsync().ConfigureAwait(false);
+            return exitCode;
+        }
+        catch when (prepared)
+        {
+            await updateHost.EvaluateStartFailureBestEffortAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static async Task<int> RunRelayCoreAsync(ServeOptions options, CancellationToken cancellationToken, Action? onRunning,
+        SelfUpdateServeHost? updateHost, ManagementLogRing logRing)
+    {
         ServerConfigFile config = ServerConfigFile.Load(options.ConfigPath);
         logRing.SetSecrets(config.SensitiveValues());
         using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
@@ -62,6 +92,8 @@ internal static class ServeCommand
         NftFloodProtection? firewall = null;
         Action<ServerSessionInfo>? firewallSessionChanged = null;
         Action<uint, ulong, ulong>? firewallSessionEnded = null;
+        Exception? trialFailure = null;
+        bool selfUpdateRestartRequested = false;
         void DetachFirewallHandlers()
         {
             if (gateway is null) return;
@@ -157,6 +189,24 @@ internal static class ServeCommand
                 observability = new ServeObservability(gateway, config, options.ConfigPath,
                     options.ControlAddress, options.CongestionControl, logRing);
                 ServeObservability controlState = observability;
+                Func<CancellationToken, Task<ClientReloadResult>> reload = controlState.ReloadAsync;
+                if (updateHost is not null)
+                {
+                    SelfUpdateServeHost activeUpdateHost = updateHost;
+                    reload = async reloadToken =>
+                    {
+                        // A reload must not begin from a half-installed state; recover first and make
+                        // restoration visible to the operator as a restart requirement.
+                        SelfUpdateResult recovery = await activeUpdateHost.Service.RecoverAsync(reloadToken).ConfigureAwait(false);
+                        if (!recovery.IsSuccess)
+                            throw new ManagementHookException(500,
+                                "self-update recovery failed before reload (" + SelfUpdateView.Camel(recovery.FailureCode) + ").");
+                        if (recovery.Recovery?.Outcome is SelfUpdateRecoveryOutcome.RolledBack or SelfUpdateRecoveryOutcome.RollbackCompleted)
+                            throw new ManagementHookException(409,
+                                "self-update recovery restored the previous binary; restart the server before reloading.");
+                        return await controlState.ReloadAsync(reloadToken).ConfigureAwait(false);
+                    };
+                }
                 var state = new ManagementState
                 {
                     Snapshot = controlState.Snapshot,
@@ -164,7 +214,7 @@ internal static class ServeCommand
                     Health = controlState.Health,
                     Users = controlState.Users,
                     Flows = controlState.Flows,
-                    ReloadAsync = controlState.ReloadAsync,
+                    ReloadAsync = reload,
                     Status = controlState.Status,
                     About = controlState.About,
                     Logs = logRing,
@@ -173,6 +223,15 @@ internal static class ServeCommand
                 };
                 var router = new ManagementRouter(state);
                 router.MapGet("/v1/status", (_, _) => Task.FromResult(ManagementResponse.Json(200, controlState.StatusJson())));
+                if (updateHost is not null)
+                {
+                    var updateControl = new SelfUpdateControlPlane(updateHost.Service, onRestartRequested: () =>
+                    {
+                        selfUpdateRestartRequested = true;
+                        linked.Cancel();
+                    });
+                    updateControl.Map(router);
+                }
                 try
                 {
                     controlHost = ManagementHost.Start(router, new ManagementHostOptions { Address = options.ControlAddress });
@@ -201,6 +260,20 @@ internal static class ServeCommand
 
             CliLog.Info("serve", $"running protocol=latest-server transport={config.TransportText} streams={config.Streams} listen={config.ListenText} state={options.StateFile}");
             onRunning?.Invoke();
+
+            if (updateHost is not null && !linked.IsCancellationRequested)
+            {
+                // A pending trial started by an earlier process is confirmed only now that this process
+                // has bound its listeners and is able to serve. Health monitoring itself is an operator
+                // concern; explicit EvaluateTrialAsync covers start-failure/timeout conditions.
+                SelfUpdateResult? confirmation = await updateHost.ConfirmServingAsync(linked.Token).ConfigureAwait(false);
+                if (confirmation is not null && !SelfUpdateCommand.ResultSucceeded(confirmation))
+                {
+                    trialFailure = new CliOperationException("E_SELF_UPDATE_TRIAL_FAILED",
+                        "the self-update trial could not be confirmed (" + SelfUpdateView.Camel(confirmation.FailureCode) + "); the server is stopping.");
+                    linked.Cancel();
+                }
+            }
 
             Exception? heartbeatFailure = null;
             Task heartbeat = RunHeartbeatAsync(options.StateFile, config.ListenText, linked.Token,
@@ -255,6 +328,11 @@ internal static class ServeCommand
                 stoppedWriteFailure = ex;
             }
 
+            if (trialFailure is not null)
+            {
+                string suffix = stoppedWriteFailure is null ? string.Empty : " The stopped state also could not be written.";
+                throw new CliOperationException("E_SELF_UPDATE_TRIAL_FAILED", trialFailure.Message + suffix);
+            }
             if (heartbeatFailure is not null)
             {
                 string suffix = stoppedWriteFailure is null ? string.Empty : " The stopped state also could not be written.";
@@ -268,6 +346,11 @@ internal static class ServeCommand
                     $"gateway stopped with an error ({runtimeFailure.GetType().Name})." + suffix);
             }
             if (stoppedWriteFailure is not null) throw stoppedWriteFailure;
+            if (selfUpdateRestartRequested)
+            {
+                throw new CliOperationException("E_SELF_UPDATE_RESTART_REQUIRED",
+                    "self-update requested a restart: the activated binary must be started again by the service manager. The server has stopped.");
+            }
             return 0;
         }
         finally
@@ -327,6 +410,7 @@ internal static class ServeCommand
         bool? congestionControl = null;
         bool? firewall = null;
         bool check = false;
+        SelfUpdateCliInputBuilder? selfUpdate = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -386,6 +470,23 @@ internal static class ServeCommand
                     };
                     break;
                 default:
+                    if (option.StartsWith("--self-update-", StringComparison.Ordinal))
+                    {
+                        string suffix = option["--self-update-".Length..];
+                        if (!SelfUpdateOptionsBuilder.IsKnownOption(suffix))
+                            throw new CommandLineException("unknown option for serve");
+                        selfUpdate ??= new SelfUpdateCliInputBuilder();
+                        if (suffix == "allow-insecure-loopback")
+                        {
+                            if (inline is not null) throw new CommandLineException($"{option} takes no value");
+                            selfUpdate.Set(suffix, null, option);
+                        }
+                        else
+                        {
+                            selfUpdate.Set(suffix, TakeValue(), option);
+                        }
+                        break;
+                    }
                     throw new CommandLineException(option.StartsWith('-', StringComparison.Ordinal)
                         ? "unknown option for serve"
                         : "unexpected argument for serve");
@@ -394,7 +495,9 @@ internal static class ServeCommand
 
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
         if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
-        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress, congestionControl == true, firewall, check);
+        if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
+        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress,
+            congestionControl == true, firewall, check, selfUpdate?.ToInputs());
     }
 
     public static void WriteHelp(TextWriter writer)
@@ -485,6 +588,20 @@ internal static class ServeCommand
         writer.WriteLine("ports, so another process can occupy them before serve starts.");
         writer.WriteLine("");
         writer.WriteLine("State uses schema tsubasa-sharp.service-state v1 at --state-file (default: platform default for status).");
+        writer.WriteLine("Self-update is opt-in: pass at least one --self-update-* option or set a TSUBASA_SELF_UPDATE_* environment variable");
+        writer.WriteLine("(see 'tsubasa-sharp self-update --help' for the shared options: --self-update-feed URL, --self-update-trust FILE,");
+        writer.WriteLine("--self-update-key-id ID, --self-update-channel NAME, --self-update-platform VALUE, --self-update-rid RID,");
+        writer.WriteLine("--self-update-asset-kind KIND, --self-update-install-dir DIR, --self-update-binary FILE, --self-update-state-dir DIR,");
+        writer.WriteLine("--self-update-payload-entry PATH, --self-update-trial-duration DURATION, --self-update-installed-version SEMVER,");
+        writer.WriteLine("--self-update-allow-insecure-loopback; the loopback flag is for tests only). No built-in signing key or trust anchor");
+        writer.WriteLine("exists; the trust file is required for check/trigger. The host recovery runs before any listener binds: a pending");
+        writer.WriteLine("rollback restores the previous binary and stops with E_SELF_UPDATE_RESTART_REQUIRED so the service manager");
+        writer.WriteLine("starts the restored binary (no zero-downtime switch). After the listener is up, a pending trial is evaluated as");
+        writer.WriteLine("healthy and kept from the new process; a start failure rolls it back and exits E_SELF_UPDATE_TRIAL_FAILED.");
+        writer.WriteLine("With --control, loopback-auth callers get GET /v1/update (state and trial deadline without the confirmation token)");
+        writer.WriteLine("and POST /v1/update/trigger, /v1/update/keep {generation,confirmationToken} and /v1/update/rollback. Trigger and rollback");
+        writer.WriteLine("stop the server after their response with E_SELF_UPDATE_RESTART_REQUIRED for an explicit restart handoff.");
+        writer.WriteLine("POST /v1/reload recovers an interrupted self-update first and refuses reload when a restart is required.");
         writer.WriteLine("Running state is written only after all configured listeners are bound, includes pid, processStartTimeUtc and");
         writer.WriteLine("listen with health=unknown, is refreshed every 5 seconds, and is replaced by stopped on Ctrl+C,");
         writer.WriteLine("service stop or failure. A state write failure stops the gateway. Diagnostics go to serve.log beside");

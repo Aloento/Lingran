@@ -91,6 +91,13 @@ public sealed partial class SelfUpdateService
                 state, warnings: warnings, recovery: startupRecovery);
         }
 
+        if (_options.LocalStateOnly || _options.FeedUrl is null || _options.TrustStore is null)
+        {
+            return Failed(SelfUpdateOperation.Trigger, SelfUpdateFailureCode.FeedRejected,
+                "No signed update feed is configured for this service; trigger requires a feed URL and a pinned trust store.",
+                state, warnings: warnings, recovery: startupRecovery);
+        }
+
         string? currentBinarySha = SelfUpdateFiles.TryHashFile(_layout.BinaryPath);
         if (currentBinarySha is null)
         {
