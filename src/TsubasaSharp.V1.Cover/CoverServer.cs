@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TsubasaSharp.V1.Cover.Certificates;
 
@@ -47,6 +48,7 @@ public sealed class CoverServer : IAsyncDisposable
     private readonly StaticSiteHandler? _static;
     private readonly MirrorProxyHandler? _mirror;
     private readonly ILogger<CoverServer> _logger;
+    private readonly ILoggerFactory? _loggerFactory;
     private readonly object _sync = new();
     private WebApplication? _app;
     private int _state; // 0 = created, 1 = starting, 2 = running, 3 = stopped/faulted
@@ -58,6 +60,7 @@ public sealed class CoverServer : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _loggerFactory = loggerFactory;
         _logger = loggerFactory?.CreateLogger<CoverServer>() ?? NullLogger<CoverServer>.Instance;
 
         if (options.Certificates is null) throw new ArgumentException("Certificates options must be configured.", nameof(options));
@@ -235,6 +238,13 @@ public sealed class CoverServer : IAsyncDisposable
         });
         builder.WebHost.UseKestrelCore();
         builder.Services.AddLogging();
+        if (_loggerFactory is not null)
+        {
+            // Route Kestrel and hosting diagnostics through the caller-supplied factory so TLS,
+            // certificate reload and request failures are visible alongside cover warnings.
+            builder.Logging.ClearProviders();
+            builder.Logging.AddProvider(new ForwardingLoggerProvider(_loggerFactory));
+        }
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
@@ -251,7 +261,16 @@ public sealed class CoverServer : IAsyncDisposable
                 listen.Protocols = protocols;
                 listen.UseHttps(https =>
                 {
-                    https.ServerCertificateSelector = (_, _) => _certificates.Current?.Certificate;
+                    // Certificate selection happens per TLS handshake through OnAuthenticate so the
+                    // SslStreamCertificateContext can carry intermediates to clients. Do not also set
+                    // ServerCertificateSelector: Kestrel would install a competing selection callback.
+                    https.OnAuthenticate = (_, sslOptions) =>
+                    {
+                        var snapshot = _certificates.Current;
+                        if (snapshot is null) return;
+                        if (snapshot.ServerCertificateContext is not null) sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
+                        else sslOptions.ServerCertificate = snapshot.Certificate;
+                    };
                     https.SslProtocols = _options.TlsProtocols;
                     https.ClientCertificateMode = ClientCertificateMode.NoCertificate;
                     https.HandshakeTimeout = TimeSpan.FromSeconds(10);
@@ -268,6 +287,15 @@ public sealed class CoverServer : IAsyncDisposable
         var app = builder.Build();
         app.Run(DispatchAsync);
         return app;
+    }
+
+    private sealed class ForwardingLoggerProvider(ILoggerFactory loggerFactory) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => loggerFactory.CreateLogger(categoryName);
+
+        public void Dispose()
+        {
+        }
     }
 
     private HttpProtocols GetHttpProtocols()

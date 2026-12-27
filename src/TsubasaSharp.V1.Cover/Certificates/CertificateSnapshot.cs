@@ -1,3 +1,4 @@
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -30,6 +31,22 @@ public sealed class CertificateSnapshot : IDisposable
         NotBefore = new DateTimeOffset(certificate.NotBefore.ToUniversalTime(), TimeSpan.Zero);
         NotAfter = new DateTimeOffset(certificate.NotAfter.ToUniversalTime(), TimeSpan.Zero);
         Sha256Fingerprint = Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
+        // Present intermediates (not the root) with the leaf so clients can build the chain.
+        // The handshake layer prefers this context over the bare leaf certificate.
+        try
+        {
+            var intermediates = new X509Certificate2Collection();
+            for (var index = 0; index < chain.Length; index++)
+            {
+                if (index == chain.Length - 1 && CertificateInspection.IsSelfIssued(chain[index])) continue;
+                intermediates.Add(chain[index]);
+            }
+            ServerCertificateContext = SslStreamCertificateContext.Create(certificate, intermediates, offline: true);
+        }
+        catch (Exception exception) when (exception is CryptographicException or ArgumentException or NotSupportedException)
+        {
+            ServerCertificateContext = null;
+        }
     }
 
     /// <summary>Leaf certificate with private key, in a form usable by Kestrel on this platform.</summary>
@@ -37,6 +54,9 @@ public sealed class CertificateSnapshot : IDisposable
 
     /// <summary>Intermediate (and optionally root) certificates supplied with the leaf.</summary>
     public IReadOnlyList<X509Certificate2> Chain { get; }
+
+    /// <summary>Handshake context carrying the leaf and its intermediates; null when the platform could not build one.</summary>
+    public SslStreamCertificateContext? ServerCertificateContext { get; }
 
     public string SourceName { get; }
     public CertificateSourceKind SourceKind { get; }
