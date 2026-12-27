@@ -8,6 +8,5 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Dns.Tests" />
-    <InternalsVisibleTo Include="TsubasaSharp.TunnelHost.Tests" />
   </ItemGroup>
 </Project>
