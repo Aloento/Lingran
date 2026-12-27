@@ -1076,6 +1076,19 @@ public sealed partial class FabricSession
             _pingOutstanding = false;
             _pingRetries = 0;
         }
+
+        if (!_closed)
+        {
+            // A queued PING has not been sent yet and must not arm a timeout after liveness
+            // was just proven by another valid packet. Drop the record itself too; merely
+            // clearing the flag would still transmit it and arm a fresh probe.
+            if (_pingQueued)
+            {
+                CancelQueuedPing();
+            }
+
+            _pingRetries = 0;
+        }
     }
 
     private static uint? FlowIdOf(Ts1Record record) => record switch
@@ -1152,6 +1165,32 @@ public sealed partial class FabricSession
             }
 
             ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        if (error.RecordType == RecordType.DataMessage && flow.Kind == FlowKind.UnreliableMessages)
+        {
+            // Invalid geometry is reset with FRAME_ERROR; the counter name from the unreliable
+            // fragment rules is retained even though the flow is discarded.
+            Count("unreliable_bad_fragments");
+        }
+
+        // State gates precede type and body validation (§14.2a). The two established
+        // state violations below would otherwise be misclassified by their body decoder.
+        if (error.RecordType == RecordType.FlowRefuse
+            || (error.RecordType == RecordType.FlowAccept && !flow._isOpener))
+        {
+            ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
+            return;
+        }
+
+        // Established type gates precede semantic body validation.
+        if ((flow.Kind == FlowKind.UnreliableMessages
+                && error.RecordType is RecordType.FlowReport or RecordType.DataReliable or RecordType.RepairReliable)
+            || (flow.Kind != FlowKind.UnreliableMessages && error.RecordType == RecordType.DataMessage))
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
             return;
         }
 
@@ -1434,21 +1473,6 @@ public sealed partial class FabricSession
             return;
         }
 
-        if (!flow._isOpener)
-        {
-            if (flow._state == FlowPhase.AcceptPending)
-            {
-                // T16: ACCEPT_PENDING receiving FLOW_REFUSE is a stream-state violation.
-                ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
-            }
-            else
-            {
-                Count("unexpected_refuse_ignored");
-            }
-
-            return;
-        }
-
         if (flow._isOpener && flow._state == FlowPhase.OpenSent)
         {
             flow._refuseRecord = new FlowRefuseRecord(record.FlowId, record.Reason);
@@ -1457,7 +1481,8 @@ public sealed partial class FabricSession
         }
         else
         {
-            Count("unexpected_refuse_ignored");
+            // T16 and the state matrix: REFUSE is only legal in opener OPEN_SENT.
+            ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
         }
     }
 
@@ -1951,10 +1976,7 @@ public sealed partial class FabricSession
                 Flow flow = _flows[id];
                 int weight = EffectiveWeight(flow);
                 long quantum = (long)_options.WdrrQuantumBytes * weight;
-                int peerK = flow._hasPeerRx ? flow._peerRx.BlockSymbols : flow._localRx.BlockSymbols;
-                int peerC = flow._hasPeerRx ? flow._peerRx.SymbolSize : flow._localRx.SymbolSize;
-                long largestRecordWire = 20L + 3L * peerK + peerC;
-                long deficitCap = Math.Max(2 * quantum, largestRecordWire);
+                long deficitCap = Math.Max(2 * quantum, _mps - 8);
                 _deficits.TryGetValue(id, out long deficit);
                 deficit = Math.Min(deficit + quantum, deficitCap);
                 _deficits[id] = deficit;
@@ -2222,6 +2244,44 @@ public sealed partial class FabricSession
         while (flow._txCovered.Remove(flow._txHighestCoveredPlusOne))
         {
             flow._txHighestCoveredPlusOne++;
+        }
+    }
+
+    private void CancelQueuedPing()
+    {
+        _pingQueued = false;
+        bool pendingContainsPing = false;
+        foreach (Ts1Record pending in _pendingRecords)
+        {
+            if (pending is PingRecord ping && ping.PingId == _outstandingPingId)
+            {
+                pendingContainsPing = true;
+                break;
+            }
+        }
+
+        if (pendingContainsPing)
+        {
+            // Requeues the rest of the unsent packet, including its PING record; the queue
+            // sweep below removes only the cancelled probe.
+            InvalidatePendingPacket();
+        }
+
+        if (_sessionControlQueue.Count == 0)
+        {
+            return;
+        }
+
+        Ts1Record[] queued = _sessionControlQueue.ToArray();
+        _sessionControlQueue.Clear();
+        foreach (Ts1Record record in queued)
+        {
+            if (record is PingRecord ping && ping.PingId == _outstandingPingId)
+            {
+                continue;
+            }
+
+            _sessionControlQueue.Enqueue(record);
         }
     }
 }

@@ -349,13 +349,6 @@ public sealed partial class FabricSession
             return;
         }
 
-        if (flow.Kind == FlowKind.UnreliableMessages)
-        {
-            Count("flow_record_type_mismatch");
-            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
-            return;
-        }
-
         if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
         {
             ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
@@ -364,6 +357,13 @@ public sealed partial class FabricSession
 
         if (flow._state != FlowPhase.Established)
         {
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
             return;
         }
 
@@ -449,13 +449,6 @@ public sealed partial class FabricSession
             return;
         }
 
-        if (flow.Kind == FlowKind.UnreliableMessages)
-        {
-            Count("flow_record_type_mismatch");
-            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
-            return;
-        }
-
         if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
         {
             ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
@@ -464,6 +457,13 @@ public sealed partial class FabricSession
 
         if (flow._state != FlowPhase.Established)
         {
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
             return;
         }
 
@@ -820,9 +820,24 @@ public sealed partial class FabricSession
         for (int i = 0; i < report.Ranges.Length; i++)
         {
             UnitRange range = report.Ranges[i];
-            if (range.StartUnit >= range.EndUnit || range.StartUnit <= report.AckUnit || range.EndUnit > flow._txHighestCoveredPlusOne)
+            if (range.StartUnit >= range.EndUnit || range.StartUnit <= report.AckUnit)
             {
                 ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT SACK range lies outside confirmable units.");
+            }
+
+            // A gap in receipt does not make later, actually covered units unconfirmable. Units
+            // below the contiguous high-water are covered; beyond it only the sent-unit set is.
+            for (ulong unitSeq = range.StartUnit; unitSeq < range.EndUnit; unitSeq++)
+            {
+                if (unitSeq < flow._txHighestCoveredPlusOne)
+                {
+                    continue;
+                }
+
+                if (!flow._txCovered.Contains(unitSeq))
+                {
+                    ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT SACK range contains a unit not covered by a sent DATA or REPAIR record.");
+                }
             }
         }
     }
@@ -833,6 +848,15 @@ public sealed partial class FabricSession
         {
             if (flow._txUnits.Remove(s, out SendUnit? freed))
             {
+                // A unit may become credited and acknowledged in the same REPORT. It is
+                // removed here before the ack sweep, but credit_unit <= ack_unit proves it
+                // is acknowledged; count it once so units_acked is cumulative.
+                if (!freed.Acked)
+                {
+                    freed.Acked = true;
+                    Count("units_acked");
+                }
+
                 flow._txCreditBaseBytes += (ulong)freed.Length;
                 flow._txBufferedBytes -= freed.Length;
                 _sessionTxBufferedBytes -= freed.Length;
