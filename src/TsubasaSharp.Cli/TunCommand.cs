@@ -638,7 +638,7 @@ internal static class TunCommand
         if (parsed.Via is not null && parsed.ServerList is not null)
             throw new CommandLineException("--via replaces --server and cannot be combined with it. No tunnel was started.");
         if (parsed.Via is null && parsed.ViaPassword is not null)
-            throw new CommandLineException("--via-password requires --via HOST:PORT. No tunnel was started.");
+            throw new CommandLineException("--via-password, when used, requires --via HOST:PORT. No tunnel was started.");
         if (parsed.Via is not null && profile.GetServerEndpoints().Count > 1)
             throw new CommandLineException("--via replaces --server and cannot be combined with a multi-server profile; pass --server HOST:PORT as the one carried endpoint or use a single-server profile. No tunnel was started.");
         ObfsPrefix obfsStyle = parsed.ObfsStyle is { } requestedStyle
@@ -792,7 +792,7 @@ internal static class TunCommand
             if (string.IsNullOrEmpty(viaCredential))
                 throw new CommandLineException("--via requires --via-password PW or TSUBASA_VIA_PASSWORD. No tunnel was started.");
             if (string.Equals(viaCredential, credential, StringComparison.Ordinal))
-                throw new CommandLineException("--via-password must differ from the inner session password. No tunnel was started.");
+                throw new CommandLineException("--via-password, if set, must differ from the inner session password. No tunnel was started.");
         }
         byte[] psk = PasswordKeyDerivation.DerivePsk(credential!);
         byte[]? viaPsk = null;

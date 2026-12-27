@@ -8,7 +8,6 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
     <ProjectReference Include="../TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
   </ItemGroup>
 </Project>

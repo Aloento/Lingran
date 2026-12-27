@@ -77,7 +77,7 @@ public sealed class ServerTests : IDisposable
         _vm.AllowedNetworksText = "0.0.0.0/0\n::/0";
         _vm.AddPeer();
         _vm.Peers[0].Name = "alice";
-        _vm.Peers[0].Password = "peer-secret";
+        _vm.Peers[0].Password = new string('p', 16);
         _vm.Peers[0].AllowedClientPrefixes = "10.111.222.128/25, fd74:7375:6261::/65";
 
         Assert.True(await _vm.SaveAsync("saved.json"));
@@ -429,7 +429,7 @@ internal sealed class FakeServerWorkspace : IServerWorkspaceService
 
     public static ServerConfigDraft MakeDraft() => new()
     {
-        Name = "default", UseSharedPassword = true, Password = "default-shared-secret", AdvertiseHost = "127.0.0.1", AdvertisePort = "15300",
+        Name = "default", UseSharedPassword = true, Password = new string('p', 16), AdvertiseHost = "127.0.0.1", AdvertisePort = "15300",
         ListenHost = "127.0.0.1", ListenPort = "15300", ListenPortEnd = "15300", Transport = "udp", Streams = true, FecGeneration = "16", FecRepairs = "2", Harq = true, Reorder = true,
         Peers = Array.Empty<ServerPeerDraft>(),
         Gateway = new ServerGatewayDraft

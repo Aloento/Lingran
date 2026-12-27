@@ -1,48 +1,42 @@
 # Third-Party Notices
 
-Tsubasa-Sharp is released under the GNU Affero General Public License v3.0 only (see [LICENSE](LICENSE)); Copyright (C) 2026 Aloento. Upstream tsubasa names and copyrights belong to their respective authors. Tsubasa-Sharp is an independent implementation of the documented v2 wire generation and is not endorsed by or affiliated with the upstream project. No upstream source is vendored in this release.
+Tsubasa-Sharp is released under the GNU Affero General Public License v3.0 only (see [LICENSE](LICENSE)); Copyright (C) 2026 Aloento. This file summarizes third-party components and is a provenance record, not legal advice; the applicable license texts control.
 
-This file summarizes the third-party components and reference material that the repository uses or distributes. It is a provenance summary, not legal advice; the applicable license texts control. Where a third-party component ships its own license, that text takes precedence over this summary.
+## Status of the v1.0.0 tree
 
-## Runtime and redistributed components
+This branch is Phase 0 of a v1.0.0 rewrite. Earlier revisions of this notice described the project as an independent implementation, cited upstream protocol compatibility, and said that no upstream source was vendored. Those statements are withdrawn here pending completion of the source and provenance review. This notice makes no clean-room, non-infringement, feature-parity or performance-parity claim. The old protocol implementations, interoperability fixtures and their dependencies have been removed from the current tree; the legacy Mesh, Layer 3 VPN and Share modules and their tests were also removed completely for rebuild from new specifications. Only dependencies of the currently included projects and retained assets are listed below.
 
-| Component | Version | Use | License | Where to find the text |
+## Dependencies of the currently included projects
+
+| Component | Version | Use | License | License text / provenance |
 | --- | --- | --- | --- | --- |
-| BouncyCastle.Cryptography | 2.7.0 | Argon2id, X25519 fallback, and ML-KEM-768 primitives used by the cryptography, protocol, and Look libraries | MIT | [Directory.Packages.props](Directory.Packages.props); the NuGet package's `LICENSE.md` |
-| QRCoder | 1.10.0 | QR code rendering for `share qr` output and QR image generation | MIT | [src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj](src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj) and the package metadata |
-| Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter, Avalonia.Android, Avalonia.iOS | 12.2.2 | Cross-platform desktop, Android, and iOS user interface | MIT | [src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj](src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj) and the package metadata |
-| AWS-LC | v5.19.0, commit `99ba05918ab9a80159d7404f8aefc2c21fb668ed` | Preferred AES-256-GCM native backend. Prebuilt shared libraries are checked in for `win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64`, `android-arm64`, and `android-x64`; the source tree is not vendored. The managed cryptographic implementation is the fallback. | New AWS-LC code: Apache-2.0 OR ISC; BoringSSL-derived code: ISC; OpenSSL-derived code: Apache-2.0 | [native/PROVENANCE.md](native/PROVENANCE.md); `LICENSE.aws-lc` and `NOTICE.aws-lc` in each RID directory under `native/` |
-| WinDivert | 2.2.2 | Windows x64 fake-TCP carrier: packet diversion, outbound injection, and RST suppression. Unmodified prebuilt binaries are checked in under `native/win-x64` and copied into win-x64 build/publish outputs. | LGPL-3.0-only OR GPL-2.0-only; used here under LGPL-3.0-only | [native/PROVENANCE.md](native/PROVENANCE.md); [NOTICE.WinDivert](native/win-x64/NOTICE.WinDivert) and [LICENSE.WinDivert](native/win-x64/LICENSE.WinDivert) |
-| VpnHood.Net.TcpStack, VpnHood.Net.TcpStack.Abstractions, VpnHood.Net.Packets, VpnHood.Net.Toolkit | 9.1.908 | Managed TCP/IP stack packages referenced by the `src/TsubasaSharp.TcpStack` projects; the raw-IP TUN path does not use this stack | LGPL-2.1-only | [src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj](src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj) and the package metadata |
-| Microsoft.Extensions.Configuration, Microsoft.Extensions.Configuration.Binder, Microsoft.Extensions.DependencyInjection, Microsoft.Extensions.Logging, Microsoft.Extensions.Logging.Configuration, Microsoft.Extensions.Logging.Console, Microsoft.Extensions.Options.ConfigurationExtensions | 11.0.1 | Configuration, dependency injection, logging, and options support used by the TcpStack projects | MIT | Transitive package metadata of VpnHood.Net.TcpStack 9.1.908 |
-| .NET SDK and .NET runtime | SDK 11.0.101 (pinned in `global.json`); runtime 11.0.1 | Build and run prerequisite. The SDK and runtime are not bundled in this repository. | MIT | [global.json](global.json); the license shipped with your .NET installation |
-| Wintun | 0.14.1 | Windows TUN driver DLL; unmodified official prebuilt `wintun.dll` is bundled for win-x64 and win-arm64 in Windows CLI, desktop and server archives | Wintun Prebuilt Binaries License (WireGuard LLC) | `native/win-x64/wintun/LICENSE.txt` and `native/win-arm64/wintun/LICENSE.txt`; provenance in [native/PROVENANCE.md](native/PROVENANCE.md) and per-RID `wintun/PROVENANCE.txt` |
+| QRCoder | 1.10.0 | QR code rendering in the Qr library | MIT | [src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj](src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj) and the NuGet package metadata |
+| VpnHood.Net.TcpStack, VpnHood.Net.TcpStack.Abstractions, VpnHood.Net.Packets, VpnHood.Net.Toolkit | 9.1.908 | Managed TCP/IP stack packages referenced by the TcpStack project | LGPL-2.1-only | [src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj](src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj) and the package metadata |
+| Microsoft.Extensions.Configuration, Configuration.Binder, DependencyInjection, Logging, Logging.Configuration, Logging.Console, Options.ConfigurationExtensions | 11.0.1 | Transitive configuration, logging and options dependencies of VpnHood.Net.TcpStack | MIT | NuGet package metadata restored with VpnHood.Net.TcpStack 9.1.908 |
+| AWS-LC | v5.19.0, commit `99ba05918ab9a80159d7404f8aefc2c21fb668ed` | AES-256-GCM native backend used by the Crypto library. Prebuilt shared libraries are checked in under `native/<rid>/`; the source tree is not vendored. Managed AES-GCM is the fallback. | New AWS-LC code: Apache-2.0 OR ISC; BoringSSL-derived code: ISC; OpenSSL-derived code: Apache-2.0 | [native/PROVENANCE.md](native/PROVENANCE.md); `LICENSE.aws-lc` and `NOTICE.aws-lc` in each RID directory |
+| .NET SDK and runtime | SDK 11.0.101 pinned in [global.json](global.json); runtime 11.0.1 | Build and run prerequisite. Not bundled in this repository. | MIT | [global.json](global.json) and the license shipped with the .NET installation |
 
-AWS-LC, Wintun and WinDivert are distributed only as prebuilt binaries together with the unchanged or required license and notice files; see [native/PROVENANCE.md](native/PROVENANCE.md) for per-file sizes, hashes, and build or release provenance. Wintun is the unmodified official prebuilt `wintun.dll` for win-x64 and win-arm64 with its upstream license; no separate driver binary is included. WinDivert's source is available from its project; its unmodified binaries and license are redistributed next to the win-x64 executables under the LGPLv3 option. Avalonia and the VpnHood packages bring their own transitive dependencies at restore time; consult each package's metadata for those components.
+## Retained assets for preserved modules
 
-## Protocol reference
+These assets are kept for capabilities that are being migrated and are not consumed by the projects in the current solution:
 
-The protocol compatibility reference is pinned to upstream `tsubasa` commit `14fe23b6c97e052e3ea99b532b4bebc17daf7b01` (v313.05) and `yamabiko` commit `f1d997df287856a0b1fd35ba2fb879c212d7e290`. These are protocol-study, interoperability-reference and benchmark references only. Tsubasa-Sharp is an independent implementation: no upstream source is vendored, and no upstream code or binaries are distributed or included in its runtime. Upstream names and copyrights belong to their respective authors; this notice records provenance and implies no endorsement, partnership, or complete feature parity.
+| Component | Version | Status | License | License text / provenance |
+| --- | --- | --- | --- | --- |
+| Wintun | 0.14.1 | Unmodified official prebuilt `wintun.dll` for win-x64 and win-arm64, retained for the preserved Windows TUN backend; not copied or distributed by the current build. | Wintun Prebuilt Binaries License (WireGuard LLC) | `native/win-x64/wintun/` and `native/win-arm64/wintun/` (`LICENSE.txt`, `PROVENANCE.txt`, `SHA256SUMS`); [native/PROVENANCE.md](native/PROVENANCE.md) |
+| Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter | 12.2.2 | Version pins retained in [Directory.Packages.props](Directory.Packages.props) for the preserved desktop UI project; the project is outside the current solution. | MIT | NuGet package metadata |
 
-Where those upstream references are licensed under the PolyForm Noncommercial License 1.0.0, they are source-available but not open source. The upstream tsubasa attribution is: `Required Notice: Copyright 2026 AFK-in-RL (https://github.com/AFK-in-RL)`. Tsubasa-Sharp does not claim complete upstream feature parity. Interoperability targets and validation boundaries, including optional Look, obfs, fake-TCP, multipath, CapHops/CapCarry and raw-IP TUN, are described in [Protocol](docs/en/protocol.md#compatibility-and-validation-boundaries).
-
-## Build, test, and benchmark tools
-
-These tools are not part of the runtime and are not redistributed with the product:
+## Build and test tools
 
 | Tool | Version | Use | License |
 | --- | --- | --- | --- |
 | xunit | 2.9.3 | Test framework | Apache-2.0 |
 | xunit.runner.visualstudio | 3.1.5 | Test runner adapter | Apache-2.0 |
 | Microsoft.NET.Test.Sdk | 18.13.0 | `dotnet test` host | MIT |
-| Go toolchain | Current stable | Building the pinned upstream binaries and Go stream drivers for the optional interoperability harness | BSD-3-Clause |
-| Python | 3.12 for CI and release workflows | Data conversion, packaging, documentation and release validation scripts. The scripts use the standard library; `check-release.py` also parses workflow YAML with PyYAML, installed by the workflows. | PSF License Version 2 |
+| Python | 3.12 for CI checks | Privacy, documentation-link and solution-graph checks; standard library only | PSF License Version 2 |
 
 ## Full license texts
 
 - Tsubasa-Sharp itself: [LICENSE](LICENSE) (GNU AGPL v3.0 only).
-- AWS-LC: `LICENSE.aws-lc` and `NOTICE.aws-lc` in each directory under `native/`.
-- WinDivert: [native/win-x64/LICENSE.WinDivert](native/win-x64/LICENSE.WinDivert) (LGPLv3/GPLv3/GPLv2 texts) and [native/win-x64/NOTICE.WinDivert](native/win-x64/NOTICE.WinDivert).
-- Wintun: `native/win-x64/wintun/LICENSE.txt` and `native/win-arm64/wintun/LICENSE.txt` (the upstream Prebuilt Binaries License); provenance in `native/PROVENANCE.md` and per-RID `wintun/PROVENANCE.txt`.
-- AWS-LC notices: `native/PROVENANCE.md` and per-RID files under `native/`.
-- Other packages: the license file or metadata included in each NuGet package.
+- AWS-LC: `LICENSE.aws-lc` and `NOTICE.aws-lc` in each directory under `native/`, with provenance in [native/PROVENANCE.md](native/PROVENANCE.md).
+- Wintun: `native/win-x64/wintun/LICENSE.txt` and `native/win-arm64/wintun/LICENSE.txt`, with provenance in [native/PROVENANCE.md](native/PROVENANCE.md).
+- NuGet dependencies: the license file or metadata included in each restored package.

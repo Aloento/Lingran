@@ -1,17 +1,12 @@
 name: CI
 
-# Change detection runs first on every push and pull request. Component jobs run only
-# when their project-graph inputs, native helper or docs are affected; manual and
-# scheduled runs always request full coverage. The final aggregate job is the
-# required branch-protection check.
+# v1.0.0 Phase 0: only the independently rebuilt, currently buildable subset is gated.
+# Product heads listed in the migration ledger are added back as they are rebuilt.
 
-"on":
+on:
   push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "0 3 * * 1"
 
 permissions:
   contents: read
@@ -27,66 +22,10 @@ env:
   DOTNET_CLI_UI_LANGUAGE: "en"
 
 jobs:
-  changes:
-    name: Detect affected components
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      core: ${{ steps.affected.outputs.core }}
-      desktop: ${{ steps.affected.outputs.desktop }}
-      android: ${{ steps.affected.outputs.android }}
-      ios: ${{ steps.affected.outputs.ios }}
-      docs: ${{ steps.affected.outputs.docs }}
-      checks: ${{ steps.affected.outputs.checks }}
-      mode: ${{ steps.affected.outputs.mode }}
-      fallback: ${{ steps.affected.outputs.fallback }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          # Full history makes the base commit available for push and PR diffs.
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Compute affected components
-        id: affected
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_HEAD: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          args=()
-          case "$EVENT_NAME" in
-            pull_request)
-              if [ -n "$PR_BASE" ] && [ -n "$PR_HEAD" ]; then
-                args=(--base "$PR_BASE" --head "$PR_HEAD")
-              else
-                args=(--full)
-              fi
-              ;;
-            push)
-              if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && [ -n "$PUSH_HEAD" ]; then
-                args=(--base "$PUSH_BEFORE" --head "$PUSH_HEAD")
-              else
-                args=(--full)
-              fi
-              ;;
-            *)
-              args=(--full)
-              ;;
-          esac
-          python3 scripts/ci/affected.py "${args[@]}" \
-            --github-output "$GITHUB_OUTPUT" \
-            --github-summary "$GITHUB_STEP_SUMMARY"
-
   checks:
     name: Repository checks
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -98,64 +37,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PyYAML
-        run: python -m pip install --quiet --disable-pip-version-check pyyaml
-
       - name: Privacy check
         run: python scripts/ci/check-privacy.py
 
-      - name: Packaging configuration check
-        run: python scripts/ci/check-package.py
+      - name: Documentation links check
+        run: python scripts/ci/check-docs.py
 
-      - name: Release configuration check
-        run: python scripts/ci/check-release.py
-
-      - name: Release tooling self-test
-        run: python scripts/release/selftest.py --require-complete
-
-      - name: Change-detection self-test
-        run: python scripts/ci/test-affected.py
-
-      - name: Validate workflow YAML
-        shell: bash
-        run: |
-          python - <<'PY'
-          import pathlib
-          import yaml
-          workflows = sorted(pathlib.Path(".github/workflows").glob("*.yml"))
-          if not workflows:
-              raise SystemExit("no workflow files found")
-          for path in workflows:
-              data = yaml.safe_load(path.read_text(encoding="utf-8"))
-              if not isinstance(data, dict) or "jobs" not in data:
-                  raise SystemExit(f"{path}: not a workflow document")
-              print(f"OK {path}")
-          PY
-
-      - name: Validate shell and PowerShell syntax
-        shell: bash
-        run: |
-          set -euo pipefail
-          for f in packaging/linux/*.sh packaging/install-server/*.sh packaging/bootstrap/*.sh; do bash -n "$f"; done
-          for f in packaging/macos/*.zsh packaging/bootstrap/*.zsh; do bash -n "$f"; done
-          pwsh -NoProfile -Command - <<'PS'
-          $ErrorActionPreference = "Stop"
-          Get-ChildItem packaging -Recurse -Filter *.ps1 | ForEach-Object {
-              $tokens = $null
-              $errors = $null
-              [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
-              if ($errors.Count -gt 0) {
-                  $errors | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber): $($_.Message)" }
-                  throw "PowerShell syntax errors in $($_.FullName)"
-              }
-          }
-          Write-Host "PowerShell syntax OK"
-          PS
+      - name: Validate v1 solution graph
+        run: python scripts/ci/check-v1-tree.py
 
   build-test:
     name: Build and test (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.core == 'true'
+    needs: checks
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -180,181 +73,13 @@ jobs:
           key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
           restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Show .NET information
-        run: dotnet --info
+      - name: Restore current v1 solution
+        run: dotnet restore TsubasaSharp.slnx
 
-      # Server-only changes must not compile the Avalonia desktop head. The
-      # solution filter contains every solution project except App.Avalonia.
-      - name: Restore core solution
-        run: dotnet restore TsubasaSharp.Core.slnf
+      - name: Build current v1 solution (Release)
+        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo
 
-      # Windows and Linux x64 run with the checked-in AWS-LC shared library copied
-      # by the Crypto project; other RIDs/CPUs (and a missing library) fall back to
-      # the .NET BCL AesGcm. FEC falls back to managed AVX2/scalar paths without
-      # GFNI. The experimental AesGcmSimd backend is tested only when its CPU
-      # features exist.
-      - name: Build core solution (Release)
-        run: dotnet build TsubasaSharp.Core.slnf -c Release --no-restore --nologo
-
-      - name: Test core solution (Release)
+      - name: Test current v1 solution (Release)
         env:
           TSUBASA_AEAD_REQUIRE_NATIVE: "1"
-        run: dotnet test TsubasaSharp.Core.slnf -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
-
-      - name: Setup Python (Windows release tooling self-test)
-        if: runner.os == 'Windows'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # Exercises the Windows PowerShell 5.1 installer/uninstaller paths on a
-      # real Windows host. Two POSIX-only tests are reported as SKIP on Windows.
-      - name: Release tooling self-test (Windows)
-        if: runner.os == 'Windows'
-        run: python scripts/release/selftest.py --require-complete
-
-  desktop-sanity:
-    name: Desktop app sanity
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Setup .NET (global.json)
-        uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
-          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Build desktop head (default TFM)
-        run: dotnet build src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj -c Release --nologo
-
-  android-sanity:
-    name: Android contracts and tests
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Setup .NET (global.json)
-        uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
-          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Validate Android project metadata
-        run: python3 scripts/ci/check-mobile-metadata.py android
-
-      # The Android head links these sources into a plain .NET test assembly.
-      - name: Restore Android contract tests
-        run: dotnet restore tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj
-
-      - name: Build Android contract tests (Release)
-        run: dotnet build tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj -c Release --no-restore --nologo
-
-      - name: Test Android contract tests (Release)
-        run: dotnet test tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
-
-  ios-sanity:
-    name: iOS contracts and tests
-    needs: changes
-    if: needs.changes.outputs.ios == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Setup .NET (global.json)
-        uses: actions/setup-dotnet@v4
-        with:
-          global-json-file: global.json
-
-      - name: Cache NuGet packages
-        uses: actions/cache@v4
-        with:
-          path: ~/.nuget/packages
-          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
-          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Validate iOS project metadata
-        run: python3 scripts/ci/check-mobile-metadata.py ios
-
-      - name: Validate iOS packet tunnel extension and entitlements
-        run: python3 scripts/ci/validate_ios_tunnel.py
-
-      # These shared iOS sources compile in a plain .NET test assembly here and in the extension.
-      - name: Restore iOS contract tests
-        run: dotnet restore tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj
-
-      - name: Build iOS contract tests (Release)
-        run: dotnet build tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj -c Release --no-restore --nologo
-
-      - name: Test iOS contract tests (Release)
-        run: dotnet test tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
-
-  docs:
-    name: Documentation links
-    needs: changes
-    if: needs.changes.outputs.docs == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Documentation links check
-        run: python3 scripts/ci/check-docs.py
-
-  ci:
-    name: CI result
-    needs: [changes, checks, build-test, desktop-sanity, android-sanity, ios-sanity, docs]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Verify every job succeeded or was skipped as unaffected
-        shell: bash
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import sys
-
-          needs = json.loads(os.environ["NEEDS"])
-          for name in sorted(needs):
-              print(f"{name}: {needs[name].get('result')}")
-          bad = {name: entry.get("result") for name, entry in needs.items() if entry.get("result") not in ("success", "skipped")}
-          if bad:
-              print("CI failed: " + ", ".join(f"{name}={result}" for name, result in sorted(bad.items())), file=sys.stderr)
-              sys.exit(1)
-          print("All CI jobs succeeded or were skipped as unaffected.")
-          PY
+        run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"

@@ -90,11 +90,6 @@
     <ProjectReference Include="..\TsubasaSharp.Client.Core\TsubasaSharp.Client.Core.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
     <ProjectReference Include="..\TsubasaSharp.Presentation\TsubasaSharp.Presentation.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
     <ProjectReference Include="..\TsubasaSharp.SystemProxy\TsubasaSharp.SystemProxy.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
-    <!-- The Windows x64 desktop bundle carries the WinDivert runtime alongside the app. -->
-    <ProjectReference Include="..\TsubasaSharp.FakeTcp\TsubasaSharp.FakeTcp.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
-    <!-- Both mobile heads compile the shared client sources directly. The carrier enum used by
-         ClientProfile and share export is therefore referenced explicitly for those heads. -->
-    <ProjectReference Include="..\TsubasaSharp.Carrier\TsubasaSharp.Carrier.csproj" Condition="'$(IsMobileTarget)' == 'true'" />
     <!-- Mobile hosts derive the raw-IP session PSK before establishing the platform TUN. -->
     <ProjectReference Include="..\TsubasaSharp.Crypto\TsubasaSharp.Crypto.csproj" Condition="'$(IsMobileTarget)' == 'true'" />
     <ProjectReference Include="..\TsubasaSharp.Update\TsubasaSharp.Update.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
@@ -119,13 +114,6 @@
 
   <ItemGroup Condition="'$(IsAndroidTarget)' == 'true'">
     <Compile Include="..\TsubasaSharp.Client.Core\**\*.cs" Exclude="..\TsubasaSharp.Client.Core\bin\**;..\TsubasaSharp.Client.Core\obj\**" Link="ClientCore\%(RecursiveDir)%(Filename)%(Extension)" />
-    <!-- The mobile assembly already compiles Client.Core as source, so the latest raw-IP runtime and its
-         neutral adapter are included the same way. This keeps one set of contract type identities in the
-         Android app; both projects remain normal project references for desktop and iOS consumers. -->
-    <Compile Include="..\TsubasaSharp.Transport\**\*.cs" Exclude="..\TsubasaSharp.Transport\bin\**;..\TsubasaSharp.Transport\obj\**" Link="Transport\%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="..\TsubasaSharp.Client.Transport\**\*.cs" Exclude="..\TsubasaSharp.Client.Transport\bin\**;..\TsubasaSharp.Client.Transport\obj\**" Link="ClientTransport\%(RecursiveDir)%(Filename)%(Extension)" />
-    <!-- Share is a dependency of Presentation (share URI import/export) and is compiled in as source for the same reason. -->
-    <Compile Include="..\TsubasaSharp.Share\*.cs" Link="Share\%(Filename)%(Extension)" />
     <!-- Android compiles the UI-agnostic presentation sources into the app assembly (same pattern as Client.Core);
          the desktop head references the TsubasaSharp.Presentation project instead. -->
     <Compile Include="..\TsubasaSharp.Presentation\**\*.cs"
@@ -139,9 +127,8 @@
   </ItemGroup>
   <ItemGroup Condition="'$(IsIosTarget)' == 'true'">
     <Compile Include="..\TsubasaSharp.Client.Core\**\*.cs" Exclude="..\TsubasaSharp.Client.Core\bin\**;..\TsubasaSharp.Client.Core\obj\**" Link="ClientCore\%(RecursiveDir)%(Filename)%(Extension)" />
-    <!-- Share and Presentation are compiled in as source, mirroring the Android head; the desktop head
-         references those projects instead and adds the system proxy bridge. -->
-    <Compile Include="..\TsubasaSharp.Share\*.cs" Link="Share\%(Filename)%(Extension)" />
+    <!-- Presentation is compiled in as source, mirroring the Android head; the desktop head
+         references that project instead and adds the system proxy bridge. -->
     <Compile Include="..\TsubasaSharp.Presentation\**\*.cs"
              Exclude="..\TsubasaSharp.Presentation\bin\**;..\TsubasaSharp.Presentation\obj\**"
              Link="Presentation\%(RecursiveDir)%(Filename)%(Extension)" />
