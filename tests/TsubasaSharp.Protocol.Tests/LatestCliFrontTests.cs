@@ -114,7 +114,8 @@ public sealed partial class CliServerProductTests
         string lookPassword = named ? AlicePeerPassword : LatestTestPassword;
         IPAddress plainV4 = IPAddress.Parse(named ? "10.111.222.9" : "10.111.222.1");
         IPAddress plainV6 = IPAddress.Parse(named ? "fd74:7375:6261::9" : "fd74:7375:6261::1");
-        IPAddress lookV4 = IPAddress.Parse(named ? "10.111.222.5" : "10.111.222.3");
+        // Keep the Look client in a usable /30: .3 is the broadcast address of 10.111.222.0/30.
+        IPAddress lookV4 = IPAddress.Parse("10.111.222.5");
         IPAddress gatewayV4 = IPAddress.Parse("10.111.222.2");
         IPAddress gatewayV6 = IPAddress.Parse("fd74:7375:6261::2");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
