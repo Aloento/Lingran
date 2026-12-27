@@ -1,0 +1,59 @@
+namespace TsubasaSharp.V1.HttpLane;
+
+/// <summary>Configuration for <see cref="HttpLaneServer"/>. The listener itself must provide TLS 1.3 and HTTP/2.</summary>
+public sealed class HttpLaneServerOptions
+{
+    /// <summary>The exact decoded request path for the lane endpoint. Defaults to <c>/api/stream</c>.</summary>
+    public string Path { get; init; } = "/api/stream";
+
+    /// <summary>The session-wide Mps in bytes. Both endpoints of a lane must use the same value.</summary>
+    public int MaxPacketSize { get; init; } = Ts1FrameCodec.DefaultMaxPacketSize;
+
+    /// <summary>Maximum number of authenticated lanes that this server instance runs at once (v0 placeholder: 4).</summary>
+    public int MaxConcurrentLanes { get; init; } = 4;
+
+    /// <summary>Maximum number of encoded response frames waiting to be written to a lane. Full queues apply send backpressure.</summary>
+    public int OutboundQueueCapacity { get; init; } = 32;
+
+    /// <summary>
+    /// Requires the request to be HTTPS. Defaults to true. This is a guard against accidentally exposing the handler
+    /// on a plaintext listener; the host must still configure Kestrel with TLS 1.3 and disable/reject 0-RTT.
+    /// The tests set this to false only for isolated loopback h2c functional tests.
+    /// </summary>
+    public bool RequireHttps { get; init; } = true;
+
+    /// <summary>
+    /// Invoked after the authenticated 200 response headers have been flushed and before request-body frames are
+    /// read. Use this to subscribe to <see cref="HttpLaneServerLane.PacketReceived"/> and
+    /// <see cref="HttpLaneServerLane.Closed"/> and optionally start sending. Return promptly; long-running work belongs
+    /// in a separate task and must observe lane cancellation. Exceptions close the established lane with CallbackError.
+    /// </summary>
+    public Func<HttpLaneServerLane, CancellationToken, ValueTask>? OnLaneStartedAsync { get; init; }
+
+    internal void Validate()
+    {
+        if (string.IsNullOrEmpty(Path) || Path[0] != '/' || Path.Length > 2048 || Path.Contains('?', StringComparison.Ordinal) || Path.Contains('#', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Path must be an absolute origin-form path (start with '/' and contain no query or fragment).", nameof(Path));
+        }
+
+        foreach (char character in Path)
+        {
+            if (char.IsControl(character))
+            {
+                throw new ArgumentException("Path must not contain control characters.", nameof(Path));
+            }
+        }
+
+        _ = new Ts1FrameCodec(MaxPacketSize);
+        if (MaxConcurrentLanes is < 1 or > 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxConcurrentLanes), MaxConcurrentLanes, "MaxConcurrentLanes must be between 1 and 1024.");
+        }
+
+        if (OutboundQueueCapacity is < 1 or > 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(OutboundQueueCapacity), OutboundQueueCapacity, "OutboundQueueCapacity must be between 1 and 1024.");
+        }
+    }
+}
