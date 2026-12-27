@@ -97,6 +97,8 @@ public sealed class AcmePersistentOrderRunner
     private readonly X509Certificate2Collection? _trustedRoots;
     private readonly IAcmeLogger _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly AcmeDomainOwnershipRegistry? _ownershipRegistry;
+    private readonly string? _ownershipOwnerId;
 
     public AcmePersistentOrderRunner(
         AcmeClient client,
@@ -107,7 +109,9 @@ public sealed class AcmePersistentOrderRunner
         ITlsCertificateInstaller installer,
         X509Certificate2Collection? trustedRoots = null,
         IAcmeLogger? logger = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        AcmeDomainOwnershipRegistry? ownershipRegistry = null,
+        string? ownershipOwnerId = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(registration);
@@ -115,6 +119,11 @@ public sealed class AcmePersistentOrderRunner
         ArgumentNullException.ThrowIfNull(orderStore);
         ArgumentNullException.ThrowIfNull(certificateStore);
         ArgumentNullException.ThrowIfNull(installer);
+        if ((ownershipRegistry is null) != (ownershipOwnerId is null))
+        {
+            throw new ArgumentException("ownershipRegistry and ownershipOwnerId must be supplied together.", nameof(ownershipRegistry));
+        }
+
         _client = client;
         _registration = registration;
         _solvers = challengeSolvers.ToArray();
@@ -124,6 +133,8 @@ public sealed class AcmePersistentOrderRunner
         _trustedRoots = trustedRoots;
         _logger = logger ?? client.Logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _ownershipRegistry = ownershipRegistry;
+        _ownershipOwnerId = ownershipOwnerId;
     }
 
     /// <summary>
@@ -146,6 +157,18 @@ public sealed class AcmePersistentOrderRunner
         catch (ArgumentException ex)
         {
             return LogFailed(new AcmeFailure(AcmeOperationStage.Planning, "invalid_domain", ex.Message, Retryable: false), order: null);
+        }
+
+        if (_ownershipRegistry is not null)
+        {
+            try
+            {
+                _ownershipRegistry.AssertOwnedBy(_ownershipOwnerId!, normalized);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return LogFailed(new AcmeFailure(AcmeOperationStage.Planning, "domain_ownership_conflict", ex.Message, Retryable: false), order: null);
+            }
         }
 
         AcmeChallengeType[] allowed;
@@ -952,9 +975,13 @@ public sealed class AcmePersistentRenewalRunner
     private readonly IAcmeLogger _logger;
     private readonly Func<double> _jitterSource;
     private readonly double _renewBeforeFraction;
+    private readonly IAcmeRenewalStateStore? _stateStore;
+    private readonly IAcmeRenewalLeaseProvider? _leaseProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _consecutiveFailures;
     private DateTimeOffset? _nextAttemptAt;
+    private DateTimeOffset? _lastSuccessAt;
+    private DateTimeOffset? _lastFailureAt;
 
     public AcmePersistentRenewalRunner(
         AcmePersistentOrderRunner workflow,
@@ -966,7 +993,9 @@ public sealed class AcmePersistentRenewalRunner
         TimeProvider? timeProvider = null,
         IAcmeLogger? logger = null,
         Func<double>? jitterSource = null,
-        double renewBeforeFraction = RenewalSchedule.DefaultRenewBeforeFraction)
+        double renewBeforeFraction = RenewalSchedule.DefaultRenewBeforeFraction,
+        IAcmeRenewalStateStore? stateStore = null,
+        IAcmeRenewalLeaseProvider? leaseProvider = null)
     {
         ArgumentNullException.ThrowIfNull(workflow);
         ArgumentNullException.ThrowIfNull(orderStore);
@@ -1007,6 +1036,8 @@ public sealed class AcmePersistentRenewalRunner
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullAcmeLogger.Instance;
         _jitterSource = jitterSource ?? Random.Shared.NextDouble;
+        _stateStore = stateStore;
+        _leaseProvider = leaseProvider;
     }
 
     public int ConsecutiveFailures => _consecutiveFailures;
@@ -1015,21 +1046,44 @@ public sealed class AcmePersistentRenewalRunner
     {
         if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
-            return new AcmePersistentRenewalOutcome
-            {
-                Action = AcmePersistentRenewalAction.AlreadyRunning,
-                Message = "A renewal pass is already running in this process.",
-                ConsecutiveFailures = _consecutiveFailures,
-            };
+            return AlreadyRunning("A renewal pass is already running in this process.");
         }
 
+        IAcmeRenewalLease? lease = null;
         try
         {
-            DateTimeOffset now = _timeProvider.GetUtcNow();
-            if (_nextAttemptAt is { } retryAt && now < retryAt)
+            lease = _leaseProvider?.TryAcquire();
+            if (_leaseProvider is not null && lease is null)
             {
-                // Honour the retry schedule produced by the previous retryable failure (Retry-After or
-                // exponential backoff with jitter). The old certificate stays active meanwhile.
+                return AlreadyRunning("Another process or holder currently owns the renewal lease.");
+            }
+
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            AcmeRenewalState? durable = _stateStore is null
+                ? null
+                : await _stateStore.LoadAsync(cancellationToken).ConfigureAwait(false);
+            if (_stateStore is not null)
+            {
+                // The durable store is authoritative for the retry schedule after a restart. A missing
+                // or another-domain state file starts this domain set with a clean schedule.
+                _consecutiveFailures = 0;
+                _nextAttemptAt = null;
+                _lastSuccessAt = null;
+                _lastFailureAt = null;
+                if (durable is not null && DomainsMatch(durable.Domains))
+                {
+                    _consecutiveFailures = durable.ConsecutiveFailures;
+                    _nextAttemptAt = durable.NextAttemptAt;
+                    _lastSuccessAt = durable.LastSuccessAt;
+                    _lastFailureAt = durable.LastFailureAt;
+                }
+            }
+
+            if (_consecutiveFailures > 0 && _nextAttemptAt is { } retryAt && now < retryAt)
+            {
+                // Honour the retry schedule produced by a previous retryable failure (Retry-After or
+                // exponential backoff with jitter), including after a process restart. The old
+                // certificate stays active meanwhile.
                 return new AcmePersistentRenewalOutcome
                 {
                     Action = AcmePersistentRenewalAction.NotDue,
@@ -1062,6 +1116,9 @@ public sealed class AcmePersistentRenewalRunner
                 AcmePendingOrder? pending = await _orderStore.LoadAsync(cancellationToken).ConfigureAwait(false);
                 if (pending is not null && pending.Plans.Length > 0)
                 {
+                    _consecutiveFailures = 0;
+                    _nextAttemptAt = null;
+                    await PersistStateAsync(now, AcmePersistentRenewalAction.PendingOrderExists, failure: null, success: false, cancellationToken).ConfigureAwait(false);
                     return new AcmePersistentRenewalOutcome
                     {
                         Action = AcmePersistentRenewalAction.PendingOrderExists,
@@ -1075,18 +1132,24 @@ public sealed class AcmePersistentRenewalRunner
                 result = await _workflow.ResumeAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return await MapResultAsync(result, cancellationToken).ConfigureAwait(false);
+            return await MapResultAsync(result, now, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
+            lease?.Dispose();
             _gate.Release();
         }
     }
 
-    private async Task<AcmePersistentRenewalOutcome> MapResultAsync(AcmeOrderWorkflowResult result, CancellationToken cancellationToken)
+    private AcmePersistentRenewalOutcome AlreadyRunning(string message) => new()
     {
-        _ = cancellationToken;
-        DateTimeOffset now = _timeProvider.GetUtcNow();
+        Action = AcmePersistentRenewalAction.AlreadyRunning,
+        Message = message,
+        ConsecutiveFailures = _consecutiveFailures,
+    };
+
+    private async Task<AcmePersistentRenewalOutcome> MapResultAsync(AcmeOrderWorkflowResult result, DateTimeOffset now, CancellationToken cancellationToken)
+    {
         switch (result.Status)
         {
             case AcmeOrderWorkflowStatus.Installed when result.Certificate is not null:
@@ -1099,6 +1162,8 @@ public sealed class AcmePersistentRenewalRunner
                     next = now + _retryPolicy.Options.BaseDelay;
                 }
 
+                _nextAttemptAt = next;
+                await PersistStateAsync(now, AcmePersistentRenewalAction.Installed, failure: null, success: true, cancellationToken).ConfigureAwait(false);
                 _logger.Information("acme.renewal.installed", $"Certificate installed for {string.Join(", ", _domains)}; next renewal is due at {next:O}.");
                 return new AcmePersistentRenewalOutcome
                 {
@@ -1109,8 +1174,10 @@ public sealed class AcmePersistentRenewalRunner
                 };
             }
             case AcmeOrderWorkflowStatus.AwaitingManualDns:
+            {
                 _consecutiveFailures = 0;
                 _nextAttemptAt = null;
+                await PersistStateAsync(now, AcmePersistentRenewalAction.AwaitingManualDns, failure: null, success: false, cancellationToken).ConfigureAwait(false);
                 return new AcmePersistentRenewalOutcome
                 {
                     Action = AcmePersistentRenewalAction.AwaitingManualDns,
@@ -1118,9 +1185,12 @@ public sealed class AcmePersistentRenewalRunner
                     Message = "A manual DNS TXT record is required. The pending order is persisted; call ResumeAsync after adding the record.",
                     ConsecutiveFailures = 0,
                 };
+            }
             case AcmeOrderWorkflowStatus.PendingOrderExists:
+            {
                 _consecutiveFailures = 0;
                 _nextAttemptAt = null;
+                await PersistStateAsync(now, AcmePersistentRenewalAction.PendingOrderExists, failure: null, success: false, cancellationToken).ConfigureAwait(false);
                 return new AcmePersistentRenewalOutcome
                 {
                     Action = AcmePersistentRenewalAction.PendingOrderExists,
@@ -1128,12 +1198,14 @@ public sealed class AcmePersistentRenewalRunner
                     Message = result.Message,
                     ConsecutiveFailures = _consecutiveFailures,
                 };
+            }
             case AcmeOrderWorkflowStatus.Failed when result.Failure is not null:
             {
                 AcmeFailure failure = result.Failure;
                 if (!failure.Retryable)
                 {
                     _nextAttemptAt = null;
+                    await PersistStateAsync(now, AcmePersistentRenewalAction.FailedNonRetryable, failure, success: false, cancellationToken).ConfigureAwait(false);
                     return new AcmePersistentRenewalOutcome
                     {
                         Action = AcmePersistentRenewalAction.FailedNonRetryable,
@@ -1147,6 +1219,7 @@ public sealed class AcmePersistentRenewalRunner
                 TimeSpan delay = _retryPolicy.ComputeDelay(_consecutiveFailures, failure.RetryAfter, _jitterSource());
                 DateTimeOffset nextAttempt = now + delay;
                 _nextAttemptAt = nextAttempt;
+                await PersistStateAsync(now, AcmePersistentRenewalAction.FailedRetained, failure, success: false, cancellationToken).ConfigureAwait(false);
                 _logger.Warning("acme.renewal.failed", $"Renewal attempt failed at {failure.Stage} ({failure.Code}); the old certificate remains active. Next attempt at {nextAttempt:O} (delay {delay.TotalSeconds:0.###}s).");
                 return new AcmePersistentRenewalOutcome
                 {
@@ -1162,18 +1235,68 @@ public sealed class AcmePersistentRenewalRunner
             {
                 _consecutiveFailures++;
                 TimeSpan delay = _retryPolicy.ComputeDelay(_consecutiveFailures, retryAfter: null, _jitterSource());
-                _nextAttemptAt = now + delay;
+                DateTimeOffset nextAttempt = now + delay;
+                _nextAttemptAt = nextAttempt;
+                string message = result.Message ?? $"The pending order could not be progressed (workflow status {result.Status}).";
+                AcmeFailure failure = result.Failure ?? new AcmeFailure(AcmeOperationStage.Order, $"workflow_{result.Status}", message, Retryable: true);
+                await PersistStateAsync(now, AcmePersistentRenewalAction.FailedRetained, failure, success: false, cancellationToken).ConfigureAwait(false);
                 return new AcmePersistentRenewalOutcome
                 {
                     Action = AcmePersistentRenewalAction.FailedRetained,
-                    NextAttemptAt = now + delay,
+                    NextAttemptAt = nextAttempt,
                     RetryDelay = delay,
                     Workflow = result,
-                    Message = result.Message ?? $"The pending order could not be progressed (workflow status {result.Status}).",
+                    Message = message,
                     ConsecutiveFailures = _consecutiveFailures,
                 };
             }
         }
+    }
+
+    private async ValueTask PersistStateAsync(DateTimeOffset now, AcmePersistentRenewalAction action, AcmeFailure? failure, bool success, CancellationToken cancellationToken)
+    {
+        if (_stateStore is null)
+        {
+            return;
+        }
+
+        string? code = failure?.Code;
+        if (code is not null)
+        {
+            if (code.Length > 256)
+            {
+                code = code[..256];
+            }
+
+            if (code.Any(char.IsControl))
+            {
+                code = new string(code.Where(static c => !char.IsControl(c)).ToArray());
+            }
+
+            if (code.Length == 0)
+            {
+                code = null;
+            }
+        }
+
+        DateTimeOffset? lastSuccessAt = success ? now : _lastSuccessAt;
+        DateTimeOffset? lastFailureAt = failure is not null ? now : _lastFailureAt;
+        AcmeRenewalState state = new()
+        {
+            Version = AcmeRenewalState.CurrentVersion,
+            Domains = _domains.ToArray(),
+            ConsecutiveFailures = _consecutiveFailures,
+            NextAttemptAt = _nextAttemptAt,
+            LastAttemptAt = now,
+            LastSuccessAt = lastSuccessAt,
+            LastFailureAt = lastFailureAt,
+            LastOutcome = action,
+            LastErrorStage = failure?.Stage,
+            LastErrorCode = code,
+        };
+        await _stateStore.SaveAsync(state, cancellationToken).ConfigureAwait(false);
+        _lastSuccessAt = lastSuccessAt;
+        _lastFailureAt = lastFailureAt;
     }
 
     private bool DomainsMatch(string[] storedDomains) =>

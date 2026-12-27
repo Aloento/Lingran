@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Acme.Hosting</RootNamespace>
+    <AssemblyName>TsubasaSharp.Acme.Hosting</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
+  </ItemGroup>
+</Project>
