@@ -442,10 +442,12 @@ public sealed class CliSocks5ControlTests
         int relayPort = GetFreeUdpPort();
         byte[] psk = PasswordKeyDerivation.DerivePsk(ProfileEnvValue);
         using var relayCts = new CancellationTokenSource();
+        var relayReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
-            new IPEndPoint(IPAddress.Loopback, relayPort), psk, relayCts.Token));
+            new IPEndPoint(IPAddress.Loopback, relayPort), psk, relayCts.Token, onReady: () => relayReady.TrySetResult()));
         try
         {
+            await relayReady.Task.WaitAsync(EventTimeout);
             string path = SaveProfile(dir, Profile(relayPort, ProfileEnvName));
             await using ChildCli child = ChildCli.Start(
                 new[] { "socks5", "--profile", path, "--listen", "127.0.0.1:0" },
