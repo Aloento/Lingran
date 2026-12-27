@@ -375,6 +375,68 @@ public sealed class ProfilesTests
     }
 
     [Fact]
+    public async Task Edit_MultiServerProfile_ReopensFailoversAndPreservesOrderOnSave()
+    {
+        using var f = new Fixture();
+        EndpointSpec primary = new("node.example", 8443);
+        EndpointSpec backup = new("backup.example", 8443);
+        EndpointSpec ipv6Backup = new("2001:db8::2", 9443);
+        ClientProfile profile = TestData.Profile(name: "Failover", host: primary.Host, port: primary.Port)
+            with { Servers = [primary, backup, ipv6Backup] };
+        await SeedAsync(f, ("work", profile));
+        await f.Vm.LoadAsync();
+
+        Assert.True(f.Vm.SelectedProfile!.HasMultipleServers);
+        Assert.Equal("node.example:8443 → backup.example:8443 → [2001:db8::2]:9443", f.Vm.SelectedProfile.ServerEndpointsDetail);
+
+        f.Vm.BeginEditSelected();
+
+        Assert.True(f.Vm.IsAdvancedEditorOpen);
+        Assert.Equal("backup.example:8443\n[2001:db8::2]:9443", f.Vm.EditorFailoverServers);
+        f.Vm.EditorName = "Failover renamed";
+        await f.Vm.SaveEditorAsync();
+
+        Assert.False(f.Vm.IsEditorOpen);
+        Assert.False(f.Vm.HasFailoverServersError);
+        ClientProfile saved = await f.Catalog.ReadAsync("work");
+        Assert.Equal("Failover renamed", saved.Name);
+        Assert.Equal(new[] { primary, backup, ipv6Backup }, saved.Servers);
+        Assert.Equal(3, saved.GetServerEndpoints().Count);
+        Assert.True(f.Vm.SelectedProfile!.HasMultipleServers);
+    }
+
+    [Fact]
+    public async Task Edit_FailoverServers_RejectsBadLineAndRoutesOverLimit()
+    {
+        using var f = new Fixture();
+        await SeedAsync(f, ("work", TestData.Profile(name: "Work")));
+        await f.Vm.LoadAsync();
+        f.Vm.BeginEditSelected();
+        f.Vm.EditorFailoverServers = "backup.example:443\nnot-an-endpoint";
+
+        await f.Vm.SaveEditorAsync();
+
+        Assert.True(f.Vm.IsEditorOpen);
+        Assert.True(f.Vm.IsAdvancedEditorOpen);
+        Assert.True(f.Vm.HasFailoverServersError);
+        Assert.Equal(f.Loc[LocKeys.NodesErrorFailoverServers], f.Vm.FailoverServersErrorText);
+        Assert.Equal(0, f.Hooked.SaveCalls);
+
+        f.Vm.EditorFailoverServers = string.Join("\n", Enumerable.Range(0, 16).Select(i => $"backup{i}.example:443"));
+        await f.Vm.SaveEditorAsync();
+        Assert.True(f.Vm.HasFailoverServersError);
+        Assert.Equal(0, f.Hooked.SaveCalls);
+
+        f.Vm.EditorFailoverServers = "  backup.example:443  \n\n[2001:db8::2]:9443\n";
+        await f.Vm.SaveEditorAsync();
+
+        Assert.False(f.Vm.IsEditorOpen);
+        Assert.False(f.Vm.HasFailoverServersError);
+        ClientProfile saved = await f.Catalog.ReadAsync("work");
+        Assert.Equal(new[] { new EndpointSpec("127.0.0.1", 443), new EndpointSpec("backup.example", 443), new EndpointSpec("2001:db8::2", 9443) }, saved.Servers);
+    }
+
+    [Fact]
     public async Task Create_DuplicateId_IsRejectedWithoutOverwriting()
     {
         using var f = new Fixture();

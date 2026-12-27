@@ -1136,4 +1136,15 @@ public static class LocKeys
     public const string ServerStateRunning = "Server.State.Running";
     /// <summary><c>Server.State.Failed</c></summary>
     public const string ServerStateFailed = "Server.State.Failed";
+     /// <summary><c>Nodes.Editor.FailoverServers</c></summary>
+     public const string NodesEditorFailoverServers = "Nodes.Editor.FailoverServers";
+     /// <summary><c>Nodes.Editor.FailoverServersHint</c></summary>
+     public const string NodesEditorFailoverServersHint = "Nodes.Editor.FailoverServersHint";
+     /// <summary><c>Nodes.Editor.FailoverServersWatermark</c></summary>
+     public const string NodesEditorFailoverServersWatermark = "Nodes.Editor.FailoverServersWatermark";
+     /// <summary><c>Nodes.Error.FailoverServers</c></summary>
+     public const string NodesErrorFailoverServers = "Nodes.Error.FailoverServers";
+     /// <summary><c>Nodes.Detail.Servers</c></summary>
+    public const string NodesDetailServers = "Nodes.Detail.Servers";
+
 }

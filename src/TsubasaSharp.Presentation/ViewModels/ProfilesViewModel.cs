@@ -87,6 +87,9 @@ public sealed class ProfileItemViewModel : ObservableObject
     public string Id { get; }
     public string Name => Profile.Name;
     public string Endpoint => DisplayFormat.Endpoint(Profile.ServerHost, Profile.ServerPort);
+    /// <summary>Complete ordered endpoint chain, shown only when the profile has backup servers.</summary>
+    public string ServerEndpointsDetail => string.Join(" \u2192 ", Profile.GetServerEndpoints().Select(endpoint => endpoint.ToString()));
+    public bool HasMultipleServers => Profile.GetServerEndpoints().Count > 1;
     public string Summary => DisplayText.ProfileSummary(_loc, Profile);
     public string PasswordEnvironmentVariable => Profile.PasswordEnvironmentVariable;
     /// <summary>Localized password availability; never contains the secret.</summary>
@@ -194,6 +197,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     private bool _editorHarq;
     private bool _editorReorder;
     private string? _editorLookName;
+    private string _editorFailoverServers = string.Empty;
+    private bool _editorPreserveServerList;
     private bool _isAdvancedEditorOpen;
     private PresetOptionViewModel _selectedPreset;
     private ObfsOptionViewModel _selectedObfs;
@@ -207,6 +212,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     private string? _fecGenErrorKey;
     private string? _fecRepErrorKey;
     private string? _lookNameErrorKey;
+    private string? _failoverServersErrorKey;
     private string? _editorGeneralKey;
     private string? _editorGeneralDetail;
 
@@ -410,6 +416,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         }
     }
 
+    /// <summary>Optional backup endpoints, one HOST:PORT per line in ordered-failover priority.</summary>
+    public string EditorFailoverServers { get => _editorFailoverServers; set => SetProperty(ref _editorFailoverServers, value ?? string.Empty); }
+
     /// <summary>
     /// Applies a named starting setup only when the user explicitly selects it for a new profile.
     /// Connection fields and unrelated optional settings stay in the draft; existing profiles ignore selection.
@@ -472,6 +481,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     public string FecRepairsErrorText => _fecRepErrorKey is null ? string.Empty : _loc[_fecRepErrorKey];
     public bool HasLookNameError => _lookNameErrorKey is not null;
     public string LookNameErrorText => _lookNameErrorKey is null ? string.Empty : _loc[_lookNameErrorKey];
+    public bool HasFailoverServersError => _failoverServersErrorKey is not null;
+    public string FailoverServersErrorText => _failoverServersErrorKey is null ? string.Empty : _loc[_failoverServersErrorKey];
     public bool HasEditorGeneralError => _editorGeneralKey is not null;
     public string EditorGeneralErrorText => _editorGeneralKey is null ? string.Empty : _loc[_editorGeneralKey];
     public string EditorGeneralErrorDetail => _editorGeneralDetail ?? string.Empty;
@@ -626,6 +637,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _editorHarq = defaults.Harq;
         _editorReorder = defaults.Reorder;
         _editorLookName = defaults.LookName;
+        _editorFailoverServers = string.Empty;
+        _editorPreserveServerList = false;
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == defaults.ObfsPrefix) ?? ObfsOptions[0];
         _selectedCarrier = CarrierOptions.FirstOrDefault(o => o.Value == defaults.Carrier) ?? CarrierOptions[0];
@@ -656,6 +669,11 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _editorHarq = profile.Harq;
         _editorReorder = profile.Reorder;
         _editorLookName = profile.LookName;
+        IReadOnlyList<EndpointSpec> endpoints = profile.GetServerEndpoints();
+        _editorFailoverServers = endpoints.Count > 1
+            ? string.Join("\n", endpoints.Skip(1).Select(endpoint => endpoint.ToString()))
+            : string.Empty;
+        _editorPreserveServerList = profile.Servers is not null;
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == profile.ObfsPrefix) ?? ObfsOptions[0];
         _selectedCarrier = CarrierOptions.FirstOrDefault(o => o.Value == profile.Carrier) ?? CarrierOptions[0];
@@ -698,6 +716,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             || _editorHarq != defaults.Harq
             || _editorReorder != defaults.Reorder
             || !string.IsNullOrWhiteSpace(_editorLookName)
+            || !string.IsNullOrWhiteSpace(_editorFailoverServers)
             || (_selectedObfs?.Value ?? ObfsPrefix.Off) != defaults.ObfsPrefix
             || (_selectedCarrier?.Value ?? CarrierSelectionMode.Auto) != defaults.Carrier;
     }
@@ -772,7 +791,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         if (profile is null)
         {
             if (HasIdError || HasPasswordEnvError || HasFecGenerationError || HasFecRepairsError
-                || HasLookNameError || HasEditorGeneralError)
+                || HasLookNameError || HasFailoverServersError || HasEditorGeneralError)
                 SetAdvancedEditorOpen(true);
             RaiseAllPropertiesChanged();
             return;
@@ -912,6 +931,22 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             ok = false;
         }
 
+        var failoverEndpoints = new List<EndpointSpec>();
+        foreach (string rawEndpoint in _editorFailoverServers.Split('\n'))
+        {
+            string endpointText = rawEndpoint.Trim();
+            if (endpointText.Length == 0)
+                continue;
+            if (failoverEndpoints.Count >= EndpointSpecs.MaxClientEndpoints - 1
+                || !EndpointSpecs.TryParseEndpoint(endpointText, out EndpointSpec endpoint))
+            {
+                _failoverServersErrorKey = LocKeys.NodesErrorFailoverServers;
+                ok = false;
+                break;
+            }
+            failoverEndpoints.Add(endpoint);
+        }
+
         if (!ok)
             return null;
 
@@ -928,6 +963,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             ObfsPrefix = _selectedObfs?.Value ?? ObfsPrefix.Off,
             Carrier = _selectedCarrier?.Value ?? CarrierSelectionMode.Auto,
             LookName = hasLookName ? lookName : null,
+            Servers = failoverEndpoints.Count > 0 || _editorPreserveServerList
+                ? [new EndpointSpec(host, port), .. failoverEndpoints]
+                : null,
         };
 
         try
@@ -998,6 +1036,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _fecGenErrorKey = null;
         _fecRepErrorKey = null;
         _lookNameErrorKey = null;
+        _failoverServersErrorKey = null;
         _editorGeneralKey = null;
         _editorGeneralDetail = null;
     }

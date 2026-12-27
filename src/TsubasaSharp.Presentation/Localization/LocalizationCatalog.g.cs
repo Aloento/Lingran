@@ -574,7 +574,14 @@ public static class LocalizationCatalog
         (LocKeys.ServerStateStopped, "已停止", "Stopped"),
         (LocKeys.ServerStateStarting, "正在启动…", "Starting…"),
         (LocKeys.ServerStateRunning, "运行中", "Running"),
-        (LocKeys.ServerStateFailed, "失败", "Failed"),    ];
+        (LocKeys.ServerStateFailed, "失败", "Failed"),
+        (LocKeys.NodesEditorFailoverServers, "额外服务器端点（可选）", "Additional server endpoints (optional)"),
+        (LocKeys.NodesEditorFailoverServersHint, "每行一个 HOST:PORT，按故障转移优先级排列。上方的首选主机和端口始终排在第一位。一次只使用一个端点；这里是有序故障转移，不是负载均衡或流量聚合。", "One HOST:PORT per line in failover priority order. The primary host and port above always come first. One endpoint is used at a time; this is ordered failover, not load balancing or aggregation."),
+        (LocKeys.NodesEditorFailoverServersWatermark, "backup1.example.com:443", "backup1.example.com:443"),
+        (LocKeys.NodesErrorFailoverServers, "每个非空行都必须是有效的 HOST:PORT 端点（IPv6 地址加方括号）。包括首选服务器在内最多允许 16 个端点。", "Each non-empty line must be a valid HOST:PORT endpoint (IPv6 in brackets). Up to 16 endpoints are allowed including the primary server."),
+        (LocKeys.NodesDetailServers, "服务器端点", "Server endpoints"),
+
+    ];
 
     public static readonly IReadOnlyDictionary<string, string> ChineseSimplified = Build(useEnglish: false);
     public static readonly IReadOnlyDictionary<string, string> English = Build(useEnglish: true);
