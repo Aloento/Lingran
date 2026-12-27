@@ -99,9 +99,9 @@ public sealed class AdaptiveFecPolicyTests
     {
         var calm = new FecCalmController(1e-3);
         TimeSpan wait = FecCalmController.Wait(TimeSpan.FromMilliseconds(20));
-        Assert.Equal(TimeSpan.FromMilliseconds(50), wait);
+        Assert.Equal(TimeSpan.FromMilliseconds(60), wait);
         ulong baseCount = calm.BaseCount;
-        Assert.Equal(3001UL, baseCount);
+        Assert.Equal(4000UL, baseCount);
         Assert.Equal(FecCalmLevel.None, calm.Look(TimeSpan.Zero, 0, 0, 0, wait));
         // The two thresholds start equal: a clean run earns Rest (which also allows Wide).
         Assert.Equal(FecCalmLevel.Rest, calm.Look(TimeSpan.FromSeconds(1), baseCount, baseCount, 0, wait));
@@ -109,7 +109,7 @@ public sealed class AdaptiveFecPolicyTests
         // One sent packet never arrives: rest is over on that look (not a latch).
         Assert.Equal(FecCalmLevel.None, calm.Look(TimeSpan.FromSeconds(1.01), baseCount, baseCount + 1, 0, wait));
         Assert.Equal(FecCalmLevel.None, calm.Level);
-        Assert.True(calm.RestThreshold > baseCount); // a wrong guess doubled what resting needs
+        Assert.True(calm.RestThreshold > baseCount); // a wrong guess adds a run unit to resting
         Assert.Equal(baseCount, calm.WideThreshold); // but wide was not yet proven wrong
         // The missing packet is rebuilt inside the grace window: it cost nothing more.
         Assert.Equal(FecCalmLevel.None, calm.Look(TimeSpan.FromSeconds(1.04), baseCount, baseCount + 1, 1, wait));
@@ -119,8 +119,12 @@ public sealed class AdaptiveFecPolicyTests
         ulong gotAfter = baseCount + baseCount;
         ulong ofAfter = baseCount + 1 + baseCount;
         Assert.Equal(FecCalmLevel.Wide, calm.Look(TimeSpan.FromSeconds(2), gotAfter, ofAfter, 1, wait));
-        // ...and a second earns Rest again (the doubled threshold).
+        // ...and a second earns Rest again at the raised (two-unit) threshold.
         Assert.Equal(FecCalmLevel.Rest, calm.Look(TimeSpan.FromSeconds(3), gotAfter + baseCount, ofAfter + baseCount, 1, wait));
+        // Six times the two-unit threshold in clean packets hands the extra unit back.
+        ulong relaxedOf = ofAfter + 11 * baseCount;
+        Assert.Equal(FecCalmLevel.Rest, calm.Look(TimeSpan.FromSeconds(20), relaxedOf - 1, relaxedOf, 1, wait));
+        Assert.Equal(baseCount, calm.RestThreshold);
         calm.Reset();
         Assert.Equal(FecCalmLevel.None, calm.Level);
         Assert.Equal(0UL, calm.Clean);
@@ -226,8 +230,8 @@ public sealed class AdaptiveFecPolicyTests
         // Asking the peer changes what we request, not what we send.
         Assert.Equal(1, sender.RepairCount);
 
-        // A clean run of 3/target packets earns calm: Rest (which also allows Wide).
-        FecDeclaration rest = controller.Ask(t0 + TimeSpan.FromSeconds(4), lossySample, 4001, 4001, 0, 16);
+        // A clean run of 4/target packets earns calm: Rest (which also allows Wide).
+        FecDeclaration rest = controller.Ask(t0 + TimeSpan.FromSeconds(4), lossySample, 5001, 5001, 0, 16);
         Assert.True(rest.Rest);
         Assert.True(rest.Wide);
         Assert.False(rest.Keep);
@@ -237,9 +241,9 @@ public sealed class AdaptiveFecPolicyTests
 
         // One packet missing ends rest at once; the next ask is sized again.
         TimeSpan stir = t0 + TimeSpan.FromSeconds(4.02);
-        Assert.True(controller.IsStirred(stir, 4001, 4002, 0));
-        Assert.False(controller.IsStirred(stir, 4001, 4002, 0));
-        FecDeclaration afterLoss = controller.Ask(stir, lossySample, 4001, 4002, 0, 16);
+        Assert.True(controller.IsStirred(stir, 5001, 5002, 0));
+        Assert.False(controller.IsStirred(stir, 5001, 5002, 0));
+        FecDeclaration afterLoss = controller.Ask(stir, lossySample, 5001, 5002, 0, 16);
         Assert.False(afterLoss.Rest);
         Assert.False(afterLoss.Keep);
         Assert.False(afterLoss.Wide);
@@ -247,21 +251,21 @@ public sealed class AdaptiveFecPolicyTests
         Assert.Equal(FecDeclarationFlags.Harq, afterLoss.Flags);
 
         // The missing packet was rebuilt inside the grace window: the rest guess
-        // still costs its doubled threshold, but Wide is not proven wrong.
+        // still costs its extra unit, but Wide is not proven wrong.
         TimeSpan repaired = t0 + TimeSpan.FromSeconds(4.04);
-        FecDeclaration whileJudging = controller.Ask(repaired, lossySample, 4001, 4002, 1, 16);
+        FecDeclaration whileJudging = controller.Ask(repaired, lossySample, 5001, 5002, 1, 16);
         Assert.False(whileJudging.Wide);
         Assert.False(whileJudging.Rest);
-        FecDeclaration wide = controller.Ask(t0 + TimeSpan.FromSeconds(7.04), lossySample, 7002, 7003, 1, 16);
+        FecDeclaration wide = controller.Ask(t0 + TimeSpan.FromSeconds(7.04), lossySample, 9001, 9002, 1, 16);
         Assert.True(wide.Wide);
         Assert.False(wide.Rest);
         Assert.False(wide.Keep);
-        FecDeclaration restAgain = controller.Ask(t0 + TimeSpan.FromSeconds(10.04), lossySample, 10003, 10004, 1, 16);
+        FecDeclaration restAgain = controller.Ask(t0 + TimeSpan.FromSeconds(10.04), lossySample, 13001, 13002, 1, 16);
         Assert.True(restAgain.Rest);
         Assert.Equal(1, restAgain.Redundancy);
 
-        Assert.False(controller.Tick(t0 + TimeSpan.FromSeconds(10.5), lossySample, 10003, 10004, 1, 16));
-        Assert.True(controller.Tick(t0 + TimeSpan.FromSeconds(12.04), lossySample, 10003, 10004, 1, 16));
+        Assert.False(controller.Tick(t0 + TimeSpan.FromSeconds(10.5), lossySample, 13001, 13002, 1, 16));
+        Assert.True(controller.Tick(t0 + TimeSpan.FromSeconds(12.04), lossySample, 13001, 13002, 1, 16));
 
         // A peer declaration drives egress: Rest makes a thin sender plain, high loss sets the spare flag.
         var peer = new FecDeclaration(2, 30_000, FecDeclarationFlags.Harq | FecDeclarationFlags.Rest, 1);
@@ -379,4 +383,3 @@ public sealed class AdaptiveFecPolicyTests
         Assert.Equal(1, thin.Redundancy);
     }
 }
-

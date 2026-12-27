@@ -57,11 +57,11 @@ public sealed class CliContinuousAdaptiveFecTests
         Assert.False(initial.Rest);
         Assert.Empty(wires);
 
-        // A clean run of 3/target source packets earns Rest. The ask goes out on a
+        // A clean run of 4/target source packets earns Rest. The ask goes out on a
         // field-only None frame: rest-mode data frames carry no field trailer, so
         // otherwise the peer would never learn about rest or that it ended.
         TimeSpan t = TimeSpan.FromSeconds(1);
-        Assert.True(sender.TickAdaptiveFec(t, FecLossSample.None, 3001, 3001, 0, 8, force: true));
+        Assert.True(sender.TickAdaptiveFec(t, FecLossSample.None, 4001, 4001, 0, 8, force: true));
         FecDeclaration rest = controller.CurrentDeclaration!.Value;
         Assert.True(rest.Rest);
         Assert.True(rest.Wide);
@@ -90,10 +90,10 @@ public sealed class CliContinuousAdaptiveFecTests
         Assert.False(receiver.ReceivedFec);
 
         // Inside the adapt interval and without loss the tick is a no-op...
-        Assert.False(sender.TickAdaptiveFec(t + TimeSpan.FromMilliseconds(500), FecLossSample.None, 3001, 3001, 0, 8));
+        Assert.False(sender.TickAdaptiveFec(t + TimeSpan.FromMilliseconds(500), FecLossSample.None, 4001, 4001, 0, 8));
         // ...but one missing packet stirs the calm state and asks again at once.
         wires.Clear();
-        Assert.True(sender.TickAdaptiveFec(t + TimeSpan.FromMilliseconds(600), FecLossSample.None, 3001, 3002, 0, 8));
+        Assert.True(sender.TickAdaptiveFec(t + TimeSpan.FromMilliseconds(600), FecLossSample.None, 4001, 4002, 0, 8));
         Assert.False(controller.CurrentDeclaration!.Value.Rest);
         Assert.True(controller.CurrentDeclaration!.Value.Keep); // no loss sample yet, just stirred
         byte[] wakeWire = Assert.Single(wires);
