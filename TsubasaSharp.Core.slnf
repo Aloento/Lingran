@@ -66,6 +66,8 @@
       "tests/TsubasaSharp.TunnelHost.Tests/TsubasaSharp.TunnelHost.Tests.csproj",
       "src/TsubasaSharp.Update/TsubasaSharp.Update.csproj",
       "tests/TsubasaSharp.Update.Tests/TsubasaSharp.Update.Tests.csproj",
+      "src/TsubasaSharp.SelfUpdate/TsubasaSharp.SelfUpdate.csproj",
+      "tests/TsubasaSharp.SelfUpdate.Tests/TsubasaSharp.SelfUpdate.Tests.csproj",
       "src/TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj",
       "tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj",
       "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj",
