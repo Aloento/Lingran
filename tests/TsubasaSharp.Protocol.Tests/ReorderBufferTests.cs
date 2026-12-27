@@ -324,4 +324,24 @@ public sealed class ReorderBufferTests
         buffer.Push(101, P(101), Ms(0), emitted);
         Assert.Equal(new[] { P(100), P(101) }, emitted);
     }
+
+    [Fact]
+    public void ActionOverloads_EmitInOrderAndRelease()
+    {
+        var buffer = new ReorderBuffer(0, 8, Ms(10));
+        var emitted = new List<byte[]>();
+        buffer.Push(2, P(2), Ms(0), payload => emitted.Add(payload));
+        buffer.Push(1, P(1), Ms(1), payload => emitted.Add(payload));
+        Assert.Empty(emitted);
+        buffer.Push(0, P(0), Ms(2), payload => emitted.Add(payload));
+        Assert.Equal(new[] { P(0), P(1), P(2) }, emitted);
+
+        buffer.Push(5, P(5), Ms(5), payload => emitted.Add(payload));
+        Assert.Equal(Ms(15), buffer.Deadline);
+        buffer.Release(Ms(14.999), payload => emitted.Add(payload));
+        Assert.Equal(3, emitted.Count);
+        buffer.Release(Ms(15), payload => emitted.Add(payload));
+        Assert.Equal(new[] { P(0), P(1), P(2), P(5) }, emitted);
+        Assert.Equal(0, buffer.Pending);
+    }
 }

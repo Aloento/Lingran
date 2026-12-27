@@ -1,87 +1,100 @@
 namespace TsubasaSharp.Transport;
 
 /// <summary>
-/// Latest upstream reorder buffer for inner DATA sequence numbers: in-order delivery,
-/// a bounded ring for out-of-order datagrams, a hold timer that gives up on gaps, and an
-/// optional late window in which a skipped sequence may still be delivered once.
-/// Not thread-safe; the session serializes every call.
+/// Per-session staging for inner DATA sequence numbers. Payloads that arrive in
+/// order pass straight through; later ones wait inside the lookahead window and
+/// are released when the hold interval expires by abandoning missing sequences.
+/// An abandoned sequence may still be emitted once during the late window.
+/// Each datagram keeps the path that supplied it, and the queue tracks how many
+/// sequences were abandoned and how many late datagrams were delivered.
+///
+/// Pending entries are keyed by an unwrapped 64-bit sequence and ordered through
+/// a min-priority queue. The session that owns this instance serializes access.
 /// </summary>
 internal sealed class ReorderQueue
 {
-    private struct Slot
+    private const int MinimumWindow = 8;
+    private const int MaximumWindow = 1 << 20;
+
+    private readonly struct Parked
     {
-        public byte[]? Payload;
-        public byte Path;
-        public TimeSpan At;
-        public bool Full;
+        public Parked(byte[] payload, byte path, TimeSpan arrival)
+        {
+            Payload = payload;
+            Path = path;
+            Arrival = arrival;
+        }
+
+        public byte[] Payload { get; }
+        public byte Path { get; }
+        public TimeSpan Arrival { get; }
     }
 
-    private readonly int _mask;
+    private readonly int _window;
     private readonly TimeSpan _hold;
-    private readonly Slot[] _ring;
-    private readonly Dictionary<uint, TimeSpan> _skipped = new();
-    private readonly List<uint> _skipOrder = new();
-    private TimeSpan _late;
-    private uint _head;
-    private int _held;
-    private int _span;
-    private TimeSpan _since;
+    private readonly TimeSpan _lateSpan;
+    private readonly Dictionary<long, Parked> _parked = new();
+    private readonly PriorityQueue<long, long> _sequenceQueue = new();
+    private readonly Dictionary<uint, TimeSpan> _abandonedAt = new();
+    private readonly Queue<uint> _abandonLog = new();
+    private long _expected;
+    private TimeSpan _holdAnchor;
 
     public long Skipped { get; private set; }
     public long LateDelivered { get; private set; }
-    public int Pending => _held;
+    public int Pending => _parked.Count;
 
     public ReorderQueue(int depth, TimeSpan hold, TimeSpan lateWindow)
     {
-        int capacity = 8;
-        while (capacity < depth) capacity <<= 1;
-        _ring = new Slot[capacity];
-        _mask = capacity - 1;
+        if (depth > MaximumWindow)
+            throw new ArgumentOutOfRangeException(nameof(depth), depth, $"Reorder depth must not exceed {MaximumWindow}.");
+
+        int window = MinimumWindow;
+        while (window < depth) window <<= 1;
+
+        _window = window;
         _hold = hold < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : hold;
-        _late = lateWindow;
+        _lateSpan = lateWindow;
     }
 
-    public TimeSpan Deadline => _held == 0 ? TimeSpan.Zero : _since + _hold;
+    public TimeSpan Deadline => _parked.Count == 0 ? TimeSpan.Zero : _holdAnchor + _hold;
 
     public void Push(uint seq, byte[] payload, TimeSpan now, Action<byte[]> emit)
         => Push(seq, payload, 0, now, (data, _) => emit(data));
 
-    /// <summary>Stores an out-of-order DATA/FRAG payload with the latest path that supplied it.</summary>
+    /// <summary>Parks an out-of-order payload together with the path that delivered it.</summary>
     public void Push(uint seq, byte[] payload, byte path, TimeSpan now, Action<byte[], byte> emit)
     {
-        uint distance = unchecked(seq - _head);
-        if (distance == 0)
+        uint offset = unchecked(seq - (uint)_expected);
+        if (offset == 0)
         {
             emit(payload, path);
-            _head = unchecked(_head + 1);
-            if (_span > 0) _span--;
-            Retire(emit);
+            _expected++;
+            ReleaseContiguous(emit);
             return;
         }
-        if (unchecked((int)distance) < 0)
+
+        if (unchecked((int)offset) < 0)
         {
-            if (_skipped.Remove(seq, out TimeSpan at) && now - at <= _late)
+            if (_abandonedAt.Remove(seq, out TimeSpan abandoned)
+                && now - abandoned <= _lateSpan)
             {
                 LateDelivered++;
                 emit(payload, path);
             }
             return;
         }
-        if (distance >= (uint)_ring.Length)
-        {
-            SkipTo(unchecked(seq - (uint)_ring.Length + 1), now, emit);
-            Push(seq, payload, path, now, emit);
-            return;
-        }
-        int index = (int)(seq & (uint)_mask);
-        if (_ring[index].Full) return;
-        _ring[index].Payload = payload;
-        _ring[index].Path = path;
-        _ring[index].At = now;
-        _ring[index].Full = true;
-        if (_held == 0) _since = now;
-        _held++;
-        if ((int)distance + 1 > _span) _span = (int)distance + 1;
+
+        long position = _expected + offset;
+        if (offset >= (uint)_window)
+            AdvanceTo(position - _window + 1, now, emit);
+
+        if (_parked.ContainsKey(position)) return;
+
+        bool wasEmpty = _parked.Count == 0;
+        _parked.Add(position, new Parked(payload, path, now));
+        _sequenceQueue.Enqueue(position, position);
+        if (wasEmpty) _holdAnchor = now;
     }
 
     public void Release(TimeSpan now, Action<byte[]> emit)
@@ -89,92 +102,93 @@ internal sealed class ReorderQueue
 
     public void Release(TimeSpan now, Action<byte[], byte> emit)
     {
-        while (_held > 0 && now - _since >= _hold)
+        while (_parked.Count != 0 && now - _holdAnchor >= _hold)
         {
-            uint first = _head;
-            while (!_ring[(int)(first & (uint)_mask)].Full) first = unchecked(first + 1);
-            SkipTo(first, now, emit);
+            if (!TryEarliest(out long first)) break;
+            AdvanceTo(first, now, emit);
         }
     }
 
-    private void SkipTo(uint to, TimeSpan now, Action<byte[], byte> emit)
+    private void AdvanceTo(long target, TimeSpan now, Action<byte[], byte> emit)
     {
-        uint gap = _head;
-        uint walk = Math.Min(unchecked(to - _head), (uint)_span);
-        for (uint i = 0; i < walk; i++)
+        long cursor = _expected;
+        while (TryEarliest(out long next) && next < target)
         {
-            uint seq = unchecked(_head + i);
-            int index = (int)(seq & (uint)_mask);
-            Slot slot = _ring[index];
-            if (!slot.Full) continue;
-            NoteSkipped(gap, seq, now);
-            emit(slot.Payload!, slot.Path);
-            _ring[index] = default;
-            _held--;
-            gap = unchecked(seq + 1);
+            RecordAbandoned(cursor, next, now);
+            _sequenceQueue.Dequeue();
+            Parked item = _parked[next];
+            _parked.Remove(next);
+            emit(item.Payload, item.Path);
+            cursor = next + 1;
         }
-        NoteSkipped(gap, to, now);
-        _span -= (int)walk;
-        _head = to;
-        Retire(emit);
+
+        RecordAbandoned(cursor, target, now);
+        _expected = target;
+        ReleaseContiguous(emit);
     }
 
-    private void Retire(Action<byte[], byte> emit)
+    private void ReleaseContiguous(Action<byte[], byte> emit)
     {
-        while (_span > 0)
+        while (TryEarliest(out long next) && next == _expected)
         {
-            int index = (int)(_head & (uint)_mask);
-            if (!_ring[index].Full) break;
-            byte[] payload = _ring[index].Payload!;
-            byte path = _ring[index].Path;
-            _ring[index] = default;
-            emit(payload, path);
-            _held--;
-            _head = unchecked(_head + 1);
-            _span--;
+            _sequenceQueue.Dequeue();
+            Parked item = _parked[next];
+            _parked.Remove(next);
+            emit(item.Payload, item.Path);
+            _expected++;
         }
-        if (_held == 0)
+
+        if (_parked.Count == 0)
         {
-            _span = 0;
-            _since = default;
+            _holdAnchor = default;
             return;
         }
-        bool found = false;
-        TimeSpan earliest = default;
-        for (int i = 0; i < _span; i++)
-        {
-            uint seq = unchecked(_head + (uint)i);
-            ref readonly Slot slot = ref _ring[(int)(seq & (uint)_mask)];
-            if (!slot.Full) continue;
-            if (!found || slot.At < earliest)
-            {
-                earliest = slot.At;
-                found = true;
-            }
-        }
-        _since = found ? earliest : default;
+
+        TimeSpan earliest = TimeSpan.MaxValue;
+        foreach (Parked item in _parked.Values)
+            if (item.Arrival < earliest) earliest = item.Arrival;
+        _holdAnchor = earliest;
     }
 
-    private void NoteSkipped(uint from, uint to, TimeSpan now)
+    private bool TryEarliest(out long sequence)
+    {
+        while (_sequenceQueue.TryPeek(out long candidate, out _))
+        {
+            if (_parked.ContainsKey(candidate))
+            {
+                sequence = candidate;
+                return true;
+            }
+            _sequenceQueue.Dequeue();
+        }
+        sequence = 0;
+        return false;
+    }
+
+    private void RecordAbandoned(long from, long to, TimeSpan now)
     {
         if (from == to) return;
-        Skipped += unchecked(to - from);
-        if (_late <= TimeSpan.Zero) return;
-        uint limit = (uint)(4 * _ring.Length);
-        if (unchecked(to - from) > limit) from = unchecked(to - limit);
-        for (uint seq = from; seq != to; seq = unchecked(seq + 1))
+        Skipped += to - from;
+        if (_lateSpan <= TimeSpan.Zero) return;
+
+        long limit = 4L * _window;
+        if (to - from > limit) from = to - limit;
+        for (long seq = from; seq < to; seq++)
         {
-            _skipped[seq] = now;
-            _skipOrder.Add(seq);
+            uint id = unchecked((uint)seq);
+            _abandonedAt[id] = now;
+            _abandonLog.Enqueue(id);
         }
-        int drop = 0;
-        while (drop < _skipOrder.Count)
+
+        while (_abandonLog.Count != 0)
         {
-            uint seq = _skipOrder[drop];
-            if (_skipped.TryGetValue(seq, out TimeSpan at) && _skipOrder.Count - drop <= (int)limit && now - at <= _late) break;
-            _skipped.Remove(seq);
-            drop++;
+            uint oldest = _abandonLog.Peek();
+            bool retain = _abandonedAt.TryGetValue(oldest, out TimeSpan at)
+                && _abandonLog.Count <= limit
+                && now - at <= _lateSpan;
+            if (retain) break;
+            _abandonLog.Dequeue();
+            _abandonedAt.Remove(oldest);
         }
-        if (drop > 0) _skipOrder.RemoveRange(0, drop);
     }
 }
