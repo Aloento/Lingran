@@ -308,6 +308,16 @@ public sealed partial class FabricSession
             ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "Unit length disagrees with a previously declared repair length.");
         }
 
+        if ((ulong)flow._rxBufferedBytes + (ulong)data.Length > flow._localRx.WindowBytes)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Retained receive units exceed rx_window_bytes.");
+        }
+
+        if (_sessionRxBufferedBytes + data.Length > _options.SessionReceiveBufferBytes)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
+        }
+
         flow._rxKnownLens[seq] = data.Length;
         ValidateByteWindow(flow, seq);
         ValidateDataUnitForFlow(flow, data);
@@ -327,6 +337,7 @@ public sealed partial class FabricSession
         if (fromRepair)
         {
             Count("repaired_units_recovered");
+            Count("repairs_decoded_units");
         }
     }
 
@@ -490,6 +501,13 @@ public sealed partial class FabricSession
             return;
         }
 
+        if (!flow._isOpener)
+        {
+            // A geometry-valid, in-window opener equation proves receipt of ACCEPT even if later
+            // validation or the repair memory budget causes the equation to be discarded.
+            flow._peerReady = true;
+        }
+
         if (flow._peerFinReceived)
         {
             if (blockStart >= flow._peerFinalUnits || blockEnd > flow._peerFinalUnits)
@@ -519,7 +537,8 @@ public sealed partial class FabricSession
             }
         }
 
-        if (flow._rxRepairBytes + repair.PadLen > _options.FlowRepairBufferBytes)
+        if (flow._rxRepairBytes + repair.PadLen > _options.FlowRepairBufferBytes
+            || _sessionRxRepairBytes + repair.PadLen > _options.SessionReceiveBufferBytes)
         {
             Count("repairs_dropped_limit");
             return;
@@ -560,6 +579,12 @@ public sealed partial class FabricSession
             }
 
             ValidateByteWindow(flow, blockEnd - 1);
+            // GrowPad may retain more bytes than one equation's payload (the largest L seen so far).
+            // Charge every ingested equation that can reach the decoder to keep that growth bounded.
+            flow._rxRepairBytes += repair.PadLen;
+            _sessionRxRepairBytes += repair.PadLen;
+            flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
+            flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
         }
 
         switch (status)
@@ -567,9 +592,6 @@ public sealed partial class FabricSession
             case RepairIngestStatus.Added:
                 Count("repairs_applied");
                 Count("repair_equations_stored");
-                flow._rxRepairBytes += repair.PadLen;
-                flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
-                flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
                 break;
             case RepairIngestStatus.Duplicate:
                 Count("repairs_dropped_dependent");
@@ -615,13 +637,23 @@ public sealed partial class FabricSession
         AdvanceAck(flow);
         flow._lastActivityMs = now;
         RequestReport(flow);
-        if (flow._peerFinReceived && flow._rxAckUnit == flow._peerFinalUnits
-            && ((ulong)flow._rxReceivedCount != flow._peerFinalUnits || (ulong)flow._rxReceivedBytesSum != flow._peerFinalBytes))
+        ValidateReceivedTotals(flow);
+        CheckReliableClose(flow, now);
+    }
+
+    private static void ValidateReceivedTotals(Flow flow)
+    {
+        if (flow.Kind == FlowKind.UnreliableMessages || !flow._peerFinReceived)
+        {
+            return;
+        }
+
+        if ((ulong)flow._rxReceivedBytesSum > flow._peerFinalBytes
+            || ((ulong)flow._rxReceivedCount == flow._peerFinalUnits
+                && (ulong)flow._rxReceivedBytesSum != flow._peerFinalBytes))
         {
             ThrowFlowError(flow, Ts1ErrorCode.FinalSizeError, "All units are present but their total length disagrees with FLOW_FINISH final_bytes.");
         }
-
-        CheckReliableClose(flow, now);
     }
 
     // ---------------------------------------------------------------------
@@ -985,6 +1017,12 @@ public sealed partial class FabricSession
                 if (flow._rxRepairBytes < 0)
                 {
                     flow._rxRepairBytes = 0;
+                }
+
+                _sessionRxRepairBytes -= bytes;
+                if (_sessionRxRepairBytes < 0)
+                {
+                    _sessionRxRepairBytes = 0;
                 }
             }
         }

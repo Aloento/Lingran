@@ -25,6 +25,8 @@ public sealed partial class FabricSession
     private readonly Dictionary<string, long> _counters = new(StringComparer.Ordinal);
     private readonly Dictionary<uint, long> _deficits = new();
     private readonly Dictionary<uint, int> _roundRobinCursor = new();
+    private readonly Queue<Ts1FlowClosedInfo> _closedFlowOutcomes = new();
+    private const int MaxQueuedClosedFlowOutcomes = 1024;
 
     private uint _nextPacketSeq;
     private uint _nextAutoFlowId;
@@ -38,6 +40,7 @@ public sealed partial class FabricSession
     private long _lastValidRxMs;
     private long _sessionTxBufferedBytes;
     private long _sessionRxBufferedBytes;
+    private long _sessionRxRepairBytes;
     private long _sessionAssemblyBytes;
 
     private uint _nextPingId;
@@ -114,6 +117,53 @@ public sealed partial class FabricSession
 
     /// <summary>Flow ids waiting for an application accept/refuse decision, in arrival order.</summary>
     public IReadOnlyList<uint> PendingAcceptFlowIds => _pendingAcceptIds.ToArray();
+
+    /// <summary>Reliable transmit bytes buffered across active flows (unacknowledged/uncredited).</summary>
+    public long PendingSendBytes => _sessionTxBufferedBytes;
+
+    /// <summary>Reliable transmit units buffered across active flows (unacknowledged/uncredited).</summary>
+    public int PendingSendUnits
+    {
+        get
+        {
+            int total = 0;
+            foreach (Flow flow in _flows.Values)
+            {
+                total += flow._txUnits.Count;
+            }
+
+            return total;
+        }
+    }
+
+    /// <summary>True while queued records, reliable TX data, a pending packet or a ping still need carrier allowance.</summary>
+    public bool HasOutboundBacklog
+    {
+        get
+        {
+            if (_pendingPacket is not null || _pendingRecords.Count != 0 || _sessionControlQueue.Count != 0
+                || _terminalRecord is not null || _pingQueued || _pingOutstanding)
+            {
+                return true;
+            }
+
+            foreach (Flow flow in _flows.Values)
+            {
+                if (flow._controlQueue.Count != 0 || flow._dataQueue.Count != 0 || flow._reportPending || flow._finishDeferred)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>Non-blocking bounded FIFO of flows that closed since the last dequeue. No payload is retained.</summary>
+    public bool TryDequeueClosedFlow(out Ts1FlowClosedInfo closed) => _closedFlowOutcomes.TryDequeue(out closed);
+
+    /// <summary>Number of queued flow-close notices (bounded to 1024).</summary>
+    public int QueuedClosedFlowCount => _closedFlowOutcomes.Count;
 
     public long GetCounter(string name)
     {
@@ -464,7 +514,7 @@ public sealed partial class FabricSession
             CreatedAtMs = now,
             ExpiresAtMs = now + lifetime,
         };
-        if (normal && peerOwned && flow.Kind != FlowKind.UnreliableMessages
+        if (normal && flow.Kind != FlowKind.UnreliableMessages
             && flow._finReportEmitted && flow._finReportRecord is { } finalReport)
         {
             tomb.FinalReportRecord = finalReport;
@@ -564,7 +614,158 @@ public sealed partial class FabricSession
     private void InvalidatePendingPacket()
     {
         _pendingPacket = null;
-        _pendingRecords.Clear();
+        if (_pendingRecords.Count == 0)
+        {
+            return;
+        }
+
+        if (_closed)
+        {
+            _pendingRecords.Clear();
+            return;
+        }
+
+        List<Ts1Record> pending = _pendingRecords;
+        _pendingRecords = new List<Ts1Record>();
+        var sessionRecords = new List<Ts1Record>();
+        var flowControl = new Dictionary<uint, List<Ts1Record>>();
+        var flowData = new Dictionary<uint, List<Ts1Record>>();
+
+        static void AddTo(Dictionary<uint, List<Ts1Record>> map, uint flowId, Ts1Record record)
+        {
+            if (!map.TryGetValue(flowId, out List<Ts1Record>? list))
+            {
+                list = new List<Ts1Record>();
+                map.Add(flowId, list);
+            }
+
+            list.Add(record);
+        }
+
+        // The records were already dequeued when the packet was built. If any flow closes
+        // while the packet waits for carrier allowance, put every still-relevant record
+        // back at the front of its queue instead of silently losing unrelated work.
+        foreach (Ts1Record record in pending)
+        {
+            switch (record)
+            {
+                case FlowOpenRecord open:
+                    if (_flows.ContainsKey(open.FlowId))
+                    {
+                        AddTo(flowControl, open.FlowId, open);
+                    }
+
+                    break;
+                case FlowAcceptRecord accept:
+                    if (_flows.ContainsKey(accept.FlowId))
+                    {
+                        AddTo(flowControl, accept.FlowId, accept);
+                    }
+
+                    break;
+                case FlowReportRecord flowReport:
+                    if (_flows.ContainsKey(flowReport.FlowId))
+                    {
+                        AddTo(flowControl, flowReport.FlowId, flowReport);
+                    }
+
+                    break;
+                case FlowFinishRecord finish:
+                    if (_flows.ContainsKey(finish.FlowId))
+                    {
+                        AddTo(flowControl, finish.FlowId, finish);
+                    }
+
+                    break;
+                case DataReliableRecord data:
+                    if (_flows.TryGetValue(data.FlowId, out Flow? dataFlow))
+                    {
+                        if (dataFlow._txUnits.TryGetValue(data.UnitSeq, out SendUnit? unit) && !unit.Acked)
+                        {
+                            if (unit.Sent)
+                            {
+                                unit.RetransmitQueued = true;
+                            }
+
+                            AddTo(flowData, data.FlowId, data);
+                        }
+                    }
+
+                    break;
+                case RepairReliableRecord repair:
+                    if (_flows.ContainsKey(repair.FlowId))
+                    {
+                        AddTo(flowData, repair.FlowId, repair);
+                    }
+
+                    break;
+                case DataMessageRecord message:
+                    if (_flows.ContainsKey(message.FlowId))
+                    {
+                        AddTo(flowData, message.FlowId, message);
+                    }
+
+                    break;
+                default:
+                    sessionRecords.Add(record);
+                    break;
+            }
+        }
+
+        if (sessionRecords.Count > 0)
+        {
+            Ts1Record[] rest = _sessionControlQueue.ToArray();
+            _sessionControlQueue.Clear();
+            foreach (Ts1Record record in sessionRecords)
+            {
+                _sessionControlQueue.Enqueue(record);
+            }
+
+            foreach (Ts1Record record in rest)
+            {
+                _sessionControlQueue.Enqueue(record);
+            }
+        }
+
+        foreach (KeyValuePair<uint, List<Ts1Record>> pair in flowControl)
+        {
+            if (!_flows.TryGetValue(pair.Key, out Flow? controlFlow))
+            {
+                continue;
+            }
+
+            Ts1Record[] rest = controlFlow._controlQueue.ToArray();
+            controlFlow._controlQueue.Clear();
+            foreach (Ts1Record record in pair.Value)
+            {
+                controlFlow._controlQueue.Enqueue(record);
+            }
+
+            foreach (Ts1Record record in rest)
+            {
+                controlFlow._controlQueue.Enqueue(record);
+            }
+        }
+
+        foreach (KeyValuePair<uint, List<Ts1Record>> pair in flowData)
+        {
+            if (!_flows.TryGetValue(pair.Key, out Flow? dataFlow))
+            {
+                continue;
+            }
+
+            Ts1Record[] rest = dataFlow._dataQueue.ToArray();
+            dataFlow._dataQueue.Clear();
+            foreach (Ts1Record record in pair.Value)
+            {
+                dataFlow._dataQueue.Enqueue(record);
+            }
+
+            foreach (Ts1Record record in rest)
+            {
+                dataFlow._dataQueue.Enqueue(record);
+            }
+        }
     }
 
     /// <summary>Closes one flow, releasing all of its buffers and queues.</summary>
@@ -591,9 +792,16 @@ public sealed partial class FabricSession
         flow._rxBufferedBytes = 0;
         _sessionAssemblyBytes -= flow._assemblyBytes;
         flow._assemblyBytes = 0;
+        _sessionRxRepairBytes -= flow._rxRepairBytes;
+        if (_sessionRxRepairBytes < 0)
+        {
+            _sessionRxRepairBytes = 0;
+        }
+
         flow._rxRepairBytes = 0;
         flow._rxRepairBytesByBlock.Clear();
         flow._txUnits.Clear();
+        flow._txCovered.Clear();
         flow._rxReorder.Clear();
         flow._rxDecoders.Clear();
         flow._rxKnownLens.Clear();
@@ -629,6 +837,15 @@ public sealed partial class FabricSession
         {
             AddTombstoneForFlow(flow, now, normal);
         }
+
+        if (_closedFlowOutcomes.Count >= MaxQueuedClosedFlowOutcomes)
+        {
+            _closedFlowOutcomes.Dequeue();
+            Count("closed_outcome_evictions");
+        }
+
+        _closedFlowOutcomes.Enqueue(new Ts1FlowClosedInfo(
+            flow.FlowId, flow.Kind, flow._closedNormally, flow._closedByPeer, code, flow._everAccepted));
     }
 
     internal void LocalResetFlow(Flow flow, ushort reason)
@@ -661,6 +878,7 @@ public sealed partial class FabricSession
             flow._resetSentRecord = reset;
             _sessionControlQueue.Enqueue(reset);
             Count("flows_reset_sent");
+            Count("flow_resets_sent");
         }
 
         CloseFlowCore(flow, code, byPeer, normal: false, tombstone: true, now);
@@ -1314,11 +1532,17 @@ public sealed partial class FabricSession
         }
 
         ValidateReliableFinish(flow, record);
+        var finalDecoded = new List<(ulong Seq, byte[] Data)>();
         foreach (RepairBlockDecoder decoder in flow._rxDecoders.Values.ToArray())
         {
             if (decoder.ConfirmFinal(record.FinalUnits))
             {
                 Count("repairs_bad_tail_k");
+            }
+
+            foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
+            {
+                finalDecoded.Add((decoder.BlockStartSeq + (ulong)decoded.Index, decoded.Data));
             }
         }
 
@@ -1338,13 +1562,20 @@ public sealed partial class FabricSession
             flow._bothFinAtMs = now;
         }
 
-        RequestReport(flow);
+        // Tail equations held before FINISH can become solvable only now that k_tail is known.
+        // Insert their outputs before validating final_bytes and before scheduling the report.
+        foreach ((ulong seq, byte[] data) in finalDecoded)
+        {
+            InsertReceivedUnit(flow, seq, data, now, fromRepair: true);
+        }
+
+        ValidateReceivedTotals(flow);
+        AfterReliableRxChange(flow, now);
         if (first)
         {
             Count("flows_peer_finished");
         }
 
-        CheckReliableClose(flow, now);
     }
 
     private static void ValidateReliableFinish(Flow flow, FlowFinishRecord record)
@@ -1885,6 +2116,13 @@ public sealed partial class FabricSession
                     }
 
                     Count("reports_sent");
+                    if (_flows.TryGetValue(report.FlowId, out Flow? countedReportOwner)
+                        && countedReportOwner.Kind != FlowKind.UnreliableMessages
+                        && (report.ReportFlags & FlowReportRecord.FinReceivedFlag) != 0)
+                    {
+                        Count("reports_sent_fin_received");
+                    }
+
                     if (_flows.TryGetValue(report.FlowId, out Flow? reportOwner)
                         && reportOwner.Kind != FlowKind.UnreliableMessages
                         && (report.ReportFlags & FlowReportRecord.FinReceivedFlag) != 0)
