@@ -79,6 +79,71 @@ ROLES: dict[str, RoleSpec] = {
             feature="latest upstream streams client behind our local SOCKS5 proxy",
         ),
         RoleSpec(
+            "streams-server-look",
+            RoleStatus.SUPPORTED,
+            "relay",
+            (
+                "relay", "--listen", "{listen}", "--password", "{password}",
+                "--carrier", "udp", "--pq", "require", "--look", "quic",
+                "--look-site", "{look_site}",
+            ),
+            feature="our streams relay with the QUIC look front (automatic plain/obfs/look detection)",
+        ),
+        RoleSpec(
+            "streams-client-obfs",
+            RoleStatus.SUPPORTED,
+            "socks5",
+            (
+                "socks5", "--listen", "{listen}", "--server", "{server}",
+                "--password", "{password}", "--protocol", "socks5", "--pq", "require", "--obfs",
+            ),
+            feature="our streams SOCKS5 client wearing the default random obfuscation prefix",
+        ),
+        RoleSpec(
+            "streams-client-obfs-tls",
+            RoleStatus.SUPPORTED,
+            "socks5",
+            (
+                "socks5", "--listen", "{listen}", "--server", "{server}",
+                "--password", "{password}", "--protocol", "socks5", "--pq", "require",
+                "--obfs", "--obfs-prefix", "tls",
+            ),
+            feature="our streams SOCKS5 client wearing the explicit TLS-record obfuscation prefix",
+        ),
+        RoleSpec(
+            "streams-client-look",
+            RoleStatus.SUPPORTED,
+            "socks5",
+            (
+                "socks5", "--listen", "{listen}", "--server", "{server}",
+                "--password", "{password}", "--protocol", "socks5", "--pq", "require",
+                "--look", "quic", "--look-name", "{look_name}",
+            ),
+            feature="our streams SOCKS5 client under a QUIC look imitating a requested hostname",
+        ),
+        RoleSpec(
+            "streams-client-paths",
+            RoleStatus.SUPPORTED,
+            "socks5",
+            (
+                "socks5", "--listen", "{listen}", "--server", "{server}",
+                "--password", "{password}", "--protocol", "socks5", "--pq", "require",
+                "--paths", "{paths}",
+            ),
+            feature="our streams SOCKS5 client over a plain UDP multipath session",
+        ),
+        RoleSpec(
+            "streams-client-look-paths",
+            RoleStatus.SUPPORTED,
+            "socks5",
+            (
+                "socks5", "--listen", "{listen}", "--server", "{server}",
+                "--password", "{password}", "--protocol", "socks5", "--pq", "require",
+                "--look", "quic", "--look-name", "{look_name}", "--paths", "{paths}",
+            ),
+            feature="our streams SOCKS5 client over a QUIC look multipath session",
+        ),
+        RoleSpec(
             "streams-server-faketcp",
             RoleStatus.SUPPORTED,
             "relay",

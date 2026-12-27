@@ -14,8 +14,10 @@ class SupportedRoleCommandTests(unittest.TestCase):
         self.assertEqual(
             list(cli_contract.ROLES),
             [
-                "streams-server", "streams-client", "streams-server-faketcp",
-                "streams-client-faketcp", "vpn-gateway", "vpn-client",
+                "streams-server", "streams-client",
+                "streams-server-look", "streams-client-obfs", "streams-client-obfs-tls",
+                "streams-client-look", "streams-client-paths", "streams-client-look-paths",
+                "streams-server-faketcp", "streams-client-faketcp", "vpn-gateway", "vpn-client",
             ],
         )
         for role, spec in cli_contract.ROLES.items():
@@ -51,6 +53,38 @@ class SupportedRoleCommandTests(unittest.TestCase):
         self.assertEqual(
             argv,
             ["relay", "--listen", "[::1]:9000", "--password", "pw", "--carrier", "fake-tcp", "--pq", "require"],
+        )
+
+    def test_look_server_command(self):
+        argv = cli_contract.argv_for(
+            "streams-server-look", listen="127.0.0.1:9000", password="pw", look_site="127.0.0.1:9999"
+        )
+        self.assertEqual(
+            argv,
+            ["relay", "--listen", "127.0.0.1:9000", "--password", "pw", "--carrier", "udp", "--pq", "require",
+             "--look", "quic", "--look-site", "127.0.0.1:9999"],
+        )
+
+    def test_obfs_and_look_client_commands(self):
+        common = ["--listen", "127.0.0.1:1080", "--server", "127.0.0.1:9000", "--password", "pw",
+                  "--protocol", "socks5", "--pq", "require"]
+        values = {"listen": "127.0.0.1:1080", "server": "127.0.0.1:9000", "password": "pw"}
+        self.assertEqual(cli_contract.argv_for("streams-client-obfs", **values), ["socks5", *common, "--obfs"])
+        self.assertEqual(
+            cli_contract.argv_for("streams-client-obfs-tls", **values),
+            ["socks5", *common, "--obfs", "--obfs-prefix", "tls"],
+        )
+        self.assertEqual(
+            cli_contract.argv_for("streams-client-look", look_name="example.com", **values),
+            ["socks5", *common, "--look", "quic", "--look-name", "example.com"],
+        )
+        self.assertEqual(
+            cli_contract.argv_for("streams-client-paths", paths="3", **values),
+            ["socks5", *common, "--paths", "3"],
+        )
+        self.assertEqual(
+            cli_contract.argv_for("streams-client-look-paths", look_name="example.com", paths="3", **values),
+            ["socks5", *common, "--look", "quic", "--look-name", "example.com", "--paths", "3"],
         )
 
     def test_faketcp_client_command(self):

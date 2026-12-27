@@ -26,7 +26,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(run.PINNED_YAMABIKO, "f1d997df287856a0b1fd35ba2fb879c212d7e290")
 
     def test_scenario_table_is_well_formed(self):
-        self.assertEqual(len(run.SCENARIOS), 16)
+        self.assertEqual(len(run.SCENARIOS), 34)
         names = [scenario.name for scenario in run.SCENARIOS]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), set(run.SCENARIO_BY_NAME))
@@ -52,6 +52,24 @@ class RegistryTests(unittest.TestCase):
             'streams-yamabiko-udp-upstream-to-our-server',
             'streams-our-client-tcp-to-upstream-server',
             'streams-our-client-udp-to-upstream-server',
+            'streams-obfs-driver-tcp-upstream-to-our-server',
+            'streams-obfs-driver-udp-upstream-to-our-server',
+            'streams-obfs-tls-driver-tcp-upstream-to-our-server',
+            'streams-obfs-tls-driver-udp-upstream-to-our-server',
+            'streams-obfs-our-client-tcp-to-upstream-server',
+            'streams-obfs-our-client-udp-to-upstream-server',
+            'streams-obfs-tls-our-client-tcp-to-upstream-server',
+            'streams-obfs-tls-our-client-udp-to-upstream-server',
+            'streams-look-driver-tcp-upstream-to-our-server',
+            'streams-look-driver-udp-upstream-to-our-server',
+            'streams-look-our-client-tcp-to-upstream-server',
+            'streams-look-our-client-udp-to-upstream-server',
+            'streams-look-rest-driver-upstream-to-our-server',
+            'streams-look-rest-our-client-to-upstream-server',
+            'streams-multipath-driver-upstream-to-our-server',
+            'streams-multipath-driver-look-upstream-to-our-server',
+            'streams-multipath-our-client-to-upstream-server',
+            'streams-multipath-look-our-client-to-upstream-server',
             'faketcp-ipv6-streams-upstream-to-our-relay',
             'faketcp-ipv6-streams-our-client-to-upstream-relay',
             'vpn-rawip-driver-icmpv4-to-our-gateway',
@@ -222,16 +240,18 @@ class DriverOutputParsingTests(unittest.TestCase):
 
     def tcp_text(self):
         return (
-            "HANDSHAKE start_ms=4 streams=true datagrams=true\n"
+            "HANDSHAKE start_ms=4 streams=true datagrams=true paths=1 rests=false\n"
             "RESULT mode=tcp target=127.0.0.1:1 payload_bytes=131072 echoed_bytes=131072 "
-            "sha256=abc equal=true elapsed_ms=9\n"
+            "sha256=abc equal=true elapsed_ms=9 phase=initial\n"
+            "PATHS total=1 active=1 active_ids=0 active_sent=131072\n"
             "INTEROP PASS (upstream relay.Client OpenStream <-> streams target <-> TCP echo)\n"
         )
 
     def udp_text(self):
         return (
-            "HANDSHAKE start_ms=4 streams=true datagrams=true\n"
-            "RESULT mode=udp target=127.0.0.1:1 datagrams=8 payload_bytes=512 sha256=abc equal=true elapsed_ms=9\n"
+            "HANDSHAKE start_ms=4 streams=true datagrams=true paths=1 rests=false\n"
+            "RESULT mode=udp target=127.0.0.1:1 datagrams=8 payload_bytes=512 sha256=abc equal=true elapsed_ms=9 phase=initial\n"
+            "PATHS total=1 active=1 active_ids=0 active_sent=4096\n"
             "INTEROP PASS (upstream relay.Client OpenUDP <-> streams target <-> UDP echo)\n"
         )
 
@@ -261,6 +281,49 @@ class DriverOutputParsingTests(unittest.TestCase):
         self.assertEqual(run._legacy_problems("our log", "post-quantum exchange complete"), [])
         found = run._legacy_problems("our log", "negotiated TSMS/1 with tslv/1")
         self.assertEqual(len(found), 4)
+
+    def test_multipath_obfs_look_handshake_evidence_is_checked(self):
+        text = self.tcp_text()
+        handshake = (
+            "HANDSHAKE start_ms=5 streams=true datagrams=true obfs=true obfs_prefix=tls "
+            "look= look_name= paths=3 rests=false\n"
+        )
+        text = text.replace("HANDSHAKE start_ms=4 streams=true datagrams=true paths=1 rests=false\n", handshake)
+        text = text.replace("PATHS total=1 active=1", "PATHS total=3 active=2")
+        problems, summary = run._driver_problems(self.stub(), text, False, expected_paths=3, obfs_prefix="tls")
+        self.assertEqual(problems, [])
+        bad, _ = run._driver_problems(self.stub(), text.replace("active=2", "active=0"), False, expected_paths=3)
+        self.assertTrue(any("no active path" in p for p in bad))
+        bad, _ = run._driver_problems(self.stub(), text.replace("paths=3", "paths=1", 1), False, expected_paths=3)
+        self.assertTrue(any("lacks paths=3" in p for p in bad))
+        bad, _ = run._driver_problems(self.stub(), text, False, expected_paths=3, obfs_prefix="none")
+        self.assertTrue(any("obfs_prefix=none" in p for p in bad))
+        look_text = text.replace("look= look_name=", "look=quic look_name=example.com").replace(
+            "obfs=true obfs_prefix=tls ", "obfs=false obfs_prefix= "
+        )
+        problems, _ = run._driver_problems(self.stub(), look_text, False, expected_paths=3, look="quic")
+        self.assertEqual(problems, [])
+        bad, _ = run._driver_problems(self.stub(), look_text.replace("look=quic", "look=tls"), False, look="quic")
+        self.assertTrue(any("lacks look=quic" in p for p in bad))
+
+    def test_rest_requires_both_phases_and_resume_evidence(self):
+        text = self.tcp_text().replace("rests=false", "rests=true")
+        second = text.splitlines()[1].replace("phase=initial", "phase=resumed")
+        text = text.replace(
+            text.splitlines()[2] + "\n",
+            second + "\nREST wait_ms=32000 rests=true\nREST resumed mode=tcp\n" + text.splitlines()[2] + "\n",
+        )
+        problems, _ = run._driver_problems(self.stub(), text, False, rests=True)
+        self.assertEqual(problems, [])
+        missing = text.replace("REST resumed mode=tcp\n", "").replace("phase=resumed", "phase=initial")
+        bad, _ = run._driver_problems(self.stub(), missing, False, rests=True)
+        self.assertTrue(any("RESULT phases" in p for p in bad))
+        self.assertTrue(any("REST resumed" in p for p in bad))
+
+    def test_upstream_server_path_lines_are_parsed_and_checked(self):
+        text = "session 4 paths (* carries traffic): 0* 0.0% 1ms | 1* 0.0% 2ms | 2 measuring\n"
+        self.assertEqual(run._upstream_path_summary(text), (3, 2, "0* 0.0% 1ms | 1* 0.0% 2ms | 2 measuring"))
+        self.assertIsNone(run._upstream_path_summary("session 4 up for 127.0.0.1:1"))
 
 
 class LoopbackHelperTests(unittest.TestCase):

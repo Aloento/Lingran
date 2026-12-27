@@ -83,6 +83,7 @@ CLI_CSPROJ_RELATIVE = Path("src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj")
 # Log markers that prove the pinned post-quantum handshake happened on each side.
 OUR_HANDSHAKE_MARKER = "post-quantum exchange complete"
 UPSTREAM_CLIENT_MARKERS = ("post-quantum keys", "tunnel up")
+LOOK_NAME = "example.com"
 UPSTREAM_SERVER_MARKERS = (" up for ",)
 # Markers that must never appear in our CLI logs for a latest public protocol run.
 LEGACY_PROTOCOL_MARKERS = ("tsms/1", "tslv/1", "tslv", "tsms")
@@ -739,12 +740,22 @@ def _legacy_problems(label: str, text: str) -> list[str]:
     ]
 
 
-def _driver_problems(h: "Harness", text: str, udp_mode: bool) -> tuple[list[str], str]:
+def _driver_problems(
+    h: "Harness",
+    text: str,
+    udp_mode: bool,
+    *,
+    expected_paths: int = 1,
+    obfs_prefix: str | None = None,
+    look: str = "",
+    rests: bool = False,
+) -> tuple[list[str], str]:
     """Check the generated upstream-driver client output (see drivers.py)."""
     problems: list[str] = []
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     handshake = next((line for line in lines if line.startswith("HANDSHAKE ")), "")
-    result = next((line for line in lines if line.startswith("RESULT ")), "")
+    results = [line for line in lines if line.startswith("RESULT ")]
+    result = results[0] if results else ""
     if "INTEROP PASS" not in text:
         problems.append("upstream driver did not print INTEROP PASS")
     if not handshake:
@@ -754,27 +765,102 @@ def _driver_problems(h: "Harness", text: str, udp_mode: bool) -> tuple[list[str]
             problems.append("upstream driver HANDSHAKE lacks streams=true")
         if udp_mode and "datagrams=true" not in handshake:
             problems.append("upstream driver HANDSHAKE lacks datagrams=true")
-    if not result:
+        if f"paths={expected_paths}" not in handshake:
+            problems.append(f"upstream driver HANDSHAKE lacks paths={expected_paths}")
+        if obfs_prefix is not None:
+            if "obfs=true" not in handshake:
+                problems.append("upstream driver HANDSHAKE lacks obfs=true")
+            if f"obfs_prefix={obfs_prefix}" not in handshake:
+                problems.append(f"upstream driver HANDSHAKE lacks obfs_prefix={obfs_prefix}")
+        if look and f"look={look}" not in handshake:
+            problems.append(f"upstream driver HANDSHAKE lacks look={look}")
+        if look and f"look_name={LOOK_NAME}" not in handshake:
+            problems.append(f"upstream driver HANDSHAKE lacks look_name={LOOK_NAME}")
+        if rests and "rests=true" not in handshake:
+            problems.append("upstream driver HANDSHAKE lacks rests=true")
+    if not results:
         problems.append("upstream driver did not print a RESULT line")
     else:
-        if "equal=true" not in result:
-            problems.append("upstream driver RESULT lacks equal=true")
-        if udp_mode:
-            if "mode=udp" not in result:
-                problems.append("upstream driver RESULT lacks mode=udp")
-            if f"datagrams={h.datagram_count}" not in result:
-                problems.append(f"upstream driver RESULT lacks datagrams={h.datagram_count}")
-            if f"payload_bytes={h.datagram_bytes}" not in result:
-                problems.append(f"upstream driver RESULT lacks payload_bytes={h.datagram_bytes}")
-        else:
-            if "mode=tcp" not in result:
-                problems.append("upstream driver RESULT lacks mode=tcp")
-            if f"payload_bytes={h.stream_bytes}" not in result:
-                problems.append(f"upstream driver RESULT lacks payload_bytes={h.stream_bytes}")
-            if f"echoed_bytes={h.stream_bytes}" not in result:
-                problems.append(f"upstream driver RESULT lacks echoed_bytes={h.stream_bytes}")
-    summary = " ".join(part for part in (handshake, result) if part)
+        for one in results:
+            if "equal=true" not in one:
+                problems.append("upstream driver RESULT lacks equal=true")
+            if udp_mode:
+                if "mode=udp" not in one:
+                    problems.append("upstream driver RESULT lacks mode=udp")
+                if f"datagrams={h.datagram_count}" not in one:
+                    problems.append(f"upstream driver RESULT lacks datagrams={h.datagram_count}")
+                if f"payload_bytes={h.datagram_bytes}" not in one:
+                    problems.append(f"upstream driver RESULT lacks payload_bytes={h.datagram_bytes}")
+            else:
+                if "mode=tcp" not in one:
+                    problems.append("upstream driver RESULT lacks mode=tcp")
+                if f"payload_bytes={h.stream_bytes}" not in one:
+                    problems.append(f"upstream driver RESULT lacks payload_bytes={h.stream_bytes}")
+                if f"echoed_bytes={h.stream_bytes}" not in one:
+                    problems.append(f"upstream driver RESULT lacks echoed_bytes={h.stream_bytes}")
+    if rests:
+        phases = set()
+        for one in results:
+            phase = re.search(r"\bphase=(\S+)", one)
+            if phase:
+                phases.add(phase.group(1))
+        if phases != {"initial", "resumed"}:
+            problems.append(f"upstream driver rest RESULT phases are {sorted(phases)}, want initial and resumed")
+        if "REST wait_ms=" not in text:
+            problems.append("upstream driver rest run lacks REST wait_ms=")
+        if "REST resumed" not in text:
+            problems.append("upstream driver rest run lacks REST resumed")
+    paths_line = next((line for line in lines if line.startswith("PATHS ")), "")
+    if not paths_line:
+        problems.append("upstream driver did not print a PATHS line")
+    elif expected_paths:
+        match = re.search(r"\btotal=(\d+)", paths_line)
+        active = re.search(r"\bactive=(\d+)", paths_line)
+        active_sent = re.search(r"\bactive_sent=(\d+)", paths_line)
+        if not match or int(match.group(1)) != expected_paths:
+            problems.append(f"upstream driver PATHS total does not equal {expected_paths}: {paths_line}")
+        if not active or int(active.group(1)) < 1:
+            problems.append(f"upstream driver PATHS has no active path: {paths_line}")
+        if not active_sent or int(active_sent.group(1)) <= 0:
+            problems.append(f"upstream driver PATHS has no traffic on an active path: {paths_line}")
+    summary_parts = [handshake] + results
+    if paths_line:
+        summary_parts.append(paths_line)
+    summary = " ".join(part for part in summary_parts if part)
     return problems, summary
+
+
+def _upstream_path_summary(text: str) -> tuple[int, int, str] | None:
+    """Latest upstream server path line: (open paths, paths carrying traffic, detail)."""
+    found: tuple[int, int, str] | None = None
+    marker = "paths (* carries traffic):"
+    for line in text.splitlines():
+        if marker not in line:
+            continue
+        detail = line.split(marker, 1)[1].strip()
+        parts = [part.strip() for part in detail.split("|") if part.strip()]
+        active = sum(1 for part in parts if re.match(r"^\d+\*", part))
+        if found is None or len(parts) >= found[0]:
+            found = (len(parts), active, detail)
+    return found
+
+
+def _wait_for_upstream_path_evidence(proc: Proc, want: int, timeout: float = 12.0) -> tuple[list[str], str]:
+    """Wait for upstream's throttled 'paths (* carries traffic)' line and check it."""
+    deadline = time.time() + timeout
+    best: tuple[int, int, str] | None = None
+    while True:
+        best = _upstream_path_summary(proc.text())
+        if best is not None and best[0] == want and best[1] > 0:
+            return [], f"upstream_paths={best[0]} active={best[1]}"
+        if time.time() >= deadline:
+            break
+        time.sleep(0.25)
+    if best is None:
+        return ["upstream relay log lacks 'paths (* carries traffic):' evidence"], ""
+    return [
+        f"upstream relay path evidence has total={best[0]} active={best[1]}, want total={want} active>=1: {best[2]}"
+    ], ""
 
 
 # --------------------------------------------------------------------------- latest CLI config builders
@@ -950,9 +1036,16 @@ def _rawip_driver_problems(text: str, required_prefixes: tuple[str, ...]) -> tup
 # --------------------------------------------------------------------------- Cap312 stream scenarios
 def run_streams_driver_upstream_to_our_server(h: "Harness", sc: Scenario) -> None:
     """Pinned upstream relay.Client (generated driver) opens TCP/UDP streams to our server."""
-    udp_mode = sc.params.get("mode") == "udp"
+    params = sc.params
+    udp_mode = params.get("mode") == "udp"
+    obfs_prefix: str | None = params.get("obfs_prefix")
+    look = str(params.get("look", ""))
+    paths = int(params.get("paths", 1))
+    rests = bool(params.get("rests", False))
+    idle = float(params.get("idle", 0.0))
     password = h.password(sc.name)
     echo: UdpEcho | TcpEcho = UdpEcho() if udp_mode else TcpEcho()
+    look_site: UdpEcho | None = None
     procs: list[Proc] = []
     problems: list[str] = []
     detail_parts: list[str] = []
@@ -962,21 +1055,42 @@ def run_streams_driver_upstream_to_our_server(h: "Harness", sc: Scenario) -> Non
     target = f"127.0.0.1:{echo.port}"
     try:
         try:
+            if look:
+                look_site = UdpEcho()
             sp = free_port("udp")
-            our = h.our("streams-server", "our-streams-server", listen=f"127.0.0.1:{sp}", password=password)
+            role = "streams-server-look" if look else "streams-server"
+            our_args: dict[str, str] = {"listen": f"127.0.0.1:{sp}", "password": password}
+            if look and look_site is not None:
+                our_args["look_site"] = f"127.0.0.1:{look_site.port}"
+            our = h.our(role, "our-streams-server", **our_args)
             procs.append(our)
             if not h.wait_for_log(our, "ready", 30.0, casefold=True):
                 problems.append("our streams server did not log readiness ('ready') within 30s")
             else:
                 args = [
                     h.tool("interop-stream-client"), "-server", f"127.0.0.1:{sp}",
-                    "-password", password, "-target", target, "-timeout", "60s",
+                    "-password", password, "-target", target,
                 ]
+                if obfs_prefix is not None:
+                    args += ["-obfs"]
+                    if obfs_prefix:
+                        args += ["-obfs-prefix", obfs_prefix]
+                if look:
+                    args += ["-look", look, "-look-name", LOOK_NAME]
+                if paths > 1:
+                    args += ["-paths", str(paths)]
+                if rests:
+                    args += ["-rests"]
+                if idle > 0:
+                    args += ["-idle", f"{idle:g}s"]
+                args += ["-timeout", "150s" if idle > 0 else "60s"]
                 if udp_mode:
                     args += ["-udp", "-size", str(h.datagram_bytes), "-count", str(h.datagram_count)]
                 else:
                     args += ["-size", str(h.stream_bytes)]
-                driver_rc, driver_text, _path = h.run_logged("upstream-stream-client", args, 90.0)
+                driver_rc, driver_text, _path = h.run_logged(
+                    "upstream-stream-client", args, 180.0 if idle > 0 else 90.0
+                )
                 if driver_rc != 0:
                     problems.append(f"upstream stream driver exited with rc={driver_rc}")
         except cli_contract.CliContractError as exc:
@@ -986,10 +1100,24 @@ def run_streams_driver_upstream_to_our_server(h: "Harness", sc: Scenario) -> Non
         for proc in procs:
             proc.stop()
         echo.close()
+        if look_site is not None:
+            look_site.close()
+
+    if obfs_prefix is not None:
+        detail_parts.append(f"obfs_prefix={obfs_prefix}")
+    if look:
+        detail_parts.append(f"look={look} look_name={LOOK_NAME}")
+    if paths > 1:
+        detail_parts.append(f"multipath={paths}")
+    if idle > 0:
+        detail_parts.append(f"idle_seconds={idle:g}")
 
     our_log = our.text() if our is not None else ""
     if driver_text:
-        driver_bad, driver_summary = _driver_problems(h, driver_text, udp_mode)
+        driver_bad, driver_summary = _driver_problems(
+            h, driver_text, udp_mode, expected_paths=paths,
+            obfs_prefix=obfs_prefix, look=look, rests=rests,
+        )
         problems.extend(driver_bad)
         if driver_summary:
             detail_parts.append(driver_summary)
@@ -1000,6 +1128,8 @@ def run_streams_driver_upstream_to_our_server(h: "Harness", sc: Scenario) -> Non
             problems.append(f"missing {marker!r} in our server log")
         if not udp_mode and f"accepted target={target}" not in our_log:
             problems.append(f"missing 'accepted target={target}' in our server log")
+        if rests and "look Back resumed session=" not in our_log:
+            problems.append("missing 'look Back resumed session=' in our server log")
         report = parsing.assess_caps(
             our_log, parsing.STREAMS_REQUIRED_CAPS, allow_advertised_without_negotiated=True
         )
@@ -1090,7 +1220,13 @@ def run_streams_yamabiko_upstream_to_our_server(h: "Harness", sc: Scenario) -> N
 
 def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> None:
     """Our SOCKS5 proxy (latest streams client role) against the pinned upstream relay (streams=true)."""
-    udp_mode = sc.params.get("mode") == "udp"
+    params = sc.params
+    udp_mode = params.get("mode") == "udp"
+    look = str(params.get("look", ""))
+    obfs = str(params.get("obfs", ""))
+    paths = int(params.get("paths", 1))
+    rests = bool(params.get("rests", False))
+    idle = float(params.get("idle", 0.0))
     password = h.password(sc.name)
     echo: UdpEcho | TcpEcho = UdpEcho() if udp_mode else TcpEcho()
     procs: list[Proc] = []
@@ -1099,6 +1235,17 @@ def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> Non
     relay: Proc | None = None
     our: Proc | None = None
     exchange_error: str | None = None
+    role = "streams-client"
+    if look and paths > 1:
+        role = "streams-client-look-paths"
+    elif look:
+        role = "streams-client-look"
+    elif obfs == "tls":
+        role = "streams-client-obfs-tls"
+    elif obfs:
+        role = "streams-client-obfs"
+    elif paths > 1:
+        role = "streams-client-paths"
     try:
         try:
             relay = h.start_proc(
@@ -1122,10 +1269,12 @@ def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> Non
                 else:
                     server = match.group(1)
                     socks_port = free_port("tcp")
-                    our = h.our(
-                        "streams-client", "our-socks5-client",
-                        listen=f"127.0.0.1:{socks_port}", server=server, password=password,
-                    )
+                    client_args: dict[str, str] = {"listen": f"127.0.0.1:{socks_port}", "server": server, "password": password}
+                    if look:
+                        client_args["look_name"] = LOOK_NAME
+                    if paths > 1:
+                        client_args["paths"] = str(paths)
+                    our = h.our(role, "our-socks5-client", **client_args)
                     procs.append(our)
                     if not h.wait_tcp_listener(our, "127.0.0.1", socks_port, 30.0):
                         problems.append(f"our SOCKS5 listener 127.0.0.1:{socks_port} did not become ready")
@@ -1145,11 +1294,26 @@ def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> Non
                                     "127.0.0.1", socks_port, "127.0.0.1", echo.port, payload, timeout=60.0
                                 )
                                 detail_parts.append(f"socks5_tcp_echo_bytes={len(payload)}")
+                                if rests:
+                                    time.sleep(idle)
+                                    resumed_payload = stream_payload(h.stream_bytes)
+                                    socks5_tcp_echo_exchange(
+                                        "127.0.0.1", socks_port, "127.0.0.1", echo.port,
+                                        resumed_payload, timeout=60.0,
+                                    )
+                                    detail_parts.append(
+                                        f"rest_waited_seconds={idle:g} resumed_tcp_echo_bytes={len(resumed_payload)}"
+                                    )
                         except Exception as exc:  # noqa: BLE001
                             exchange_error = f"{type(exc).__name__}: {exc}"
                             problems.append(
                                 f"SOCKS5 {'UDP ASSOCIATE' if udp_mode else 'CONNECT'} exchange via our client failed: {exchange_error}"
                             )
+                        if exchange_error is None and paths > 1:
+                            path_problems, path_detail = _wait_for_upstream_path_evidence(relay, paths)
+                            problems.extend(path_problems)
+                            if path_detail:
+                                detail_parts.append(path_detail)
         except cli_contract.CliContractError as exc:
             problems.append(f"blocked: {exc}")
         time.sleep(0.15)
@@ -1158,12 +1322,22 @@ def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> Non
             proc.stop()
         echo.close()
 
+    if obfs:
+        detail_parts.append(f"obfs={obfs}")
+    if look:
+        detail_parts.append(f"look={look} look_name={LOOK_NAME}")
+    if paths > 1:
+        detail_parts.append(f"multipath={paths}")
+    if idle > 0:
+        detail_parts.append(f"idle_seconds={idle:g}")
+
     our_log = our.text() if our is not None else ""
     relay_log = relay.text() if relay is not None else ""
     if our is not None and our_log:
         for marker in parsing.missing_markers(our_log, (OUR_HANDSHAKE_MARKER,)):
             problems.append(f"missing {marker!r} in our client log")
-        report = parsing.assess_caps(our_log, parsing.STREAMS_REQUIRED_CAPS)
+        required = parsing.STREAMS_REQUIRED_CAPS | (parsing.CAP_BACK if rests else 0)
+        report = parsing.assess_caps(our_log, required)
         problems.extend(report.problems)
         detail_parts.append(report.summary())
         problems.extend(_legacy_problems("our client log", our_log))
@@ -1938,6 +2112,114 @@ SCENARIOS: list[Scenario] = [
         "Our SOCKS5 streams client -> pinned upstream relay server (streams=true) UDP target through generated driver",
         roles=("streams-client",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
         params={"mode": "udp"},
+    ),
+    Scenario(
+        "streams-obfs-driver-tcp-upstream-to-our-server",
+        "Pinned upstream client with ObfsPrefix=none (random prefix) TCP streams -> our auto-detecting relay",
+        roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "tcp", "obfs_prefix": "none"},
+    ),
+    Scenario(
+        "streams-obfs-driver-udp-upstream-to-our-server",
+        "Pinned upstream client with ObfsPrefix=none (random prefix) UDP datagrams -> our auto-detecting relay",
+        roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "udp", "obfs_prefix": "none"},
+    ),
+    Scenario(
+        "streams-obfs-tls-driver-tcp-upstream-to-our-server",
+        "Pinned upstream client with ObfsPrefix=tls TCP streams -> our auto-detecting relay",
+        roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "tcp", "obfs_prefix": "tls"},
+    ),
+    Scenario(
+        "streams-obfs-tls-driver-udp-upstream-to-our-server",
+        "Pinned upstream client with ObfsPrefix=tls UDP datagrams -> our auto-detecting relay",
+        roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "udp", "obfs_prefix": "tls"},
+    ),
+    Scenario(
+        "streams-obfs-our-client-tcp-to-upstream-server",
+        "Our SOCKS5 client --obfs (default random prefix) TCP streams -> pinned upstream relay auto-detection",
+        roles=("streams-client-obfs",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "tcp", "obfs": "random"},
+    ),
+    Scenario(
+        "streams-obfs-our-client-udp-to-upstream-server",
+        "Our SOCKS5 client --obfs (default random prefix) UDP datagrams -> pinned upstream relay auto-detection",
+        roles=("streams-client-obfs",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "udp", "obfs": "random"},
+    ),
+    Scenario(
+        "streams-obfs-tls-our-client-tcp-to-upstream-server",
+        "Our SOCKS5 client --obfs --obfs-prefix tls TCP streams -> pinned upstream relay auto-detection",
+        roles=("streams-client-obfs-tls",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "tcp", "obfs": "tls"},
+    ),
+    Scenario(
+        "streams-obfs-tls-our-client-udp-to-upstream-server",
+        "Our SOCKS5 client --obfs --obfs-prefix tls UDP datagrams -> pinned upstream relay auto-detection",
+        roles=("streams-client-obfs-tls",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "udp", "obfs": "tls"},
+    ),
+    Scenario(
+        "streams-look-driver-tcp-upstream-to-our-server",
+        "Pinned upstream client under QUIC Look (LookName=example.com) TCP streams -> our look relay",
+        roles=("streams-server-look",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "tcp", "look": "quic"},
+    ),
+    Scenario(
+        "streams-look-driver-udp-upstream-to-our-server",
+        "Pinned upstream client under QUIC Look UDP datagrams -> our look relay",
+        roles=("streams-server-look",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "udp", "look": "quic"},
+    ),
+    Scenario(
+        "streams-look-our-client-tcp-to-upstream-server",
+        "Our SOCKS5 client --look quic --look-name example.com TCP streams -> pinned upstream relay",
+        roles=("streams-client-look",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "tcp", "look": "quic"},
+    ),
+    Scenario(
+        "streams-look-our-client-udp-to-upstream-server",
+        "Our SOCKS5 client --look quic --look-name example.com UDP datagrams -> pinned upstream relay",
+        roles=("streams-client-look",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "udp", "look": "quic"},
+    ),
+    Scenario(
+        "streams-look-rest-driver-upstream-to-our-server",
+        "Pinned upstream Look client offers CapBack, idles 32s, then resumes a TCP stream via Back through our relay",
+        roles=("streams-server-look",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "tcp", "look": "quic", "rests": True, "idle": 32.0},
+    ),
+    Scenario(
+        "streams-look-rest-our-client-to-upstream-server",
+        "Our Look client (CapBack) idles 32s after a TCP echo, then resumes a second TCP echo through the upstream relay",
+        roles=("streams-client-look",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "tcp", "look": "quic", "rests": True, "idle": 32.0},
+    ),
+    Scenario(
+        "streams-multipath-driver-upstream-to-our-server",
+        "Pinned upstream client Config.Paths=3: active path and traffic evidence from relay.Client.Paths() through our relay",
+        roles=("streams-server",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "tcp", "paths": 3},
+    ),
+    Scenario(
+        "streams-multipath-driver-look-upstream-to-our-server",
+        "Pinned upstream Look client Config.Paths=3: active path and traffic evidence through our look relay",
+        roles=("streams-server-look",), tools=("interop-stream-client",), run=run_streams_driver_upstream_to_our_server,
+        params={"mode": "tcp", "look": "quic", "paths": 3},
+    ),
+    Scenario(
+        "streams-multipath-our-client-to-upstream-server",
+        "Our SOCKS5 client --paths 3 plain UDP multipath: upstream relay path log proves three open paths and active traffic",
+        roles=("streams-client-paths",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "tcp", "paths": 3},
+    ),
+    Scenario(
+        "streams-multipath-look-our-client-to-upstream-server",
+        "Our SOCKS5 client --look quic --paths 3: upstream relay path log proves three open paths and active traffic",
+        roles=("streams-client-look-paths",), tools=("interop-relay-server",), run=run_streams_our_client_to_upstream_server,
+        params={"mode": "tcp", "look": "quic", "paths": 3},
     ),
     Scenario(
         "faketcp-ipv6-streams-upstream-to-our-relay",

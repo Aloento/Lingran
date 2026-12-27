@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
+	"github.com/AFK-in-RL/tsubasa/link"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
@@ -48,18 +49,32 @@ func main() {
 	count := flag.Int("count", 8, "UDP datagrams to send")
 	timeout := flag.Duration("timeout", 45*time.Second, "overall timeout")
 	transport := flag.String("transport", "udp", "wire transport: udp or faketcp")
+	obfs := flag.Bool("obfs", false, "wear the upstream obfuscation prefix on every flow")
+	obfsPrefix := flag.String("obfs-prefix", "", "obfs prefix: empty, none (random) or tls")
+	look := flag.String("look", "", "look: empty or quic")
+	lookName := flag.String("look-name", "", "hostname the look imitates")
+	paths := flag.Int("paths", 1, "number of session paths to open (1..16)")
+	rests := flag.Bool("rests", false, "offer CapBack and rest idle streams under a look")
+	idle := flag.Duration("idle", 0, "after the first TCP exchange wait this long, then open a second stream")
 	flag.Parse()
-	if *server == "" || *password == "" || *target == "" || *size <= 0 || *count <= 0 || (*transport != "udp" && *transport != "faketcp") {
-		fmt.Fprintln(os.Stderr, "usage: interop-stream-client -server host:port -password PW -target host:port [-udp] [-size N] [-count N] [-timeout D]")
+	if *server == "" || *password == "" || *target == "" || *size <= 0 || *count <= 0 || (*transport != "udp" && *transport != "faketcp") ||
+		*paths < 1 || *paths > 16 || (*obfs && *look != "") ||
+		(*obfsPrefix != "" && *obfsPrefix != "none" && *obfsPrefix != "tls") ||
+		(*obfsPrefix != "" && !*obfs) || (*look != "" && *look != "quic") ||
+		(*look == "quic" && *transport != "udp") || (*look != "" && *lookName == "") ||
+		(*rests && *look == "") || (*idle > 0 && *udp) {
+		fmt.Fprintln(os.Stderr, "usage: interop-stream-client -server host:port -password PW -target host:port [-udp] [-size N] [-count N] [-timeout D] [-obfs [-obfs-prefix none|tls]] [-look quic -look-name HOST] [-paths N] [-rests] [-idle D]")
 		os.Exit(2)
 	}
-	if err := run(*server, *password, *target, *udp, *size, *count, *timeout, *transport); err != nil {
+	if err := run(*server, *password, *target, *udp, *size, *count, *timeout, *transport,
+		*obfs, *obfsPrefix, *look, *lookName, *paths, *rests, *idle); err != nil {
 		fmt.Fprintln(os.Stderr, "INTEROP FAIL:", err)
 		os.Exit(1)
 	}
 }
 
-func run(server, password, target string, useUDP bool, size, count int, timeout time.Duration, transport string) error {
+func run(server, password, target string, useUDP bool, size, count int, timeout time.Duration, transport string,
+	obfs bool, obfsPrefix, look, lookName string, paths int, rests bool, idle time.Duration) error {
 	psk := crypto.DerivePSK(password)
 	if len(psk) != crypto.PSKSize {
 		return fmt.Errorf("derived PSK has length %d", len(psk))
@@ -81,15 +96,26 @@ func run(server, password, target string, useUDP bool, size, count int, timeout 
 	}
 	defer local.Close()
 	logf := log.New(os.Stderr, "interop-stream-client ", log.Lmsgprefix)
-	cfg := relay.Config{PSK: psk, MaxWire: 1452, Policy: sizing.Auto, Transport: transport, Streams: true, Logger: logf}
+	cfg := relay.Config{
+		PSK: psk, MaxWire: 1452, Policy: sizing.Auto, Transport: transport, Streams: true, Logger: logf,
+		Obfs: obfs, ObfsPrefix: obfsPrefix, Look: look, LookName: lookName, Paths: paths, Rests: rests,
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("upstream config: %w", err)
+	}
+	keepalive := time.Duration(0)
+	if rests {
+		keepalive = 15 * time.Second
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	c := relay.NewClient(local, serverAddr, cfg, 0)
+	c := relay.NewClient(local, serverAddr, cfg, keepalive)
 	start := time.Now()
 	if err := c.Start(ctx); err != nil {
 		return fmt.Errorf("start upstream client: %w", err)
 	}
-	fmt.Printf("HANDSHAKE start_ms=%d streams=%v datagrams=%v\n", time.Since(start).Milliseconds(), c.StreamsAvailable(), c.DatagramsAvailable())
+	fmt.Printf("HANDSHAKE start_ms=%d streams=%v datagrams=%v obfs=%v obfs_prefix=%s look=%s look_name=%s paths=%d rests=%v\n",
+		time.Since(start).Milliseconds(), c.StreamsAvailable(), c.DatagramsAvailable(), obfs, obfsPrefix, look, lookName, paths, rests)
 	if !c.StreamsAvailable() {
 		return errors.New("server did not negotiate CapStream with the pinned upstream client")
 	}
@@ -97,12 +123,41 @@ func run(server, password, target string, useUDP bool, size, count int, timeout 
 		if !c.DatagramsAvailable() {
 			return errors.New("server did not negotiate CapDatagram with the pinned upstream client")
 		}
-		return runUDP(c, target, size, count)
+		if err := runUDP(c, target, size, count); err != nil {
+			return err
+		}
+		if err := reportPaths(c, paths); err != nil {
+			return err
+		}
+		fmt.Println("INTEROP PASS (upstream relay.Client OpenUDP <-> streams target <-> UDP echo)")
+		return nil
 	}
-	return runTCP(ctx, c, target, size)
+	if err := runTCP(ctx, c, target, size, "initial"); err != nil {
+		return err
+	}
+	if err := reportPaths(c, paths); err != nil {
+		return err
+	}
+	if idle > 0 {
+		fmt.Printf("REST wait_ms=%d rests=%v\n", idle.Milliseconds(), rests)
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting to resume: %w", ctx.Err())
+		case <-time.After(idle):
+		}
+		fmt.Println("REST resumed mode=tcp")
+		if err := runTCP(ctx, c, target, size, "resumed"); err != nil {
+			return fmt.Errorf("after idle: %w", err)
+		}
+		if err := reportPaths(c, paths); err != nil {
+			return err
+		}
+	}
+	fmt.Println("INTEROP PASS (upstream relay.Client OpenStream <-> streams target <-> TCP echo)")
+	return nil
 }
 
-func runTCP(ctx context.Context, c *relay.Client, target string, size int) error {
+func runTCP(ctx context.Context, c *relay.Client, target string, size int, phase string) error {
 	conn, err := c.OpenStream(target)
 	if err != nil {
 		return fmt.Errorf("open stream: %w", err)
@@ -135,8 +190,7 @@ func runTCP(ctx context.Context, c *relay.Client, target string, size int) error
 		return fmt.Errorf("echo mismatch: got %d bytes, want %d", len(echoed), len(payload))
 	}
 	sum := sha256.Sum256(echoed)
-	fmt.Printf("RESULT mode=tcp target=%s payload_bytes=%d echoed_bytes=%d sha256=%s equal=true elapsed_ms=%d\n", target, len(payload), len(echoed), hex.EncodeToString(sum[:]), time.Since(began).Milliseconds())
-	fmt.Println("INTEROP PASS (upstream relay.Client OpenStream <-> streams target <-> TCP echo)")
+	fmt.Printf("RESULT mode=tcp target=%s payload_bytes=%d echoed_bytes=%d sha256=%s equal=true elapsed_ms=%d phase=%s\n", target, len(payload), len(echoed), hex.EncodeToString(sum[:]), time.Since(began).Milliseconds(), phase)
 	return nil
 }
 
@@ -165,8 +219,47 @@ func runUDP(c *relay.Client, target string, size, count int) error {
 		}
 		digest.Write(got)
 	}
-	fmt.Printf("RESULT mode=udp target=%s datagrams=%d payload_bytes=%d sha256=%s equal=true elapsed_ms=%d\n", target, count, size, hex.EncodeToString(digest.Sum(nil)), time.Since(began).Milliseconds())
-	fmt.Println("INTEROP PASS (upstream relay.Client OpenUDP <-> streams target <-> UDP echo)")
+	fmt.Printf("RESULT mode=udp target=%s datagrams=%d payload_bytes=%d sha256=%s equal=true elapsed_ms=%d phase=initial\n", target, count, size, hex.EncodeToString(digest.Sum(nil)), time.Since(began).Milliseconds())
+	return nil
+}
+
+func reportPaths(c *relay.Client, want int) error {
+	deadline := time.Now().Add(10 * time.Second)
+	var stats []link.PathStat
+	for {
+		stats = c.Paths()
+		active := 0
+		for _, st := range stats {
+			if st.Active {
+				active++
+			}
+		}
+		if len(stats) == want && active > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	active, activeSent, ids := 0, uint64(0), ""
+	for _, st := range stats {
+		if st.Active {
+			active++
+			activeSent += st.Sent
+			if ids != "" {
+				ids += ","
+			}
+			ids += fmt.Sprint(st.ID)
+		}
+	}
+	fmt.Printf("PATHS total=%d active=%d active_ids=%s active_sent=%d\n", len(stats), active, ids, activeSent)
+	if len(stats) != want {
+		return fmt.Errorf("paths: upstream client sees %d open paths, want %d", len(stats), want)
+	}
+	if active == 0 || activeSent == 0 {
+		return errors.New("paths: upstream client reports no active path carrying traffic")
+	}
 	return nil
 }
 '''
