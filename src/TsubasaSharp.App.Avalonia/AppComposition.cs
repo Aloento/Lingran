@@ -199,6 +199,8 @@ public sealed class AppComposition : IDisposable
         IDisposable passwordProviderRegistration = TsubasaVpnAndroidHost.RegisterPasswordProvider(
             (profileId, profile) => passwords.ResolveFor(profileId, profile));
         return new AppComposition(shell, preferences, session, proxyService, passwordProviderRegistration);
+#elif IOS
+        return new AppComposition(shell, preferences, session, proxyService);
 #else
         return new AppComposition(shell, preferences, session, proxyService, (AvaloniaServerWorkspaceService)serverWorkspace!);
 #endif

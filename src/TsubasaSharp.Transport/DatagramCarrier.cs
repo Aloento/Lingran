@@ -74,7 +74,7 @@ public interface ISynchronousDatagramCarrier
 /// Optional capability for a carrier that can prepare the exact outbound datagram for a STREAM wire
 /// (including its wire framing / obfuscation / look wrapper) before the shared STREAM rate shaper
 /// queues it. The transport charges the actual prepared datagram size plus IP and UDP headers and
-/// calls <see cref="TrySendPrepared"/> later, on the shaper worker. Implementations must be thread-safe.
+/// calls <see cref="SendPrepared"/> later, on the shaper worker. Implementations must be thread-safe.
 /// </summary>
 public interface IStreamDatagramCarrier
 {
