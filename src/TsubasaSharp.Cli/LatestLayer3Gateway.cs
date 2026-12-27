@@ -71,7 +71,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private long _unauthorizedSources;
 
     /// <summary>Binds the UDP socket and prepares forwarding; call <see cref="StartAsync"/> to begin serving.</summary>
-    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials)
+    /// <param name="congestionControl">Enable opt-in per-session latest-transport congestion control and pacing.</param>
+    public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials, bool congestionControl = false)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(credentials);
@@ -82,6 +83,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
         CarrierSelectionMode carrierMode = config.CarrierMode;
         TransportOptions transportOptions = config.ToTransportOptions();
+        if (congestionControl) transportOptions = transportOptions with { CongestionControlEnabled = true };
         _server = new UdpTransportServer(transportOptions, credentials.Keyring);
         RelayUdpFront? udpFront = null;
         RelayTransportHost? streams = null;
@@ -137,6 +139,10 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     public Task<Exception> RuntimeFailure => _runtimeFailure.Task;
     public int ActiveSessionCount => _server.ActiveSessionCount;
     public IReadOnlyList<ServerSessionInfo> Sessions => _server.Sessions;
+    /// <summary>Whether congestion control and pacing are active on this established session.</summary>
+    internal bool IsCongestionControlEnabled(uint sessionId) => _server.IsCongestionControlEnabled(sessionId);
+    /// <summary>Returns the session's per-path estimator snapshot; valid only for a congestion-enabled session.</summary>
+    internal TransportCongestionStatistics GetCongestionStatistics(uint sessionId) => _server.GetCongestionStatistics(sessionId);
 
     /// <summary>Replaces the transport keyring in place and returns how many sessions were closed.</summary>
     internal int UpdatePeerKeyring(TransportPeerKeyring keyring) => _server.UpdatePeerKeyring(keyring);

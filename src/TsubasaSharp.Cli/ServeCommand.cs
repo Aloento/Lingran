@@ -4,7 +4,9 @@ using TsubasaSharp.Telemetry.Management;
 
 namespace TsubasaSharp.Cli;
 
-internal sealed record ServeOptions(string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null);
+internal sealed record ServeOptions(
+    string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
+    bool CongestionControl = false);
 
 /// <summary>
 /// Runs the latest unified server from a strict v4 config over UDP, unreliable fake-TCP, or both. One
@@ -42,7 +44,7 @@ internal static class ServeCommand
             try
             {
                 // Constructing the gateway binds the UDP socket and prepares the forwarder.
-                gateway = new LatestLayer3Gateway(config.ListenEndpoint, config, credentials);
+                gateway = CreateGateway(options, config, credentials);
             }
             catch (Exception ex)
             {
@@ -187,6 +189,15 @@ internal static class ServeCommand
         }
     }
 
+    /// <summary>Builds the production gateway with the serve invocation's opt-in transport options.</summary>
+    internal static LatestLayer3Gateway CreateGateway(ServeOptions options, ServerConfigFile config, ServerCredentialSet credentials)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(credentials);
+        return new LatestLayer3Gateway(config.ListenEndpoint, config, credentials, options.CongestionControl);
+    }
+
     private static async Task DisposeControlBestEffortAsync(ManagementHost? host, ServeObservability? observability)
     {
         if (host is not null)
@@ -219,6 +230,7 @@ internal static class ServeCommand
         string? stateFile = null;
         bool windowsService = false;
         string? controlAddress = null;
+        bool? congestionControl = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -252,6 +264,16 @@ internal static class ServeCommand
                     controlAddress = TakeValue();
                     if (string.IsNullOrWhiteSpace(controlAddress)) throw new CommandLineException("--control requires a non-empty ADDRESS");
                     break;
+                case "--cc":
+                    if (congestionControl is not null) throw new CommandLineException("--cc may be specified only once");
+                    string ccText = TakeValue().ToLowerInvariant();
+                    congestionControl = ccText switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => throw new CommandLineException($"--cc: expected on or off, got '{ccText}'"),
+                    };
+                    break;
                 default:
                     throw new CommandLineException(option.StartsWith('-', StringComparison.Ordinal)
                         ? "unknown option for serve"
@@ -260,12 +282,12 @@ internal static class ServeCommand
         }
 
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
-        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress);
+        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress, congestionControl == true);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
         writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
@@ -300,6 +322,10 @@ internal static class ServeCommand
         writer.WriteLine("datagrams addressed to another declared client directly through the transport.");
         writer.WriteLine("allowedNetworks bounds forwarded destinations. localAddresses owns gateway ICMP echo; dnsUpstream");
         writer.WriteLine("specifies 1..8 unicast resolver addresses for the local DNS sink.");
+        writer.WriteLine("--cc on enables the experimental upstream-style per-path congestion controller and pacer for each");
+        writer.WriteLine("client session, using delivery-rate, RTT, queue-delay and loss reports with bounded queues.");
+        writer.WriteLine("It is off by default and should be enabled on clients too. This invocation override updates the");
+        writer.WriteLine("transport started by serve; it is not a field in the strict v4 config and requires a restart.");
         writer.WriteLine("");
         writer.WriteLine("The console command needs no administrator privileges. --windows-service runs the same gateway under");
         writer.WriteLine("the Windows Service Control Manager and must be launched by the SCM (installed by the server installer).");

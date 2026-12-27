@@ -46,7 +46,8 @@ internal sealed record TunCliOptions(
     TimeSpan? ReportInterval = null,
     bool? ObfsEnabled = null,
     ObfsPrefix? ObfsStyle = null,
-    string? LookName = null);
+    string? LookName = null,
+    bool? CongestionControl = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed class TunPreparedOptions : IDisposable
@@ -89,7 +90,7 @@ internal static class TunCommand
         writer.WriteLine("           [--transport udp|faketcp|auto] [--paths N] [--fec-repairs N] [--fec-generation N]");
         writer.WriteLine("           [--fec-flush-ms N] [--harq on|off] [--reorder on|off] [--reorder-hold-ms N]");
         writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
-        writer.WriteLine("           [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]");
+        writer.WriteLine("           [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]");
         writer.WriteLine("");
         writer.WriteLine("Opens a real OS TUN adapter and pumps complete raw IPv4/IPv6 packets (TCP, UDP, ICMP) over");
         writer.WriteLine("the latest authenticated raw-IP transport over UDP or the unreliable fake-TCP DatagramTcp carrier.");
@@ -123,6 +124,10 @@ internal static class TunCommand
         writer.WriteLine("--keepalive-ms, --connect-timeout-ms and --idle-timeout-ms tune session liveness. A hop limit");
         writer.WriteLine("is not a current TransportOptions setting and --hop-limit is rejected. All values are validated");
         writer.WriteLine("before a TUN device or OS route is opened.");
+        writer.WriteLine("--cc on enables the experimental upstream-style per-path congestion controller and pacer");
+        writer.WriteLine("using delivery-rate, RTT, queue-delay and loss reports with bounded send queues. It is off");
+        writer.WriteLine("by default and should be enabled on both peers. STREAM traffic bypasses the app pacer but");
+        writer.WriteLine("still counts as carrying traffic.");
         writer.WriteLine("");
         writer.WriteLine("--address sets the unicast IPv4 tunnel identity (default 10.111.222.1, /30).");
         writer.WriteLine("--ipv6-address (or the accepted alias --l3-ipv6-address) sets the unicast IPv6 identity (default");
@@ -643,6 +648,7 @@ internal static class TunCommand
                 SessionIdleTimeout = TimeSpan.FromMilliseconds(idleTimeoutMs),
                 InnerMtu = parsed.Mtu,
                 IPv6Enabled = parsed.Ipv6Policy != TunnelIpv6Policy.Off,
+                CongestionControlEnabled = parsed.CongestionControl == true,
             };
             var deviceOptions = new TunDeviceOptions { WintunDllPath = parsed.WintunDllPath };
             var hostOptions = new RawIpTunnelHostOptions
@@ -769,6 +775,7 @@ internal static class TunCommand
         bool? obfsEnabled = null;
         ObfsPrefix? obfsStyle = null;
         string? lookName = null;
+        bool? congestionControl = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -838,6 +845,9 @@ internal static class TunCommand
                     break;
                 case "--reorder":
                     reorder = ParseToggle(TakeValue(), name);
+                    break;
+                case "--cc":
+                    congestionControl = ParseToggle(TakeValue(), name);
                     break;
                 case "--reorder-hold-ms":
                     reorderHoldMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
@@ -971,7 +981,8 @@ internal static class TunCommand
         return new TunCliOptions(profilePath, password, interfaceName, mtu, journalPath, wintunDll, linuxDnsBackend,
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
             fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
-            connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName);
+            connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName,
+            congestionControl);
     }
 
     /// <summary>

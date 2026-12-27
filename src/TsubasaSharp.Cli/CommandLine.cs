@@ -38,7 +38,7 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp http --listen HOST:PORT --server HOST:PORT --password PW [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
-        writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--obfs-prefix STYLE] [--look-name NAME] [--paths N] [--ipv6 [auto|off|require]]");
+        writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--cc on|off] [--obfs-prefix STYLE] [--look-name NAME] [--paths N] [--ipv6 [auto|off|require]]");
         writer.WriteLine("      [--interface NAME] [--mtu N] [--journal PATH] [--wintun-dll PATH] [--address IP] [--ipv6-address IP]");
         writer.WriteLine("      [--linux-dns-backend resolvectl|resolvconf] [--control] [--stop-on-stdin-eof] [--run-seconds N]");
         writer.WriteLine("  tsubasa-sharp version [--json]");
@@ -48,7 +48,7 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp profile <list|show|use|delete|import|export|create> [options]");
         writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME] [--transport udp|faketcp|auto] [--streams on|off]");
         writer.WriteLine("      [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
-        writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]");
+        writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--cc on|off]");
         writer.WriteLine("  tsubasa-sharp share inspect (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share export  (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal] [--json] [--force]   (SECRET OUTPUT)");
@@ -71,6 +71,7 @@ internal static class CommandLine
         writer.WriteLine("text mode prints the secret share URI and terminal QR; --uri-file/--qr-png write secret files; JSON is always secret-free (shareUri=null, containsSecret=false);");
         writer.WriteLine("setup server performs no service install/start, and Windows services use 'serve --windows-service --config PATH';");
         writer.WriteLine("serve runs that unified server (raw-IP gateway plus upstream streams when configured) over the configured latest Transport carrier and maintains a service state file consumed by status;");
+        writer.WriteLine("tun and serve accept --cc on|off: the experimental upstream-style per-path congestion controller and pacer is off by default and should be enabled on both peers; serve scopes pacing to each session.");
         writer.WriteLine("tun captures raw IPv4/IPv6 packets through the OS TUN adapter and transports them through the latest UDP or fake-TCP Transport carriers; --ipv6 auto activates IPv6 only after a gateway ICMPv6 reachability probe succeeds;");
         writer.WriteLine("share inspect/export validates a share URI or file and prints only a secret-free description; share qr emits secret QR/PNG intentionally (never in JSON).");
         writer.WriteLine("profile manages saved client profiles in the shared GUI catalog; passwords remain environment-variable references. profile create uses the same recommended/upstream-compatible presets; run 'tsubasa-sharp profile --help' for commands, JSON schemas, and exit codes.");
