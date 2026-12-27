@@ -1,0 +1,52 @@
+name: v1 privacy gate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "v1/**"
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scanner unit tests
+        run: python -m unittest discover -s scripts/v1/tests -p "test_*.py" -v
+      - name: Tracked tree privacy scan
+        run: python scripts/v1/privacy-scan.py --tracked
+      - name: Changed lines and metadata (pull request)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          python scripts/v1/privacy-scan.py --diff "origin/$BASE_REF...HEAD"
+      - name: Changed lines and metadata (push)
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            python scripts/v1/privacy-scan.py --diff "$BEFORE..$AFTER"
+          else
+            python scripts/v1/privacy-scan.py --commits "$AFTER"
+          fi
+      - name: Commit metadata (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        run: python scripts/v1/privacy-scan.py --commits HEAD

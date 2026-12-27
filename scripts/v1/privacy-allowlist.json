@@ -1,0 +1,520 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "rule": "ip.private",
+      "cidr": "10.9.0.0/16",
+      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.250.0.0/16",
+      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.251.0.0/16",
+      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.252.0.0/16",
+      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.253.0.0/16",
+      "reason": "Synthetic RFC 1918 fixtures used by unit tests, bench netns harness, interop scripts or docs examples; not deployed hosts"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.111.222.0/23",
+      "reason": "Documented product setup defaults and synthetic per-node example ranges in docs, source and tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.0.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.1.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.2.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.10.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.20.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.30.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.40.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.44.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.50.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.77.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.99.0.0/16",
+      "reason": "RFC 1918 test and documentation fixture range used by transport, VPN planner, keyring and bench tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.4.5.6/32",
+      "reason": "Single synthetic RFC 1918 test fixture address"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "10.8.0.2/32",
+      "reason": "Single synthetic RFC 1918 test fixture address"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "172.16.0.0/16",
+      "reason": "RFC 1918 test fixture range in interop tests, scanner range constants and network docs"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "192.168.0.0/24",
+      "reason": "RFC 1918 LAN example and test fixture range used in docs, Mesh CLI examples and unit tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "192.168.1.0/24",
+      "reason": "RFC 1918 LAN example and test fixture range used in docs, Mesh CLI examples and unit tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "fd00::/16",
+      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "fd09::/16",
+      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "fd99::/16",
+      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+    },
+    {
+      "rule": "ip.private",
+      "cidr": "fd74:7375:6261::/48",
+      "reason": "Synthetic IPv6 unique-local fixture range used by docs, VPN setup defaults or unit tests"
+    },
+    {
+      "rule": "ip.private",
+      "value": "fc00::/7",
+      "reason": "Standard IPv6 unique-local prefix constant used by classifier code and route planning tests"
+    },
+    {
+      "rule": "ip.private",
+      "value": "fc00::",
+      "reason": "Bare IPv6 unique-local base address used with the standard route prefix constant in tunnel host code and tests"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.0.0/16",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.0.1",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.1.1",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.10.20",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.169.0/24",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.169.1",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "169.254.255.254",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::/10",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::/64",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::1",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::2",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::1234",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::abcd",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "fe80::1234:5678:9abc:def0",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.linklocal",
+      "value": "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+      "reason": "Link-local test fixture, route-planner boundary constant or standard classification example; not a deployed identifier"
+    },
+    {
+      "rule": "ip.public",
+      "value": "1.0.0.0",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "128.0.0.0",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "128.0.0.0/1",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "2000::",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "2000::/3",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "2000::/4",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "3000::",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "3000::/4",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "2001:db9::1",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.public",
+      "value": "203.0.114.1",
+      "reason": "Public address-range boundary constant or synthetic classification fixture in tunnel host or protocol unit tests"
+    },
+    {
+      "rule": "ip.cgnat",
+      "value": "100.64.0.0/10",
+      "reason": "Standard shared address space range constant referenced by the scanner classifier"
+    },
+    {
+      "rule": "ip.mesh",
+      "value": "100.96.0.0/12",
+      "reason": "Standard overlay range constant referenced by the scanner classifier"
+    },
+    {
+      "rule": "ip.mesh",
+      "value": "fd7a:115c:a1e0::/48",
+      "reason": "Standard overlay IPv6 range constant referenced by the scanner classifier"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "google.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "www.google.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "googleapis.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "gstatic.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "youtube.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "www.youtube.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "ytimg.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "cloudflare.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.fqdn",
+      "value": "notgoogle.com",
+      "reason": "Public hostname used only as a TLS look, relay or handshake reference fixture in source and tests"
+    },
+    {
+      "rule": "domain.internal",
+      "value": "service.internal",
+      "reason": "Synthetic SOCKS5 test hostname that is never deployed or resolved"
+    },
+    {
+      "rule": "email.address",
+      "value": "eay@cryptsoft.com",
+      "reason": "Public copyright notice contact in the bundled AWS-LC license text"
+    },
+    {
+      "rule": "email.address",
+      "value": "smueller@chronox.de",
+      "reason": "Public copyright notice contact in the bundled AWS-LC license text"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "src/TsubasaSharp.Presentation/Localization/LocKeys.g.cs",
+      "reason": "Generated localization key catalog: literal values are resource keys, never credentials"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "scripts/release/selftest.py",
+      "reason": "Release self-test harness: hard-coded values are synthetic placeholder passwords used only as fixtures"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Crypto.Tests/Vectors/*.json",
+      "reason": "Synthetic known-answer test vectors for crypto primitives; never used outside tests"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/Vectors/*.json",
+      "reason": "Synthetic known-answer test vectors for the protocol; never used outside tests"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientSessionControllerCommandTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientSessionControllerE2ETests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientSessionControllerPasswordTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Presentation.Tests/PasswordTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Presentation.Tests/ProfileExportTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Presentation.Tests/ProfilesTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Presentation.Tests/TunCaptureTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/CliCapCarryTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/CliCapHopsTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/LatestCliObservabilityTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/LatestCliTransportExpansionTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/LatestCliUnifiedServerTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/LatestVpnGatewayBridgeTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/ServeControlSurfaceTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Protocol.Tests/V07TopologyTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.SelfUpdate.Tests/SelfUpdateCommandTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Socks5.Tests/Socks5RobustnessTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Socks5.Tests/UdpAssociateTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Telemetry.Tests/ManagementControlSurfaceTests.cs",
+      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientControlAndNavigationTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Protocol.Tests/CliSocks5MixedProxyTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Socks5.Tests/MixedHttpProxyCorrectnessTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Socks5.Tests/MixedHttpProxyErrorTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Socks5.Tests/MixedHttpProxyTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Socks5.Tests/ProxyConnectionTelemetryTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Telemetry.Tests/ManagementControlSurfaceTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "tests/TsubasaSharp.Update.Tests/UpdateWorkflowTests.cs",
+      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
+    },
+    {
+      "rule": "secret.cli-arg",
+      "path": "tests/TsubasaSharp.Telemetry.Tests/ManagementControlSurfaceTests.cs",
+      "reason": "Reviewed synthetic command-line secret fixture used only to test redaction"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "scripts/bench/parity/runner.py",
+      "reason": "Bench harness builds unique synthetic test passwords at runtime from generated tags; no literal credential"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Presentation.Tests/ServerTests.cs",
+      "reason": "Reviewed synthetic shared-password fixture used only by local server/client presentation unit tests"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "tests/TsubasaSharp.Obfs.Tests/Vectors/*.json",
+      "reason": "Synthetic known-answer test vectors for legacy obfs fixtures; never used outside tests"
+    }
+  ]
+}
