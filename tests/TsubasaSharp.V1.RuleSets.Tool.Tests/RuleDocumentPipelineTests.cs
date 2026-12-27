@@ -80,7 +80,7 @@ public sealed class RuleDocumentPipelineTests
         Assert.Equal(1, root.GetProperty("formatVersion").GetInt32());
         Assert.Equal("rule-document-intermediate", root.GetProperty("stage").GetString());
         Assert.Equal("TsubasaSharp.V1.RuleSets.Tool", root.GetProperty("generator").GetProperty("name").GetString());
-        Assert.Equal("0.1.0", root.GetProperty("generator").GetProperty("version").GetString());
+        Assert.Equal("0.2.0", root.GetProperty("generator").GetProperty("version").GetString());
         var sourceInfo = root.GetProperty("source");
         Assert.Equal("v-test", sourceInfo.GetProperty("releaseLabel").GetString());
         Assert.Equal("manifest.json", sourceInfo.GetProperty("manifestPath").GetString());
@@ -224,7 +224,7 @@ public sealed class RuleDocumentPipelineTests
     }
 
     [Fact]
-    public void Build_RejectsHashAndEntryMismatchesBeforeOutputExists()
+    public void Build_RejectsHashMismatchAndRecordsDeclaredEntryDifference()
     {
         using (var temp = new TemporaryDirectory())
         {
@@ -242,9 +242,11 @@ public sealed class RuleDocumentPipelineTests
             var source = temp.Combine("source");
             var output = temp.Combine("output");
             TestBundleFixture.CreateSource(source, oneEntries: 4);
-            var exception = Assert.Throws<RuleFormatException>(() => RuleDocumentPipeline.Build(source, "release-bad-count"));
-            Assert.Contains("entry count mismatch for set-one", exception.Message);
-            Assert.Contains("manifest declares 4, parsed 3", exception.Message);
+            var bundle = RuleDocumentPipeline.Build(source, "release-declared-count-differs");
+            var countDifference = Assert.Single(bundle.Sets, set => set.Id == "set-one");
+            Assert.Equal(4, countDifference.SourceSet.Entries);
+            Assert.Equal(3, countDifference.Statistics.Entries);
+            Assert.Equal(3, bundle.SourceManifest.Sets[1].Entries);
             Assert.False(Directory.Exists(output));
         }
     }

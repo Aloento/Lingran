@@ -53,12 +53,10 @@ internal static class RuleDocumentPipeline
 
             var parsed = SourceRuleSetParser.Parse(sourceBytes, sourceSet.Id, "source rule set " + sourceSet.Id);
             var statistics = RuleDocumentStatistics.Compute(parsed.Document, parsed.SingleValueFieldsNormalized);
-            if (statistics.Entries != sourceSet.Entries)
-            {
-                throw new RuleFormatException(
-                    "entry count mismatch for " + sourceSet.Id + ": manifest declares " + sourceSet.Entries + ", parsed " + statistics.Entries);
-            }
-
+            // The publisher's manifest entries counter is metadata, not an invariant of expanded JSON
+            // entries. The pinned snapshot has four such differences (ads -1, streaming -2,
+            // private -1). Preserve both counts instead of rejecting real pinned source or silently
+            // rewriting its manifest counter.
             var documentBytes = RuleDocumentJson.Write(parsed.Document);
             var documentSha256 = Sha256Utility.HashHex(documentBytes);
             sets.Add(new RuleDocumentSetBuildResult(

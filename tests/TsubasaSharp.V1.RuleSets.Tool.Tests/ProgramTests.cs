@@ -17,7 +17,7 @@ public sealed class ProgramTests
 
         var version = Invoke(["--version"]);
         Assert.Equal(0, version.ExitCode);
-        Assert.Equal("TsubasaSharp.V1.RuleSets.Tool 0.1.0", version.Output.Trim());
+        Assert.Equal("TsubasaSharp.V1.RuleSets.Tool 0.2.0", version.Output.Trim());
         Assert.Equal(string.Empty, version.Error);
     }
 

@@ -1,8 +1,13 @@
 # TsubasaSharp.V1.RuleSets.Tool
 
-An independent, deterministic, network-free converter from a pinned source JSON rule-set bundle to the self-owned `RuleDocument` intermediate model. The tool performs no rule evaluation and contains no third-party rule parser, encoder, CLI, SDK, or library.
+An independent, deterministic, network-free build tool for rule-set data. It has no third-party rule parser, encoder, CLI, SDK, or library dependency and never executes rule-set code or an external binary.
 
-> Stage 1 only. This tool does **not** produce or read SRS v5 binaries, generate built-in client assets, build a canonical feed, or update feeds. It writes only the JSON intermediate representation described below. No client behavior should consume its output as a rule-set binary.
+The tool has two stages:
+
+1. `document` validates a pinned JSON source bundle and produces a self-owned `RuleDocument` intermediate model.
+2. `build-v5` converts that intermediate model in memory into a self-owned canonical SRS v5 data bundle for the fixed release snapshot: 16 `.srs` files, the original legal attribution files, and a reproducible manifest.
+
+This produces **pure data assets**, not a built-in client asset, signing key, update service, or evaluation engine. A client build must not depend on this tool or on the source JSON. Consumers must load only SRS v5 through the self-owned client codec, never the intermediate JSON, source JSON, or older `.srs` files.
 
 ## Build and test
 
@@ -13,51 +18,53 @@ dotnet build src/TsubasaSharp.V1.RuleSets.Tool/TsubasaSharp.V1.RuleSets.Tool.csp
 dotnet test tests/TsubasaSharp.V1.RuleSets.Tool.Tests/TsubasaSharp.V1.RuleSets.Tool.Tests.csproj
 ```
 
-The test project uses only local, synthetic fixtures or temporary directories; it never contacts the network. The tool has no package dependencies.
+The tool and test project use no third-party runtime or test-time rule engine dependencies. Tests use local synthetic inputs, embedded canonical vectors, or temporary directories; they never contact the network. Production code never opens a URL or launches a process.
 
-## Command
+## Commands
 
 ```text
 TsubasaSharp.V1.RuleSets.Tool document --source <dir> --output <dir> --release <label>
+TsubasaSharp.V1.RuleSets.Tool build-v5 --source <dir> --output <dir>
 ```
 
-- `--source`: directory containing the source `manifest.json` and one `<set-id>.json` file per set.
-- `--output`: destination directory for `documents/<set-id>.json` and the generated `manifest.json`.
-- `--release`: non-empty release label of at most 128 characters with no whitespace or control characters. It is recorded verbatim in the generated manifest.
-- `--help` prints usage; `--version` prints the tool name and version. Long options also accept the `--option=value` spelling.
+Both commands accept long options in either `--option value` or `--option=value` form. `--help` prints usage; `--version` prints the tool name and version. Exit codes are `0` for success, `1` for source validation or I/O failure, and `2` for invalid command usage. A successful run prints counts and the generated manifest SHA-256.
 
-Exit codes are `0` for success, `1` for source validation or I/O failure, and `2` for invalid command usage. The summary printed on success includes counts and the generated manifest SHA-256.
+- `document` writes its intermediate bundle to `--output`. `--release` is a non-empty label of at most 128 characters with no whitespace or control characters, recorded verbatim in the generated manifest.
+- `build-v5` accepts only `--source` and `--output`. The release, rules and attribution hashes are compiled-in constants; there is no release selector, arbitrary URL, archive extraction, network mode, or signing option.
 
 ## Accepted source profile
 
-The converter is deliberately narrower than any general-purpose JSON parser. It accepts the pinned source bundle layout and only the single-condition source JSON formats needed for that bundle.
+The converter is deliberately narrower than a general-purpose JSON parser. It accepts the fixed source bundle layout and only the five single-rule condition keys present in that snapshot.
 
 Source bundle:
 
-- `manifest.json` is a UTF-8 JSON object with exactly `version`, `generatedAt`, `formats`, and `sets`. Unknown properties and duplicate JSON property names are rejected. `version` must be `1`; `generatedAt` must be a timestamp string; `formats` must be a non-empty array of unique strings that includes `json`.
-- Every set has exactly `id`, `displayName`, `entries`, `sources`, and `files`. `id` is a lowercase ASCII identifier using letters, digits, and internal hyphens (at most 64 characters) and must be unique. `entries` and `sources` are non-negative integers; `displayName` is a non-blank string.
-- Each `files` member is an object containing only a lowercase 64-character `sha256` string. Only `files.json.sha256` is used. The converter never opens any non-JSON asset (SRS, MRS, YAML, list, or otherwise) and never verifies non-JSON hashes against files.
-- For each set the converter opens `<id>.json`, computes its SHA-256 from the exact bytes, and requires equality with `files.json.sha256`. The parsed rule entries must also equal the set `entries` count.
+- `manifest.json` is a UTF-8 JSON object with exactly `version`, `generatedAt`, `formats`, and `sets`. Unknown properties and duplicate property names are rejected. `version` is `1`; `generatedAt` is a timestamp string; `formats` is a non-empty array of unique strings including `json`.
+- Each set has exactly `id`, `displayName`, `entries`, `sources`, and `files`. `id` is a lowercase ASCII identifier using letters, digits, and internal hyphens (at most 64 characters) and is unique. `entries` and `sources` are non-negative integers; `displayName` is a non-blank string.
+- Every `files` member is an object containing only a lowercase 64-character `sha256` string. Only `files.json.sha256` selects an input. The converter never opens or validates a non-JSON asset, including any older SRS, MRS, YAML, or list asset. A file merely present in the source directory is not an input.
+- For each set, `<id>.json` is opened, its SHA-256 is computed from its exact bytes, and it must equal `files.json.sha256`.
+- The source manifest's `entries` value and the parsed count are distinct observations. The former is copied as `manifestEntries`, while `entries` is computed from expanded source values. They are not assumed equal: in the fixed snapshot the declared total is 320131 and the expanded total is 320135, with differences of 1, 2, and 1 entries in `airlane-ads`, `airlane-streaming`, and `airlane-private` respectively. Neither number is silently rewritten into the other.
 
 Source JSON:
 
-- The top level is an object with exactly `version` (integer `1` or `3` only) and `rules` (non-empty array), with no duplicate property names. Other versions are rejected rather than guessed at.
+- The top level is an object with exactly `version` (integer `1` or `3` only) and `rules` (non-empty array), with no duplicate property names. Other versions are rejected.
 - Each rule is a non-empty object whose properties are condition groups. Only `domain`, `domain_suffix`, `domain_keyword`, `domain_regex`, and `ip_cidr` are recognized. Any other property, including logical, action, modifier, or future condition keys, is rejected.
-- Each condition value is either a JSON string or a non-empty array of JSON strings. A single string is normalized to a one-element array and counted in `singleValueFieldsNormalized`. Arrays must not contain empty or whitespace-only strings.
-- Empty rule arrays, empty condition arrays, non-string values, and NUL in values are rejected. Values are never trimmed, case-folded, deduplicated, normalized, or regex-compiled. Source value order is preserved, including duplicates. For the pinned data, domain patterns are kept exactly as written.
-- `ip_cidr` values must be valid dotted-quad IPv4 or IPv6 CIDR text with an explicit `/prefix` (0–32 for IPv4, 0–128 for IPv6). The exact spelling is retained; no address canonicalization is performed.
+- Each condition value is either a JSON string or a non-empty array of JSON strings. A single string becomes a one-element array and is counted in `singleValueFieldsNormalized`.
+- Empty rule and condition arrays, empty or whitespace-only strings, non-string values, and NUL in values are rejected. The intermediate model never trims, case-folds, deduplicates, normalizes, expands, or compiles source values. Original order, spelling, duplicates, wildcard characters, and regex text are retained.
+- `ip_cidr` values must be dotted-quad IPv4 or IPv6 CIDR text with an explicit `/prefix` (0–32 for IPv4, 0–128 for IPv6). The intermediate model retains their exact spelling. Canonicalization happens only when encoding the binary (see below).
 
 ## RuleDocument semantics
 
-The public model lives in namespace `TsubasaSharp.V1.RuleSets.Documents` and the format discriminator is `tsubasa.rules-document`, format version `1`.
+The public model is in namespace `TsubasaSharp.V1.RuleSets.Documents`; its discriminator is `tsubasa.rules-document`, format version `1`.
 
-- A `RuleDocument` holds an ordered list of rules. The rules are alternatives (logical OR); rule order is preserved.
-- Each rule is `AnyOf`: the condition groups that remain after selecting the five admitted source keys, in canonical kind order `domain`, `domainSuffix`, `domainKeyword`, `domainRegex`, `ipCidr`. These groups are alternatives (logical OR), matching the source default-rule group semantics. There is no implicit AND between groups.
-- Each group carries its raw `values`, which are also alternatives (logical OR), in source order. A group is present only when the source rule supplied that property.
-- The model has no action, target, protocol, port, source-IP, logical, inversion, or other modifier fields. Inputs needing such semantics are out of profile and rejected. The intermediate model records no-match sets as source data only; it has no client routing behavior.
-- The source format version is retained in `sourceFormatVersion`.
+- A `RuleDocument` holds an ordered list of rules, which are alternatives (logical OR).
+- Each rule has `AnyOf`: the condition groups from the admitted source keys in canonical order `domain`, `domainSuffix`, `domainKeyword`, `domainRegex`, `ipCidr`. The groups are alternatives (logical OR), not an implicit AND. There is no action-layer evaluation implication in this data model.
+- Each group carries its raw `values`, alternatives in source order. A group is present only when the source rule supplied that property.
+- The model contains no action, target, routing, protocol, port, source-IP, logical, inversion, or other modifier fields. Inputs requiring them are out of profile and rejected.
+- `sourceFormatVersion` records the input source JSON version.
 
-## Output layout and determinism
+## Stage 1: intermediate output
+
+`document` writes:
 
 ```text
 <output>/
@@ -66,29 +73,62 @@ The public model lives in namespace `TsubasaSharp.V1.RuleSets.Documents` and the
   manifest.json         generated bundle manifest, written last
 ```
 
-Each document is compact UTF-8 JSON with fixed property order, canonical condition-kind order, and one trailing LF. It contains `format`, `formatVersion`, `setId`, `sourceFormatVersion`, and `rules`; each rule contains `anyOf`; each condition contains `kind` and `values`. The strict reader accepts only this canonical shape and validates identifiers, source version, kinds, kind order, non-empty collections, and value syntax.
+Each document is compact UTF-8 JSON with fixed property order, a trailing LF, `format`, `formatVersion`, `setId`, `sourceFormatVersion`, and `rules`; each rule has `anyOf`; each condition has `kind` and `values`. The strict reader accepts only that canonical shape and validates identifiers, version, kinds, kind order, non-empty collections, and value syntax.
 
-The generated manifest is also compact UTF-8 JSON with one trailing LF. Its fixed top-level fields are:
+The stage 1 manifest is also compact UTF-8 JSON with one trailing LF. It has `format: tsubasa.ruleset-document-manifest`, `formatVersion: 1`, `stage: rule-document-intermediate`, generator name/version, release label, source manifest path/hash/version/timestamp, totals, and per-set source and document summaries. Per-set summaries include relative path, SHA-256, length, format version, rules, conditions, expansions, `entriesByKind`, `singleValueFieldsNormalized`, and `distinctEntries`. The source block includes the declared `manifestEntries`. This manifest is not a v5 manifest and must not be published as one.
 
-- `format`: `tsubasa.ruleset-document-manifest`; `formatVersion`: `1`; `stage`: `rule-document-intermediate`.
-- `generator`: tool name and constant tool version.
-- `source`: `releaseLabel`, `manifestPath` (`manifest.json`), `manifestSha256`, `manifestFormatVersion`, and `manifestGeneratedAt` (copied from the source manifest).
-- `totals`: set, rule, condition, entry, and declared-manifest-entry counts; `entriesByKind` for all five kinds; `singleValueFieldsNormalized`; and `distinctEntries`, the number of unique `(kind, value)` pairs across the bundle.
-- `sets`: in source manifest order, each set has `id` and `source` / `document` blocks. Both blocks carry relative path, byte SHA-256, byte length, source/document format version, and counts (`rules`, `conditions`, `entries`, `entriesByKind` for all five kinds, `singleValueFieldsNormalized`, `distinctEntries`). The `source` block also carries the declared `manifestEntries`.
+No timestamp, host name, absolute path, temporary name, random value, or machine-specific ordering is serialized. Input bytes and `--release` determine every document and manifest byte.
 
-No timestamp of the run, host name, absolute path, temporary name, random value, or machine-specific ordering is serialized. The same source bytes and same `--release` label produce byte-identical document and manifest bytes. Counts and hashes are computed from exact UTF-8 bytes. The generated manifest never contains or embeds the source rule data or legal notices.
+## Canonical SRS v5 output
 
-## Output safety
+`build-v5` applies the profile `tsubasa.rules-v5-canonical/1` and writes exactly:
 
-- Validation and conversion finish in memory before the first output write. Any missing file, manifest/JSON schema error, hash mismatch, entry-count mismatch, or unsupported declaration fails with exit code `1` and leaves output untouched.
-- The output directory must neither equal nor overlap the source directory (in either direction). This prevents overwriting source inputs or writing into an ancestor layout that collides with the source tree.
-- Each file is written to a temporary sibling in the destination directory, flushed, and atomically moved into place. All document files are replaced first; the generated `manifest.json` is replaced last.
-- The writer overwrites only the specific generated file names. It does not prune unrelated or stale files in a reused output directory, so use a fresh or dedicated output directory when producing a bundle.
-- No command in this stage deletes source data, reads `.srs` files, invokes another binary, or uses the network.
+```text
+<output>/
+  <set-id>.srs           16 pure-data rule sets (airlane-*), in manifest order
+  LICENSE                original aggregation license, byte-for-byte
+  NOTICE.md              original upstream-source attribution notice, byte-for-byte
+  manifest.json          generated v5 manifest, written last
+```
 
-## Non-goals for this stage
+The generated manifest (`tsubasa.ruleset-v5-manifest`, version `1`, stage `canonical-srs-v5`) binds the generator name/version/profile, the source provider/release URL/label/manifest hash/generated timestamp, the original license/notice/release-metadata hashes and lengths, and the attribution copyright notice. For each set it records the source JSON antecedent (path, SHA-256, bytes, source version, rules, groups, expanded and distinct counts, and declared `manifestEntries`) and the output (path, SHA-256, bytes, format, version, rules, groups, entries). Totals cover all 16 sets. It contains no source rule data, local absolute path, or run timestamp.
 
-- No SRS v5 (or any SRS/other binary) encoder, decoder, reader, or generator.
-- No built-in v5 asset, client integration, canonical feed, signature, or feed updater.
-- No evaluation or routing engine, no third-party executable invocation, and no bundled third-party code.
-- Legal attribution files for upstream data are not bundled in this tool; provenance decisions remain with the pipeline owner.
+### Wire rules
+
+The generated wire matches independently implemented canonical test vectors. The encoder is self-owned and shares no code with any third-party rule engine.
+
+- The output starts with ASCII `SRS` and one version byte `0x05`; the remainder is a complete standard RFC 1950 zlib stream (not raw DEFLATE). Canonical output uses the fixed .NET 11 `ZLibStream` with `CompressionLevel.SmallestSize`. A standard decoder accepts the stream; the exact compressed bytes are reproducible for the pinned bytes and build profile.
+- The decompressed payload begins with a canonical unsigned LEB128 rule count, followed by exactly that many default rules. No bytes may remain after the last rule.
+- Each default rule starts with type byte `0x00`, followed by item tags in strictly ascending order and terminated by `0xFF` with a final zero invert byte. This producer emits no logical rules and applies no inversion.
+
+### Conditions and canonicalization
+
+- `domain` and `domain_suffix` share the succinct domain matcher item (`0x02`). Its entries are ordinary rules of this producer, combined as alternatives with the other condition groups in the rule.
+- Exact domains are lowercase ASCII keys in reverse label order. A suffix without a leading dot is represented by the reversed text plus a `0x0A` terminal marker (suffix match). A suffix beginning with a dot is represented by the reversed text including its dot plus a `0x0D` marker (strict-dot suffix match). The encoder rejects non-lowercase-ASCII domain and suffix values instead of rewriting them.
+- When an exact domain is identical to a dotless suffix in the same rule, its redundant exact terminal is omitted: the suffix-any terminal already includes the apex. This is the only coverage-based deduplication. It does not remove arbitrary subdomains covered by a suffix, does not alter suffixes, and does not remove an exact name merely because a dot-led strict suffix has a related spelling.
+- The trie contains all byte prefixes of all emitted keys, breadth-first with siblings ordered by edge byte. The label bitmap stores, for each node in that order, one zero bit per child followed by a one bit; labels are the child edge bytes in the same order. Leaf bits use the same node indices. Bitmaps are least-significant-bit first within each little-endian `UInt64` value; words are serialized big-endian. Both bitmaps use the exact capacity-derived word count, never trim zero high words, and require zero padding bits.
+- `domain_keyword` (`0x03`) and `domain_regex` (`0x04`) are length-prefixed UTF-8 string lists: a count, then each byte length and its bytes. Keywords must already be lowercase ASCII. Regex values are preserved verbatim, in source order and with duplicates; they are neither compiled nor simplified. Values are not trimmed, reordered, or case-folded.
+- `ip_cidr` (`0x06`) is an IP range set: version byte `0x01`, a big-endian `UInt64` count, then inclusive `from`/`to` byte endpoints preceded by their length varints. Prefixes become masked intervals; host bits do not alter the interval. Intervals are ordered IPv4 first and then IPv6, by ascending start, with overlapping and adjacent intervals merged. IPv4-mapped IPv6 ranges wholly inside `::ffff:0:0/96` with prefix length at least 96 become their IPv4 equivalents; other IPv6 ranges, including NAT64, remain IPv6. Private, reserved, multicast, and other special-purpose addresses are **not filtered**: they remain part of the encoded matching set.
+- `'*'` occurring in a domain or suffix, as present in the pinned input, is retained as an ordinary literal byte in the trie. The producer does not expand it as a glob, convert it to another condition, reject it, or silently drop the entry. Neither the input data nor this tool defines wildcard matching semantics; resolving that separate matching question is required before claiming complete runtime equivalence for those patterns.
+- The encoder requires well-formed `RuleDocument` input: supported format version, non-empty identifier and rules, known condition kinds in canonical ascending order without duplicate groups, and non-empty valid values. It fails closed on unsupported source versions, keys, modifiers, empty values, malformed CIDRs, or malformed canonical documents.
+
+## Provenance and retained legal files
+
+The release and its complete source/attribution hashes are pinned in `V5/V5BuildModels.cs`; changing the upstream snapshot requires a reviewed code change and new vectors, not a command-line override. The release-metadata JSON is read only to verify its compiled-in SHA-256; it does not supply rules or executable content. Only each set's source JSON is converted.
+
+`LICENSE`, `NOTICE.md`, and the copyright notice are retained as legal provenance, not as product endorsement or promotional material. They are copied from verified original bytes into the data bundle. The aggregation license is MIT; the notice identifies upstream data sources and states that upstream terms continue to apply. The pinned archive does **not** contain the full license text of every upstream source named in the notice. Retaining these files is not legal advice and does not establish that all upstream redistribution obligations are satisfied; release packaging needs its own legal review and any additional upstream license texts required by those terms. The tool does not fetch licenses from the network.
+
+## Output safety and reproducibility
+
+- All source validation, conversion, encoding, and manifest construction finish in memory before the first write. Missing files, schema errors, unsupported content, mismatched hashes, unexpected release metadata, or failed invariants fail without writing.
+- Source and output directories must be disjoint (neither equal nor an ancestor/descendant of the other). Existing files are replaced only at the named output paths; unrelated or stale files are not pruned, so use a new or dedicated output directory.
+- Each output is written to a temporary sibling, flushed, and atomically moved into place. SRS assets and legal files precede the manifest; the manifest written last is the completion marker. An I/O interruption can leave partial new files, so require successful command completion and verify the manifest hash before consuming a bundle.
+- The tool writes its own data formats only. It deletes no source data, reads no old `.srs` as input, invokes no third-party binary, downloads nothing, and has no network or evaluation mode.
+
+## Limitations and deliberately absent pieces
+
+- This repository tool produces data bundles only; it does not install or embed them into the client, sign them, publish them, or update existing installations.
+- No canonical v5 update index, hosting channel, automatic update, rollback, or key management is implemented here. Those require a separately owned release channel and follow-up integration.
+- Tests and fixed vectors establish deterministic encoding and source/wire round trips. They do not by themselves establish a claim about every wildcard pattern's intended runtime matching semantics or provide legal clearance for redistribution.
+- The stage 1 `document` command remains available for model inspection. It is not the production input to clients and its manifest is not interchangeable with the v5 manifest.
+- No built-in v5 asset is generated into `src/` or `tests/` by this tool; build outputs and downloaded source data stay outside version control.
