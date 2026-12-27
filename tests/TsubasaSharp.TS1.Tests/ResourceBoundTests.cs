@@ -77,4 +77,33 @@ public sealed class ResourceBoundTests
         Assert.Equal(1L, h.B.GetCounter("unreliable_oversize_drops"));
         Assert.False(b.TryReceiveMessage(out _));
     }
+
+    [Fact]
+    public async Task ProactiveRepairs_AreBoundedWhileCarrierAllowanceIsStalled()
+    {
+        Harness h = new(configure: o => o with { ProactiveRepairSymbolsPerBlock = 1000 });
+        (ReliableBytesFlow a, ReliableBytesFlow b) = await h.OpenReliableBytesAsync();
+        h.CarrierA.Allowance = 0;
+        byte[] payload = new byte[256];
+        Assert.Equal(256, a.Write(payload));
+        await h.A.PumpAsync();
+
+        Assert.InRange(h.A.GetCounter("repairs_generated"), 1L, 8L);
+        Assert.Equal(0L, h.A.GetCounter("repairs_sent"));
+
+        h.CarrierA.Allowance = 100_000;
+        await h.PumpAsync(6);
+        byte[] read = new byte[256];
+        int total = 0;
+        while (total < read.Length)
+        {
+            int got = b.Read(read.AsSpan(total));
+            if (got == 0) { break; }
+            total += got;
+        }
+
+        Assert.Equal(256, total);
+        Assert.Equal(payload, read);
+        Assert.Equal(h.A.GetCounter("repairs_generated"), RawTestHelpers.SentRecords(h.CarrierA, h.Mps).OfType<RepairReliableRecord>().Count());
+    }
 }
