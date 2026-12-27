@@ -325,14 +325,27 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         }
     }
 
-    private async Task SendToSessionAsync(uint sessionId, ReadOnlyMemory<byte> packet)
+    private Task SendToSessionAsync(uint sessionId, ReadOnlyMemory<byte> packet)
     {
-        await _server.SendAsync(sessionId, packet).ConfigureAwait(false);
-        if (packet.Length <= 0) return;
+        Task send = _server.SendAsync(sessionId, packet);
+        if (!send.IsCompletedSuccessfully) return FinishSendToSessionAsync(send, sessionId, packet.Length);
+        AddToClient(sessionId, packet.Length);
+        return Task.CompletedTask;
+    }
+
+    private async Task FinishSendToSessionAsync(Task send, uint sessionId, int bytes)
+    {
+        await send.ConfigureAwait(false);
+        AddToClient(sessionId, bytes);
+    }
+
+    private void AddToClient(uint sessionId, int bytes)
+    {
+        if (bytes <= 0) return;
         lock (_ownershipGate)
         {
             if (_sessionBytes.TryGetValue(sessionId, out SessionByteCounters? counters))
-                counters.ToClient = SaturatingAdd(counters.ToClient, packet.Length);
+                counters.ToClient = SaturatingAdd(counters.ToClient, bytes);
         }
     }
 
@@ -657,13 +670,32 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         public IPAddress? IPv6Address { get; }
         public bool IsAccepting => _isAccepting();
 
-        public async ValueTask<bool> TrySendPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+        public ValueTask<bool> TrySendPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
         {
-            if (!IsAccepting) return false;
-            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsAccepting) return new ValueTask<bool>(false);
+            if (cancellationToken.IsCancellationRequested) return new ValueTask<bool>(Task.FromCanceled<bool>(cancellationToken));
+            Task send;
             try
             {
-                await _send(packet).ConfigureAwait(false);
+                send = _send(packet);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new ValueTask<bool>(Task.FromCanceled<bool>(cancellationToken));
+            }
+            catch (Exception)
+            {
+                return new ValueTask<bool>(false);
+            }
+            if (send.IsCompletedSuccessfully) return new ValueTask<bool>(true);
+            return AwaitSendAsync(send, cancellationToken);
+        }
+
+        private static async ValueTask<bool> AwaitSendAsync(Task send, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await send.ConfigureAwait(false);
                 return true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
