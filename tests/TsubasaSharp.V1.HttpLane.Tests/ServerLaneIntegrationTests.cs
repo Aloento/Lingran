@@ -232,14 +232,16 @@ public sealed class ServerLaneIntegrationTests
         Assert.Equal("first-still-works", Encoding.ASCII.GetString(await firstReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout)));
         first.CompleteSending();
         Assert.Equal(HttpLaneCloseReason.Completed, (await firstClosed.Task.WaitAsync(TestTimeout)).Reason);
-        Assert.Equal(0, server.ActiveLaneCount);
+        // Closed is raised when the lane finishes, just before the request handler's finally block
+        // releases its active-lane slot. Wait for that bookkeeping to settle instead of racing it.
+        await LaneTestSupport.WaitUntilAsync(() => server.ActiveLaneCount == 0, "Completed lane remained active on the server.");
 
         // The completed stream remains on the same pooled H2 connection; the v0 lifetime rule still rejects a new lane.
         HttpLaneRejectedException afterCompletion = await Assert.ThrowsAsync<HttpLaneRejectedException>(async () =>
             await HttpLaneClient.ConnectAsync(Options(), sharedHttpClient).AsTask().WaitAsync(TestTimeout));
         Assert.Equal(StatusCodes.Status429TooManyRequests, afterCompletion.StatusCode);
         Assert.Equal(1, startedCount);
-        Assert.Equal(0, server.ActiveLaneCount);
+        await LaneTestSupport.WaitUntilAsync(() => server.ActiveLaneCount == 0, "Completed lane remained active after the second request was rejected.");
         Assert.False(firstLane.IsOpen);
     }
 }
