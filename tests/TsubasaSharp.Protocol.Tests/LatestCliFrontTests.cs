@@ -136,12 +136,13 @@ public sealed partial class CliServerProductTests
             var arguments = new List<string>
             {
                 "--profile", profilePath, "--transport", "faketcp", "--ipv6", "off", "--look-name", "example.test",
+                "--address", lookV4.ToString(),
             };
-            if (named) arguments.AddRange(["--address", lookV4.ToString()]);
             using TunPreparedOptions prepared = await TunCommand.PrepareAsync(
                 TunCommand.Parse(arguments.ToArray()), timeout.Token,
                 _ => throw new InvalidOperationException("a literal profile endpoint must not be resolved"),
                 name => name == environmentName ? lookPassword : null);
+            Assert.Equal(lookV4, prepared.HostOptions.TunnelAddress);
             await using TunCarrierSession carried = await TunCarrierSession.ConnectAsync(prepared, timeout.Token);
             Assert.Equal("faketcp", carried.Transport);
             Assert.Equal("look-tls", carried.Front);
