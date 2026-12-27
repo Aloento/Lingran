@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Security.Cryptography;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.Protocol;
 
@@ -36,6 +37,8 @@ public sealed class QuicLookServerAnswer
     public QuicLookPathJoin? Path { get; init; }
     /// <summary>Established hybrid material for a new-session answer; null for refusals and path handshakes.</summary>
     public QuicLookNegotiatedSession? NegotiatedSession { get; init; }
+    /// <summary>Index of the pre-shared key that authenticated this flight, or -1 when no configured key did.</summary>
+    public int KeyIndex { get; init; } = -1;
 }
 
 /// <summary>
@@ -71,6 +74,7 @@ public sealed class QuicLookServerFront : IDisposable
         public bool NotOurs { get; set; }
         public byte[][]? ReplyDatagrams { get; set; }
         public uint SessionId { get; set; }
+        public int KeyIndex { get; set; } = -1;
         public HashSet<string> SeenInitialPackets { get; } = [];
     }
 
@@ -79,7 +83,7 @@ public sealed class QuicLookServerFront : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<FlightKey, Flight> _flights = new();
     private readonly Dictionary<string, long> _issuedScids = new(StringComparer.Ordinal);
-    private readonly byte[] _psk;
+    private readonly byte[][] _psks;
     private readonly LookFirstFlightShape _shape;
     private readonly ILookRandom _random;
     private readonly TimeProvider _timeProvider;
@@ -94,18 +98,60 @@ public sealed class QuicLookServerFront : IDisposable
         TimeProvider? timeProvider = null,
         LookFirstFlightShape? flightShape = null,
         Func<uint, bool>? here = null)
+        : this(new byte[][] { psk.ToArray() }, advertisedCapabilities, random, timeProvider, flightShape, here)
     {
-        QuicLookCrypto.RequirePsk(psk);
-        _psk = psk.ToArray();
+    }
+
+    /// <summary>
+    /// Builds one QUIC look front for several named-client pre-shared keys. A
+    /// flight is gathered, counted and replayed once; its ECH init is tried
+    /// against the keyring only after the complete ClientHello is available.
+    /// The selected key index is returned on answered flights.
+    /// </summary>
+    public QuicLookServerFront(
+        IReadOnlyList<byte[]> preSharedKeys,
+        ulong advertisedCapabilities,
+        ILookRandom? random = null,
+        TimeProvider? timeProvider = null,
+        LookFirstFlightShape? flightShape = null,
+        Func<uint, bool>? here = null)
+    {
+        ArgumentNullException.ThrowIfNull(preSharedKeys);
+        if (preSharedKeys.Count == 0) throw new ArgumentException("At least one pre-shared key is required.", nameof(preSharedKeys));
+        _psks = new byte[preSharedKeys.Count][];
+        for (int i = 0; i < _psks.Length; i++)
+        {
+            byte[] psk = preSharedKeys[i];
+            if (psk is null) throw new ArgumentException("A pre-shared key entry cannot be null.", nameof(preSharedKeys));
+            QuicLookCrypto.RequirePsk(psk);
+            _psks[i] = psk.ToArray();
+        }
         _random = random ?? SystemLookRandom.Shared;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _shape = flightShape ?? QuicLookServerShapes.Default;
-        _handshake = new QuicLookServerHandshake(_psk, advertisedCapabilities, _random, here: here);
+        _handshake = new QuicLookServerHandshake(_psks, advertisedCapabilities, _random, here: here);
         _flightBuilder = new LookServerFlightBuilder(_random);
         ValidateShape();
     }
 
     public LookFirstFlightShape Shape => _shape;
+    /// <summary>Number of credentials this front can authenticate.</summary>
+    public int KeyCount => _psks.Length;
+
+    /// <summary>Returns a copy of the credential at a stable keyring index.</summary>
+    public byte[] CopyPreSharedKey(int keyIndex)
+    {
+        if ((uint)keyIndex >= (uint)_psks.Length) throw new ArgumentOutOfRangeException(nameof(keyIndex));
+        return _psks[keyIndex].AsSpan().ToArray();
+    }
+
+    /// <summary>Creates the server-side data shaper for a session answered under the selected key.</summary>
+    public QuicLookDataShaper CreateServerShaper(int keyIndex, bool shortHeaders = true)
+    {
+        byte[] psk = CopyPreSharedKey(keyIndex);
+        try { return new QuicLookDataShaper(psk, client: false, shortHeaders: shortHeaders); }
+        finally { CryptographicOperations.ZeroMemory(psk); }
+    }
     public int ActiveFlights
     {
         get { lock (_gate) return _flights.Count; }
@@ -189,7 +235,7 @@ public sealed class QuicLookServerFront : IDisposable
             }
             if (resend.Count == 0) return new QuicLookServerAnswer { Verdict = QuicLookServerVerdict.Incomplete };
             flight.LastReplyMs = nowMs;
-            return new QuicLookServerAnswer { Verdict = QuicLookServerVerdict.Repeat, Datagrams = resend, SessionId = flight.SessionId };
+            return new QuicLookServerAnswer { Verdict = QuicLookServerVerdict.Repeat, Datagrams = resend, SessionId = flight.SessionId, KeyIndex = flight.KeyIndex };
         }
 
         if (flight.HeldDatagrams.Count >= MaxFlightDatagrams || flight.HeldBytes + datagram.Length > MaxHeldBytes)
@@ -251,8 +297,9 @@ public sealed class QuicLookServerFront : IDisposable
         QuicLookHandshakeReply reply = _handshake.Accept(
             hello.EphemeralClientPublicKey, hello.MlKemEncapsulationKey,
             hello.EchPayload.AsSpan(0, QuicLookCrypto.EchNonceLength), hello.EchPayload.AsSpan(QuicLookCrypto.EchNonceLength),
-            replySealedLength, nowSeconds);
+            replySealedLength, nowSeconds, out int keyIndex);
         if (reply.Sealed.Length == 0) return null;
+        byte[] psk = _psks[keyIndex];
         Session? session = reply.Session;
         bool accepted = session != null;
         if (reply.Path != null && session != null)
@@ -266,17 +313,17 @@ public sealed class QuicLookServerFront : IDisposable
             if (reply.Path is { } path)
             {
                 serverScid = path.Back
-                    ? QuicLookDataShaper.DeriveFlowConnectionId(_psk, hello.EphemeralClientPublicKey, path.SessionId, path.Path)
-                    : QuicLookDataShaper.DeriveConnectionId(_psk, path.SessionId, path.Path);
+                    ? QuicLookDataShaper.DeriveFlowConnectionId(psk, hello.EphemeralClientPublicKey, path.SessionId, path.Path)
+                    : QuicLookDataShaper.DeriveConnectionId(psk, path.SessionId, path.Path);
             }
-            else if (session != null) serverScid = QuicLookDataShaper.DeriveConnectionId(_psk, session.SessionId, 0);
+            else if (session != null) serverScid = QuicLookDataShaper.DeriveConnectionId(psk, session.SessionId, 0);
             else _random.Fill(serverScid);
             byte[] serverRandom = new byte[32];
             _random.Fill(serverRandom);
             byte[] keyShare = QuicLookCrypto.Concat(reply.KemCiphertext, reply.ServerEphemeralPublicKey);
             byte[] serverHello = LookServerHelloBuilder.Build(serverRandom, hello.LegacySessionId, suite, keyShare, ticket: returns);
-            byte[] hp = QuicLookCrypto.DeriveHandshakeProtectionKey(_psk, hello.EphemeralClientPublicKey, reply.ServerEphemeralPublicKey);
-            byte[] tailMask = QuicLookCrypto.DeriveTailMask(_psk, hello.EphemeralClientPublicKey);
+            byte[] hp = QuicLookCrypto.DeriveHandshakeProtectionKey(psk, hello.EphemeralClientPublicKey, reply.ServerEphemeralPublicKey);
+            byte[] tailMask = QuicLookCrypto.DeriveTailMask(psk, hello.EphemeralClientPublicKey);
             byte[] replyBody = new byte[QuicLookCrypto.EchNonceLength + reply.Sealed.Length + QuicLookCrypto.TailLength];
             reply.Nonce.CopyTo(replyBody, 0);
             reply.Sealed.CopyTo(replyBody, QuicLookCrypto.EchNonceLength);
@@ -302,6 +349,7 @@ public sealed class QuicLookServerFront : IDisposable
                 && firstScid.Length == ServerConnectionIdLength)
                 _issuedScids[Convert.ToHexString(firstScid)] = nowMs;
             flight.SessionId = session?.SessionId ?? 0;
+            flight.KeyIndex = keyIndex;
             flight.Answered = true;
             flight.LastReplyMs = nowMs;
             flight.HeldDatagrams.Clear();
@@ -315,6 +363,7 @@ public sealed class QuicLookServerFront : IDisposable
                     Error = reply.Error,
                     ErrorMessage = reply.Message,
                     Path = reply.Path,
+                    KeyIndex = keyIndex,
                 };
             }
             return new QuicLookServerAnswer
@@ -325,6 +374,7 @@ public sealed class QuicLookServerFront : IDisposable
                 NegotiatedSession = session != null ? reply.NegotiatedSession : null,
                 SessionId = session?.SessionId ?? 0,
                 Path = reply.Path,
+                KeyIndex = keyIndex,
             };
         }
         catch

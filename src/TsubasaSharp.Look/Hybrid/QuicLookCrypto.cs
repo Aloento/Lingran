@@ -534,6 +534,8 @@ internal sealed class QuicLookHandshakeReply
     public string? Message { get; init; }
     public QuicLookPathJoin? Path { get; init; }
     public QuicLookNegotiatedSession? NegotiatedSession { get; init; }
+    /// <summary>Index of the pre-shared key that authenticated the init, or -1 when none did.</summary>
+    public int KeyIndex { get; init; } = -1;
 }
 
 /// <summary>
@@ -544,7 +546,7 @@ internal sealed class QuicLookHandshakeReply
 /// </summary>
 internal sealed class QuicLookServerHandshake
 {
-    private readonly byte[] _psk;
+    private readonly byte[][] _psks;
     private readonly ulong _advertisedCapabilities;
     private readonly ILookRandom _random;
     private readonly SecureRandom _secureRandom;
@@ -553,14 +555,29 @@ internal sealed class QuicLookServerHandshake
     private readonly Func<uint, bool>? _here;
 
     public QuicLookServerHandshake(ReadOnlySpan<byte> psk, ulong advertisedCapabilities, ILookRandom? random = null, SecureRandom? secureRandom = null, Func<uint, bool>? here = null)
+        : this([psk.ToArray()], advertisedCapabilities, random, secureRandom, here)
     {
-        QuicLookCrypto.RequirePsk(psk);
-        _psk = psk.ToArray();
+    }
+
+    public QuicLookServerHandshake(IReadOnlyList<byte[]> preSharedKeys, ulong advertisedCapabilities, ILookRandom? random = null, SecureRandom? secureRandom = null, Func<uint, bool>? here = null)
+    {
+        ArgumentNullException.ThrowIfNull(preSharedKeys);
+        if (preSharedKeys.Count == 0) throw new ArgumentException("At least one pre-shared key is required.", nameof(preSharedKeys));
+        _psks = new byte[preSharedKeys.Count][];
+        for (int i = 0; i < _psks.Length; i++)
+        {
+            byte[] psk = preSharedKeys[i];
+            if (psk is null) throw new ArgumentException("A pre-shared key entry cannot be null.", nameof(preSharedKeys));
+            QuicLookCrypto.RequirePsk(psk);
+            _psks[i] = psk.ToArray();
+        }
         _advertisedCapabilities = advertisedCapabilities;
         _random = random ?? SystemLookRandom.Shared;
         _secureRandom = secureRandom ?? new SecureRandom();
         _here = here;
     }
+
+    public int KeyCount => _psks.Length;
 
     public int ReplayCount
     {
@@ -573,24 +590,37 @@ internal sealed class QuicLookServerHandshake
         ReadOnlySpan<byte> initNonce,
         ReadOnlySpan<byte> initSealed,
         int replySealedLength,
-        long nowSeconds)
+        long nowSeconds,
+        out int keyIndex)
     {
+        keyIndex = -1;
         if (clientEphemeralPublicKey.Length != 32 || kemEncapsulationKey.Length != 1184 || initNonce.Length != 12 || initSealed.Length < QuicLookCrypto.MinInitSealedLength)
             return Failure(QuicLookHandshakeError.InvalidHandshake, "Malformed hybrid init.");
         if (replySealedLength < QuicLookCrypto.MinReplySealedLength)
             return Failure(QuicLookHandshakeError.InvalidState, "The reply slot is too small for a hybrid reply.");
 
-        byte[] initKey = QuicLookCrypto.DeriveHandshakeLayerKey(_psk, QuicLookCrypto.Concat("tsubasa-hybrid-v1|init|"u8, clientEphemeralPublicKey));
         byte[] aad = QuicLookCrypto.Concat(clientEphemeralPublicKey, kemEncapsulationKey);
-        if (!QuicLookCrypto.TryOpenAesGcm(initKey, initNonce, initSealed, aad, out byte[] plaintext))
+        byte[]? plaintext = null;
+        for (int i = 0; i < _psks.Length; i++)
+        {
+            byte[] initKey = QuicLookCrypto.DeriveHandshakeLayerKey(_psks[i], QuicLookCrypto.Concat("tsubasa-hybrid-v1|init|"u8, clientEphemeralPublicKey));
+            if (QuicLookCrypto.TryOpenAesGcm(initKey, initNonce, initSealed, aad, out byte[] candidate))
+            {
+                plaintext = candidate;
+                keyIndex = i;
+                break;
+            }
+        }
+        if (plaintext is null)
             return Failure(QuicLookHandshakeError.AuthFailed, "Hybrid init authentication failed.");
+        byte[] psk = _psks[keyIndex];
         if (plaintext.Length < 8)
-            return Failure(QuicLookHandshakeError.AuthFailed, "Hybrid init plaintext is too short.");
+            return Failure(QuicLookHandshakeError.AuthFailed, "Hybrid init plaintext is too short.", keyIndex);
         ulong timestamp = BinaryPrimitives.ReadUInt64BigEndian(plaintext);
         if (!QuicLookCrypto.IsTimestampFresh(timestamp, nowSeconds))
-            return Failure(QuicLookHandshakeError.StaleTimestamp, "Hybrid init timestamp is outside the accepted window.");
+            return Failure(QuicLookHandshakeError.StaleTimestamp, "Hybrid init timestamp is outside the accepted window.", keyIndex);
         if (!QuicLookCrypto.TryParseFields(plaintext.AsSpan(8), out byte[] versions, out ulong peerAdvertisedCapabilities) || versions.Length != 2 || versions[0] > versions[1])
-            return Failure(QuicLookHandshakeError.InvalidHandshake, "Hybrid init carries malformed version or capability fields.");
+            return Failure(QuicLookHandshakeError.InvalidHandshake, "Hybrid init carries malformed version or capability fields.", keyIndex);
         QuicLookPathJoin? path = QuicLookCrypto.TryGetPath(plaintext.AsSpan(8));
         byte peerMin = versions[0];
         byte peerMax = versions[1];
@@ -606,13 +636,13 @@ internal sealed class QuicLookServerHandshake
                 if (nowSeconds - pair.Value > ProtocolConstants.HandshakeReplayLifetimeSeconds) expired.Add(pair.Key);
             foreach (var key in expired) _replay.Remove(key);
             if (_replay.ContainsKey(replayKey))
-                return Failure(QuicLookHandshakeError.Replay, "Client ephemeral key was already used.");
+                return Failure(QuicLookHandshakeError.Replay, "Client ephemeral key was already used.", keyIndex);
             _replay.Add(replayKey, nowSeconds);
         }
 
         byte version = (byte)Math.Min(peerMax, ProtocolV2.Version);
         if (version < peerMin || version < ProtocolV2.MinVersion)
-            return Refusal(clientEphemeralPublicKey, replySealedLength, timestamp);
+            return Refusal(clientEphemeralPublicKey, replySealedLength, timestamp, psk, keyIndex);
 
         byte[] serverEphemeralPrivate = new byte[32];
         byte[] serverEphemeralPublic;
@@ -625,18 +655,18 @@ internal sealed class QuicLookServerHandshake
         }
         catch (CryptoException)
         {
-            return Failure(QuicLookHandshakeError.AuthFailed, "ML-KEM encapsulation failed.");
+            return Failure(QuicLookHandshakeError.AuthFailed, "ML-KEM encapsulation failed.", keyIndex);
         }
         byte[] dh = X25519Agreement.DeriveSharedSecret(serverEphemeralPrivate, clientEphemeralPublicKey);
         if (QuicLookCrypto.AllZero(dh))
-            return Failure(QuicLookHandshakeError.AuthFailed, "X25519 produced an all-zero secret.");
+            return Failure(QuicLookHandshakeError.AuthFailed, "X25519 produced an all-zero secret.", keyIndex);
 
         ulong local = _advertisedCapabilities | ProtocolV2.CapPq;
         ulong peer = peerAdvertisedCapabilities | ProtocolV2.CapPq;
         ulong sharedCaps = local & peer;
-        InitialKeyMaterial baseKeys = SessionKeySchedule.DeriveInitial(_psk, dh, clientEphemeralPublicKey, serverEphemeralPublic, version, sharedCaps);
+        InitialKeyMaterial baseKeys = SessionKeySchedule.DeriveInitial(psk, dh, clientEphemeralPublicKey, serverEphemeralPublic, version, sharedCaps);
         if (baseKeys.Chain == null)
-            return Failure(QuicLookHandshakeError.AuthFailed, "Hybrid key schedule did not produce a chain key.");
+            return Failure(QuicLookHandshakeError.AuthFailed, "Hybrid key schedule did not produce a chain key.", keyIndex);
         UpgradedKeyMaterial upgraded = SessionKeySchedule.DeriveHybridUpgraded(baseKeys.Chain, kemShared, kemEncapsulationKey, kemCiphertext);
         byte[] sidBytes = new byte[4];
         _random.Fill(sidBytes);
@@ -652,11 +682,25 @@ internal sealed class QuicLookServerHandshake
             baseKeys.ClientToServer.ToArray(), baseKeys.ServerToClient.ToArray(),
             upgraded.ClientToServer.ToArray(), upgraded.ServerToClient.ToArray());
 
-        QuicLookHandshakeReply reply = BuildSealedReply(clientEphemeralPublicKey, serverEphemeralPublic, kemCiphertext, replySealedLength, timestamp, sid, [version], session, path, negotiated);
+        QuicLookHandshakeReply reply = BuildSealedReply(psk, clientEphemeralPublicKey, serverEphemeralPublic, kemCiphertext, replySealedLength, timestamp, sid, [version], session, path, negotiated);
+        reply = new QuicLookHandshakeReply
+        {
+            ServerEphemeralPublicKey = reply.ServerEphemeralPublicKey,
+            KemCiphertext = reply.KemCiphertext,
+            Nonce = reply.Nonce,
+            Sealed = reply.Sealed,
+            Session = reply.Session,
+            SessionId = reply.SessionId,
+            Error = reply.Error,
+            Message = reply.Message,
+            Path = reply.Path,
+            NegotiatedSession = reply.NegotiatedSession,
+            KeyIndex = keyIndex,
+        };
         return reply;
     }
 
-    private QuicLookHandshakeReply Refusal(ReadOnlySpan<byte> clientEphemeralPublic, int replySealedLength, ulong timestamp)
+    private QuicLookHandshakeReply Refusal(ReadOnlySpan<byte> clientEphemeralPublic, int replySealedLength, ulong timestamp, byte[] psk, int keyIndex)
     {
         byte[] ephPrivate = new byte[32];
         byte[] ephPublic;
@@ -664,7 +708,7 @@ internal sealed class QuicLookServerHandshake
         _ = ephPrivate;
         byte[] randomCiphertext = new byte[ProtocolV2.MlKem768CiphertextSize];
         _random.Fill(randomCiphertext);
-        QuicLookHandshakeReply reply = BuildSealedReply(clientEphemeralPublic, ephPublic, randomCiphertext, replySealedLength, timestamp, 0, [ProtocolV2.MinVersion, ProtocolV2.Version], null);
+        QuicLookHandshakeReply reply = BuildSealedReply(psk, clientEphemeralPublic, ephPublic, randomCiphertext, replySealedLength, timestamp, 0, [ProtocolV2.MinVersion, ProtocolV2.Version], null);
         return new QuicLookHandshakeReply
         {
             ServerEphemeralPublicKey = reply.ServerEphemeralPublicKey,
@@ -675,10 +719,12 @@ internal sealed class QuicLookServerHandshake
             SessionId = 0,
             Error = QuicLookHandshakeError.NoCommonVersion,
             Message = "The offered protocol version is not supported.",
+            KeyIndex = keyIndex,
         };
     }
 
     private QuicLookHandshakeReply BuildSealedReply(
+        byte[] psk,
         ReadOnlySpan<byte> clientEphemeralPublic,
         ReadOnlySpan<byte> serverEphemeralPublic,
         ReadOnlySpan<byte> kemCiphertext,
@@ -710,7 +756,7 @@ internal sealed class QuicLookServerHandshake
         byte[] nonce = new byte[12];
         _random.Fill(nonce);
         byte[] replyKey = QuicLookCrypto.DeriveHandshakeLayerKey(
-            _psk, QuicLookCrypto.Concat("tsubasa-hybrid-v1|reply|"u8, clientEphemeralPublic, serverEphemeralPublic));
+            psk, QuicLookCrypto.Concat("tsubasa-hybrid-v1|reply|"u8, clientEphemeralPublic, serverEphemeralPublic));
         byte[] sealedMessage = QuicLookCrypto.SealAesGcm(replyKey, nonce, plaintext, QuicLookCrypto.Concat(serverEphemeralPublic, kemCiphertext));
         return new QuicLookHandshakeReply
         {
@@ -727,7 +773,7 @@ internal sealed class QuicLookServerHandshake
         };
     }
 
-    private static QuicLookHandshakeReply Failure(QuicLookHandshakeError error, string message) => new()
+    private static QuicLookHandshakeReply Failure(QuicLookHandshakeError error, string message, int keyIndex = -1) => new()
     {
         ServerEphemeralPublicKey = [],
         KemCiphertext = [],
@@ -735,5 +781,6 @@ internal sealed class QuicLookServerHandshake
         Sealed = [],
         Error = error,
         Message = message,
+        KeyIndex = keyIndex,
     };
 }
