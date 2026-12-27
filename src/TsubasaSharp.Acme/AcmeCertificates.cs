@@ -370,8 +370,14 @@ public static class CertificateBundleValidator
                 throw new CertificateValidationException($"Certificate chain verification failed: {statuses}.");
             }
 
+            // LeafCertificate is the certificate handed to TLS listeners. A public-only PEM
+            // import cannot complete a TLS handshake on its own, so attach the validated
+            // private key to the leaf owned by the bundle. Keep the original parsed leaf
+            // in the catch-owned collection so a failure in bundle construction disposes it.
+            X509Certificate2 tlsLeaf = TlsServerCertificateFactory.AttachPrivateKey(leaf, privateKey);
+            parsed.Add(tlsLeaf);
             return new TlsCertificateBundle(
-                leaf,
+                tlsLeaf,
                 intermediates,
                 privateKey,
                 certificateChainPem.TrimEnd() + "\n",

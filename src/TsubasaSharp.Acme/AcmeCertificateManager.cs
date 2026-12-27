@@ -61,6 +61,8 @@ public sealed class AcmeCertificateManager
     private readonly IAcmeLogger _logger;
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _accountGate = new(1, 1);
+    private readonly AcmeDomainOwnershipRegistry? _ownershipRegistry;
+    private readonly string? _ownershipOwnerId;
     private AcmeAccount? _account;
 
     public AcmeCertificateManager(
@@ -70,12 +72,19 @@ public sealed class AcmeCertificateManager
         ITlsCertificateInstaller installer,
         X509Certificate2Collection? trustedRoots = null,
         IAcmeLogger? logger = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        AcmeDomainOwnershipRegistry? ownershipRegistry = null,
+        string? ownershipOwnerId = null)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(registration);
         ArgumentNullException.ThrowIfNull(challengeSolvers);
         ArgumentNullException.ThrowIfNull(installer);
+        if ((ownershipRegistry is null) != (ownershipOwnerId is null))
+        {
+            throw new ArgumentException("ownershipRegistry and ownershipOwnerId must be supplied together.", nameof(ownershipRegistry));
+        }
+
         _client = client;
         _registration = registration;
         _solvers = challengeSolvers.ToArray();
@@ -83,6 +92,8 @@ public sealed class AcmeCertificateManager
         _trustedRoots = trustedRoots;
         _logger = logger ?? client.Logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _ownershipRegistry = ownershipRegistry;
+        _ownershipOwnerId = ownershipOwnerId;
     }
 
     public async Task<AcmeAccount> EnsureAccountAsync(CancellationToken cancellationToken = default)
@@ -129,6 +140,18 @@ public sealed class AcmeCertificateManager
         catch (ArgumentException ex)
         {
             return Fail(AcmeOperationStage.Planning, "invalid_domain", ex.Message, retryable: false);
+        }
+
+        if (_ownershipRegistry is not null)
+        {
+            try
+            {
+                _ownershipRegistry.AssertOwnedBy(_ownershipOwnerId!, normalized);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Fail(AcmeOperationStage.Planning, "domain_ownership_conflict", ex.Message, retryable: false);
+            }
         }
 
         if (allowedChallengeTypes.Count == 0)
