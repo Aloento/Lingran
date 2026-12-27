@@ -92,8 +92,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(ours.client_argv[ours.client_argv.index("--ipv6") + 1], "off")
         ready_server = __import__("re").compile(ours.ready_regex_server)
         for transport in ("udp", "faketcp", "auto"):
-            self.assertIsNotNone(ready_server.search(f"tsubasa-sharp serve: running protocol=latest-l3 transport={transport} listen=10.250.2.2:41000"))
-        self.assertIsNone(ready_server.search("tsubasa-sharp serve: running protocol=latest-l3 transport=quic listen=10.250.2.2:41000"))
+            self.assertIsNotNone(ready_server.search(f"tsubasa-sharp serve: running protocol=latest-server transport={transport} streams=True listen=10.250.2.2:41000"))
+        self.assertIsNone(ready_server.search("tsubasa-sharp serve: running protocol=latest-server transport=quic streams=True listen=10.250.2.2:41000"))
         self.assertEqual(ours.ready_regex_client, r'"event":"ready","command":"tun"')
         self.assertIsNotNone(__import__("re").compile(ours.ready_regex_client))
         ctx = {

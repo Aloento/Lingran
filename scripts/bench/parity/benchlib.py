@@ -465,7 +465,7 @@ def builtin_adapters() -> dict[str, Adapter]:
             server_argv=["{dotnet}", "{cli_dll}", "serve", "--config", "{run_dir}/our-server-{setting}-{transport}.json", "--state-file", "{run_dir}/our-serve-{setting}-{transport}.state.json", "{setting_args}"],
             client_argv=["{python}", "{netns_etc_guard_py}", "--", "{dotnet}", "{cli_dll}", "tun", "--profile", "{run_dir}/our-tun-{setting}-{transport}.json", "--password", "{password}", "--interface", "{tun_client_name}", "--mtu", "1380", "--address", OUR_TUN_CLIENT_V4, "--ipv6", "off", "--linux-dns-backend", "resolvconf", "--journal", "{run_dir}/our-tun-{setting}-{transport}.journal.json", "--control", "{setting_args}", "{transport_args}"],
             env={"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"},
-            ready_regex_server=r"tsubasa-sharp serve: running protocol=latest-l3 transport=(?:udp|faketcp|auto) listen=",
+            ready_regex_server=r"tsubasa-sharp serve: running protocol=latest-server transport=(?:udp|faketcp|auto) streams=(?:True|False) listen=",
             ready_regex_client=r'"event":"ready","command":"tun"',
             settings={setting: [] for setting in PROFILE_SETTINGS},
             transport_args={"udp": ["--transport", "udp"], "fake-tcp": ["--transport", "faketcp"], "auto": ["--transport", "auto"]},

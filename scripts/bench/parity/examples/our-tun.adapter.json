@@ -43,7 +43,7 @@
     "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
     "DOTNET_NOLOGO": "1"
   },
-  "ready_regex_server": "tsubasa-sharp serve: running protocol=latest-l3 transport=(?:udp|faketcp|auto) listen=",
+  "ready_regex_server": "tsubasa-sharp serve: running protocol=latest-server transport=(?:udp|faketcp|auto) streams=(?:True|False) listen=",
   "ready_regex_client": "\"event\":\"ready\",\"command\":\"tun\"",
   "settings": {
     "base": [],
