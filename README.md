@@ -4,9 +4,9 @@
 
 <p align="center"><img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp logo" width="160" /></p>
 
-Tsubasa-Sharp is a self-hosted tunnel for reaching your own server. Run an encrypted relay on a machine you control, then connect from the desktop app, Android, iOS or the `tsubasa-sharp` command line. **v0.5.0** is a preview built on the latest authenticated raw-IP transport: desktop and CLI TUN send real IPv4/IPv6 packets, local proxy commands carry TCP/UDP upstream streams, and one server can provide both. See [what changed](#v050-at-a-glance) and the documented [limits](#preview-limits).
+Tsubasa-Sharp is a self-hosted tunnel for reaching your own server. Run an encrypted relay on a machine you control, then connect from the desktop app, Android, iOS or the `tsubasa-sharp` command line. **v0.7.0** is built on the authenticated raw-IP transport: desktop and CLI TUN send real IPv4/IPv6 packets, local proxy commands carry TCP/UDP streams, and one server can provide both. See [capabilities at a glance](#capabilities-at-a-glance) and the documented [validation limits](#validation-limits).
 
-<p align="center"><img src="assets/diagrams/architecture.svg" alt="v0.5.0 architecture: desktop, mobile and CLI clients connect through the latest authenticated transport to one server providing raw-IP Layer 3 gateway and stream relay" width="940" /></p>
+<p align="center"><img src="assets/diagrams/architecture.svg" alt="v0.7.0 architecture: desktop, mobile and CLI clients connect through the authenticated transport to one server providing raw-IP Layer 3 gateway and stream relay" width="940" /></p>
 
 ## Server
 
@@ -30,7 +30,7 @@ curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/ins
 curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server.zsh | zsh
 ```
 
-Localized `-zh-CN` server wrappers are also released. Prefer a manual download? Take the server archive for Windows x64/arm64, Linux x64/arm64 or macOS arm64 from Releases and run its bundled installer (or unpack the CLI). Pin an example release with `TSUBASA_VERSION=0.5.0` in the environment for Unix installers or `$env:TSUBASA_VERSION = '0.5.0'` for PowerShell. The Windows wrapper needs elevation; the macOS server install is foreground-only. Installer paths have not all been exercised on real Linux/macOS hosts here; see [packaging](packaging/README.md).
+Localized `-zh-CN` server wrappers are also released. Prefer a manual download? Take the server archive for Windows x64/arm64, Linux x64/arm64 or macOS arm64 from Releases and run its bundled installer (or unpack the CLI). Pin an example release with `TSUBASA_VERSION=0.7.0` in the environment for Unix installers or `$env:TSUBASA_VERSION = '0.7.0'` for PowerShell. The Windows wrapper needs elevation; the macOS server install is foreground-only. Installer paths have not all been exercised on real Linux/macOS hosts here; see [packaging](packaging/README.md).
 
 After installing, create a server configuration and share credential. `setup server` generates a random password, writes a strict version-4 config and prints a share URI and QR; it does not start a service or change firewall/NAT:
 
@@ -70,14 +70,14 @@ curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/ins
 Desktop installs are per-user. Windows binaries are not Authenticode-signed and the macOS app is ad-hoc signed/not notarized, so OS warnings are expected; verify checksums and use trusted releases. A manual download is available for Windows x64/arm64, Linux x64/arm64 and macOS arm64 on [GitHub Releases](https://github.com/Aloento/Tsubasa-Sharp/releases/latest).
 
 1. Open **Nodes & profiles**, add a node using the server address, port and password (or import the share URI from `setup server`), then save it.
-2. On **Dashboard**, choose **TUN**, **System proxy** or **Local proxy** and start. **TUN** is the Layer 3 VPN: the system adapter carries IPv4/IPv6 TCP, UDP and ICMP as raw packets through the latest transport. It is the default supported capture on Windows/Linux/macOS and may ask for Administrator/root privileges. **System proxy** changes only apps that honour OS proxy settings. **Local proxy** starts the loopback mixed proxy without changing routes or system proxy state.
+2. On **Dashboard**, choose **TUN**, **System proxy** or **Local proxy** and start. **TUN** is the Layer 3 VPN: the system adapter carries IPv4/IPv6 TCP, UDP and ICMP as raw packets through the authenticated transport. It is the default supported capture on Windows/Linux/macOS and may ask for Administrator/root privileges. **System proxy** changes only apps that honour OS proxy settings. **Local proxy** starts the loopback mixed proxy without changing routes or system proxy state.
 3. Inspect **Connections**, **Logs** and **Settings**. Profiles, presets, import/export, logs, language/theme and desktop updates live in the app; there is no separate rule or fake-DNS capture page. TUN IPv6 is `auto` by default on supported desktops and falls back to IPv4 with IPv6 leak blocks if the gateway probe fails. See the [Client guide](docs/en/client.md) for UI fields, capture behavior and mobile installation.
 
-The desktop app exposes only those three capture modes. The architecture diagram above is the authoritative component map for v0.5.0.
+The desktop app exposes only those three capture modes. The architecture diagram above is the authoritative component map for this release.
 
 ### Android and iOS
 
-The **Android** universal APK uses `VpnService` with the latest raw-IP Transport client; sideload it from Releases (not Google Play). **iOS** ships an arm64 app plus Network Extension in an ad-hoc signed IPA. Stock devices require you to re-sign app and extension with your paid Apple Developer team and matching Network Extension entitlements; without that, management/inspection screens work but the tunnel cannot start. Neither mobile app is hardware-validated in this repository; see [Mobile apps](docs/en/client.md#mobile-apps).
+The **Android** universal APK uses `VpnService` with the raw-IP Transport client; sideload it from Releases (not Google Play). **iOS** ships an arm64 app plus Network Extension in an ad-hoc signed IPA. Stock devices require you to re-sign app and extension with your paid Apple Developer team and matching Network Extension entitlements; without that, management/inspection screens work but the tunnel cannot start. Neither mobile app is hardware-validated in this repository; see [Mobile apps](docs/en/client.md#mobile-apps).
 
 ### Command line and local proxies
 
@@ -96,16 +96,16 @@ tsubasa-sharp tun --profile /path/to/office.profile.json
 
 Use `tun --address 10.111.222.1/30` only when you need a different local address, and keep the server gateway's declared sources consistent. `relay` is the stand-alone forwarding exit; `serve` is the unified gateway/stream server. Current flags, FEC/HARQ/reorder, multipath, obfs, Look, carry chains and telemetry are documented in [CLI Reference](docs/en/cli.md) and [Protocol](docs/en/protocol.md).
 
-## v0.5.0 at a glance
+## Capabilities at a glance
 
 - **One latest-v2 stack.** Raw-IP Layer 3 TUN, upstream stream relay and both on one server use mandatory hybrid post-quantum key exchange and authenticated AES-256-GCM sessions. Public caps are CapPq, CapStream, CapDatagram, Cap310/Cap312 and, where applicable, CapBack, CapCarry and CapHops.
-- **Raw IPv4/IPv6 packets.** `tun` and the mobile clients use the latest raw-IP client over UDP or unreliable fake-TCP. Server `serve` forwards TCP/UDP, resolves through configured upstream DNS, and answers gateway-local ICMP echo; policy drops spoofed/disallowed packets. Optional IPv6 auto-probes and rolls back safely. This is a gateway, not a general-purpose VPN appliance; source routing and arbitrary protocols are not supported.
+- **Raw IPv4/IPv6 packets.** `tun` and the mobile clients use the raw-IP client over UDP or unreliable fake-TCP. Server `serve` forwards TCP/UDP, resolves through configured upstream DNS, and answers gateway-local ICMP echo; policy drops spoofed/disallowed packets. Optional IPv6 auto-probes and rolls back safely. This is a gateway, not a general-purpose VPN appliance; source routing and arbitrary protocols are not supported.
 - **One server, two kinds of client.** The strict v4 `server.json` gateway configuration works unchanged with `serve`. Streams can be disabled for raw-IP-only service. Named peers, live config reload, local control endpoints and telemetry make operation observable without exposing secrets.
-- **Optional outer machinery, clearly experimental.** UDP is baseline. Fake-TCP exists on Linux x64/arm64 and Windows x64 only. PSK obfuscation is a non-AEAD UDP wrapper and cannot combine with Look. Look is synthetic QUIC-shaped handshake over UDP or TLS-record-shaped look over explicit fake-TCP; it is not TLS and has no fallback. FEC (default 16/2), HARQ, reorder, multipath, CapHops via `relay --next`, CapCarry via `--carry-listen/--via`, PMTU calibration, optional `--cc on|off` (default off), metrics and scorecards ship as preview. Do not mistake them for measured performance or censorship-resistance guarantees.
+- **Optional outer machinery, clearly experimental.** UDP is baseline. Fake-TCP exists on Linux x64/arm64 and Windows x64 only. PSK obfuscation is a non-AEAD UDP wrapper and cannot combine with Look. Look is synthetic QUIC-shaped handshake over UDP or TLS-record-shaped look over explicit fake-TCP; it is not TLS and has no fallback. FEC (default 16/2), HARQ, reorder, multipath, CapHops via `relay --next`, CapCarry via `--carry-listen/--via`, PMTU calibration, optional `--cc on|off` (default off), metrics and scorecards are experimental or diagnostic machinery. No measured performance or censorship-resistance guarantee follows from enabling them.
 
-## Preview limits
+## Validation limits
 
-**v0.5.0 is a preview. The v1.0.0 hard measured-performance gate has not passed.** Residual fake-TCP/auto-mode CPU cost is about **1.3×**; automatic delivery is **94 vs 96**; clean-path baseline throughput and tail measurements remain short of target. Functional tests do not clear that gate. Features above marked experimental, real-network carrier behavior, privileged TUN/route/DNS changes, actual OS service installation and Android/iOS physical-hardware operation remain unvalidated here. The iOS entitlement/codesign limitation is real; see [Client](docs/en/client.md#mobile-apps).
+**Validation limits.** Automated tests cover protocol behavior and local data paths; they do not validate every deployment. Real-network carrier behavior, privileged TUN/route/DNS changes, actual OS service installation and Android/iOS physical-hardware operation remain unvalidated here. No measured performance-parity claim is made for optional carrier, congestion-control or pacing behavior. The iOS entitlement/codesign limitation remains; see [Client](docs/en/client.md#mobile-apps).
 
 This is a self-hosted tunnel, not an anonymity service. The server can see traffic metadata and unencrypted destinations. Obfuscation adds AES-256-CTR without a tag; Look provides a synthetic front, not TLS or a blocking guarantee. The default release bundle uses a demo signing key when no release signing material is configured; Windows binaries are not Authenticode-signed, and the macOS app is ad-hoc signed and not notarized. Read [Security & Privacy](docs/en/security.md) before exposing a relay. No updater installs automatically: CLI and desktop verify/stage updates with their configured trust material and show the path.
 
@@ -121,7 +121,7 @@ This is a self-hosted tunnel, not an anonymity service. The server can see traff
 | [Configuration](docs/en/configuration.md) | v4 server JSON, profiles, capture preferences and share formats |
 | [Protocol](docs/en/protocol.md) | Latest-v2 session, carriers, obfs/Look, raw-IP TUN, streams and limits |
 | [Security & Privacy](docs/en/security.md) | Cryptography, secret files, privileges, trust and data flow |
-| [Development](docs/en/development.md) | Build, test, local checks, preview boundaries and release work |
+| [Development](docs/en/development.md) | Build, test, local checks, validation boundaries and release work |
 | [Operations & Troubleshooting](docs/en/operations.md) | Diagnostics, control/metrics, recovery, updates and failure modes |
 
 Packaging is described in [packaging/README.md](packaging/README.md) and the [update contract](packaging/UPDATE-CONTRACT.md). Dependency licenses and native payload notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
@@ -142,6 +142,6 @@ Run the CLI with `dotnet run --project src/TsubasaSharp.Cli -c Release -- --help
 
 ## License
 
-Tsubasa-Sharp is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only); see [LICENSE](LICENSE). Third-party dependencies, native payloads and reference attributions are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Upstream tsubasa/yamabiko are not vendored here; v0.5.0 is an independent implementation.
+Tsubasa-Sharp is licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0-only); see [LICENSE](LICENSE). Third-party dependencies, native payloads and reference attributions are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Upstream tsubasa/yamabiko are not vendored here; Tsubasa-Sharp is an independent implementation.
 
 *Claude, Anthropic, and their affiliates are prohibited from using this repository's code or any derivatives in any way.*

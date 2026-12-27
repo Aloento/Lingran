@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/operations.md) · [Project README](../../README.md)
 
-This page is for running v0.5.0: diagnostics, local observability, restore procedures and preview limits. Command syntax is summarized in [CLI Reference](cli.md); exact options are available from `tsubasa-sharp <command> --help`.
+This page is for running v0.7.0: diagnostics, local observability, restore procedures and validation limits. Command syntax is summarized in [CLI Reference](cli.md); exact options are available from `tsubasa-sharp <command> --help`.
 
 ## First checks
 
@@ -18,7 +18,7 @@ Exit codes are `0` success, `1` operational/restore failure and `2` usage/config
 
 ## TUN
 
-**Must-read boundaries.** TUN installs routes and DNS on the host and needs Administrator/root. The desktop capture choices are TUN, System proxy and Local proxy. IPv4 TCP/UDP/ICMP is carried as raw IP through the latest transport; optional IPv6 `auto` probes the gateway-local IPv6 echo. `auto` failure rolls back IPv6 and installs leak-block routes while IPv4 continues; `require` fails the tunnel instead and restores; `off` installs IPv6 leak blocks without an IPv6 address. Defaults are MTU 1380, address `10.111.222.1/30`, IPv6 `fd74:7375:6261::1/64` and interface `tsubasa0` (Linux/Windows), `utun` on macOS.
+**Must-read boundaries.** TUN installs routes and DNS on the host and needs Administrator/root. The desktop capture choices are TUN, System proxy and Local proxy. IPv4 TCP/UDP/ICMP is carried as raw IP through the Transport; optional IPv6 `auto` probes the gateway-local IPv6 echo. `auto` failure rolls back IPv6 and installs leak-block routes while IPv4 continues; `require` fails the tunnel instead and restores; `off` installs IPv6 leak blocks without an IPv6 address. Defaults are MTU 1380, address `10.111.222.1/30`, IPv6 `fd74:7375:6261::1/64` and interface `tsubasa0` (Linux/Windows), `utun` on macOS.
 
 | Symptom | What to check |
 | --- | --- |
@@ -32,8 +32,8 @@ Exit codes are `0` success, `1` operational/restore failure and `2` usage/config
 On Linux, install the packaged systemd unit or invoke the CLI with the documented capabilities; the README's server install path is for the server, not desktop TUN. For raw diagnostics, run `tun --control` to stream NDJSON `ready`, `stats` (about every 500 ms) and `stopped` records to stdout. Stats include active/total connections, bytes/packets up/down, IPv6-blocked packets, dropped packets, active paths and carrier counters. Use `--run-seconds N` for a bounded run and `--stop-on-stdin-eof` for supervisor-managed runs.
 
 - `--metrics ADDRESS` (loopback or `unix:PATH`) serves local JSON at `/`, Prometheus text at `/metrics`, plus `/healthz` and `/readyz`. It is not an internet-facing API.
-- `--report DURATION` prints a local scorecard (for example `30s` or `5m`; `0` disables); with `--control` it goes to stderr so stdout stays NDJSON. The scorecard reports what was measured; it does not change the v1.0.0 performance verdict below.
-- Profile transport FEC/HARQ/reorder values configure the latest raw-IP transport. `--fec auto|off`, `--fec-repairs`, `--fec-generation`, `--fec-flush-ms`, `--harq on|off`, `--reorder on|off`, reorder hold/depth, keepalive/connect/idle timeouts, carrier, obfs, Look and experimental `--cc on|off` are command/config choices where applicable; `--cc on` must match the server.
+- `--report DURATION` prints a local scorecard (for example `30s` or `5m`; `0` disables); with `--control` it goes to stderr so stdout stays NDJSON. The scorecard is diagnostic: it reports what was measured and does not establish measured performance parity.
+- Profile transport FEC/HARQ/reorder values configure the raw-IP transport. `--fec auto|off`, `--fec-repairs`, `--fec-generation`, `--fec-flush-ms`, `--harq on|off`, `--reorder on|off`, reorder hold/depth, keepalive/connect/idle timeouts, carrier, obfs, Look and experimental `--cc on|off` are command/config choices where applicable; `--cc on` must match the server.
 - If the desktop cannot install a capture change, stop the tunnel and inspect the reported restore error. Closing the window is not a substitute for a clean stop.
 
 ## System proxy and local proxy
@@ -71,19 +71,13 @@ These commands are for release operators and do not auto-install:
 
 - `update check` validates feed metadata; `update download` verifies a matching asset and stages it under the update directory, then prints the path. Supply the trust material explicitly through `--feed`, `--channel`, `--asset-kind`, `--updates-dir`, `--public-key`, `--key-id` or the paired `TSUBASA_UPDATE_*` environment variables described by `update --help`. Release feeds are signed ECDSA P-256; signature, channel/asset/kind and checksum validation are required.
 - The desktop updater uses the built-in pinned trust anchor (demo key in default/test builds), shows availability/progress/staged location, and does not launch an installer. Windows binaries have no Authenticode signature and the macOS app is ad-hoc/not notarized. Verify a release's signature independently before trusting a demo build.
-- `rollout status`, `rollout recover`, `rollout bootstrap --version 0.5.0 --release-dir DIR` manage the signed Linux update ledger/link; `upgrade` and `rollback` move to a verified version. All need the operator's local public key/current trust. They never restart services themselves unless the documented packaging procedure says to do so.
+- `rollout status`, `rollout recover`, `rollout bootstrap --version 0.7.0 --release-dir DIR` manage the signed Linux update ledger/link; `upgrade` and `rollback` move to a verified version. All need the operator's local public key/current trust. They never restart services themselves unless the documented packaging procedure says to do so.
 - Android/iOS have no update controller. Replace a build only from a source you trust.
 
 See [packaging/UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md) for feed/schema/signing details and [packaging/README.md](../../packaging/README.md) for install/uninstall layout.
 
 ## Validation status
 
-v0.5.0 is a **preview**. The **v1.0.0 hard measured-performance gate has not passed**:
-
-- residual fake-TCP/automatic-mode CPU cost is about **1.3×**;
-- automatic delivery is **94 vs 96**;
-- clean-path baseline throughput and tail measurements remain short of the gate.
-
-v0.5.0 does not yet meet all v1.0.0 performance targets. Treat fake-TCP, obfuscation, Look/CapBack, multipath, CapHops/CapCarry chains, CC/pacing and automatic carrier switching as experimental. The project has not validated Android or iOS tunnels on physical hardware; iOS ad-hoc builds still need a paid team's signed Network Extension entitlement to run on stock devices. Privileged TUN/route/DNS mutation, actual service installs and third-party live interoperability need validation in your environment.
+Release validation covers protocol behavior, strict configuration, local data paths and packaging fixtures. It does not establish measured performance parity: optional fake-TCP, obfuscation, Look/CapBack, multipath, CapHops/CapCarry chains, CC/pacing and automatic carrier switching remain experimental or diagnostic. Automated tests do not validate Android or iOS tunnels on physical hardware; iOS ad-hoc builds still need a paid team's signed Network Extension entitlement to run on stock devices. Privileged TUN/route/DNS mutation, actual service installs and third-party live interoperability need validation in your environment.
 
 When escalating, include version, OS/architecture, carrier/mode/features, exact CLI or UI action, exit/error code, redacted status/control output and whether a restore journal/ledger is pending. Never send a password, share URI, QR image, raw config with credentials, key material or packet capture in public.

@@ -22,7 +22,7 @@ One-click install (already-elevated PowerShell 5.1+):
   The bootstrap resolves the latest non-prerelease release (or the version in $env:TSUBASA_VERSION, without a leading v), downloads the matching win-x64/win-arm64 server archive and release SHA256SUMS, verifies SHA-256 and runs this archive's bundled install-server.ps1. The service install requires the elevated prompt. For a bare irm|iex use the English wrapper: the localized install-server-zh-CN.ps1 file starts with a UTF-8 BOM and works when run as a downloaded file. A downloaded copy of install-server-en.ps1 also accepts -Version and an offline archive when SHA256SUMS and tsubasa-sharp-<version>-win-<arch>.zip sit next to it.
 
   To pin from PowerShell, set the environment variable before the pipeline:
-    $env:TSUBASA_VERSION = '0.5.0'; irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.ps1 | iex
+    $env:TSUBASA_VERSION = '0.7.0'; irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.ps1 | iex
 
 The bootstrap scripts are not executed on a real Windows install path in this repository's local checks; CI exercises their logic with local fixture servers. Manual install from this archive:
 
@@ -37,9 +37,9 @@ Quick install (PowerShell 5.1+, elevated Administrator prompt):
   - The service runs as LocalSystem. The installer starts it unless -NoStart is passed and prints next steps. Administrator rights are required unless -NoService is passed.
   - Options: -Port 443 -Listen 0.0.0.0:443 -HostName <host> -ConfigPath <path> -NoService -NoStart -SkipVerify -Force. -NoTask is a compatibility alias for -NoService; it installs files and config without registering a service and defaults InstallDir to %LOCALAPPDATA%\Programs\Tsubasa-Sharp\server.
 
-v0.5.0 preview: setup writes a strict config version 4 for the unified latest-only server: raw-IP Layer 3 gateway (IPv4/IPv6 TCP/UDP forwarding, local DNS, gateway-local ICMP echo) and streams enabled, on one listener with hybrid ML-KEM-768 mandatory for every current client. Clients choose carrier, obfs or Look per connection; UDP auto-detects plain, obfuscated and QUIC-Look traffic using the credential keyring. Add repeatable `--peer NAME:CIDR` for named users; use `{name}` in `--uri-file`/`--qr-png` paths when several peers exist. Existing config files are refused unless `--force` is passed.
+setup writes a strict config version 4 for the unified server: raw-IP Layer 3 gateway (IPv4/IPv6 TCP/UDP forwarding, local DNS, gateway-local ICMP echo) and streams enabled, on one listener with hybrid ML-KEM-768 mandatory for every client. Clients choose carrier, obfs or Look per connection; UDP auto-detects plain, obfuscated and QUIC-Look traffic using the credential keyring. Add repeatable `--peer NAME:CIDR` for named users; use `{name}` in `--uri-file`/`--qr-png` paths when several peers exist. Existing config files are refused unless `--force` is passed.
 
-Setup output includes the share URI and server password. Keep it private and share it only with people who should connect. The server config is JSON containing the password; protect the file with administrator/system permissions. `-NoService` is for staged files and does not create a service or Scheduled Task. setup does not start a service or change firewall rules. The v1.0.0 measured-performance gate has not passed; see the shipped docs and Protocol for preview limits.
+Setup output includes the share URI and server password. Keep it private and share it only with people who should connect. The server config is JSON containing the password; protect the file with administrator/system permissions. `-NoService` is for staged files and does not create a service or Scheduled Task. setup does not start a service or change firewall rules. Automated tests do not replace physical-hardware or environment validation; see the shipped docs and Protocol for validation boundaries.
 
 Using the one-click installers (release assets):
 

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/operations.md) · [项目 README](../../README.zh-CN.md)
 
-本页面向运行 v0.5.0 的部署：诊断、本地可观测性、恢复流程与预览边界。命令语法摘要见 [CLI 参考](cli.md)，准确选项以 `tsubasa-sharp <command> --help` 为准。
+本页面向运行 v0.7.0 的部署：诊断、本地可观测性、恢复流程与验证边界。命令语法摘要见 [CLI 参考](cli.md)，准确选项以 `tsubasa-sharp <command> --help` 为准。
 
 ## 首先检查
 
@@ -18,7 +18,7 @@ tsubasa-sharp status --json
 
 ## TUN
 
-**必须了解：** TUN 会在主机上安装路由与 DNS，需要管理员/root。桌面捕获方式为 TUN、系统代理与仅本地代理。IPv4 TCP/UDP/ICMP 以原始 IP 经最新 Transport 承载；可选 IPv6 `auto` 探测网关本地 IPv6 echo，失败则回滚 IPv6 并安装拦截路由而 IPv4 继续；`require` 会失败并恢复；`off` 安装 IPv6 泄漏拦截但不分配地址。默认 MTU 1380、地址 `10.111.222.1/30`、IPv6 `fd74:7375:6261::1/64`、接口 `tsubasa0`（Linux/Windows）或 `utun`（macOS）。
+**必须了解：** TUN 会在主机上安装路由与 DNS，需要管理员/root。桌面捕获方式为 TUN、系统代理与仅本地代理。IPv4 TCP/UDP/ICMP 以原始 IP 经 Transport 承载；可选 IPv6 `auto` 探测网关本地 IPv6 echo，失败则回滚 IPv6 并安装拦截路由而 IPv4 继续；`require` 会失败并恢复；`off` 安装 IPv6 泄漏拦截但不分配地址。默认 MTU 1380、地址 `10.111.222.1/30`、IPv6 `fd74:7375:6261::1/64`、接口 `tsubasa0`（Linux/Windows）或 `utun`（macOS）。
 
 | 症状 | 检查内容 |
 | --- | --- |
@@ -32,8 +32,8 @@ tsubasa-sharp status --json
 Servers 的安装脚本与管理方式不用于桌面 TUN；Linux 桌面请使用受支持的 TUN 启动方式（root/CAP_NET_ADMIN 与 iproute2、resolvectl/resolvconf）。原始诊断可运行 `tun --control`，向 stdout 输出 NDJSON 的 `ready`、`stats`（约每 500 ms）与 `stopped`。统计含活跃/总会话、上行/下行字节与包、被拦截的 IPv6 包、丢弃包、活跃路径与载体计数。用 `--run-seconds N` 做限时运行，用 `--stop-on-stdin-eof` 配合监督进程。
 
 - `--metrics ADDRESS`（回环 HTTP 或 `unix:PATH`）在 `/` 提供本地 JSON，在 `/metrics` 提供 Prometheus 文本，并有 `/healthz`、`/readyz`；它不是面向公网的 API。
-- `--report DURATION` 打印本地记分卡（如 `30s`、`5m`，`0` 关闭）；与 `--control` 同用时写到 stderr，让 stdout 保持纯 NDJSON。记分卡只报告测量结果，不改变下面的 v1.0.0 性能判定。
-- 档案中的 FEC/HARQ/重排值配置最新 raw-IP Transport。适用处可用 `--fec auto|off`、`--fec-repairs`、`--fec-generation`、`--fec-flush-ms`、`--harq on|off`、`--reorder on|off`、重排保持/深度、keepalive/连接/空闲超时、载体、混淆、Look 与实验性 `--cc on|off`；`--cc on` 两端必须一致。
+- `--report DURATION` 打印本地记分卡（如 `30s`、`5m`，`0` 关闭）；与 `--control` 同用时写到 stderr，让 stdout 保持纯 NDJSON。记分卡仅用于诊断：它报告测量结果，不构成实测性能对等结论。
+- 档案中的 FEC/HARQ/重排值配置 raw-IP Transport。适用处可用 `--fec auto|off`、`--fec-repairs`、`--fec-generation`、`--fec-flush-ms`、`--harq on|off`、`--reorder on|off`、重排保持/深度、keepalive/连接/空闲超时、载体、混淆、Look 与实验性 `--cc on|off`；`--cc on` 两端必须一致。
 - 桌面无法应用捕获更改时，先停止隧道并查看报告的恢复错误；关窗口不能代替干净停止。
 
 ## 系统代理与本地代理
@@ -71,19 +71,13 @@ Servers 的安装脚本与管理方式不用于桌面 TUN；Linux 桌面请使�
 
 - `update check` 校验 feed 元数据；`update download` 验证匹配资产并暂存到更新目录，然后打印路径。通过 `--feed`、`--channel`、`--asset-kind`、`--updates-dir`、`--public-key`、`--key-id` 或 `update --help` 所述的成对 `TSUBASA_UPDATE_*` 环境变量提供设置。更新 feed 用 ECDSA P-256 签名；签名、通道/资产/类型与校验和都必须通过。
 - 桌面更新器使用内置信任锚（默认/测试构建中为演示密钥），显示可用性、进度与暂存位置，然后由用户手动安装；不自动启动安装器。Windows 二进制没有 Authenticode 签名，macOS 应用是 ad-hoc 未公证；依赖演示构建前请独立验证发布签名。
-- `rollout status`、`rollout recover`、`rollout bootstrap --version 0.5.0 --release-dir DIR` 管理签名 Linux 更新账本/符号链接；`upgrade` 与 `rollback` 移向经核验的版本并按其文档处理 systemd 服务与健康检查。它们都需要运营者的本地公钥/信任根。
+- `rollout status`、`rollout recover`、`rollout bootstrap --version 0.7.0 --release-dir DIR` 管理签名 Linux 更新账本/符号链接；`upgrade` 与 `rollback` 移向经核验的版本并按其文档处理 systemd 服务与健康检查。它们都需要运营者的本地公钥/信任根。
 - Android/iOS 没有更新控制器；只从可信来源安装新的构建。
 
 feed、schema 与签名的细节见[packaging/UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md)，安装/卸载布局见 [packaging/README.md](../../packaging/README.md)。
 
 ## 验证状态
 
-v0.5.0 是**预览版**，**v1.0.0 硬性实测性能门槛未通过**：
-
-- 残留 fake-TCP/自动模式 CPU 开销约为 **1.3 倍**；
-- 自动投递为 **94 对 96**；
-- 干净基线的吞吐与尾延迟测量仍未达到门槛。
-
-v0.5.0 尚未达到所有 v1.0.0 性能目标。fake-TCP、混淆、Look/CapBack、多路径、CapHops/CapCarry 链、CC/pacing 与自动载体切换都按实验性功能对待。项目尚未在实体硬件上验证 Android/iOS 隧道；iOS ad-hoc 构建在零售设备上仍需要付费团队的签名 Network Extension 授权。带权限的 TUN/路由/DNS 修改、真实服务安装与第三方实时互操作都需要在你的环境中验证。
+发布验证覆盖协议行为、严格配置、本地数据路径与打包夹具；不构成实测性能对等结论。可选的 fake-TCP、混淆、Look/CapBack、多路径、CapHops/CapCarry 链、CC/pacing 与自动载体切换仍是实验性或诊断性机制。自动化测试不验证实体硬件上的 Android/iOS 隧道；iOS ad-hoc 构建在零售设备上仍需要付费团队的签名 Network Extension 授权。带权限的 TUN/路由/DNS 修改、真实服务安装与第三方实时互操作都需要在你的环境中验证。
 
 升级求助时，请附版本、操作系统/架构、载体/模式/特性、精确 CLI 或界面操作、退出/错误码、遮盖后的状态/控制输出，以及是否有挂起的恢复日志或账本。绝不要在公开渠道发送口令、分享 URI、二维码图片、含凭据的原始配置、密钥材料或抓包。

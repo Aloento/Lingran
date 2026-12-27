@@ -2,13 +2,13 @@
 
 **English** | [简体中文](../zh-CN/cli.md) · [Project README](../../README.md)
 
-The `tsubasa-sharp` executable is shared by server archives, desktop bundles and the macOS server CLI. Run `tsubasa-sharp --help` for the summary or `tsubasa-sharp <command> --help` for a command. Exit codes are **0** success, **1** operational failure, **2** usage error. Commands returning data support `--json`; diagnostics go to stderr. Current v0.5.0 has no direct `client` or `server` commands: use `tun` or `serve`.
+The `tsubasa-sharp` executable is shared by server archives, desktop bundles and the macOS server CLI. Run `tsubasa-sharp --help` for the summary or `tsubasa-sharp <command> --help` for a command. Exit codes are **0** success, **1** operational failure, **2** usage error. Commands returning data support `--json`; diagnostics go to stderr. Current v0.7.0 has no direct `client` or `server` commands: use `tun` or `serve`.
 
 ## Command map
 
 | Command | Purpose |
 | --- | --- |
-| `relay` | Latest transport listener for relays/clients, optional middle-hop, carrier list or carried outer listener |
+| `relay` | Authenticated transport listener for relays/clients, optional middle-hop, carrier list or carried outer listener |
 | `socks5` | Mixed SOCKS5/HTTP local proxy (default protocol Mixed), stream relay client |
 | `http` | Second local proxy entry point (default protocol HTTP) |
 | `tun` | Raw-IP Layer 3 VPN using an OS TUN adapter |
@@ -36,7 +36,7 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW]
 `relay` listens for authenticated sessions and offers the public stream relay. Clients set `--server` to its listen address and share its password (or its config credential). It is a forwarder, not a local SOCKS/HTTP proxy.
 
 - `--carrier udp|fake-tcp|auto`: UDP is the default. `auto` adds unstable fake-TCP where supported and switches on measured conditions. `--obfs` and Look force UDP unless explicit Look rules apply.
-- `--pq auto|require`: both request the hybrid exchange; `off` is rejected for these latest commands. Every current session negotiates PQ.
+- `--pq auto|require`: both request the hybrid exchange; `off` is rejected by these commands. Every current session negotiates PQ.
 - `--look quic --look-site HOST:PORT`: enables a Look front. `--look-shape PATH` supplies a v1 calibration JSON; with none the first flight is two 1250-byte datagrams. `--look-name` is a client-side flag; the relay side uses `--look-site`.
 - `--next HOST:PORT [--up-password PW]`: run as a middle hop that forwards to an upstream relay. It offers CapHops and CapCarry. `--hops` asks for measured hop reports (client-side on `socks5`/`http`).
 - `--carry-listen HOST:FIRST-LAST --carry-password PW`: in addition to the ordinary exit, open outer CapCarry listeners on a port range with a different carry password. Outer carry uses plain or obfuscated UDP only and cannot be combined with `--next` or `--look`.
@@ -63,7 +63,7 @@ tsubasa-sharp http [--profile PATH] [--listen HOST:PORT]
 
 - **Protocols.** `socks5` defaults to `mixed`; `http` defaults to `http`. `mixed` accepts SOCKS5 and HTTP proxy requests on one listener. `socks5` accepts SOCKS5 no-auth CONNECT (IPv4/IPv6/domain), UDP ASSOCIATE with FRAG=0 and refuses BIND. `http` accepts CONNECT, absolute-form HTTP/1.x forwarding, keep-alive, chunked bodies, 1xx, HEAD/204/304, Expect: 100-continue and Upgrade/101 with strict framing. TLS is end-to-end; no interception. Idle connections time out after 120 seconds.
 - **Proxy authentication.** `--proxy-username` and `--proxy-passphrase` enable RFC 1929 SOCKS5 authentication on mixed or SOCKS5 listeners only. HTTP proxy requests do not use that authentication.
-- **Stream path.** Streams run the upstream-compatible CapStream layer over the latest carrier, requiring CapPq, CapStream and the server's stream service. Targets are resolved at the relay. `--paths 1..16` and `--hops` are supported for local proxy sessions; `--via` replaces `--server`.
+- **Stream path.** Streams run the upstream-compatible CapStream layer over the selected carrier, requiring CapPq, CapStream and the server's stream service. Targets are resolved at the relay. `--paths 1..16` and `--hops` are supported for local proxy sessions; `--via` replaces `--server`.
 - **`--via HOST:PORT --via-password PW`** starts an outer CapCarry chain to a middle/exit hop. The outer hop is plain or obfuscated UDP only; `--look`, `--hops` and fake-TCP outer paths are not available yet. Chain and exit passwords must differ. `--paths` applies to the outer path count.
 - **`--obfs` / `--obfs-prefix none|random|tls`**: PSK-wrapped UDP with a decorative prefix. Look cannot be combined with obfuscation. `--look quic` requires `--look-name NAME` for clients (a DNS hostname). Auto Look stays UDP; explicit `fake-tcp` selects TLS-record Look.
 - **`--control`** emits NDJSON stdout: `ready` (actual listener, server), `stats` every 500 ms (timestamp, active/total connections, bytes up/down), `health` (peer reachability), `stopped`. `--pq` accepts only `auto` or `require`; `off` is rejected.
@@ -90,7 +90,7 @@ tsubasa-sharp tun --profile PATH [--password PW]
 
 `--profile` is required and supplies endpoint/password-environment/carrier/obfs/Look. `--password` overrides the environment lookup. There is no PQ-off switch; hybrid PQ is mandatory. `--address`/`--l3-address` default to `10.111.222.1/30`; `--ipv6-address`/`--l3-ipv6-address` default to `fd74:7375:6261::1/64`. `--ipv6` defaults to auto and probes gateway-local ICMPv6 before activation; `off` installs leak-block routes; `require` fails and restores on no valid reply. MTU default is 1380 (1280–1380 with IPv6 auto/require; 576–1380 with IPv6 off). Interface defaults to `tsubasa0` on Linux/Windows and an OS-assigned `utun` on macOS.
 
-`--transport` overrides the profile carrier. `auto` prefers UDP, adds fake-TCP where supported and switches on measured conditions; when fake-TCP is unavailable it remains UDP. Obfuscation forces UDP. `--look-name` selects QUIC Look over UDP, or TLS-record Look with explicit `fake-tcp`; auto Look stays UDP. `--paths` adds up to 16 paths for UDP; more than one path is rejected with Look. `--fec auto` uses the profile, `off` disables FEC (and HARQ when not explicitly conflicting). Generation overrides must be valid; repairs above 64 are rejected. `--cc on` opts into experimental per-path congestion control and pacing. `--report 30s` (or `5m`, `0` to disable) prints a path scorecard. Removed flags such as `--l3-vpn`, `--rules`, `--hop-limit`, DNS-transport options and `--relay-ip` are rejected by the current parser.
+`--transport` overrides the profile carrier. `auto` prefers UDP, adds fake-TCP where supported and switches on measured conditions; when fake-TCP is unavailable it remains UDP. Obfuscation forces UDP. `--look-name` selects QUIC Look over UDP, or TLS-record Look with explicit `fake-tcp`; auto Look stays UDP. `--paths` adds up to 16 paths for UDP; more than one path is rejected with Look. `--fec auto` uses the profile, `off` disables FEC (and HARQ when not explicitly conflicting). Generation overrides must be valid; repairs above 64 are rejected. `--cc on` opts into experimental per-path congestion control and pacing. `--report 30s` (or `5m`, `0` to disable) prints a path scorecard. Unknown flags are rejected by the parser.
 
 `--journal PATH` names the OS restore journal. `--run-seconds` is 1–86400; `--stop-on-stdin-eof` supports supervision; `--control` writes NDJSON `ready`, 500 ms `stats`, and `stopped`. `--metrics ADDRESS` accepts a loopback TCP endpoint or `unix:PATH` and serves JSON at `/`, Prometheus at `/metrics`, `/healthz` and `/readyz`. Bound metrics addresses are reported on stderr. With `--control`, the scorecard goes to stderr. Errors use `E_TUN_OPTIONS_INVALID`, `E_TUN_SERVER_ADDRESS`, `E_TUN_CONNECT_FAILED`, `E_TUN_IPV6_UNAVAILABLE`, `E_TUN_METRICS_FAILED`, `E_TUN_RUN_FAILED`, `E_TUN_STOP_FAILED`, `E_TUN_RESTORE_PENDING`. See [Client](client.md#command-line-tun) for the data path and privilege requirements.
 
@@ -153,7 +153,7 @@ tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal]
 | `TSUBASA_PASSWORD` | Default profile password environment-variable name; any `[A-Z][A-Z0-9_]{0,127}` name can be stored instead |
 | `TSUBASA_CARRY_PASSWORD`, `TSUBASA_VIA_PASSWORD` | Carried hop/chain credentials where supported |
 | `TSUBASA_UPDATE_FEED`, `TSUBASA_UPDATE_PUBLIC_KEY`, `TSUBASA_UPDATE_KEY_ID`, `TSUBASA_UPDATE_CHANNEL` | App/CLI update feed, pinned trust material and channel |
-| `TSUBASA_VERSION` | Version pin for bootstrap installers (for example `0.5.0`, no leading `v`) |
+| `TSUBASA_VERSION` | Version pin for bootstrap installers (for example `0.7.0`, no leading `v`) |
 | `TSUBASA_CLI_PATH` | CLI executable path for the macOS desktop app with a custom install prefix |
 | `TSUBASA_DEBUG` | Extra diagnostic output where honoured; never use to expose secrets in logs |
 

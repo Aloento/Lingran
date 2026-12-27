@@ -61,7 +61,7 @@ STATE_REL = "/run/tsubasa-sharp/status.json"
 ROLLOUT_ROOT_REL = "/var/lib/tsubasa-sharp/rollout"
 ROLLOUT_RELEASES_REL = ROLLOUT_ROOT_REL + "/releases"
 ROLLOUT_STATE_REL = ROLLOUT_ROOT_REL + "/state.json"
-FALLBACK_VERSION = "0.1.0"
+FALLBACK_VERSION = "0.7.0"
 PROJECT_REL = "src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj"
 
 # A flat archive: every name appears at the tar root in this fixed order. The

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/cli.md) · [项目 README](../../README.zh-CN.md)
 
-`tsubasa-sharp` 是每个服务端与桌面发布包中的 NativeAOT 命令行程序。同一个可执行文件提供统一服务端、配置生成、本地代理、中继、raw-IP TUN、配置档案、分享、诊断、更新与部署命令。所有命令都支持 `tsubasa-sharp COMMAND --help`。本页按 v0.5.0 源码列出实际接受的命令与选项。
+`tsubasa-sharp` 是每个服务端与桌面发布包中的 NativeAOT 命令行程序。同一个可执行文件提供统一服务端、配置生成、本地代理、中继、raw-IP TUN、配置档案、分享、诊断、更新与部署命令。所有命令都支持 `tsubasa-sharp COMMAND --help`。本页按 v0.7.0 源码列出实际接受的命令与选项。
 
 ## 约定
 
@@ -10,7 +10,7 @@
 - `--password` 等口令选项优先于默认环境变量；未给出时读取环境变量（`TSUBASA_PASSWORD`，或 `--profile` 档案记录的变量名）。明文口令会出现在进程命令行中，只应在受控环境使用；密码不会打印进 JSON。
 - `socks5`、`http`、`tun` 的 `--control` 在标准输出写 JSONL 事件；日志、错误与人读状态到标准错误。`--json` 输出单个 JSON 对象（逐个命令说明）。
 - 默认监听地址为回环；本地代理自身不带认证（`socks5`/`http` 的 SOCKS5 可用 `--proxy-username`/`--proxy-passphrase` 要求 RFC 1929 认证；HTTP 代理始终不认证）。不要把本地监听暴露到公网。
-- `--cc on|off` 是实验性拥塞控制/整形器，默认关，需要两端同时开启；与 v1.0 性能门槛无关。
+- `--cc on|off` 是实验性拥塞控制/整形器，默认关，需要两端同时开启；它是可选的实验性机制，不构成实测性能对等声明。
 
 ## version
 
@@ -92,7 +92,7 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|a
     [--carry-listen HOST:FIRST-LAST --carry-password PW]
 ```
 
-独立的中继出口/中间节点。`--listen` 监听最新认证 Transport；`--password`（或 `TSUBASA_PASSWORD`）是共享口令。`--carrier` 默认 `auto`：明文 auto 从 UDP 开始，在具备 raw fake-TCP 的平台添加测量式切换/回退；`--obfs` 或 Look 的 auto 会话留在 UDP。`--look quic --look-site HOST:PORT`：UDP 时提供 QUIC Look，显式 `--carrier fake-tcp` 时提供 TLS 记录 Look；`--look-site` 是未带本中继 Look 握手的 UDP 数据报被转到的真实 HTTP/3 站点，fake-TCP Look 没有无认证站点回退。`--look-shape PATH` 是 `schemaVersion=1` 的校准 JSON，其首个有效样本决定首包长度/类别/填充（默认两个 1250 字节数据报）。`--look` 不能与 `--obfs` 同用。
+独立的中继出口/中间节点。`--listen` 监听认证 Transport；`--password`（或 `TSUBASA_PASSWORD`）是共享口令。`--carrier` 默认 `auto`：明文 auto 从 UDP 开始，在具备 raw fake-TCP 的平台添加测量式切换/回退；`--obfs` 或 Look 的 auto 会话留在 UDP。`--look quic --look-site HOST:PORT`：UDP 时提供 QUIC Look，显式 `--carrier fake-tcp` 时提供 TLS 记录 Look；`--look-site` 是未带本中继 Look 握手的 UDP 数据报被转到的真实 HTTP/3 站点，fake-TCP Look 没有无认证站点回退。`--look-shape PATH` 是 `schemaVersion=1` 的校准 JSON，其首个有效样本决定首包长度/类别/填充（默认两个 1250 字节数据报）。`--look` 不能与 `--obfs` 同用。
 
 `--next HOST:PORT` 让中继作为中间节点指向下一跳，提供 CapHops `0x40` 与 CapCarry `0x20`（加基础位为 `0x81f9`）；`--up-password PW` 是下一跳口令，缺省沿用 `--password`。`--carry-listen HOST:FIRST-LAST` 在另外的 UDP 端口范围（也可单端口）打开 CapCarry 监听，外层使用 `--carry-password`（或 `TSUBASA_CARRY_PASSWORD`，必须与内层口令不同），每个认证通道内跑使用 `--password` 的 `0x8199` 会话；`--listen` 仍是普通出口。`--carry-listen` 不能与 `--next` 在同一进程组合。兼容性细节见[协议](protocol.md#能力协商)。
 
@@ -136,7 +136,7 @@ tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]
     [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]
 ```
 
-打开真实 OS TUN 适配器，把完整 IPv4/IPv6 TCP/UDP/ICMP 包通过最新 raw-IP Transport 发送到服务端 Layer 3 网关；**这是 Layer 3 VPN，不是本地 TCP 栈或代理**。`--profile` 提供服务器、口令环境变量、FEC/HARQ/重排、载体与 `obfsPrefix`/`lookName`；只有当服务端 v4 配置启用了同名密钥与对应网关策略时才可连接。前台运行；Ctrl+C、`--run-seconds N`（1–86400）或 `--stop-on-stdin-eof` 触发优雅停止并恢复 OS 状态。
+打开真实 OS TUN 适配器，把完整 IPv4/IPv6 TCP/UDP/ICMP 包通过 raw-IP Transport 发送到服务端 Layer 3 网关；**这是 Layer 3 VPN，不是本地 TCP 栈或代理**。`--profile` 提供服务器、口令环境变量、FEC/HARQ/重排、载体与 `obfsPrefix`/`lookName`；只有当服务端 v4 配置启用了同名密钥与对应网关策略时才可连接。前台运行；Ctrl+C、`--run-seconds N`（1–86400）或 `--stop-on-stdin-eof` 触发优雅停止并恢复 OS 状态。
 
 ### 地址、IPv6 与 MTU
 
@@ -150,7 +150,7 @@ tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]
 - `--transport` 默认取档案 `carrier`：`udp` 只用 UDP；`faketcp` 只用 raw-TCP 形状的 fake-TCP（Linux 原始套接字与 RST 抑制，或 Windows x64 WinDivert 管理员）；`auto` 优先 UDP，在可用时附加 fake-TCP 并测量式切换：先在 `--connect-timeout-ms` 的一半内尝试 UDP，然后回退到 fake-TCP 主用并在同一预算内继续探测 UDP；fake-TCP 不可用时停在 UDP。显式不可用的 fake-TCP 会在打开设备/路由前失败。
 - `--paths N`：在 1–16 内，默认 1；添加 N−1 条额外的**本地 UDP**路径到同一会话/同一已解析服务端端点，要求服务端有 UDP 监听器，不会改变选定的 carrier。Look 会话不支持 `--paths > 1`；混淆 UDP 的额外路径使用包装后的 UDP 套接字。
 - `--obfs`/`--obfs-prefix none|random|tls` 覆盖档案混淆；混淆只限 UDP，与 fake-TCP 不能组合，且在 auto 下留在 UDP。`--look-name NAME` 启用 UDP QUIC Look；显式 `--transport fake-tcp` 时改为 fake-TCP 上的 TLS 记录 Look（需要原始套接字权限），auto Look 留在 UDP。Look 与混淆互斥。
-- FEC：`--fec-repairs`、`--fec-generation`、`--fec-flush-ms` 覆盖档案；FEC 启用后是自适应的（无固定模式开关），`--fec auto` 保留档案修复数，`--fec off` 关闭 FEC。修复数大于 64 被拒绝。`--harq on` 需要正修复数。`--reorder on|off`、`--reorder-hold-ms`、`--reorder-depth` 覆盖重排（同时会启用重排）。`--keepalive-ms`、`--connect-timeout-ms`、`--idle-timeout-ms` 调整会话活性。`--hop-limit` 已被移除并被拒绝。所有值在打开 TUN 设备或路由前校验。
+- FEC：`--fec-repairs`、`--fec-generation`、`--fec-flush-ms` 覆盖档案；FEC 启用后是自适应的（无固定模式开关），`--fec auto` 保留档案修复数，`--fec off` 关闭 FEC。修复数大于 64 被拒绝。`--harq on` 需要正修复数。`--reorder on|off`、`--reorder-hold-ms`、`--reorder-depth` 覆盖重排（同时会启用重排）。`--keepalive-ms`、`--connect-timeout-ms`、`--idle-timeout-ms` 调整会话活性。`--hop-limit` 会被拒绝。所有值在打开 TUN 设备或路由前校验。
 - `--cc on`：实验性上游风格每路径拥塞控制与整形器（基于交付率、RTT、队列延迟与丢失报告，发送队列有界），默认关，两端都开；STREAM 流量绕过应用整形器但仍计为承载流量。
 
 ### 控制输出、指标与错误

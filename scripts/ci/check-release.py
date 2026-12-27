@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import hashlib
 import json
+import plistlib
 import re
 import shutil
 import subprocess
@@ -22,6 +23,15 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Static defaults used by local builds and offline packaging. A tagged release
+# overrides the display version from the tag in the workflow (see docs/en/development.md).
+CURRENT_RELEASE = "0.7.0"
+AVALONIA_PROJECT = "src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj"
+IOS_PLISTS = (
+    "src/TsubasaSharp.App.Avalonia/Platforms/iOS/Info.plist",
+    "src/TsubasaSharp.App.Avalonia/Platforms/iOS/Extension/Info.plist",
+)
 
 RIDS = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-arm64")
 DESKTOP_APP_PROJECT = "src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj"
@@ -899,8 +909,10 @@ def check_release_tooling(report: Report, root: Path) -> None:
         "release notes distinguish the Android VpnService client from the ad-hoc signed iOS build and its signing limits",
     )
     report.check(
-        all(token in notes for token in ("Latest-only protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and latest streams", "Calibration and observability", "Independent implementation", "v1.0.0 performance-parity gate")),
-        "release notes summarize the latest-only stack, independent implementation and preview validation limits",
+        all(token in notes for token in ("Protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and streams", "Calibration and observability", "Independent implementation", "Validation limits"))
+        and "v1.2.3" in notes
+        and not any(token in notes for token in ("v0.5.0", "Latest-only", "latest-only", "preview release", "v1.0.0 performance-parity gate")),
+        "release notes summarize v1.2.3 final-state capabilities, independent implementation and validation limits without preview history",
     )
     report.check(
         "Windows service `TsubasaSharpServer`" in notes and "per-user Scheduled Task" not in notes and "not a Windows SCM service" not in notes,
@@ -1137,10 +1149,74 @@ def check_scope_privacy_and_markers(report: Report, root: Path) -> None:
     report.check(scanned > 0, "privacy scan covered at least one file")
 
 
+def check_static_version_defaults(report: Report, root: Path) -> None:
+    """Keep the non-tag build defaults aligned with the checked release identity."""
+    try:
+        props = ET.parse(root / "Directory.Build.props").getroot()
+        product_version = [node.text.strip() for node in props.iter("Version") if node.text]
+    except (OSError, ET.ParseError) as exc:
+        product_version = []
+        report.check(False, "Directory.Build.props Version is readable", str(exc))
+    report.check(
+        product_version == [CURRENT_RELEASE],
+        "Directory.Build.props Version is the release default %s" % CURRENT_RELEASE,
+        "got %r" % product_version,
+    )
+
+    try:
+        project = ET.parse(root / AVALONIA_PROJECT).getroot()
+        display_versions = [node.text.strip() for node in project.iter("ApplicationDisplayVersion") if node.text]
+    except (OSError, ET.ParseError) as exc:
+        display_versions = []
+        report.check(False, "Avalonia project ApplicationDisplayVersion is readable", str(exc))
+    report.check(
+        display_versions == [CURRENT_RELEASE, CURRENT_RELEASE],
+        "Avalonia Android and iOS ApplicationDisplayVersion defaults are %s" % CURRENT_RELEASE,
+        "got %r" % display_versions,
+    )
+
+    for rel in IOS_PLISTS:
+        try:
+            with (root / rel).open("rb") as stream:
+                plist = plistlib.load(stream)
+            actual = plist.get("CFBundleShortVersionString")
+        except (OSError, ValueError, plistlib.InvalidFileException) as exc:
+            actual = str(exc)
+        report.check(
+            actual == CURRENT_RELEASE,
+            "%s CFBundleShortVersionString is %s" % (rel, CURRENT_RELEASE),
+            "got %r" % actual,
+        )
+
+    try:
+        install = (root / "packaging/linux/install.sh").read_text(encoding="utf-8")
+        fallback = re.search(r'^FALLBACK_VERSION=([^\s]+)\s*$', install, re.M)
+        install_default = fallback.group(1) if fallback else None
+    except OSError as exc:
+        install_default = str(exc)
+    report.check(
+        install_default == CURRENT_RELEASE,
+        "Linux installer fallback version is %s" % CURRENT_RELEASE,
+        "got %r" % install_default,
+    )
+    try:
+        package_check = (root / "scripts/ci/check-package.py").read_text(encoding="utf-8")
+        mirror = re.search(r'^FALLBACK_VERSION = "([^"]+)"', package_check, re.M)
+        mirror_version = mirror.group(1) if mirror else None
+    except OSError as exc:
+        mirror_version = str(exc)
+    report.check(
+        mirror_version == CURRENT_RELEASE,
+        "check-package mirrors the current Linux installer fallback version",
+        "got %r" % mirror_version,
+    )
+
+
 def main() -> int:
     report = Report()
     print("release packaging static check (root: %s)" % ROOT.name)
     check_required_files(report, ROOT)
+    check_static_version_defaults(report, ROOT)
     parsed = parse_workflows(report, ROOT)
     release = parsed.get(".github/workflows/release.yml")
     if isinstance(release, dict):

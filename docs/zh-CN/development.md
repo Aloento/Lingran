@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/development.md) · [项目 README](../../README.zh-CN.md)
 
-仓库是以 **C# 15 / .NET 11** 编写、面向最新 v2 世代的解决方案，并用 Python 工具做文档、打包与发布检查。产品配置见[配置](configuration.md)，归档与安装器见 [packaging/README.md](../../packaging/README.md)，更新 feed/rollout 的验证规则见[UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md)。
+仓库是以 **C# 15 / .NET 11** 编写、面向经认证的 v2 线格式世代的解决方案，并用 Python 工具做文档、打包与发布检查。产品配置见[配置](configuration.md)，归档与安装器见 [packaging/README.md](../../packaging/README.md)，更新 feed/rollout 的验证规则见[UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md)。
 
 ## 前置条件与目录
 
@@ -13,13 +13,13 @@
 | 领域 | 主要项目 |
 | --- | --- |
 | CLI 与会话核心 | `src/TsubasaSharp.Cli`、`src/TsubasaSharp.Client.Core`、`src/TsubasaSharp.TunnelHost` |
-| 最新 raw-IP 路径 | `src/TsubasaSharp.Client.Transport`（raw-IP 客户端）、`src/TsubasaSharp.Transport`、`src/TsubasaSharp.Crypto`、`src/TsubasaSharp.DatagramCarrier` |
+| raw-IP 路径 | `src/TsubasaSharp.Client.Transport`（raw-IP 客户端）、`src/TsubasaSharp.Transport`、`src/TsubasaSharp.Crypto`、`src/TsubasaSharp.DatagramCarrier` |
 | 外层前端与恢复 | `src/TsubasaSharp.FakeTcp`、`src/TsubasaSharp.Obfs`、`src/TsubasaSharp.Look`、`src/TsubasaSharp.RelayPaths`、`src/TsubasaSharp.Carrier` |
 | 代理与流 | `src/TsubasaSharp.Client.Relay`、`src/TsubasaSharp.Client.Net`、`src/TsubasaSharp.Streams`、`src/TsubasaSharp.UpstreamStreams`、`src/TsubasaSharp.Socks5`、`src/TsubasaSharp.RelayRuntime` |
 | 操作系统捕获 | `src/TsubasaSharp.Tun`、`src/TsubasaSharp.Tun.Runtime`、`src/TsubasaSharp.SystemProxy`、`src/TsubasaSharp.Dns` |
 | 界面、分享与运维 | `src/TsubasaSharp.Presentation`、`src/TsubasaSharp.App.Avalonia`、Android/iOS 工程、`TsubasaSharp.Share`、`Qr`、`Update`、`Rollout`、`Telemetry` |
 
-`tun` 使用 `LatestRawIpTunnelClient` 与最新 v2 Transport；`serve` 在一个监听器里使用 `LatestLayer3Gateway` 和最新流服务。
+`tun` 使用 `LatestRawIpTunnelClient` 与 v2 Transport；`serve` 在一个监听器里使用 `LatestLayer3Gateway` 和流服务。
 
 ## 构建与运行
 
@@ -43,7 +43,7 @@ NativeAOT CLI 的快速验证属于打包测试；`dotnet run` 不能证明 AOT 
 
 ## 测试与证明范围
 
-各测试工程覆盖 Argon2id、AES、HKDF 与混合 KEM 向量；最新 v2 会话、能力与短帧；FEC/HARQ/重排（含不完整代）；UDP、fake-TCP、数据报载体；混淆、Look/形状；中继多路径、CapHops 与 CC；raw-IP 校验与最新网关策略；上游流；SOCKS5/HTTP 解析；档案/捕获配置；分享/二维码；DNS；系统代理恢复；带注入宿主的 TUN 恢复/运行时逻辑；TunnelHost 与配置严格性；遥测/控制；更新/rollout 签名；界面与移动端静态检查。
+各测试工程覆盖 Argon2id、AES、HKDF 与混合 KEM 向量；v2 会话、能力与短帧；FEC/HARQ/重排（含不完整代）；UDP、fake-TCP、数据报载体；混淆、Look/形状；中继多路径、CapHops 与 CC；raw-IP 校验与网关策略；上游流；SOCKS5/HTTP 解析；档案/捕获配置；分享/二维码；DNS；系统代理恢复；带注入宿主的 TUN 恢复/运行时逻辑；TunnelHost 与配置严格性；遥测/控制；更新/rollout 签名；界面与移动端静态检查。
 
 先运行受影响的测试工程，再跑核心过滤器查回归。除非测试明确说明，它们使用回环套接字、内存载体与假的平台宿主；**不能**证明真实操作系统提示、每个系统上的路由/DNS 修改、真实网络上的 fake-TCP、带权限的服务安装、实体 Android/iOS 隧道运行或与第三方的实时互操作。验证声明见[运维与故障排查](operations.md#验证状态)。
 
@@ -64,21 +64,21 @@ python scripts/ci/test-affected.py
 - `check-privacy.py` 扫描受跟踪文本中的私有路径、主机名与凭据形字面量，只报告类别而不打印机密值。不要把真实密钥、令牌、网络地址、分享 URI 或本机绝对路径粘进文档、夹具、配置或提交信息。
 - 打包/发布检查验证归档布局、Linux 单元加固、安装器 shell/自测夹具、工作流契约与更新/rollout schema。部分检查需要 Bash、PowerShell 或 YAML 工具；被跳过的检查不能替代真实平台验证。安装与卸载布局见 [packaging/README.md](../../packaging/README.md)。
 
-## v0.5.0 预览边界
+## 验证边界
 
 本指南的命令与配置描述当前版本。命令语法以 `src/TsubasaSharp.Cli/CommandLine.cs` 与当前帮助为准。
 
-**v1.0.0 实测性能门槛尚未通过。** 残留 fake-TCP/自动模式 CPU 约为 1.3 倍，自动投递 94 对 96，干净基线的吞吐与尾延迟测量仍未达标。功能测试全绿不是性能达标。Look、混淆、fake-TCP、多路径、CapHops/CapCarry 链、CC/pacing 与自动切换仍是实验性/预览功能；移动端未在实体硬件验证，iOS ad-hoc 构建在未签名授权时不能启用扩展。测试通过也不代表获得隐私、匿名或抗审查保证。
+**验证不能替代性能对等声明。** 自动化测试覆盖协议行为、本地数据路径与严格配置校验，但不构成实测性能对等。Look、混淆、fake-TCP、多路径、CapHops/CapCarry 链、CC/pacing 与自动切换仍是实验性或诊断性机制；移动端未在实体硬件验证，iOS ad-hoc 构建在未签名授权时不能启用扩展。测试通过也不代表获得隐私、匿名或抗审查保证。
 
 ## 打包与发布
 
 `.github/workflows` 中的工作流是当前任务矩阵的权威。通常 CI 会评估受影响项目，运行文档/隐私/包/发布检查，在 Windows 与 Ubuntu 上构建并测试核心过滤器，并在相应输入变更时运行桌面/移动端基本检查；带权限的网络集成与真实移动硬件不在普通单元 CI 里。
 
-发布打包构建 CLI、桌面与移动资产，再生成带签名的校验和/更新 feed/rollout 清单。v0.5.0 示例使用版本号 `0.5.0`（`TSUBASA_VERSION` 不带前导 `v`）。桌面更新 feed v1 使用 ECDSA P-256 签名；Linux 签名 rollout 使用签名清单与运营者本地信任密钥；演示签名密钥不代表发布者身份，也不要提交签名材料。详见 [packaging/README.md](../../packaging/README.md)、[UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md) 与[安全与隐私](security.md#认证更新与签名)。`upgrade`、`rollback`、`rollout` 与 `update download` 在 v0.5.0 中只验证并暂存，不会自动安装。
+发布打包构建 CLI、桌面与移动资产，再生成带签名的校验和/更新 feed/rollout 清单。发布示例使用版本号 `0.7.0`（`TSUBASA_VERSION` 不带前导 `v`）。桌面更新 feed v1 使用 ECDSA P-256 签名；Linux 签名 rollout 使用签名清单与运营者本地信任密钥；演示签名密钥不代表发布者身份，也不要提交签名材料。详见 [packaging/README.md](../../packaging/README.md)、[UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md) 与[安全与隐私](security.md#认证更新与签名)。`upgrade`、`rollback`、`rollout` 与 `update download` 在本发布中只验证并暂存，不会自动安装。
 
 ## 修改代码或文档
 
-1. 线格式更改要接入最新 raw-IP/流 Transport 与公开能力。v0.5.0 的目标是上游 `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d`（v312.25 世代）；当前发布是独立实现，不内嵌上游源码。不要把上游实现代码复制进项目。
+1. 线格式更改要接入 raw-IP/流 Transport 与公开能力。v0.7.0 的参考目标是上游 `tsubasa` `14fe23b6` / `yamabiko` `f1d997d`（v313.05）；当前发布是独立实现，不内嵌上游源码。不要把上游实现代码复制进项目。
 2. 同步更新已知答案/协议测试、受影响项目检查以及两种语言页面。未读接收该选项或字段的解析器/模型前，不要写入文档。
 3. 密码学/签名依赖及原生载荷的来源声明保留在 [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md)；原生载荷变化时更新所需哈希与打包检查。
-4. 明确保留安全声明与预览/性能限制；缺少实体硬件验证是发布说明的一部分，不能靠单元测试消除。
+4. 明确保留安全声明与验证或性能限制；缺少实体硬件验证是发布说明的一部分，不能靠单元测试消除。

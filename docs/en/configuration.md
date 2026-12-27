@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/configuration.md) · [Project README](../../README.md)
 
-v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit except the documented optional `firewall` boolean (default `true` when absent), so there are no other hidden compatibility defaults.
+v0.7.0 reads a strict v5 server configuration (version 4 accepted for compatibility) and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit except the documented optional `firewall` boolean (default `true` when absent), so there are no other hidden compatibility defaults.
 
 ## Server configuration v4
 

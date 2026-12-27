@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/configuration.md) · [项目 README](../../README.zh-CN.md)
 
-本页列出 v0.5.0 的持久配置与机密边界：服务端 v4 配置、分享 URI、客户端配置档案、桌面捕获首选项、系统代理恢复账本、更新信任与环境变量。命令参数见 [CLI 参考](cli.md)。
+本页列出 v0.7.0 的持久配置与机密边界：服务端 v4 配置、分享 URI、客户端配置档案、桌面捕获首选项、系统代理恢复账本、更新信任与环境变量。命令参数见 [CLI 参考](cli.md)。
 
 ## 文件位置
 
@@ -79,7 +79,7 @@
 | `lookName` | 可选 Look 主机名或 `null`；需要 UDP 兼容载体。 |
 | `active` | 是否活动标记（由目录中的活动指针派生）。 |
 
-档案**不保存**后量子策略：最新会话始终要求 CapPq。客户端预设只由 `profile create --preset` 与 GUI 新档案使用：
+档案**不保存**后量子策略：会话始终要求 CapPq。客户端预设只由 `profile create --preset` 与 GUI 新档案使用：
 
 | 预设 | carrier | FEC | HARQ / 重排 | 外层 | 备注 |
 | --- | --- | --- | --- | --- | --- |
@@ -123,6 +123,6 @@
 | `TSUBASA_UPDATE_FEED` | 更新 feed URL；CLI 与桌面设置使用。 |
 | `TSUBASA_UPDATE_CHANNEL` | 更新通道，默认 `stable`。 |
 | `TSUBASA_UPDATE_PUBLIC_KEY`、`TSUBASA_UPDATE_KEY_ID` | 自定义更新信任根；必须成对设置。 |
-| `TSUBASA_VERSION` | 安装脚本固定的版本号（不带 `v`，如 `0.5.0`）。 |
+| `TSUBASA_VERSION` | 安装脚本固定的版本号（不带 `v`，如 `0.7.0`）。 |
 
 `--password`、`--carry-password`、`--via-password` 等命令行选项优先于对应环境变量，但会出现在进程参数中。不要通过环境变量或命令行在公共主机上传递服务端订阅之外的其他机密。

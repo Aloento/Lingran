@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/getting-started.md) · [项目 README](../../README.zh-CN.md)
 
-本页带你安装服务端与客户端、生成第一份配置、建立第一条连接并验证它。v0.5.0 是 latest-only 预览版；本页与 `docs/zh-CN/` 描述当前版本的选项。
+本页带你安装服务端与客户端、生成第一份配置、建立第一条连接并验证它。本页与 `docs/zh-CN/` 描述当前版本 v0.7.0 的选项。
 
 ## 一键安装
 
@@ -52,16 +52,16 @@ Windows 的本地化 `install-server-zh-CN.ps1` 因带 BOM，应作为下载后�
 
 ### 固定版本
 
-设置 `TSUBASA_VERSION` 可固定版本，值不带 `v` 前缀（示例为 `0.5.0`）：
+设置 `TSUBASA_VERSION` 可固定版本，值不带 `v` 前缀（示例为 `0.7.0`）：
 
 ```powershell
-$env:TSUBASA_VERSION = '0.5.0'
+$env:TSUBASA_VERSION = '0.7.0'
 irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.ps1 | iex
 ```
 
 ```sh
-curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.sh | TSUBASA_VERSION=0.5.0 bash
-curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.sh | sudo env TSUBASA_VERSION=0.5.0 bash
+curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.sh | TSUBASA_VERSION=0.7.0 bash
+curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.sh | sudo env TSUBASA_VERSION=0.7.0 bash
 ```
 
 ## 环境要求

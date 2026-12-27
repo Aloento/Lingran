@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/development.md) · [Project README](../../README.md)
 
-The repository is a C# 15 / .NET 11 solution targeting the latest-v2 generation plus Python tooling for documentation, packaging and release checks. [Configuration](configuration.md) defines product files; [packaging/README.md](../../packaging/README.md) describes archives and installers; the [update contract](../../packaging/UPDATE-CONTRACT.md) defines feed/rollout verification.
+The repository is a C# 15 / .NET 11 solution targeting the authenticated v2 wire generation plus Python tooling for documentation, packaging and release checks. [Configuration](configuration.md) defines product files; [packaging/README.md](../../packaging/README.md) describes archives and installers; the [update contract](../../packaging/UPDATE-CONTRACT.md) defines feed/rollout verification.
 
 ## Prerequisites and layout
 
@@ -13,13 +13,13 @@ The repository is a C# 15 / .NET 11 solution targeting the latest-v2 generation 
 | Area | Main projects |
 | --- | --- |
 | CLI and session core | `src/TsubasaSharp.Cli`, `src/TsubasaSharp.Client.Core`, `src/TsubasaSharp.TunnelHost` |
-| Latest raw-IP path | `src/TsubasaSharp.Client.Transport` (raw-IP client), `src/TsubasaSharp.Transport`, `src/TsubasaSharp.Crypto`, `src/TsubasaSharp.DatagramCarrier` |
+| Raw-IP path | `src/TsubasaSharp.Client.Transport` (raw-IP client), `src/TsubasaSharp.Transport`, `src/TsubasaSharp.Crypto`, `src/TsubasaSharp.DatagramCarrier` |
 | Outer fronts and recovery | `src/TsubasaSharp.FakeTcp`, `src/TsubasaSharp.Obfs`, `src/TsubasaSharp.Look`, `src/TsubasaSharp.RelayPaths`, `src/TsubasaSharp.Carrier` |
 | Proxy and streams | `src/TsubasaSharp.Client.Relay`, `src/TsubasaSharp.Client.Net`, `src/TsubasaSharp.Streams`, `src/TsubasaSharp.UpstreamStreams`, `src/TsubasaSharp.Socks5`, `src/TsubasaSharp.RelayRuntime` |
 | OS capture | `src/TsubasaSharp.Tun`, `src/TsubasaSharp.Tun.Runtime`, `src/TsubasaSharp.SystemProxy`, `src/TsubasaSharp.Dns` |
 | UI, sharing and ops | `src/TsubasaSharp.Presentation`, `src/TsubasaSharp.App.Avalonia`, the Android/iOS heads, `TsubasaSharp.Share`, `Qr`, `Update`, `Rollout`, `Telemetry` |
 
-The shipped `tun` path goes through `LatestRawIpTunnelClient` and the latest-v2 transport. `serve` uses `LatestLayer3Gateway` and the latest stream service on one listener.
+The shipped `tun` path goes through `LatestRawIpTunnelClient` and the v2 transport. `serve` uses `LatestLayer3Gateway` and the stream service on one listener.
 
 ## Build and run
 
@@ -43,7 +43,7 @@ NativeAOT CLI smoke checks belong in packaging tests; `dotnet run` does not prov
 
 ## Tests and what they prove
 
-Focused projects cover Argon2id/AES/HKDF/hybrid KEM vectors, latest-v2 session/capabilities/short framing, FEC/HARQ/reorder and reorder/incomplete generations, UDP/fake-TCP/datagram carriers, obfs, Look/shape, relay multipath/CapHops/CC, raw-IP validation and latest gateway policy, upstream streams, SOCKS5/HTTP parsing, profiles/capture config, share/QR, DNS, system-proxy restore, TUN restore/runtime logic with injected hosts, tunnel host/config strictness, telemetry/control, update/rollout signing, presentation and mobile static checks.
+Focused projects cover Argon2id/AES/HKDF/hybrid KEM vectors, v2 session/capabilities/short framing, FEC/HARQ/reorder and reorder/incomplete generations, UDP/fake-TCP/datagram carriers, obfs, Look/shape, relay multipath/CapHops/CC, raw-IP validation and gateway policy, upstream streams, SOCKS5/HTTP parsing, profiles/capture config, share/QR, DNS, system-proxy restore, TUN restore/runtime logic with injected hosts, tunnel host/config strictness, telemetry/control, update/rollout signing, presentation and mobile static checks.
 
 Run an affected test project first, then the core filter for regressions. Tests use loopback sockets, in-memory carriers and fake platform hosts unless a test explicitly says otherwise. They do **not** prove live OS prompts, route/DNS mutation on every OS, fake-TCP behaviour across real networks, privileged service installation, physical Android/iOS tunnel operation or live third-party interoperability. See [Operations](operations.md#validation-status) for the release's validation statement.
 
@@ -64,21 +64,21 @@ python scripts/ci/test-affected.py
 - `check-privacy.py` scans tracked text for private paths, hostnames and credential-shaped literals, reporting categories rather than secret values. Do not paste real keys, tokens, mesh addresses, share URIs or local absolute paths into docs, fixtures or commit messages that get tracked.
 - Packaging/release checks validate archive layout, Linux unit hardening, installer shell/self-test fixtures, workflow contracts and update/rollout schemas. Some require Bash, PowerShell or YAML tooling; skipped checks are reported and are not substitutes for platform validation. Follow [packaging/README.md](../../packaging/README.md) for build and installer prerequisites.
 
-## v0.5.0 preview boundaries
+## Validation boundaries
 
 Commands and configuration in this guide describe the current release. Derive command syntax from `src/TsubasaSharp.Cli/CommandLine.cs` and current help.
 
-**The v1.0.0 measured-performance gate has not passed.** Residual fake-TCP/automatic-mode CPU is about 1.3×, automatic delivery is 94 versus 96, and clean-path baseline throughput and tail measurements remain short of target. Functional tests green is not a performance release. Look, obfs, fake-TCP, multipath, carry chains, CC/pacing and automatic switching remain experimental/preview; mobile is not hardware-validated and iOS ad-hoc builds cannot activate the extension without signed entitlements. No privacy/anonymity/censorship-resistance guarantee follows from passing tests.
+**Validation is not a performance-parity claim.** Automated tests cover protocol behavior, local data paths and strict configuration; they do not establish measured performance parity. Look, obfs, fake-TCP, multipath, carry chains, CC/pacing and automatic switching remain experimental or diagnostic. Mobile is not hardware-validated, and iOS ad-hoc builds cannot activate the extension without signed entitlements. No privacy, anonymity or censorship-resistance guarantee follows from passing tests.
 
 ## CI and release
 
 Workflows under `.github/workflows` are the authority for current job matrices. In general CI evaluates affected projects, runs docs/privacy/package/release checks, builds/tests the core filter on Windows and Ubuntu, and runs desktop/mobile sanity jobs when their inputs change. Privileged network integration and real mobile hardware are not part of ordinary unit CI.
 
-Release packaging builds CLI, desktop and mobile assets, then assembles signed checksums/update feed/rollout manifests. v0.5.0 examples use `0.5.0`. Desktop update feed v1 uses ECDSA P-256 signatures; Linux signed rollout uses signed manifests and an operator-local trust key. Demo signing keys are not publisher identity; do not commit signing material. See [packaging/README.md](../../packaging/README.md), [UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md), and [Security & Privacy](security.md#authentication-updates-and-signing). `upgrade`, `rollback`, `rollout`, and `update download` verify but never auto-install in v0.5.0.
+Release packaging builds CLI, desktop and mobile assets, then assembles signed checksums/update feed/rollout manifests. Release examples use `0.7.0`. Desktop update feed v1 uses ECDSA P-256 signatures; Linux signed rollout uses signed manifests and an operator-local trust key. Demo signing keys are not publisher identity; do not commit signing material. See [packaging/README.md](../../packaging/README.md), [UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md), and [Security & Privacy](security.md#authentication-updates-and-signing). `upgrade`, `rollback`, `rollout`, and `update download` verify but never auto-install in this release.
 
 ## Changing the code or docs
 
-1. Wire changes through the latest raw-IP/stream transport and public capabilities. The v0.5.0 protocol targets upstream `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d` (v312.25 generation); this release is an independent implementation and vendors no upstream source. Do not copy upstream implementation code into the project.
+1. Wire changes go through the raw-IP/stream transport and public capabilities. The v0.7.0 reference target is upstream `tsubasa` `14fe23b6` / `yamabiko` `f1d997d` (v313.05); this release is an independent implementation and vendors no upstream source. Do not copy upstream implementation code into the project.
 2. Update known-answer/protocol tests, affected-project checks and both language pages. Never document an option or file field without reading the parser/model that accepts it.
 3. Keep cryptographic/signing dependencies and native payloads' provenance notices in [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md); update required hashes/packaging checks when a binary payload changes.
-4. Keep security claims and preview/performance limits explicit; missing physical-hardware validation is a release note, not something a unit test can erase.
+4. Keep security claims and validation or performance limitations explicit. Missing physical-hardware validation belongs in the release notes, not something a unit test can erase.

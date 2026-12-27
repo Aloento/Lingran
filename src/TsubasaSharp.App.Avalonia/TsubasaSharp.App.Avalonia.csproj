@@ -20,7 +20,7 @@
     <SupportedOSPlatformVersion>31.0</SupportedOSPlatformVersion>
     <ApplicationId>io.github.aloento.tsubasharp</ApplicationId>
     <ApplicationTitle>Tsubasa-Sharp</ApplicationTitle>
-    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>0.7.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
@@ -34,7 +34,7 @@
     <SupportedOSPlatformVersion>15.0</SupportedOSPlatformVersion>
     <ApplicationId>io.github.aloento.tsubasharp</ApplicationId>
     <ApplicationTitle>Tsubasa-Sharp</ApplicationTitle>
-    <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>0.7.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
     <AppBundleManifest>Platforms/iOS/Info.plist</AppBundleManifest>
     <DefineConstants>$(DefineConstants);IOS</DefineConstants>

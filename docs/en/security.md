@@ -2,17 +2,17 @@
 
 **English** | [简体中文](../zh-CN/security.md) · [Project README](../../README.md)
 
-Tsubasa-Sharp is a self-hosted tunnel, not an anonymity network. The server you choose can see your client IP address, connection times, traffic volume and the destinations it forwards, and can observe traffic that is not protected by an independent end-to-end layer such as TLS. This page describes what v0.5.0 protects, what it does not, and where secrets live.
+Tsubasa-Sharp is a self-hosted tunnel, not an anonymity network. The server you choose can see your client IP address, connection times, traffic volume and the destinations it forwards, and can observe traffic that is not protected by an independent end-to-end layer such as TLS. This page describes what v0.7.0 protects, what it does not, and where secrets live.
 
 ## Implementation provenance
 
-The v0.5.0 protocol stack was prepared as an independent implementation of the pinned latest-v2 generation, and no upstream `tsubasa` source is vendored in this release. Dependencies and their licenses are listed in [THIRD-PARTY-NOTICES](../../THIRD-PARTY-NOTICES.md). Project code is AGPL-3.0-only.
+The v0.7.0 protocol stack is an independent implementation of the pinned v2 wire generation; no upstream `tsubasa` source is vendored in this release. Dependencies and their licenses are listed in [THIRD-PARTY-NOTICES](../../THIRD-PARTY-NOTICES.md). Project code is AGPL-3.0-only.
 
 ## Cryptography
 
 - **Transport session.** Current sessions derive a 32-byte PSK from the connection password with Argon2id v1.3 (t=3, m=64 MiB, p=4, 32-byte output, fixed protocol salt), authenticate an ephemeral X25519-based handshake, and run an ML-KEM-768 hybrid exchange in phase 0. Application traffic is released only after the hybrid exchange succeeds. Traffic is protected with AES-256-GCM using per-direction keys, nonces and replay protection; Cap312 short framing is negotiated. There is no PQ-off mode.
 - **Capabilities.** Public capabilities and their meanings are in [Protocol](protocol.md#public-capabilities). Only current configuration fields and documented flags are accepted.
-- **Obfuscation is not a security boundary.** The optional `--obfs` wrapper is PSK-keyed AES-256-CTR with a 17-byte decorative prefix/nonce and **no authentication tag**. It does not provide AEAD, deniability, length hiding or traffic-flow confidentiality beyond the encrypted latest session inside. It is not TLS or QUIC and must not be used without the authenticated transport.
+- **Obfuscation is not a security boundary.** The optional `--obfs` wrapper is PSK-keyed AES-256-CTR with a 17-byte decorative prefix/nonce and **no authentication tag**. It does not provide AEAD, deniability, length hiding or traffic-flow confidentiality beyond the encrypted v2 session inside. It is not TLS or QUIC and must not be used without the authenticated transport.
 - **Look is shape, not transport-layer TLS.** QUIC-shaped and TLS-record-shaped Look shape handshakes and flights and use hybrid X25519 + ML-KEM-768 for the Look exchange, but they are synthetic fronts, not a connection to a genuine TLS/QUIC endpoint. There is no TLS/TCP fallback. Look is experimental and not a censorship-bypass guarantee.
 - **Forward secrecy and rest.** Ephemeral X25519 and ML-KEM keys are generated per session/handshake; a stolen long-term password still requires deriving the PSK. Resting Look sessions retain keys for up to their configured retention, so a host compromise during rest can expose resumable state.
 
@@ -58,4 +58,4 @@ Set the profile's named environment variable (for example `TSUBASA_PASSWORD`) in
 
 When asking for help, do not post passwords, share URIs or QR images, private keys, server configs, raw packet captures, or unredacted logs. Share the command, exit code, error code, OS/carrier, and redacted `status`/`doctor --json` output. There is no secret-recovery feature: if a password or share URI leaks, rotate the server password/peer entry (or regenerate the config) and redistribute only the new share. Failed restores should be reported with the error and journal state — do not delete the journal to make the warning disappear.
 
-v0.5.0 is a preview and the v1.0.0 performance gate is not passed. See [Protocol](protocol.md#compatibility-and-validation-boundaries), [Operations](operations.md) and [Development](development.md) for documented limits.
+See [Protocol](protocol.md#compatibility-and-validation-boundaries), [Operations](operations.md) and [Development](development.md) for the documented validation and performance boundaries.

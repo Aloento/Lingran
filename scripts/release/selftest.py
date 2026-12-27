@@ -1404,6 +1404,8 @@ def build_release_ephemeral_bundle_and_installers():
             assert (out / bootstrap).read_bytes() == (build_release.PACKAGING_DIR / "bootstrap" / bootstrap).read_bytes(), bootstrap
         notes = (out / "RELEASE-NOTES.md").read_text(encoding="utf-8")
         assert build_release.ios_ipa_name(VERSION) in notes and "install-server-zh-CN.sh" in notes
+        assert ("Protocol stack" in notes and "Validation limits" in notes
+                and "v" + VERSION in notes and "v0.5.0" not in notes and "Latest-only" not in notes)
         readme = (out / "README.txt").read_text(encoding="utf-8")
         assert "install-server-en.ps1" in readme and build_release.ios_ipa_name(VERSION) in readme
         assert all(name in notes for name in build_release.BOOTSTRAP_FILES) and "TSUBASA_VERSION" in notes and "8443" in notes

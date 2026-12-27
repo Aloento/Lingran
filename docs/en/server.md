@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/server.md) · [Project README](../../README.md)
 
-A Tsubasa-Sharp server is one `serve` process. It authenticates latest-v2 sessions and runs two services on the same listener, keyring and admission path:
+A Tsubasa-Sharp server is one `serve` process. It authenticates v2 sessions and runs two services on the same listener, keyring and admission path:
 
 - the **raw-IP Layer 3 gateway** for TUN and mobile clients, forwarding allowed IPv4/IPv6 TCP and UDP packets and answering gateway-local ICMP echo;
 - when `streams` is enabled, the **reliable stream relay** for `socks5` / `http` clients, exposing upstream CapStream, CapDatagram and Cap310 to those clients.
@@ -69,7 +69,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
 
 The `transport` field chooses a carrier; there is no separate obfuscation or Look boolean.
 
-- **`udp` (default):** plain latest sessions, PSK-obfuscated datagrams per credential, and QUIC Look fronts are recognised on the same UDP listener. Obfuscation is detected per key/credential, so it does not need a server-side prefix setting.
+- **`udp` (default):** plain protocol sessions, PSK-obfuscated datagrams per credential, and QUIC Look fronts are recognised on the same UDP listener. Obfuscation is detected per key/credential, so it does not need a server-side prefix setting.
 - **`faketcp`:** an unreliable raw-TCP-shaped carrier for platforms that support it. Explicit selection fails with `E_SERVE_LISTEN_FAILED` if prerequisites are missing. It is available on Linux x64/arm64 with raw-socket capabilities and RST suppression, and Windows x64 with Administrator rights and bundled WinDivert files. Windows arm64 and macOS are unsupported.
 - **`auto`:** binds UDP and additionally attaches fake-TCP on the same port where the platform, address family and privileges allow it; failure of the optional fake-TCP side keeps UDP serving. On fake-TCP, plain signed carriers and TLS-record Look are distinguished per credential.
 

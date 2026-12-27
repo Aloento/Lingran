@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/getting-started.md) · [Project README](../../README.md)
 
-This walkthrough uses release **0.5.0** examples. You need a host reachable by clients for the server and a supported desktop or command-line client. Pick a UDP port you control, such as `443`, and allow it through the host firewall and NAT; installers do not change firewall rules.
+This walkthrough uses release **0.7.0** examples. You need a host reachable by clients for the server and a supported desktop or command-line client. Pick a UDP port you control, such as `443`, and allow it through the host firewall and NAT; installers do not change firewall rules.
 
 ## 1. Install
 
@@ -36,7 +36,7 @@ curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/ins
 curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server.zsh | zsh
 ```
 
-To pin 0.5.0, put `TSUBASA_VERSION=0.5.0` in the shell-side environment before the script (for example `… | sudo TSUBASA_VERSION=0.5.0 bash`; exclude the leading `v`). In PowerShell set `$env:TSUBASA_VERSION = '0.5.0'` first. Downloaded copies accept `--version` / `-Version`. Manual archives and their checksums are on the same release page; see [Server](server.md) and [Client](client.md).
+To pin 0.7.0, put `TSUBASA_VERSION=0.7.0` in the shell-side environment before the script (for example `… | sudo TSUBASA_VERSION=0.7.0 bash`; exclude the leading `v`). In PowerShell set `$env:TSUBASA_VERSION = '0.7.0'` first. Downloaded copies accept `--version` / `-Version`. Manual archives and their checksums are on the same release page; see [Server](server.md) and [Client](client.md).
 
 ## 2. Prepare the server
 

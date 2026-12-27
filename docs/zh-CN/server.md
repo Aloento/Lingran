@@ -34,7 +34,7 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--nam
 
 ### 服务端没有预设
 
-v0.5.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-768）；外层形式由 `serve` 按每个共享/命名凭据自动识别。客户端档案的 `recommended` / `upstream-compatible` 只是**客户端**起始设置，与服务端 `serve` 的配置无关。
+v0.7.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-768）；外层形式由 `serve` 按每个共享/命名凭据自动识别。客户端档案的 `recommended` / `upstream-compatible` 只是**客户端**起始设置，与服务端 `serve` 的配置无关。
 
 ## 启动与配置文件
 
@@ -53,7 +53,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 ### 监听器识别什么
 
-- **UDP 监听器**自动识别：明文最新报文、按共享或命名凭据派生的 PSK 外层混淆（随机 5 字节前缀或 TLS 记录形状）、QUIC Look 握手（包括命名密钥选择）。
+- **UDP 监听器**自动识别：明文协议报文、按共享或命名凭据派生的 PSK 外层混淆（随机 5 字节前缀或 TLS 记录形状）、QUIC Look 握手（包括命名密钥选择）。
 - **fake-TCP 监听器**自动识别：明文签名的 Transport 载体，以及每个共享/命名密钥的 TLS 记录 Look。混淆只支持 UDP。
 - 所有会话仍要求 CapPq；未通过认证或形状不匹配的报文不会建立会话。Look 会话还会协商 CapBack `0x1000`：29 秒无应用活动后休息，新的 Back 流恢复同一会话。
 
@@ -65,7 +65,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 ### 实验性拥塞控制
 
-`--cc on|off` 是实验性的上游风格每会话/每路径拥塞控制与整形器，**默认关闭**。它不在 v4 配置文件中，只作为启动参数，修改后需要重启；要与客户端同时开启。不要把它视为已经通过 v1.0 性能门槛的功能。
+`--cc on|off` 是实验性的上游风格每会话/每路径拥塞控制与整形器，**默认关闭**。它不在 v4 配置文件中，只作为启动参数，修改后需要重启；要与客户端同时开启。它是可选的实验性机制，不构成实测性能对等声明。
 
 ### Linux nftables 反洪水保护
 
@@ -99,4 +99,4 @@ Linux 下，`serve` 在运行期间安装一个 nftables 表 `inet tsubasa_<list
 - FEC/HARQ/重排属于 Transport 外层，随配置或客户端档案设置；`harq=true` 要求 `fecRepairs>0`，修复数大于 64 会被拒绝。
 - fake-TCP 依赖平台原始套接字/WinDivert 能力；不支持的绑定会失败（`E_SERVE_LISTEN_FAILED`）。它不会回退为 UDP 监听。
 - 除上文 Linux 自有 nftables 反洪水表外，服务端不提供通用防火墙、TUN、DNS 服务器配置或系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；Layer 3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
-- **v0.5.0 是预览版**：v1.0.0 的硬性实测性能门槛未通过（自动载体/fake-TCP CPU 约 1.3 倍、auto 交付率约 94 对 96、干净链路吞吐与尾延迟仍有差距）。Windows 服务生命周期等平台路径没有全部在实体硬件上验证；请先阅读[运维与故障排查](operations.md)与[协议](protocol.md)。
+- **验证边界**：自动化测试覆盖协议行为、严格配置与本地数据路径，但不构成实测性能对等结论。Windows 服务生命周期等平台路径没有全部在实体硬件上验证；请先阅读[运维与故障排查](operations.md)与[协议](protocol.md)。

@@ -8,5 +8,6 @@
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     <DebugType>portable</DebugType>
+    <Version>0.7.0</Version>
   </PropertyGroup>
 </Project>

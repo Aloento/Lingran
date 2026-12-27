@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Project README](../../README.md)
 
-Every v0.5.0 client uses the latest authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared latest raw-IP Transport client.
+Every v0.7.0 client uses the authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared raw-IP Transport client.
 
 ## Desktop app
 
@@ -22,7 +22,7 @@ Choose **English** or **简体中文** and Light/Dark/System in Settings. An upd
 
 | Mode | What it does | Notes |
 | --- | --- | --- |
-| **TUN (Layer 3 VPN)** | Creates an OS TUN device and carries full raw IPv4/IPv6 packets through the latest transport | Default on Windows, Linux and macOS. Requires administrator/root; MTU defaults to 1380; the app uses IPv6 `auto` and installs leak-blocking IPv6 routes when IPv6 cannot be activated |
+| **TUN (Layer 3 VPN)** | Creates an OS TUN device and carries full raw IPv4/IPv6 packets through the Transport | Default on Windows, Linux and macOS. Requires administrator/root; MTU defaults to 1380; the app uses IPv6 `auto` and installs leak-blocking IPv6 routes when IPv6 cannot be activated |
 | **System proxy** | Applies the OS proxy settings to a loopback listener started by the app, restores them on stop | Covers only applications that honour system proxy settings. Windows permits Mixed or HTTP; Linux and macOS require Mixed |
 | **Local proxy only** | Starts only a loopback proxy on an OS-assigned random port, shown on the Dashboard | Mixed, HTTP or SOCKS5 protocol; changes no routes or system proxy |
 
@@ -88,7 +88,7 @@ FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--
 
 `socks5` is a mixed SOCKS5/HTTP listener by default on `127.0.0.1:1080`. It accepts SOCKS5 CONNECT with IPv4, IPv6 or domain targets and UDP ASSOCIATE (FRAG=0; IPv4/IPv6/domain when the relay offers UDP relay). SOCKS5 BIND is refused. HTTP requests can use CONNECT or absolute-form forwarding, with keep-alive, chunked bodies, interim responses, HEAD, and Upgrade/101. Target hostnames are resolved at the relay, not locally. The proxy does not intercept TLS.
 
-`http` is the HTTP-only command; with a profile it defaults to `127.0.0.1:8080`. Both commands use the latest reliable stream path (TCP targets and `udp:` stream datagrams) over a UDP or fake-TCP carrier. They require hybrid PQ and a CapStream-capable server; a `serve` with `streams` enabled provides it. Profiles supply server, carrier, Look and obfuscation, while profile FEC/HARQ/reorder fields are ignored with a warning. A profile with a Look name still works only under Look rules.
+`http` is the HTTP-only command; with a profile it defaults to `127.0.0.1:8080`. Both commands use the reliable stream path (TCP targets and `udp:` stream datagrams) over a UDP or fake-TCP carrier. They require hybrid PQ and a CapStream-capable server; a `serve` with `streams` enabled provides it. Profiles supply server, carrier, Look and obfuscation, while profile FEC/HARQ/reorder fields are ignored with a warning. A profile with a Look name still works only under Look rules.
 
 `--protocol mixed|http|socks5` selects the local protocol for either command (`socks5` defaults to mixed, `http` to HTTP-only). Proxy-level authentication is available only for SOCKS5, using `--proxy-username` and `--proxy-passphrase` (RFC 1929); HTTP proxy requests stay unauthenticated. Keep listeners on loopback unless you add a firewall and accept the risk; non-loopback binds warn. There is no Unix socket listener for the proxy. `socks5 --system-proxy` applies the bound listener to OS proxy settings and restores it on exit or failure; `http --system-proxy` is allowed only where the platform supports an HTTP-only system proxy role.
 
@@ -96,7 +96,7 @@ FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--
 
 ## Mobile apps
 
-- **Android:** a universal APK for arm64-v8a and x86_64. It uses Android `VpnService` with `LatestRawIpTunnelClient` over the latest transport. It is not distributed through Google Play; sideload the release APK. Physical-device VPN behaviour has not been validated in this repository.
-- **iOS:** an arm64 app with a Packet Tunnel extension using the latest raw-IP client. The ad-hoc/self-signed IPA cannot activate Network Extensions on a stock device. Actual tunnel use requires re-signing the app **and** extension with a paid Apple Developer team and matching Network Extensions/App Groups entitlements. Without that, profile management and inspection work but the tunnel does not. A separately signed IPA is produced only when all optional Apple signing secrets are configured. Runtime is not device-validated here.
+- **Android:** a universal APK for arm64-v8a and x86_64. It uses Android `VpnService` with `LatestRawIpTunnelClient` over the Transport. It is not distributed through Google Play; sideload the release APK. Physical-device VPN behaviour has not been validated in this repository.
+- **iOS:** an arm64 app with a Packet Tunnel extension using the raw-IP client. The ad-hoc/self-signed IPA cannot activate Network Extensions on a stock device. Actual tunnel use requires re-signing the app **and** extension with a paid Apple Developer team and matching Network Extensions/App Groups entitlements. Without that, profile management and inspection work but the tunnel does not. A separately signed IPA is produced only when all optional Apple signing secrets are configured. Runtime is not device-validated here.
 
 Neither mobile app includes a store update mechanism or runs the desktop app upgrader. See [packaging](../../packaging/README.md#android-and-ios) for artifacts and signing evidence.

@@ -27,7 +27,7 @@ UNIT_REL=/etc/systemd/system/tsubasa-sharp.service
 CONFIG_DIR_REL=/etc/tsubasa-sharp
 CONFIG_FILE_REL=/etc/tsubasa-sharp/server.json
 ROLLOUT_STATE_REL=/var/lib/tsubasa-sharp/rollout/state.json
-FALLBACK_VERSION=0.1.0
+FALLBACK_VERSION=0.7.0
 
 # Capture the environment before VERSION becomes this script's own variable.
 ENV_TSUBASA_VERSION=${TSUBASA_VERSION:-}
@@ -62,7 +62,7 @@ rules are changed. systemctl daemon-reload runs only in a live install when
 systemctl is available.
 
 Version selection: --version, then TSUBASA_VERSION, then VERSION from the
-environment, then the VERSION file next to this script, else 0.1.0 with a
+environment, then the VERSION file next to this script, else 0.7.0 with a
 warning. The value must be 3-part SemVer 2.0.0 (optional -prerelease) because
 rollout bootstrap rejects other forms.
 
