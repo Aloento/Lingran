@@ -208,4 +208,3 @@ Zero numeric configuration values request the documented defaults; negative or o
 ## 8. Configuration validation summary
 
 `-listen` accepts only an optional IP literal host plus a port (0..65535), with port 0 requesting an ephemeral port; hostnames and IPv6 zones are rejected. An empty host or wildcard literal binds all addresses for that family. `-origin` is exactly `http`, a literal loopback IP, an optional port 1..65535, and path empty or `/`; no userinfo, query or fragment. `-introspect` follows section 5. `-fabric` is a literal loopback IP and port 1..65535. `-cert` and `-key` must be nonempty and loadable as a PEM certificate/key pair. Logging level is validated by the CLI; invalid configuration prints an error without secrets and exits nonzero. There is no runtime configuration API or hot reload.
-

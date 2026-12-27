@@ -166,12 +166,12 @@ func TestAuthenticateFailureDoesNotLeakCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret := "runtime-" + strings.Repeat("q", 43)
-	_, err = c.Authenticate(context.Background(), "Bearer "+secret)
+	syntheticInput := "runtime-" + strings.Repeat("q", 43)
+	_, err = c.Authenticate(context.Background(), "Bearer "+syntheticInput)
 	if err == nil {
 		t.Fatal("want transport error")
 	}
-	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "runtime-") {
+	if strings.Contains(err.Error(), syntheticInput) || strings.Contains(err.Error(), "runtime-") {
 		t.Fatalf("credential leaked into error: %v", err)
 	}
 }
