@@ -86,6 +86,8 @@
     <ProjectReference Include="..\TsubasaSharp.Client.Core\TsubasaSharp.Client.Core.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
     <ProjectReference Include="..\TsubasaSharp.Presentation\TsubasaSharp.Presentation.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
     <ProjectReference Include="..\TsubasaSharp.SystemProxy\TsubasaSharp.SystemProxy.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
+    <!-- The Windows x64 desktop bundle carries the WinDivert runtime alongside the app. -->
+    <ProjectReference Include="..\TsubasaSharp.FakeTcp\TsubasaSharp.FakeTcp.csproj" Condition="'$(IsMobileTarget)' != 'true'" />
     <!-- Both mobile heads compile the shared client sources directly. The carrier enum used by
          ClientProfile and share export is therefore referenced explicitly for those heads. -->
     <ProjectReference Include="..\TsubasaSharp.Carrier\TsubasaSharp.Carrier.csproj" Condition="'$(IsMobileTarget)' == 'true'" />

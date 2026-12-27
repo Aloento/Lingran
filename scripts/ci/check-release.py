@@ -742,7 +742,7 @@ def check_ci_change_detection(report: Report, root: Path) -> None:
         ("docs-only change builds no code", ("docs/en/development.md", "README.md"), {"docs", "checks"}),
         ("packaging change is documentation-only", ("packaging/linux/install.sh",), {"docs", "checks"}),
         ("workflow tooling change only runs checks", (".github/workflows/ci.yml",), {"checks"}),
-        ("native Crypto input triggers CLI, mobile and core", ("native/linux-x64/libtsubasa_awslc.so",), {"core", "android", "ios", "checks"}),
+        ("native Crypto input triggers CLI, desktop, mobile and core", ("native/linux-x64/libtsubasa_awslc.so",), {"core", "desktop", "android", "ios", "checks"}),
         ("data inputs are docs and checks only", ("data/example.json",), {"docs", "checks"}),
         ("Wintun payload triggers CLI and desktop builds only", ("native/win-x64/wintun/wintun.dll", "native/win-arm64/wintun/LICENSE.txt"), {"core", "desktop", "checks"}),
         ("WinDivert payload triggers only Windows CLI and desktop builds", ("native/win-x64/WinDivert.dll", "native/win-x64/WinDivert64.sys", "native/win-x64/LICENSE.WinDivert", "native/win-x64/NOTICE.WinDivert"), {"core", "desktop", "checks"}),
