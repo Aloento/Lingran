@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/server.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格服务端配置（当前版本 6）；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由或 DNS，也不执行任意本机命令；Linux 下 `serve` 默认仅管理自己的 nftables 反洪水表（见下文）。
+Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格服务端配置（当前版本 6）；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。默认的 `userspace` 网关不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令；Linux 下 `serve` 默认管理自己的 nftables 反洪水表（见下文）。可选的 Linux `kernel`/`auto` 后端才创建专用 TUN，并以带 journal 的事务配置转发、专用路由/规则、nftables NAT 与范围受限的 iptables FORWARD 兼容规则（见 [Linux 内核网关](kernel-gateway.md)）。
 
 ## 运行方式
 
@@ -40,7 +40,7 @@ v0.7.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-7
 
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
-  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--gateway userspace|kernel|auto]
 ```
 
 `serve` 读取严格校验的 `tsubasa-sharp.server.config` 版本 **4、5 或 6**（`setup server` 写 6），`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
@@ -62,7 +62,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 ### Layer 3 网关
 
-网关接收客户端通过 raw-IP Transport 发来的完整 IPv4/IPv6 数据包：转发 `allowedNetworks` 内的 TCP 与 UDP，终止本地 TCP/UDP NAT，使用 `dnsUpstream` 终止本地 DNS，应答 `localAddresses` 的 ICMP echo，并向已认证客户端声明的源前缀回包。`enableIpv6=false` 拒绝 IPv6；`clientToClient=true` 才允许客户端之间的数据包转发（默认 false）。`--address`/`--ipv6-address` 等是客户端 TUN 侧的地址设置，不是网关的 `clientNetworks`。
+默认的 `userspace` 后端接收客户端通过 raw-IP Transport 发来的完整 IPv4/IPv6 数据包：转发 `allowedNetworks` 内的 TCP 与 UDP，终止本地 TCP/UDP NAT，使用 `dnsUpstream` 终止本地 DNS，应答 `localAddresses` 的 ICMP echo，并向已认证客户端声明的源前缀回包。`gateway.mode` 与 `serve --gateway userspace|kernel|auto` 可选择后端；Linux 内核后端经真实 TUN 和内核转发处理任意 IPv4/IPv6 协议（含非 TCP/UDP 协议与 ICMP 错误），启用转发 sysctl、专用路由/规则、nftables NAT/masquerade 和可选 IPv4 UDP full-cone，并报告能力/回退原因。显式 `kernel` 在非 Linux 或特权设置失败时阻止启动；`auto` 在能力缺失时明确回退。内核后端的事务、journal 崩溃恢复与清理细节见 [Linux 内核网关](kernel-gateway.md)。`enableIpv6=false` 拒绝 IPv6；`clientToClient=true` 才允许客户端之间的数据包转发（默认 false）。`--address`/`--ipv6-address` 等是客户端 TUN 侧的地址设置，不是网关的 `clientNetworks`。
 
 ### 实验性拥塞控制
 
@@ -119,5 +119,5 @@ Linux 下，`serve` 在运行期间安装一个 nftables 表 `inet tsubasa_<list
 
 - FEC/HARQ/重排属于 Transport 外层，随配置或客户端档案设置；`harq=true` 要求 `fecRepairs>0`，修复数大于 64 会被拒绝。
 - fake-TCP 依赖平台原始套接字/WinDivert 能力；不支持的绑定会失败（`E_SERVE_LISTEN_FAILED`）。它不会回退为 UDP 监听。
-- 除上文 Linux 自有 nftables 反洪水表外，服务端不提供通用防火墙、TUN、DNS 服务器配置或系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；Layer 3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
+- 服务端不执行客户端请求的命令。默认用户态 Layer 3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo，不修改主机防火墙或 TUN；选择 Linux 内核模式后，内核转发可处理任意 IPv4/IPv6 协议，其主机改动范围、nftables/iptables 规则与事务清理见 [Linux 内核网关](kernel-gateway.md)。不会代理任意非 TCP/UDP 协议这一限制仍适用于用户态模式和上游流中继。除上文 Linux 自有 nftables 反洪水表以及显式启用的内核网关状态外，服务端不提供通用防火墙、TUN 或 DNS 服务器配置。
 - **验证边界**：自动化测试覆盖协议行为、严格配置与本地数据路径，但不构成实测性能对等结论。Windows 服务生命周期等平台路径没有全部在实体硬件上验证；请先阅读[运维与故障排查](operations.md)与[协议](protocol.md)。

@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using TsubasaSharp.KernelGateway;
 using TsubasaSharp.Telemetry;
 using TsubasaSharp.Telemetry.Management;
 using TsubasaSharp.Transport;
@@ -101,6 +102,7 @@ internal sealed class ServeObservability : IDisposable
     public YamabikoStatus Status()
     {
         LatestLayer3GatewayStatistics stats = _gateway.GetStatistics();
+        KernelGatewayActivation activation = _gateway.GatewayActivation;
         TelemetrySnapshot snapshot = BuildSnapshot(stats);
         string name;
         string listen;
@@ -126,6 +128,10 @@ internal sealed class ServeObservability : IDisposable
                 ["sessions"] = stats.ActiveSessions,
                 ["clients"] = clients,
                 ["streamShaper"] = StreamShaperNode(stats.StreamShaper),
+                ["gatewayBackend"] = activation.Backend == KernelGatewayBackend.Kernel ? "kernel" : "userspace",
+                ["gatewayRequested"] = KernelGatewayModes.Format(activation.RequestedMode),
+                ["kernelGatewayAvailable"] = activation.Capability.Available,
+                ["gatewayFallbackReason"] = activation.FallbackReason,
             },
         };
     }
@@ -174,9 +180,32 @@ internal sealed class ServeObservability : IDisposable
             writer.WriteEndObject();
             writer.WritePropertyName("streamShaper");
             WriteStreamShaper(writer, stats.StreamShaper ?? StreamWireShaperStatistics.Disabled);
+            writer.WritePropertyName("gatewayRuntime");
+            WriteGatewayActivation(writer, _gateway.GatewayActivation);
+            writer.WriteNumber("kernelPacketsWritten", _gateway.KernelPacketsWritten);
+            writer.WriteNumber("kernelPacketsRead", _gateway.KernelPacketsRead);
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray()) + "\n";
+    }
+
+    private static void WriteGatewayActivation(Utf8JsonWriter writer, KernelGatewayActivation activation)
+    {
+        KernelGatewayCapability capability = activation.Capability;
+        writer.WriteStartObject();
+        writer.WriteString("requestedMode", KernelGatewayModes.Format(activation.RequestedMode));
+        writer.WriteString("backend", activation.Backend == KernelGatewayBackend.Kernel ? "kernel" : "userspace");
+        writer.WriteString("fallbackReason", activation.FallbackReason);
+        writer.WriteStartObject("capability");
+        writer.WriteBoolean("available", capability.Available);
+        writer.WriteBoolean("isLinux", capability.IsLinux);
+        writer.WriteBoolean("tunDevicePresent", capability.TunDevicePresent);
+        writer.WriteBoolean("nftPresent", capability.NftPresent);
+        writer.WriteBoolean("ipPresent", capability.IpPresent);
+        writer.WriteBoolean("hasNetAdmin", capability.HasNetAdmin);
+        writer.WriteString("unavailableReason", capability.UnavailableReason);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
     }
 
     /// <summary>Identity and process lifetime for <c>GET /v1/about</c>.</summary>
@@ -490,7 +519,9 @@ internal sealed class ServeObservability : IDisposable
             left.Gateway.MaxSessions == right.Gateway.MaxSessions &&
             left.Gateway.MaxDeclaredPrefixesPerClient == right.Gateway.MaxDeclaredPrefixesPerClient &&
             left.Gateway.EnableIpv6 == right.Gateway.EnableIpv6 &&
-            left.Gateway.ClientToClient == right.Gateway.ClientToClient;
+            left.Gateway.ClientToClient == right.Gateway.ClientToClient &&
+            left.Gateway.GatewayMode == right.Gateway.GatewayMode &&
+            left.Gateway.Kernel == right.Gateway.Kernel;
     }
 
     private static bool SameOrdered(IReadOnlyList<string> left, IReadOnlyList<string> right)

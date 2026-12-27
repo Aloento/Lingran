@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.KernelGateway</RootNamespace>
+    <AssemblyName>TsubasaSharp.KernelGateway</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
+  </ItemGroup>
+</Project>

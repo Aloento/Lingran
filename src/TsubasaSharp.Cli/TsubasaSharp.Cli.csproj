@@ -24,6 +24,7 @@
     <ProjectReference Include="..\TsubasaSharp.SystemProxy\TsubasaSharp.SystemProxy.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Look\TsubasaSharp.Look.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
+    <ProjectReference Include="../TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
     <ProjectReference Include="../TsubasaSharp.DatagramCarrier/TsubasaSharp.DatagramCarrier.csproj" />
     <ProjectReference Include="../TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj" />
     <ProjectReference Include="../TsubasaSharp.Presentation/TsubasaSharp.Presentation.csproj" />

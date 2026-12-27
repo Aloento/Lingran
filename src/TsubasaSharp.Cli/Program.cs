@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
 using System.Text;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.Obfs;
@@ -147,6 +148,7 @@ internal static class Program
                     serveCts.Cancel();
                 };
                 Console.CancelKeyPress += serveHandler;
+                using PosixSignalRegistration? serveTerm = RegisterSigterm(serveCts);
                 try
                 {
                     return await ServeCommand.RunAsync(args[1..], serveCts.Token);
@@ -179,6 +181,7 @@ internal static class Program
                     tunCts.Cancel();
                 };
                 Console.CancelKeyPress += tunHandler;
+                using PosixSignalRegistration? tunTerm = RegisterSigterm(tunCts);
                 try
                 {
                     if (args.Length > 1 && args[1] == "recover")
@@ -407,6 +410,16 @@ internal static class Program
             if (Environment.GetEnvironmentVariable("TSUBASA_DEBUG") == "1") Console.Error.WriteLine(ex);
             return 1;
         }
+    }
+
+    private static PosixSignalRegistration? RegisterSigterm(CancellationTokenSource cts)
+    {
+        if (OperatingSystem.IsWindows()) return null;
+        return PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+        {
+            context.Cancel = true;
+            cts.Cancel();
+        });
     }
 
     // QR output uses Unicode half-block glyphs. Windows services and redirected

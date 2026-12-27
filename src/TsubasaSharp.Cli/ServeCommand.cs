@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Firewall;
+using TsubasaSharp.KernelGateway;
 using TsubasaSharp.SelfUpdate;
 using TsubasaSharp.Telemetry;
 using TsubasaSharp.Telemetry.Management;
@@ -12,7 +13,7 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServeOptions(
     string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
     bool CongestionControl = false, bool? Firewall = null, bool Check = false, SelfUpdateCliInputs? SelfUpdate = null,
-    bool? TailRepair = null, long? MaxRateBitsPerSecond = null, int Workers = 1);
+    bool? TailRepair = null, long? MaxRateBitsPerSecond = null, int Workers = 1, KernelGatewayMode? GatewayMode = null);
 
 /// <summary>
 /// Runs the latest unified server from a strict v6 config over UDP, unreliable fake-TCP, or both. One
@@ -272,6 +273,9 @@ internal static class ServeCommand
             }
 
             CliLog.Info("serve", $"running protocol=latest-server transport={config.TransportText} streams={config.Streams} listen={config.ListenText} state={options.StateFile}");
+            KernelGatewayActivation activation = gateway.GatewayActivation;
+            CliLog.Info("serve", $"gateway backend={activation.Backend.ToString().ToLowerInvariant()} requested={KernelGatewayModes.Format(activation.RequestedMode)} kernelAvailable={activation.Capability.Available}" +
+                (activation.FallbackReason is null ? string.Empty : $" fallback={activation.FallbackReason}"));
             onRunning?.Invoke();
 
             if (updateHost is not null && !linked.IsCancellationRequested)
@@ -392,8 +396,11 @@ internal static class ServeCommand
             long specified => specified,
         };
         bool? effectiveTailRepair = options.TailRepair ?? config.Tuning.TailRepairEnabled;
+        KernelGatewayMode requestedMode = options.GatewayMode ?? config.Gateway.GatewayMode;
+        KernelGatewayActivation activation = KernelGatewayActivationSelector.Select(requestedMode, config.Gateway.Kernel,
+            config.Gateway.ToKernelNetworks());
         return new LatestLayer3Gateway(config.ListenEndpoint, config, credentials, options.CongestionControl,
-            effectiveMaxRate, effectiveTailRepair);
+            effectiveMaxRate, effectiveTailRepair, activation);
     }
 
     private static void ValidateWorkers(ServeOptions options)
@@ -443,6 +450,7 @@ internal static class ServeCommand
         long? maxRate = null;
         int workers = 1;
         bool workersSpecified = false;
+        KernelGatewayMode? gatewayMode = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -522,6 +530,13 @@ internal static class ServeCommand
                         throw new CommandLineException($"--workers: expected an integer in 1..256, got '{workerText}'");
                     workersSpecified = true;
                     break;
+                case "--gateway":
+                    if (gatewayMode is not null) throw new CommandLineException("--gateway may be specified only once");
+                    string gatewayText = TakeValue();
+                    if (!KernelGatewayModes.TryParse(gatewayText, out KernelGatewayMode parsedGateway))
+                        throw new CommandLineException($"--gateway: expected userspace, kernel, or auto, got '{gatewayText}'");
+                    gatewayMode = parsedGateway;
+                    break;
                 default:
                     if (option.StartsWith("--self-update-", StringComparison.Ordinal))
                     {
@@ -549,7 +564,7 @@ internal static class ServeCommand
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
         if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
         return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress,
-            congestionControl == true, firewall, check, selfUpdate?.ToInputs(), tailRepair, maxRate, workers);
+            congestionControl == true, firewall, check, selfUpdate?.ToInputs(), tailRepair, maxRate, workers, gatewayMode);
     }
 
     private static long ParseMaxRate(string text)
@@ -572,7 +587,7 @@ internal static class ServeCommand
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--check]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--check] [--gateway userspace|kernel|auto]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
         writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
@@ -584,14 +599,23 @@ internal static class ServeCommand
         writer.WriteLine("credential, and QUIC Look handshakes, including named-key selection inside one Look front.");
         writer.WriteLine("Every fake-TCP listener auto-detects plain signed Transport carriers and TLS-record Look handshakes for");
         writer.WriteLine("every shared or named key. Obfuscated and Look sessions reply with the authenticated wrapper they arrived in.");
-        writer.WriteLine("It forwards allowed IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
-        writer.WriteLine("requests, and routes replies to the client and declared source address that sent the request.");
+        writer.WriteLine("By default the userspace gateway forwards allowed IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and");
+        writer.WriteLine("local DNS, answers gateway-local ICMP echo requests, and routes replies to the declared client source address.");
+        writer.WriteLine("On Linux, --gateway kernel (or gateway.mode=kernel) instead opens a TUN device and uses kernel IPv4/IPv6");
+        writer.WriteLine("forwarding, conntrack, routing and nftables NAT for arbitrary IPv4/IPv6 protocols. The kernel backend");
+        writer.WriteLine("needs root or CAP_NET_ADMIN, /dev/net/tun, nft, ip, iptables and ip6tables. It journals sysctls, routes and rules before applying");
+        writer.WriteLine("them and rolls back only its own artifacts on stop or after a crash. Auto selects the kernel backend when");
+        writer.WriteLine("those capabilities are present. Non-Linux hosts fall back to userspace with an explicit capability report;");
+        writer.WriteLine("an explicit Linux kernel request without those capabilities fails instead of degrading silently.");
         writer.WriteLine("");
         writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 6 and mode 'server'. Versions 4 and 5 are accepted for compatibility and upgraded in memory. Unrecognized,");
         writer.WriteLine("duplicate, missing, or out-of-range fields are rejected without echoing config contents. Fields:");
         writer.WriteLine("schema, version, mode, transport, streams, firewall (optional, default true), listen{host,port}, advertise{host,port}, name, password, peers,");
         writer.WriteLine("fecGeneration, fecRepairs, harq, reorder, optional tuning{...}, and gateway{allowedNetworks,clientNetworks,localAddresses,");
-        writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient}.");
+        writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient,");
+        writer.WriteLine("optional mode=userspace|kernel|auto (default userspace), optional kernel{interfaceName,routeTable,");
+        writer.WriteLine("rulePriority,journalPath,udpFullCone}}. kernel defaults: interfaceName=tsubasa0, routeTable=65000,");
+        writer.WriteLine("rulePriority=100, journalPath=/var/lib/tsubasa-sharp/kernel-gateway.journal.json, udpFullCone=false.");
         writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'; streams is a required boolean. listen contains host, port and portEnd; portEnd is required in versions 5/6 (a single-port version 4 config defaults it to port). tuning is optional when reading older files and carries hidden FEC, PMTU/window, rest and stream receive-window settings. Generate a matching strict v6");
         writer.WriteLine("config with 'tsubasa-sharp setup server' (streams defaults to on; use --streams off for raw-IP only).");
         writer.WriteLine("Fake-TCP requires Linux raw sockets with RST suppression (CAP_NET_RAW/CAP_NET_ADMIN) or Windows x64");
@@ -604,13 +628,19 @@ internal static class ServeCommand
         writer.WriteLine("fecRepairs and repairs are at most 64. enableIpv6=false refuses IPv6 declarations and packets on the server.");
         writer.WriteLine("clientNetworks are the allowed declared client subnet range; clients declare /32 and /128 host addresses");
         writer.WriteLine("inside them. maxSessions=0 is unbounded. maxDeclaredPrefixesPerClient is 1..8. clientToClient delivers");
-        writer.WriteLine("datagrams addressed to another declared client directly through the transport.");
+        writer.WriteLine("datagrams addressed to another declared client directly through the transport in userspace mode;");
+        writer.WriteLine("kernel mode sends them through TUN so kernel policy and NAT govern client-to-client traffic.");
         writer.WriteLine("allowedNetworks bounds forwarded destinations. localAddresses owns gateway ICMP echo; dnsUpstream");
         writer.WriteLine("specifies 1..8 unicast resolver addresses for the local DNS sink.");
         writer.WriteLine("--cc on enables the experimental upstream-style per-path congestion controller and pacer for each");
         writer.WriteLine("client session, using delivery-rate, RTT, queue-delay and loss reports with bounded queues.");
         writer.WriteLine("It is off by default and should be enabled on clients too. This invocation override updates the");
         writer.WriteLine("transport started by serve; it is not a field in the strict v6 config and requires a restart.");
+        writer.WriteLine("--gateway overrides gateway.mode for this invocation and affects only the forwarding backend. In kernel");
+        writer.WriteLine("mode, clientToClient permits client-to-client flows through kernel policy; allowedNetworks still bounds");
+        writer.WriteLine("egress, and localAddresses remain userspace-handled gateway addresses. kernel.udpFullCone enables the");
+        writer.WriteLine("nftables dynamic UDP endpoint map for full-cone and internal hairpin NAT (v313.05 experimental).");
+        writer.WriteLine("GET /v1/status reports gatewayRuntime{requestedMode,backend,fallbackReason,capability} and kernel TUN counters.");
         writer.WriteLine("--tail-repair on|off overrides the config's optional tuning.tailRepairEnabled (default on) for this run.");
         writer.WriteLine("--max-rate RATE caps aggregate outgoing STREAM traffic across shaped UDP carriers for all clients.");
         writer.WriteLine("RATE is bits per second, optionally with a decimal K/M/G/T suffix (for example 100M), or off/none/unlimited/0");
@@ -629,7 +659,8 @@ internal static class ServeCommand
         writer.WriteLine("authenticated session remotes are exempt. The table is recreated about one second after a host firewall");
         writer.WriteLine("reload removes it and deleted on shutdown; other tables and host rules are never changed. A missing nft");
         writer.WriteLine("or CAP_NET_ADMIN, or an nft error or a foreign same-named table, is logged and skipped without stopping");
-        writer.WriteLine("the server. Non-Linux hosts make no firewall changes.");
+        writer.WriteLine("the server. Non-Linux hosts make no firewall changes. This listener firewall is separate from the");
+        writer.WriteLine("per-interface FORWARD accepts and NAT table owned by --gateway kernel, which never rewrites host rules.");
         writer.WriteLine("");
         writer.WriteLine("The console command needs no administrator privileges. --windows-service runs the same gateway under");
         writer.WriteLine("the Windows Service Control Manager and must be launched by the SCM (installed by the server installer).");

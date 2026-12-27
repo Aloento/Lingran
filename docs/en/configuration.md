@@ -78,9 +78,11 @@ At least one credential must be usable: a non-empty shared `password`, or a non-
 | `maxSessions` | Maximum admitted sessions; `0` means unbounded. Setup writes 64. |
 | `maxDeclaredPrefixesPerClient` | 1–8 source prefixes a client may declare (for example `/32` or `/128`). |
 | `enableIpv6` | Boolean. When false, IPv6 packets are refused; setup writes true. |
-| `clientToClient` | Boolean. Allows transport-level traffic between admitted clients; setup writes false. |
+| `clientToClient` | Boolean. Allows traffic between admitted clients; setup writes false. In userspace mode this is transport-level relay; in kernel mode it admits client destination networks in the kernel forward policy and relies on source ownership for delivery. |
+| `mode` | Optional. `userspace` (default), `kernel`, or `auto`. See [Linux kernel gateway](kernel-gateway.md). |
+| `kernel` | Optional object: `interfaceName` (default `tsubasa0`), `routeTable` (default `65000`), `rulePriority` (default `100`), `journalPath` (default `/var/lib/tsubasa-sharp/kernel-gateway.journal.json`), `udpFullCone` (default false). Used only when kernel mode is selected. |
 
-The gateway validates source ownership, uniqueness of live addresses, destination allowlists, TTL, packet size and return paths. It terminates TCP and UDP NAT in user space, forwards TCP/UDP flows and answers only gateway-local ICMP echo. It does not act as a general ICMP relay and does not install firewall rules; the separate, opt-out Linux anti-flood table managed by `serve` is described in [Server](server.md#linux-nftables-anti-flood-protection).
+The default userspace gateway validates source ownership, uniqueness of live addresses, destination allowlists, TTL, packet size and return paths. It terminates TCP and UDP NAT in user space, forwards TCP/UDP flows and answers only gateway-local ICMP echo. It does not act as a general ICMP relay and does not install firewall rules; the separate, opt-out Linux anti-flood table managed by `serve` is described in [Server](server.md#linux-nftables-anti-flood-protection). Opting into the Linux-only [kernel gateway](kernel-gateway.md) instead writes admitted raw-IP packets to a real TUN device and transactionally configures forwarding, dedicated routes/rules, nftables NAT and narrowly scoped iptables compatibility rules; other platforms and `auto` without capabilities fall back to userspace with a reported reason.
 
 ### Generated server defaults
 

@@ -8,6 +8,7 @@ using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 using TsubasaSharp.Share;
 using TsubasaSharp.Transport;
 using TsubasaSharp.Tun.Runtime;
@@ -380,6 +381,15 @@ internal sealed record ServerConfigFile
             writer.WriteNumber("maxDeclaredPrefixesPerClient", Gateway.MaxDeclaredPrefixesPerClient);
             writer.WriteBoolean("enableIpv6", Gateway.EnableIpv6);
             writer.WriteBoolean("clientToClient", Gateway.ClientToClient);
+            writer.WriteString("mode", KernelGatewayModes.Format(Gateway.GatewayMode));
+            writer.WritePropertyName("kernel");
+            writer.WriteStartObject();
+            writer.WriteString("interfaceName", Gateway.Kernel.InterfaceName);
+            writer.WriteNumber("routeTable", Gateway.Kernel.RouteTable);
+            writer.WriteNumber("rulePriority", Gateway.Kernel.RulePriority);
+            writer.WriteString("journalPath", Gateway.Kernel.JournalPath);
+            writer.WriteBoolean("udpFullCone", Gateway.Kernel.UdpFullCone);
+            writer.WriteEndObject();
             writer.WriteEndObject();
             writer.WriteEndObject();
         });
@@ -545,12 +555,30 @@ internal sealed record ServerConfigFile
 
     private static ServerGatewayConfigFile ParseGateway(JsonElement element)
     {
-        string[] properties =
+        string[] required =
         [
             "allowedNetworks", "clientNetworks", "localAddresses", "dnsUpstream", "maxPacketBytes",
             "maxSessions", "maxDeclaredPrefixesPerClient", "enableIpv6", "clientToClient",
         ];
-        Dictionary<string, JsonElement> values = ReadObject(element, properties, "gateway");
+        Dictionary<string, JsonElement> values = ReadObject(element, required, "gateway", ["mode", "kernel"]);
+        KernelGatewayMode gatewayMode = KernelGatewayMode.Userspace;
+        if (values.TryGetValue("mode", out JsonElement modeValue))
+        {
+            string modeText = RequireString(values, "mode", "gateway.mode");
+            if (!KernelGatewayModes.TryParse(modeText, out gatewayMode))
+                throw Invalid("gateway.mode must be 'userspace', 'kernel', or 'auto'.");
+        }
+        KernelGatewaySettings kernel;
+        try
+        {
+            kernel = values.TryGetValue("kernel", out JsonElement kernelValue)
+                ? ParseKernelSettings(kernelValue)
+                : new KernelGatewaySettings();
+        }
+        catch (ArgumentException ex)
+        {
+            throw Invalid(ex.Message);
+        }
         return new ServerGatewayConfigFile
         {
             AllowedNetworks = RequireStringArray(values["allowedNetworks"], "gateway.allowedNetworks", 256, allowEmpty: false),
@@ -562,7 +590,37 @@ internal sealed record ServerConfigFile
             MaxDeclaredPrefixesPerClient = RequireInt(values, "maxDeclaredPrefixesPerClient", "gateway.maxDeclaredPrefixesPerClient"),
             EnableIpv6 = RequireBool(values, "enableIpv6", "gateway.enableIpv6"),
             ClientToClient = RequireBool(values, "clientToClient", "gateway.clientToClient"),
+            GatewayMode = gatewayMode,
+            Kernel = kernel,
         };
+    }
+
+    private static KernelGatewaySettings ParseKernelSettings(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object) throw Invalid("gateway.kernel must be a JSON object.");
+        string[] properties = ["interfaceName", "routeTable", "rulePriority", "journalPath", "udpFullCone"];
+        var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (JsonProperty property in element.EnumerateObject())
+        {
+            if (!properties.Contains(property.Name, StringComparer.Ordinal))
+                throw Invalid("gateway.kernel contains an unknown property.");
+            if (!values.TryAdd(property.Name, property.Value))
+                throw Invalid("gateway.kernel contains a duplicate property.");
+        }
+        KernelGatewaySettings settings = new();
+        if (values.ContainsKey("interfaceName"))
+            settings = settings with { InterfaceName = RequireString(values, "interfaceName", "gateway.kernel.interfaceName") };
+        if (values.ContainsKey("routeTable"))
+            settings = settings with { RouteTable = RequireInt(values, "routeTable", "gateway.kernel.routeTable") };
+        if (values.ContainsKey("rulePriority"))
+            settings = settings with { RulePriority = RequireInt(values, "rulePriority", "gateway.kernel.rulePriority") };
+        if (values.ContainsKey("journalPath"))
+            settings = settings with { JournalPath = RequireString(values, "journalPath", "gateway.kernel.journalPath") };
+        if (values.ContainsKey("udpFullCone"))
+            settings = settings with { UdpFullCone = RequireBool(values, "udpFullCone", "gateway.kernel.udpFullCone") };
+        try { settings.Validate(); }
+        catch (ArgumentException ex) { throw Invalid(ex.Message); }
+        return settings;
     }
 
     private static IPAddress ParseListenHostOnly(string host)
@@ -800,6 +858,10 @@ internal sealed record ServerGatewayConfigFile
     public required int MaxDeclaredPrefixesPerClient { get; init; }
     public required bool EnableIpv6 { get; init; }
     public required bool ClientToClient { get; init; }
+    /// <summary>Optional gateway.mode (defaults to userspace); serve --gateway overrides it.</summary>
+    public KernelGatewayMode GatewayMode { get; init; } = KernelGatewayMode.Userspace;
+    /// <summary>Optional gateway.kernel settings; omitted fields use the documented Linux defaults.</summary>
+    public KernelGatewaySettings Kernel { get; init; } = new();
 
     public static ServerGatewayConfigFile CreateDefault() => new()
     {
@@ -825,6 +887,20 @@ internal sealed record ServerGatewayConfigFile
             LocalAddresses = LocalAddresses.Select(IPAddress.Parse).ToArray(),
             DnsUpstream = DnsUpstream.Select(IPAddress.Parse).ToArray(),
             MaxPacketBytes = MaxPacketBytes,
+        };
+    }
+
+    /// <summary>Maps the validated gateway policy onto the kernel planner's network inputs.</summary>
+    public KernelGatewayNetworks ToKernelNetworks()
+    {
+        Validate();
+        return new KernelGatewayNetworks
+        {
+            AllowedNetworks = AllowedNetworks.Select(L3VpnCidr.Parse).ToArray(),
+            ClientNetworks = ClientNetworks.Select(L3VpnCidr.Parse).ToArray(),
+            LocalAddresses = LocalAddresses.Select(IPAddress.Parse).ToArray(),
+            EnableIpv6 = EnableIpv6,
+            ClientToClient = ClientToClient,
         };
     }
 
@@ -854,6 +930,11 @@ internal sealed record ServerGatewayConfigFile
             throw Invalid($"gateway.maxPacketBytes must be in {L3VpnProtocol.MinPacketBytes}..{L3VpnProtocol.MaxPacketBytes}.");
         if (MaxSessions < 0) throw Invalid("gateway.maxSessions must not be negative.");
         if (MaxDeclaredPrefixesPerClient is < 1 or > 8) throw Invalid("gateway.maxDeclaredPrefixesPerClient must be in 1..8.");
+        if (GatewayMode is not (KernelGatewayMode.Userspace or KernelGatewayMode.Kernel or KernelGatewayMode.Auto))
+            throw Invalid("gateway.mode must be 'userspace', 'kernel', or 'auto'.");
+        if (Kernel is null) throw Invalid("gateway.kernel must be configured.");
+        try { Kernel.Validate(); }
+        catch (ArgumentException ex) { throw Invalid(ex.Message); }
     }
 
     private static void ValidateCidrList(IReadOnlyList<string>? values, string field, bool allowEmpty, int maxCount)

@@ -1,11 +1,13 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.DatagramCarrier;
 using TsubasaSharp.FakeTcp;
+using TsubasaSharp.KernelGateway;
 using TsubasaSharp.L3Vpn;
 using TsubasaSharp.Transport;
 using TsubasaSharp.Tun.Runtime;
@@ -46,6 +48,9 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     private readonly TaskCompletionSource<Exception> _runtimeFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly L3VpnUserspaceForwarder _forwarder;
     private readonly ServerGatewayConfigFile _config;
+    private readonly KernelGatewayNetworks _networkPolicy;
+    private readonly KernelGatewayActivation _gatewayActivation;
+    private readonly IKernelGatewayRuntime? _kernelRuntime;
     private readonly L3VpnCidr[] _allowedNetworks;
     private readonly HashSet<IPAddress> _localAddresses;
     private readonly DatagramQueue _queue;
@@ -75,13 +80,18 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     /// <summary>Binds the UDP socket and prepares forwarding; call <see cref="StartAsync"/> to begin serving.</summary>
     /// <param name="congestionControl">Enable opt-in per-session latest-transport congestion control and pacing.</param>
     public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials, bool congestionControl = false,
-        long? maxStreamWireBitsPerSecond = null, bool? tailRepairEnabled = null)
+        long? maxStreamWireBitsPerSecond = null, bool? tailRepairEnabled = null, KernelGatewayActivation? gatewayActivation = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(credentials);
         ArgumentNullException.ThrowIfNull(listenEndPoint);
         _config = config.Gateway;
         L3VpnUserspaceForwarderOptions forwarderOptions = _config.ToForwarderOptions();
+        _networkPolicy = _config.ToKernelNetworks();
+        _gatewayActivation = gatewayActivation ?? KernelGatewayActivationSelector.Select(_config.GatewayMode, _config.Kernel, _networkPolicy);
+        if ((_gatewayActivation.Backend == KernelGatewayBackend.Kernel) != (_gatewayActivation.Runtime is not null))
+            throw new ArgumentException("Kernel gateway activation has an inconsistent runtime.", nameof(gatewayActivation));
+        _kernelRuntime = _gatewayActivation.Runtime;
         _allowedNetworks = forwarderOptions.AllowedNetworks.ToArray();
         _localAddresses = forwarderOptions.LocalAddresses.ToHashSet();
         CarrierSelectionMode carrierMode = config.CarrierMode;
@@ -149,6 +159,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     }
     /// <summary>Completes with the listener fault that stopped a running gateway.</summary>
     public Task<Exception> RuntimeFailure => _runtimeFailure.Task;
+    /// <summary>The selected forwarding backend, requested mode, capability probe, and fallback reason.</summary>
+    internal KernelGatewayActivation GatewayActivation => _gatewayActivation;
+    /// <summary>TUN stat counters when the kernel backend is active; zero for the userspace backend.</summary>
+    internal long KernelPacketsWritten => _kernelRuntime?.PacketsWritten ?? 0;
+    internal long KernelPacketsRead => _kernelRuntime?.PacketsRead ?? 0;
     public int ActiveSessionCount => _server.ActiveSessionCount;
     public IReadOnlyList<ServerSessionInfo> Sessions => _server.Sessions;
     /// <summary>Whether congestion control and pacing are active on this established session.</summary>
@@ -172,6 +187,11 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         if (Interlocked.Exchange(ref _started, 1) != 0) throw new InvalidOperationException("gateway already started");
         try
         {
+            if (_kernelRuntime is not null)
+            {
+                await _kernelRuntime.StartAsync(OnKernelPacketAsync, cancellationToken).ConfigureAwait(false);
+                _ = ObserveKernelRuntimeFailureAsync(_kernelRuntime);
+            }
             await _server.StartAsync(cancellationToken).ConfigureAwait(false);
             if (_streams is not null) await _streams.StartAsync(cancellationToken).ConfigureAwait(false);
             foreach (RelayUdpFront front in _udpFronts) front.Start(cancellationToken);
@@ -481,6 +501,32 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         if (ownership == SourceOwnership.Unowned) { Interlocked.Increment(ref _unauthorizedSources); Interlocked.Increment(ref _dropped); return; }
         if (ownership == SourceOwnership.Conflict) { Interlocked.Increment(ref _ownershipConflicts); return; }
 
+        bool localDestination = _localAddresses.Contains(delivery.Datagram.Destination);
+        bool kernelClientPacket = _kernelRuntime is not null && !localDestination;
+        if (kernelClientPacket)
+        {
+            if (!L3VpnPacketCodec.IsUnicast(delivery.Datagram.Destination) || !IsKernelDestinationAllowed(delivery.Datagram.Destination))
+            {
+                Interlocked.Increment(ref _dropped);
+                return;
+            }
+            Interlocked.Increment(ref _forwarded);
+            try
+            {
+                // The kernel owns forwarding, hop-limit decrement, conntrack, NAT and policy for this path.
+                await _kernelRuntime!.WritePacketAsync(packet, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref _forwarderErrors);
+            }
+            return;
+        }
+
         if (!L3VpnPacketCodec.IsUnicast(delivery.Datagram.Destination) || !IsAllowedDestination(delivery.Datagram.Destination))
         {
             Interlocked.Increment(ref _dropped);
@@ -547,6 +593,77 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         foreach (L3VpnCidr network in _allowedNetworks)
             if (network.Contains(destination)) return true;
         return false;
+    }
+
+    private bool IsClientNetwork(IPAddress destination)
+    {
+        foreach (L3VpnCidr network in _networkPolicy.ClientNetworks)
+            if (network.Contains(destination)) return true;
+        return false;
+    }
+
+    /// <summary>Client-originated kernel destinations: allowed egress, or a client network only with client-to-client enabled.</summary>
+    private bool IsKernelDestinationAllowed(IPAddress destination)
+    {
+        if (IsClientNetwork(destination)) return _config.ClientToClient;
+        return _networkPolicy.IsAllowedDestination(destination) && !_networkPolicy.IsBlockedDestination(destination);
+    }
+
+    /// <summary>Kernel TUN ingress: deliver only to the session that exclusively owns the destination host address.</summary>
+    private async ValueTask OnKernelPacketAsync(ReadOnlyMemory<byte> packet)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (packet.Length == 0 || packet.Length > _config.MaxPacketBytes ||
+            !L3VpnPacketCodec.TryParse(packet.Span, out L3VpnPacket parsed, out _))
+        {
+            Interlocked.Increment(ref _malformed);
+            return;
+        }
+        if (parsed.AddressFamily == AddressFamily.InterNetworkV6 && !_config.EnableIpv6)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        IPAddress destination = parsed.Destination;
+        if (!L3VpnPacketCodec.IsUnicast(destination) || !IsClientNetwork(destination))
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        uint owner;
+        bool deliverable;
+        lock (_ownershipGate)
+        {
+            deliverable = _sourceOwners.TryGetValue(destination, out owner) &&
+                _sessionSnapshots.TryGetValue(owner, out ServerSessionInfo? session) && session.IsEstablished;
+        }
+        if (!deliverable)
+        {
+            Interlocked.Increment(ref _dropped);
+            return;
+        }
+        try
+        {
+            // The runtime reuses its read buffer; SendAsync may complete after this callback returns.
+            await SendToSessionAsync(owner, packet.ToArray()).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _sendFailures);
+        }
+    }
+
+    private async Task ObserveKernelRuntimeFailureAsync(IKernelGatewayRuntime runtime)
+    {
+        try
+        {
+            Exception failure = await runtime.RuntimeFailure.ConfigureAwait(false);
+            _runtimeFailure.TrySetResult(failure);
+        }
+        catch (Exception ex)
+        {
+            _runtimeFailure.TrySetResult(ex);
+        }
     }
 
     private GatewayReturnPath GetReturnPath(uint sessionId, IPAddress source)
@@ -626,10 +743,17 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             {
             }
         }
+        Exception? kernelDisposeFailure = null;
+        if (_kernelRuntime is not null)
+        {
+            try { await _kernelRuntime.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception ex) { kernelDisposeFailure = ex; }
+        }
         await DisposeBoundFakeTcpFrontsAsync().ConfigureAwait(false);
         await _forwarder.DisposeAsync().ConfigureAwait(false);
         await _server.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
+        if (kernelDisposeFailure is not null) ExceptionDispatchInfo.Capture(kernelDisposeFailure).Throw();
     }
 
     private enum SourceOwnership

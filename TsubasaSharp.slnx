@@ -56,6 +56,8 @@
   <Project Path="tests/TsubasaSharp.Client.Relay.Tests/TsubasaSharp.Client.Relay.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Tun.Runtime/TsubasaSharp.Tun.Runtime.csproj" />
   <Project Path="src/TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
+  <Project Path="src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
+  <Project Path="tests/TsubasaSharp.KernelGateway.Tests/TsubasaSharp.KernelGateway.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.L3Vpn.Tests/TsubasaSharp.L3Vpn.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Tun.Runtime.Tests/TsubasaSharp.Tun.Runtime.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Rollout/TsubasaSharp.Rollout.csproj" />

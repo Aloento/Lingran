@@ -4,7 +4,7 @@
 
 A Tsubasa-Sharp server is one `serve` process. It authenticates v2 sessions and runs two services on the same listener, keyring and admission path:
 
-- the **raw-IP Layer 3 gateway** for TUN and mobile clients, forwarding allowed IPv4/IPv6 TCP and UDP packets and answering gateway-local ICMP echo;
+- the **raw-IP Layer 3 gateway** for TUN and mobile clients. The default userspace backend forwards allowed IPv4/IPv6 TCP and UDP packets and answers gateway-local ICMP echo; the optional Linux kernel backend forwards arbitrary IPv4/IPv6 protocols through a real TUN, kernel routing and NAT ([Linux kernel gateway](kernel-gateway.md));
 - when `streams` is enabled, the **reliable stream relay** for `socks5` / `http` clients, exposing upstream CapStream, CapDatagram and Cap310 to those clients.
 
 A raw-IP client never opens streams, and stream clients do not use the gateway. One server can serve both kinds of client. There is no separate `relay` command on the server; `relay` is a client-side forwarding command.
@@ -26,7 +26,7 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 The Linux default config path used by the packaged unit and installers is `/etc/tsubasa-sharp/server.json`. Outside a service installation, choose your own durable path. `serve` writes a heartbeat status file and `serve.log` beside the state file.
 
-`setup server` never starts or installs a service and does not itself change firewall rules. Allow the chosen UDP port inbound, and for fake-TCP ensure the host admits the TCP-looking raw traffic. The gateway does not enable kernel forwarding or alter host firewall policy. On Linux, `serve` separately installs its own opt-out nftables anti-flood table for the listen port unless `firewall: false` or `--firewall off`; see [Linux nftables anti-flood protection](#linux-nftables-anti-flood-protection).
+`setup server` never starts or installs a service and does not itself change firewall rules. Allow the chosen UDP port inbound, and for fake-TCP ensure the host admits the TCP-looking raw traffic. The default userspace gateway does not enable kernel forwarding or alter host firewall policy. On Linux, `serve` separately installs its own opt-out nftables anti-flood table for the listen port unless `firewall: false` or `--firewall off`; see [Linux nftables anti-flood protection](#linux-nftables-anti-flood-protection). Only explicitly selected or `auto`-selected `gateway.mode: kernel` enables IPv4/IPv6 forwarding, installs dedicated routing/nftables state and narrowly scoped iptables FORWARD compatibility rules, and only on Linux; see [Linux kernel gateway](kernel-gateway.md) for prerequisites, fallback and cleanup.
 
 ## `setup server`
 
@@ -61,7 +61,7 @@ QR output is limited to 2331 UTF-8 bytes. `--uri-file` and `--qr-png` are secret
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
   [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
-  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--gateway userspace|kernel|auto]
 ```
 
 `--config` is required. The strict server file schema (versions 4, 5 and 6 are accepted; setup writes 6) is documented in [Configuration](configuration.md#server-configuration-versions-46). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Regenerate the file with `setup server --force` when its version is not accepted.
@@ -94,9 +94,11 @@ The marked table has one input base chain at priority `-10` with policy accept a
 
 ### Gateway behaviour
 
-The gateway admits a session only when its credential's allowed client prefixes match declared source addresses. It forwards TCP and UDP to destinations permitted by `gateway.allowedNetworks`, terminates TCP/UDP NAT in user space, serves local DNS from `gateway.dnsUpstream`, and answers ICMP echo for `gateway.localAddresses`. Other ICMP and unsupported protocols are dropped. It does not enable kernel IP forwarding.
+The gateway admits a session only when its credential's allowed client prefixes match declared source addresses. In the default userspace mode it forwards TCP and UDP to destinations permitted by `gateway.allowedNetworks`, terminates TCP/UDP NAT in user space, serves local DNS from `gateway.dnsUpstream`, and answers ICMP echo for `gateway.localAddresses`. Other ICMP and unsupported protocols are dropped. Userspace mode does not enable kernel IP forwarding.
 
-`gateway.enableIpv6` gates IPv6 forwarding. `clientToClient` allows direct transport delivery between admitted clients; default is false. `maxSessions: 0` means unbounded. Flow and session books are bounded by the configured limits. See [Configuration](configuration.md#gateway) for ranges.
+`gateway.mode` and `serve --gateway` select `userspace`, `kernel`, or `auto`; the last two have explicit key semantics and fallback described in [Linux kernel gateway](kernel-gateway.md). The kernel backend forwards arbitrary IPv4/IPv6 protocols via TUN and kernel forwarding, applies NAT/masquerade and optional IPv4 UDP full-cone NAT, and reports capabilities in `GET /v1/status`. Explicit `kernel` fails on unsupported platforms or failed privileged setup; `auto` falls back with a reason. On Linux, kernel mode transactionally configures forwarding sysctls, a dedicated routing table and rule priority, its own nftables table, and four narrowly owned iptables FORWARD compatibility rules; all are removed or restored on stop/rollback, with a journal for crash recovery.
+
+`gateway.enableIpv6` gates IPv6 forwarding. `clientToClient` allows direct traffic between admitted clients; default is false. `maxSessions: 0` means unbounded. Flow and session books are bounded by the configured limits. See [Configuration](configuration.md#gateway) for ranges.
 
 ### Management control
 

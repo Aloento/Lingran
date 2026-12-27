@@ -52,7 +52,11 @@
 | `maxSessions` | 最大会话数，默认 64；`0` 表示不限。 |
 | `maxDeclaredPrefixesPerClient` | 每个客户端可声明的源前缀数量，1–8，默认 8。 |
 | `enableIpv6` | 默认 `true`；为 `false` 时网关拒绝 IPv6 目的地/前缀。 |
-| `clientToClient` | 默认 `false`；为 `true` 才转发客户端之间的数据包。 |
+| `clientToClient` | 默认 `false`；为 `true` 才允许客户端之间的数据包（用户态为传输中继；内核模式会在转发策略中允许客户端目的网段，并依赖源所有权交付）。 |
+| `mode` | 可选。`userspace`（默认）、`kernel` 或 `auto`；`kernel` 仅支持 Linux。详见 [Linux 内核网关](kernel-gateway.md)。 |
+| `kernel` | 可选对象：`interfaceName`（默认 `tsubasa0`）、`routeTable`（默认 `65000`）、`rulePriority`（默认 `100`）、`journalPath`（默认 `/var/lib/tsubasa-sharp/kernel-gateway.journal.json`）、`udpFullCone`（默认 false）。仅内核模式使用。 |
+
+用户态网关校验源所有权、活动地址唯一性、目的白名单、TTL、包大小与回程，在用户态终止 TCP/UDP NAT 并只应答本地 ICMP echo，不安装防火墙规则。显式选择或 `auto` 选中的 Linux [内核网关](kernel-gateway.md)则创建真实 TUN、把内核转发/NAT 和专用路由、nftables、范围受限的 iptables 兼容规则纳入带 journal 的事务；其他平台或缺少能力的 `auto` 回退用户态并报告原因。
 
 建议用 `setup server` 生成配置再按上表修改：v4 的 `streams` 是必填项，`firewall` 可省略（默认 `true`），`fecRepairs` 多为正数（默认 2）且 HARQ/重排默认开启。服务端配置只接受上表字段。外层混淆、Look 与明文由 `serve` 按凭据自动识别，不存在服务端开关。重新加载（`POST /v1/reload`）只对共享/命名口令变更立即生效；其余字段需重启，完整说明见[服务端](server.md#控制-api-与状态)。
 

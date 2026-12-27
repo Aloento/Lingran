@@ -43,10 +43,10 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--nam
 
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
-  [--tail-repair on|off] [--max-rate RATE] [--workers 1]
+  [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--gateway userspace|kernel|auto]
 ```
 
-运行统一服务端（接受严格配置版本 4、5、6，`setup server` 当前写入版本 6）：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`GET /v1/about`、`GET /v1/logs`、`GET/POST /v1/settings`、`POST /v1/reload`；`--check` 在真正启动前检查配置、凭据、平台与监听可绑定性（退出码 0 通过、1 失败、2 用法错误，且不能与 `--windows-service` 同用）；`--cc` 是实验性拥塞控制；`--firewall on|off` 覆盖配置的 Linux nftables 反洪水保护。`--tail-repair on|off` 覆盖 `tuning.tailRepairEnabled`；`--max-rate RATE` 设置所有客户端共享的 STREAM UDP wire 级速率上限（bit/s，可带十进制 K/M/G/T 后缀，`off` 取消，最大 1,000,000,000,000 bit/s），`--workers` 只接受 `1`（并行接收 worker 在绑定前被明确拒绝）。控制/状态/重载/预检细节见[服务端](server.md#控制-api-与状态)。
+运行统一服务端（接受严格配置版本 4、5、6，`setup server` 当前写入版本 6）：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`GET /v1/about`、`GET /v1/logs`、`GET/POST /v1/settings`、`POST /v1/reload`；`--check` 在真正启动前检查配置、凭据、平台与监听可绑定性（退出码 0 通过、1 失败、2 用法错误，且不能与 `--windows-service` 同用）；`--cc` 是实验性拥塞控制；`--firewall on|off` 覆盖配置的 Linux nftables 反洪水保护。`--tail-repair on|off` 覆盖 `tuning.tailRepairEnabled`；`--max-rate RATE` 设置所有客户端共享的 STREAM UDP wire 级速率上限（bit/s，可带十进制 K/M/G/T 后缀，`off` 取消，最大 1,000,000,000,000 bit/s），`--workers` 只接受 `1`（并行接收 worker 在绑定前被明确拒绝）。`--gateway` 覆盖本次的 `gateway.mode`：`kernel` 要求 Linux 且特权设置成功，`auto` 在缺少能力时回退用户态并报告原因（见 [Linux 内核网关](kernel-gateway.md)）。控制/状态/重载/预检细节见[服务端](server.md#控制-api-与状态)。
 可选的 `--self-update-*` 参数或 `TSUBASA_SELF_UPDATE_*` 环境变量启用显式签名自更新宿主：启动监听前恢复未完成事务，监听就绪后确认未决试验（否则回滚并以 `E_SELF_UPDATE_TRIAL_FAILED` 退出）；配合 `--control` 提供仅回环的 `GET /v1/update` 与 `POST /v1/update/trigger|keep|rollback`。触发与回滚在响应后停止服务并以 `E_SELF_UPDATE_RESTART_REQUIRED` 退出，由服务管理器重新启动磁盘上的二进制；没有零停机或进程内重启。详见 [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md)。
 
 ## profile
