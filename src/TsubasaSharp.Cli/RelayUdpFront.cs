@@ -58,10 +58,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         public bool IsLookData => Volatile.Read(ref _lookShaper) is not null;
         public void RememberHandshake(byte[] inner) => Volatile.Write(ref _firstHandshake, inner);
         public bool IsHandshakeRetransmit(byte[] inner)
-        {
-            byte[]? first = Volatile.Read(ref _firstHandshake);
-            return first is not null && first.AsSpan().SequenceEqual(inner);
-        }
+            => RelayUdpFront.IsHandshakeRetransmit(Volatile.Read(ref _firstHandshake), inner);
         public void SetLookShaper(QuicLookDataShaper shaper) => Volatile.Write(ref _lookShaper, shaper);
 
         public bool TryUnwrapLook(byte[] datagram, out byte[] inner)
@@ -110,6 +107,15 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         public required bool OwnsObfs { get; init; }
         public required bool IsShared { get; init; }
     }
+
+    /// <summary>
+    /// A retransmitted init keeps the client's ephemeral public key but redraws its random
+    /// padding length, so its identity is the sid=0 prefix and the ephemeral key rather than
+    /// the whole datagram. A different ephemeral is a new client on a reused endpoint.
+    /// </summary>
+    internal static bool IsHandshakeRetransmit(byte[]? first, ReadOnlySpan<byte> inner)
+        => first is not null && first.Length >= 36 && inner.Length >= 36
+            && first.AsSpan(0, 36).SequenceEqual(inner.Slice(0, 36));
 
     private readonly Socket _socket;
     private readonly IPEndPoint _local;
