@@ -906,7 +906,7 @@ internal sealed unsafe class UdpLoopbackPair : IDisposable
             Timespec timeout = new() { TvSec = 5, TvNsec = 0 };
             // MSG_WAITFORONE makes recvmmsg drain whatever is queued after the first datagram arrives,
             // instead of sleeping again for each missing slot up to vlen. This avoids a wakeup per message
-            // when the receiver is faster than the sender (measured on E1 as thousands of voluntary switches).
+            // when the receiver is faster than the sender (observed as thousands of voluntary switches on a Linux host).
             int n = Libc.recvmmsg(_recvFd, _recvVec, (uint)want, Libc.MSG_WAITFORONE, &timeout);
             calls++;
             if (n < 0)
