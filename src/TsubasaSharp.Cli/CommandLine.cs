@@ -138,7 +138,7 @@ internal static class CommandLine
         writer.WriteLine("  --tail-repair on|off   socks5/http/relay stream tail-repair policy (default on). On sizes repairs behind each stripe from measured loss; off sends repairs only after loss is found. A profile tuning.tailRepairEnabled seeds socks5/http; an explicit flag overrides it.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5, http and tun: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
-        writer.WriteLine("  --obfs-prefix STYLE    relay/socks5/http with --obfs, or tun: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
+        writer.WriteLine("  --obfs-prefix STYLE    none (random 5-byte prefix, the default for UDP) or tls (17 03 03 + length); omitted follows the wire and never emits TLS headers over UDP.");
         writer.WriteLine("  --carrier MODE         relay, socks5 and http only: udp, fake-tcp or auto (default). Plain auto starts on UDP and, where raw fake-TCP");
         writer.WriteLine("                         support is available, adds a fake-TCP carrier for measured switching/fallback; look and obfuscated auto sessions stay on UDP.");
         writer.WriteLine("                         Explicit fake-tcp selects the plain carrier, or with --look quic the TLS-record look over fake-TCP. Raw fake-TCP needs");
@@ -249,7 +249,7 @@ internal static class CommandLine
         writer.WriteLine("  --control              Write newline-delimited UTF-8 JSON events to stdout (one flushed object per line).");
         writer.WriteLine("                         Human-readable logs and the profile warning stay on stderr.");
         writer.WriteLine("  --obfs                 Enable PSK obfuscation; a profile with obfsPrefix tls/random enables it implicitly.");
-        writer.WriteLine("  --obfs-prefix STYLE    none/random (default) or tls; overrides the profile's obfsPrefix style.");
+        writer.WriteLine("  --obfs-prefix STYLE    none (random 5-byte prefix, default for UDP) or tls (17 03 03 + length); overrides the profile's obfsPrefix style.");
         writer.WriteLine("  --carrier MODE         udp, fake-tcp or auto; overrides the profile's carrier (default auto). Plain auto starts on UDP and adds a");
         writer.WriteLine("                         fake-TCP carrier for measured switching/fallback when raw support is available; auto look/obfs stays on UDP.");
         writer.WriteLine("                         Explicit fake-tcp is plain fake-TCP, or TLS-record look with --look quic or a profile lookName; both need raw fake-TCP support.");
@@ -349,7 +349,7 @@ internal static class CommandLine
         int reorderLateMs = (int)ReorderConfig.Default.AcceptLate.TotalMilliseconds;
         bool obfsEnabled = false;
         bool prefixSpecified = false;
-        ObfsPrefixStyle obfsPrefix = ObfsPrefixStyle.Random;
+        ObfsPrefixStyle obfsPrefix = ObfsPrefixStyle.Auto;
         string? profilePath = null;
         bool control = false;
         CarrierSelectionMode? carrier = null;
@@ -606,7 +606,7 @@ internal static class CommandLine
                     carry = ParseInteger(TakeValue(), "--carry", 0, ProtocolConstants.MaxPaths);
                     break;
                 case "--obfs":
-                    if (inline != null) throw new CommandLineException("--obfs takes no value; use --obfs-prefix tls|random to select the prefix style");
+                    if (inline != null) throw new CommandLineException("--obfs takes no value; use --obfs-prefix none|tls to select the prefix style");
                     obfsEnabled = true;
                     break;
                 case "--obfs-prefix":
@@ -615,7 +615,7 @@ internal static class CommandLine
                     {
                         "none" or "random" => ObfsPrefixStyle.Random,
                         "tls" => ObfsPrefixStyle.TlsRecord,
-                        string style => throw new CommandLineException($"--obfs-prefix: expected none, random or tls, got '{style}'"),
+                        string style => throw new CommandLineException($"--obfs-prefix: expected none or tls, got '{style}'"),
                     };
                     break;
                 default:

@@ -297,7 +297,8 @@ internal sealed class ObfsDatagramCarrier : ITransportDatagramCarrier, ITranspor
         // eight-byte header and leave the ciphertext and AEAD tag untouched, like upstream.
         bool shortHeader = wire.Length >= 24 && BinaryPrimitives.ReadUInt32BigEndian(wire.Span) != 0;
         if (shortHeader) Volatile.Write(ref _shortHeaders, 1);
-        byte[] wrapped = shortHeader ? _obfs.WrapShort(wire.Span) : _obfs.Wrap(wire.Span);
+        ObfsPrefixStyle style = ObfsCodec.ResolveForWire(_obfs.PrefixStyle, Kind == TransportCarrierKind.FakeTcp);
+        byte[] wrapped = shortHeader ? _obfs.WrapShort(wire.Span, style) : _obfs.Wrap(wire.Span, style);
         return _inner.SendAsync(wrapped, cancellationToken);
     }
 

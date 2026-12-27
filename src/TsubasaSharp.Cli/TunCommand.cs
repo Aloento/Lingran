@@ -624,8 +624,9 @@ internal static class TunCommand
             throw new CommandLineException("--via-password requires --via HOST:PORT. No tunnel was started.");
         if (parsed.Via is not null && profile.GetServerEndpoints().Count > 1)
             throw new CommandLineException("--via replaces --server and cannot be combined with a multi-server profile; pass --server HOST:PORT as the one carried endpoint or use a single-server profile. No tunnel was started.");
-        ObfsPrefix obfsStyle = parsed.ObfsStyle
-            ?? (parsed.ObfsEnabled == true && profile.ObfsPrefix == ObfsPrefix.Off ? ObfsPrefix.Random : profile.ObfsPrefix);
+        ObfsPrefix obfsStyle = parsed.ObfsStyle is { } requestedStyle
+            ? (parsed.ObfsEnabled == true && requestedStyle == ObfsPrefix.Off ? ObfsPrefix.Random : requestedStyle)
+            : parsed.ObfsEnabled == true && profile.ObfsPrefix == ObfsPrefix.Off ? ObfsPrefix.Random : profile.ObfsPrefix;
         string? lookName = parsed.LookName ?? profile.LookName;
         if (lookName is not null && obfsStyle != ObfsPrefix.Off)
             throw new CommandLineException("Look cannot be combined with obfuscation: set --obfs-prefix none or use a profile whose obfsPrefix is off. No tunnel was started.");
@@ -1165,7 +1166,7 @@ internal static class TunCommand
                     reportInterval = ParseReportInterval(TakeValue());
                     break;
                 case "--obfs":
-                    if (inline is not null) throw new CommandLineException("--obfs takes no value; use --obfs-prefix random|tls to select the prefix style");
+                    if (inline is not null) throw new CommandLineException("--obfs takes no value; use --obfs-prefix none|tls to select the prefix style");
                     obfsEnabled = true;
                     break;
                 case "--obfs-prefix":
@@ -1175,7 +1176,7 @@ internal static class TunCommand
                         "none" or "off" => ObfsPrefix.Off,
                         "random" => ObfsPrefix.Random,
                         "tls" => ObfsPrefix.Tls,
-                        _ => throw new CommandLineException($"--obfs-prefix: expected none, random or tls, got '{styleText}'"),
+                        _ => throw new CommandLineException($"--obfs-prefix: expected none or tls, got '{styleText}'"),
                     };
                     break;
                 case "--look-name":

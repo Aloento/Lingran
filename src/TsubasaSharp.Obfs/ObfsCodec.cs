@@ -60,7 +60,7 @@ public sealed class ObfsCodec : IDisposable
     /// <param name="prefixStyle">Initial prefix style used by <see cref="Wrap"/>; may be changed later.</param>
     /// <param name="maxDatagramSize">Largest wrapped datagram accepted or produced; 17..65535, default 65535.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="prefixStyle"/> is undefined or <paramref name="maxDatagramSize"/> is outside 17..65535.</exception>
-    public ObfsCodec(ReadOnlySpan<byte> psk, ObfsPrefixStyle prefixStyle = ObfsPrefixStyle.Random, int maxDatagramSize = DefaultMaxDatagramSize)
+    public ObfsCodec(ReadOnlySpan<byte> psk, ObfsPrefixStyle prefixStyle = ObfsPrefixStyle.Auto, int maxDatagramSize = DefaultMaxDatagramSize)
     {
         ValidatePrefixStyle(prefixStyle, nameof(prefixStyle));
         if (maxDatagramSize < Overhead || maxDatagramSize > DefaultMaxDatagramSize)
@@ -112,20 +112,40 @@ public sealed class ObfsCodec : IDisposable
     /// <exception cref="ObjectDisposedException">The codec has been disposed.</exception>
     public byte[] Wrap(ReadOnlySpan<byte> datagram)
     {
+        return Wrap(datagram, PrefixStyle);
+    }
+
+    /// <summary>
+    /// Wraps one datagram with the supplied style, or with the configured style when
+    /// <paramref name="prefixStyle"/> is not explicit. This is used by a responder to
+    /// mirror the prefix form of the client it is answering without sharing mutable codec state.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="prefixStyle"/> is undefined.</exception>
+    public byte[] Wrap(ReadOnlySpan<byte> datagram, ObfsPrefixStyle prefixStyle)
+    {
         ThrowIfDisposed();
+        ValidatePrefixStyle(prefixStyle, nameof(prefixStyle));
         if (datagram.Length > MaxPayloadSize)
             throw new ArgumentException($"obfs: datagram of {datagram.Length} bytes exceeds the maximum payload of {MaxPayloadSize} bytes.", nameof(datagram));
+        return WrapWithRandom(datagram, prefixStyle, static bytes => RandomNumberGenerator.Fill(bytes));
+    }
 
-        ObfsPrefixStyle style = PrefixStyle;
+    /// <summary>Test seam: same wrapping path with a supplied random-byte source.</summary>
+    internal byte[] WrapWithRandom(ReadOnlySpan<byte> datagram, ObfsPrefixStyle prefixStyle, Action<Span<byte>> fillRandom)
+    {
+        ArgumentNullException.ThrowIfNull(fillRandom);
+        ObfsPrefixStyle style = ResolveForWire(prefixStyle, tcpHeaders: false);
         byte[] wrapped = GC.AllocateUninitializedArray<byte>(Overhead + datagram.Length);
         if (style == ObfsPrefixStyle.TlsRecord)
         {
-            RandomNumberGenerator.Fill(wrapped.AsSpan(PrefixLength, NonceLength));
+            fillRandom(wrapped.AsSpan(PrefixLength, NonceLength));
             WriteTlsPrefix(wrapped.AsSpan(0, PrefixLength), datagram.Length);
         }
         else
         {
-            RandomNumberGenerator.Fill(wrapped.AsSpan(0, Overhead));
+            fillRandom(wrapped.AsSpan(0, Overhead));
+            while (wrapped[0] == 0x17 && wrapped[1] == 0x03 && wrapped[2] == 0x03)
+                fillRandom(wrapped.AsSpan(0, PrefixLength));
         }
         XorKeystream(wrapped.AsSpan(PrefixLength, NonceLength), datagram, wrapped.AsSpan(Overhead));
         return wrapped;
@@ -231,11 +251,19 @@ public sealed class ObfsCodec : IDisposable
     /// <exception cref="ObjectDisposedException">The codec has been disposed.</exception>
     public byte[] WrapShort(ReadOnlySpan<byte> packet)
     {
+        return WrapShort(packet, PrefixStyle);
+    }
+
+    /// <summary>Wraps a short-header packet with an explicit or configured style.</summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="prefixStyle"/> is undefined.</exception>
+    public byte[] WrapShort(ReadOnlySpan<byte> packet, ObfsPrefixStyle prefixStyle)
+    {
         ThrowIfDisposed();
+        ValidatePrefixStyle(prefixStyle, nameof(prefixStyle));
         if (packet.Length < ShortMinimumLength)
             throw new ArgumentException($"obfs: short-header packet must be at least {ShortMinimumLength} bytes.", nameof(packet));
 
-        ObfsPrefixStyle style = PrefixStyle;
+        ObfsPrefixStyle style = ResolveForWire(prefixStyle, tcpHeaders: false);
         int prefix = style == ObfsPrefixStyle.TlsRecord ? PrefixLength : 0;
         if (packet.Length > MaxDatagramSize - prefix)
             throw new ArgumentException($"obfs: wrapped short-header packet of {packet.Length + prefix} bytes exceeds the maximum of {MaxDatagramSize} bytes.", nameof(packet));
@@ -379,8 +407,26 @@ public sealed class ObfsCodec : IDisposable
 
     private static void ValidatePrefixStyle(ObfsPrefixStyle style, string paramName)
     {
-        if (style is not (ObfsPrefixStyle.Random or ObfsPrefixStyle.TlsRecord))
-            throw new ArgumentOutOfRangeException(paramName, style, "obfs: prefix style must be Random or TlsRecord.");
+        if (style is not (ObfsPrefixStyle.Random or ObfsPrefixStyle.TlsRecord or ObfsPrefixStyle.Auto))
+            throw new ArgumentOutOfRangeException(paramName, style, "obfs: prefix style must be Random, TlsRecord or Auto.");
+    }
+
+    /// <summary>
+    /// Resolves the wire-dependent automatic prefix. Over UDP the automatic choice is always
+    /// a random prefix (no prefix for short packets); a TLS header is only emitted over a
+    /// TCP-shaped wire or when the caller explicitly requested <see cref="ObfsPrefixStyle.TlsRecord"/>.
+    /// </summary>
+    public static ObfsPrefixStyle ResolveForWire(ObfsPrefixStyle style, bool tcpHeaders)
+    {
+        ValidatePrefixStyle(style, nameof(style));
+        return style == ObfsPrefixStyle.Auto ? (tcpHeaders ? ObfsPrefixStyle.TlsRecord : ObfsPrefixStyle.Random) : style;
+    }
+
+    /// <summary>True only for a datagram carrying the exact five-byte TLS record header matching its own length.</summary>
+    public static bool HasTlsRecordPrefix(ReadOnlySpan<byte> datagram)
+    {
+        return datagram.Length > PrefixLength && datagram[0] == 0x17 && datagram[1] == 0x03 && datagram[2] == 0x03
+            && BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(3, 2)) == datagram.Length - PrefixLength;
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);

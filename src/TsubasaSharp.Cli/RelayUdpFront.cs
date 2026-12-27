@@ -32,6 +32,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         private readonly IPEndPoint _remote;
         private int _closed;
         private int _mode;
+        private int _replyTls;
         private FrontKey? _key;
         private QuicLookDataShaper? _lookShaper;
         private byte[]? _firstHandshake;
@@ -53,6 +54,9 @@ internal sealed class RelayUdpFront : IAsyncDisposable
 
         public int Mode => Volatile.Read(ref _mode);
         public void SetMode(int mode) => Volatile.Write(ref _mode, mode);
+        /// <summary>Whether replies should mirror the TLS-record prefix form of the last accepted datagram.</summary>
+        public bool ReplyTls => Volatile.Read(ref _replyTls) != 0;
+        public void SetReplyTls(bool tls) => Volatile.Write(ref _replyTls, tls ? 1 : 0);
         public FrontKey? Key => Volatile.Read(ref _key);
         public void SetKey(FrontKey? key) => Volatile.Write(ref _key, key);
         public bool IsLookData => Volatile.Read(ref _lookShaper) is not null;
@@ -83,7 +87,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 byte[]? shaped = look.Wrap(wire.Span);
                 return shaped is not null && _front.SendRaw(_remote, shaped);
             }
-            return _front.Send(_remote, wire.Span, Mode, Volatile.Read(ref _key));
+            return _front.Send(_remote, wire.Span, Mode, Volatile.Read(ref _key), ReplyTls);
         }
 
         public ValueTask SendAsync(ReadOnlyMemory<byte> wire, CancellationToken cancellationToken = default)
@@ -387,10 +391,11 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             return;
         }
 
+        bool replyTls = ObfsCodec.HasTlsRecordPrefix(datagram);
         byte[]? inner = Unwrap(datagram, existing?.Mode ?? InboundCarrier.ModePlain, existing?.Key, out int mode, out FrontKey? key);
         if (inner is not null)
         {
-            DeliverTransport(remote, existing, inner, mode, key, ct);
+            DeliverTransport(remote, existing, inner, mode, key, replyTls, ct);
             return;
         }
 
@@ -403,7 +408,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private void HandleLookDatagram(IPEndPoint remote, byte[] datagram, CancellationToken ct)
         => HandleLookDatagramAsync(remote, datagram, ct).GetAwaiter().GetResult();
 
-    private void DeliverTransport(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, FrontKey? key, CancellationToken ct)
+    private void DeliverTransport(IPEndPoint remote, InboundCarrier? existing, byte[] inner, int mode, FrontKey? key, bool replyTls, CancellationToken ct)
     {
         InboundCarrier? carrier = existing;
         bool created = false;
@@ -449,6 +454,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         }
         carrier.SetMode(mode);
         carrier.SetKey(key);
+        carrier.SetReplyTls(replyTls);
         if (created)
         {
             try
@@ -733,13 +739,19 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         catch (ObjectDisposedException) { return false; }
     }
 
-    private bool Send(IPEndPoint remote, ReadOnlySpan<byte> wire, int mode, FrontKey? key)
+    private bool Send(IPEndPoint remote, ReadOnlySpan<byte> wire, int mode, FrontKey? key, bool replyTls)
     {
         if (mode == InboundCarrier.ModePlain) return SendRaw(remote, wire);
+        ObfsCodec codec = key?.Obfs ?? throw new InvalidOperationException("obfuscation requires the authenticated ingress key");
+        // Explicit prefix options govern what this end sends itself. When left automatic,
+        // answer the prefix form the client wore on this carrier (TLS header or no header).
+        ObfsPrefixStyle style = codec.PrefixStyle == ObfsPrefixStyle.Auto
+            ? (replyTls ? ObfsPrefixStyle.TlsRecord : ObfsPrefixStyle.Random)
+            : codec.PrefixStyle;
         byte[] datagram = mode switch
         {
-            InboundCarrier.ModeShort => (key ?? throw new InvalidOperationException("short obfuscation requires the authenticated ingress key")).Obfs.WrapShort(wire),
-            InboundCarrier.ModeLong => (key ?? throw new InvalidOperationException("long obfuscation requires the authenticated ingress key")).Obfs.Wrap(wire),
+            InboundCarrier.ModeShort => codec.WrapShort(wire, style),
+            InboundCarrier.ModeLong => codec.Wrap(wire, style),
             _ => wire.ToArray(),
         };
         return SendRaw(remote, datagram);

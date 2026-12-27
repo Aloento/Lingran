@@ -113,7 +113,7 @@ public sealed class CliSocks5ControlTests
         Assert.Equal(ObfsPrefixStyle.Random, Parse(new[] { "socks5", "--profile", randomPath }, env).Obfs);
         Assert.Equal(ObfsPrefixStyle.Random, Parse(new[] { "socks5", "--profile", randomPath, "--obfs-prefix", "none" }, env).Obfs);
         Assert.Null(Parse(new[] { "socks5", "--profile", offPath }, env).Obfs);
-        Assert.Equal(ObfsPrefixStyle.Random, Parse(new[] { "socks5", "--profile", offPath, "--obfs" }, env).Obfs);
+        Assert.Equal(ObfsPrefixStyle.Auto, Parse(new[] { "socks5", "--profile", offPath, "--obfs" }, env).Obfs);
         Assert.Equal(ObfsPrefixStyle.TlsRecord, Parse(new[] { "socks5", "--profile", offPath, "--obfs", "--obfs-prefix", "tls" }, env).Obfs);
 
         CommandLineException ex = Assert.Throws<CommandLineException>(() => Parse(new[] { "socks5", "--profile", offPath, "--obfs-prefix", "tls" }, env));

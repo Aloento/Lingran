@@ -382,6 +382,14 @@ internal static class Program
                 if (options.CarryListens is not null) carryPsk = PasswordKeyDerivation.DerivePsk(options.CarryPassword!);
                 byte[] outerPsk = viaPsk ?? carryPsk ?? psk;
                 using ObfsCodec? obfs = options.Obfs is { } obfsStyle ? new ObfsCodec(outerPsk, obfsStyle) : null;
+                if (obfs is not null)
+                {
+                    ObfsPrefixStyle requestedStyle = options.Obfs ?? ObfsPrefixStyle.Auto;
+                    string requestedText = requestedStyle == ObfsPrefixStyle.TlsRecord ? "tls" : requestedStyle == ObfsPrefixStyle.Random ? "none" : "auto";
+                    string effectiveText = requestedStyle == ObfsPrefixStyle.TlsRecord ? "tls"
+                        : requestedStyle == ObfsPrefixStyle.Auto ? (options.Command == "relay" ? "mirror" : "none") : "none";
+                    CliLog.Info(options.Command, $"obfs prefix={requestedText} obfs-prefix={requestedText} effective={effectiveText} wire=udp");
+                }
                 if (options.Command is "socks5" or "http")
                     return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.ServerEndpoints ?? new[] { options.Target! }, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths, enableHopMetrics: options.EnableHopMetrics, viaPsk: viaPsk ?? default, connectionWindowBytes: options.ConnectionWindowBytes ?? 0, streamWindowBytes: options.StreamWindowBytes ?? 0, tailRepair: options.TailRepair);
                 if (options.NextHop is not null)
