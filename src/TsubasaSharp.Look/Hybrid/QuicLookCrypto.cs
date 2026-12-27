@@ -316,6 +316,8 @@ internal sealed class QuicLookHybridInit
     public required byte[] EchOuterBody { get; init; }
     public required byte[] ClientRandom { get; init; }
     public required byte[] HybridShare { get; init; }
+    /// <summary>The standalone X25519 share: equal to the hybrid tail on the old compatibility path, independent with CapTwoKeys.</summary>
+    public required byte[] StandaloneX25519PublicKey { get; init; }
     public required byte[] ClientHello { get; init; }
     public QuicLookPathJoin? Path { get; init; }
     public byte[] Ticket { get; init; } = [];
@@ -332,7 +334,8 @@ internal sealed class QuicLookHybridInit
         byte[]? versionsOverride = null,
         QuicLookPathJoin? path = null,
         ReadOnlySpan<byte> ticket = default,
-        bool earlyData = false)
+        bool earlyData = false,
+        bool independentX25519Share = false)
     {
         QuicLookCrypto.RequirePsk(psk);
         if (!LookEch.IsValidPayloadLength(echPayloadLength))
@@ -364,8 +367,15 @@ internal sealed class QuicLookHybridInit
         byte[] outer = LookEch.BuildOuter(echPayload, random);
         byte[] clientRandom = new byte[32];
         random.Fill(clientRandom);
+        byte[] standaloneX25519 = ephPublic;
+        if (independentX25519Share)
+        {
+            // Browser style: the standalone share is a real but unused key pair, distinct
+            // from the X25519 key inside the hybrid share that the handshake actually uses.
+            (_, standaloneX25519) = QuicLookKem.GenerateX25519(random);
+        }
         byte[] hybridShare = QuicLookCrypto.Concat(ek, ephPublic);
-        byte[] clientHello = QuicHybridClientHello.BuildLook(serverName, clientRandom, hybridShare, ephPublic, outer, ticket, earlyData && ticket.Length > 0);
+        byte[] clientHello = QuicHybridClientHello.BuildLook(serverName, clientRandom, hybridShare, standaloneX25519, outer, ticket, earlyData && ticket.Length > 0);
         if (!LookClientHelloParser.TryParse(clientHello, out _, out string? parseError))
             throw new InvalidOperationException("Generated look ClientHello does not parse: " + parseError);
 
@@ -381,6 +391,7 @@ internal sealed class QuicLookHybridInit
             EchOuterBody = outer,
             ClientRandom = clientRandom,
             HybridShare = hybridShare,
+            StandaloneX25519PublicKey = standaloneX25519,
             ClientHello = clientHello,
             Path = path,
             Ticket = ticket.ToArray(),

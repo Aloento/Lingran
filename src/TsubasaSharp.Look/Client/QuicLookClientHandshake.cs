@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using TsubasaSharp.Protocol;
+using TsubasaSharp.Crypto;
 
 namespace TsubasaSharp.Look;
 
@@ -27,6 +28,7 @@ public sealed class QuicLookClientHandshake : IDisposable
     public static readonly IReadOnlyList<int> ResendDelaysMilliseconds = [300, 600, 1200, 2400];
 
     private readonly byte[] _psk;
+    private readonly ulong _requestedCapabilities;
     private readonly ulong _advertisedCapabilities;
     private readonly TimeProvider _timeProvider;
     private readonly ILookRandom _random;
@@ -73,7 +75,12 @@ public sealed class QuicLookClientHandshake : IDisposable
         if (datagramSize < MinDatagramSize || datagramSize > MaxDatagramSize)
             throw new ArgumentOutOfRangeException(nameof(datagramSize), datagramSize, $"Look datagram size must be {MinDatagramSize}..{MaxDatagramSize}.");
         _psk = psk.ToArray();
-        _advertisedCapabilities = advertisedCapabilities;
+        _requestedCapabilities = advertisedCapabilities;
+        bool useTwoKeys = (advertisedCapabilities & ProtocolV2.CapTwoKeys) != 0
+            && LookServerTraits.SupportsTwoKeys(_psk, serverName);
+        // First contact with an unknown server keeps the compatibility hello and does not
+        // claim CapTwoKeys yet. The authenticated answer teaches us the server supports it.
+        _advertisedCapabilities = useTwoKeys ? advertisedCapabilities : advertisedCapabilities & ~ProtocolV2.CapTwoKeys;
         _datagramSize = datagramSize;
         _random = random ?? SystemLookRandom.Shared;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -85,7 +92,8 @@ public sealed class QuicLookClientHandshake : IDisposable
         _token = _ticket.Length > 0 ? QuicLookTickets.CreateToken(serverName, _random) : [];
         long now = _timeProvider.GetUtcNow().ToUnixTimeSeconds();
         int echPayloadLength = LookEch.PayloadLengths[_random.NextInt(LookEch.PayloadLengths.Length)];
-        _init = QuicLookHybridInit.Create(_psk, serverName, advertisedCapabilities, echPayloadLength, _random, now, null, path, _ticket, _earlyData);
+        _init = QuicLookHybridInit.Create(_psk, serverName, _advertisedCapabilities, echPayloadLength, _random, now, null, path, _ticket, _earlyData,
+            independentX25519Share: useTwoKeys);
         _random.Fill(_dcid);
 
         if (!LookClientHelloParser.TryParse(_init.ClientHello, out LookParsedClientHello? parsed, out string? parseError) || parsed == null)
@@ -101,6 +109,10 @@ public sealed class QuicLookClientHandshake : IDisposable
     public ReadOnlySpan<byte> SourceConnectionId => _scid;
     public int DatagramSize => _datagramSize;
     public int EchPayloadLength => _init.EchPayload.Length;
+    /// <summary>Whether this hello uses a standalone X25519 key unrelated to the hybrid share.</summary>
+    public bool UsesTwoKeys => (_advertisedCapabilities & ProtocolV2.CapTwoKeys) != 0;
+    /// <summary>The standalone X25519 public key carried by this hello.</summary>
+    public byte[] X25519Share => _init.StandaloneX25519PublicKey.ToArray();
     public byte[] EchPayload => _init.EchPayload.ToArray();
     public ReadOnlySpan<byte> EphemeralClientPublicKey => _init.ClientEphemeralPublicKey;
     /// <summary>Session ticket offered by this hello, empty on a first visit.</summary>
@@ -333,6 +345,8 @@ public sealed class QuicLookClientHandshake : IDisposable
                     out Session? session, out uint sessionId, out ulong localCaps, out ulong peerCaps, out QuicLookNegotiatedSession? negotiatedSession, out QuicLookHandshakeError error, out string? message);
                 if (accepted && session != null)
                 {
+                    if ((_requestedCapabilities & ProtocolV2.CapTwoKeys) != 0)
+                        LookServerTraits.Remember(_psk, _serverName, peerCaps);
                     Session = session;
                     SessionId = sessionId;
                     LocalCapabilities = localCaps;

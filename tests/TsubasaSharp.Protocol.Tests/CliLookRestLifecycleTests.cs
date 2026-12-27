@@ -10,7 +10,7 @@ namespace TsubasaSharp.Protocol.Tests;
 public sealed class CliLookRestLifecycleTests
 {
     private const string SamplePassword = "look-rest-relay-password-0123456789012345";
-    private const ulong LookCapabilities = ProtocolV2.LookImplementedCapabilities;
+    private const ulong LookCapabilities = ProtocolV2.LookImplementedCapabilities & ~ProtocolV2.CapTwoKeys;
 
     [Fact]
     public async Task QuicLookRelay_StreamsAndUdpFlowsComeBackToTheSameRestingSession()
@@ -35,7 +35,7 @@ public sealed class CliLookRestLifecycleTests
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: timeout.Token);
             uint sessionId = client.SessionId;
-            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
             Assert.True(client.SupportsCapBack);
             Assert.Equal(TransportRestState.Active, host.GetRestStatus(sessionId)!.State);
 
@@ -46,7 +46,7 @@ public sealed class CliLookRestLifecycleTests
             Assert.True(host.IsSessionResting(sessionId));
             Assert.Equal(TransportRestState.Resting, host.GetRestStatus(sessionId)!.State);
             Assert.Equal(sessionId, client.SessionId);
-            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
             Assert.Empty(client.ActivePaths);
 
             // The first request after rest must authenticate Back on fresh sockets, then resume
@@ -73,7 +73,7 @@ public sealed class CliLookRestLifecycleTests
             await WaitForRestAsync(client, host, sessionId, timeout.Token);
             await RoundTripTcpAsync(client, echo.TcpPort, 0x33, timeout.Token);
             Assert.Equal(sessionId, client.SessionId);
-            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
             Assert.False((client.NegotiatedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops)) != 0);
         }
         finally
@@ -99,7 +99,9 @@ public sealed class CliLookRestLifecycleTests
             LookRestDelay = TimeSpan.FromMilliseconds(100),
             HandshakeTimeout = TimeSpan.FromSeconds(15),
         }, ct: timeout.Token);
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities);
+        // CapTwoKeys is independent of CapBack and is negotiated by later Look contacts even without resting.
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
+        Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapBack);
         Assert.False(client.SupportsCapBack);
         await RoundTripTcpAsync(client, echo.TcpPort, 0x44, timeout.Token);
         await Task.Delay(800, timeout.Token);

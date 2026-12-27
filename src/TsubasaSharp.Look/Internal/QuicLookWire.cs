@@ -109,8 +109,9 @@ internal static class LookEch
         buffer.WriteUInt16(AeadId);
         buffer.WriteByte(ConfigId);
         buffer.WriteUInt16(EncLength);
-        Span<byte> enc = stackalloc byte[EncLength];
-        random.Fill(enc);
+        // A real X25519 public key, not random bytes: the outer ECH packet must look
+        // like a browser's placeholder. The key is deliberately unused.
+        (_, byte[] enc) = QuicLookKem.GenerateX25519(random);
         buffer.WriteBytes(enc);
         buffer.WriteUInt16((ushort)payload.Length);
         buffer.WriteBytes(payload);
@@ -147,6 +148,7 @@ internal sealed class LookParsedClientHello
     public required byte[] HybridShare { get; init; }
     public required byte[] X25519Share { get; init; }
     public byte[] EphemeralClientPublicKey => HybridShare[QuicHybridClientHello.MlKem768EncapsulationKeyLength..];
+    public bool UsesOldKeyShareStyle => X25519Share.AsSpan().SequenceEqual(EphemeralClientPublicKey);
     public byte[] MlKemEncapsulationKey => HybridShare[..QuicHybridClientHello.MlKem768EncapsulationKeyLength];
     public ushort SelectedSuite
     {
@@ -240,7 +242,11 @@ internal static class LookClientHelloParser
         }
         if (hybridShare == null || hybridShare.Length != QuicHybridClientHello.HybridClientShareLength) { error = "hybrid key share length"; return false; }
         if (x25519Share == null || x25519Share.Length != QuicHybridClientHello.X25519PublicKeyLength) { error = "X25519 key share missing"; return false; }
-        if (!x25519Share.AsSpan().SequenceEqual(hybridShare.AsSpan(QuicHybridClientHello.MlKem768EncapsulationKeyLength))) { error = "X25519 key share does not match hybrid share"; return false; }
+        // v313 responders accept both the old repeated-key disguise (the only one that
+        // works before the server is known to have CapTwoKeys) and a browser-style
+        // independent X25519 share. Only the hybrid share's trailing key is used by
+        // the handshake, so a syntactically valid unrelated share is harmless.
+        if (QuicLookCrypto.AllZero(x25519Share)) { error = "X25519 key share is not a public key"; return false; }
 
         hello = new LookParsedClientHello
         {

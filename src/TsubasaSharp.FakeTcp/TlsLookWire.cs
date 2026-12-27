@@ -331,10 +331,15 @@ internal static class TlsLookWire
             if (group == GroupX25519MlKem768 && key.Length == HybridClientShareLength && hybrid is null) hybrid = key;
             if (group == GroupX25519 && key.Length == 32 && x is null) x = key;
         }
-        if (hybrid is null || x is null || !hybrid.AsSpan(HybridKemKeySize).SequenceEqual(x)) return false;
+        // CapTwoKeys accepts an independent browser-style X25519 share as well as the
+        // old repeated-key disguise. The hybrid tail is always the key used for the
+        // handshake; the standalone share is never a secret input.
+        if (hybrid is null || x is null) return false;
+        ReadOnlySpan<byte> hybridX = hybrid.AsSpan(HybridKemKeySize);
+        if (hybridX.IndexOfAnyExcept((byte)0) < 0 || x.IndexOfAnyExcept((byte)0) < 0) return false;
         byte[]? ech = ExtensionData(hello, ExtensionEncryptedClientHello);
         if (ech is null || !TryParseEchPayload(ech, out byte[]? payload) || payload is null || payload.Length < NonceLength + HybridInitMin) return false;
-        x25519 = x;
+        x25519 = hybridX.ToArray();
         kemKey = hybrid[..HybridKemKeySize];
         nonce = payload[..NonceLength];
         sealedBytes = payload[NonceLength..];

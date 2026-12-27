@@ -399,7 +399,7 @@ public sealed class LookHandshakeTests
     }
 
     [Fact]
-    public void LookClientHello_BuilderAndParser_RejectInconsistentSharesAndDuplicateExtensions()
+    public void LookClientHello_BuilderAndParser_AcceptIndependentShareAndRejectTruncatedEch()
     {
         var init = QuicLookHybridInit.Create(Psk(), "example.test", Caps, 144, new SequenceRandom(0x61, 0), BaseTime.ToUnixTimeSeconds());
         Assert.True(LookClientHelloParser.TryParse(init.ClientHello, out LookParsedClientHello? hello, out string? error), error);
@@ -407,10 +407,15 @@ public sealed class LookHandshakeTests
         Assert.Equal(init.EchPayload, hello.EchPayload);
         Assert.Equal(init.KemEncapsulationKey, hello.MlKemEncapsulationKey);
         Assert.Equal(init.ClientEphemeralPublicKey, hello.EphemeralClientPublicKey);
-        // The standalone X25519 share must equal the tail of the hybrid share.
+        // CapTwoKeys accepts a browser-style standalone X25519 share unrelated to the hybrid key.
         byte[] wrongX = (byte[])init.ClientEphemeralPublicKey.Clone();
         wrongX[0] ^= 0x01;
-        Assert.Throws<ArgumentException>(() => QuicHybridClientHello.BuildLook("example.test", init.ClientRandom, init.HybridShare, wrongX, init.EchOuterBody));
+        byte[] independentHello = QuicHybridClientHello.BuildLook("example.test", init.ClientRandom, init.HybridShare, wrongX, init.EchOuterBody);
+        Assert.True(LookClientHelloParser.TryParse(independentHello, out LookParsedClientHello? independent, out string? independentError), independentError);
+        Assert.NotNull(independent);
+        Assert.False(independent.UsesOldKeyShareStyle);
+        Assert.Equal(wrongX, independent.X25519Share);
+        Assert.Equal(init.ClientEphemeralPublicKey, independent.EphemeralClientPublicKey);
 
         // A syntactically valid hello with a truncated ECH extension is rejected by the parser.
         byte[] truncated = init.ClientHello.AsSpan(0, init.ClientHello.Length - 1).ToArray();

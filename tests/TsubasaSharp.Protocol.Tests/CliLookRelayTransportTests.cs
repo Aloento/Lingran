@@ -35,7 +35,7 @@ public sealed class CliLookRelayTransportTests
         {
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), timeout.Token);
             client = await ConnectWithRetryAsync(relayTask, relayEndPoint, psk, look: true, timeout.Token);
-            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
             Assert.True(client.SupportsCapBack);
 
             await using (RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.Port, timeout.Token))
@@ -93,7 +93,7 @@ public sealed class CliLookRelayTransportTests
                 RelayStreamClient client = await ConnectWithRetryAsync(relayTask, relayEndPoint, psk, look, timeout.Token, codec);
                 try
                 {
-                    Assert.Equal(look ? LookCapabilities : PublicCapabilities, client.NegotiatedCapabilities);
+                    Assert.Equal(look ? LookCapabilities : PublicCapabilities, client.NegotiatedCapabilities & ~(look ? ProtocolV2.CapTwoKeys : 0UL));
                     Assert.Equal(look, client.SupportsCapBack);
                     byte[] payload = new byte[16_384];
                     new Random(name.GetHashCode(StringComparison.Ordinal)).NextBytes(payload);
@@ -138,7 +138,7 @@ public sealed class CliLookRelayTransportTests
                 Paths = 2,
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: timeout.Token);
-            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
             Assert.Equal(new byte[] { 0, 1 }, client.ActivePaths.Order());
 
             DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
@@ -191,7 +191,7 @@ public sealed class CliLookRelayTransportTests
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: timeout.Token);
             Assert.Equal(new byte[] { 0, 1, 2 }, client.ActivePaths.Order());
-            Assert.Equal(look ? LookCapabilities : PublicCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(look ? LookCapabilities : PublicCapabilities, client.NegotiatedCapabilities & ~(look ? ProtocolV2.CapTwoKeys : 0UL));
 
             // The relay adopts each additional path only after an authenticated packet arrives
             // from its source address, and must answer on that same path.

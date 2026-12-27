@@ -85,7 +85,7 @@ public sealed class CliCap312RelayTests
         RoundTripResult result = await RoundTripAsync(useLook: true);
         Assert.True(result.SupportsCap312);
         Assert.True(result.UsesUpstreamStreams);
-        Assert.Equal(ProtocolV2.LookImplementedCapabilities, result.NegotiatedCapabilities);
+        Assert.Equal(ProtocolV2.LookImplementedCapabilities & ~ProtocolV2.CapTwoKeys, result.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
         Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.PrivateCapabilitiesMask);
     }
 

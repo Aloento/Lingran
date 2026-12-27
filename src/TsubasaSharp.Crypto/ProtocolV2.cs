@@ -20,7 +20,7 @@ public static class ProtocolV2
     /// <summary>Upstream Cap312: short headers on every latest session packet, short frame forms 0x13–0x16, and the related stream-layer behavior. Implemented and required by the latest session, relay stream client and host.</summary>
     public const ulong Cap312 = 1UL << 15;
 
-    /// <summary>Upstream CapTwoKeys (bit 16, v313.05 §9): a look client announces that it can read a standalone X25519 key share distinct from its hybrid key share. Recognized only; not advertised yet.</summary>
+    /// <summary>Upstream CapTwoKeys (bit 16, v313.05 §8.2/§9): a look client announces that it can read a standalone X25519 key share distinct from its hybrid key share. Implemented by both QUIC and TLS Look handshakes. First contact uses the old repeated-share hello and learns this bit from the authenticated server reply; later hellos to the same server carry a real independent share. Unlike CapBack, TwoKeys does not require a resting session.</summary>
     public const ulong CapTwoKeys = 1UL << 16;
     /// <summary>Upstream CapAlong (bit 17, v313.05 §5.12): FEC repairs among packets (SOURCE 0x17, REPAIR 0x18, came report bits). Recognized only; not advertised yet.</summary>
     public const ulong CapAlong = 1UL << 17;
@@ -32,7 +32,7 @@ public static class ProtocolV2
     public const ulong CapAnyCut = 1UL << 20;
     /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Recognized only; not advertised yet.</summary>
     public const ulong CapProbed = 1UL << 21;
-    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). Only CapWaits is implemented by the plain stream profile; the remaining five stay recognized but unadvertised.</summary>
+    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). Profile masks decide which of these are implemented; bits still outside every implemented profile remain unavailable.</summary>
     public const ulong UpstreamV313Capabilities = CapTwoKeys | CapAlong | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed;
 
     /// <summary>Upstream bits that were given up and must never be reused: 1, 2 (v1 streams) and 9, 10, 11, 13, 14 (pre-release forms of 312).</summary>
@@ -51,10 +51,10 @@ public static class ProtocolV2
     /// <summary>Relay-middle profile (--next): ordinary capabilities plus CapHops and CapCarry. Upstream CapHops is responder-only; CapCarry forwards authenticated channels/opaque payloads without terminating the carried inner session. Plain exits, look sessions and baseline sessions never use this mask unless an explicit role enables the relevant bits.</summary>
     public const ulong MiddleImplementedCapabilities = UpstreamImplementedCapabilities | CapHops | CapCarry;
 
-    /// <summary>Capabilities offered by a relay look session with the client's resting lifecycle enabled. The look handshake negotiates CapBack separately from the Transport mask, which remains <see cref="UpstreamImplementedCapabilities"/>; the installed phase-one keys are reused after a rest.</summary>
-    public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack;
+    /// <summary>Capabilities implemented by the Look handshake. CapTwoKeys is available to every Look handshake (first contact negotiates the old key-share style); CapBack is only negotiated when the relay client also enables resting, and the Transport mask remains <see cref="UpstreamImplementedCapabilities"/>.</summary>
+    public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack | CapTwoKeys;
 
-    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here (the v313.05 bits other than CapWaits); no bit here may be advertised until its behavior is implemented.</summary>
+    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented by any profile here; no bit here may be advertised until its behavior is implemented.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
         UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities;
 

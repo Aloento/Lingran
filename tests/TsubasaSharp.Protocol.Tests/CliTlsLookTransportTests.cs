@@ -176,7 +176,8 @@ public sealed class CliTlsLookTransportTests
         {
             await client.StartAsync(timeout.Token);
             await accept.WaitAsync(timeout.Token);
-            Assert.Equal(lookCapabilities, look.NegotiatedCapabilities);
+            // First contact with a server uses the compatibility key-share style and does not negotiate CapTwoKeys yet.
+            Assert.Equal(lookCapabilities & ~ProtocolV2.CapTwoKeys, look.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
             Assert.True(negotiatedComeBack);
             Assert.Equal(LatestCapabilities.OfferedBy(options), client.NegotiatedCapabilities);
             ServerSessionInfo primary = Assert.Single(server.Sessions);

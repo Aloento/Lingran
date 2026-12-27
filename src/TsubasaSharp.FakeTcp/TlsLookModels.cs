@@ -34,9 +34,9 @@ public sealed record TlsLookPathJoin(uint SessionId, byte Path, bool Back = fals
 /// <summary>Client-side parameters for the TLS 1.3 shaped hybrid handshake.</summary>
 public sealed record TlsLookClientOptions
 {
-    /// <summary>PQ, base stream and the Cap312 short-header protocol, without unimplemented upstream bits.</summary>
+    /// <summary>PQ, base stream, Cap312 short-header protocol and the Look CapTwoKeys hello style.</summary>
     public const ulong DefaultCapabilities =
-        ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.Cap312;
+        ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.Cap312 | ProtocolV2.CapTwoKeys;
 
     /// <summary>Capability bits written into the authenticated hybrid-init field.</summary>
     public ulong Capabilities { get; init; } = DefaultCapabilities;

@@ -23,6 +23,9 @@ public sealed class TlsLookClientHandshake
     private readonly string _serverName;
     private readonly byte[] _x25519Private;
     private readonly byte[] _x25519Public;
+    private readonly byte[] _standaloneX25519Public;
+    private readonly ulong _effectiveCapabilities;
+    private readonly bool _usesTwoKeys;
     private readonly byte[] _kemKey;
     private readonly MlKem768KeyPair _kem;
     private readonly byte[][] _hello;
@@ -49,9 +52,19 @@ public sealed class TlsLookClientHandshake
         byte[] serverNameBytes = Encoding.ASCII.GetBytes(serverName);
         if (serverNameBytes.Length > ushort.MaxValue - 3) throw new ArgumentOutOfRangeException(nameof(serverName));
         _psk = psk.ToArray();
+        _usesTwoKeys = (_options.Capabilities & ProtocolV2.CapTwoKeys) != 0
+            && LookServerTraits.SupportsTwoKeys(_psk, serverName);
+        _effectiveCapabilities = _usesTwoKeys ? _options.Capabilities : _options.Capabilities & ~ProtocolV2.CapTwoKeys;
         _x25519Private = new byte[32];
         _x25519Public = new byte[32];
         X25519Agreement.GenerateKeyPair(_x25519Private, _x25519Public);
+        byte[] standalonePrivate = new byte[32];
+        _standaloneX25519Public = new byte[32];
+        if (_usesTwoKeys)
+            X25519Agreement.GenerateKeyPair(standalonePrivate, _standaloneX25519Public);
+        else
+            _standaloneX25519Public = _x25519Public;
+        CryptographicOperations.ZeroMemory(standalonePrivate);
         _kem = MlKem768.GenerateKeyPair();
         _kemKey = _kem.EncapsulationKey;
         _clientExtensions = new();
@@ -65,6 +78,8 @@ public sealed class TlsLookClientHandshake
     public IReadOnlyList<byte[]> Hello => Array.ConvertAll(_hello, static segment => segment.ToArray());
 
     public bool IsCompleted => _session is not null;
+    /// <summary>Whether this hello carries a browser-style standalone X25519 share unrelated to the hybrid key.</summary>
+    public bool UsesTwoKeys => _usesTwoKeys;
     public bool Gone => _gone;
     public ushort? NegotiatedSuite => _suite;
     public Session? Session => _session;
@@ -129,7 +144,11 @@ public sealed class TlsLookClientHandshake
         byte[] random = RandomBytes(32);
         byte[] sessionId = RandomBytes(32);
         _offeredSessionId = sessionId;
-        byte[] enc = RandomBytes(32);
+        // ECH's encapsulated key is a real unused X25519 public key, not arbitrary bytes.
+        byte[] encPrivate = RandomBytes(32);
+        byte[] enc = new byte[32];
+        X25519Agreement.GenerateKeyPair(encPrivate, enc);
+        CryptographicOperations.ZeroMemory(encPrivate);
         byte[] nonce = RandomBytes(TlsLookWire.NonceLength);
         int payloadLength = _options.EchPayloadLength;
         int sealedLength = payloadLength - TlsLookWire.NonceLength;
@@ -137,7 +156,7 @@ public sealed class TlsLookClientHandshake
         byte[] plaintext = new byte[plaintextLength];
         BinaryPrimitives.WriteUInt64BigEndian(plaintext, (ulong)_timeProvider.GetUtcNow().ToUnixTimeSeconds());
         ReadOnlySpan<byte> versions = [_options.MinVersion, _options.MaxVersion];
-        TlsLookWire.WriteFields(plaintext.AsSpan(8), versions, _options.Capabilities);
+        TlsLookWire.WriteFields(plaintext.AsSpan(8), versions, _effectiveCapabilities);
         if (_options.Path is not null) TlsLookWire.WritePathField(plaintext.AsSpan(22), _options.Path);
         byte[] initKey = TlsLookWire.HandshakeKey(_psk, InitKeyLabel, _x25519Public);
         byte[] sealedBytes = new byte[sealedLength];
@@ -163,7 +182,7 @@ public sealed class TlsLookClientHandshake
         shareEntries.U16(TlsLookWire.GroupX25519MlKem768);
         shareEntries.Vec16(TlsLookWire.Concat(_kemKey, _x25519Public));
         shareEntries.U16(TlsLookWire.GroupX25519);
-        shareEntries.Vec16(_x25519Public);
+        shareEntries.Vec16(_standaloneX25519Public);
         shares.Vec16(shareEntries.ToArray());
         Add(extensions, TlsLookWire.ExtensionKeyShare, shares.ToArray());
         _offeredGroups.Add(TlsLookWire.GroupX25519MlKem768);
@@ -345,7 +364,9 @@ public sealed class TlsLookClientHandshake
             try { kemShared = _kem.Decapsulate(kemCipher); }
             catch (CryptographicException) { return TlsLookHandshakeError.AuthFailed; }
             Session session = CreateHybridSession(_psk, dh, _x25519Public, ephServer, sessionId, initiator: true,
-                version, _options.Capabilities, peerCaps, kemShared, _kemKey, kemCipher, out TlsLookNegotiatedSession? negotiated);
+                version, _effectiveCapabilities, peerCaps, kemShared, _kemKey, kemCipher, out TlsLookNegotiatedSession? negotiated);
+            if ((_options.Capabilities & ProtocolV2.CapTwoKeys) != 0)
+                LookServerTraits.Remember(_psk, _serverName, peerCaps);
             CryptographicOperations.ZeroMemory(dh);
             CryptographicOperations.ZeroMemory(kemShared);
             _session = session;

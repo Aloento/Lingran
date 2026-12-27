@@ -61,6 +61,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
 
     internal static ulong LookOfferedCapabilities(RelayStreamClientOptions options) =>
         (options is { LookRests: true, LookName: not null } ? ProtocolV2.LookImplementedCapabilities : PublicStreamCapabilities) |
+        (options.LookName is not null ? ProtocolV2.CapTwoKeys : 0UL) |
         (options.EnableHopMetrics ? ProtocolV2.CapHops : 0);
 
     internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider,

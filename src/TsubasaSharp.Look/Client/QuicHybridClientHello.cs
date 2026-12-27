@@ -118,7 +118,8 @@ public static class QuicHybridClientHello
     /// <summary>
     /// Builds the QUIC look ClientHello from pre-computed shares and an ECH envelope.
     /// <paramref name="hybridShare"/> is the ML-KEM-768 encapsulation key followed by the
-    /// X25519 public key; <paramref name="x25519Share"/> must repeat that same X25519 key.
+    /// X25519 public key. The standalone share is an independent key for a responder that
+    /// announces CapTwoKeys; older responders require it to repeat the hybrid X25519 key.
     /// <paramref name="echExtensionBody"/> is the outer ECH envelope (extension 0xfe0d body).
     /// </summary>
     public static byte[] BuildLook(
@@ -138,8 +139,6 @@ public static class QuicHybridClientHello
             throw new ArgumentException($"Hybrid key share must be {HybridClientShareLength} bytes.", nameof(hybridShare));
         if (x25519Share.Length != X25519PublicKeyLength)
             throw new ArgumentException("X25519 key share must be 32 bytes.", nameof(x25519Share));
-        if (!x25519Share.SequenceEqual(hybridShare[MlKem768EncapsulationKeyLength..]))
-            throw new ArgumentException("The standalone X25519 share must equal the X25519 key at the end of the hybrid share.", nameof(x25519Share));
         if (!LookEch.TryExtractPayload(echExtensionBody, out _))
             throw new ArgumentException("The ECH extension body is not a valid outer envelope.", nameof(echExtensionBody));
 
