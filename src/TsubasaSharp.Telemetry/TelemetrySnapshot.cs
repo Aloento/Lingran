@@ -27,7 +27,7 @@ public sealed record HopStatus
 }
 
 /// <summary>
-/// Immutable measured path quality of one session, mirroring the fields of the upstream
+/// Immutable measured path quality of one session, describing the measured values reported by the
 /// <c>relay.Stats</c> snapshot. Counters are monotonic for the lifetime of the session.
 /// </summary>
 public sealed record TelemetrySnapshot

@@ -1,8 +1,7 @@
 namespace TsubasaSharp.Protocol;
 
 /// <summary>
-/// Continuous outer-FEC policy (upstream relay's FECConfig, independently
-/// implemented). Both ends measure the loss on their inbound direction and push
+/// Continuous outer-FEC policy for the current wire format. Both ends measure the loss on their inbound direction and push
 /// a FieldFEC ask to the peer: the redundancy sized for the tail of the loss
 /// distribution at <see cref="ResidualTarget"/> from a Wilson upper bound, or
 /// a calm ask (widen/rest) once the path has been clean long enough. There is no
@@ -66,7 +65,7 @@ public sealed record FecAdaptiveOptions
 ///
 /// The caller drives it. <see cref="Tick"/> asks at most once per AdaptInterval;
 /// <see cref="IsStirred"/> plus <see cref="Ask"/> let a packet missing after a
-/// calm ask push the correction immediately, as upstream does.
+/// calm ask push the correction immediately on the next tick.
 /// </summary>
 public sealed class AdaptiveFecController
 {

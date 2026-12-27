@@ -7,7 +7,7 @@ using TsubasaSharp.Telemetry.Internal;
 namespace TsubasaSharp.Telemetry;
 
 /// <summary>
-/// Renders a <see cref="TelemetrySnapshot"/> in the upstream observability shapes: Prometheus
+/// Renders a <see cref="TelemetrySnapshot"/> in standard observability formats: Prometheus
 /// text exposition (<c>tsubasa_*</c> series) and the JSON snapshot served at the metrics root.
 /// Only fixed series names and numeric hop identifiers are emitted; no user-supplied string
 /// ever becomes a label.
@@ -20,7 +20,7 @@ public static class TelemetryExposition
     /// <summary>Content type of the JSON snapshot.</summary>
     public const string SnapshotContentType = "application/json";
 
-    /// <summary>Renders the upstream Prometheus text exposition for one snapshot and optional hops.</summary>
+    /// <summary>Renders the Prometheus text exposition for one snapshot and optional hops.</summary>
     public static string Prometheus(TelemetrySnapshot snapshot, IReadOnlyList<HopStatus>? hops = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -54,7 +54,7 @@ public static class TelemetryExposition
         return text.ToString();
     }
 
-    /// <summary>Returns the indented JSON snapshot as the upstream metrics handler encodes it, ending in a newline.</summary>
+    /// <summary>Returns the indented JSON snapshot with stable field order as the metrics endpoint encodes it, ending in a newline.</summary>
     public static string SnapshotJson(TelemetrySnapshot snapshot, IReadOnlyList<HopStatus>? hops = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);

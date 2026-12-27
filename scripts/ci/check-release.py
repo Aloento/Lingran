@@ -899,8 +899,8 @@ def check_release_tooling(report: Report, root: Path) -> None:
         "release notes distinguish the Android VpnService client from the ad-hoc signed iOS build and its signing limits",
     )
     report.check(
-        all(token in notes for token in ("Post-quantum sessions", "Upstream stream transport", "Multipath and roaming", "QUIC look", "Layer 3 VPN", "Windows and macOS capture", "Wintun 0.14.1", "WinDivert", "macOS now has a utun TUN host", "GUI profiles provide a carrier picker")),
-        "release notes summarize the post-quantum, stream, multipath, look, layer 3, Windows/macOS capture and desktop changes",
+        all(token in notes for token in ("Latest-only protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and latest streams", "Calibration and observability", "Independent implementation", "v1.0.0 performance-parity gate")),
+        "release notes summarize the latest-only stack, independent implementation and preview validation limits",
     )
     report.check(
         "Windows service `TsubasaSharpServer`" in notes and "per-user Scheduled Task" not in notes and "not a Windows SCM service" not in notes,

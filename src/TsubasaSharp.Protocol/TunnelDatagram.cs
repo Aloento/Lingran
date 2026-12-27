@@ -9,7 +9,7 @@ public delegate void TunnelMessageSink(ReadOnlySpan<byte> payload);
 /// FECREPAIR frames at generation close. Send and Flush are serialized because
 /// the FEC encoder is stateful; the flush timer and send loop share one sender.
 /// With HARQ enabled, sealed sources are retained for NACK answers and every
-/// FEC frame carries the upstream-compatible FieldFEC declaration.
+/// FEC frame carries the interoperable FieldFEC declaration.
 /// </summary>
 public sealed class TunnelDatagramSender
 {

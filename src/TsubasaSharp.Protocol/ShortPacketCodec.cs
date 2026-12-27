@@ -164,10 +164,10 @@ public static class ShortPacketCodec
 }
 
 /// <summary>
-/// Reconstruction of truncated counters. Header numbers resolve toward <c>next</c> (the number
-/// after the highest accepted, or 0) with an exact half-window tie going ahead. Short frame
-/// sequence and FEC generation numbers resolve toward an anchor with a tie going behind; the
-/// two rules mirror upstream's nearest() and link.near() and are intentionally different.
+/// Reconstruction of truncated counters. Packet numbers are unwrapped forward from the next
+/// expected number, including the forward half-window boundary. Frame sequence and FEC
+/// generation numbers are centred on an anchor and resolve a boundary tie backward. The two
+/// representations intentionally have different tie behaviour.
 /// </summary>
 public static class ShortCounterReconstruction
 {
@@ -177,11 +177,17 @@ public static class ShortCounterReconstruction
     /// <summary>Reconstructs a 56-bit packet number from its low 24 bits and the number after the highest accepted.</summary>
     public static ulong ReconstructNumber(ulong nextNumber, uint low24)
     {
-        uint low = low24 & 0xFFFFFFu;
-        ulong n = (nextNumber & ~0xFFFFFFUL) | low;
-        if (n + HeaderHalfWindow <= nextNumber) n += HeaderNumberWindow;
-        else if (n > nextNumber + HeaderHalfWindow && n >= HeaderNumberWindow) n -= HeaderNumberWindow;
-        return n & DataCounter.NumberMask;
+        const int width = 24;
+        const uint cycle = 1u << width;
+        const int halfCycle = (int)(cycle >> 1);
+        const uint mask = cycle - 1;
+        uint anchor = (uint)nextNumber & mask;
+        uint distance = ((low24 & mask) - anchor) & mask;
+        long signed = distance <= (uint)halfCycle ? distance : (long)distance - cycle;
+        // A backward step may not borrow below zero while the expected number is in
+        // the first window; keep the forward representation there.
+        if (signed < 0 && nextNumber < (ulong)(-signed)) signed += cycle;
+        return unchecked((nextNumber + (ulong)signed) & DataCounter.NumberMask);
     }
 
     /// <summary>
@@ -192,11 +198,11 @@ public static class ShortCounterReconstruction
     public static uint ReconstructLowBits(uint anchor, uint truncated, int bits)
     {
         if (bits != 16 && bits != 24) throw new ArgumentOutOfRangeException(nameof(bits), "bits must be 16 or 24");
-        uint mask = bits == 16 ? 0xFFFFu : 0xFFFFFFu;
-        uint low = truncated & mask;
-        uint delta = unchecked(low - anchor) & mask;
-        int signed = (int)(delta << (32 - bits)) >> (32 - bits);
-        return unchecked(anchor + (uint)signed);
+        uint cycle = 1u << bits;
+        uint mask = cycle - 1;
+        uint distance = unchecked(truncated - anchor) & mask;
+        long signed = distance < cycle / 2 ? distance : (long)distance - cycle;
+        return unchecked(anchor + (uint)(int)signed);
     }
 
     /// <summary>Reconstructs a 24-bit truncated DATA sequence around the next expected sequence number.</summary>

@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 namespace TsubasaSharp.Protocol;
 
 /// <summary>
-/// Encodes the upstream-compatible FieldFEC declaration (tag 0x10). The returned
+/// Encodes the interoperable FieldFEC declaration (tag 0x10). The returned
 /// bytes are a fields payload for TunnelFrameCodec.JoinFields: tag, inner length
 /// 7, version u16, redundancy u16, lossQ16 u16 and flags u8. JoinFields adds the
 /// two-byte outer field-length suffix, so enabling fields costs 11 wire bytes.

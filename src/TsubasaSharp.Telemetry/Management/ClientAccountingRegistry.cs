@@ -18,7 +18,7 @@ public sealed record ClientDescriptor
 }
 
 /// <summary>
-/// Live client accounting with upstream reload semantics. Sessions and flows are opened as leases
+/// Live client accounting with atomic reload semantics. Sessions and flows are opened as leases
 /// against a client name; their bytes count into the client's totals while they are live and are
 /// folded in when they close. <see cref="Reload"/> takes a new client list: an unchanged client
 /// keeps its sessions, flows, counters and start time; a client whose opaque revision changed keeps
@@ -51,7 +51,7 @@ public sealed class ClientAccountingRegistry
     /// <summary>The registry's lock object, shared with its leases.</summary>
     internal object Gate => gate;
 
-    /// <summary>Applies a new client list and reports the upstream reload result.</summary>
+    /// <summary>Applies a new client list and reports the reload result.</summary>
     /// <exception cref="ArgumentException">The list is invalid; the registry is unchanged.</exception>
     public ClientReloadResult Reload(IEnumerable<ClientDescriptor> clients)
     {

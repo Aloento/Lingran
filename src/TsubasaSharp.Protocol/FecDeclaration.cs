@@ -1,6 +1,6 @@
 namespace TsubasaSharp.Protocol;
 
-/// <summary>FieldFEC flag bits, as carried in the upstream-declared FieldFEC value.</summary>
+/// <summary>FieldFEC flag bits, as carried in the negotiated FieldFEC value.</summary>
 [Flags]
 public enum FecDeclarationFlags : byte
 {

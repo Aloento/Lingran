@@ -18,7 +18,7 @@ public enum HealthStatus
 }
 
 /// <summary>
-/// Immutable health and readiness view used by the management plane. Upstream <c>/healthz</c>
+/// Immutable health and readiness view used by the management plane. The management <c>/healthz</c> endpoint
 /// answers <c>ok</c> while the process serves; the separate readiness state is an additive
 /// probe that products drive from their session state. Reasons are bounded and stripped of
 /// control characters so a display-safe summary never grows without limit.

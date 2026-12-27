@@ -287,7 +287,7 @@ internal sealed class FecSender
 }
 
 /// <summary>
-/// Forward-error-correction receiver of latest upstream. FEC sources are delivered the
+/// Forward-error-correction receiver for the current wire format. FEC sources are delivered the
 /// moment they arrive; a generation is solved once a repair established K and E and it
 /// holds at least K independent equations. Missing sources come out of the Gaussian
 /// solve. Unsolved generations are NACKed under the peer's HARQ declaration.

@@ -1,6 +1,6 @@
 namespace TsubasaSharp.Telemetry.Management;
 
-/// <summary>Transport settings for <see cref="ManagementHost"/>; the defaults follow the upstream control planes.</summary>
+/// <summary>Transport settings for <see cref="ManagementHost"/>; the defaults follow the local control-plane conventions.</summary>
 public sealed class ManagementHostOptions
 {
     /// <summary>
