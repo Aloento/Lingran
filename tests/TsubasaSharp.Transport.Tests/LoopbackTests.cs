@@ -57,7 +57,9 @@ public sealed class LoopbackTests
         Assert.Equal(1, clientCounters.HandshakesCompleted);
         Assert.True(clientCounters.HandshakeInitiations >= 1);
         TransportCounters serverCounters = server.Statistics;
-        Assert.True(serverCounters.DatagramsReceived >= 3);
+        // In-pieces 1-RTT has no KEM frame exchange: the first authenticated datagram is the
+        // client's declaration frame, the second carries the raw IP payload.
+        Assert.True(serverCounters.DatagramsReceived >= 2);
         Assert.True(serverCounters.SessionsAccepted >= 1);
         Assert.True(serverCounters.HandshakesCompleted >= 1);
         Assert.Equal(0, clientCounters.FecSourcesSent);

@@ -13,8 +13,8 @@ internal enum HandshakeError
     Malformed,
 }
 
-internal sealed record HandshakeInitMessage(byte[] Ephemeral, long TimestampSeconds, byte MinVersion, byte MaxVersion, ulong Capabilities);
-internal sealed record HandshakeResponseMessage(byte[] Ephemeral, long TimestampSeconds, uint SessionId, byte[] Versions, ulong Capabilities);
+internal sealed record HandshakeInitMessage(byte[] Ephemeral, long TimestampSeconds, byte MinVersion, byte MaxVersion, ulong Capabilities, HandshakePiece? Piece = null);
+internal sealed record HandshakeResponseMessage(byte[] Ephemeral, long TimestampSeconds, uint SessionId, byte[] Versions, ulong Capabilities, HandshakePiece? Piece = null);
 
 /// <summary>
 /// Latest v2 plain-UDP handshake (PROTOCOL.md section 3). Sender datagrams are 128..280 bytes;
@@ -138,10 +138,11 @@ internal static class HandshakeCodec
         return fields;
     }
 
-    private static bool TryParseFields(ReadOnlySpan<byte> fields, out byte[] versions, out ulong capabilities)
+    private static bool TryParseFields(ReadOnlySpan<byte> fields, out byte[] versions, out ulong capabilities, out HandshakePiece? piece)
     {
         versions = Array.Empty<byte>();
         capabilities = 0;
+        piece = null;
         Span<byte> cap = stackalloc byte[8];
         while (fields.Length >= 2 && fields[0] != 0)
         {
@@ -155,6 +156,15 @@ internal static class HandshakeCodec
                 cap.Clear();
                 value[..Math.Min(8, value.Length)].CopyTo(cap);
                 capabilities = BinaryPrimitives.ReadUInt64LittleEndian(cap);
+            }
+            else if (type == HandshakePieces.FieldType)
+            {
+                // Field 5 (PROTOCOL.md 3.7): n u8 | which u8 | piece. It rides where padding would be.
+                // Only one piece field is meaningful in one handshake datagram; reject ambiguity.
+                if (piece != null || value.Length < 2) return false;
+                byte sources = value[0];
+                if (sources < HandshakePieces.MinSources || sources > HandshakePieces.MaxSources) return false;
+                piece = new HandshakePiece(sources, value[1], value[2..].ToArray());
             }
             fields = fields[(2 + length)..];
         }
@@ -183,9 +193,9 @@ internal static class HandshakeCodec
         }
         if (plaintext.Length < MinInitPlaintext) return HandshakeError.Malformed;
         ulong timestamp = BinaryPrimitives.ReadUInt64BigEndian(plaintext);
-        if (!TryParseFields(plaintext.AsSpan(8), out byte[] versions, out ulong caps)) return HandshakeError.Malformed;
+        if (!TryParseFields(plaintext.AsSpan(8), out byte[] versions, out ulong caps, out HandshakePiece? piece)) return HandshakeError.Malformed;
         if (versions.Length != 2 || versions[0] > versions[1]) return HandshakeError.Malformed;
-        message = new HandshakeInitMessage(ephC, unchecked((long)timestamp), versions[0], versions[1], caps);
+        message = new HandshakeInitMessage(ephC, unchecked((long)timestamp), versions[0], versions[1], caps, piece);
         return HandshakeError.None;
     }
 
@@ -214,8 +224,8 @@ internal static class HandshakeCodec
         if (plaintext.Length < MinResponsePlaintext) return HandshakeError.Malformed;
         ulong timestamp = BinaryPrimitives.ReadUInt64BigEndian(plaintext);
         uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(plaintext.AsSpan(8));
-        if (!TryParseFields(plaintext.AsSpan(12), out byte[] versions, out ulong caps)) return HandshakeError.Malformed;
-        message = new HandshakeResponseMessage(ephS, unchecked((long)timestamp), sessionId, versions, caps);
+        if (!TryParseFields(plaintext.AsSpan(12), out byte[] versions, out ulong caps, out HandshakePiece? piece)) return HandshakeError.Malformed;
+        message = new HandshakeResponseMessage(ephS, unchecked((long)timestamp), sessionId, versions, caps, piece);
         return HandshakeError.None;
     }
 }

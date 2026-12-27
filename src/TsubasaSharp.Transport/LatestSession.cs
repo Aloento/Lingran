@@ -171,6 +171,8 @@ internal sealed class LatestSession : IDisposable
     private bool _restExpired;
     private bool _disposed;
     private readonly bool _adoptedEstablished;
+    private readonly bool _hybridEstablished;
+    private bool _hybridBegun;
     private readonly bool _supportsCapHops;
     private string? _faultReason;
     private readonly bool _pathMtuIpv6;
@@ -197,7 +199,8 @@ internal sealed class LatestSession : IDisposable
     public LatestSession(byte[] psk, bool isClient, uint sessionId, byte[] ephC, byte[] ephS, byte[] x25519SharedSecret,
         ulong localCapabilities, ulong peerCapabilities, TransportOptions options, DateTime now, TimeSpan roundTrip,
         IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null,
-        bool rawIpDisabled = false, TransportNegotiatedSession? negotiatedSession = null, bool ipv6Path = false)
+        bool rawIpDisabled = false, TransportNegotiatedSession? negotiatedSession = null, bool ipv6Path = false,
+        byte[]? hybridKemSharedSecret = null, byte[]? hybridEncapsulationKey = null, byte[]? hybridCiphertext = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate(requirePsk: false);
@@ -206,6 +209,16 @@ internal sealed class LatestSession : IDisposable
         ulong shared = localCapabilities & peerCapabilities;
         if ((shared & LatestCapabilities.Required) != LatestCapabilities.Required)
             throw new InvalidOperationException("peer does not offer the required latest capabilities (CapPq and Cap312)");
+        bool hybrid = hybridKemSharedSecret is not null || hybridEncapsulationKey is not null || hybridCiphertext is not null;
+        if (hybrid)
+        {
+            if (negotiatedSession != null) throw new ArgumentException("a hybrid in-pieces session cannot also be adopted", nameof(negotiatedSession));
+            if (hybridKemSharedSecret is null || hybridEncapsulationKey is null || hybridCiphertext is null)
+                throw new ArgumentException("hybrid in-pieces key material is incomplete");
+            if (hybridKemSharedSecret.Length != 32 || hybridEncapsulationKey.Length != ProtocolV2.MlKem768EncapsulationKeySize
+                || hybridCiphertext.Length != ProtocolV2.MlKem768CiphertextSize)
+                throw new ArgumentException("hybrid in-pieces key material has the wrong length");
+        }
         if (negotiatedSession != null)
         {
             negotiatedSession.ValidateFor(options, isClient);
@@ -246,7 +259,20 @@ internal sealed class LatestSession : IDisposable
         {
             InitialKeyMaterial initial = SessionKeySchedule.DeriveInitial(psk, x25519SharedSecret, ephC, ephS, LatestCapabilities.Version, shared);
             _chain = initial.Chain ?? throw new InvalidOperationException("latest key schedule returned no chain key");
-            _layer.SetInitialKeys(initial.ClientToServer, initial.ServerToClient);
+            if (hybrid)
+            {
+                // PROTOCOL.md 3.7/8.1: the base keys and chain include CapPq, then the hybrid
+                // upgrade hashes "tsubasa-hybrid-v1|" || ek || ct. The session starts under the
+                // second keys; no phase-0 keys are installed so no handshake-key packet can open.
+                UpgradedKeyMaterial upgraded = SessionKeySchedule.DeriveHybridUpgraded(_chain, hybridKemSharedSecret!, hybridEncapsulationKey!, hybridCiphertext!);
+                _layer.SetUpgradedKeys(upgraded.ClientToServer, upgraded.ServerToClient);
+                _chain = null;
+                _hybridEstablished = true;
+            }
+            else
+            {
+                _layer.SetInitialKeys(initial.ClientToServer, initial.ServerToClient);
+            }
         }
         _fecSender = options.FecEnabled ? new FecSender(options.FecGeneration, options.FecRepairs, options.FecFlushInterval, options.HarqEnabled) : null;
         _fecReceiver = options.FecEnabled ? new FecReceiver(options.HarqEnabled) : null;
@@ -268,7 +294,7 @@ internal sealed class LatestSession : IDisposable
             if (isClient) _congestion[0].Seed(_rtt);
         }
         InitializePathMtu();
-        if (negotiatedSession != null)
+        if (negotiatedSession != null || _hybridEstablished)
         {
             InitializeDeclarations();
             _lastFieldsSent = now - TimeSpan.FromMilliseconds(25);
@@ -285,7 +311,7 @@ internal sealed class LatestSession : IDisposable
     /// <summary>Whether raw WantHops/Hops fields may be sent and received: a responder announces CapHops, and an initiator may ask a responder that announced it without announcing it itself.</summary>
     public bool SupportsCapHops => _supportsCapHops;
     public bool IsClient => _isClient;
-    public bool IsEstablished => _adoptedEstablished || _pq.Done;
+    public bool IsEstablished => _adoptedEstablished || _hybridEstablished || _pq.Done;
     public bool IsClosed => _closed;
     public string? FaultReason => _faultReason;
     /// <summary>Rest lifecycle without wire signaling. Resting stops timers, sends and packet acceptance until a caller rebinds a fresh authenticated carrier.</summary>
@@ -434,7 +460,15 @@ internal sealed class LatestSession : IDisposable
         LastOpenedPath = null;
         try
         {
-            if (_closed || _adoptedEstablished || !_pq.IsInitiator || _pq.Begun) return sink;
+            if (_closed || _adoptedEstablished || !_pq.IsInitiator || _pq.Begun || _hybridBegun) return sink;
+            if (_hybridEstablished)
+            {
+                // The first packet confirms the responder's in-pieces handshake state. It is
+                // already under the phase-1 keys with the key-phase bit set; no KEM frame crosses.
+                _hybridBegun = true;
+                SendPhase1Frame(FrameCodec.BuildNone(), now);
+                return sink;
+            }
             _pqStartedAt = now;
             _pqNextTickAt = now + PqWait();
             List<byte[]>? frames = _pq.Initiate();

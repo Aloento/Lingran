@@ -94,7 +94,9 @@ public sealed class KeyringTests
         Assert.Equal(aliceClient.SessionId, server.FindSessionByInnerAddress(aliceV4.Address));
         Assert.NotEqual(shared.SessionId, server.FindSessionByInnerAddress(aliceV4.Address));
         await TestSupport.WaitUntilAsync(() => opened.Count == 3, TimeSpan.FromSeconds(5), "opened events");
-        Assert.All(opened, info => Assert.False(info.IsEstablished));
+        // In-pieces 1-RTT completes the key inside the handshake, so a session first reported
+        // through SessionOpened is already established.
+        Assert.All(opened, info => Assert.True(info.IsEstablished));
         Assert.All(opened, info => Assert.NotEqual(default, info.OpenedAt));
         Assert.All(opened, info => Assert.NotNull(info.Statistics));
         Assert.Equal(new[] { "", "alice", "bob" }, opened.Select(o => o.PeerName).OrderBy(n => n, StringComparer.Ordinal).ToArray());
@@ -240,7 +242,9 @@ public sealed class KeyringTests
         {
             InvalidOperationException refused = await Assert.ThrowsAsync<InvalidOperationException>(() => bobClient.StartAsync());
             Assert.Contains("server refused the handshake", refused.Message);
-            await TestSupport.WaitUntilAsync(() => server.Statistics.CapacityRejected == 1, TimeSpan.FromSeconds(5), "capacity rejection counted");
+            // The in-pieces client sends several key pieces immediately; with no state admitted at
+            // capacity each of them is refused and counted, so this is a per-datagram counter.
+            await TestSupport.WaitUntilAsync(() => server.Statistics.CapacityRejected >= 1, TimeSpan.FromSeconds(5), "capacity rejection counted");
             Assert.Equal(1, server.ActiveSessionCount);
             Assert.Single(opened);
             Assert.Equal("alice", server.Sessions.Single().PeerName);
@@ -261,7 +265,7 @@ public sealed class KeyringTests
         await TestSupport.WaitUntilAsync(() => server.ActiveSessionCount == 1 && opened.Count == 2, TimeSpan.FromSeconds(5), "bob admitted after cleanup");
         Assert.Equal("bob", opened.Last().PeerName);
         Assert.Equal("bob", server.Sessions.Single().PeerName);
-        Assert.Equal(1, server.Statistics.CapacityRejected);
+        Assert.True(server.Statistics.CapacityRejected >= 1);
         Assert.Equal(2, server.Statistics.SessionsAccepted);
     }
 

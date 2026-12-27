@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using TsubasaSharp.Crypto;
 
@@ -62,6 +63,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private readonly Dictionary<byte, TransportCarrierKind> _carrierKinds = new();
     private ClientCarrierPath? _primaryPath;
     private readonly Dictionary<string, OutstandingHandshake> _outstandingHandshakes = new(StringComparer.Ordinal);
+    private readonly List<UdpSocketDatagramCarrier> _handshakePorts = new();
+    private readonly Action<Socket>? _configureSocket;
     private LatestSession? _session;
     private Exception? _failure;
     private DateTime _lastHelloAt;
@@ -89,6 +92,20 @@ public sealed class UdpTransportClient : IAsyncDisposable
         public required byte[] PrivateKey { get; init; }
         public required byte[] PublicKey { get; init; }
         public required DateTime SentAt { get; init; }
+        public PieceHandshake? Pieces { get; init; }
+    }
+
+    /// <summary>One in-pieces attempt (PROTOCOL.md 3.7): an X25519 and an ML-KEM key, sent as n key pieces, and a bounded ciphertext reassembler.</summary>
+    private sealed class PieceHandshake
+    {
+        public required MlKem768KeyPair Kem { get; init; }
+        public required byte[] EncapsulationKey { get; init; }
+        public required byte Sources { get; init; }
+        public required byte[][] KeySources { get; init; }
+        public required HandshakePieceAssembler Response { get; init; }
+        public int LastAnswerPort { get; set; }
+        public int NextRepairIndex { get; set; }
+        public int BatchesSent { get; set; }
     }
 
     private const int MaxOutstandingHandshakes = 32;
@@ -107,7 +124,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     /// if the callback throws, the socket is disposed and construction fails.
     /// </summary>
     public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options, Action<Socket>? configureSocket)
-        : this(CreateUdpCarrier(serverEndpoint, options, configureSocket), serverEndpoint, options, TransportCarrierKind.Udp)
+        : this(CreateUdpCarrier(serverEndpoint, options, configureSocket), serverEndpoint, options, TransportCarrierKind.Udp, null, configureSocket)
     {
     }
 
@@ -158,7 +175,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     }
 
     private UdpTransportClient(ITransportDatagramCarrier initialCarrier, IPEndPoint serverEndpoint, TransportOptions options, TransportCarrierKind initialCarrierKind,
-        TransportNegotiatedSession? negotiatedSession)
+        TransportNegotiatedSession? negotiatedSession, Action<Socket>? configureSocket = null)
     {
         ArgumentNullException.ThrowIfNull(initialCarrier);
         ArgumentNullException.ThrowIfNull(serverEndpoint);
@@ -170,6 +187,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         _options = options;
         _primaryCarrier = initialCarrier;
         _primaryCarrierKind = initialCarrierKind;
+        _configureSocket = configureSocket;
         negotiatedSession?.ValidateFor(options, isClient: true);
         _negotiatedSession = negotiatedSession;
         _localEndPoint = initialCarrier is ITransportCarrierInfo info
@@ -486,7 +504,11 @@ public sealed class UdpTransportClient : IAsyncDisposable
             }
             primary.Attach(OnCarrierDatagram, OnCarrierClosed);
             if (_primaryCarrier is UdpSocketDatagramCarrier primaryUdp) primaryUdp.Start();
-            if (_negotiatedSession == null) SendHelloLocked(DateTime.UtcNow);
+            if (_negotiatedSession == null)
+            {
+                CreateHandshakePortsLocked();
+                SendHelloLocked(DateTime.UtcNow);
+            }
             _tickPump = new BlockingDatagramPump("latest-client", null, null, 10, TickOnce, OnTickFault);
             _tickPump.Start();
         }
@@ -954,19 +976,151 @@ public sealed class UdpTransportClient : IAsyncDisposable
         if (_carrierPaths.TryGetValue(path, out ClientCarrierPath? entry)) entry.Send(wire);
     }
 
+    private bool CanSendInPieces => _options.HandshakeInPiecesEnabled && _primaryCarrierKind == TransportCarrierKind.Udp
+        && _primaryCarrier is UdpSocketDatagramCarrier;
+
+    /// <summary>Creates up to three extra local UDP sockets so key and ciphertext pieces leave and arrive on several ports, as §3.7 describes.</summary>
+    private void CreateHandshakePortsLocked()
+    {
+        if (!CanSendInPieces) return;
+        int wanted = Math.Min(Math.Max(_options.HandshakeInPiecesPorts, 1), 4) - 1;
+        for (int i = 0; i < wanted; i++)
+        {
+            int portIndex = i + 1;
+            UdpSocketDatagramCarrier? carrier = null;
+            try
+            {
+                carrier = new UdpSocketDatagramCarrier("udp-pieces-" + portIndex, _server.AddressFamily, _server, _configureSocket);
+                carrier.DatagramReceived += data => OnAuxiliaryHandshakeDatagram(portIndex, data);
+                carrier.Start();
+                _handshakePorts.Add(carrier);
+            }
+            catch
+            {
+                if (carrier != null) _ = carrier.DisposeAsync();
+                break;
+            }
+        }
+    }
+
+    private void OnAuxiliaryHandshakeDatagram(int portIndex, ReadOnlyMemory<byte> wire)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _failure != null || _session != null) return;
+            HandleHandshakeResponseLocked(wire.ToArray(), DateTime.UtcNow, portIndex);
+        }
+    }
+
+    private void SendHandshakeDatagramLocked(int portIndex, byte[] wire)
+    {
+        if (_primaryPath == null) throw new InvalidOperationException("primary carrier path is not attached");
+        if (portIndex > 0 && portIndex - 1 < _handshakePorts.Count)
+        {
+            UdpSocketDatagramCarrier auxiliary = _handshakePorts[portIndex - 1];
+            if (auxiliary.IsOpen && auxiliary.TrySend(wire)) return;
+        }
+        _primaryPath.Send(wire);
+    }
+
     private void SendHelloLocked(DateTime now)
     {
         long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        ulong offered = LatestCapabilities.OfferedBy(_options);
         // §3.6: every init, retries included, is a new handshake with a fresh ephemeral key.
         byte[] privateKey = new byte[32];
         byte[] publicKey = new byte[32];
         X25519Agreement.GenerateKeyPair(privateKey, publicKey);
-        byte[] hello = HandshakeCodec.BuildInit(_options.Psk, publicKey, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
-        if (_primaryPath == null) throw new InvalidOperationException("primary carrier path is not attached");
-        _primaryPath.Send(hello);
+        OutstandingHandshake attempt;
+        if (CanSendInPieces)
+        {
+            // §3.7: the whole ML-KEM-768 encapsulation key travels split into n equal, zero-padded
+            // sources in field 5. Each datagram is a fresh handshake (nonce, padding length) around
+            // the same ephC; the server answers only once it has every source.
+            MlKem768KeyPair kem = MlKem768.GenerateKeyPair();
+            byte[] ek = kem.EncapsulationKey;
+            byte sources = (byte)Random.Shared.Next(HandshakePieces.MinSources, HandshakePieces.MaxSources + 1);
+            byte[][] pieces = HandshakePieces.Split(ek, sources);
+            int portCount = 1 + _handshakePorts.Count;
+            for (int i = 0; i < sources; i++)
+            {
+                byte[] field = HandshakePieces.EncodeField(sources, (byte)i, pieces[i]);
+                byte[] hello = HandshakeCodec.BuildInit(_options.Psk, publicKey, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, offered, field);
+                SendHandshakeDatagramLocked(i % portCount, hello);
+            }
+            attempt = new OutstandingHandshake
+            {
+                PrivateKey = privateKey,
+                PublicKey = publicKey,
+                SentAt = now,
+                Pieces = new PieceHandshake
+                {
+                    Kem = kem,
+                    EncapsulationKey = ek,
+                    Sources = sources,
+                    KeySources = pieces,
+                    Response = new HandshakePieceAssembler(ProtocolV2.MlKem768CiphertextSize),
+                },
+            };
+        }
+        else
+        {
+            byte[] hello = HandshakeCodec.BuildInit(_options.Psk, publicKey, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, offered);
+            SendHandshakeDatagramLocked(0, hello);
+            attempt = new OutstandingHandshake { PrivateKey = privateKey, PublicKey = publicKey, SentAt = now };
+        }
         _lastHelloAt = now;
         PruneOutstandingHandshakesLocked(now);
-        _outstandingHandshakes[Convert.ToHexString(publicKey)] = new OutstandingHandshake { PrivateKey = privateKey, PublicKey = publicKey, SentAt = now };
+        _outstandingHandshakes[Convert.ToHexString(publicKey)] = attempt;
+    }
+
+    /// <summary>Sends one batch of repaired key pieces for the partial attempt that has received the most ciphertext pieces.</summary>
+    private bool TrySendMoreKeyPiecesLocked(DateTime now)
+    {
+        OutstandingHandshake? target = null;
+        PieceHandshake? best = null;
+        foreach (OutstandingHandshake candidate in _outstandingHandshakes.Values)
+        {
+            PieceHandshake? pieces = candidate.Pieces;
+            if (pieces == null || pieces.Response.ReceivedCount == 0 || pieces.Response.IsComplete) continue;
+            if (best == null || pieces.Response.ReceivedCount > best.Response.ReceivedCount)
+            {
+                target = candidate;
+                best = pieces;
+            }
+        }
+        if (target == null || best == null) return false;
+        int missing = best.Sources - best.Response.KnownSources;
+        if (missing <= 0) return false;
+        int batch = Math.Clamp(missing, 1, 4);
+        long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        ulong offered = LatestCapabilities.OfferedBy(_options);
+        int sent = 0;
+        for (int i = 0; i < batch; i++)
+        {
+            if (best.Sources + best.NextRepairIndex > byte.MaxValue) break;
+            byte which = (byte)(best.Sources + best.NextRepairIndex);
+            byte[] repair = HandshakePieces.Repair(best.Sources, which, best.KeySources);
+            byte[] field = HandshakePieces.EncodeField(best.Sources, which, repair);
+            byte[] hello = HandshakeCodec.BuildInit(_options.Psk, target.PublicKey, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, offered, field);
+            SendHandshakeDatagramLocked(best.LastAnswerPort, hello);
+            best.NextRepairIndex++;
+            sent++;
+        }
+        if (sent == 0) return false;
+        best.BatchesSent++;
+        _lastHelloAt = now;
+        return true;
+    }
+
+    private bool HasStalePartialLocked()
+    {
+        foreach (OutstandingHandshake candidate in _outstandingHandshakes.Values)
+        {
+            PieceHandshake? pieces = candidate.Pieces;
+            if (pieces != null && pieces.BatchesSent >= 3 && pieces.Response.ReceivedCount > 0 && !pieces.Response.IsComplete) return true;
+        }
+        return false;
     }
 
     private void PruneOutstandingHandshakesLocked(DateTime now)
@@ -1005,7 +1159,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         if (session.FaultReason != null && _failure == null) FailLocked("session failed: " + session.FaultReason);
     }
 
-    private void HandleHandshakeResponseLocked(byte[] datagram, DateTime now)
+    private void HandleHandshakeResponseLocked(byte[] datagram, DateTime now, int answerPort = 0)
     {
         // Responses are sealed under the ephC they answer; any outstanding attempt may finish the handshake.
         OutstandingHandshake? matched = null;
@@ -1043,16 +1197,44 @@ public sealed class UdpTransportClient : IAsyncDisposable
             return;
         }
         if (message.Ephemeral.Length != 32) return;
+        byte[]? kemShared = null;
+        byte[]? encapsulationKey = null;
+        byte[]? ciphertext = null;
+        PieceHandshake? pieces = matched.Pieces;
+        if (message.Piece != null)
+        {
+            // Only an in-pieces attempt can hold a ciphertext piece. Keep collecting until any n
+            // independent pieces of the 1088-byte ciphertext rebuild it; do not start the session early.
+            if (pieces == null) return;
+            HandshakePieceResult added = pieces.Response.TryAdd(message.Piece);
+            if (added == HandshakePieceResult.Added)
+            {
+                pieces.LastAnswerPort = answerPort;
+                return;
+            }
+            if (added != HandshakePieceResult.Complete) return;
+            pieces.LastAnswerPort = answerPort;
+            ciphertext = pieces.Response.Value!;
+            encapsulationKey = pieces.EncapsulationKey;
+            try { kemShared = pieces.Kem.Decapsulate(ciphertext); }
+            catch (CryptographicException) { return; }
+        }
         byte[] shared = X25519Agreement.DeriveSharedSecret(matched.PrivateKey, message.Ephemeral);
         TimeSpan rtt = now - matched.SentAt;
         if (rtt < TimeSpan.FromMilliseconds(1)) rtt = TimeSpan.FromMilliseconds(100);
         if (rtt > TimeSpan.FromSeconds(2)) rtt = TimeSpan.FromSeconds(2);
         var session = new LatestSession(_options.Psk, isClient: true, message.SessionId, matched.PublicKey, message.Ephemeral, shared,
             LatestCapabilities.OfferedBy(_options), message.Capabilities, _options, now, rtt,
-            ipv6Path: _server.Address.AddressFamily == AddressFamily.InterNetworkV6);
+            ipv6Path: _server.Address.AddressFamily == AddressFamily.InterNetworkV6,
+            hybridKemSharedSecret: kemShared, hybridEncapsulationKey: encapsulationKey, hybridCiphertext: ciphertext);
         _session = session;
         _outstandingHandshakes.Clear();
         DispatchWiresLocked(session.Begin(now));
+        if (session.IsEstablished)
+        {
+            Interlocked.Exchange(ref _handshakesCompleted, 1);
+            _established.TrySetResult();
+        }
     }
 
     private void TickOnce()
@@ -1073,7 +1255,11 @@ public sealed class UdpTransportClient : IAsyncDisposable
             {
                 if (_outstandingHandshakes.Count != 0 && now - _lastHelloAt >= _retry)
                 {
-                    SendHelloLocked(now);
+                    // A partial ciphertext answer first gets repaired key pieces for the existing
+                    // ephC (best attempt). Otherwise, or once that has been tried repeatedly, a fresh
+                    // handshake with a new ephC goes out and both attempts remain outstanding.
+                    bool sentMore = TrySendMoreKeyPiecesLocked(now);
+                    if (!sentMore || HasStalePartialLocked()) SendHelloLocked(now);
                     Interlocked.Increment(ref _handshakeRetransmits);
                     TimeSpan doubled = TimeSpan.FromTicks(_retry.Ticks * 2);
                     _retry = doubled > HandshakeRetryCap ? HandshakeRetryCap : doubled;
@@ -1265,6 +1451,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         List<ClientCarrierPath> paths;
+        List<UdpSocketDatagramCarrier> handshakePorts;
         BlockingDatagramPump? tickPump;
         lock (_gate)
         {
@@ -1272,6 +1459,9 @@ public sealed class UdpTransportClient : IAsyncDisposable
             _disposed = true;
             paths = new List<ClientCarrierPath>(_carrierPaths.Values);
             _carrierPaths.Clear();
+            handshakePorts = new List<UdpSocketDatagramCarrier>(_handshakePorts);
+            _handshakePorts.Clear();
+            _outstandingHandshakes.Clear();
             tickPump = _tickPump;
             _tickPump = null;
             try { _cts.Cancel(); } catch (ObjectDisposedException) { }
@@ -1294,6 +1484,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
         foreach (ClientCarrierPath path in paths)
         {
             try { await path.Carrier.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+        foreach (UdpSocketDatagramCarrier carrier in handshakePorts)
+        {
+            try { await carrier.DisposeAsync().ConfigureAwait(false); } catch { }
         }
         try { await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
         _completion.TrySetResult();

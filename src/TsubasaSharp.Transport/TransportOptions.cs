@@ -71,6 +71,16 @@ public sealed record TransportOptions
     public TimeSpan SessionIdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
     /// <summary>
+    /// Opportunistic in-pieces one-RTT handshake (PROTOCOL.md 3.7): on a plain UDP primary carrier the
+    /// client puts its ML-KEM-768 encapsulation key in field 5 across n distinct handshake datagrams
+    /// and the server answers the completed key with n ciphertext pieces. Off makes this end behave
+    /// as a responder/client that knows nothing of pieces, which is the old section 6 exchange.
+    /// </summary>
+    public bool HandshakeInPiecesEnabled { get; init; } = true;
+    /// <summary>Client only: number of local UDP ports (1..4) used to send in-pieces handshakes. Every port sends distinct pieces, so a reply may arrive on any of them.</summary>
+    public int HandshakeInPiecesPorts { get; init; } = 4;
+
+    /// <summary>
     /// Server: bind the ordinary UDP primary listener. False makes a strict carrier-only server: no UDP socket is
     /// opened, and accepted external carriers (for example fake-TCP flows) are the only way sessions arrive.
     /// </summary>
@@ -143,6 +153,7 @@ public sealed record TransportOptions
         if (KeepaliveInterval < TimeSpan.FromMilliseconds(10)) throw new ArgumentOutOfRangeException(nameof(KeepaliveInterval));
         if (ConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));
+        if (HandshakeInPiecesPorts < 1 || HandshakeInPiecesPorts > 4) throw new ArgumentOutOfRangeException(nameof(HandshakeInPiecesPorts));
         if (MaxSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxSessions));
         TransportRestPolicy.ValidateRetention(RestRetention);
         if (MaxRetainedSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxRetainedSessions));

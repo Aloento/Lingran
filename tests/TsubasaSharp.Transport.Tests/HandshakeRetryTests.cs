@@ -21,6 +21,7 @@ internal sealed class HandshakeScriptProxy : IAsyncDisposable
     private readonly Task _reverse;
     private readonly object _gate = new();
     private readonly List<(byte[] Data, DateTime At)> _clientDatagrams = new();
+    private readonly HashSet<string> _clientEndpoints = new();
     private readonly TaskCompletionSource _retrySent = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile IPEndPoint? _client;
     private byte[]? _heldResponse;
@@ -46,6 +47,11 @@ internal sealed class HandshakeScriptProxy : IAsyncDisposable
     {
         get { lock (_gate) return _clientDatagrams.ToArray(); }
     }
+    /// <summary>Distinct client addresses and ports observed by the relay, so tests can see several local ports of one in-pieces handshake.</summary>
+    public IReadOnlyList<string> ClientEndpoints
+    {
+        get { lock (_gate) return _clientEndpoints.ToArray(); }
+    }
     public byte[]? HeldResponse => _heldResponse;
 
     private async Task ForwardAsync()
@@ -63,6 +69,7 @@ internal sealed class HandshakeScriptProxy : IAsyncDisposable
                 lock (_gate)
                 {
                     _clientDatagrams.Add((data, DateTime.UtcNow));
+                    _clientEndpoints.Add(got.RemoteEndPoint!.ToString()!);
                     seen = _clientDatagrams.Count;
                 }
                 if (seen >= 2) _retrySent.TrySetResult();
@@ -123,6 +130,9 @@ public sealed class HandshakeRetryTests
         Psk = TestSupport.Psk,
         ReorderHold = TimeSpan.FromMilliseconds(10),
         ConnectTimeout = TimeSpan.FromSeconds(10),
+        // These tests exercise the plain single-handshake retry of §3.6; the in-pieces
+        // handshake (§3.7) has its own file and tests.
+        HandshakeInPiecesEnabled = false,
     };
 
     private static string EphemeralOf(byte[] handshake) => Convert.ToHexString(handshake, 4, 32);

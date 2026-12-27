@@ -48,6 +48,30 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public CarrierLink? Carrier { get; init; }
     }
 
+    /// <summary>
+    /// Bounded state of one in-pieces handshake (PROTOCOL.md 3.7), keyed by the initiator's ephC.
+    /// Pieces are taken only from the address of the first one, on any port, and each which value
+    /// is answered at most once. Responder keys and session are created only when the whole
+    /// encapsulation key has been rebuilt.
+    /// </summary>
+    private sealed class PieceHandshake
+    {
+        public required DateTime At { get; init; }
+        public DateTime LastAt { get; set; }
+        public required IPAddress SourceAddress { get; init; }
+        public required byte[] Fingerprint { get; init; }
+        public required byte[] Ephemeral { get; init; }
+        public required TransportPeer Credential { get; init; }
+        public required ulong PeerCapabilities { get; init; }
+        public required HandshakePieceAssembler Key { get; init; }
+        public bool Complete { get; set; }
+        public byte[]? ServerPublic { get; set; }
+        public byte[][]? CiphertextSources { get; set; }
+        public uint SessionId { get; set; }
+        public HashSet<byte>? AnsweredWhich { get; set; }
+        public int ResponsesSent { get; set; }
+    }
+
     /// <summary>One accepted external carrier, serialized outbound and bound to at most one session path.</summary>
     private sealed class CarrierLink
     {
@@ -125,6 +149,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private readonly object _gate = new();
     private readonly Dictionary<uint, SessionEntry> _sessions = new();
     private readonly Dictionary<string, CachedHandshake> _handshakeCache = new();
+    private readonly Dictionary<string, PieceHandshake> _pieceHandshakes = new();
     private readonly HashSet<CarrierLink> _carriers = new();
     private readonly Counters _serverCounters = new();
     private readonly CancellationTokenSource _cts = new();
@@ -135,6 +160,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private int _started;
     private bool _disposed;
     private const long SkewSeconds = 120;
+    private const int MaxPieceHandshakes = 128;
+    private const int MaxPieceResponses = 64;
+    private static readonly TimeSpan PieceHandshakeLifetime = TimeSpan.FromSeconds(240);
+    private static readonly TimeSpan PieceHandshakeIdle = TimeSpan.FromSeconds(30);
     private static readonly IPEndPoint UnspecifiedRemote = new(IPAddress.Any, 0);
 
     /// <summary>Single-PSK server: the shared key of options.Psk serves all clients, with options.AllowedClientPrefixes as policy.</summary>
@@ -807,6 +836,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             _keyring = keyring;
             _handshakeCache.Clear();
+            _pieceHandshakes.Clear();
             foreach (SessionEntry entry in new List<SessionEntry>(_sessions.Values))
             {
                 if (!_sessions.ContainsKey(entry.SessionId)) continue;
@@ -860,6 +890,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         {
             if (_disposed) return;
             DateTime now = DateTime.UtcNow;
+            PruneCacheLocked(now);
             foreach (SessionEntry entry in new List<SessionEntry>(_sessions.Values))
             {
                 if (!_sessions.ContainsKey(entry.SessionId)) continue;
@@ -1008,6 +1039,37 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 return;
             }
         }
+        long nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        bool supportsLatest = hello.MinVersion <= LatestCapabilities.Version && hello.MaxVersion >= LatestCapabilities.Version;
+        bool offersRequired = (hello.Capabilities & LatestCapabilities.Required) == LatestCapabilities.Required;
+        // §3.7 in-pieces handshake: field 5 in an init carries part of the ML-KEM encapsulation
+        // key. Plain UDP only. Without it, or with the option off, this server behaves as a
+        // responder that knows nothing of pieces: it answers the first init and §6 follows.
+        if (hello.Piece != null && remote != null && carrier == null && _options.HandshakeInPiecesEnabled)
+        {
+            if (Math.Abs(nowSeconds - hello.TimestampSeconds) > SkewSeconds)
+            {
+                Counters.Inc(ref _serverCounters.SessionsRejected);
+                return;
+            }
+            if (!supportsLatest || !offersRequired)
+            {
+                byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
+                SendReplyLocked(new List<byte[]> { refusal }, replyRemote, null);
+                Counters.Inc(ref _serverCounters.SessionsRejected);
+                return;
+            }
+            HandlePieceInitLocked(hello, key, remote, credential, fingerprint, now, nowSeconds, ref opened);
+            return;
+        }
+        if (_pieceHandshakes.ContainsKey(key))
+        {
+            // A piece handshake that already got first pieces cannot restart as an ordinary
+            // single-datagram handshake under the same ephC. Repeated piece inits are also
+            // refused rather than being mistaken for an unaware old responder's retransmit cache.
+            Counters.Inc(ref _serverCounters.ReplayRejected);
+            return;
+        }
         // A carrier is bound only by the first authenticated packet, so while a handshake is
         // pending the same link may carry several outstanding attempts (§3.6), each with its
         // own fresh ephC. Once bound, a further handshake on that link is refused as replay.
@@ -1016,14 +1078,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
             Counters.Inc(ref _serverCounters.ReplayRejected);
             return;
         }
-        long nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (Math.Abs(nowSeconds - hello.TimestampSeconds) > SkewSeconds)
         {
             Counters.Inc(ref _serverCounters.SessionsRejected);
             return;
         }
-        bool supportsLatest = hello.MinVersion <= LatestCapabilities.Version && hello.MaxVersion >= LatestCapabilities.Version;
-        bool offersRequired = (hello.Capabilities & LatestCapabilities.Required) == LatestCapabilities.Required;
         if (!supportsLatest || !offersRequired)
         {
             byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
@@ -1080,6 +1139,197 @@ public sealed class UdpTransportServer : IAsyncDisposable
         SendReplyLocked(new List<byte[]> { response }, replyRemote, carrier);
         opened ??= new List<ServerSessionInfo>();
         opened.Add(CaptureInfo(entry));
+    }
+
+    private void HandlePieceInitLocked(HandshakeInitMessage hello, string key, IPEndPoint remote, TransportPeer credential,
+        byte[] fingerprint, DateTime now, long nowSeconds, ref List<ServerSessionInfo>? opened)
+    {
+        HandshakePiece piece = hello.Piece!;
+        if (!HandshakePieces.MatchesShape(piece, ProtocolV2.MlKem768EncapsulationKeySize))
+        {
+            Counters.Inc(ref _serverCounters.ReplayRejected);
+            return;
+        }
+        if (!_pieceHandshakes.TryGetValue(key, out PieceHandshake? state))
+        {
+            if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
+            {
+                byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
+                SendReplyLocked(new List<byte[]> { refusal }, remote, null);
+                Counters.Inc(ref _serverCounters.CapacityRejected);
+                Counters.Inc(ref _serverCounters.SessionsRejected);
+                return;
+            }
+            PrunePieceHandshakesLocked(now);
+            if (_pieceHandshakes.Count >= MaxPieceHandshakes) EvictPieceHandshakeLocked();
+            state = new PieceHandshake
+            {
+                At = now,
+                LastAt = now,
+                SourceAddress = remote.Address,
+                Fingerprint = fingerprint,
+                Ephemeral = hello.Ephemeral,
+                Credential = credential,
+                PeerCapabilities = hello.Capabilities,
+                Key = new HandshakePieceAssembler(ProtocolV2.MlKem768EncapsulationKeySize),
+            };
+            HandshakePieceResult first = state.Key.TryAdd(piece);
+            if (first is HandshakePieceResult.Rejected or HandshakePieceResult.LimitReached)
+            {
+                Counters.Inc(ref _serverCounters.ReplayRejected);
+                return;
+            }
+            // Nothing is answered before n independent pieces of the key have arrived.
+            _pieceHandshakes[key] = state;
+            return;
+        }
+        if (!CryptographicOperations.FixedTimeEquals(state.Fingerprint, fingerprint) || !ReferenceEquals(state.Credential, credential)
+            || !state.SourceAddress.Equals(remote.Address) || piece.Sources != state.Key.Sources)
+        {
+            Counters.Inc(ref _serverCounters.ReplayRejected);
+            return;
+        }
+        if (now - state.At > PieceHandshakeLifetime || (!state.Complete && now - state.LastAt > PieceHandshakeIdle))
+        {
+            _pieceHandshakes.Remove(key);
+            Counters.Inc(ref _serverCounters.ReplayRejected);
+            return;
+        }
+        state.LastAt = now;
+        if (!state.Complete)
+        {
+            HandshakePieceResult result = state.Key.TryAdd(piece);
+            if (result == HandshakePieceResult.Rejected)
+            {
+                Counters.Inc(ref _serverCounters.ReplayRejected);
+                return;
+            }
+            if (result != HandshakePieceResult.Complete) return;
+            CompletePieceHandshakeLocked(state, key, now, nowSeconds, remote, ref opened);
+            return;
+        }
+        // After completion each new key piece (a new which) earns one further ciphertext piece
+        // at the port it came from; recorded duplicates and anything beyond the bounded answer
+        // budget are ignored without an answer.
+        if (state.AnsweredWhich!.Contains(piece.Which)) return;
+        if (state.ResponsesSent >= MaxPieceResponses) return;
+        int sources = state.Key.Sources;
+        byte[] ciphertextSource = piece.Which < sources
+            ? state.CiphertextSources![piece.Which]
+            : HandshakePieces.Repair((byte)sources, piece.Which, state.CiphertextSources!);
+        byte[] response = HandshakeCodec.BuildResponse(state.Credential.PskSpan, state.Ephemeral, state.ServerPublic!, nowSeconds,
+            state.SessionId, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options),
+            HandshakePieces.EncodeField((byte)sources, piece.Which, ciphertextSource));
+        state.AnsweredWhich.Add(piece.Which);
+        state.ResponsesSent++;
+        SendReplyLocked(new List<byte[]> { response }, remote, null);
+    }
+
+    private void CompletePieceHandshakeLocked(PieceHandshake state, string key, DateTime now, long nowSeconds, IPEndPoint remote,
+        ref List<ServerSessionInfo>? opened)
+    {
+        if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
+        {
+            _pieceHandshakes.Remove(key);
+            byte[] refusal = HandshakeCodec.BuildRefusal(state.Credential.PskSpan, state.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
+            SendReplyLocked(new List<byte[]> { refusal }, remote, null);
+            Counters.Inc(ref _serverCounters.CapacityRejected);
+            Counters.Inc(ref _serverCounters.SessionsRejected);
+            return;
+        }
+        byte[] encapsulationKey = state.Key.Value!;
+        MlKemEncapsulationResult encapsulated = MlKem768.Encapsulate(encapsulationKey);
+        byte[] ciphertext = encapsulated.Ciphertext;
+        TransportPeer credential = state.Credential;
+        byte[] serverPrivate = new byte[32];
+        byte[] serverPublic = new byte[32];
+        X25519Agreement.GenerateKeyPair(serverPrivate, serverPublic);
+        byte[] shared = X25519Agreement.DeriveSharedSecret(serverPrivate, state.Ephemeral);
+        uint sessionId;
+        do { sessionId = BinaryPrimitives.ReadUInt32BigEndian(RandomNumberGenerator.GetBytes(4)); }
+        while (sessionId == 0 || _sessions.ContainsKey(sessionId));
+        IReadOnlyList<InnerPrefix>? credentialAllowed = credential.StreamsOnly
+            ? Array.Empty<InnerPrefix>()
+            : credential.IsBound ? credential.AllowedClientPrefixes : null;
+        Func<IPAddress, bool>? reservedCheck = !credential.StreamsOnly && !credential.IsBound
+            ? address => _keyring.IsAddressReserved(address)
+            : null;
+        // §8.1 hybrid keys: both the X25519 shared secret and the ML-KEM shared secret from the
+        // rebuilt in-pieces key feed the first derivation; the session starts directly under the
+        // upgraded phase-one keys with the key-phase bit set, and no KEM frame ever crosses.
+        var session = new LatestSession(credential.Psk.ToArray(), isClient: false, sessionId, state.Ephemeral, serverPublic, shared,
+            LatestCapabilities.OfferedBy(_options), state.PeerCapabilities, _options, now, TimeSpan.FromMilliseconds(100),
+            credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly,
+            ipv6Path: remote.AddressFamily == AddressFamily.InterNetworkV6,
+            hybridKemSharedSecret: encapsulated.SharedSecret, hybridEncapsulationKey: encapsulationKey, hybridCiphertext: ciphertext);
+        var entry = new SessionEntry
+        {
+            SessionId = sessionId,
+            RemoteEndPoint = remote,
+            Session = session,
+            Credential = credential,
+            OpenedAt = now,
+        };
+        entry.InlineEmitter = (path, wire) => SendInlineWireLocked(entry, path, wire);
+        _sessions[sessionId] = entry;
+        entry.PathRemotes[0] = remote;
+        byte sources = (byte)state.Key.Sources;
+        byte[][] ciphertextSources = HandshakePieces.Split(ciphertext, sources);
+        ulong offered = LatestCapabilities.OfferedBy(_options);
+        var responses = new List<byte[]>(sources);
+        var answered = new HashSet<byte>();
+        for (int i = 0; i < sources; i++)
+        {
+            responses.Add(HandshakeCodec.BuildResponse(credential.PskSpan, state.Ephemeral, serverPublic, nowSeconds, sessionId,
+                LatestCapabilities.Version, offered, HandshakePieces.EncodeField(sources, (byte)i, ciphertextSources[i])));
+            answered.Add((byte)i);
+        }
+        state.Complete = true;
+        state.ServerPublic = serverPublic;
+        state.CiphertextSources = ciphertextSources;
+        state.SessionId = sessionId;
+        state.AnsweredWhich = answered;
+        state.ResponsesSent = sources;
+        state.LastAt = now;
+        Counters.Inc(ref _serverCounters.HandshakesCompleted);
+        Counters.Inc(ref _serverCounters.SessionsAccepted);
+        SendReplyLocked(responses, remote, null);
+        opened ??= new List<ServerSessionInfo>();
+        opened.Add(CaptureInfo(entry));
+    }
+
+    private static bool IsPieceHandshakeExpired(PieceHandshake state, DateTime now)
+        => now - state.At > PieceHandshakeLifetime || (!state.Complete && now - state.LastAt > PieceHandshakeIdle);
+
+    private void PrunePieceHandshakesLocked(DateTime now)
+    {
+        List<string>? expired = null;
+        foreach (var pair in _pieceHandshakes)
+            if (IsPieceHandshakeExpired(pair.Value, now)) (expired ??= new List<string>()).Add(pair.Key);
+        if (expired != null) foreach (string old in expired) _pieceHandshakes.Remove(old);
+    }
+
+    private void EvictPieceHandshakeLocked()
+    {
+        string? oldestIncomplete = null;
+        DateTime oldestIncompleteAt = DateTime.MaxValue;
+        string? oldestAny = null;
+        DateTime oldestAnyAt = DateTime.MaxValue;
+        foreach (var pair in _pieceHandshakes)
+        {
+            if (!pair.Value.Complete && pair.Value.LastAt < oldestIncompleteAt)
+            {
+                oldestIncompleteAt = pair.Value.LastAt;
+                oldestIncomplete = pair.Key;
+            }
+            if (pair.Value.LastAt < oldestAnyAt)
+            {
+                oldestAnyAt = pair.Value.LastAt;
+                oldestAny = pair.Key;
+            }
+        }
+        string? victim = oldestIncomplete ?? oldestAny;
+        if (victim != null) _pieceHandshakes.Remove(victim);
     }
 
     private void HandleCarrierDatagram(CarrierLink link, ReadOnlyMemory<byte> wire)
@@ -1290,6 +1540,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private void PruneCacheLocked(DateTime now)
     {
+        PrunePieceHandshakesLocked(now);
         var expired = new List<string>();
         foreach (var pair in _handshakeCache)
             if (now - pair.Value.At > TimeSpan.FromSeconds(SkewSeconds)) expired.Add(pair.Key);
@@ -1525,6 +1776,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             foreach (SessionEntry entry in _sessions.Values) entry.Session.Dispose();
             _sessions.Clear();
             _handshakeCache.Clear();
+            _pieceHandshakes.Clear();
         }
         receivePump?.Stop();
         tickPump?.Stop();
