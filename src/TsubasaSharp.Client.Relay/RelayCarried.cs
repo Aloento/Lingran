@@ -331,6 +331,7 @@ public sealed class RelayCarriedTransport : IAsyncDisposable
                 KeepaliveInterval = TimeSpan.FromSeconds(15),
                 MaxWireDatagram = InnerMaxWireDatagram,
                 InnerMtu = 1300,
+                CongestionControlEnabled = options.CongestionControlEnabled,
             };
             inner = new UdpTransportClient(carrier, via, innerOptions, TransportCarrierKind.Other);
             // RelayStreamClient owns StartAsync for the inner sessions; UdpTransportClient rejects a second start.

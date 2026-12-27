@@ -10,7 +10,7 @@
 - `--password` 等口令选项优先于默认环境变量；未给出时读取环境变量（`TSUBASA_PASSWORD`，或 `--profile` 档案记录的变量名）。明文口令会出现在进程命令行中，只应在受控环境使用；密码不会打印进 JSON。
 - `socks5`、`http`、`tun` 的 `--control` 在标准输出写 JSONL 事件；日志、错误与人读状态到标准错误。`--json` 输出单个 JSON 对象（逐个命令说明）。
 - 默认监听地址为回环；本地代理自身不带认证（`socks5`/`http` 的 SOCKS5 可用 `--proxy-username`/`--proxy-passphrase` 要求 RFC 1929 认证；HTTP 代理始终不认证）。不要把本地监听暴露到公网。
-- `--cc on|off` 是实验性拥塞控制/整形器，默认关，需要两端同时开启；它是可选的实验性机制，不构成实测性能对等声明。
+- `--cc on|off` 是实验性拥塞控制/应用数据报整形器，默认关，需要两端同时开启；它是可选的实验性机制，不构成实测性能对等声明。
 
 ## version
 
@@ -107,13 +107,14 @@ tsubasa-sharp socks5 --listen HOST:PORT (--server HOST:PORT | --via HOST:PORT --
     [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]]
     [--tail-repair on|off]
     [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]]
+    [--look quic --look-name NAME] [--report DURATION] [--cc on|off] [--control] [--system-proxy [--system-proxy-data-dir DIR]]
     [--pq auto|require] [--paths N] [--hops]
     [--proxy-username NAME --proxy-passphrase VALUE]
 tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [相同选项]
 
 tsubasa-sharp http --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol http|mixed|socks5]
     [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME]
-    [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require] [相同选项]
+    [--report DURATION] [--cc on|off] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require] [相同选项]
 tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [相同选项]
 ```
 
@@ -126,6 +127,8 @@ tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [相
 - 目标主机名只在服务端解析。`--protocol mixed` 同时接受 SOCKS5（含认证）与 HTTP；`--protocol http` 只接受 HTTP，`socks5` 只接受 SOCKS5。HTTP 角色始终不认证。
 - `--pq auto|require`：两者都要求 CapPq；`off` 被拒绝。`--carrier` 与 `--obfs` 的约束同 `relay`；`--look quic --look-name NAME` 不能与 `--obfs` 同用，Look 会话可协商 CapBack。
 - `--via HOST:PORT --via-password PW` 取代 `--server`：先用 CapCarry 外层（plain 或 `--obfs` UDP；可加 `--paths`）连接 `relay --carry-listen`，内层使用 `--password` 建立 `0x8199` 会话并端到端加密。外层不能使用 Look、`--hops` 或 fake-TCP，且外层与内层口令必须不同。`--hops` 请求中继中间节点的 CapHops 测量报告，不能与 `--via` 同用。
+- **`--report DURATION`**：按间隔（Go 时长，如 `30s`、`5m`；`0` 关闭）为当前会话打印实测记分卡。读取路径 RTT、本端队列估计与 RTT 变化、修复前线路丢失、收发字节速率、收到的/由 FEC 重建的应用数据报及由此推导的丢失、可用时间与检测到的 PMTU 窗口；0–100 分使用文档中的时延与丢失权重。未测量项明确打印为缺口，绝不填零。与 `--control` 同用时写到 stderr 以保持 stdout 为 JSONL，否则写 stdout。会话替换后重新聚合，不混用新旧会话计数。
+- **`--cc on|off`**（默认 off）：让代理会话的应用数据报启用传输层的逐路径拥塞估计与排队整形（实测交付率、RTT、排队时延；队列有界；等待超过 50 ms 的数据报被丢弃）。可靠流（STREAM 帧）绕过应用整形器。两端都要开启：本地代理加 `--cc on`，服务端用 `serve --cc on`；carry 会话作用于内层会话。
 - `--system-proxy`：要等监听器与会话就绪后，通过恢复账本设置操作系统的**手动**系统代理；退出时恢复。`socks5` 必须处于混合模式；`http` 使用其 HTTP-capable 监听器。`--system-proxy-data-dir DIR` 另选账本目录。只有遵守系统代理的应用会受影响。
 - `--control`：JSONL `ready`/`stats`（每 500 ms）/`health`/`stopped`；`ready` 含实际监听端点与模式。
 
@@ -168,13 +171,13 @@ tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]
 - `--paths N`：在 1–16 内，默认 1；添加 N−1 条额外的**本地 UDP**路径到同一会话/同一已解析服务端端点，要求服务端有 UDP 监听器，不会改变选定的 carrier。Look 会话不支持 `--paths > 1`；混淆 UDP 的额外路径使用包装后的 UDP 套接字。
 - `--obfs`/`--obfs-prefix none|random|tls` 覆盖档案混淆；混淆只限 UDP，与 fake-TCP 不能组合，且在 auto 下留在 UDP。`--look-name NAME` 启用 UDP QUIC Look；显式 `--transport fake-tcp` 时改为 fake-TCP 上的 TLS 记录 Look（需要原始套接字权限），auto Look 留在 UDP。Look 与混淆互斥。
 - FEC：`--fec-repairs`、`--fec-generation`、`--fec-flush-ms` 覆盖档案；FEC 启用后是自适应的（无固定模式开关），`--fec auto` 保留档案修复数，`--fec off` 关闭 FEC。修复数大于 64 被拒绝。`--harq on` 需要正修复数。`--reorder on|off`、`--reorder-hold-ms`、`--reorder-depth` 覆盖重排（同时会启用重排）。`--keepalive-ms`、`--connect-timeout-ms`、`--idle-timeout-ms` 调整会话活性。`--hop-limit` 会被拒绝。所有值在打开 TUN 设备或路由前校验。
-- `--cc on`：实验性上游风格每路径拥塞控制与整形器（基于交付率、RTT、队列延迟与丢失报告，发送队列有界），默认关，两端都开；STREAM 流量绕过应用整形器但仍计为承载流量。
+- `--cc on`：实验性上游风格每路径拥塞控制与应用数据报整形器（基于交付率、RTT、队列延迟与丢失报告，发送队列有界，超过 50 ms 等待的数据报丢弃），默认关，两端都开（`serve --cc on`）；STREAM 流量绕过应用整形器但仍计为承载流量。`socks5`/`http` 也可用同样的 `--cc on|off` 与 `--report DURATION`；代理的 `--report` 使用同一实测记分卡，未测量项为缺口，没有往返样本时分数为 unavailable。
 
 ### 控制输出、指标与错误
 
 `--control` 在 stdout 写 JSONL：`ready`（`command=tun`，含 `interface`、`ipv6`、`ipv6Mode`、`ipv6Status`、`mtu`、`l3=true`、`backend=raw-ip-udp|raw-ip-faketcp|raw-ip-auto`、`transport`、`activePaths`、`postQuantum=true`、`server`、`front=off|obfs-tls|obfs-random|look-quic|look-tls`）；每 500 ms 的 `stats`（含 `timestampMs`、`activeConnections`、`totalConnections`、`bytesUp/Down`、`packetsUp/Down`、`ipv6BlockedPackets`、`droppedPackets`、`activePaths`、生效载体与 auto 实测状态、Transport 计数及每路径 carrier/delivery/loss/RTT 指标）；以及 `stopped`。不使用 `--control` 时输出人读状态；日志与错误到 stderr。
 
-`--metrics ADDRESS` 在隧道运行后启动遥测：仅回环 HTTP（`127.0.0.1:PORT`、`[::1]:PORT` 或 `localhost:PORT`）或 `unix:PATH`；`/` 为实测 JSON，`/metrics` 为 Prometheus 文本，`/healthz` 存活，`/readyz` 就绪；实际绑定地址写入 stderr。`--report DURATION` 按间隔（如 `30s`、`5m`；`0` 禁用）打印路径记分卡；与 `--control` 同用时记分卡到 stderr 以保持 stdout 为 JSONL。
+`--metrics ADDRESS` 在隧道运行后启动遥测：仅回环 HTTP（`127.0.0.1:PORT`、`[::1]:PORT` 或 `localhost:PORT`）或 `unix:PATH`；`/` 为实测 JSON，`/metrics` 为 Prometheus 文本，`/healthz` 存活，`/readyz` 就绪；实际绑定地址写入 stderr。`--report DURATION` 按间隔（如 `30s`、`5m`；`0` 禁用）打印实测路径记分卡；未测量字段为缺口而非零，无往返样本时分数为 unavailable；与 `--control` 同用时记分卡到 stderr 以保持 stdout 为 JSONL。
 
 错误代码：`E_TUN_OPTIONS_INVALID`、`E_TUN_SERVER_ADDRESS`、`E_TUN_CONNECT_FAILED`、`E_TUN_IPV6_UNAVAILABLE`、`E_TUN_RUN_FAILED`、`E_TUN_METRICS_FAILED`、`E_TUN_STOP_FAILED`、`E_TUN_RESTORE_PENDING`。退出码 0 表示干净停止，1 为运行失败，2 为用法错误。`tun` 不修改防火墙规则。
 

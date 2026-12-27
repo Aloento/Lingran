@@ -228,13 +228,14 @@ public sealed partial class CliServerProductTests
                 Assert.Contains("tsubasa_app_bytes_total{direction=\"down\"} ", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("tsubasa_hop_", body, StringComparison.Ordinal);
             }
-            await WaitUntilCliAsync(() => stderr.Text.Contains("[tsubasa link report]", StringComparison.Ordinal), "link report on stderr with --control", 8000);
+            await WaitUntilCliAsync(() => stderr.Text.Contains("═══ tsubasa scorecard", StringComparison.Ordinal), "scorecard on stderr with --control", 8000);
             Assert.StartsWith("{\"v\":1,\"event\":\"ready\"", stdout.Text.TrimStart(), StringComparison.Ordinal);
             await runCts.CancelAsync();
             Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.Contains("\"event\":\"stopped\"", stdout.Text, StringComparison.Ordinal);
             Assert.Contains("path 0", stderr.Text, StringComparison.Ordinal);
-            Assert.Contains("overall score", stderr.Text, StringComparison.Ordinal);
+            Assert.Contains("SCORE ", stderr.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("═══ tsubasa scorecard", stdout.Text, StringComparison.Ordinal);
             Assert.False(File.Exists(journalPath));
         }
         finally
@@ -279,13 +280,14 @@ public sealed partial class CliServerProductTests
             Assert.True(createdDevice!.Inject(RawIpTestPackets.IcmpEcho(clientV4, gatewayV4, 0x2222, 1, "tun-report"u8)));
             byte[] reply = await createdDevice.ReadOutputAsync(packet => IsIcmpReplyFrom(packet, gatewayV4, clientV4), 8000);
             AssertIcmpEchoReply(reply, gatewayV4, clientV4);
-            await WaitUntilCliAsync(() => stdout.Text.Contains("[tsubasa link report]", StringComparison.Ordinal), "link report on stdout", 8000);
+            await WaitUntilCliAsync(() => stdout.Text.Contains("═══ tsubasa scorecard", StringComparison.Ordinal), "scorecard on stdout", 8000);
             await runCts.CancelAsync();
             Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(15)));
             string output = stdout.Text;
-            Assert.Contains("[tsubasa link report]", output, StringComparison.Ordinal);
+            Assert.Contains("═══ tsubasa scorecard", output, StringComparison.Ordinal);
             Assert.Contains("path 0", output, StringComparison.Ordinal);
-            Assert.Contains("reachability  full for", output, StringComparison.Ordinal);
+            Assert.Contains("window ", output, StringComparison.Ordinal);
+            Assert.Contains("SCORE ", output, StringComparison.Ordinal);
             Assert.Contains("tun: stopped interface=tsutest0", output, StringComparison.Ordinal);
             Assert.Equal(string.Empty, stderr.Text.Trim());
         }

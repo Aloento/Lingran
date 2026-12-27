@@ -16,6 +16,7 @@ using TsubasaSharp.Protocol;
 using TsubasaSharp.Socks5;
 using TsubasaSharp.Streams;
 using TsubasaSharp.SystemProxy;
+using TsubasaSharp.Telemetry.Report;
 using TsubasaSharp.UpstreamStreams;
 using UpstreamStreamResetException = TsubasaSharp.UpstreamStreams.StreamResetException;
 
@@ -45,11 +46,11 @@ internal static class StreamRelayRuntime
     private static readonly TimeSpan HealthProbeInterval = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    public static Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default, long connectionWindowBytes = 0, long streamWindowBytes = 0, bool? tailRepair = null) =>
-        RunSocks5Async(listen, new[] { server }, psk, ct, obfs, control, controlStream, carrier, systemProxy, systemProxyDataDirectory, systemProxyFactory, postQuantum, lookName, protocol, commandName, proxyUsername, proxyPassphrase, paths, enableHopMetrics, viaPsk, connectionWindowBytes, streamWindowBytes, tailRepair);
+    public static Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default, long connectionWindowBytes = 0, long streamWindowBytes = 0, bool? tailRepair = null, TimeSpan? reportInterval = null, bool congestionControl = false, TextWriter? reportOutput = null) =>
+        RunSocks5Async(listen, new[] { server }, psk, ct, obfs, control, controlStream, carrier, systemProxy, systemProxyDataDirectory, systemProxyFactory, postQuantum, lookName, protocol, commandName, proxyUsername, proxyPassphrase, paths, enableHopMetrics, viaPsk, connectionWindowBytes, streamWindowBytes, tailRepair, reportInterval, congestionControl, reportOutput);
 
     /// <summary>Proxy runtime with an ordered multi-endpoint active-egress list. Only one relay session is active.</summary>
-    public static async Task<int> RunSocks5Async(IPEndPoint listen, IReadOnlyList<IPEndPoint> servers, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default, long connectionWindowBytes = 0, long streamWindowBytes = 0, bool? tailRepair = null)
+    public static async Task<int> RunSocks5Async(IPEndPoint listen, IReadOnlyList<IPEndPoint> servers, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default, long connectionWindowBytes = 0, long streamWindowBytes = 0, bool? tailRepair = null, TimeSpan? reportInterval = null, bool congestionControl = false, TextWriter? reportOutput = null)
     {
         ArgumentNullException.ThrowIfNull(servers);
         if (servers.Count is < 1 or > EndpointSpecs.MaxClientEndpoints)
@@ -69,6 +70,8 @@ internal static class StreamRelayRuntime
         if (paths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(paths), "paths must be between 1 and 16.");
         if (connectionWindowBytes is < 0 or > 1024L * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(connectionWindowBytes), "connection window must be 0 (default) or up to 1 GiB.");
         if (streamWindowBytes is < 0 or > 1024L * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(streamWindowBytes), "stream window must be 0 (default) or up to 1 GiB.");
+        if (reportInterval is { } reportCadence && reportCadence <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(reportInterval), "report interval must be positive.");
         bool carried = !viaPsk.IsEmpty;
         if (carried && viaPsk.Length != 32) throw new ArgumentException("via PSK must be exactly 32 bytes", nameof(viaPsk));
         if (carried && servers.Count > 1) throw new NotSupportedException("--via supports only one outer endpoint; multi-server failover is not wired with carried sessions");
@@ -82,6 +85,7 @@ internal static class StreamRelayRuntime
         Socks5ControlOutput? controlOutput = null;
         Task? statsLoop = null;
         Task? probeLoop = null;
+        Task? reportLoop = null;
         SystemProxyManager? systemProxyManager = null;
         bool systemProxyApplied = false;
         bool systemProxyCleanupFailed = false;
@@ -98,6 +102,7 @@ internal static class StreamRelayRuntime
                     ConnectionReceiveWindowBytes = connectionWindowBytes > 0 ? connectionWindowBytes : 64L * 1024 * 1024,
                     StreamReceiveWindowBytes = streamWindowBytes > 0 ? streamWindowBytes : 32L * 1024 * 1024,
                     TailRepairEnabled = tailRepair ?? true,
+                    CongestionControlEnabled = congestionControl,
                 };
                 client = carried
                     ? await RelayEndpointFailoverClient.ConnectCarriedAsync(servers, viaPsk, psk, obfs, relayOptions, ct).ConfigureAwait(false)
@@ -172,6 +177,14 @@ internal static class StreamRelayRuntime
                     () => RunHealthProbeLoopAsync((host, port, token) => activeClient.OpenStreamAsync(host, port, token), healthOutput.WriteHealth, link.Token),
                     CancellationToken.None);
             }
+            if (reportInterval is { } cadence)
+            {
+                // Sample the facade at each tick: a failed endpoint replaces its session, and old and
+                // new session counters must never be mixed in one scorecard. Control JSON owns stdout.
+                var scorecard = new ClientScorecardObservability(() => activeClient.ActiveClient);
+                reportLoop = ScorecardRunner.RunAsync(scorecard.Sample, cadence,
+                    reportOutput ?? (control ? Console.Error : Console.Out), link.Token);
+            }
             CliLog.Info(scope, $"ready listen={listener.BoundEndPoint} relay={server} carrier={CarrierText(client.SelectedCarrier)} proxy={ProtocolText(protocol)} caps=0x{client.NegotiatedCapabilities:x} stream={StreamModeText(client)}");
             // Wait on the tunnel without cancelling the relay client before the local listener has
             // stopped accepting and closed its connections; finally disposes the listener first.
@@ -238,6 +251,12 @@ internal static class StreamRelayRuntime
             {
                 try { await probeLoop.ConfigureAwait(false); }
                 catch (Exception ex) { CliLog.Error(scope, $"health probe cleanup: {ex.Message}"); }
+            }
+            if (reportLoop != null)
+            {
+                try { await reportLoop.ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                catch (Exception ex) { CliLog.Error(scope, $"scorecard cleanup: {ex.Message}"); }
             }
             if (listener != null)
             {

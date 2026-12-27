@@ -20,6 +20,12 @@ public sealed record TransportPathStatistics
     public int UnansweredProbes { get; init; }
     public double? Loss { get; init; }
     public double? RttMilliseconds { get; init; }
+    /// <summary>EWMA of deviations between raw RTT samples and the preceding smoothed RTT, in milliseconds.</summary>
+    public double? RttVariationMilliseconds { get; init; }
+    /// <summary>Current smoothed RTT above the lowest RTT seen on this path: this end's queue estimate, in milliseconds.</summary>
+    public double? QueueMilliseconds { get; init; }
+    /// <summary>Incoming phase-1 wire loss inferred from the highest authenticated counter and distinct packets received; before repair.</summary>
+    public double? LossInbound { get; init; }
     public DateTime? LastSentAt { get; init; }
     public DateTime? LastReceivedAt { get; init; }
     public DateTime? LastReportAt { get; init; }
@@ -56,6 +62,15 @@ internal sealed class SessionPathState
     public ulong PreviousReportNumber, PreviousReportPackets;
     public double Loss;
     public double RttMs;
+    public double RttVarMs;
+    public double QueueMs;
+    public double MinRttMs = double.PositiveInfinity;
+    public double InboundLoss;
+    public ulong RecvHighNumber;
+    public bool HasRttSample;
+    public bool HasRttVariation;
+    public bool HasQueue;
+    public bool HasInboundLoss;
     public readonly Queue<PathSendSample> RecentSends = new();
 
     public void AddSent(ulong number, int wireLength, DateTime now)
@@ -123,6 +138,9 @@ internal sealed class SessionPathState
         UnansweredProbes = UnansweredProbes,
         Loss = HasLoss ? Loss : null,
         RttMilliseconds = HasReport ? RttMs : null,
+        RttVariationMilliseconds = HasRttVariation ? RttVarMs : null,
+        QueueMilliseconds = HasQueue ? QueueMs : null,
+        LossInbound = HasInboundLoss ? InboundLoss : null,
         LastSentAt = HasSent ? LastSendAt : null,
         LastReceivedAt = HasReceived ? LastReceiveAt : null,
         LastReportAt = HasReport ? LastReportAt : null,
@@ -238,6 +256,13 @@ internal sealed class SessionPaths
         bool newer = !state.HasRecvCounter || counter > state.RecvHighCounter;
         state.NoteArrival(counter);
         if (newer) state.RecvHighAt = now;
+        ulong number = counter & PacketLayer.NumberMask;
+        if (!state.HasInboundLoss || number > state.RecvHighNumber) state.RecvHighNumber = number;
+        // Phase-1 numbers start at zero on every path and cover every authenticated datagram.
+        // Reports can arrive out of order; the highest number still gives the prefix size.
+        double expected = state.RecvHighNumber + 1.0;
+        state.InboundLoss = Math.Clamp(1.0 - state.RecvPackets / expected, 0.0, 1.0);
+        state.HasInboundLoss = true;
         state.RecvBytes += wireLength;
     }
 
@@ -279,7 +304,6 @@ internal sealed class SessionPaths
     {
         SessionPathState state = _states[report.Path];
         NoteAuthenticated(report.Path, now);
-        bool hadReport = state.HasReport;
         state.HasReport = true;
         state.LastReportAt = now;
         state.PeerPackets = (long)Math.Min(report.Packets, long.MaxValue);
@@ -294,7 +318,21 @@ internal sealed class SessionPaths
             if (sample >= TimeSpan.Zero)
             {
                 double milliseconds = Math.Min(sample.TotalMilliseconds, 60_000);
-                state.RttMs = hadReport ? state.RttMs * 0.75 + milliseconds * 0.25 : milliseconds;
+                if (state.HasRttSample)
+                {
+                    double deviation = milliseconds - state.RttMs;
+                    state.RttVarMs = state.RttVarMs * 0.75 + deviation * deviation * 0.25;
+                    state.HasRttVariation = true;
+                    state.RttMs = state.RttMs * 0.75 + milliseconds * 0.25;
+                }
+                else
+                {
+                    state.RttMs = milliseconds;
+                    state.HasRttSample = true;
+                }
+                if (milliseconds < state.MinRttMs) state.MinRttMs = milliseconds;
+                state.QueueMs = Math.Max(0.0, state.RttMs - state.MinRttMs);
+                state.HasQueue = true;
             }
         }
 

@@ -32,8 +32,8 @@ tsubasa-sharp status --json
 Servers 的安装脚本与管理方式不用于桌面 TUN；Linux 桌面请使用受支持的 TUN 启动方式（root/CAP_NET_ADMIN 与 iproute2、resolvectl/resolvconf）。原始诊断可运行 `tun --control`，向 stdout 输出 NDJSON 的 `ready`、`stats`（约每 500 ms）与 `stopped`。统计含活跃/总会话、上行/下行字节与包、被拦截的 IPv6 包、丢弃包、活跃路径与载体计数。用 `--run-seconds N` 做限时运行，用 `--stop-on-stdin-eof` 配合监督进程。
 
 - `--metrics ADDRESS`（回环 HTTP 或 `unix:PATH`）在 `/` 提供本地 JSON，在 `/metrics` 提供 Prometheus 文本，并有 `/healthz`、`/readyz`；它不是面向公网的 API。
-- `--report DURATION` 打印本地记分卡（如 `30s`、`5m`，`0` 关闭）；与 `--control` 同用时写到 stderr，让 stdout 保持纯 NDJSON。记分卡仅用于诊断：它报告测量结果，不构成实测性能对等结论。
-- 档案中的 FEC/HARQ/重排值配置 raw-IP Transport。适用处可用 `--fec auto|off`、`--fec-repairs`、`--fec-generation`、`--fec-flush-ms`、`--harq on|off`、`--reorder on|off`、重排保持/深度、keepalive/连接/空闲超时、载体、混淆、Look 与实验性 `--cc on|off`；`--cc on` 两端必须一致。
+- `--report DURATION`（`socks5`、`http`、`tun`）按间隔（如 `30s`、`5m`；`0` 关闭）打印实测记分卡：路径 RTT/队列/RTT 变化、修复前线路丢失、观测字节速率、收到的/由 FEC 重建的应用数据报及其推导丢失、可用时间、PMTU 窗口状态与 0–100 分数；未知字段明确为缺口。与 `--control` 同用时写到 stderr，让 stdout 保持纯 NDJSON。记分卡仅用于诊断：它报告测量结果，不构成实测性能对等结论。
+- 档案中的 FEC/HARQ/重排值配置 raw-IP Transport。适用处可用 `--fec auto|off`、`--fec-repairs`、`--fec-generation`、`--fec-flush-ms`、`--harq on|off`、`--reorder on|off`、重排保持/深度、keepalive/连接/空闲超时、载体、混淆、Look 与实验性 `--cc on|off`。`--cc` 可用于 `socks5`、`http`、`tun` 与 `serve`，默认关，仅整形应用数据报（有界队列、最长等待 50 ms），两端必须同时开启（`serve --cc on`）；可靠流绕过应用整形器。
 - 桌面无法应用捕获更改时，先停止隧道并查看报告的恢复错误；关窗口不能代替干净停止。
 
 ## 系统代理与本地代理

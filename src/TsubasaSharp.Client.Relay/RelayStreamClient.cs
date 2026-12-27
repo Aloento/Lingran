@@ -135,6 +135,21 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>Path ids currently enabled and not declared dead by the latest transport.</summary>
     public IReadOnlyList<byte> ActivePaths => _transport.GetActivePaths();
 
+    /// <summary>Per-path transport measurements, including any RTT, variation, queue and loss before repair.</summary>
+    public IReadOnlyList<TransportPathStatistics> PathStatistics => _transport.PathStatistics;
+
+    /// <summary>Session transport counters used by the client scorecard and diagnostics.</summary>
+    public TransportCounters Statistics => _transport.Statistics;
+
+    /// <summary>Opt-in application-datagram congestion and pacing diagnostics; empty when disabled or before the session starts.</summary>
+    public TransportCongestionStatistics CongestionStatistics => _transport.CongestionStatistics;
+
+    /// <summary>Path discovery/drop-window diagnostics from the latest transport.</summary>
+    public TransportPathMtuStatistics PathMtuStatistics => _transport.PathMtuStatistics;
+
+    /// <summary>True when this relay client's application datagrams use the congestion-controlled pacing queue.</summary>
+    public bool CongestionControlEnabled => _transport.CongestionControlEnabled;
+
     /// <summary>Always true: ordinary relay sessions use only upstream reliable streams.</summary>
     public bool UsesUpstreamStreams => true;
 
@@ -251,6 +266,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
             ReorderEnabled = true,
             ConnectTimeout = connectTimeout,
             KeepaliveInterval = TimeSpan.FromSeconds(15),
+            CongestionControlEnabled = options.CongestionControlEnabled,
         };
         bool plainAuto = options.Carrier == CarrierSelectionMode.Auto && options.LookName is null && obfs is null;
         bool autoSupported = plainAuto && FakeTcpCapabilities.Probe(server.AddressFamily).Supported;
@@ -708,6 +724,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         CapHopsEnabled = _options?.EnableHopMetrics == true,
         FecEnabled = false,
         ReorderEnabled = true,
+        CongestionControlEnabled = _options?.CongestionControlEnabled == true,
     };
 
     private IReadOnlyList<StreamPathEndpoint> GetStreamPaths()

@@ -131,4 +131,11 @@ public sealed class RelayStreamClientOptions
 
     /// <summary>Send upstream tail repairs sized to measured loss (default true). False repairs only after loss has been found.</summary>
     public bool TailRepairEnabled { get; init; } = true;
+    /// <summary>
+    /// Opt into the latest transport's congestion response for application datagrams: a bounded pacing
+    /// queue, measured-rate pacing, and a wait limit of 50 ms. Off by default. Reliable streams bypass
+    /// the application-datagram pacer. Both ends should opt in for full feedback; the server side is
+    /// enabled with <c>serve --cc on</c>.
+    /// </summary>
+    public bool CongestionControlEnabled { get; init; }
 }

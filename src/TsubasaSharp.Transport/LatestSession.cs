@@ -153,6 +153,8 @@ internal sealed class LatestSession : IDisposable
     private readonly StreamTokens _said = new();
     private readonly StreamTokens _heard = new();
     private readonly SessionPaths _paths = new();
+    private readonly ReplayWindow _appReceived = new();
+    private readonly HashSet<uint> _recoveredAppSeqs = new();
     private readonly Dictionary<byte, Declaration> _declarations = new();
     private readonly Dictionary<byte, ushort> _appliedVersions = new();
     private readonly HashSet<(byte Tag, ushort Version)> _seenToAck = new();
@@ -1297,7 +1299,7 @@ internal sealed class LatestSession : IDisposable
     public TransportCounters Statistics()
     {
         SyncDeferredCounters();
-        return _counters.Snapshot();
+        return _counters.Snapshot() with { PeerApplicationDatagramsSent = _peerSent };
     }
 
     public bool CongestionControlEnabled => _congestion != null;
@@ -2089,7 +2091,7 @@ internal sealed class LatestSession : IDisposable
             case FrameKind.FecRepair:
                 Counters.Inc(ref _counters.FecRepairsReceived);
                 NoteFecAnchor(frame.FecGeneration);
-                _fecReceiver?.HandleRepair(frame.FecGeneration, frame.FecK, frame.FecE, frame.FecSeed, frame.Coded, now, inner => RouteInner(inner, now, path));
+                _fecReceiver?.HandleRepair(frame.FecGeneration, frame.FecK, frame.FecE, frame.FecSeed, frame.Coded, now, inner => RouteInner(inner, now, path, recovered: true));
                 break;
             case FrameKind.Source:
                 Counters.Inc(ref _counters.FecSourcesReceived);
@@ -2196,7 +2198,7 @@ internal sealed class LatestSession : IDisposable
         _readyStreams.Add(new TransportStreamPacket(path, token, frame.Data, frame.IsShort));
     }
 
-    private void RouteInner(byte[] inner, DateTime now, byte path)
+    private void RouteInner(byte[] inner, DateTime now, byte path, bool recovered = false)
     {
         if (!FrameCodec.TryParse(inner, wantsReport: false, shortAllowed: _layer.ShortHeaders, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame) || frame == null)
         {
@@ -2207,10 +2209,12 @@ internal sealed class LatestSession : IDisposable
         {
             case FrameKind.Data:
                 Counters.Inc(ref _counters.DataFramesReceived);
+                if (recovered) _recoveredAppSeqs.Add(frame.Seq);
                 DeliverApp(frame.Seq, frame.Data, now, path);
                 break;
             case FrameKind.Frag:
                 Counters.Inc(ref _counters.FragFramesReceived);
+                if (recovered) _recoveredAppSeqs.Add(frame.Seq);
                 if (_fragments.TryPush(frame, out byte[]? message) && message != null)
                 {
                     Counters.Inc(ref _counters.FragsReassembled);
@@ -2272,6 +2276,18 @@ internal sealed class LatestSession : IDisposable
     {
         int delta = unchecked((int)(seq + 1 - _peerSent));
         if (delta > 0) _peerSent = unchecked(_peerSent + (uint)delta);
+        if (_appReceived.Accept(seq))
+        {
+            Counters.Inc(ref _counters.ApplicationDatagramsReceived);
+            if (_recoveredAppSeqs.Remove(seq)) Counters.Inc(ref _counters.ApplicationDatagramsRebuilt);
+        }
+        else _recoveredAppSeqs.Remove(seq);
+        if (_recoveredAppSeqs.Count > 4096)
+        {
+            // A recovered fragment whose message never completes must not retain memory forever.
+            _recoveredAppSeqs.RemoveWhere(id => unchecked((int)(_peerSent - id)) > 65536);
+            if (_recoveredAppSeqs.Count > 8192) _recoveredAppSeqs.Clear();
+        }
         if (_reorder != null) _reorder.Push(seq, payload, path, now - _epoch, EmitAfterReorder);
         else EmitAfterReorder(payload, path);
     }

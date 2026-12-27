@@ -104,6 +104,9 @@ internal sealed class RelayEndpointFailoverClient : IAsyncDisposable
 
     private RelayStreamClient Active() => Volatile.Read(ref _active) ?? throw new ObjectDisposedException(nameof(RelayEndpointFailoverClient));
 
+    /// <summary>The currently selected relay session; observability samples one generation at a time.</summary>
+    internal RelayStreamClient ActiveClient => Active();
+
     public ValueTask<Stream> OpenStreamAsync(string host, int port, CancellationToken ct = default) => Active().OpenStreamAsync(host, port, ct);
     public ValueTask<RelayUdpFlow> OpenUdpAsync(string host, int port, CancellationToken ct = default) => Active().OpenUdpAsync(host, port, ct);
 

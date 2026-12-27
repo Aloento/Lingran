@@ -12,6 +12,12 @@ public sealed record TransportCounters
     public long FragFramesSent { get; init; }
     public long FragFramesReceived { get; init; }
     public long FragsReassembled { get; init; }
+    /// <summary>Distinct application datagrams (DATA and completed FRAG messages) delivered in this session; outer STREAM frames are excluded.</summary>
+    public long ApplicationDatagramsReceived { get; init; }
+    /// <summary>Of <see cref="ApplicationDatagramsReceived"/>, datagrams whose delivery depended on at least one FEC-rebuilt frame.</summary>
+    public long ApplicationDatagramsRebuilt { get; init; }
+    /// <summary>Highest peer application sequence observed plus one: the peer's numbered application datagrams, including ones not yet delivered.</summary>
+    public long PeerApplicationDatagramsSent { get; init; }
     public long FecSourcesSent { get; init; }
     public long FecRepairsSent { get; init; }
     public long FecSourcesReceived { get; init; }
@@ -64,6 +70,8 @@ internal sealed class Counters
 {
     public long DatagramsSent, DatagramsReceived, BytesSent, BytesReceived;
     public long DataFramesSent, DataFramesReceived, FragFramesSent, FragFramesReceived, FragsReassembled;
+    public long ApplicationDatagramsReceived, ApplicationDatagramsRebuilt;
+    public long PeerApplicationDatagramsSent;
     public long FecSourcesSent, FecRepairsSent, FecSourcesReceived, FecRepairsReceived, FecRecovered, FecFlushes;
     public long NacksSent, NacksReceived, HarqRepairsSent, HarqRequestsIgnored;
     public long HandshakeInitiations, HandshakeRetransmits, SessionsAccepted, SessionsRejected, HandshakesCompleted;
@@ -90,6 +98,9 @@ internal sealed class Counters
         Add(ref FragFramesSent, other.FragFramesSent);
         Add(ref FragFramesReceived, other.FragFramesReceived);
         Add(ref FragsReassembled, other.FragsReassembled);
+        Add(ref ApplicationDatagramsReceived, other.ApplicationDatagramsReceived);
+        Add(ref ApplicationDatagramsRebuilt, other.ApplicationDatagramsRebuilt);
+        Add(ref PeerApplicationDatagramsSent, other.PeerApplicationDatagramsSent);
         Add(ref FecSourcesSent, other.FecSourcesSent);
         Add(ref FecRepairsSent, other.FecRepairsSent);
         Add(ref FecSourcesReceived, other.FecSourcesReceived);
@@ -138,6 +149,9 @@ internal sealed class Counters
         FragFramesSent = Read(ref FragFramesSent),
         FragFramesReceived = Read(ref FragFramesReceived),
         FragsReassembled = Read(ref FragsReassembled),
+        ApplicationDatagramsReceived = Read(ref ApplicationDatagramsReceived),
+        ApplicationDatagramsRebuilt = Read(ref ApplicationDatagramsRebuilt),
+        PeerApplicationDatagramsSent = Read(ref PeerApplicationDatagramsSent),
         FecSourcesSent = Read(ref FecSourcesSent),
         FecRepairsSent = Read(ref FecRepairsSent),
         FecSourcesReceived = Read(ref FecSourcesReceived),

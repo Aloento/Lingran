@@ -74,8 +74,8 @@ Look、形状校准与休息都是实验性功能，不等同于生产级规避�
 - **HARQ 与重排。** HARQ 为丢失的源包发送认证 NACK，并可从保留的代里再产生修复。重排把 FEC/丢包恢复后的包放入有界环（默认深度 256、保持 40 ms；`tun` 上为 `--reorder-hold-ms`/`--reorder-depth`）。两者是 raw-IP/Transport 流量的选项，独立于流层自己的可靠性；在代理流命令上，档案里的 FEC/HARQ/重排字段会被忽略并给出警告。
 - **多路径。** `--paths N`（1–16）为同一服务端端点打开额外本地路径；明文/混淆 UDP、QUIC Look、fake-TCP 上的 TLS 记录 Look 以及自动模式的明文 fake-TCP 影子路径各遵其规则，Look 拒绝多于一条路径。各路径作为同一会话认证并按路径调度，不是匿名或链路聚合。代理命令的 `--hops` 向 `relay --next` 中间节点请求 CapHops 报告；`--next` 把流、UDP 目标与 raw-IP 转发到下一跳。
 - **Carry 链。** `relay --carry-listen HOST:FIRST-LAST --carry-password PW` 保留 `--listen` 上的普通出口，同时在 UDP 端口范围上打开外层 CapCarry 监听器。外层会话用 carry 口令（不同于出口口令）认证，宣告 CapPq+CapCarry+Cap312，并把内层 `0x8199` 会话端到端携带到出口凭据。`socks5/http --via HOST:PORT --via-password PW` 用这个外层跳替代 `--server`，内层连接口令仍是出口凭据。当前外层跳只接通明文或混淆 UDP：没有 Look、hops 或 fake-TCP 外层链；`--carry-listen` 不能与 `--look` 或 `--next` 同时使用。
-- **PMTU 校准。** 传输选项默认启用路径 MTU 校准与发现（raw-IP Transport 的内部 MTU 基线为 1380，TUN MTU 可配置到该值以内）；探测与诊断计数会进入路径记分卡（`tun --report`）。这是诊断机制，不保证每条路径都能达到标称 MTU。
-- **拥塞控制（实验性）。** 在 `tun` 或 `serve` 上设 `--cc on` 会为该会话启用上游风格逐路径拥塞控制器与整形器：投递率、RTT、排队延迟与丢失估计驱动有界队列和 pacing。**默认关闭**，两端都必须开启，且用命令参数而非配置设置，更改需重启。它是可选的实验性机制，不构成实测性能对等声明。
+- **PMTU 校准。** 传输选项默认启用路径 MTU 校准与发现（raw-IP Transport 的内部 MTU 基线为 1380，TUN MTU 可配置到该值以内）；探测与诊断计数会进入路径记分卡（`tun --report`，以及 `socks5`/`http` 的同一 `--report` 实测记分卡）。这是诊断机制，不保证每条路径都能达到标称 MTU。
+- **拥塞控制（实验性）。** 在 `tun`、`socks5`、`http`（作用于中继会话的 Transport）或 `serve` 上设 `--cc on` 会为该会话启用上游风格逐路径拥塞控制器与应用数据报整形器：投递率、RTT、排队延迟与丢失估计驱动有界队列和 pacing。**默认关闭**，两端都必须开启，且用命令参数而非配置设置，更改需重启。可靠流绕过应用整形器。它是可选的实验性机制，不构成实测性能对等声明。
 
 ## raw-IP 三层 TUN
 

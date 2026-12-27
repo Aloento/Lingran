@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null, bool? TailRepair = null, IReadOnlyList<IPEndPoint>? NextHops = null, CarrierSelectionMode? UpTransport = null);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null, bool? TailRepair = null, IReadOnlyList<IPEndPoint>? NextHops = null, CarrierSelectionMode? UpTransport = null, TimeSpan? ReportInterval = null, bool CongestionControl = false);
 
 internal static class CommandLine
 {
@@ -34,9 +34,9 @@ internal static class CommandLine
         writer.WriteLine("tsubasa-sharp - latest Tsubasa tunnel and proxy tools");
         writer.WriteLine("Usage:");
         writer.WriteLine("  tsubasa-sharp relay --listen HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--pq auto|require] [--look quic --look-site HOST:PORT [--look-shape PATH]]");
-        writer.WriteLine("  tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("  tsubasa-sharp socks5 --listen HOST:PORT --server HOST:PORT --password PW [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--report INTERVAL] [--cc on|off] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
-        writer.WriteLine("  tsubasa-sharp http --listen HOST:PORT --server HOST:PORT --password PW [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("  tsubasa-sharp http --listen HOST:PORT --server HOST:PORT --password PW [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--look quic --look-name NAME] [--report INTERVAL] [--cc on|off] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("  tsubasa-sharp tun --profile PATH [--password PW] [--transport udp|faketcp|auto] [--cc on|off] [--obfs-prefix STYLE] [--look-name NAME] [--paths N] [--ipv6 [auto|off|require]]");
         writer.WriteLine("      [--interface NAME] [--mtu N] [--journal PATH] [--wintun-dll PATH] [--address IP] [--ipv6-address IP]");
@@ -82,6 +82,7 @@ internal static class CommandLine
         writer.WriteLine("serve --max-rate RATE (bits/s, decimal K/M/G/T suffix; off clears) caps aggregate outgoing STREAM wire traffic across clients with bounded fair queues and exposes streamShaper in /v1/status; tuning.maxRateBitsPerSecond stores it in config; raw IP and control packets are never shaped;");
         writer.WriteLine("serve --tail-repair on|off (config tuning.tailRepairEnabled, socks5/http/relay also accept the flag) selects tail repairs for streams; serve --workers N accepts only 1 and refuses parallel SO_REUSEPORT workers before binding;");
         writer.WriteLine("tun and serve accept --cc on|off: the experimental upstream-style per-path congestion controller and pacer is off by default and should be enabled on both peers; serve scopes pacing to each session.");
+        writer.WriteLine("socks5 and http also accept --cc on|off (off by default; enable on both the proxy session and serve --cc on) and --report INTERVAL for a measured scorecard; with --control the report goes to stderr so stdout remains JSON-only.");
         writer.WriteLine("tun captures raw IPv4/IPv6 packets through the OS TUN adapter and transports them through the latest UDP or fake-TCP Transport carriers; --ipv6 auto activates IPv6 only after a gateway ICMPv6 reachability probe succeeds;");
         writer.WriteLine("share inspect/export validates a share URI or file and prints only a secret-free description; share qr emits secret QR/PNG intentionally (never in JSON).");
         writer.WriteLine("profile manages saved client profiles in the shared GUI catalog; passwords remain environment-variable references. profile create uses the same recommended/upstream-compatible presets; run 'tsubasa-sharp profile --help' for commands, JSON schemas, and exit codes.");
@@ -136,6 +137,8 @@ internal static class CommandLine
         writer.WriteLine("  --conn-window SIZE     socks5/http stream relay: shared connection receive window (default 64MiB, maximum 1GiB). SIZE accepts bytes or K/M/G/KiB/MiB/GiB; an explicit flag overrides profile tuning.");
         writer.WriteLine("  --stream-window SIZE   socks5/http stream relay: per-stream receive window (default 32MiB, maximum 1GiB). Profile tuning seeds a non-default value; a share URI cannot carry profile tuning.");
         writer.WriteLine("  --tail-repair on|off   socks5/http/relay stream tail-repair policy (default on). On sizes repairs behind each stripe from measured loss; off sends repairs only after loss is found. A profile tuning.tailRepairEnabled seeds socks5/http; an explicit flag overrides it.");
+        writer.WriteLine("  --report INTERVAL      socks5/http: print a measured link scorecard every INTERVAL (Go duration syntax; 0 disables). It reads real path RTT, queue, variation, wire loss before repair, delivered/rebuilt datagrams and measured throughput; unavailable fields are printed as gaps, not zeros. With --control the card goes to stderr.");
+        writer.WriteLine("  --cc on|off            socks5/http: opt into per-path congestion response and a bounded 50 ms application-datagram pacing queue (off by default; server needs serve --cc on). Reliable streams are not paced.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5, http and tun: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    none (random 5-byte prefix, the default for UDP) or tls (17 03 03 + length); omitted follows the wire and never emits TLS headers over UDP.");
@@ -205,7 +208,7 @@ internal static class CommandLine
 
     public static void WriteSocks5(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp socks5 --listen HOST:PORT (--server HOST:PORT | --via HOST:PORT --via-password PW) [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("Usage: tsubasa-sharp socks5 --listen HOST:PORT (--server HOST:PORT | --via HOST:PORT --via-password PW) [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--report INTERVAL] [--cc on|off] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("       tsubasa-sharp socks5 --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--password PW] [--protocol mixed|http|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("");
         writer.WriteLine("Binds --listen TCP as one mixed no-auth SOCKS5 + HTTP proxy port by default: the first byte 0x05");
@@ -264,6 +267,8 @@ internal static class CommandLine
         writer.WriteLine("restoring the original settings happens before the listener and relay session are disposed. Without");
         writer.WriteLine("--system-proxy, no operating-system proxy setting is read or changed.");
         writer.WriteLine("  --pq MODE              auto (default) or require: latest sessions always require CapPq with the ML-KEM-768 exchange.");
+        writer.WriteLine("  --report INTERVAL      print a measured scorecard every INTERVAL (Go durations; 0 disables). Each card uses observed path RTT, queue, variation and loss before repair, delivered and rebuilt application datagrams, availability and measured rates; unavailable measurements are printed as gaps. With --control cards go to stderr so stdout stays JSON-only.");
+        writer.WriteLine("  --cc on|off             off by default: pace application datagrams using measured path rate/RTT/queue with a bounded 50 ms wait and bounded queue (drops when full). Enable on both ends (serve --cc on); streams bypass the application pacer.");
         writer.WriteLine("");
         writer.WriteLine("Precedence: explicit CLI flags override values derived from --profile. --server overrides the");
         writer.WriteLine("profile endpoint, --listen overrides the default bind address, --password PW overrides the profile's");
@@ -294,7 +299,7 @@ internal static class CommandLine
         writer.WriteLine("            handshake; HTTP: rewritten request-head bytes and forwarded client bytes; CONNECT: tunnel bytes after 200).");
         writer.WriteLine("  bytesDown = payload bytes successfully written back to local SOCKS5/HTTP proxy clients (for CONNECT, tunnel bytes).");
         writer.WriteLine("  All counters are taken from one coherent snapshot at each stats event.");
-        writer.WriteLine("Without --control stdout is unused and all diagnostics go to stderr.");
+        writer.WriteLine("Without --control, stdout is used only by --report; all other diagnostics go to stderr.");
         writer.WriteLine("");
         writer.WriteLine("Default --listen (without --profile): 127.0.0.1:1080. Non-loopback binds are unauthenticated and print a warning;");
         writer.WriteLine("use firewall rules or a loopback bind on untrusted networks. HTTP idle keep-alive/read timeout defaults to 120 s.");
@@ -302,7 +307,7 @@ internal static class CommandLine
 
     public static void WriteHttp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp http --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
+        writer.WriteLine("Usage: tsubasa-sharp http --listen HOST:PORT --server HOST:PORT [--password PW] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--obfs [--obfs-prefix STYLE]] [--look quic --look-name NAME] [--report INTERVAL] [--cc on|off] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("       tsubasa-sharp http --profile PATH [--listen HOST:PORT] [--server HOST:PORT] [--protocol http|mixed|socks5] [--carrier udp|fake-tcp|auto] [--control] [--system-proxy [--system-proxy-data-dir DIR]] [--pq auto|require]");
         writer.WriteLine("");
         writer.WriteLine("Binds a local ordinary HTTP proxy port (protocol http by default; profile default --listen 127.0.0.1:8080) and carries");
@@ -380,6 +385,8 @@ internal static class CommandLine
         long? connectionWindowBytes = null;
         long? streamWindowBytes = null;
         bool? tailRepair = null;
+        TimeSpan? reportInterval = null;
+        bool? congestionControl = null;
 
         static int ParseInteger(string text, string option, int min, int max)
         {
@@ -572,6 +579,22 @@ internal static class CommandLine
                     break;
                 case "--tail-repair":
                     throw new CommandLineException("--tail-repair is only supported by socks5, http and relay");
+                case "--report" when isLocalProxy:
+                    reportInterval = TunCommand.ParseReportInterval(TakeValue());
+                    break;
+                case "--report":
+                    throw new CommandLineException("--report is only supported by socks5, http and tun clients");
+                case "--cc" when isLocalProxy:
+                    if (congestionControl is not null) throw new CommandLineException("--cc specified more than once");
+                    congestionControl = TakeValue() switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        var value => throw new CommandLineException($"--cc: expected on or off, got '{value}'"),
+                    };
+                    break;
+                case "--cc":
+                    throw new CommandLineException("--cc here is only supported by socks5, http, tun and serve");
                 case "--hops" when command is "socks5" or "http":
                     enableHopMetrics = true;
                     break;
@@ -844,7 +867,9 @@ internal static class CommandLine
             streamWindowBytes,
             tailRepair,
             nextHops,
-            upTransport);
+            upTransport,
+            reportInterval,
+            congestionControl == true);
     }
 
     private static long ParseByteSize(string text, string option)

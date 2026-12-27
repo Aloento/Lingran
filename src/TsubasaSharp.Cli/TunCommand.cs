@@ -11,6 +11,7 @@ using TsubasaSharp.Transport;
 using TsubasaSharp.TunnelHost;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Telemetry;
+using TsubasaSharp.Telemetry.Report;
 using TsubasaSharp.Telemetry.Management;
 
 namespace TsubasaSharp.Cli;
@@ -340,6 +341,7 @@ internal static class TunCommand
                 using var statsCancellation = CancellationTokenSource.CreateLinkedTokenSource(runToken);
                 Task stats = control is null ? Task.CompletedTask : PumpControlStatsAsync(host, carried, control, statsCancellation.Token);
                 TunObservability? observability = null;
+                ClientScorecardObservability? scorecard = null;
                 ManagementHost? metricsHost = null;
                 using CancellationTokenSource? reportCancellation = parsed.ReportInterval is null ? null : CancellationTokenSource.CreateLinkedTokenSource(runToken);
                 Task report = Task.CompletedTask;
@@ -350,6 +352,8 @@ internal static class TunCommand
                         observability = new TunObservability(prepared.TransportOptions, () => carried.Client, () => host.Statistics,
                             () => host.State == TunnelHostState.Running);
                     }
+                    if (parsed.ReportInterval is not null)
+                        scorecard = new ClientScorecardObservability(() => carried.Client);
                     if (parsed.MetricsAddress is not null)
                     {
                         try
@@ -371,7 +375,7 @@ internal static class TunCommand
                     }
                     if (exitCode == 0 && parsed.ReportInterval is TimeSpan reportInterval)
                     {
-                        report = TunScorecardRunner.RunAsync(observability!.Sample, reportInterval,
+                        report = ScorecardRunner.RunAsync(scorecard!.Sample, reportInterval,
                             control is null ? stdout : stderr, reportCancellation!.Token);
                     }
                     if (exitCode == 0)
