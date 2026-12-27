@@ -238,6 +238,7 @@ public sealed class CoverServer : IAsyncDisposable
         });
         builder.WebHost.UseKestrelCore();
         builder.Services.AddLogging();
+        _options.ConfigureServices?.Invoke(builder.Services);
         if (_loggerFactory is not null)
         {
             // Route Kestrel and hosting diagnostics through the caller-supplied factory so TLS,

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Authentication;
+using Microsoft.Extensions.DependencyInjection;
 using TsubasaSharp.V1.Cover.Certificates;
 
 namespace TsubasaSharp.V1.Cover;
@@ -65,4 +66,14 @@ public sealed class CoverServerOptions
 
     /// <summary>Optional route hook invoked before the configured cover site on public requests.</summary>
     public CoverRequestPreprocessor? Preprocessor { get; init; }
+
+    /// <summary>
+    /// Optional callback that adds services to the cover host's private dependency-injection container before it
+    /// is built, for example <c>services.AddOpaqueBearerToken()</c> for an authenticated preprocessor endpoint.
+    /// This hook adds no routes and Cover installs no endpoint routing or authorization middleware. The
+    /// <see cref="Preprocessor"/> must authenticate explicitly. Register only what that handler needs; in particular,
+    /// do not call <c>AddAuthorization()</c> on this minimal host (it has no routing services). The hook runs once
+    /// during <see cref="CoverServer.StartAsync"/> and never for management requests.
+    /// </summary>
+    public Action<IServiceCollection>? ConfigureServices { get; init; }
 }
