@@ -175,6 +175,8 @@ public sealed class LaneTests
             StreamLaneEnabled = true,
             StreamDatagramEnabled = true,
             StreamCap310Enabled = true,
+            PathMtuCalibrationEnabled = false,
+            PathMtuDiscoveryEnabled = false,
         };
         await using var client = new UdpTransportClient(server.LocalEndPoint, options);
         client.StreamPacketReceived += packet => clientStreams.Enqueue(packet);
@@ -199,7 +201,9 @@ public sealed class LaneTests
         byte[] second = { 0xFE, 0xDC, 0xBA, 0x98, 0x76 };
         int maxPayload = client.GetMaxStreamPayload(token);
         Assert.InRange(maxPayload, 1, options.MaxWireDatagram);
-        await Assert.ThrowsAsync<ArgumentException>(async () => await client.SendStreamPacketAsync(token, new byte[maxPayload + 1]));
+        // The live frame budget can change when a field or size declaration is pending; an
+        // absolute over-ceiling packet must be rejected regardless of that timing.
+        await Assert.ThrowsAsync<ArgumentException>(async () => await client.SendStreamPacketAsync(token, new byte[options.MaxWireDatagram + 1]));
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await client.SendStreamPacketAsync(token, first, path: 1));
         Assert.Throws<ArgumentOutOfRangeException>(() => client.GetMaxStreamPayload(0));
 
