@@ -13,6 +13,7 @@
   <Project Path="src/TsubasaSharp.Acme/TsubasaSharp.Acme.csproj" />
   <Project Path="src/TsubasaSharp.V1.Auth/TsubasaSharp.V1.Auth.csproj" />
   <Project Path="src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj" />
+  <Project Path="src/TsubasaSharp.V1.H3Bridge/TsubasaSharp.V1.H3Bridge.csproj" />
   <Project Path="src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
   <Project Path="tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj" />
@@ -26,5 +27,6 @@
   <Project Path="tests/TsubasaSharp.Acme.Tests/TsubasaSharp.Acme.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Auth.Tests/TsubasaSharp.V1.Auth.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Cover.Tests/TsubasaSharp.V1.Cover.Tests.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.H3Bridge.Tests/TsubasaSharp.V1.H3Bridge.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj" />
 </Solution>
