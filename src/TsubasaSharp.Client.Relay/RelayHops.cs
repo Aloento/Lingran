@@ -71,6 +71,39 @@ public static class RelayHopFields
         return field;
     }
 
+    /// <summary>The authenticated Transport field array for a Hops reply.</summary>
+    public static TransportField[] ReplyTransportFields(IReadOnlyList<HopStatus> hops)
+    {
+        ArgumentNullException.ThrowIfNull(hops);
+        if (hops.Count > RelayWireConstants.MaxHopsPerField) throw new ArgumentOutOfRangeException(nameof(hops));
+        return [new TransportField(Hops, RelayWireCodec.EncodeHops(hops))];
+    }
+
+    /// <summary>The authenticated Transport field for asking the relay for its hop picture.</summary>
+    public static TransportField[] RequestTransportFields() => [new TransportField(WantHops, [])];
+
+    public static bool ContainsRequest(IReadOnlyList<TransportField> fields)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        foreach (TransportField field in fields)
+            if (field.Tag == WantHops && field.Value.Length == 0) return true;
+        return false;
+    }
+
+    public static bool TryReadReply(IReadOnlyList<TransportField> fields, out IReadOnlyList<HopStatus> hops)
+    {
+        ArgumentNullException.ThrowIfNull(fields);
+        hops = [];
+        bool found = false;
+        foreach (TransportField field in fields)
+        {
+            if (field.Tag != Hops || field.Value.Length % RelayWireConstants.HopStatusLength != 0) continue;
+            hops = RelayWireCodec.DecodeHops(field.Value);
+            found = true;
+        }
+        return found;
+    }
+
     public static bool ContainsRequest(ReadOnlySpan<byte> fields)
     {
         int offset = 0;
