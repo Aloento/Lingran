@@ -22,6 +22,10 @@ public sealed record Ts1SessionOptions
     public int MaxLiveFlows { get; init; } = 1024;
     public int MaxPendingAccepts { get; init; } = 64;
     public int MaxTombstones { get; init; } = 1024;
+    /// <summary>Hard bound on session-level records waiting to be sent (spec §9.3 placeholder 256).</summary>
+    public int MaxPendingControlRecords { get; init; } = 256;
+    /// <summary>Hard bound on queued control records per flow, including coalesced retransmissions and reports.</summary>
+    public int MaxPendingFlowControlRecords { get; init; } = 8;
     public int MaxUnreliableAssembliesPerFlow { get; init; } = 64;
     public int MaxUnreliableMessageHistory { get; init; } = 1024;
     public int MaxUnreliableTxQueueMessages { get; init; } = 256;
