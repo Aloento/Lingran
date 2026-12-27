@@ -60,6 +60,9 @@ public sealed class CommandLinePostQuantumTests
         using var writer = new StringWriter();
         CommandLine.WriteGeneral(writer);
         string text = writer.ToString();
-        Assert.Contains("--pq off|auto|require", text);
+        // The unified server and tun require post-quantum exchange; only the relay and
+        // proxy commands expose the remaining auto/require policy choice.
+        Assert.Contains("--pq auto|require", text);
+        Assert.Contains("--pq MODE", text);
     }
 }
