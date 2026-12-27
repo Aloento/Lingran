@@ -59,7 +59,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 - **UDP 监听器**自动识别：明文协议报文、按共享或命名凭据派生的 PSK 外层混淆（随机 5 字节前缀或 TLS 记录形状）、QUIC Look 握手（包括命名密钥选择）。
 - **fake-TCP 监听器**自动识别：明文签名的 Transport 载体，以及每个共享/命名密钥的 TLS 记录 Look。混淆只支持 UDP。
-- 所有会话仍要求 CapPq；未通过认证或形状不匹配的报文不会建立会话。Look 会话还会协商 CapBack `0x1000`，并在支持时使用 CapTwoKeys 为后续接触派生独立共享密钥：29 秒无应用活动后休息，新的 Back 流恢复同一会话。默认会话提供 CapProbed；FEC 提供 CapAlong；流会话还提供 CapStream、Cap310、CapDatagramPacket（普通外层数据报或流 DATAGRAM 回退）与 CapWaits。
+- 所有会话仍要求 CapPq；未通过认证或形状不匹配的报文不会建立会话。Look 会话还会协商 CapBack `0x1000`，并在支持时使用 CapTwoKeys 为后续接触派生独立共享密钥：29 秒无应用活动后休息，新的 Back 流恢复同一会话。Look 宣告 CapAnyCut `0x100000`，其中 TLS 记录 Look 按 TCP 序列顺序重组按对端 MSS 任意切分的回复；未协商该位的对端仍收到完整首个 1400 字节前缀，QUIC Look 不使用该分段。默认会话提供 CapProbed；FEC 提供 CapAlong；流会话还提供 CapStream、Cap310、CapDatagramPacket（普通外层数据报或流 DATAGRAM 回退）与 CapWaits。
 
 `streams=true` 时，同一监听器也接受上游流：可靠 TCP 流，以及以 `udp:` 为目标的数据报流。目标域名只在服务端解析，客户端不解析目标。静默会话会保留且可由 `tuning.restRetentionSeconds`、`restOnCarrierLoss` 与 `maxRetainedSessions` 控制；CapWaits 还允许双方在空闲后以相同密钥和流等待，直到保留期或优雅关闭。`streams=false` 时只提供 raw-IP Layer 3 网关。
 

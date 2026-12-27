@@ -910,7 +910,7 @@ def check_release_tooling(report: Report, root: Path) -> None:
         "release notes distinguish the Android VpnService client from the ad-hoc signed iOS build and its signing limits",
     )
     report.check(
-        all(token in notes for token in ("Protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and streams", "Calibration and observability", "Independent implementation", "Validation limits", "strict schema v6 server configuration", "v313.05", "recorded real-machine Linux lab runs"))
+        all(token in notes for token in ("Protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and streams", "TLS-Look segmentation", "CapAnyCut", "Calibration and observability", "Independent implementation", "Validation limits", "strict schema v6 server configuration", "v313.05", "recorded real-machine Linux lab runs"))
         and "v1.2.3" in notes
         and not any(token in notes for token in ("v0.5.0", "Latest-only", "latest-only", "preview release", "v1.0.0 performance-parity gate", "strict v4", "legacy framing", "retired during migration", "Existing legacy", "not all been live-validated")),
         "release notes summarize v1.2.3 final-state capabilities, independent implementation and validation limits without stale version or migration history",

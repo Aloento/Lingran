@@ -26,7 +26,7 @@
 - **raw-IP Layer 3 TUN。** `tsubasa-sharp tun` 打开系统 TUN 设备，经认证 Transport 承载完整 IPv4/IPv6 TCP、UDP 与 ICMP 包；桌面与移动客户端提供各自的操作系统接口。
 - **统一服务端。** `tsubasa-sharp serve` 在同一监听器、密钥环和认证准入上提供 raw-IP Layer 3 网关及上游兼容的流中继（`streams=true` 时）。
 - **本地代理与中继。** `socks5` 提供 SOCKS5 CONNECT、UDP ASSOCIATE 与混合 HTTP，`http` 只提供 HTTP，`relay` 作为独立出口或测量用的 `--next` 中间节点；均通过 CapStream 流层和选定载体工作。
-- **协议与传输。** 公开能力含 CapPq、CapStream、CapDatagram、Cap310/Cap312、CapWaits 与 CapProbed；可选 CapAlong 标记编号 FEC 符号，CapBack/CapTwoKeys 服务 Look，CapHops/CapCarry 服务中继，CapDatagramPacket 承载流数据报；可选的 Mesh 运行时使用单独的私有能力。强制 ML-KEM-768 混合交换，协商短头，支持 FEC/HARQ/重排、路径 MTU 探测与校准、多路径和显式尾部修复。
+- **协议与传输。** 公开能力含 CapPq、CapStream、CapDatagram、Cap310/Cap312、CapWaits 与 CapProbed；可选 CapAlong 标记编号 FEC 符号，CapBack/CapTwoKeys/CapAnyCut 服务 Look（AnyCut 重组按对端 MSS 任意切分的 TLS 记录 Look 回复；未协商该位的对端收到完整首个 1400 字节前缀），CapHops/CapCarry 服务中继，CapDatagramPacket 承载流数据报；可选的 Mesh 运行时使用单独的私有能力。强制 ML-KEM-768 混合交换，协商短头，支持 FEC/HARQ/重排、路径 MTU 探测与校准、多路径和显式尾部修复。
 - **可选外层。** UDP 或不可靠 fake-TCP、自动载体选择、PSK 混淆、QUIC/TLS 记录形状的 Look、额外路径、可选的数据路径拥塞控制与 pacing、逐路径时序记分卡、经中继的 CapHops 与 `--carry-listen`/`--via` 的 CapCarry。
 - **网关选择。** 默认用户态网关转发 TCP/UDP、解析 DNS、应答网关本地 ICMP echo；Linux 的 `gateway.mode: kernel|auto` 另提供内核 TUN/NAT 后端，包括事务设置、UDP 全锥、策略表与崩溃日志恢复。
 - **运维与更新。** `serve` 提供状态、用户、流、受保护重载与按需启用的签名自更新端点；显式 `self-update` 试验、确认、健康评估、回滚与恢复由核心、CLI 和服务端宿主提供，需要运营者提供的 feed 与信任材料。`settings describe --json` 展示客户端/服务端共享调优目录。`mesh` 命令组提供离线的本地身份、成员、映射、邀请与分享工具。按需启用的 `serve --mesh DIR` 宿主在提供 `--control` 时通过 `GET /v1/mesh` 增加签名映射交换与撤销；当前没有 Mesh 客户端运行时或界面、数据面、DHT、打洞或出口转发，分享额度也不会被强制执行。
@@ -36,7 +36,7 @@
 
 | 领域 | 状态 |
 | --- | --- |
-| 线协议兼容 | 参考 upstream `tsubasa` `14fe23b6` / `yamabiko` `f1d997d`（v313.05）；独立实现且未内嵌上游源码，固定参考不代表所有可选功能都有真实二进制互操作证据 |
+| 线协议兼容 | 参考 upstream `tsubasa` `14fe23b6` / `yamabiko` `f1d997d`（v313.05）；独立实现且未内嵌上游源码，固定参考不代表所有可选功能都有真实二进制互操作证据；选定的 Look 互操作场景（含多路径）通过 |
 | 性能 | 不作实测性能对等声明。功能测试不构成吞吐、延迟或 CPU 成本结论；可选载体、拥塞控制与 pacing 取决于部署环境，不保证具体性能 |
 | Linux 用户态实验 | 真实主机隔离网络命名空间中运行打包的客户端/服务端，覆盖终端与 DNS-sink 检查；覆盖不普遍，限制见[实验说明](../../scripts/lab/README.md) |
 | 内核网关与加固 | Linux 内核激活由规划器与单元测试覆盖，而非上述用户态实验；服务/发布打包与 Windows 服务路径由自动化或夹具验证，实机启用需在目标环境验证 |

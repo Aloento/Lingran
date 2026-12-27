@@ -1405,7 +1405,7 @@ def build_release_ephemeral_bundle_and_installers():
         notes = (out / "RELEASE-NOTES.md").read_text(encoding="utf-8")
         assert build_release.ios_ipa_name(VERSION) in notes and "install-server-zh-CN.sh" in notes
         assert ("Protocol stack" in notes and "Validation limits" in notes
-                and "strict schema v6 server configuration" in notes and "v313.05" in notes
+                and "strict schema v6 server configuration" in notes and "v313.05" in notes and "CapAnyCut" in notes
                 and "v" + VERSION in notes and "v0.5.0" not in notes and "Latest-only" not in notes
                 and all(stale not in notes for stale in ("strict v4", "legacy framing", "retired during migration", "v1.0.0")))
         readme = (out / "README.txt").read_text(encoding="utf-8")

@@ -95,6 +95,8 @@ sudo tsubasa-sharp tun --profile /path/to/office.profile.json
 
 `socks5` 默认是混合 SOCKS5/HTTP 回环代理，`http` 默认只提供 HTTP。二者支持 SOCKS5 CONNECT、UDP ASSOCIATE（FRAG=0）、HTTP CONNECT/绝对形式与 Upgrade/101，目标域名在中继侧解析。SOCKS5 可用 `--proxy-username`/`--proxy-passphrase` 启用 RFC 1929 认证；HTTP 代理请求不认证。不要暴露本地监听。`relay` 是独立中继/转发入口，`serve` 是统一网关与流服务端；全部选项、FEC/HARQ/重排、多路径、混淆、Look、CapBack、Carry 链、会话保留与遥测见[CLI 参考](docs/zh-CN/cli.md)与[协议](docs/zh-CN/protocol.md)。
 
+Look 宣告 CapAnyCut（`0x100000`）；TLS 记录 Look 按 TCP 序列顺序重组按对端 MSS 任意切分的手握回复，未协商该位的对端仍收到完整的首个 1400 字节回复前缀。QUIC Look 不使用这种分段。
+
 ## 平台支持与验证边界
 
 | 组件 | 发布构建 | 范围与限制 |

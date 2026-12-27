@@ -44,7 +44,7 @@ NativeAOT CLI 的快速验证属于打包测试；`dotnet run` 不能证明 AOT 
 
 ## 测试与证明范围
 
-各测试工程覆盖 Argon2id、AES、HKDF 与混合 KEM 向量；v2 会话、能力与短帧；FEC/HARQ/重排（含不完整代）；UDP、fake-TCP、数据报载体；混淆、Look/形状；中继多路径、CapHops 与 CC；raw-IP 校验与网关策略；上游流；SOCKS5/HTTP 解析；档案/捕获配置；分享/二维码；DNS；系统代理恢复；带注入宿主的 TUN 恢复/运行时逻辑；TunnelHost 与配置严格性；遥测/控制；更新/rollout 签名；签名自更新试验与恢复；内核网关规划器；Mesh 编解码/账本/Transport 接缝；共享设置目录；界面与移动端静态检查。
+各测试工程覆盖 Argon2id、AES、HKDF 与混合 KEM 向量；v2 会话、能力与短帧；FEC/HARQ/重排（含不完整代）；UDP、fake-TCP、数据报载体；混淆、QUIC/TLS 记录 Look/形状、CapAnyCut 分段/重组；中继多路径、CapHops 与 CC；raw-IP 校验与网关策略；上游流；SOCKS5/HTTP 解析；档案/捕获配置；分享/二维码；DNS；系统代理恢复；带注入宿主的 TUN 恢复/运行时逻辑；TunnelHost 与配置严格性；遥测/控制；更新/rollout 签名；签名自更新试验与恢复；内核网关规划器；Mesh 编解码/账本/Transport 接缝；共享设置目录；界面与移动端静态检查。
 
 先运行受影响的测试工程，再跑核心过滤器查回归。除非测试明确说明，它们使用回环套接字、内存载体与假的平台宿主；**不能**证明真实操作系统提示、每个系统上的路由/DNS 修改、真实网络上的 fake-TCP、带权限的服务安装、实体 Android/iOS 隧道运行或与第三方的实时互操作。验证声明见[运维与故障排查](operations.md#验证状态)。
 
@@ -69,7 +69,7 @@ python scripts/ci/test-affected.py
 
 本指南的命令与配置描述当前版本。命令语法以 `src/TsubasaSharp.Cli/CommandLine.cs` 与当前帮助为准。
 
-**验证不能替代性能对等声明。** 自动化测试覆盖协议行为、本地数据路径、严格配置、网关规划器、设置元数据、离线 Mesh 与签名自更新的状态转换，但不构成实测性能对等。可选载体、Look、混淆、fake-TCP、多路径、CapHops/CapCarry 链、CC/pacing 与自动切换有自动化覆盖，不等同于所有平台的实体验证。真实 Linux 实验记录的是隔离网络命名空间中用户态 TUN 终端与 DNS sink 的检查；内核网关实际启用、Windows/macOS TUN、真实网络的 fake-TCP、客户端互访、移动设备与 iOS 签名授权不在该实验验证范围内。测试通过也不代表获得隐私、匿名或抗审查保证。
+**验证不能替代性能对等声明。** 自动化测试覆盖协议行为、本地数据路径、严格配置、网关规划器、设置元数据、离线 Mesh 与签名自更新的状态转换，但不构成实测性能对等。TLS 记录 Look 的 CapAnyCut 分段与乱序重组有确定性回环覆盖；可选载体、Look、混淆、fake-TCP、多路径、CapHops/CapCarry 链、CC/pacing 与自动切换有自动化覆盖，不等同于所有平台的实体验证。真实 Linux 实验记录的是隔离网络命名空间中用户态 TUN 终端与 DNS sink 的检查；内核网关实际启用、Windows/macOS TUN、真实网络的 fake-TCP、客户端互访、移动设备与 iOS 签名授权不在该实验验证范围内。测试通过也不代表获得隐私、匿名或抗审查保证。
 
 ## 打包与发布
 

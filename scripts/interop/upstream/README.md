@@ -99,12 +99,13 @@ Capability checks (`parsing.py`): every negotiated `caps=0x...` line in our CLI 
 the required public bits; a mask with any bit >= 32 or a reserved public bit fails. When our side
 logs no negotiated line and the role is a server, its advertised `capabilities=0x...` mask is
 checked instead; a negotiated `caps=` line, when present, is authoritative. Required bits for the
-stream scenarios (the required subset): `CapPq | CapStream | CapDatagram | Cap310 | Cap312` = `0x8199`. The current default stream session offers and negotiates `0x48199`, adding `CapWaits`.
+stream scenarios (the required subset): `CapPq | CapStream | CapDatagram | Cap310 | Cap312` = `0x8199`. Default unified streams also offer and negotiate CapWaits, CapDatagramPacket and CapProbed, giving `0x2c8199`.
 v313.05's `CapTwoKeys`, `CapAlong`, `CapWaits`, `CapDatagramPacket`, `CapAnyCut` and
-`CapProbed` bits are recognized public bits and are allowed when negotiated, but are not
-globally required by these baseline masks; scenarios that exercise them must check them
-explicitly. The Look rest scenarios additionally require `CapBack` for our client (the passing
-our-client run negotiated `0x49199` when CapWaits is included).
+`CapProbed` bits are implemented public bits and are allowed when negotiated. Scenarios that
+exercise them check them explicitly; the baseline masks do not require them globally. The Look
+rest scenarios additionally require `CapBack` for our client. With default Look rest settings,
+first-contact negotiation is `0x3c9199` (the stream base plus CapBack and CapAnyCut; CapTwoKeys
+is masked until learned) and a later contact negotiates `0x3d9199`.
 
 Raw-IP VPN scenarios are not capability-mask scenarios. The generated upstream driver asserts that
 the pinned `relay.NewPacketClient` did not negotiate streams or datagrams, the gateway must log its
@@ -180,19 +181,20 @@ The stream client driver reports `HANDSHAKE ...` (`obfs_prefix`, `look`, `look_n
 run fails unless all `paths` are open, at least one is active, and an active path has sent
 traffic. For our-client multipath runs the oracle is the pinned upstream relay's throttled
 `paths (* carries traffic):` log line: the harness waits up to 12 s for it to report all
-requested paths. This is distinct from the required subset `0x8199`: the current plain stream session normally negotiates
-`0x48199`, and Look can add `CapBack` for `0x49199`; the rest scenarios require that bit. The Look rest scenarios
-take at least 32 s of idle each; allow roughly 70 s for both. The upstream-to-our-server Look
+requested paths. This is distinct from the required subset `0x8199`: a default plain stream session negotiates
+`0x2c8199`. A first-contact resting Look session negotiates `0x3c9199` (stream base plus CapBack and
+CapAnyCut, without CapTwoKeys until learned); later contact negotiates `0x3d9199`, and the rest scenarios require CapBack.
+The Look rest scenarios take at least 32 s of idle each; allow roughly 70 s for both. The upstream-to-our-server Look
 scenarios point our relay at a local UDP echo as the site shape. Our-client Look scenarios use
 the pinned upstream relay, which resolves the real `example.com:443` for that shape; a network
 without access to that name will fail those scenarios rather than silently pass.
 
 The multipath Look our-client scenario (`streams-multipath-look-our-client-to-upstream-server`)
-currently FAILs: the SOCKS echo succeeds with `--look quic --paths 3`, but upstream reports only
-two open paths. Plain multipath and the upstream client's Look multipath both pass. This is a
-known product coverage gap recorded by the test, not a reason to lower the assertion to two.
+applies the full-path assertion: the SOCKS echo must succeed with `--look quic --paths 3`,
+upstream must report all requested paths as open, and at least one must carry traffic.
+A partial path count fails the scenario.
 
-Carry/along and raw-IP-with-streams scenarios are not covered yet. Candidate upstream APIs are
+Carry/along and raw-IP-with-streams scenarios are outside this harness. Candidate upstream APIs are
 `relay.NewCarryPort`, `relay.NewCarriedClientVia` and `relay.NewCarrier`; our CLI exposes
 `--next`, `--carry-listen` and `--via`. Adding a carry family needs a role in
 `cli_contract.py`, a driver mode in `drivers.py` plus a server-side carry/along oracle, and

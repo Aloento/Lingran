@@ -36,9 +36,10 @@ v0.7.0 实现本文所述的**经认证的上游风格 v2 线格式**。兼容�
 | CapTwoKeys | 0x10000 | Look 客户端首次接触使用混合重复份额 hello，从经认证的回复了解此位，之后的 hello 在混合份额之外另带独立的 X25519 份额 |
 | CapAlong | 0x20000 | 外层 FEC 启用时提供：跨包编号的源/修复符号、came 报告与有界修复请求；两端协商后取代按代 FEC |
 | CapDatagramPacket | 0x80000 | 与 CapStream、CapDatagram 一起：流 UDP 数据报作为普通外层 DATA/FRAG 传输；未协商时回退到流层 DATAGRAM |
+| CapAnyCut | 0x100000 | TLS 记录 Look 按 TCP 序列顺序重组按对端 MSS 任意切分的回复记录；未协商该位的对端仍收到完整首个 1400 字节回复；QUIC Look 不受影响 |
 | CapProbed | 0x200000 | PMTU PROBE 报告携带 128 位 came 位图，驱动探测重试与发送尺寸上限；默认提供 |
 
-已实现的上游公开能力掩码为 `0x248199`（CapPq、CapStream、CapDatagram、Cap310、Cap312、CapWaits、CapProbed）。宣告掩码取决于启用的功能。统一服务端默认设置下，普通流出口和其内部携带的代理会话宣告 `0x2c8199`：公开掩码加 CapDatagramPacket。默认中间节点宣告 `0x2c81f9`，再加上 CapHops 与 CapCarry。外层 CapCarry 会话的基础能力为 `0x8021`（CapPq、CapCarry、Cap312），默认探测时宣告 `0x28021`；被携带的内层会话使用自身端到端的流能力。Look 加上 CapBack 与 CapTwoKeys。关闭 CapWaits 会省略 `0x40000`；FEC 加上 CapAlong；启用探测会在尚未包含时加上 `0x200000`。CapAnyCut（`0x100000`）已识别但不宣告。
+已实现的上游公开能力掩码为 `0x248199`（CapPq、CapStream、CapDatagram、Cap310、Cap312、CapWaits、CapProbed）；upstream v313.05 的能力位均已实现。宣告掩码取决于启用的功能。统一服务端默认设置下，普通流出口和其内部携带的代理会话宣告 `0x2c8199`：公开掩码加 CapDatagramPacket。默认中间节点宣告 `0x2c81f9`，再加上 CapHops 与 CapCarry。外层 CapCarry 会话的基础能力为 `0x8021`（CapPq、CapCarry、Cap312），默认探测时宣告 `0x28021`；被携带的内层会话使用自身端到端的流能力。Look 的已实现能力配置为 `0x359199`，在公开掩码上加 CapBack、CapTwoKeys 与 CapAnyCut。启用休息时，首次接触的 Look 会话协商 `0x3c9199`（流基线加上 CapBack 与 CapAnyCut；CapTwoKeys 从经认证的回复中学习），之后的接触协商 `0x3d9199`；未启用 CapBack 时其他 Look 能力位仍独立协商。关闭 CapWaits 会省略 `0x40000`；FEC 加上 CapAlong；启用探测会在尚未包含时加上 `0x200000`。CapAnyCut 只影响 TLS 记录 Look；QUIC Look 不使用 MSS 分段。
 
 `CapMesh` 是单独的 TsubasaSharp 本地私有位（第 37 位，`0x2000000000`），用于可选的 MAP/VIA mesh 交换。upstream v313.05 没有定义 mesh 会话能力。服务端仅对 `serve --mesh DIR` 启用它；只有两端都协商该位时才交换 mesh 帧与 held/seen-from 字段，离线 `mesh` 命令从不打开网络连接。
 
@@ -72,6 +73,7 @@ fake-TCP 发送 TCP 形状的 IPv4 数据包，用用户态序列/确认状态�
 - **TLS 记录 Look** 走显式 fake-TCP：在该载体上使用 TLS 记录形状的前端。混淆与两种 Look 都冲突。`--look quic` 配 `auto` 时留在 UDP。
 - **形状文件。** `relay --look quic --look-shape PATH` 接受 schemaVersion 1 的校准 JSON。首个有效样本决定服务端首次 flight 的数据报大小、包类别与填充；`afterMs` 会校验但不会作为发送延迟生效。没有形状文件时，服务端首次 flight 是两个 1250 字节数据报（Initial 携带 ACK + ServerHello，Handshake 携带混合回复）。没有自动站点形状探测。
 - **CapTwoKeys 密钥份额。** QUIC Look 与 TLS 记录 Look 都实现 CapTwoKeys。首次接触使用混合重复份额 hello；客户端从经认证的服务端回复了解此位。之后发往该服务端的 hello 在混合份额之外携带独立的 X25519 份额。这与 CapBack 休息相互独立。
+- **CapAnyCut TLS 记录 Look 分段。** Look 宣告 CapAnyCut（`0x100000`）。当服务端握手 flight 的 TCP 分段按对端 MSS 任意切分或乱序到达时，按 TCP 序列顺序重组。已有的 Finished 记录保持完整。对未协商 CapAnyCut 的对端，响应方将回复前缀的前 1400 字节保持在同一完整分段中（flight 更短时则保持整个 flight），之后才可按对端 MSS 切分其余记录；协商该位的对端则从一开始就可收到按该 MSS 切分的回复记录。QUIC Look 不使用这种分段。
 - **CapBack 休息/恢复。** Look 会话默认宣告 CapBack 0x1000。连续 29 秒没有打开的流/UDP 应用活动后，它可进入休息，保留已认证阶段一会话密钥、计数器、重放状态与路径测量。下一个流/UDP 流会打开新的 Back look flow，在不重新进行应用握手的情况下恢复同一会话。明文与混淆会话从不休息，也不宣告 CapBack；休息状态关闭或过期后会话结束。
 
 Look、形状校准与休息都是可选功能，不等同于生产级规避保证；也没有 TLS/TCP Listen 回退。
