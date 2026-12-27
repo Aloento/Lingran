@@ -135,7 +135,7 @@ internal sealed class RelayFakeTcpAutoFront : IAsyncDisposable
         try
         {
             ReadOnlyMemory<byte> first = await replay.PeekAsync(ct).ConfigureAwait(false);
-            bool plain = first.Length >= 24 && BinaryPrimitives.ReadUInt32BigEndian(first.Span) == 0;
+            bool plain = IsPlainLatestFirstDatagram(first, IsKnownSession);
             if (plain)
             {
                 await _server.AcceptCarrierAsync(replay, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
@@ -164,6 +164,20 @@ internal sealed class RelayFakeTcpAutoFront : IAsyncDisposable
     {
         try { return _server.HasSession(sessionId); }
         catch (ObjectDisposedException) { return false; }
+    }
+
+    /// <summary>
+    /// A fresh plain session starts with the zero session-id handshake frame. An existing
+    /// session's extra carrier starts directly with a phase-one packet whose first four bytes
+    /// are its nonzero session id. Only a nonzero id that names no live session is left to
+    /// the TLS Look acceptor.
+    /// </summary>
+    internal static bool IsPlainLatestFirstDatagram(ReadOnlyMemory<byte> first, Func<uint, bool> hasSession)
+    {
+        ArgumentNullException.ThrowIfNull(hasSession);
+        if (first.Length < 4) return false;
+        uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(first.Span);
+        return sessionId == 0 ? first.Length >= 24 : hasSession(sessionId);
     }
 
     private void ClearKeys()

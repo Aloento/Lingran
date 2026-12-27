@@ -113,6 +113,36 @@ public sealed class MultipathTests
     }
 
     [Fact]
+    public void Scheduler_QuestionsBusyPath_WhenItsAuthenticatedAnswersStop()
+    {
+        var paths = new SessionPaths();
+        DateTime t0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        FeedReports(paths, 0, t0); // last authenticated packet and report at t0 + 1 ms
+
+        DateTime sending = t0.AddMilliseconds(100);
+        paths.NoteSent(0, 5, 120, sending);
+        Assert.DoesNotContain((byte)0, paths.CollectProbes(sending.AddMilliseconds(10)));
+
+        DateTime stale = t0.AddMilliseconds(600);
+        paths.NoteSent(0, 6, 120, stale); // traffic is still flowing; only reports stopped
+        Assert.Contains((byte)0, paths.CollectProbes(stale.AddMilliseconds(10)));
+        Assert.True(paths[0].ProbeOutstanding);
+        Assert.Equal(0, paths[0].UnansweredProbes);
+
+        // The busy-path question has the same one-second answer time as an idle probe.
+        DateTime expired = stale.AddMilliseconds(1010);
+        paths.NoteSent(0, 7, 120, expired);
+        Assert.Contains((byte)0, paths.CollectProbes(expired));
+        Assert.True(paths[0].Dead);
+        Assert.Equal(1, paths[0].UnansweredProbes);
+
+        paths.NoteReportReceived(new FieldReport(0, (1UL << 63) | 6, 7, 720, 0, 0), expired.AddMilliseconds(20));
+        Assert.False(paths[0].Dead);
+        Assert.False(paths[0].ProbeOutstanding);
+        Assert.False(paths.IsPeriodicReportDue(0, expired.AddMilliseconds(20), 0));
+    }
+
+    [Fact]
     public void FieldCodec_RoundTripsReportAndEvery()
     {
         byte[] value = FieldCodec.BuildReport(9, 0x8001000000000005UL, 12, 3456, 789, 42);

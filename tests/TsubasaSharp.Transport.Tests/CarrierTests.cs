@@ -27,6 +27,8 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
     public IPEndPoint LocalEndPoint { get; }
     public IPEndPoint? RemoteEndPoint { get; }
     public TransportCarrierKind Kind { get; }
+    /// <summary>When set, datagrams are silently discarded while the carrier still looks open.</summary>
+    internal volatile bool Blackhole = false;
     internal bool DeliverBufferedOnSubscribe { get; set; }
     internal void Connect(MemoryCarrier peer) => _peer = peer;
 
@@ -59,6 +61,7 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
         MemoryCarrier peer = _peer ?? throw new InvalidOperationException("memory carrier is not connected");
         if (!IsOpen) throw new ObjectDisposedException(Name);
         if (!peer.IsOpen) throw new IOException("peer memory carrier is closed");
+        if (Blackhole) return ValueTask.CompletedTask;
         peer._incoming.Writer.TryWrite(wire.ToArray());
         return ValueTask.CompletedTask;
     }
@@ -366,5 +369,69 @@ public sealed class CarrierTests
         client.DisableCarrierAutoSelection();
         Assert.False(client.CarrierAutoSelectionEnabled);
         Assert.Null(client.CarrierAutoSelectedPath);
+    }
+
+    [Fact]
+    public async Task AutoSelection_OpenSilentUdp_DetectsMissingReportsAndFailsOverToFakePath()
+    {
+        await using var server = new UdpTransportServer(new IPEndPoint(IPAddress.Loopback, 0), new TransportOptions { Psk = TestSupport.Psk, ReorderHold = TimeSpan.FromMilliseconds(5) });
+        Assert.True(server.UdpListenerEnabled);
+        var serverEchoes = new ConcurrentQueue<ServerDatagram>();
+        server.DatagramReceived += d => { serverEchoes.Enqueue(d); _ = server.SendAsync(d.SessionId, d.Datagram.Payload); };
+        await server.StartAsync();
+        await using var proxy = new LoopbackUdpBlackholeProxy(server.LocalEndPoint);
+        await using var client = new UdpTransportClient(proxy.ListenEndPoint, new TransportOptions
+        {
+            Psk = TestSupport.Psk,
+            InnerPrefixes = new[] { new InnerPrefix(IPAddress.Parse("192.0.2.10"), 32) },
+            ReorderHold = TimeSpan.FromMilliseconds(5),
+        });
+        var echoes = new ConcurrentQueue<RawIpDatagram>();
+        client.DatagramReceived += d => echoes.Enqueue(d);
+        await client.StartAsync().WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.True(client.IsEstablished);
+        byte[] first = TestSupport.V4("192.0.2.10", "198.51.100.20", 30);
+        await client.SendAsync(first);
+        await TestSupport.WaitUntilAsync(() => echoes.Any(e => e.Payload.AsSpan().SequenceEqual(first)),
+            TimeSpan.FromSeconds(8), "initial raw-IP echo through real UDP proxy");
+        Assert.True(proxy.Forwarded > 0);
+
+        (MemoryCarrier clientFake, MemoryCarrier serverFake) = MemoryCarrier.CreatePair(TransportCarrierKind.FakeTcp, TransportCarrierKind.FakeTcp);
+        await server.AcceptCarrierAsync(serverFake, TransportCarrierKind.FakeTcp);
+        byte fakePath = await client.AddCarrierAsync(clientFake, TransportCarrierKind.FakeTcp);
+        Assert.Equal((byte)1, fakePath);
+        await TestSupport.WaitUntilAsync(() =>
+            client.PathStatistics.Any(p => p.Path == fakePath && p.HasReport && p.HasLoss) &&
+            server.GetCarrierKind(client.SessionId, fakePath) == TransportCarrierKind.FakeTcp,
+            TimeSpan.FromSeconds(8), "fake-TCP path measured before blackhole");
+        client.EnableCarrierAutoSelection(0, fakePath);
+        Assert.Equal((byte)0, client.CarrierAutoSelectedPath);
+
+        proxy.Blocked = true; // Both UDP directions are now silently discarded; sockets and carriers stay open.
+        DateTime deadline = DateTime.UtcNow.AddSeconds(18);
+        int filler = 40;
+        while (DateTime.UtcNow < deadline &&
+               !(client.CarrierAutoSelectedPath == fakePath && client.CarrierAutoWireState?.UsesFakeTcp == true))
+        {
+            await client.SendAsync(TestSupport.V4("192.0.2.10", "198.51.100.20", 24, (byte)filler++));
+            await Task.Delay(50);
+        }
+        Assert.True(client.CarrierAutoSelectedPath == fakePath && client.CarrierAutoWireState?.UsesFakeTcp == true,
+            $"auto selection did not leave open but silent UDP: selected={client.CarrierAutoSelectedPath} state={client.CarrierAutoWireState} paths={string.Join(",", client.PathStatistics.Select(p => $"{p.Path}:enabled={p.Enabled},dead={p.Dead},report={p.HasReport},recv={p.ReceivedPackets}"))}");
+        TransportPathStatistics silentUdp = client.PathStatistics.Single(p => p.Path == 0);
+        Assert.True(silentUdp.Dead);
+        Assert.Equal(TransportCarrierKind.Udp, client.GetCarrierKind(0));
+
+        long clientFakeSentBefore = client.PathStatistics.Single(p => p.Path == fakePath).SentPackets;
+        long serverFakeSentBefore = server.GetPathStatistics(client.SessionId, fakePath)?.SentPackets ?? 0;
+        byte[] packet = TestSupport.V4("192.0.2.10", "198.51.100.20", 48, 0x5B);
+        await client.SendAsync(packet);
+        await TestSupport.WaitUntilAsync(() => echoes.Any(e => e.Payload.AsSpan().SequenceEqual(packet)),
+            TimeSpan.FromSeconds(10), "raw-IP echo after measured failover to fake-TCP");
+        Assert.True(client.PathStatistics.Single(p => p.Path == fakePath).SentPackets > clientFakeSentBefore);
+        Assert.True((server.GetPathStatistics(client.SessionId, fakePath)?.SentPackets ?? 0) > serverFakeSentBefore);
+        Assert.Contains(serverEchoes, e => e.Datagram.Payload.AsSpan().SequenceEqual(packet));
+        client.DisableCarrierAutoSelection();
+        Assert.False(client.CarrierAutoSelectionEnabled);
     }
 }

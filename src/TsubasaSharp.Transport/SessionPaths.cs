@@ -105,6 +105,10 @@ internal sealed class SessionPaths
     private static readonly TimeSpan ProbeNew = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan ProbeIdle = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan BusyFor = TimeSpan.FromMilliseconds(100);
+    // A path that is being sent on is expected to keep answering with reports. Once its
+    // authenticated answers have been absent for two nominal report intervals, ask it a
+    // question even though data is still flowing; busy traffic must not suppress probes.
+    private static readonly TimeSpan ReportStaleAfter = TimeSpan.FromMilliseconds(500);
     private const double LossMarginAbs = 0.02;
     private const double LossMarginRel = 0.25;
     private const double RttStayMilliseconds = 25;
@@ -374,12 +378,16 @@ internal sealed class SessionPaths
                 else continue;
                 if (now - state.LastProbeAt < ProbeTimeout) continue;
             }
+            bool busy = state.HasReport && !state.Dead && state.HasSent && now - state.LastSendAt < BusyFor;
+            bool staleWhileBusy = busy && now - state.LastReceiveAt >= ReportStaleAfter;
+            if (busy && !staleWhileBusy) continue;
             TimeSpan interval;
             if (!state.HasReport) interval = ProbeNew;
             else if (state.Dead) interval = ProbeTimeout;
             else interval = ProbeIdle;
-            if (state.LastProbeAt != DateTime.MinValue && now - state.LastProbeAt < interval) continue;
-            if (state.HasReport && !state.Dead && state.HasSent && now - state.LastSendAt < BusyFor) continue;
+            // Traffic still going out is a question of its own: do not wait for the idle
+            // probe cadence when a peer that used to report has gone quiet.
+            if (!staleWhileBusy && state.LastProbeAt != DateTime.MinValue && now - state.LastProbeAt < interval) continue;
             state.ProbeOutstanding = true;
             state.ProbeAt = now;
             state.LastProbeAt = now;
