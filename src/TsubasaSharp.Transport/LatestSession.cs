@@ -108,6 +108,7 @@ internal sealed class LatestSession : IDisposable
     private readonly bool _rawIpDisabled;
     private readonly bool _isClient;
     private readonly PacketLayer _layer;
+    private readonly bool _streamShortForms;
     private readonly PqExchange _pq;
     private readonly FecSender? _fecSender;
     private readonly FecReceiver? _fecReceiver;
@@ -204,8 +205,9 @@ internal sealed class LatestSession : IDisposable
         _lastReceiveAt = now;
         _pqStartedAt = now;
         _pqNextTickAt = now + PqWait();
-        // Upstream disables Cap312 short packet and frame forms for the whole session once CapCarry is shared.
-        _layer = new PacketLayer(sessionId, isClient, shortHeaders: (shared & LatestCapabilities.CapCarry) == 0);
+        // Cap312 keeps short packet, DATA and FEC headers. CapCarry only suppresses short STREAM token frames.
+        _layer = new PacketLayer(sessionId, isClient, shortHeaders: (shared & LatestCapabilities.Cap312) != 0);
+        _streamShortForms = (shared & LatestCapabilities.CapCarry) == 0;
         _carryStreamClassifier = options.CarryStreamClassifier;
         _pq = new PqExchange(isClient);
         if (negotiatedSession != null)
@@ -539,7 +541,7 @@ internal sealed class LatestSession : IDisposable
     private int MaxStreamPayloadCore(uint token)
     {
         if (token == 0) throw new ArgumentOutOfRangeException(nameof(token), "STREAM tokens are non-zero");
-        int header = _layer.ShortHeaders && _heard.Contains(token) ? FrameTypes.ShortStreamHeaderSize : FrameTypes.StreamHeaderSize;
+        int header = _streamShortForms && _heard.Contains(token) ? FrameTypes.ShortStreamHeaderSize : FrameTypes.StreamHeaderSize;
         int budget = _options.MaxWireDatagram - _layer.CurrentOverhead - PendingFieldsSize() - header;
         return Math.Max(0, budget);
     }
@@ -560,7 +562,7 @@ internal sealed class LatestSession : IDisposable
             int max = MaxStreamPayloadCore(channel);
             if (packet.Length > max)
                 throw new ArgumentException("carried stream packet of " + packet.Length + " bytes does not fit one latest datagram (maximum " + max + ")", nameof(packet));
-            byte[] frame = FrameCodec.BuildStream(channel, packet, shortForm: _layer.ShortHeaders && _heard.Contains(channel));
+            byte[] frame = FrameCodec.BuildStream(channel, packet, shortForm: _streamShortForms && _heard.Contains(channel));
             _said.Add(channel);
             Counters.Inc(ref _counters.StreamFramesSent);
             SendPhase1Frame(frame, now, path);
@@ -622,7 +624,7 @@ internal sealed class LatestSession : IDisposable
             int max = MaxStreamPayload(token);
             if (packet.Length > max)
                 throw new ArgumentException("stream-layer packet of " + packet.Length + " bytes does not fit one latest datagram (maximum " + max + ")", nameof(packet));
-            bool shortForm = _layer.ShortHeaders && _heard.Contains(token);
+            bool shortForm = _streamShortForms && _heard.Contains(token);
             byte[] frame = FrameCodec.BuildStream(token, packet, shortForm);
             _said.Add(token);
             Counters.Inc(ref _counters.StreamFramesSent);

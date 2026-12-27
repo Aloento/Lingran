@@ -7,6 +7,45 @@ namespace TsubasaSharp.Transport.Tests;
 public sealed class SeamTests
 {
     [Fact]
+    public void CapCarry_KeepsShortSessionEnvelopeButNeverShortensStreamFrames()
+    {
+        const uint sessionId = 0x10203040;
+        byte[] c2s = Enumerable.Repeat((byte)0x11, 32).ToArray();
+        byte[] s2c = Enumerable.Repeat((byte)0x22, 32).ToArray();
+        ulong caps = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapCarry;
+        var options = new TransportOptions
+        {
+            Psk = TestSupport.Psk, InnerPrefixes = new[] { new InnerPrefix(IPAddress.Parse("10.9.0.2"), 32) },
+            ReorderEnabled = false, StreamLaneEnabled = true, CapCarryEnabled = true,
+            CarryStreamClassifier = (_, _) => false,
+        };
+        var peerOptions = options with { InnerPrefixes = Array.Empty<InnerPrefix>() };
+        using var client = LatestSession.Adopt(new TransportNegotiatedSession(sessionId, isClient: true, caps, c2s, s2c), options, DateTime.UtcNow, TimeSpan.FromMilliseconds(10));
+        using var server = LatestSession.Adopt(new TransportNegotiatedSession(sessionId, isClient: false, caps, c2s, s2c), peerOptions, DateTime.UtcNow, TimeSpan.FromMilliseconds(10));
+        using var opener = new PacketLayer(sessionId, client: false, shortHeaders: true);
+        opener.SetUpgradedKeys(c2s, s2c);
+
+        byte[] raw = TestSupport.V4("10.9.0.2", "198.51.100.7", 80);
+        byte[] dataWire = Assert.Single(client.SendRawIp(raw, DateTime.UtcNow));
+        Assert.Equal(OpenResult.Ok, opener.TryOpen(dataWire, out int dataPhase, out _, out byte[]? dataPlain, out _));
+        Assert.Equal(1, dataPhase);
+        Assert.Equal(0x14, dataPlain![0] & 0x3F); // ShortData inside the Cap312 short session envelope.
+
+        const uint token = 0x11223344;
+        byte[] packet = { 1, 2, 3, 4, 5 };
+        // The peer's STREAM reply teaches this sender that the token is heard, so a
+        // non-CapCarry session would now switch to the two-byte STREAM frame form.
+        byte[] peerWire = Assert.Single(server.SendStreamPacket(token, packet, 0, DateTime.UtcNow));
+        client.HandleDatagram(peerWire, DateTime.UtcNow);
+        Assert.Single(client.TakeReadyStreamPackets());
+        byte[] streamWire = Assert.Single(client.SendStreamPacket(token, packet, 0, DateTime.UtcNow));
+        Assert.Equal(OpenResult.Ok, opener.TryOpen(streamWire, out int streamPhase, out _, out byte[]? streamPlain, out _));
+        Assert.Equal(1, streamPhase);
+        Assert.Equal(0x0F, streamPlain![0] & 0x3F); // Long STREAM frame, still inside the short session envelope.
+        Assert.NotEqual(0x13, streamPlain[0] & 0x3F);
+    }
+
+    [Fact]
     public void CapHopsAndCapCarry_AreOfferedOnlyWhenConfigured()
     {
         var defaults = new TransportOptions { Psk = TestSupport.Psk };
