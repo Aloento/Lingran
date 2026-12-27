@@ -24,8 +24,8 @@ public sealed class SettingsDescribeCommandTests
         Assert.Equal(1, root.GetProperty("v").GetInt32());
         Assert.True(root.GetProperty("ok").GetBoolean());
         JsonElement[] settings = root.GetProperty("settings").EnumerateArray().ToArray();
-        Assert.Equal(20, settings.Length);
-        Assert.Equal(19, settings.Count(s => s.GetProperty("name").GetString()!.StartsWith("tuning.", StringComparison.Ordinal)));
+        Assert.Equal(22, settings.Length);
+        Assert.Equal(21, settings.Count(s => s.GetProperty("name").GetString()!.StartsWith("tuning.", StringComparison.Ordinal)));
         JsonElement target = settings.Single(s => s.GetProperty("name").GetString() == "tuning.fecResidualTarget");
         Assert.Equal("floatingPoint", target.GetProperty("kind").GetString());
         Assert.Equal(0.001, target.GetProperty("defaultValue").GetDouble());
@@ -39,6 +39,19 @@ public sealed class SettingsDescribeCommandTests
         Assert.Equal(JsonValueKind.Null, window.GetProperty("defaultValue").ValueKind);
         Assert.Equal(JsonValueKind.Null, window.GetProperty("maximum").ValueKind);
         Assert.Equal(0, window.GetProperty("minimum").GetInt32());
+        JsonElement maxRate = settings.Single(s => s.GetProperty("name").GetString() == "tuning.maxRateBitsPerSecond");
+        Assert.Equal("optionalLong", maxRate.GetProperty("kind").GetString());
+        Assert.Equal(JsonValueKind.Null, maxRate.GetProperty("defaultValue").ValueKind);
+        Assert.Equal(1L, maxRate.GetProperty("minimum").GetInt64());
+        Assert.Equal(1_000_000_000_000L, maxRate.GetProperty("maximum").GetInt64());
+        Assert.Equal("bits per second", maxRate.GetProperty("unit").GetString());
+        Assert.Equal("--max-rate RATE", maxRate.GetProperty("cliFlag").GetString());
+        Assert.Equal(new[] { "clientProfileTuning", "serverTuning" }, maxRate.GetProperty("scopes").EnumerateArray().Select(s => s.GetString()).ToArray());
+        JsonElement tailRepair = settings.Single(s => s.GetProperty("name").GetString() == "tuning.tailRepairEnabled");
+        Assert.Equal("optionalBoolean", tailRepair.GetProperty("kind").GetString());
+        Assert.Equal(JsonValueKind.Null, tailRepair.GetProperty("defaultValue").ValueKind);
+        Assert.Equal("--tail-repair on|off", tailRepair.GetProperty("cliFlag").GetString());
+        Assert.Equal(new[] { "clientProfileTuning", "serverTuning" }, tailRepair.GetProperty("scopes").EnumerateArray().Select(s => s.GetString()).ToArray());
         JsonElement firewall = settings.Single(s => s.GetProperty("name").GetString() == "server.firewall");
         Assert.Equal("boolean", firewall.GetProperty("kind").GetString());
         Assert.True(firewall.GetProperty("defaultValue").GetBoolean());
@@ -57,6 +70,10 @@ public sealed class SettingsDescribeCommandTests
         var result = Invoke("describe");
         Assert.Equal(0, result.ExitCode); Assert.Equal(string.Empty, result.Stderr);
         Assert.Contains("tuning.fecMinRepairs", result.Stdout);
+        Assert.Contains("tuning.maxRateBitsPerSecond", result.Stdout);
+        Assert.Contains("optional; blank = unset", result.Stdout);
+        Assert.Contains("range [1..1000000000000]", result.Stdout);
+        Assert.Contains("bits per second", result.Stdout);
         Assert.Contains("server live override: --firewall on|off", result.Stdout);
         Assert.Contains("Capabilities:", result.Stdout);
         Assert.Contains("server.controlReload: supported=yes, persisted=yes", result.Stdout);
@@ -74,5 +91,7 @@ public sealed class SettingsDescribeCommandTests
         SettingsCommand.WriteHelp(stdout);
         Assert.Contains("settings describe [--json]", stdout.ToString());
         Assert.Contains("optionalInteger", stdout.ToString());
+        Assert.Contains("optionalLong", stdout.ToString());
+        Assert.Contains("optionalBoolean", stdout.ToString());
     }
 }

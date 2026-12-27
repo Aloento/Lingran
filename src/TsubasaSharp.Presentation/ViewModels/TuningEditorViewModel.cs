@@ -26,6 +26,7 @@ public sealed class TuningFieldViewModel : ObservableObject
     public string PropertyName => Descriptor.PropertyName;
     public bool IsBoolean => Descriptor.Kind == SettingValueKind.Boolean;
     public bool IsChoice => Descriptor.Kind == SettingValueKind.Enumeration;
+    public bool IsOptionalBoolean => Descriptor.Kind == SettingValueKind.OptionalBoolean;
     public bool IsText => !IsBoolean && !IsChoice;
     public string Label => _loc[Descriptor.LabelKey];
     public string Hint => _loc[Descriptor.HintKey];
@@ -84,7 +85,12 @@ public sealed class TuningFieldViewModel : ObservableObject
                 RaisePropertyChanged(nameof(SelectedChoice));
                 break;
             case SettingValueKind.OptionalInteger:
+            case SettingValueKind.OptionalLong:
                 _text = value is null ? string.Empty : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+                RaisePropertyChanged(nameof(Text));
+                break;
+            case SettingValueKind.OptionalBoolean:
+                _text = value switch { true => "true", false => "false", _ => string.Empty };
                 RaisePropertyChanged(nameof(Text));
                 break;
             default:
@@ -164,6 +170,8 @@ public sealed class TuningEditorViewModel : ObservableObject, IDisposable
         Set(nameof(TuningOptions.PathMtuWindowHigh), value.PathMtuWindowHigh);
         Set(nameof(TuningOptions.ConnectionWindowBytes), value.ConnectionWindowBytes);
         Set(nameof(TuningOptions.StreamWindowBytes), value.StreamWindowBytes);
+        Set(nameof(TuningOptions.MaxRateBitsPerSecond), value.MaxRateBitsPerSecond);
+        Set(nameof(TuningOptions.TailRepairEnabled), value.TailRepairEnabled);
     }
 
     /// <summary>Parses and validates the current fields; opaque text is never saved.</summary>
@@ -187,7 +195,9 @@ public sealed class TuningEditorViewModel : ObservableObject, IDisposable
             || !TryOptionalInt(nameof(TuningOptions.PathMtuWindowLow), out int? windowLow, out error)
             || !TryOptionalInt(nameof(TuningOptions.PathMtuWindowHigh), out int? windowHigh, out error)
             || !TryLong(nameof(TuningOptions.ConnectionWindowBytes), out long connectionWindow, out error)
-            || !TryLong(nameof(TuningOptions.StreamWindowBytes), out long streamWindow, out error))
+            || !TryLong(nameof(TuningOptions.StreamWindowBytes), out long streamWindow, out error)
+            || !TryOptionalLong(nameof(TuningOptions.MaxRateBitsPerSecond), out long? maxRate, out error)
+            || !TryOptionalBool(nameof(TuningOptions.TailRepairEnabled), out bool? tailRepair, out error))
             return false;
 
         var candidate = new TuningOptions
@@ -211,6 +221,8 @@ public sealed class TuningEditorViewModel : ObservableObject, IDisposable
             PathMtuWindowHigh = windowHigh,
             ConnectionWindowBytes = connectionWindow,
             StreamWindowBytes = streamWindow,
+            MaxRateBitsPerSecond = maxRate,
+            TailRepairEnabled = tailRepair,
         };
         try
         {
@@ -257,6 +269,47 @@ public sealed class TuningEditorViewModel : ObservableObject, IDisposable
     }
 
     private delegate bool IntegerParser(string text, out int value);
+
+    private bool TryOptionalLong(string propertyName, out long? value, out string? error)
+    {
+        TuningFieldViewModel field = this[propertyName];
+        if (string.IsNullOrWhiteSpace(field.Text))
+        {
+            value = null; error = null; return true;
+        }
+        if (long.TryParse(field.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
+        {
+            value = parsed; error = null; return true;
+        }
+        value = null;
+        error = $"{field.Label}: enter an integer number of bits per second, or leave blank. {field.Constraints}";
+        Fail(field, error);
+        return false;
+    }
+
+    private bool TryOptionalBool(string propertyName, out bool? value, out string? error)
+    {
+        TuningFieldViewModel field = this[propertyName];
+        string text = field.Text.Trim();
+        if (text.Length == 0)
+        {
+            value = null; error = null; return true;
+        }
+        bool? parsed = text.ToLowerInvariant() switch
+        {
+            "true" or "on" => true,
+            "false" or "off" => false,
+            _ => null,
+        };
+        if (parsed is not null)
+        {
+            value = parsed; error = null; return true;
+        }
+        value = null;
+        error = $"{field.Label}: enter on or off (true or false), or leave blank. {field.Constraints}";
+        Fail(field, error);
+        return false;
+    }
 
     private bool TryLong(string propertyName, out long value, out string? error)
     {

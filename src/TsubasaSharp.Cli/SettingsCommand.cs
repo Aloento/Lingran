@@ -29,11 +29,11 @@ internal static class SettingsCommand
         writer.WriteLine("Describes the transport tuning fields shared by profile.json and server.json and the client capabilities understood by this build.");
         writer.WriteLine("The command is read-only and always exits 0; unknown flags or subcommands are usage errors (exit 2).");
         writer.WriteLine("Text mode lists each descriptor and its constraints. --json emits the tsubasa-sharp.settings-catalog v1 object with:");
-        writer.WriteLine("  settings[]: name, property, kind (integer|long|floatingPoint|boolean|enumeration|optionalInteger), defaultValue, minimum, maximum,");
+        writer.WriteLine("  settings[]: name, property, kind (integer|long|floatingPoint|boolean|enumeration|optionalInteger|optionalLong|optionalBoolean), defaultValue, minimum, maximum,");
         writer.WriteLine("              minimumExclusive, maximumExclusive, choices, cliFlag, unit, scopes, storage, serverLiveFlag, labelKey, hintKey.");
         writer.WriteLine("  capabilities[]: name, supported, persisted, storage, hintKey.");
         writer.WriteLine("Bounds are inclusive unless minimumExclusive/maximumExclusive is true. A null minimum or maximum means unbounded.");
-        writer.WriteLine("An optionalInteger accepts blank (null) or an integer in range. cliFlag lists the equivalent tun/proxy option when one exists;");
+        writer.WriteLine("An optionalInteger accepts blank (null) or an integer in range; optionalLong accepts blank or a 64-bit integer; optionalBoolean accepts blank (null) or true/false. cliFlag lists the equivalent tun/proxy option when one exists;");
         writer.WriteLine("settings present only in profile/server JSON have cliFlag=null. serverLiveFlag describes a serve command override or control field.");
         writer.WriteLine("scopes contains clientProfileTuning, serverTuning and/or serverConfig. default/minimum/maximum preserve JSON types.");
     }
@@ -124,6 +124,8 @@ internal static class SettingsCommand
         SettingValueKind.Boolean => "boolean",
         SettingValueKind.Enumeration => "enumeration",
         SettingValueKind.OptionalInteger => "optionalInteger",
+        SettingValueKind.OptionalLong => "optionalLong",
+        SettingValueKind.OptionalBoolean => "optionalBoolean",
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 

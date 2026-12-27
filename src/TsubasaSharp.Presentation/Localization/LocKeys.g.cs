@@ -1268,6 +1268,18 @@ public static class LocKeys
     /// <summary><c>Settings.Tuning.StreamWindowBytes.Hint</c></summary>
     public const string SettingsTuningStreamWindowBytesHint = "Settings.Tuning.StreamWindowBytes.Hint";
 
+    /// <summary><c>Settings.Tuning.MaxRateBitsPerSecond.Label</c></summary>
+    public const string SettingsTuningMaxRateBitsPerSecondLabel = "Settings.Tuning.MaxRateBitsPerSecond.Label";
+
+    /// <summary><c>Settings.Tuning.MaxRateBitsPerSecond.Hint</c></summary>
+    public const string SettingsTuningMaxRateBitsPerSecondHint = "Settings.Tuning.MaxRateBitsPerSecond.Hint";
+
+    /// <summary><c>Settings.Tuning.TailRepairEnabled.Label</c></summary>
+    public const string SettingsTuningTailRepairEnabledLabel = "Settings.Tuning.TailRepairEnabled.Label";
+
+    /// <summary><c>Settings.Tuning.TailRepairEnabled.Hint</c></summary>
+    public const string SettingsTuningTailRepairEnabledHint = "Settings.Tuning.TailRepairEnabled.Hint";
+
     /// <summary><c>Settings.Server.Firewall.Label</c></summary>
     public const string SettingsServerFirewallLabel = "Settings.Server.Firewall.Label";
 

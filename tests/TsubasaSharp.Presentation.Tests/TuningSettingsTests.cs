@@ -15,6 +15,7 @@ public sealed class TuningSettingsTests
         RestOnCarrierLoss = false, MaxRetainedSessions = 10, PathMtuCalibrationEnabled = false, PathMtuDiscoveryEnabled = false,
         SizingPolicy = "split", MaxWireDatagram = 1400, PathMtuWindowLow = 1200, PathMtuWindowHigh = 1300,
         ConnectionWindowBytes = 12345678, StreamWindowBytes = 8765432,
+        MaxRateBitsPerSecond = 100_000_000, TailRepairEnabled = false,
     };
 
     [Fact]
@@ -45,6 +46,13 @@ public sealed class TuningSettingsTests
         Assert.Equal(128, wire.Minimum); Assert.Equal(65507, wire.Maximum); Assert.Equal("--wire-mtu", wire.CliFlag);
         SettingDescriptor low = SettingsCatalog.Find("tuning.pathMtuWindowLow")!;
         Assert.Null(low.DefaultValue); Assert.Equal(SettingValueKind.OptionalInteger, low.Kind);
+        SettingDescriptor maxRate = SettingsCatalog.Find("tuning.maxRateBitsPerSecond")!;
+        Assert.Null(maxRate.DefaultValue); Assert.Equal(SettingValueKind.OptionalLong, maxRate.Kind);
+        Assert.Equal(1L, maxRate.Minimum); Assert.Equal(TuningOptions.MaxRateLimitBitsPerSecond, maxRate.Maximum);
+        Assert.Equal("--max-rate RATE", maxRate.CliFlag); Assert.Equal("bits per second", maxRate.Unit);
+        SettingDescriptor tailRepair = SettingsCatalog.Find("tuning.tailRepairEnabled")!;
+        Assert.Null(tailRepair.DefaultValue); Assert.Equal(SettingValueKind.OptionalBoolean, tailRepair.Kind);
+        Assert.Equal("--tail-repair on|off", tailRepair.CliFlag);
         Assert.Equal(new[] { "auto", "padup", "split" }, SettingsCatalog.Find("tuning.sizingPolicy")!.Choices);
         defaults.Validate();
         Custom().Validate();
@@ -81,6 +89,9 @@ public sealed class TuningSettingsTests
         Assert.Equal("split", editor["SizingPolicy"].SelectedChoice);
         Assert.False(editor["RestOnCarrierLoss"].BoolValue);
         Assert.Equal("1200", editor["PathMtuWindowLow"].Text);
+        Assert.Equal("100000000", editor["MaxRateBitsPerSecond"].Text);
+        Assert.Equal("false", editor["TailRepairEnabled"].Text);
+        Assert.True(editor["TailRepairEnabled"].IsText); Assert.True(editor["TailRepairEnabled"].IsOptionalBoolean);
         Assert.True(editor.TryBuild(out TuningOptions? tuning, out string? error));
         Assert.Null(error); Assert.Equal(custom, tuning);
         editor["KeepaliveMs"].Text = "20000";
@@ -95,6 +106,8 @@ public sealed class TuningSettingsTests
     [InlineData("KeepaliveMs", "oops", "enter an integer")]
     [InlineData("FecResidualTarget", "0", "fecTarget")]
     [InlineData("ConnectionWindowBytes", "1.5", "enter an integer number of bytes")]
+    [InlineData("MaxRateBitsPerSecond", "1.5", "enter an integer number of bits per second")]
+    [InlineData("TailRepairEnabled", "maybe", "enter on or off")]
     public void Editor_InvalidValue_FlagsItsFieldAndReturnsNoOptions(string property, string text, string messagePrefix)
     {
         var loc = new LocalizationService();
@@ -106,6 +119,35 @@ public sealed class TuningSettingsTests
         Assert.True(editor[property].HasError);
         Assert.Contains(messagePrefix, editor[property].ErrorText!);
         Assert.Equal(editor.ErrorText, editor[property].ErrorText);
+    }
+
+    [Fact]
+    public void Editor_OptionalLongAndBoolean_RoundTripAliasesBlankAndValidateBounds()
+    {
+        var loc = new LocalizationService();
+        loc.SetLanguage(LocalizationService.English);
+        using var editor = new TuningEditorViewModel(loc);
+        editor["MaxRateBitsPerSecond"].Text = "125000000";
+        editor["TailRepairEnabled"].Text = "On";
+        Assert.True(editor.TryBuild(out TuningOptions? tuning, out string? error), error);
+        Assert.Equal(125_000_000L, tuning!.MaxRateBitsPerSecond); Assert.True(tuning.TailRepairEnabled);
+        editor["TailRepairEnabled"].Text = " false ";
+        editor["MaxRateBitsPerSecond"].Text = " ";
+        Assert.True(editor.TryBuild(out tuning, out _));
+        Assert.Null(tuning!.MaxRateBitsPerSecond); Assert.False(tuning.TailRepairEnabled);
+        editor["TailRepairEnabled"].Text = "";
+        Assert.True(editor.TryBuild(out tuning, out _));
+        Assert.Null(tuning!.MaxRateBitsPerSecond); Assert.Null(tuning.TailRepairEnabled);
+        editor["MaxRateBitsPerSecond"].Text = "0";
+        Assert.False(editor.TryBuild(out _, out error));
+        Assert.Contains("MaxRateBitsPerSecond", error); Assert.True(editor["MaxRateBitsPerSecond"].HasError);
+        editor["MaxRateBitsPerSecond"].Text = (TuningOptions.MaxRateLimitBitsPerSecond + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Assert.False(editor.TryBuild(out _, out error));
+        Assert.True(editor["MaxRateBitsPerSecond"].HasError);
+        editor["MaxRateBitsPerSecond"].Text = "100";
+        editor["TailRepairEnabled"].Text = "1";
+        Assert.False(editor.TryBuild(out _, out error)); Assert.True(editor["TailRepairEnabled"].HasError);
+        Assert.Equal(editor.ErrorText, editor["TailRepairEnabled"].ErrorText);
     }
 
     [Fact]

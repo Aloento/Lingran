@@ -13,6 +13,12 @@ public enum SettingValueKind
 
     /// <summary>An empty value means null; otherwise an integer in the published range.</summary>
     OptionalInteger,
+
+    /// <summary>An empty value means null; otherwise a 64-bit integer in the published range.</summary>
+    OptionalLong,
+
+    /// <summary>An empty value means null; otherwise true/false. The editor accepts on/off and true/false.</summary>
+    OptionalBoolean,
 }
 
 /// <summary>Where a setting is persisted and by which consumers it is understood.</summary>
@@ -93,6 +99,8 @@ public static class SettingsCatalog
         OptionalInt("pathMtuWindowHigh", 0, null, "wire bytes", "--window"),
         Bytes("connectionWindowBytes", 64L * 1024 * 1024, "--conn-window"),
         Bytes("streamWindowBytes", 32L * 1024 * 1024, "--stream-window"),
+        OptionalLong("maxRateBitsPerSecond", 1L, TuningOptions.MaxRateLimitBitsPerSecond, "bits per second", "--max-rate RATE"),
+        OptionalBool("tailRepairEnabled", "--tail-repair on|off"),
         new()
         {
             Name = "server.firewall", PropertyName = "Firewall", Kind = SettingValueKind.Boolean,
@@ -140,7 +148,8 @@ public static class SettingsCatalog
         var parts = new List<string>();
         if (descriptor.DefaultValue is bool defaultBool) parts.Add("default " + (defaultBool ? "on" : "off"));
         else if (descriptor.DefaultValue is not null) parts.Add("default " + FormatValue(descriptor.DefaultValue));
-        if (descriptor.Kind == SettingValueKind.OptionalInteger) parts.Add("optional; blank = unset");
+        if (descriptor.Kind is SettingValueKind.OptionalInteger or SettingValueKind.OptionalLong or SettingValueKind.OptionalBoolean)
+            parts.Add("optional; blank = unset");
         if (descriptor.Choices.Count > 0) parts.Add("values " + string.Join(" | ", descriptor.Choices));
         if (descriptor.Minimum is not null || descriptor.Maximum is not null)
         {
@@ -150,7 +159,7 @@ public static class SettingsCatalog
             char upperBracket = descriptor.MaximumExclusive ? ')' : ']';
             parts.Add($"range {lowerBracket}{lower}..{upper}{upperBracket}");
         }
-        if (descriptor.Kind is SettingValueKind.Integer or SettingValueKind.Long or SettingValueKind.FloatingPoint or SettingValueKind.OptionalInteger)
+        if (descriptor.Kind is SettingValueKind.Integer or SettingValueKind.Long or SettingValueKind.FloatingPoint or SettingValueKind.OptionalInteger or SettingValueKind.OptionalLong)
             parts.Add(descriptor.Unit);
         if (descriptor.CliFlag is not null) parts.Add("CLI " + descriptor.CliFlag);
         return string.Join(" · ", parts);
@@ -195,6 +204,12 @@ public static class SettingsCatalog
 
     private static SettingDescriptor OptionalInt(string property, int? minimum, int? maximum, string unit, string? cli) =>
         Make(property, SettingValueKind.OptionalInteger, null, minimum, maximum, unit, cli);
+
+    private static SettingDescriptor OptionalLong(string property, long minimum, long maximum, string unit, string? cli) =>
+        Make(property, SettingValueKind.OptionalLong, null, minimum, maximum, unit, cli);
+
+    private static SettingDescriptor OptionalBool(string property, string? cli) =>
+        Make(property, SettingValueKind.OptionalBoolean, null, unit: "policy", cli: cli);
 
     private static SettingDescriptor Bytes(string property, long defaultValue, string? cli) =>
         Make(property, SettingValueKind.Long, defaultValue, 1L, TuningOptions.MaxStreamWindowBytes, "bytes", cli);
