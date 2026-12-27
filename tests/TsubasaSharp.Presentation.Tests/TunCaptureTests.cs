@@ -331,6 +331,43 @@ public sealed class CaptureModeSessionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Dashboard_TunRuntimeOverrides_ReachSelectedBackend_AndPasswordIsClearedAfterStart()
+    {
+        var (service, proxy, tun, _, _, _) = Create(tunElevated: true);
+        var profiles = new FakeActiveProfile();
+        profiles.Set(ClientProfile.Basic);
+        tun.OnStart = (_, _) =>
+        {
+            ClientSessionSnapshot snapshot = TunRunning(7);
+            tun.SetSnapshot(snapshot);
+            return Task.FromResult(snapshot);
+        };
+        using var dashboard = new DashboardViewModel(service, LocalizationService.Shared, profiles);
+        Assert.True(dashboard.ShowTunOverrides);
+        dashboard.TunIpv6 = "require";
+        dashboard.TunCongestionControl = "off";
+        dashboard.TunViaHost = "relay.example";
+        dashboard.TunViaPort = "15443";
+        dashboard.TunViaPassword = "via-secret-fixture";
+
+        await dashboard.StartAsync();
+
+        TunRunOverrides? started = tun.LastStartOverrides;
+        Assert.NotNull(started);
+        Assert.Equal(TunIpv6Preference.Require, started!.Ipv6);
+        Assert.False(started.CongestionControl);
+        Assert.Equal("relay.example", started.ViaHost);
+        Assert.Equal(15443, started.ViaPort);
+        Assert.Equal("via-secret-fixture", started.ViaPassword);
+        Assert.Equal(1, tun.StartCalls);
+        Assert.Equal(0, proxy.StartCalls);
+        Assert.Equal(string.Empty, dashboard.TunViaPassword);
+        Assert.Equal(TunIpv6Preference.Require, tun.LastStartOverrides!.Ipv6);
+        Assert.False(dashboard.HasActionError);
+        await service.DisposeAsync();
+    }
+
+    [Fact]
     public async Task SetCaptureMode_PersistsAcrossRestart_AndArmsCoordinatorProxy()
     {
         var (service, _, _, control, _, store) = Create();
@@ -1021,6 +1058,58 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
     }
 
     [Fact]
+    public void BuildArguments_RuntimeOverrides_ForwardOnlyExplicitValues_AndNeverTheViaPassword()
+    {
+        var overrides = new TunRunOverrides
+        {
+            Ipv6 = TunIpv6Preference.Require,
+            CongestionControl = true,
+            ViaHost = "::1",
+            ViaPort = 15443,
+            ViaPassword = "via-secret-fixture",
+        };
+
+        IReadOnlyList<string> args = DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", CapturePreferences.Default, OSPlatform.Linux, overrides);
+
+        Assert.Equal("require", args[args.ToList().IndexOf("--ipv6") + 1]);
+        Assert.Equal("on", args[args.ToList().IndexOf("--cc") + 1]);
+        Assert.Equal("[::1]:15443", args[args.ToList().IndexOf("--via") + 1]);
+        Assert.DoesNotContain(args, arg => arg.Contains("via-secret-fixture", StringComparison.Ordinal));
+        Assert.DoesNotContain("via-secret-fixture", overrides.ToString(), StringComparison.Ordinal);
+
+        IReadOnlyList<string> defaults = DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", CapturePreferences.Default, OSPlatform.Linux, TunRunOverrides.Default);
+        Assert.DoesNotContain("--ipv6", defaults);
+        Assert.DoesNotContain("--cc", defaults);
+        Assert.DoesNotContain("--via", defaults);
+
+        var off = new TunRunOverrides { Ipv6 = TunIpv6Preference.Off, CongestionControl = false, ViaHost = "relay.example", ViaPort = 443 };
+        IReadOnlyList<string> offArgs = DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", CapturePreferences.Default, OSPlatform.Linux, off);
+        Assert.Equal("off", offArgs[offArgs.ToList().IndexOf("--ipv6") + 1]);
+        Assert.Equal("off", offArgs[offArgs.ToList().IndexOf("--cc") + 1]);
+        Assert.Equal("relay.example:443", offArgs[offArgs.ToList().IndexOf("--via") + 1]);
+        Assert.Contains("--via", args);
+    }
+
+    [Theory]
+    [InlineData("host-only")]
+    [InlineData("port-only")]
+    [InlineData("password-only")]
+    [InlineData("port-zero")]
+    [InlineData("bracket-host")]
+    public void BuildArguments_InvalidViaOverride_ThrowsBeforeLaunching(string kind)
+    {
+        TunRunOverrides overrides = kind switch
+        {
+            "host-only" => new TunRunOverrides { ViaHost = "relay.example" },
+            "port-only" => new TunRunOverrides { ViaPort = 443 },
+            "password-only" => new TunRunOverrides { ViaPassword = "secret" },
+            "port-zero" => new TunRunOverrides { ViaHost = "relay.example", ViaPort = 0 },
+            _ => new TunRunOverrides { ViaHost = "[::1]", ViaPort = 443 },
+        };
+        Assert.Throws<ArgumentException>(() => DesktopTunSessionService.BuildArguments(TestCli, "/tmp/profile.json", CapturePreferences.Default, OSPlatform.Linux, overrides));
+    }
+
+    [Fact]
     public async Task Start_NotElevated_FailsInformatively_WithoutLaunchingProcess()
     {
         var (service, host) = Create(isElevated: () => false);
@@ -1106,6 +1195,58 @@ public sealed class DesktopTunSessionServiceTests : IDisposable
         Assert.Equal(TimeSpan.FromSeconds(1), host.Process.LastGrace);
         await WaitUntilAsync(() => !Directory.Exists(Path.GetDirectoryName(start.ProfilePath)), "temporary profile cleanup");
         await service.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Start_WithRuntimeOverrides_SendsFlagsInArgumentsAndViaPasswordOnlyInChildEnvironment()
+    {
+        var (service, host) = Create();
+        try
+        {
+            var overrides = new TunRunOverrides
+            {
+                Ipv6 = TunIpv6Preference.Require,
+                CongestionControl = false,
+                ViaHost = "relay.example",
+                ViaPort = 15443,
+                ViaPassword = "via-secret-fixture",
+            };
+
+            ClientSessionSnapshot starting = await service.StartAsync(Profile, overrides);
+            Assert.Equal(ClientConnectionState.Connecting, starting.State);
+            Assert.NotNull(host.LastStart);
+            ClientEngineStartInfo start = host.LastStart!;
+
+            Assert.Equal("require", start.Arguments[start.Arguments.ToList().IndexOf("--ipv6") + 1]);
+            Assert.Equal("off", start.Arguments[start.Arguments.ToList().IndexOf("--cc") + 1]);
+            Assert.Equal("relay.example:15443", start.Arguments[start.Arguments.ToList().IndexOf("--via") + 1]);
+            Assert.DoesNotContain(start.Arguments, arg => arg.Contains("via-secret-fixture", StringComparison.Ordinal));
+            Assert.DoesNotContain("via-secret-fixture", start.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("test-secret-password", start.ToString(), StringComparison.Ordinal);
+            Assert.NotNull(start.EnvironmentVariables);
+            Assert.Equal("via-secret-fixture", start.EnvironmentVariables!["TSUBASA_VIA_PASSWORD"]);
+            Assert.Equal("test-secret-password", start.PasswordValue);
+            Assert.DoesNotContain("via-secret-fixture", File.ReadAllText(start.ProfilePath), StringComparison.Ordinal);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Start_WithInvalidViaOverride_RejectsWithoutLaunchingProcess()
+    {
+        var (service, host) = Create();
+        try
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => service.StartAsync(Profile, new TunRunOverrides { ViaHost = "relay.example" }));
+            Assert.Empty(host.Starts);
+        }
+        finally
+        {
+            await service.DisposeAsync();
+        }
     }
 
     [Fact]

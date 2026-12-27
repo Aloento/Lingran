@@ -46,6 +46,7 @@ internal sealed class FakeSession : IClientSessionService, ITunSessionStatusSour
     public int RestartCalls { get; private set; }
     public int ClearCalls { get; private set; }
     public ClientProfile? LastStartProfile { get; private set; }
+    public TunRunOverrides? LastStartOverrides { get; private set; }
     public Func<ClientProfile, CancellationToken, Task<ClientSessionSnapshot>>? OnStart;
     public Func<CancellationToken, Task<ClientSessionSnapshot>>? OnStop;
     public Func<ClientSessionSnapshot>? OnClear;
@@ -93,6 +94,12 @@ internal sealed class FakeSession : IClientSessionService, ITunSessionStatusSour
             connectedSince: DateTimeOffset.UnixEpoch.AddDays(2));
         Changed?.Invoke(this, EventArgs.Empty);
         return Task.FromResult(_snapshot);
+    }
+
+    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default)
+    {
+        LastStartOverrides = overrides;
+        return StartAsync(profile, ct);
     }
 
     public Task<ClientSessionSnapshot> StopAsync(CancellationToken ct = default)

@@ -50,6 +50,59 @@ public sealed class ProcessClientEngineHostTests
         }
     }
 
+    [Fact]
+    public async Task StartAsync_InjectsAdditionalChildOnlyEnvironment_AndDoesNotPrintItsValue()
+    {
+        string envVariable = UniqueEnvironmentVariable();
+        string? previousValue = Environment.GetEnvironmentVariable(envVariable);
+        const string inheritedValue = "parent-inherited-fixture-a18f";
+        const string viaValue = "child-only-via-fixture-b94e";
+        try
+        {
+            Environment.SetEnvironmentVariable(envVariable, inheritedValue);
+            ClientEngineStartInfo startInfo = MakeEchoStartInfo(envVariable, passwordValue: null) with
+            {
+                EnvironmentVariables = new Dictionary<string, string> { [envVariable] = viaValue },
+            };
+            Assert.DoesNotContain(viaValue, startInfo.ToString(), StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", startInfo.ToString(), StringComparison.Ordinal);
+
+            (string line, int exitCode) = await RunAsync(startInfo);
+
+            Assert.Equal(viaValue, line);
+            Assert.Equal(0, exitCode);
+            Assert.Equal(inheritedValue, Environment.GetEnvironmentVariable(envVariable));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envVariable, previousValue);
+        }
+    }
+
+    [Fact]
+    public async Task StartAsync_PasswordValue_SupersedesTheSameAdditionalEnvironmentVariable()
+    {
+        string envVariable = UniqueEnvironmentVariable();
+        string? previousValue = Environment.GetEnvironmentVariable(envVariable);
+        try
+        {
+            ClientEngineStartInfo startInfo = MakeEchoStartInfo(envVariable, "password-wins-c63a") with
+            {
+                EnvironmentVariables = new Dictionary<string, string> { [envVariable] = "extra-loses-d72b" },
+            };
+
+            (string line, int exitCode) = await RunAsync(startInfo);
+
+            Assert.Equal("password-wins-c63a", line);
+            Assert.Equal(0, exitCode);
+            Assert.Null(Environment.GetEnvironmentVariable(envVariable));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envVariable, previousValue);
+        }
+    }
+
     private static ClientEngineStartInfo MakeEchoStartInfo(string envVariable, string? passwordValue)
     {
         string fileName;

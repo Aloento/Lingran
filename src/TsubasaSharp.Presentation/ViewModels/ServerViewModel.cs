@@ -78,6 +78,20 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     private string _maxDeclaredPrefixesPerClient = string.Empty;
     private bool _enableIpv6;
     private bool _clientToClient;
+    private string _gatewayMode = "userspace";
+    private string _kernelInterfaceName = "tsubasa0";
+    private string _kernelRouteTable = "65000";
+    private string _kernelRulePriority = "100";
+    private string _kernelJournalPath = "/var/lib/tsubasa-sharp/kernel-gateway.journal.json";
+    private bool _kernelUdpFullCone;
+    private string _runCongestionControl = "inherit";
+    private string _runFirewall = "inherit";
+    private string _runTailRepair = "inherit";
+    private string _runGateway = "inherit";
+    private string _runMaxRate = string.Empty;
+    private string _runControl = string.Empty;
+    private string? _checkOutput;
+    private bool? _checkPassed;
     private string? _configPath;
     private bool _isDirty;
     private bool _bulkUpdating;
@@ -107,6 +121,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         ValidateCommand = new RelayCommand(() => ValidateDraft(), () => !_busy && CanEditConfig);
         StartCommand = new AsyncRelayCommand(StartAsync, () => CanStart);
         StopCommand = new AsyncRelayCommand(StopAsync, () => CanStop);
+        CheckReadinessCommand = new AsyncRelayCommand(CheckReadinessAsync, () => CanCheckReadiness);
         AddPeerCommand = new RelayCommand(AddPeer, () => !_busy && CanEditConfig);
         ClearLogsCommand = new RelayCommand(ClearLogDisplay, () => LogText.Length > 0);
         ConfirmDiscardCommand = new RelayCommand(ConfirmDiscard, () => _pendingDiscard is not null && !_busy);
@@ -158,6 +173,55 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     public string MaxDeclaredPrefixesPerClient { get => _maxDeclaredPrefixesPerClient; set => SetField(ref _maxDeclaredPrefixesPerClient, value); }
     public bool EnableIpv6 { get => _enableIpv6; set => SetField(ref _enableIpv6, value); }
     public bool ClientToClient { get => _clientToClient; set => SetField(ref _clientToClient, value); }
+    public string GatewayMode { get => _gatewayMode; set { if (SetField(ref _gatewayMode, value)) RaisePropertyChanged(nameof(EffectiveRunSummary)); } }
+    public IReadOnlyList<string> GatewayModeOptions { get; } = ["userspace", "kernel", "auto"];
+    public string KernelInterfaceName { get => _kernelInterfaceName; set => SetField(ref _kernelInterfaceName, value); }
+    public string KernelRouteTable { get => _kernelRouteTable; set => SetField(ref _kernelRouteTable, value); }
+    public string KernelRulePriority { get => _kernelRulePriority; set => SetField(ref _kernelRulePriority, value); }
+    public string KernelJournalPath { get => _kernelJournalPath; set => SetField(ref _kernelJournalPath, value); }
+    public bool KernelUdpFullCone { get => _kernelUdpFullCone; set => SetField(ref _kernelUdpFullCone, value); }
+
+    public IReadOnlyList<string> ToggleOverrideOptions { get; } = ["inherit", "on", "off"];
+    public IReadOnlyList<string> GatewayOverrideOptions { get; } = ["inherit", "userspace", "kernel", "auto"];
+    public string RunCongestionControl { get => _runCongestionControl; set => SetRunOverride(ref _runCongestionControl, value); }
+    public string RunFirewall { get => _runFirewall; set => SetRunOverride(ref _runFirewall, value); }
+    public string RunTailRepair { get => _runTailRepair; set => SetRunOverride(ref _runTailRepair, value); }
+    public string RunGateway { get => _runGateway; set => SetRunOverride(ref _runGateway, value); }
+    public string RunMaxRate { get => _runMaxRate; set => SetRunOverride(ref _runMaxRate, value); }
+    public string RunControl { get => _runControl; set => SetRunOverride(ref _runControl, value); }
+    public string EffectiveRunSummary
+    {
+        get
+        {
+            string inherited = _loc[LocKeys.ServerProcessOverrideInherit];
+            string on = _loc[LocKeys.ServerProcessOverrideOn];
+            string off = _loc[LocKeys.ServerProcessOverrideOff];
+            string Toggle(string value, bool inheritedValue)
+            {
+                if (value == "inherit") return inherited + " (" + (inheritedValue ? on : off) + ")";
+                return value == "on" ? on : off;
+            }
+            string cc = Toggle(RunCongestionControl, false);
+            string firewall = Toggle(RunFirewall, Firewall);
+            string tail = RunTailRepair == "inherit" ? inherited : Toggle(RunTailRepair, false);
+            string gateway = RunGateway == "inherit" ? inherited + " (" + GatewayMode + ")" : RunGateway;
+            string maxRate = string.IsNullOrWhiteSpace(RunMaxRate) ? inherited + " (" + (TuningEditor[nameof(TuningOptions.MaxRateBitsPerSecond)]?.Text ?? inherited) + ")" : RunMaxRate.Trim();
+            string control = string.IsNullOrWhiteSpace(RunControl) ? inherited : RunControl.Trim();
+            return _loc[LocKeys.ServerProcessOverrideCC] + ": " + cc + " · " + _loc[LocKeys.ServerProcessOverrideFirewall] + ": " + firewall
+                + " · " + _loc[LocKeys.ServerProcessOverrideTailRepair] + ": " + tail + " · " + _loc[LocKeys.ServerProcessOverrideGateway] + ": " + gateway
+                + " · " + _loc[LocKeys.ServerProcessOverrideMaxRate] + ": " + maxRate + " · " + _loc[LocKeys.ServerProcessOverrideControl] + ": " + control;
+        }
+    }
+
+    public string CheckOutput => _checkOutput ?? string.Empty;
+    public bool HasCheckOutput => !string.IsNullOrEmpty(_checkOutput);
+    public bool HasCheckResult => _checkPassed.HasValue;
+    public string CheckResultText => _checkPassed switch
+    {
+        true => _loc[LocKeys.ServerProcessCheckPassed],
+        false => _loc[LocKeys.ServerProcessCheckFailed],
+        _ => string.Empty,
+    };
 
     public string FeedbackText { get => _feedbackText; private set => SetProperty(ref _feedbackText, value); }
     public bool HasErrorFeedback { get => _hasErrorFeedback; private set => SetProperty(ref _hasErrorFeedback, value); }
@@ -182,6 +246,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     public bool CanEditConfig => !_busy && ProcessState is not (ServerProcessState.Starting or ServerProcessState.Running);
     public bool CanStart => !_busy && HasConfigPath && !IsDirty && ProcessState is not (ServerProcessState.Starting or ServerProcessState.Running);
     public bool CanStop => !_busy && ProcessState is ServerProcessState.Starting or ServerProcessState.Running;
+    public bool CanCheckReadiness => !_busy && HasConfigPath && !IsDirty && ProcessState is ServerProcessState.Stopped or ServerProcessState.Failed;
     public bool HasPendingDiscard => _pendingDiscard is not null;
     public string PendingDiscardTitle => _loc[LocKeys.ServerDiscardTitle];
     public string PendingDiscardBody => _loc[LocKeys.ServerDiscardBody];
@@ -190,6 +255,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     public RelayCommand ValidateCommand { get; }
     public AsyncRelayCommand StartCommand { get; }
     public AsyncRelayCommand StopCommand { get; }
+    public AsyncRelayCommand CheckReadinessCommand { get; }
     public RelayCommand AddPeerCommand { get; }
     public RelayCommand ClearLogsCommand { get; }
     public RelayCommand ConfirmDiscardCommand { get; }
@@ -209,6 +275,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
             RaisePropertyChanged(nameof(HasConfigPath));
             RaisePropertyChanged(nameof(ConfigPathDisplay));
             IsDirty = false;
+            ClearCheckResult();
             SetLocalFeedback(LocKeys.ServerConfigLoadSuccess, error: false);
             return true;
         }
@@ -271,6 +338,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         RaisePropertyChanged(nameof(HasConfigPath));
         RaisePropertyChanged(nameof(ConfigPathDisplay));
         IsDirty = true;
+        ClearCheckResult();
         SetLocalFeedback(LocKeys.ServerConfigNewDefaults, error: false);
         RefreshCommands();
     }
@@ -288,6 +356,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
             RaisePropertyChanged(nameof(HasConfigPath));
             RaisePropertyChanged(nameof(ConfigPathDisplay));
             IsDirty = false;
+            ClearCheckResult();
             ClearPendingDiscard();
             SetLocalFeedback(LocKeys.ServerConfigSaveSuccess, error: false);
             await Task.CompletedTask;
@@ -349,7 +418,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         SetFeedback(string.Empty, error: false);
         try
         {
-            await _service.StartAsync(_configPath).ConfigureAwait(true);
+            await _service.StartAsync(_configPath, BuildRunOverrides()).ConfigureAwait(true);
             ApplySnapshot(_service.Snapshot);
         }
         catch (Exception ex)
@@ -357,6 +426,33 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
             ApplySnapshot(_service.Snapshot);
             if (!HasErrorFeedback)
                 SetFeedback(ex.Message, error: true);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    /// <summary>Runs serve --check with the saved configuration and the current runtime-only overrides.</summary>
+    public async Task CheckReadinessAsync()
+    {
+        if (!CanCheckReadiness || _configPath is null)
+            return;
+        SetBusy(true);
+        try
+        {
+            ServerReadinessResult result = await _service.CheckReadinessAsync(_configPath, BuildRunOverrides()).ConfigureAwait(true);
+            _checkPassed = result.Passed;
+            _checkOutput = string.IsNullOrEmpty(result.Output) ? null : result.Output;
+            SetLocalFeedback(result.Passed ? LocKeys.ServerProcessCheckPassed : LocKeys.ServerProcessCheckFailed, error: !result.Passed);
+            RaiseCheckProperties();
+        }
+        catch (Exception ex)
+        {
+            _checkPassed = null;
+            _checkOutput = null;
+            RaiseCheckProperties();
+            SetFeedback(ex.Message, error: true);
         }
         finally
         {
@@ -436,6 +532,15 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
                 MaxDeclaredPrefixesPerClient = MaxDeclaredPrefixesPerClient,
                 EnableIpv6 = EnableIpv6,
                 ClientToClient = ClientToClient,
+                Mode = GatewayMode,
+                Kernel = new ServerGatewayKernelDraft
+                {
+                    InterfaceName = KernelInterfaceName,
+                    RouteTable = KernelRouteTable,
+                    RulePriority = KernelRulePriority,
+                    JournalPath = KernelJournalPath,
+                    UdpFullCone = KernelUdpFullCone,
+                },
             },
         };
     }
@@ -479,12 +584,20 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
             MaxDeclaredPrefixesPerClient = draft.Gateway.MaxDeclaredPrefixesPerClient;
             EnableIpv6 = draft.Gateway.EnableIpv6;
             ClientToClient = draft.Gateway.ClientToClient;
+            GatewayMode = draft.Gateway.Mode;
+            ServerGatewayKernelDraft kernel = draft.Gateway.Kernel ?? new ServerGatewayKernelDraft();
+            KernelInterfaceName = kernel.InterfaceName;
+            KernelRouteTable = kernel.RouteTable;
+            KernelRulePriority = kernel.RulePriority;
+            KernelJournalPath = kernel.JournalPath;
+            KernelUdpFullCone = kernel.UdpFullCone;
         }
         finally
         {
             _bulkUpdating = false;
         }
         RaisePropertyChanged(nameof(CanEditSharedPassword));
+        RaisePropertyChanged(nameof(EffectiveRunSummary));
     }
 
     private void OnServiceChanged(object? sender, EventArgs e) => ApplySnapshot(_service.Snapshot);
@@ -526,13 +639,73 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
 
     private void MarkPeerDirty() => MarkDirty();
 
-    private void OnTuningEditorChanged(object? sender, EventArgs e) => MarkDirty();
+    private void OnTuningEditorChanged(object? sender, EventArgs e)
+    {
+        MarkDirty();
+        RaisePropertyChanged(nameof(EffectiveRunSummary));
+    }
+
+    private ServerRunOverrides BuildRunOverrides()
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(_configPath);
+        return new ServerRunOverrides
+        {
+            CongestionControl = ParseToggle(RunCongestionControl),
+            Firewall = ParseToggle(RunFirewall),
+            TailRepair = ParseToggle(RunTailRepair),
+            GatewayMode = RunGateway switch
+            {
+                "inherit" => ServerGatewayModeOverride.Inherit,
+                "userspace" => ServerGatewayModeOverride.Userspace,
+                "kernel" => ServerGatewayModeOverride.Kernel,
+                "auto" => ServerGatewayModeOverride.Auto,
+                _ => throw new ArgumentException("The gateway run override is not valid."),
+            },
+            MaxRate = string.IsNullOrWhiteSpace(RunMaxRate) ? null : RunMaxRate.Trim(),
+            ControlAddress = string.IsNullOrWhiteSpace(RunControl) ? null : RunControl.Trim(),
+        };
+    }
+
+    private static bool? ParseToggle(string value) => value switch
+    {
+        "inherit" => null,
+        "on" => true,
+        "off" => false,
+        _ => throw new ArgumentException("A runtime toggle override is not valid."),
+    };
+
+    private void SetRunOverride(ref string field, string value, [CallerMemberName] string? propertyName = null)
+    {
+        if (!SetProperty(ref field, value ?? "inherit", propertyName))
+            return;
+        ClearCheckResult();
+        RaisePropertyChanged(nameof(EffectiveRunSummary));
+        RefreshCommands();
+    }
+
+    private void ClearCheckResult()
+    {
+        if (_checkPassed is null && _checkOutput is null)
+            return;
+        _checkPassed = null;
+        _checkOutput = null;
+        RaiseCheckProperties();
+    }
+
+    private void RaiseCheckProperties()
+    {
+        RaisePropertyChanged(nameof(CheckOutput));
+        RaisePropertyChanged(nameof(HasCheckOutput));
+        RaisePropertyChanged(nameof(HasCheckResult));
+        RaisePropertyChanged(nameof(CheckResultText));
+    }
 
     private void MarkDirty()
     {
         if (_bulkUpdating)
             return;
         IsDirty = true;
+        ClearCheckResult();
         RaisePropertyChanged(nameof(SuggestedConfigFileName));
         RefreshCommands();
     }
@@ -544,6 +717,8 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         if (!_bulkUpdating)
         {
             IsDirty = true;
+            ClearCheckResult();
+            RaisePropertyChanged(nameof(EffectiveRunSummary));
             if (propertyName == nameof(Name))
                 RaisePropertyChanged(nameof(SuggestedConfigFileName));
         }
@@ -555,6 +730,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         _busy = value;
         RaisePropertyChanged(nameof(IsBusy));
         RaisePropertyChanged(nameof(CanEditConfig));
+        RaisePropertyChanged(nameof(CanCheckReadiness));
         RefreshCommands();
     }
 
@@ -587,6 +763,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         AddPeerCommand?.NotifyCanExecuteChanged();
         StartCommand?.NotifyCanExecuteChanged();
         StopCommand?.NotifyCanExecuteChanged();
+        CheckReadinessCommand?.NotifyCanExecuteChanged();
     }
 
     private void RaiseProcessProperties()
@@ -595,6 +772,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         RaisePropertyChanged(nameof(CanEditConfig));
         RaisePropertyChanged(nameof(IsRunning));
         RaisePropertyChanged(nameof(IsStopped));
+        RaisePropertyChanged(nameof(CanCheckReadiness));
         RefreshCommands();
     }
 

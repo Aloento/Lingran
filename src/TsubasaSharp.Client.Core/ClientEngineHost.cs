@@ -21,6 +21,14 @@ public sealed record ClientEngineStartInfo(
     /// </summary>
     public string? PasswordValue { get; init; }
 
+    /// <summary>
+    /// Additional child-only environment variables for this launch, such as a relay credential.
+    /// Values are inherited by the child process only, are never written to disk, and are redacted
+    /// by <see cref="ToString"/>. A value for <see cref="PasswordEnvironmentVariable"/> is superseded
+    /// by <see cref="PasswordValue"/> when that property is non-null.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? EnvironmentVariables { get; init; }
+
     // Replaces the compiler-generated member so record printing can never reveal PasswordValue.
     // The remaining launch metadata keeps its generated-style formatting.
     private bool PrintMembers(StringBuilder builder)
@@ -30,6 +38,7 @@ public sealed record ClientEngineStartInfo(
         builder.Append(", ProfilePath = ").Append(ProfilePath);
         builder.Append(", PasswordEnvironmentVariable = ").Append(PasswordEnvironmentVariable);
         builder.Append(", PasswordValue = ").Append(PasswordValue is null ? "<null>" : "[REDACTED]");
+        builder.Append(", EnvironmentVariables = ").Append(EnvironmentVariables is null ? "<null>" : "[REDACTED]");
         return true;
     }
 }

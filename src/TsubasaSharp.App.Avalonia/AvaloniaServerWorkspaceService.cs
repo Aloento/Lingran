@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.Json;
 using TsubasaSharp.Cli;
 using TsubasaSharp.Client.Core;
+using TsubasaSharp.KernelGateway;
 using TsubasaSharp.Presentation;
 using TsubasaSharp.Share;
 
@@ -97,9 +98,13 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
         FromDraft(draft).Save(path, overwrite);
     }
 
-    public async Task StartAsync(string configPath, CancellationToken cancellationToken = default)
+    public Task StartAsync(string configPath, CancellationToken cancellationToken = default) =>
+        StartAsync(configPath, ServerRunOverrides.Default, cancellationToken);
+
+    public async Task StartAsync(string configPath, ServerRunOverrides overrides, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(configPath);
+        ArgumentNullException.ThrowIfNull(overrides);
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -145,6 +150,7 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
             arguments.Add(Path.GetFullPath(configPath));
             arguments.Add("--state-file");
             arguments.Add(_stateFilePath);
+            AppendRunOverrides(arguments, overrides);
             process = await _host.StartAsync(new ClientEngineStartInfo(
                 cli.FileName,
                 arguments,
@@ -188,6 +194,85 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
                 _monitorTask = monitor;
         }
         await ready.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>Runs the non-mutating serve --check preflight with the same runtime flags as Start.</summary>
+    public async Task<ServerReadinessResult> CheckReadinessAsync(string configPath, ServerRunOverrides overrides, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(configPath);
+        ArgumentNullException.ThrowIfNull(overrides);
+        lock (_gate)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+        ClientCliExecutable cli = ClientCliLocator.Locate(new ClientCliSearchContext
+        {
+            ExplicitCliPath = _cliOverride,
+            EnvironmentCliPath = Environment.GetEnvironmentVariable(ClientCliLocator.EnvironmentVariable),
+            BaseDirectory = AppContext.BaseDirectory,
+        });
+        string fullPath = Path.GetFullPath(configPath);
+        var arguments = new List<string>(cli.LeadingArguments.Count + 16);
+        arguments.AddRange(cli.LeadingArguments);
+        arguments.Add("serve");
+        arguments.Add("--config");
+        arguments.Add(fullPath);
+        AppendRunOverrides(arguments, overrides);
+        arguments.Add("--check");
+
+        IClientEngineProcess process = await _host.StartAsync(new ClientEngineStartInfo(
+            cli.FileName, arguments, fullPath, "TSUBASA_SERVER_WORKSPACE_UNUSED"), cancellationToken).ConfigureAwait(false);
+        var lines = new List<string>();
+        using var timeout = new CancellationTokenSource(ReadyTimeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        Task stdout = CollectOutputAsync(process.ReadStandardOutputLinesAsync(linked.Token), lines, linked.Token);
+        Task stderr = CollectOutputAsync(process.ReadStandardErrorLinesAsync(linked.Token), lines, linked.Token);
+        try
+        {
+            int exitCode = await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
+            await Task.WhenAny(Task.WhenAll(stdout, stderr), Task.Delay(1000)).ConfigureAwait(false);
+            string output;
+            lock (lines)
+                output = string.Join(Environment.NewLine, lines);
+            return new ServerReadinessResult(exitCode == 0, exitCode, output);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The readiness check did not finish before the timeout.");
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                try
+                {
+                    await process.StopAsync(TimeSpan.FromSeconds(1), CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                }
+            }
+            await process.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static async Task CollectOutputAsync(IAsyncEnumerable<string> source, List<string> lines, CancellationToken token)
+    {
+        try
+        {
+            await foreach (string line in source.WithCancellation(token).ConfigureAwait(false))
+            {
+                string text = line.Length > MaxLogLineLength ? line[..MaxLogLineLength] : line;
+                lock (lines)
+                    if (lines.Count < 256)
+                        lines.Add(text);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
@@ -503,6 +588,15 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
             MaxDeclaredPrefixesPerClient = config.Gateway.MaxDeclaredPrefixesPerClient.ToString(CultureInfo.InvariantCulture),
             EnableIpv6 = config.Gateway.EnableIpv6,
             ClientToClient = config.Gateway.ClientToClient,
+            Mode = KernelGatewayModes.Format(config.Gateway.GatewayMode),
+            Kernel = new ServerGatewayKernelDraft
+            {
+                InterfaceName = config.Gateway.Kernel.InterfaceName,
+                RouteTable = config.Gateway.Kernel.RouteTable.ToString(CultureInfo.InvariantCulture),
+                RulePriority = config.Gateway.Kernel.RulePriority.ToString(CultureInfo.InvariantCulture),
+                JournalPath = config.Gateway.Kernel.JournalPath,
+                UdpFullCone = config.Gateway.Kernel.UdpFullCone,
+            },
         },
     };
 
@@ -525,6 +619,18 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
 
         int listenPort = ParseInt(draft.ListenPort, "listen.port");
         int listenPortEnd = ParseInt(draft.ListenPortEnd, "listen.portEnd");
+        if (!KernelGatewayModes.TryParse(draft.Gateway.Mode, out KernelGatewayMode gatewayMode))
+            throw new ArgumentException("gateway.mode must be userspace, kernel or auto.", nameof(draft));
+        ServerGatewayKernelDraft kernelDraft = draft.Gateway.Kernel ?? new ServerGatewayKernelDraft();
+        var kernel = new KernelGatewaySettings
+        {
+            InterfaceName = kernelDraft.InterfaceName?.Trim() ?? string.Empty,
+            RouteTable = ParseInt(kernelDraft.RouteTable, "gateway.kernel.routeTable"),
+            RulePriority = ParseInt(kernelDraft.RulePriority, "gateway.kernel.rulePriority"),
+            JournalPath = kernelDraft.JournalPath?.Trim() ?? string.Empty,
+            UdpFullCone = kernelDraft.UdpFullCone,
+        };
+        kernel.Validate();
         var gateway = new ServerGatewayConfigFile
         {
             AllowedNetworks = draft.Gateway.AllowedNetworks?.ToArray() ?? [],
@@ -536,6 +642,8 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
             MaxDeclaredPrefixesPerClient = ParseInt(draft.Gateway.MaxDeclaredPrefixesPerClient, "gateway.maxDeclaredPrefixesPerClient"),
             EnableIpv6 = draft.Gateway.EnableIpv6,
             ClientToClient = draft.Gateway.ClientToClient,
+            GatewayMode = gatewayMode,
+            Kernel = kernel,
         };
         ServerPeerConfigFile[] peers = draft.Peers.Select(peer =>
         {
@@ -572,6 +680,41 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
         if (int.TryParse(value?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int parsed))
             return parsed;
         throw new ArgumentException($"{field} must be an integer in the supported range.", nameof(value));
+    }
+
+    private static void AppendRunOverrides(List<string> arguments, ServerRunOverrides overrides)
+    {
+        if (overrides.CongestionControl is bool cc)
+        {
+            arguments.Add("--cc"); arguments.Add(cc ? "on" : "off");
+        }
+        if (overrides.Firewall is bool firewall)
+        {
+            arguments.Add("--firewall"); arguments.Add(firewall ? "on" : "off");
+        }
+        if (overrides.TailRepair is bool tailRepair)
+        {
+            arguments.Add("--tail-repair"); arguments.Add(tailRepair ? "on" : "off");
+        }
+        if (overrides.GatewayMode != ServerGatewayModeOverride.Inherit)
+        {
+            arguments.Add("--gateway");
+            arguments.Add(overrides.GatewayMode switch
+            {
+                ServerGatewayModeOverride.Userspace => "userspace",
+                ServerGatewayModeOverride.Kernel => "kernel",
+                ServerGatewayModeOverride.Auto => "auto",
+                _ => throw new ArgumentOutOfRangeException(nameof(overrides)),
+            });
+        }
+        if (!string.IsNullOrWhiteSpace(overrides.MaxRate))
+        {
+            arguments.Add("--max-rate"); arguments.Add(overrides.MaxRate.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(overrides.ControlAddress))
+        {
+            arguments.Add("--control"); arguments.Add(overrides.ControlAddress.Trim());
+        }
     }
 
     private static string FormatListenHost(IPAddress address) =>

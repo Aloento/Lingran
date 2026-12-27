@@ -92,14 +92,19 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         }
     }
 
-    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, CancellationToken ct = default)
+    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, CancellationToken ct = default) =>
+        StartAsync(profile, TunRunOverrides.Default, ct);
+
+    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(overrides);
         profile.Validate();
-        return StartGuardedAsync(profile, ct);
+        overrides.Validate();
+        return StartGuardedAsync(profile, overrides, ct);
     }
 
-    private async Task<ClientSessionSnapshot> StartGuardedAsync(ClientProfile profile, CancellationToken ct)
+    private async Task<ClientSessionSnapshot> StartGuardedAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         await _gate.WaitAsync(ct).ConfigureAwait(false);
@@ -194,17 +199,23 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
                         generation: 0);
                 }
 
-                IReadOnlyList<string> arguments = BuildArguments(executable, profilePath, preferences);
+                IReadOnlyList<string> arguments = BuildArguments(executable, profilePath, preferences, overrides: overrides);
                 var startInfo = new ClientEngineStartInfo(
                     executable.FileName, arguments, profilePath, profile.PasswordEnvironmentVariable)
                 {
                     PasswordValue = password,
+                    EnvironmentVariables = string.IsNullOrEmpty(overrides.ViaPassword)
+                        ? null
+                        : new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["TSUBASA_VIA_PASSWORD"] = overrides.ViaPassword,
+                        },
                 };
                 IClientEngineHost host = _options.EngineHost ?? _options.SessionOptions.EngineHost;
                 process = await host.StartAsync(startInfo, ct).ConfigureAwait(false)
                     ?? throw new InvalidOperationException("The engine host did not return a process.");
 
-                var run = new EngineRun(generation, process, directory, profilePath, password, profile);
+                var run = new EngineRun(generation, process, directory, profilePath, password, profile, overrides.ViaPassword);
                 directory = null;
                 lock (_stateLock) _run = run;
                 run.OutputPump = Task.Run(() => PumpOutputAsync(run), CancellationToken.None);
@@ -247,8 +258,8 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
 
     /// <summary>
     /// Builds the literal <c>tun --control</c> argument list shared by the GUI launch path. The command is
-    /// always the latest raw-IP Layer 3 VPN: only interface options the command accepts are forwarded and
-    /// IPv6 stays on its automatic probe/leak-block path. <paramref name="platform"/> defaults to the current
+    /// always the latest raw-IP Layer 3 VPN: only supported interface and runtime options are forwarded.
+    /// IPv6 uses its automatic probe/leak-block path unless <paramref name="overrides"/> selects off or require. <paramref name="platform"/> defaults to the current
     /// desktop OS. The command always creates and removes its own adapter on Windows, so no adapter-creation
     /// switch exists; the CLI resolves the bundled wintun.dll next to itself unless a path is configured.
     /// </summary>
@@ -256,13 +267,16 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         ClientCliExecutable executable,
         string profilePath,
         CapturePreferences preferences,
-        OSPlatform? platform = null)
+        OSPlatform? platform = null,
+        TunRunOverrides? overrides = null)
     {
         ArgumentNullException.ThrowIfNull(executable);
         ArgumentException.ThrowIfNullOrWhiteSpace(profilePath);
         ArgumentNullException.ThrowIfNull(preferences);
         OSPlatform targetPlatform = platform ?? CapturePreferences.CurrentPlatform;
         CapturePreferences normalized = preferences.NormalizeForPlatform(targetPlatform);
+        TunRunOverrides runOptions = overrides ?? TunRunOverrides.Default;
+        runOptions.Validate();
         var arguments = new List<string>(executable.LeadingArguments.Count + 40);
         arguments.AddRange(executable.LeadingArguments);
         arguments.Add("tun");
@@ -271,8 +285,8 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         arguments.Add("--control");
         // ProcessClientEngineHost closes stdin to ask the child to stop before it escalates to a kill.
         arguments.Add("--stop-on-stdin-eof");
-        // TUN is always the single raw-IP Layer 3 VPN. IPv6 is probed automatically, so no --ipv6 flag is
-        // sent (the CLI never sees an explicit off or require). DNS and routing policy are applied by the
+        // TUN is always the single raw-IP Layer 3 VPN. Without a runtime override IPv6 stays on automatic
+        // probe/leak-block behavior and no --ipv6 flag is sent. DNS and routing policy are applied by the
         // host itself; no capture DNS, routing or adapter-creation options exist in the current CLI.
         if (normalized.Mtu != TunOptionValidation.DefaultMtu)
         {
@@ -295,6 +309,21 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         {
             arguments.Add("--wintun-dll");
             arguments.Add(normalized.WintunDllPath);
+        }
+        if (runOptions.Ipv6 != TunIpv6Preference.Auto)
+        {
+            arguments.Add("--ipv6");
+            arguments.Add(runOptions.Ipv6 == TunIpv6Preference.Off ? "off" : "require");
+        }
+        if (runOptions.CongestionControl is bool congestionControl)
+        {
+            arguments.Add("--cc");
+            arguments.Add(congestionControl ? "on" : "off");
+        }
+        if (runOptions.FormatViaEndpoint() is { } via)
+        {
+            arguments.Add("--via");
+            arguments.Add(via);
         }
         return arguments.AsReadOnly();
     }
@@ -375,10 +404,14 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
     }
 
     public async Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, CancellationToken ct = default)
+        => await RestartAsync(profile, TunRunOverrides.Default, ct).ConfigureAwait(false);
+
+    public async Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(overrides);
         await StopAsync(ct).ConfigureAwait(false);
-        return await StartAsync(profile, ct).ConfigureAwait(false);
+        return await StartAsync(profile, overrides, ct).ConfigureAwait(false);
     }
 
     public ClientSessionSnapshot ClearLogs()
@@ -590,7 +623,7 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         {
             await foreach (string raw in run.Process.ReadStandardErrorLinesAsync(run.SessionCts.Token).WithCancellation(run.SessionCts.Token).ConfigureAwait(false))
             {
-                string line = Redact(raw, run.Password);
+                string line = Redact(Redact(raw, run.Password), run.ViaPassword ?? string.Empty);
                 if (line.Length == 0) continue;
                 run.LastErrorLine = line.Length > 400 ? line[..400] : line;
                 AddLog(ClientSessionLogLevel.Warning, "tun: " + line);
@@ -886,13 +919,14 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
 
     private sealed class EngineRun
     {
-        public EngineRun(long generation, IClientEngineProcess process, string directory, string profilePath, string password, ClientProfile profile)
+        public EngineRun(long generation, IClientEngineProcess process, string directory, string profilePath, string password, ClientProfile profile, string? viaPassword)
         {
             Generation = generation;
             Process = process;
             Directory = directory;
             ProfilePath = profilePath;
             Password = password;
+            ViaPassword = viaPassword;
             Profile = profile;
         }
 
@@ -901,6 +935,7 @@ public sealed class DesktopTunSessionService : IClientSessionService, ITunSessio
         public string Directory { get; }
         public string ProfilePath { get; }
         public string Password { get; }
+        public string? ViaPassword { get; }
         public ClientProfile Profile { get; }
         public CancellationTokenSource SessionCts { get; } = new();
         public Task OutputPump { get; set; } = Task.CompletedTask;

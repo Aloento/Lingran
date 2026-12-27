@@ -103,6 +103,55 @@
                     </StackPanel>
                 </Border>
 
+                <Border Classes="card">
+                    <StackPanel Spacing="10">
+                        <TextBlock Classes="section" Text="{ui:Loc Server.Process.RunTitle}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.RunHint}" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="14" RowSpacing="10" IsEnabled="{Binding !IsBusy}">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.OverrideCC}" />
+                                <ComboBox ItemsSource="{Binding ToggleOverrideOptions}" SelectedItem="{Binding RunCongestionControl, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Process.OverrideCC}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.OverrideGateway}" />
+                                <ComboBox ItemsSource="{Binding GatewayOverrideOptions}" SelectedItem="{Binding RunGateway, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Process.OverrideGateway}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.OverrideFirewall}" />
+                                <ComboBox ItemsSource="{Binding ToggleOverrideOptions}" SelectedItem="{Binding RunFirewall, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Process.OverrideFirewall}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.OverrideTailRepair}" />
+                                <ComboBox ItemsSource="{Binding ToggleOverrideOptions}" SelectedItem="{Binding RunTailRepair, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Process.OverrideTailRepair}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="2" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.OverrideMaxRate}" />
+                                <TextBox Text="{Binding RunMaxRate, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Process.OverrideMaxRate}" />
+                                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.OverrideMaxRateHint}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="2" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Server.Process.OverrideControl}" />
+                                <TextBox Text="{Binding RunControl, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Process.OverrideControl}" />
+                                <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.OverrideControlHint}" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Classes="label" Text="{ui:Loc Server.Process.EffectiveSummary}" />
+                        <Border Classes="notice">
+                            <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding EffectiveRunSummary}" />
+                        </Border>
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.CliOnlyHint}" />
+                        <Separator Margin="0,4" />
+                        <TextBlock Classes="section" Text="{ui:Loc Server.Process.CheckTitle}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Process.CheckHint}" />
+                        <Button Classes="primary" HorizontalAlignment="Left" Content="{ui:Loc Server.Process.CheckButton}" Command="{Binding CheckReadinessCommand}" AutomationProperties.Name="{ui:Loc Server.Process.CheckButton}" />
+                        <TextBlock Classes="body" TextWrapping="Wrap" Text="{Binding CheckResultText}" IsVisible="{Binding HasCheckResult}" />
+                        <StackPanel Spacing="4" IsVisible="{Binding HasCheckOutput}">
+                            <TextBlock Classes="label" Text="{ui:Loc Server.Process.CheckOutputTitle}" />
+                            <TextBox Text="{Binding CheckOutput, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="80" MaxHeight="280" Classes="mono" AutomationProperties.Name="{ui:Loc Server.Process.CheckOutputTitle}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
                 <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
                     <StackPanel Spacing="12">
                         <TextBlock Classes="section" Text="{ui:Loc Server.General.Title}" />
@@ -239,6 +288,35 @@
                                 <CheckBox Content="{ui:Loc Server.Gateway.ClientToClient}" IsChecked="{Binding ClientToClient, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.ClientToClient}" />
                             </StackPanel>
                         </Grid>
+                        <Separator Margin="0,4" />
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.Mode}" />
+                            <ComboBox ItemsSource="{Binding GatewayModeOptions}" SelectedItem="{Binding GatewayMode, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.Mode}" />
+                            <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Gateway.ModeHint}" />
+                        </StackPanel>
+                        <StackPanel Spacing="8">
+                            <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.Kernel.Title}" />
+                            <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Gateway.Kernel.Hint}" />
+                            <Grid ColumnDefinitions="*,*" ColumnSpacing="14" RowSpacing="10">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.Kernel.InterfaceName}" />
+                                    <TextBox Text="{Binding KernelInterfaceName, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.Kernel.InterfaceName}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Spacing="4">
+                                    <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.Kernel.JournalPath}" />
+                                    <TextBox Text="{Binding KernelJournalPath, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.Kernel.JournalPath}" />
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" Spacing="4">
+                                    <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.Kernel.RouteTable}" />
+                                    <TextBox Text="{Binding KernelRouteTable, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.Kernel.RouteTable}" />
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                                    <TextBlock Classes="label" Text="{ui:Loc Server.Gateway.Kernel.RulePriority}" />
+                                    <TextBox Text="{Binding KernelRulePriority, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.Kernel.RulePriority}" />
+                                </StackPanel>
+                                <CheckBox Grid.Row="2" Grid.ColumnSpan="2" Content="{ui:Loc Server.Gateway.Kernel.UdpFullCone}" IsChecked="{Binding KernelUdpFullCone, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Gateway.Kernel.UdpFullCone}" />
+                            </Grid>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
             </StackPanel>
@@ -289,6 +367,41 @@
                         <TextBlock Classes="section" Text="{ui:Loc Dashboard.ActionErrorTitle}" />
                         <TextBlock Classes="body" Foreground="{DynamicResource TextBrush}" Text="{Binding ActionErrorText}" />
                         <TextBlock Classes="caption" Foreground="{DynamicResource TextBrush}" Text="{Binding ActionErrorDetail}" IsVisible="{Binding HasActionErrorDetail}" />
+                    </StackPanel>
+                </Border>
+
+                <Border Classes="card" IsVisible="{Binding ShowTunOverrides}">
+                    <StackPanel Spacing="10" IsEnabled="{Binding !IsBusy}">
+                        <TextBlock Classes="section" Text="{ui:Loc Dashboard.TunRun.Title}" />
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Dashboard.TunRun.Hint}" />
+                        <Grid ColumnDefinitions="*,*" ColumnSpacing="14" RowSpacing="10">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Dashboard.TunRun.Ipv6}" />
+                                <ComboBox ItemsSource="{Binding TunIpv6Options}" SelectedItem="{Binding TunIpv6, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Dashboard.TunRun.Ipv6}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Dashboard.TunRun.Cc}" />
+                                <ComboBox ItemsSource="{Binding TunToggleOptions}" SelectedItem="{Binding TunCongestionControl, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Dashboard.TunRun.Cc}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Dashboard.TunRun.ViaHost}" />
+                                <TextBox Text="{Binding TunViaHost, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Dashboard.TunRun.ViaHost}" />
+                            </StackPanel>
+                            <StackPanel Grid.Row="1" Grid.Column="1" Spacing="4">
+                                <TextBlock Classes="label" Text="{ui:Loc Dashboard.TunRun.ViaPort}" />
+                                <TextBox Text="{Binding TunViaPort, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Dashboard.TunRun.ViaPort}" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Dashboard.TunRun.Ipv6Hint}" />
+                        <StackPanel Spacing="4">
+                            <TextBlock Classes="label" Text="{ui:Loc Dashboard.TunRun.ViaPassword}" />
+                            <TextBox Text="{Binding TunViaPassword, Mode=TwoWay}" PasswordChar="●" AutomationProperties.Name="{ui:Loc Dashboard.TunRun.ViaPassword}" />
+                        </StackPanel>
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Dashboard.TunRun.ViaHint}" />
+                        <TextBlock Classes="label" Text="{ui:Loc Dashboard.TunRun.Effective}" />
+                        <Border Classes="notice">
+                            <TextBlock Classes="body" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding TunRunEffectiveSummary}" />
+                        </Border>
                     </StackPanel>
                 </Border>
 

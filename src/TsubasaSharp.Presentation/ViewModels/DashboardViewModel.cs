@@ -1,3 +1,4 @@
+using System.Globalization;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Presentation.Localization;
 using TsubasaSharp.Share;
@@ -28,6 +29,11 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
     private readonly ProfilePasswordStore? _passwords;
     private bool _passwordPromptOpen;
     private string _passwordInput = string.Empty;
+    private string _tunIpv6 = "auto";
+    private string _tunCongestionControl = "inherit";
+    private string _tunViaHost = string.Empty;
+    private string _tunViaPort = string.Empty;
+    private string _tunViaPassword = string.Empty;
     private bool _pendingStartAfterPassword;
     private string? _passwordPromptMessageKey;
     private string? _passwordPromptErrorKey;
@@ -250,6 +256,32 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _passwordInput, value ?? string.Empty);
     }
 
+    public IReadOnlyList<string> TunIpv6Options { get; } = ["auto", "off", "require"];
+    public IReadOnlyList<string> TunToggleOptions { get; } = ["inherit", "on", "off"];
+    /// <summary>Desktop capture router currently has TUN selected; runtime overrides are irrelevant to proxy capture.</summary>
+    public bool ShowTunOverrides => _session is ICaptureModeSessionControl { IsTunSupported: true } control
+        && control.Preferences.Mode == ClientCaptureMode.Tun;
+    public string TunIpv6 { get => _tunIpv6; set => SetTunField(ref _tunIpv6, value); }
+    public string TunCongestionControl { get => _tunCongestionControl; set => SetTunField(ref _tunCongestionControl, value); }
+    public string TunViaHost { get => _tunViaHost; set => SetTunField(ref _tunViaHost, value); }
+    public string TunViaPort { get => _tunViaPort; set => SetTunField(ref _tunViaPort, value); }
+    public string TunViaPassword { get => _tunViaPassword; set => SetTunField(ref _tunViaPassword, value); }
+    public string TunRunEffectiveSummary
+    {
+        get
+        {
+            string inherited = _loc[LocKeys.ServerProcessOverrideInherit];
+            string on = _loc[LocKeys.ServerProcessOverrideOn];
+            string off = _loc[LocKeys.ServerProcessOverrideOff];
+            string cc = TunCongestionControl == "inherit" ? inherited + " (" + off + ")" : TunCongestionControl == "on" ? on : off;
+            string via = string.IsNullOrWhiteSpace(TunViaHost) && string.IsNullOrWhiteSpace(TunViaPort)
+                ? "—"
+                : TunViaHost.Trim() + ":" + TunViaPort.Trim();
+            return _loc[LocKeys.DashboardTunRunIpv6] + ": " + TunIpv6 + " · " + _loc[LocKeys.DashboardTunRunCc] + ": " + cc
+                + " · " + _loc[LocKeys.DashboardTunRunViaHost] + ": " + via;
+        }
+    }
+
     private bool CanStart() => !IsBusy && _profiles.ActiveProfile is not null
         && Lifecycle is ClientLifecycleState.Stopped or ClientLifecycleState.Error;
 
@@ -278,10 +310,23 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
             return;
         }
 
-        SetStarting(true);
+        TunRunOverrides overrides;
         try
         {
-            ClientSessionSnapshot result = await _session.StartAsync(profile).ConfigureAwait(true);
+            overrides = ShowTunOverrides ? BuildTunRunOverrides() : TunRunOverrides.Default;
+        }
+        catch (ArgumentException ex)
+        {
+            SetActionError(LocKeys.DashboardErrorStartGeneric, ex.Message);
+            return;
+        }
+
+        SetStarting(true);
+        bool startAttempted = false;
+        try
+        {
+            startAttempted = true;
+            ClientSessionSnapshot result = await _session.StartAsync(profile, overrides).ConfigureAwait(true);
             ApplySnapshot(result);
             if (result.Lifecycle == ClientLifecycleState.Error)
                 SetActionError(LocKeys.DashboardErrorStartGeneric, result.ErrorMessage);
@@ -314,6 +359,8 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            if (startAttempted)
+                TunViaPassword = string.Empty;
             SetStarting(false);
         }
     }
@@ -525,6 +572,47 @@ public sealed class DashboardViewModel : ObservableObject, IDisposable
         RaisePropertyChanged(nameof(ActionErrorText));
         RaisePropertyChanged(nameof(ActionErrorDetail));
         RaisePropertyChanged(nameof(HasActionErrorDetail));
+    }
+
+    private TunRunOverrides BuildTunRunOverrides()
+    {
+        int? port = null;
+        if (!string.IsNullOrWhiteSpace(TunViaPort))
+        {
+            if (!int.TryParse(TunViaPort.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int parsed))
+                throw new ArgumentException("The Via port must be a whole number between 1 and 65535.");
+            port = parsed;
+        }
+        var overrides = new TunRunOverrides
+        {
+            Ipv6 = TunIpv6 switch
+            {
+                "auto" => TunIpv6Preference.Auto,
+                "off" => TunIpv6Preference.Off,
+                "require" => TunIpv6Preference.Require,
+                _ => throw new ArgumentException("The TUN IPv6 preference is not valid."),
+            },
+            CongestionControl = TunCongestionControl switch
+            {
+                "inherit" => null,
+                "on" => true,
+                "off" => false,
+                _ => throw new ArgumentException("The congestion-control preference is not valid."),
+            },
+            ViaHost = string.IsNullOrWhiteSpace(TunViaHost) ? null : TunViaHost.Trim(),
+            ViaPort = port,
+            ViaPassword = string.IsNullOrEmpty(TunViaPassword) ? null : TunViaPassword,
+        };
+        overrides.Validate();
+        return overrides;
+    }
+
+    private bool SetTunField(ref string field, string? value, [System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
+    {
+        if (!SetProperty(ref field, value ?? string.Empty, propertyName))
+            return false;
+        RaisePropertyChanged(nameof(TunRunEffectiveSummary));
+        return true;
     }
 
     private void ClearActionError()

@@ -1385,4 +1385,125 @@ public static class LocKeys
     /// <summary><c>NodesErrorReconnectHealthCheckIntervalMs</c></summary>
     public const string NodesErrorReconnectHealthCheckIntervalMs = "Nodes.Error.ReconnectHealthCheckIntervalMs";
 
+    /// <summary><c>Server.Gateway.Mode</c></summary>
+    public const string ServerGatewayMode = "Server.Gateway.Mode";
+
+    /// <summary><c>Server.Gateway.ModeHint</c></summary>
+    public const string ServerGatewayModeHint = "Server.Gateway.ModeHint";
+
+    /// <summary><c>Server.Gateway.Kernel.Title</c></summary>
+    public const string ServerGatewayKernelTitle = "Server.Gateway.Kernel.Title";
+
+    /// <summary><c>Server.Gateway.Kernel.Hint</c></summary>
+    public const string ServerGatewayKernelHint = "Server.Gateway.Kernel.Hint";
+
+    /// <summary><c>Server.Gateway.Kernel.InterfaceName</c></summary>
+    public const string ServerGatewayKernelInterfaceName = "Server.Gateway.Kernel.InterfaceName";
+
+    /// <summary><c>Server.Gateway.Kernel.RouteTable</c></summary>
+    public const string ServerGatewayKernelRouteTable = "Server.Gateway.Kernel.RouteTable";
+
+    /// <summary><c>Server.Gateway.Kernel.RulePriority</c></summary>
+    public const string ServerGatewayKernelRulePriority = "Server.Gateway.Kernel.RulePriority";
+
+    /// <summary><c>Server.Gateway.Kernel.JournalPath</c></summary>
+    public const string ServerGatewayKernelJournalPath = "Server.Gateway.Kernel.JournalPath";
+
+    /// <summary><c>Server.Gateway.Kernel.UdpFullCone</c></summary>
+    public const string ServerGatewayKernelUdpFullCone = "Server.Gateway.Kernel.UdpFullCone";
+
+    /// <summary><c>Server.Process.RunTitle</c></summary>
+    public const string ServerProcessRunTitle = "Server.Process.RunTitle";
+
+    /// <summary><c>Server.Process.RunHint</c></summary>
+    public const string ServerProcessRunHint = "Server.Process.RunHint";
+
+    /// <summary><c>Server.Process.OverrideCC</c></summary>
+    public const string ServerProcessOverrideCC = "Server.Process.OverrideCC";
+
+    /// <summary><c>Server.Process.OverrideFirewall</c></summary>
+    public const string ServerProcessOverrideFirewall = "Server.Process.OverrideFirewall";
+
+    /// <summary><c>Server.Process.OverrideTailRepair</c></summary>
+    public const string ServerProcessOverrideTailRepair = "Server.Process.OverrideTailRepair";
+
+    /// <summary><c>Server.Process.OverrideGateway</c></summary>
+    public const string ServerProcessOverrideGateway = "Server.Process.OverrideGateway";
+
+    /// <summary><c>Server.Process.OverrideMaxRate</c></summary>
+    public const string ServerProcessOverrideMaxRate = "Server.Process.OverrideMaxRate";
+
+    /// <summary><c>Server.Process.OverrideControl</c></summary>
+    public const string ServerProcessOverrideControl = "Server.Process.OverrideControl";
+
+    /// <summary><c>Server.Process.OverrideInherit</c></summary>
+    public const string ServerProcessOverrideInherit = "Server.Process.OverrideInherit";
+
+    /// <summary><c>Server.Process.OverrideOn</c></summary>
+    public const string ServerProcessOverrideOn = "Server.Process.OverrideOn";
+
+    /// <summary><c>Server.Process.OverrideOff</c></summary>
+    public const string ServerProcessOverrideOff = "Server.Process.OverrideOff";
+
+    /// <summary><c>Server.Process.OverrideMaxRateHint</c></summary>
+    public const string ServerProcessOverrideMaxRateHint = "Server.Process.OverrideMaxRateHint";
+
+    /// <summary><c>Server.Process.OverrideControlHint</c></summary>
+    public const string ServerProcessOverrideControlHint = "Server.Process.OverrideControlHint";
+
+    /// <summary><c>Server.Process.EffectiveSummary</c></summary>
+    public const string ServerProcessEffectiveSummary = "Server.Process.EffectiveSummary";
+
+    /// <summary><c>Server.Process.CliOnlyHint</c></summary>
+    public const string ServerProcessCliOnlyHint = "Server.Process.CliOnlyHint";
+
+    /// <summary><c>Server.Process.CheckTitle</c></summary>
+    public const string ServerProcessCheckTitle = "Server.Process.CheckTitle";
+
+    /// <summary><c>Server.Process.CheckHint</c></summary>
+    public const string ServerProcessCheckHint = "Server.Process.CheckHint";
+
+    /// <summary><c>Server.Process.CheckButton</c></summary>
+    public const string ServerProcessCheckButton = "Server.Process.CheckButton";
+
+    /// <summary><c>Server.Process.CheckPassed</c></summary>
+    public const string ServerProcessCheckPassed = "Server.Process.CheckPassed";
+
+    /// <summary><c>Server.Process.CheckFailed</c></summary>
+    public const string ServerProcessCheckFailed = "Server.Process.CheckFailed";
+
+    /// <summary><c>Server.Process.CheckOutputTitle</c></summary>
+    public const string ServerProcessCheckOutputTitle = "Server.Process.CheckOutputTitle";
+
+    /// <summary><c>Dashboard.TunRun.Title</c></summary>
+    public const string DashboardTunRunTitle = "Dashboard.TunRun.Title";
+
+    /// <summary><c>Dashboard.TunRun.Hint</c></summary>
+    public const string DashboardTunRunHint = "Dashboard.TunRun.Hint";
+
+    /// <summary><c>Dashboard.TunRun.Ipv6</c></summary>
+    public const string DashboardTunRunIpv6 = "Dashboard.TunRun.Ipv6";
+
+    /// <summary><c>Dashboard.TunRun.Ipv6Hint</c></summary>
+    public const string DashboardTunRunIpv6Hint = "Dashboard.TunRun.Ipv6Hint";
+
+    /// <summary><c>Dashboard.TunRun.Cc</c></summary>
+    public const string DashboardTunRunCc = "Dashboard.TunRun.Cc";
+
+    /// <summary><c>Dashboard.TunRun.ViaHost</c></summary>
+    public const string DashboardTunRunViaHost = "Dashboard.TunRun.ViaHost";
+
+    /// <summary><c>Dashboard.TunRun.ViaPort</c></summary>
+    public const string DashboardTunRunViaPort = "Dashboard.TunRun.ViaPort";
+
+    /// <summary><c>Dashboard.TunRun.ViaPassword</c></summary>
+    public const string DashboardTunRunViaPassword = "Dashboard.TunRun.ViaPassword";
+
+    /// <summary><c>Dashboard.TunRun.ViaHint</c></summary>
+    public const string DashboardTunRunViaHint = "Dashboard.TunRun.ViaHint";
+
+    /// <summary><c>Dashboard.TunRun.Effective</c></summary>
+    public const string DashboardTunRunEffective = "Dashboard.TunRun.Effective";
+
+
 }

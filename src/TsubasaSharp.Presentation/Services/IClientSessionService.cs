@@ -13,8 +13,13 @@ public interface IClientSessionService
     event EventHandler? Changed;
 
     Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, CancellationToken ct = default);
+    /// <summary>Starts a run with runtime-only TUN overrides; non-TUN backends ignore them.</summary>
+    Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default) =>
+        StartAsync(profile, ct);
     Task<ClientSessionSnapshot> StopAsync(CancellationToken ct = default);
     Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, CancellationToken ct = default);
+    Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default) =>
+        RestartAsync(profile, ct);
     ClientSessionSnapshot ClearLogs();
 }
 

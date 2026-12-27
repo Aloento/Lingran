@@ -282,6 +282,115 @@ public sealed class ServerTests : IDisposable
     }
 
     [Fact]
+    public async Task GatewayModeAndKernel_LoadEditAndSaveRoundTrip()
+    {
+        ServerConfigDraft draft = FakeServerWorkspace.MakeDraft();
+        draft = draft with
+        {
+            Gateway = draft.Gateway with
+            {
+                Mode = "auto",
+                Kernel = new ServerGatewayKernelDraft
+                {
+                    InterfaceName = "kern0", RouteTable = "700", RulePriority = "1200",
+                    JournalPath = "/tmp/kernel.journal.json", UdpFullCone = true,
+                },
+            },
+        };
+        _service.Configs["kernel.json"] = draft;
+        Assert.True(_vm.Open("kernel.json"));
+        Assert.Equal("auto", _vm.GatewayMode);
+        Assert.Equal("kern0", _vm.KernelInterfaceName);
+        Assert.Equal("700", _vm.KernelRouteTable);
+        Assert.Equal("1200", _vm.KernelRulePriority);
+        Assert.Equal("/tmp/kernel.journal.json", _vm.KernelJournalPath);
+        Assert.True(_vm.KernelUdpFullCone);
+
+        _vm.GatewayMode = "kernel";
+        _vm.KernelInterfaceName = "tsubasa9";
+        _vm.KernelJournalPath = "/var/lib/tsubasa-sharp/state.json";
+        Assert.True(await _vm.SaveAsync("kernel-saved.json"));
+        Assert.Equal("kernel", _service.LastSaved!.Gateway.Mode);
+        Assert.Equal("tsubasa9", _service.LastSaved.Gateway.Kernel.InterfaceName);
+        Assert.Equal("700", _service.LastSaved.Gateway.Kernel.RouteTable);
+        Assert.Equal("1200", _service.LastSaved.Gateway.Kernel.RulePriority);
+        Assert.Equal("/var/lib/tsubasa-sharp/state.json", _service.LastSaved.Gateway.Kernel.JournalPath);
+        Assert.True(_service.LastSaved.Gateway.Kernel.UdpFullCone);
+    }
+
+    [Fact]
+    public async Task RuntimeOverrides_AreForwardedToCheckAndStartWithoutDirtyingConfig()
+    {
+        Assert.True(await _vm.SaveAsync("run.json"));
+        _service.CheckResult = new ServerReadinessResult(true, 0, "preflight: PASS\n[ok] config: valid");
+        _vm.RunCongestionControl = "on";
+        _vm.RunFirewall = "off";
+        _vm.RunTailRepair = "on";
+        _vm.RunGateway = "kernel";
+        _vm.RunMaxRate = "20m";
+        _vm.RunControl = "127.0.0.1:15400";
+        Assert.False(_vm.IsDirty);
+        Assert.True(_vm.CanCheckReadiness);
+        Assert.Contains("kernel", _vm.EffectiveRunSummary);
+        Assert.Contains("20m", _vm.EffectiveRunSummary);
+
+        await _vm.CheckReadinessCommand.ExecuteAsync();
+        Assert.NotNull(_service.LastCheckOverrides);
+        Assert.True(_service.LastCheckOverrides.CongestionControl);
+        Assert.False(_service.LastCheckOverrides.Firewall);
+        Assert.True(_service.LastCheckOverrides.TailRepair);
+        Assert.Equal(ServerGatewayModeOverride.Kernel, _service.LastCheckOverrides.GatewayMode);
+        Assert.Equal("20m", _service.LastCheckOverrides.MaxRate);
+        Assert.Equal("127.0.0.1:15400", _service.LastCheckOverrides.ControlAddress);
+        Assert.True(_vm.HasCheckResult);
+        Assert.True(_vm.HasCheckOutput);
+        Assert.Contains("preflight: PASS", _vm.CheckOutput);
+        Assert.Equal(_loc[LocKeys.ServerProcessCheckPassed], _vm.CheckResultText);
+        Assert.Equal(0, _service.StartCalls);
+
+        await _vm.StartAsync();
+        Assert.NotNull(_service.LastStartOverrides);
+        Assert.True(_service.LastStartOverrides.CongestionControl);
+        Assert.False(_service.LastStartOverrides.Firewall);
+        Assert.Equal(ServerGatewayModeOverride.Kernel, _service.LastStartOverrides.GatewayMode);
+        Assert.Equal("20m", _service.LastStartOverrides.MaxRate);
+        Assert.Equal("userspace", _service.LastSaved!.Gateway.Mode);
+        Assert.False(_vm.IsDirty);
+
+        _vm.RunMaxRate = "30m";
+        Assert.False(_vm.HasCheckResult);
+        Assert.False(_vm.HasCheckOutput);
+        Assert.False(_vm.IsDirty);
+    }
+
+    [Fact]
+    public async Task CheckReadiness_FailureShowsOutputWithoutStartingServer()
+    {
+        Assert.True(await _vm.SaveAsync("run.json"));
+        _service.CheckResult = new ServerReadinessResult(false, 1, "preflight: FAIL\n[failed] bind: address in use");
+        await _vm.CheckReadinessCommand.ExecuteAsync();
+        Assert.True(_vm.HasCheckResult);
+        Assert.Equal(_loc[LocKeys.ServerProcessCheckFailed], _vm.CheckResultText);
+        Assert.Contains("address in use", _vm.CheckOutput);
+        Assert.True(_vm.HasErrorFeedback);
+        Assert.Equal(ServerProcessState.Stopped, _vm.ProcessState);
+        Assert.Equal(0, _service.StartCalls);
+        Assert.True(_vm.CanCheckReadiness);
+    }
+
+    [Fact]
+    public async Task CheckReadiness_RequiresSavedCleanStoppedConfig()
+    {
+        Assert.False(_vm.CanCheckReadiness);
+        Assert.False(_vm.CheckReadinessCommand.CanExecute(null));
+        Assert.True(await _vm.SaveAsync("run.json"));
+        Assert.True(_vm.CanCheckReadiness);
+        _vm.Name = "edited";
+        Assert.False(_vm.CanCheckReadiness);
+        Assert.False(_vm.CheckReadinessCommand.CanExecute(null));
+    }
+
+    [Fact]
     public void Shell_WithServerServiceAddsSixthNavigationEntryAndRoutesToWorkspace()
     {
         using var dir = new TempDirectory();
@@ -312,6 +421,9 @@ internal sealed class FakeServerWorkspace : IServerWorkspaceService
     public Exception? StartException { get; set; }
     public int StartCalls { get; private set; }
     public int StopCalls { get; private set; }
+    public ServerRunOverrides? LastStartOverrides { get; private set; }
+    public ServerRunOverrides? LastCheckOverrides { get; private set; }
+    public ServerReadinessResult CheckResult { get; set; } = new(true, 0, "preflight: PASS");
     public ServerWorkspaceSnapshot Snapshot => _snapshot;
     public event EventHandler? Changed;
 
@@ -352,9 +464,13 @@ internal sealed class FakeServerWorkspace : IServerWorkspaceService
         Configs[path] = draft;
     }
 
-    public Task StartAsync(string configPath, CancellationToken cancellationToken = default)
+    public Task StartAsync(string configPath, CancellationToken cancellationToken = default) =>
+        StartAsync(configPath, ServerRunOverrides.Default, cancellationToken);
+
+    public Task StartAsync(string configPath, ServerRunOverrides overrides, CancellationToken cancellationToken = default)
     {
         StartCalls++;
+        LastStartOverrides = overrides;
         SetState(ServerProcessState.Starting, configPath);
         if (StartException is not null)
         {
@@ -365,6 +481,12 @@ internal sealed class FakeServerWorkspace : IServerWorkspaceService
         EmitLog("stdout", "ready");
         SetState(ServerProcessState.Running, configPath);
         return Task.CompletedTask;
+    }
+
+    public Task<ServerReadinessResult> CheckReadinessAsync(string configPath, ServerRunOverrides overrides, CancellationToken cancellationToken = default)
+    {
+        LastCheckOverrides = overrides;
+        return Task.FromResult(CheckResult);
     }
 
     public Task StopAsync(CancellationToken cancellationToken = default)

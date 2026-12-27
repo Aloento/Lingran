@@ -149,18 +149,23 @@ public sealed class CaptureModeSessionService : IClientSessionService, ISystemPr
         }
     }
 
-    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, CancellationToken ct = default)
+    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, CancellationToken ct = default) =>
+        StartAsync(profile, TunRunOverrides.Default, ct);
+
+    public Task<ClientSessionSnapshot> StartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        return StartGuardedAsync(profile, ct);
+        ArgumentNullException.ThrowIfNull(overrides);
+        overrides.Validate();
+        return StartGuardedAsync(profile, overrides, ct);
     }
 
-    private async Task<ClientSessionSnapshot> StartGuardedAsync(ClientProfile profile, CancellationToken ct)
+    private async Task<ClientSessionSnapshot> StartGuardedAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct)
     {
         await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            return await StartCoreAsync(profile, ct).ConfigureAwait(false);
+            return await StartCoreAsync(profile, overrides, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -168,7 +173,7 @@ public sealed class CaptureModeSessionService : IClientSessionService, ISystemPr
         }
     }
 
-    private Task<ClientSessionSnapshot> StartCoreAsync(ClientProfile profile, CancellationToken ct)
+    private Task<ClientSessionSnapshot> StartCoreAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct)
     {
         ClientCaptureMode mode;
         ClientSessionSnapshot? refused = null;
@@ -190,12 +195,12 @@ public sealed class CaptureModeSessionService : IClientSessionService, ISystemPr
         }
         RaiseChanged();
         if (refused is not null) return Task.FromResult(refused);
-        return StartAndPublishAsync(mode, profile, ct);
+        return StartAndPublishAsync(mode, profile, overrides, ct);
     }
 
-    private async Task<ClientSessionSnapshot> StartAndPublishAsync(ClientCaptureMode mode, ClientProfile profile, CancellationToken ct)
+    private async Task<ClientSessionSnapshot> StartAndPublishAsync(ClientCaptureMode mode, ClientProfile profile, TunRunOverrides overrides, CancellationToken ct)
     {
-        ClientSessionSnapshot backendResult = await ServiceFor(mode).StartAsync(profile, ct).ConfigureAwait(false);
+        ClientSessionSnapshot backendResult = await ServiceFor(mode).StartAsync(profile, overrides, ct).ConfigureAwait(false);
         ClientSessionSnapshot result;
         bool publish = false;
         lock (_stateLock)
@@ -252,9 +257,14 @@ public sealed class CaptureModeSessionService : IClientSessionService, ISystemPr
         }
     }
 
-    public async Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, CancellationToken ct = default)
+    public async Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, CancellationToken ct = default) =>
+        await RestartAsync(profile, TunRunOverrides.Default, ct).ConfigureAwait(false);
+
+    public async Task<ClientSessionSnapshot> RestartAsync(ClientProfile profile, TunRunOverrides overrides, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(overrides);
+        overrides.Validate();
         await _mutationGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
@@ -264,9 +274,9 @@ public sealed class CaptureModeSessionService : IClientSessionService, ISystemPr
                 if (_disposed) throw new ObjectDisposedException(nameof(CaptureModeSessionService));
                 mode = _activeMode;
             }
-            if (mode is not { } active) return await StartCoreAsync(profile, ct).ConfigureAwait(false);
+            if (mode is not { } active) return await StartCoreAsync(profile, overrides, ct).ConfigureAwait(false);
 
-            ClientSessionSnapshot backendResult = await ServiceFor(active).RestartAsync(profile, ct).ConfigureAwait(false);
+            ClientSessionSnapshot backendResult = await ServiceFor(active).RestartAsync(profile, overrides, ct).ConfigureAwait(false);
             ClientSessionSnapshot result;
             bool publish = false;
             lock (_stateLock)

@@ -57,7 +57,44 @@ public sealed record ServerGatewayDraft
     public required string MaxDeclaredPrefixesPerClient { get; init; }
     public required bool EnableIpv6 { get; init; }
     public required bool ClientToClient { get; init; }
+    /// <summary>Saved gateway backend: userspace, kernel or auto.</summary>
+    public string Mode { get; init; } = "userspace";
+    /// <summary>Linux kernel gateway settings, also preserved while userspace is selected.</summary>
+    public ServerGatewayKernelDraft Kernel { get; init; } = new();
 }
+
+/// <summary>Textual editor snapshot of the Linux kernel gateway settings.</summary>
+public sealed record ServerGatewayKernelDraft
+{
+    public string InterfaceName { get; init; } = "tsubasa0";
+    public string RouteTable { get; init; } = "65000";
+    public string RulePriority { get; init; } = "100";
+    public string JournalPath { get; init; } = "/var/lib/tsubasa-sharp/kernel-gateway.journal.json";
+    public bool UdpFullCone { get; init; }
+}
+
+/// <summary>Runtime-only serve overrides. Inherit leaves the saved configuration or CLI default in effect.</summary>
+public sealed record ServerRunOverrides
+{
+    public bool? CongestionControl { get; init; }
+    public bool? Firewall { get; init; }
+    public bool? TailRepair { get; init; }
+    public ServerGatewayModeOverride GatewayMode { get; init; }
+    public string? MaxRate { get; init; }
+    public string? ControlAddress { get; init; }
+    public static ServerRunOverrides Default { get; } = new();
+}
+
+public enum ServerGatewayModeOverride
+{
+    Inherit,
+    Userspace,
+    Kernel,
+    Auto,
+}
+
+/// <summary>Captured output and outcome of a non-mutating serve --check preflight.</summary>
+public sealed record ServerReadinessResult(bool Passed, int? ExitCode, string Output);
 
 /// <summary>Real state and bounded log tail of the local server process.</summary>
 public sealed record ServerWorkspaceSnapshot
@@ -80,6 +117,8 @@ public interface IServerWorkspaceService : IDisposable
     void Validate(ServerConfigDraft draft);
     void Save(string path, ServerConfigDraft draft, bool overwrite);
     Task StartAsync(string configPath, CancellationToken cancellationToken = default);
+    Task StartAsync(string configPath, ServerRunOverrides overrides, CancellationToken cancellationToken = default);
+    Task<ServerReadinessResult> CheckReadinessAsync(string configPath, ServerRunOverrides overrides, CancellationToken cancellationToken = default);
     Task StopAsync(CancellationToken cancellationToken = default);
     ServerWorkspaceSnapshot Snapshot { get; }
     event EventHandler? Changed;
