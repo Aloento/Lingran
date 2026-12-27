@@ -38,7 +38,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 {
     private const int QueueCapacity = 512;
     private readonly UdpTransportServer _server;
-    private readonly RelayUdpFront? _udpFront;
+    private readonly List<RelayUdpFront> _udpFronts = new();
     private readonly RelayTransportHost? _streams;
     private readonly List<RelayFakeTcpAutoFront> _fakeTcpFronts = new();
     private readonly TaskCompletionSource<Exception> _runtimeFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -85,28 +85,36 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         TransportOptions transportOptions = config.ToTransportOptions();
         if (congestionControl) transportOptions = transportOptions with { CongestionControlEnabled = true };
         _server = new UdpTransportServer(transportOptions, credentials.Keyring);
-        RelayUdpFront? udpFront = null;
         RelayTransportHost? streams = null;
         try
         {
             _forwarder = new L3VpnUserspaceForwarder(forwarderOptions);
-            if (carrierMode != CarrierSelectionMode.FakeTcp)
+            // An explicit constructor endpoint can differ from the config (tests use an ephemeral port).
+            // Otherwise serve every port in the config's same-service range.
+            IPEndPoint[] listenEndPoints = listenEndPoint.Port == config.ListenPort
+                ? config.ListenEndpoints.ToArray()
+                : new[] { listenEndPoint };
+            foreach (IPEndPoint endpoint in listenEndPoints)
             {
-                RelayUdpFrontKey[] keys = credentials.DerivedPsks
-                    .Select((psk, index) => new RelayUdpFrontKey(psk, credentials.HasSharedKey && index == 0))
-                    .ToArray();
-                ulong lookOffered = ProtocolV2.LookImplementedCapabilities | LatestCapabilities.OfferedBy(transportOptions);
-                udpFront = new RelayUdpFront(listenEndPoint, _server, keys, lookOfferedCapabilities: lookOffered);
-                _udpFront = udpFront;
-            }
-            if (carrierMode != CarrierSelectionMode.Udp)
-            {
-                int port = carrierMode == CarrierSelectionMode.Auto && udpFront is not null
-                    ? udpFront.LocalEndPoint.Port
-                    : listenEndPoint.Port;
-                if (port is < 1 or > 65535)
-                    throw new ArgumentOutOfRangeException(nameof(listenEndPoint), "a fake-TCP listener requires an explicit port in 1..65535.");
-                BindFakeTcpFronts(listenEndPoint.Address, port, credentials.DerivedPsks, transportOptions);
+                RelayUdpFront? udpFront = null;
+                if (carrierMode != CarrierSelectionMode.FakeTcp)
+                {
+                    RelayUdpFrontKey[] keys = credentials.DerivedPsks
+                        .Select((psk, index) => new RelayUdpFrontKey(psk, credentials.HasSharedKey && index == 0))
+                        .ToArray();
+                    ulong lookOffered = ProtocolV2.LookImplementedCapabilities | LatestCapabilities.OfferedBy(transportOptions);
+                    udpFront = new RelayUdpFront(endpoint, _server, keys, lookOfferedCapabilities: lookOffered);
+                    _udpFronts.Add(udpFront);
+                }
+                if (carrierMode != CarrierSelectionMode.Udp)
+                {
+                    int port = carrierMode == CarrierSelectionMode.Auto && udpFront is not null
+                        ? udpFront.LocalEndPoint.Port
+                        : endpoint.Port;
+                    if (port is < 1 or > 65535)
+                        throw new ArgumentOutOfRangeException(nameof(listenEndPoint), "a fake-TCP listener requires an explicit port in 1..65535.");
+                    BindFakeTcpFronts(endpoint.Address, port, credentials.DerivedPsks, transportOptions);
+                }
             }
             if (config.Streams) streams = new RelayTransportHost(_server);
             _streams = streams;
@@ -114,7 +122,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         catch
         {
             if (streams is not null) streams.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            if (udpFront is not null) udpFront.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            foreach (RelayUdpFront front in _udpFronts) front.DisposeAsync().AsTask().GetAwaiter().GetResult();
             DisposeBoundFakeTcpFrontsAsync().AsTask().GetAwaiter().GetResult();
             _server.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
@@ -131,7 +139,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
     {
         get
         {
-            if (_udpFront is not null) return _udpFront.LocalEndPoint;
+            if (_udpFronts.Count > 0) return _udpFronts[0].LocalEndPoint;
             return _fakeTcpFronts.Count > 0 ? _fakeTcpFronts[0].LocalEndPoint : _server.LocalEndPoint;
         }
     }
@@ -162,7 +170,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         {
             await _server.StartAsync(cancellationToken).ConfigureAwait(false);
             if (_streams is not null) await _streams.StartAsync(cancellationToken).ConfigureAwait(false);
-            _udpFront?.Start(cancellationToken);
+            foreach (RelayUdpFront front in _udpFronts) front.Start(cancellationToken);
             _worker = Task.Factory.StartNew(WorkerLoop, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             foreach (RelayFakeTcpAutoFront front in _fakeTcpFronts) front.Start(cancellationToken);
         }
@@ -596,9 +604,9 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
             try { await _streams.DisposeAsync().ConfigureAwait(false); }
             catch (Exception) { }
         }
-        if (_udpFront is not null)
+        foreach (RelayUdpFront front in _udpFronts)
         {
-            try { await _udpFront.DisposeAsync().ConfigureAwait(false); }
+            try { await front.DisposeAsync().ConfigureAwait(false); }
             catch (Exception) { }
         }
         _queue.Complete();

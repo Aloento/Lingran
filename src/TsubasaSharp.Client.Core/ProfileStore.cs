@@ -14,6 +14,7 @@ internal sealed record ClientProfileDocument
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = true)]
 [JsonSerializable(typeof(ClientProfileDocument))]
+[JsonSerializable(typeof(EndpointSpec))]
 internal sealed partial class ClientCoreJsonContext : JsonSerializerContext;
 
 public enum ProfileStoreError

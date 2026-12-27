@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null);
 
 internal static class CommandLine
 {
@@ -65,7 +65,7 @@ internal static class CommandLine
         writer.WriteLine("status reports stopped/running/unknown from a service state file with explicit evidence sources.");
         writer.WriteLine("doctor exit codes: 0 all executed checks pass, 1 any executed check fails, 2 usage error;");
         writer.WriteLine("status returns 0 for any reported state (including unknown) and 2 for usage. See command --help for schemas.");
-        writer.WriteLine("setup server generates a strict v4 latest-only unified server config: one listener and keyring serve the raw-IP Layer 3 gateway and the upstream stream relay (streams default on; --peer adds named credentials); defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
+        writer.WriteLine("setup server generates a strict v5 latest-only unified server config: one listener and keyring serve the raw-IP Layer 3 gateway and the upstream stream relay (streams default on; --peer adds named credentials); defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
         writer.WriteLine("--listen *:PORT (dual-stack IPv4/IPv6), and the first usable non-loopback IPv4 host, else IPv6 host (fallback 127.0.0.1);");
         writer.WriteLine("The config controls allowed client prefixes, client-to-client routing, local gateway addresses, DNS upstreams, IPv4/IPv6 forwarding, upstream streams and session admission limits.");
         writer.WriteLine("text mode prints the secret share URI and terminal QR; --uri-file/--qr-png write secret files; JSON is always secret-free (shareUri=null, containsSecret=false);");
@@ -201,6 +201,7 @@ internal static class CommandLine
         writer.WriteLine("Only HTTP is supported on the proxy port, not HTTPS interception: CONNECT stays opaque and clients negotiate TLS end-to-end.");
         writer.WriteLine("With --protocol http the listener accepts only HTTP; with --protocol socks5 it accepts only SOCKS5.");
         writer.WriteLine("With --obfs, the link to the relay is wrapped in the PSK obfuscation layer.");
+        writer.WriteLine("socks5/http --server accepts an ordered comma-separated HOST:PORT list (1..16 entries); profiles may carry the same list in servers[]. Only one relay is active: a failed session tries later servers sequentially, then wraps earlier candidates, and an earlier preferred server is probed for reversion. Existing streams are never migrated. --via requires a single explicit server.");
         writer.WriteLine("With --via HOST:PORT and --via-password PW (or TSUBASA_VIA_PASSWORD), --server is replaced: the local proxy first joins an");
         writer.WriteLine("explicit CapCarry outer session to the chain's first relay using the via password and plain or --obfs UDP (--paths applies");
         writer.WriteLine("to that outer hop and --carrier auto/udp is supported). The inner proxy session under --password, rides in channel 1 and");
@@ -352,6 +353,7 @@ internal static class CommandLine
         string? viaPassword = null;
         string? carryListen = null;
         string? carryPassword = null;
+        IReadOnlyList<IPEndPoint>? serverEndpoints = null;
 
         static int ParseInteger(string text, string option, int min, int max)
         {
@@ -596,6 +598,21 @@ internal static class CommandLine
         }
         if (needsTarget && string.IsNullOrEmpty(target) && via == null)
             throw new CommandLineException(isClient ? "missing required option --server HOST:PORT" : command == "server" ? "missing required option --upstream HOST:PORT" : "missing required option --server HOST:PORT");
+        if (isLocalProxy && via == null)
+        {
+            string[] endpointTexts;
+            if (target is not null)
+            {
+                if (!EndpointSpecs.TryParseClientEndpoints(target, out EndpointSpec[] parsed, out string parseError))
+                    throw new CommandLineException("--server: " + parseError);
+                endpointTexts = parsed.Select(endpoint => endpoint.ToString()).ToArray();
+            }
+            else
+            {
+                endpointTexts = profile!.GetServerEndpoints().Select(endpoint => endpoint.ToString()).ToArray();
+            }
+            serverEndpoints = endpointTexts.Select(text => ParseEndpoint(text, "--server")).ToArray();
+        }
         if (password == null)
         {
             password = profile != null ? environment(profile.PasswordEnvironmentVariable) : environment("TSUBASA_PASSWORD");
@@ -666,6 +683,8 @@ internal static class CommandLine
         if (via is not null)
         {
             if (target is not null) throw new CommandLineException("--via replaces --server and cannot be combined with it");
+            if (profile != null && profile.GetServerEndpoints().Count > 1)
+                throw new CommandLineException("--via cannot be combined with a multi-server profile; pass --server HOST:PORT as the one via endpoint or use a single-server profile");
             if (viaPassword is null) viaPassword = environment("TSUBASA_VIA_PASSWORD");
             if (string.IsNullOrEmpty(viaPassword)) throw new CommandLineException("--via requires --via-password PW or TSUBASA_VIA_PASSWORD");
             if (enableHopMetrics) throw new CommandLineException("--hops is not supported with --via: carried inner sessions do not carry hop reports yet");
@@ -725,7 +744,7 @@ internal static class CommandLine
         return new RunOptions(
             command,
             ParseEndpoint(listen, "--listen", allowPortZero: isLocalProxy),
-            needsTarget ? (via ?? ParseEndpoint(target!, command == "server" ? "--upstream" : "--server")) : null,
+            needsTarget ? (via ?? serverEndpoints?[0] ?? ParseEndpoint(target!, command == "server" ? "--upstream" : "--server")) : null,
             password,
             fecRepairs,
             fecGeneration,
@@ -754,7 +773,8 @@ internal static class CommandLine
             carryListens,
             via,
             viaPassword,
-            carryPassword);
+            carryPassword,
+            serverEndpoints);
     }
 
     private static PostQuantumPolicy ParsePostQuantum(string text) => text.ToLowerInvariant() switch

@@ -47,14 +47,17 @@ internal sealed record TunCliOptions(
     bool? ObfsEnabled = null,
     ObfsPrefix? ObfsStyle = null,
     string? LookName = null,
-    bool? CongestionControl = null);
+    bool? CongestionControl = null,
+    string? ServerList = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
-internal sealed class TunPreparedOptions : IDisposable
+internal sealed record TunPreparedOptions : IDisposable
 {
     public required RawIpTunnelHostOptions HostOptions { get; init; }
     public required TransportOptions TransportOptions { get; init; }
     public required IPEndPoint ServerEndPoint { get; init; }
+    /// <summary>Ordered relay endpoints selected from the profile, or overridden by --server.</summary>
+    public required IReadOnlyList<IPEndPoint> ServerEndPoints { get; init; }
     public required TunnelIpv6Policy Ipv6Policy { get; init; }
     public required CarrierSelectionMode Transport { get; init; }
     public int Paths { get; init; } = 1;
@@ -91,13 +94,16 @@ internal static class TunCommand
         writer.WriteLine("           [--fec-flush-ms N] [--harq on|off] [--reorder on|off] [--reorder-hold-ms N]");
         writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
         writer.WriteLine("           [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]");
+        writer.WriteLine("           [--server HOST:PORT[,HOST:PORT...]]");
         writer.WriteLine("");
         writer.WriteLine("Opens a real OS TUN adapter and pumps complete raw IPv4/IPv6 packets (TCP, UDP, ICMP) over");
         writer.WriteLine("the latest authenticated raw-IP transport over UDP or the unreliable fake-TCP DatagramTcp carrier.");
         writer.WriteLine("This is a Layer 3 VPN, not a local TCP stack or proxy.");
-        writer.WriteLine("The server resolves once from the profile server host, preferring IPv4 and using IPv6 when that");
-        writer.WriteLine("is the only resolved family, then stays fixed for the session. A route bypass for that relay");
-        writer.WriteLine("address is captured with the other OS state. The profile password comes from its environment");
+        writer.WriteLine("Ordered relay endpoints come from the profile servers[] list, or --server replaces that list");
+        writer.WriteLine("(comma-separated, 1..16 entries). Each host resolves once preferring IPv4, then IPv6 when that");
+        writer.WriteLine("is the only resolved family. Route bypasses for all resolved relay addresses are captured with");
+        writer.WriteLine("the other OS state. One relay session is active; when it is lost a fresh session is opened on");
+        writer.WriteLine("the next server in order, then earlier candidates. Existing streams are not migrated. The profile password comes from its environment");
         writer.WriteLine("variable or --password and is derived into the transport PSK with Argon2id. Profile FEC/HARQ/");
         writer.WriteLine("reorder values configure the latest transport; FEC repair counts above 64 are rejected. Every");
         writer.WriteLine("session uses hybrid post-quantum key establishment; there is no policy switch to disable it.");
@@ -195,10 +201,10 @@ internal static class TunCommand
             platform, deviceFactory, ipv6ProbeTimeout).ConfigureAwait(false);
         using CancellationTokenSource? runCancellation = CreateRunCancellation(operationToken, parsed.RunSeconds);
         CancellationToken runToken = runCancellation?.Token ?? operationToken;
-        TunCarrierSession connected;
+        TunCarrierFailover connected;
         try
         {
-            connected = await TunCarrierSession.ConnectAsync(prepared, runToken).ConfigureAwait(false);
+            connected = await TunCarrierFailover.ConnectAsync(prepared, runToken, message => stderr.WriteLine("tsubasa-sharp: " + message)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (runToken.IsCancellationRequested)
         {
@@ -209,7 +215,7 @@ internal static class TunCommand
             stderr.WriteLine($"tsubasa-sharp: E_TUN_CONNECT_FAILED: {ServerText(prepared.ServerEndPoint)}: {ex.GetType().Name}: {ex.Message}");
             return 1;
         }
-        await using TunCarrierSession carried = connected;
+        await using TunCarrierFailover carried = connected;
         UdpTransportClient transport = carried.Client;
         if (parsed.Paths > 1)
         {
@@ -228,7 +234,7 @@ internal static class TunCommand
             }
         }
 
-        await using var host = new RawIpTunnelHost(prepared.HostOptions, transport);
+        await using var host = new RawIpTunnelHost(prepared.HostOptions, carried);
         int exitCode = 0;
         bool started = false;
         string activeInterface = prepared.HostOptions.InterfaceName;
@@ -252,7 +258,7 @@ internal static class TunCommand
             }
 
             if (parsed.Ipv6Policy == TunnelIpv6Policy.Auto && host.Ipv6Status == TunnelIpv6Status.Blocked &&
-                prepared.ServerEndPoint.AddressFamily == AddressFamily.InterNetworkV6)
+                prepared.ServerEndPoints.Any(endpoint => endpoint.AddressFamily == AddressFamily.InterNetworkV6))
             {
                 stderr.WriteLine("tsubasa-sharp: E_TUN_IPV6_UNAVAILABLE: IPv6 is blocked because the gateway did not answer the reachability probe, but the relay uses an IPv6 endpoint whose bypass route was rolled back. Stopping and restoring OS state.");
                 exitCode = 1;
@@ -269,7 +275,7 @@ internal static class TunCommand
                 {
                     if (parsed.MetricsAddress is not null || parsed.ReportInterval is not null)
                     {
-                        observability = new TunObservability(prepared.TransportOptions, transport, () => host.Statistics,
+                        observability = new TunObservability(prepared.TransportOptions, () => carried.Client, () => host.Statistics,
                             () => host.State == TunnelHostState.Running);
                     }
                     if (parsed.MetricsAddress is not null)
@@ -395,12 +401,12 @@ internal static class TunCommand
         return (host.State == TunnelHostState.Running ? 1 : 0, 1, stats.BytesUp, stats.BytesDown);
     }
 
-    private static async Task PumpControlStatsAsync(RawIpTunnelHost host, TunCarrierSession carried, TunControlStream control, CancellationToken cancellationToken)
+    private static async Task PumpControlStatsAsync(RawIpTunnelHost host, TunCarrierFailover carried, TunControlStream control, CancellationToken cancellationToken)
     {
-        UdpTransportClient transport = carried.Client;
         while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(500, cancellationToken).ConfigureAwait(false);
+            UdpTransportClient transport = carried.Client;
             RawIpTunnelStatistics stats = host.Statistics;
             (long active, long total, long bytesUp, long bytesDown) = ReadControlStats(host);
             int activePaths = transport.GetActivePaths().Count;
@@ -607,16 +613,28 @@ internal static class TunCommand
         if (string.IsNullOrEmpty(credential))
             throw new CommandLineException($"missing password: environment variable {profile.PasswordEnvironmentVariable} named by profile '{profile.Name}' is not set or empty (or pass --password PW)");
 
-        IPEndPoint? serverEndPoint = null;
+        EndpointSpec[] serverSpecs;
+        if (parsed.ServerList is not null)
+        {
+            if (!EndpointSpecs.TryParseClientEndpoints(parsed.ServerList, out serverSpecs, out string serverError))
+                throw new CommandLineException("--server: " + serverError);
+        }
+        else
+        {
+            serverSpecs = profile.GetServerEndpoints().ToArray();
+        }
+        var serverEndPoints = new List<IPEndPoint>(serverSpecs.Length);
         try
         {
-            serverEndPoint = await ResolveServerEndPointAsync(profile, cancellationToken, resolveHost).ConfigureAwait(false);
+            foreach (EndpointSpec spec in serverSpecs)
+                serverEndPoints.Add(await ResolveServerEndPointAsync(spec, cancellationToken, resolveHost).ConfigureAwait(false));
         }
         catch (CliOperationException ex)
         {
             throw new CommandLineException(ex.Message);
         }
-        if (serverEndPoint.Address.AddressFamily == AddressFamily.InterNetworkV6 && parsed.Ipv6Policy == TunnelIpv6Policy.Off)
+        IPEndPoint serverEndPoint = serverEndPoints[0];
+        if (serverEndPoints.Any(endpoint => endpoint.AddressFamily == AddressFamily.InterNetworkV6) && parsed.Ipv6Policy == TunnelIpv6Policy.Off)
             throw new CommandLineException("--ipv6 off cannot be used with an IPv6 server endpoint: the relay bypass route would be removed. Use --ipv6 auto or require with an IPv4 endpoint.");
 
         IPAddress tunnelAddress = parsed.TunnelAddress ?? IPAddress.Parse("10.111.222.1");
@@ -661,7 +679,7 @@ internal static class TunCommand
                 Ipv6TunnelAddress = ipv6Address,
                 Ipv6PrefixLength = RawIpTunnelHostOptions.DefaultIpv6PrefixLength,
                 DnsServers = [v4Gateway, v6Gateway],
-                BypassAddresses = [serverEndPoint.Address],
+                BypassAddresses = serverEndPoints.Select(endpoint => endpoint.Address).Distinct().ToArray(),
                 LinuxDnsBackend = parsed.LinuxDnsBackend,
                 JournalPath = parsed.JournalPath,
                 DeviceOptions = deviceOptions,
@@ -683,6 +701,7 @@ internal static class TunCommand
                 HostOptions = hostOptions,
                 TransportOptions = transportOptions,
                 ServerEndPoint = serverEndPoint,
+                ServerEndPoints = serverEndPoints.ToArray(),
                 Ipv6Policy = parsed.Ipv6Policy,
                 Transport = effectiveTransport,
                 Paths = parsed.Paths,
@@ -712,16 +731,16 @@ internal static class TunCommand
         : $"{endpoint.Address}:{endpoint.Port.ToString(CultureInfo.InvariantCulture)}";
 
     private static async Task<IPEndPoint> ResolveServerEndPointAsync(
-        ClientProfile profile,
+        EndpointSpec spec,
         CancellationToken cancellationToken,
         Func<string, IPAddress[]>? resolveHost)
     {
-        string host = profile.ServerHost.Trim('[', ']');
+        string host = spec.Host.Trim('[', ']');
         if (IPAddress.TryParse(host, out IPAddress? literal))
         {
             if (literal.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6 &&
                 !literal.Equals(IPAddress.Any) && !literal.Equals(IPAddress.IPv6Any))
-                return new IPEndPoint(literal, profile.ServerPort);
+                return new IPEndPoint(literal, spec.Port);
             throw new CliOperationException("E_TUN_SERVER_ADDRESS", "profile server host must be a unicast IPv4 or IPv6 address or a resolvable DNS name.");
         }
         IPAddress[] addresses;
@@ -739,7 +758,7 @@ internal static class TunCommand
         selected ??= addresses.FirstOrDefault(static a => a.AddressFamily == AddressFamily.InterNetworkV6 && !a.Equals(IPAddress.IPv6Any));
         if (selected is null)
             throw new CliOperationException("E_TUN_SERVER_ADDRESS", "profile server host has no IPv4 or IPv6 address.");
-        return new IPEndPoint(selected, profile.ServerPort);
+        return new IPEndPoint(selected, spec.Port);
     }
 
     internal static TunCliOptions Parse(string[] args)
@@ -776,6 +795,7 @@ internal static class TunCommand
         ObfsPrefix? obfsStyle = null;
         string? lookName = null;
         bool? congestionControl = null;
+        string? serverList = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -795,6 +815,9 @@ internal static class TunCommand
                     break;
                 case "--password":
                     password = TakeValue();
+                    break;
+                case "--server":
+                    serverList = TakeValue();
                     break;
                 case "--interface":
                     interfaceName = TakeValue();
@@ -982,7 +1005,7 @@ internal static class TunCommand
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
             fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
             connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName,
-            congestionControl);
+            congestionControl, serverList);
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Relay;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.FakeTcp;
@@ -44,8 +45,16 @@ internal static class StreamRelayRuntime
     private static readonly TimeSpan HealthProbeInterval = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    public static async Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default)
+    public static Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default) =>
+        RunSocks5Async(listen, new[] { server }, psk, ct, obfs, control, controlStream, carrier, systemProxy, systemProxyDataDirectory, systemProxyFactory, postQuantum, lookName, protocol, commandName, proxyUsername, proxyPassphrase, paths, enableHopMetrics, viaPsk);
+
+    /// <summary>Proxy runtime with an ordered multi-endpoint active-egress list. Only one relay session is active.</summary>
+    public static async Task<int> RunSocks5Async(IPEndPoint listen, IReadOnlyList<IPEndPoint> servers, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default)
     {
+        ArgumentNullException.ThrowIfNull(servers);
+        if (servers.Count is < 1 or > EndpointSpecs.MaxClientEndpoints)
+            throw new ArgumentException($"servers must contain 1..{EndpointSpecs.MaxClientEndpoints} endpoints", nameof(servers));
+        IPEndPoint server = servers[0];
         string scope = string.IsNullOrEmpty(commandName) ? "socks5" : commandName;
         if (protocol == ProxyProtocolMode.Socks5Only && systemProxy)
             throw new CliOperationException("E_SYSTEM_PROXY_UNSUPPORTED", "system proxy automation requires an HTTP-capable proxy mode; use --protocol mixed or http, or configure a SOCKS5 proxy explicitly.");
@@ -60,10 +69,11 @@ internal static class StreamRelayRuntime
         if (paths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(paths), "paths must be between 1 and 16.");
         bool carried = !viaPsk.IsEmpty;
         if (carried && viaPsk.Length != 32) throw new ArgumentException("via PSK must be exactly 32 bytes", nameof(viaPsk));
+        if (carried && servers.Count > 1) throw new NotSupportedException("--via supports only one outer endpoint; multi-server failover is not wired with carried sessions");
         if (carried && (lookName is not null || enableHopMetrics || postQuantum == PostQuantumPolicy.Disabled))
             throw new NotSupportedException("carried sessions use plain or obfuscated UDP outer hops and do not carry CapHops; --look and --hops are not wired with --via");
         using var link = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        RelayStreamClient? client = null;
+        RelayEndpointFailoverClient? client = null;
         MixedProxyServer? listener = null;
         var counters = new Socks5Counters();
         ConnectionTelemetryBuffer? connectionTelemetry = control ? new ConnectionTelemetryBuffer() : null;
@@ -82,8 +92,8 @@ internal static class StreamRelayRuntime
             {
                 var relayOptions = new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName, Paths = paths, EnableHopMetrics = enableHopMetrics };
                 client = carried
-                    ? await RelayStreamClient.ConnectCarriedAsync(server, viaPsk, psk, obfs, relayOptions, ct).ConfigureAwait(false)
-                    : await RelayStreamClient.ConnectAsync(server, psk, obfs, relayOptions, ct).ConfigureAwait(false);
+                    ? await RelayEndpointFailoverClient.ConnectCarriedAsync(servers, viaPsk, psk, obfs, relayOptions, ct).ConfigureAwait(false)
+                    : await RelayEndpointFailoverClient.ConnectAsync(servers, psk, obfs, relayOptions, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is PlatformNotSupportedException or NotSupportedException)
             {
@@ -92,7 +102,7 @@ internal static class StreamRelayRuntime
             CliLog.Info(scope, $"session sid={client.SessionId:x8} carrier={CarrierText(client.SelectedCarrier)} version={ProtocolConstants.Version} caps=0x{client.NegotiatedCapabilities:x} stream={StreamModeText(client)}{(carried ? " carried=true" : string.Empty)}");
             if ((client.NegotiatedCapabilities & ProtocolV2.CapPq) != 0)
                 CliLog.Info(scope, $"session sid={client.SessionId:x8}: post-quantum exchange complete; keys installed");
-            RelayStreamClient activeClient = client;
+            RelayEndpointFailoverClient activeClient = client;
             listener = new MixedProxyServer(
                 listen,
                 (target, token) => ConnectClientAsync(activeClient, target, token),
@@ -246,7 +256,7 @@ internal static class StreamRelayRuntime
     }
 
     private static async ValueTask<ISocks5UdpFlow> OpenSocks5UdpFlowAsync(
-        RelayStreamClient client,
+        RelayEndpointFailoverClient client,
         Socks5Target target,
         CancellationToken ct)
     {
@@ -286,9 +296,9 @@ internal static class StreamRelayRuntime
         _ => "auto",
     };
 
-    private static string StreamModeText(RelayStreamClient client) => client.UsesUpstreamStreams ? "upstream" : "TSMS/1";
+    private static string StreamModeText(RelayEndpointFailoverClient client) => client.UsesUpstreamStreams ? "upstream" : "TSMS/1";
 
-    private static async ValueTask<ISocks5Connection> ConnectClientAsync(RelayStreamClient client, Socks5Target target, CancellationToken ct)
+    private static async ValueTask<ISocks5Connection> ConnectClientAsync(RelayEndpointFailoverClient client, Socks5Target target, CancellationToken ct)
     {
         try
         {

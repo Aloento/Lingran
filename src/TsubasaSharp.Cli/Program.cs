@@ -332,7 +332,7 @@ internal static class Program
                 byte[] outerPsk = viaPsk ?? carryPsk ?? psk;
                 using ObfsCodec? obfs = options.Obfs is { } obfsStyle ? new ObfsCodec(outerPsk, obfsStyle) : null;
                 if (options.Command is "socks5" or "http")
-                    return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.Target!, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths, enableHopMetrics: options.EnableHopMetrics, viaPsk: viaPsk ?? default);
+                    return await StreamRelayRuntime.RunSocks5Async(options.Listen, options.ServerEndpoints ?? new[] { options.Target! }, psk, cts.Token, obfs: obfs, control: options.Control, carrier: options.Carrier, systemProxy: options.SystemProxy, systemProxyDataDirectory: options.SystemProxyDataDirectory, postQuantum: options.PostQuantum, lookName: options.LookName, protocol: options.Protocol, commandName: options.Command, proxyUsername: options.ProxyUsername, proxyPassphrase: options.ProxyPassphrase, paths: options.Paths, enableHopMetrics: options.EnableHopMetrics, viaPsk: viaPsk ?? default);
                 if (options.NextHop is not null)
                 {
                     upstreamPsk = options.UpstreamPassword is null ? psk : PasswordKeyDerivation.DerivePsk(options.UpstreamPassword);

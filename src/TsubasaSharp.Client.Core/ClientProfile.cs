@@ -90,6 +90,15 @@ public sealed record ClientProfile
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? LookName { get; init; }
 
+    /// <summary>
+    /// Optional ordered active-egress list for additive multi-server profiles. When omitted, the
+    /// existing ServerHost/ServerPort pair is the sole endpoint. When present, entry zero must
+    /// match ServerHost/ServerPort so older readers still see the primary endpoint. Only one
+    /// entry is active at a time; entries are never load-balanced or aggregated.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<EndpointSpec>? Servers { get; init; }
+
     // Candidate profile tuned for lossy links. It is not automatically selected
     // and is neither a global optimum nor a lossless preset.
     public static ClientProfile DefaultLossy { get; } = new()
@@ -174,7 +183,26 @@ public sealed record ClientProfile
             if (Carrier == CarrierSelectionMode.FakeTcp)
                 throw new ClientProfileValidationException(nameof(Carrier), "Carrier FakeTcp cannot be used with LookName; QUIC look runs over UDP only.");
         }
+
+        if (Servers is not null)
+        {
+            if (Servers.Count is < 1 or > EndpointSpecs.MaxClientEndpoints)
+                throw new ClientProfileValidationException(nameof(Servers), $"Servers must contain 1..{EndpointSpecs.MaxClientEndpoints} endpoints.");
+            for (int index = 0; index < Servers.Count; index++)
+            {
+                EndpointSpec endpoint = Servers[index];
+                if (string.IsNullOrEmpty(endpoint.Host) || endpoint.Host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || endpoint.Host == "*" ||
+                    endpoint.Port is < MinServerPort or > MaxServerPort || !EndpointSpecs.TryParseEndpoint(endpoint.ToString(), out _))
+                    throw new ClientProfileValidationException(nameof(Servers), "Servers entries must be HOST:PORT with a non-wildcard host and a port in 1..65535.");
+            }
+            EndpointSpec first = Servers[0];
+            if (!string.Equals(first.Host.Trim('[', ']'), ServerHost.Trim('[', ']'), StringComparison.OrdinalIgnoreCase) || first.Port != ServerPort)
+                throw new ClientProfileValidationException(nameof(Servers), "Servers[0] must match ServerHost and ServerPort.");
+        }
     }
+
+    /// <summary>Returns the complete ordered endpoint list, falling back to the legacy pair.</summary>
+    public IReadOnlyList<EndpointSpec> GetServerEndpoints() => Servers ?? new[] { new EndpointSpec(ServerHost, ServerPort) };
 
     /// <summary>True when <paramref name="name"/> is a DNS host name usable as the QUIC look name.</summary>
     public static bool IsValidLookName(string? name)

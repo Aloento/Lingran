@@ -18,7 +18,7 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServerConfigFile
 {
     public const string Schema = "tsubasa-sharp.server.config";
-    public const int Version = 4;
+    public const int Version = 5;
     public const int MaxBytes = 64 * 1024;
     public const string ServerMode = "server";
     public const string DefaultTransportText = "udp";
@@ -36,6 +36,8 @@ internal sealed record ServerConfigFile
     public required int AdvertisePort { get; init; }
     public required IPAddress ListenAddress { get; init; }
     public required int ListenPort { get; init; }
+    /// <summary>Inclusive end of the same-service listen range; equals ListenPort for a single-port config.</summary>
+    public required int ListenPortEnd { get; init; }
     public required int FecGeneration { get; init; }
     public required int FecRepairs { get; init; }
     public required bool Harq { get; init; }
@@ -43,7 +45,11 @@ internal sealed record ServerConfigFile
     public required ServerGatewayConfigFile Gateway { get; init; }
 
     public IPEndPoint ListenEndpoint => new(ListenAddress, ListenPort);
-    public string ListenText => FormatEndpoint(ListenEndpoint);
+    public IReadOnlyList<IPEndPoint> ListenEndpoints => Enumerable.Range(ListenPort, ListenPortEnd - ListenPort + 1)
+        .Select(port => new IPEndPoint(ListenAddress, port)).ToArray();
+    public string ListenText => ListenPort == ListenPortEnd
+        ? FormatEndpoint(ListenEndpoint)
+        : FormatEndpoint(ListenEndpoint) + "-" + ListenPortEnd.ToString(CultureInfo.InvariantCulture);
     public string AdvertiseText => FormatEndpoint(new IPEndPoint(IPAddress.Parse(AdvertiseHost), AdvertisePort));
 
     public static ServerConfigFile Create(
@@ -59,7 +65,8 @@ internal sealed record ServerConfigFile
         bool reorder = true,
         IReadOnlyList<ServerPeerConfigFile>? peers = null,
         string transport = DefaultTransportText,
-        bool streams = true)
+        bool streams = true,
+        int? listenPortEnd = null)
     {
         var config = new ServerConfigFile
         {
@@ -71,6 +78,7 @@ internal sealed record ServerConfigFile
             AdvertisePort = advertisePort,
             ListenAddress = listen.Address,
             ListenPort = listen.Port,
+            ListenPortEnd = listenPortEnd ?? listen.Port,
             FecGeneration = fecGeneration,
             FecRepairs = fecRepairs,
             Harq = harq,
@@ -200,6 +208,10 @@ internal sealed record ServerConfigFile
         if (ListenAddress is null || ListenAddress.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw Invalid("listen.host must be an IPv4 or IPv6 address.");
         if (ListenPort is < 1 or > 65535) throw Invalid("listen.port must be in 1..65535.");
+        if (ListenPortEnd is < 1 or > 65535) throw Invalid("listen.portEnd must be in 1..65535.");
+        if (ListenPortEnd < ListenPort) throw Invalid("listen.portEnd must be greater than or equal to listen.port.");
+        if (ListenPortEnd - ListenPort + 1 > EndpointSpecs.MaxListenPorts)
+            throw Invalid($"listen range may contain at most {EndpointSpecs.MaxListenPorts} ports.");
         if (FecGeneration is < 1 or > 256) throw Invalid("fecGeneration must be in 1..256.");
         if (FecRepairs is < 0 or > 64) throw Invalid("fecRepairs must be in 0..64 for the latest transport.");
         if (Harq && FecRepairs == 0) throw Invalid("harq requires fecRepairs to be positive.");
@@ -269,6 +281,7 @@ internal sealed record ServerConfigFile
             writer.WriteStartObject();
             writer.WriteString("host", ListenAddress.ToString());
             writer.WriteNumber("port", ListenPort);
+            writer.WriteNumber("portEnd", ListenPortEnd);
             writer.WriteEndObject();
             writer.WritePropertyName("advertise");
             writer.WriteStartObject();
@@ -318,37 +331,17 @@ internal sealed record ServerConfigFile
     /// <summary>Offline HOST:PORT parser for local listeners. Uses IP literals, '*' or 'localhost' only (never DNS).</summary>
     public static IPEndPoint ParseListenEndpoint(string value)
     {
-        string host;
-        string portText;
-        if (value.StartsWith('[', StringComparison.Ordinal))
-        {
-            int close = value.IndexOf(']', StringComparison.Ordinal);
-            if (close <= 1 || close + 1 >= value.Length || value[close + 1] != ':')
-                throw Invalid("listen must be HOST:PORT; bracket IPv6 literals.");
-            host = value[1..close];
-            portText = value[(close + 2)..];
-        }
-        else
-        {
-            int colon = value.LastIndexOf(':');
-            if (colon <= 0 || colon == value.Length - 1)
-                throw Invalid("listen must be HOST:PORT.");
-            host = value[..colon];
-            portText = value[(colon + 1)..];
-            if (host.Contains(':', StringComparison.Ordinal))
-                throw Invalid("listen: bracket IPv6 hosts, e.g. [::1]:port.");
-        }
+        return ParseListenEndpoints(value)[0];
+    }
 
-        if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out int port) || port is < 1 or > 65535)
-            throw Invalid("listen port must be in 1..65535.");
-
-        IPAddress address;
-        if (host == "*") address = IPAddress.IPv6Any;
-        else if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) address = IPAddress.Loopback;
-        else if (IPAddress.TryParse(host, out IPAddress? parsed) && !host.Contains('%', StringComparison.Ordinal)) address = parsed;
-        else throw Invalid("listen host must be an IP literal, '*' or 'localhost'.");
-
-        return new IPEndPoint(address, port);
+    /// <summary>Offline HOST:PORT or HOST:FIRST-LAST parser producing each concrete listener in ascending order.</summary>
+    public static IReadOnlyList<IPEndPoint> ParseListenEndpoints(string value)
+    {
+        if (!EndpointSpecs.TryParseListen(value, out string host, out int firstPort, out int lastPort, out string error))
+            throw Invalid(error);
+        IPAddress address = ParseListenHostOnly(host);
+        return Enumerable.Range(firstPort, lastPort - firstPort + 1)
+            .Select(port => new IPEndPoint(address, port)).ToArray();
     }
 
     public static string FormatEndpoint(IPEndPoint endpoint) => endpoint.AddressFamily == AddressFamily.InterNetworkV6
@@ -365,8 +358,9 @@ internal sealed record ServerConfigFile
         Dictionary<string, JsonElement> values = ReadObject(root, properties, "server config");
         if (RequireString(values, "schema", "schema") != Schema)
             throw Invalid("server config schema must be '" + Schema + "'.");
-        if (RequireInt(values, "version", "version") != Version)
-            throw Invalid("server config version must be 4.");
+        int version = RequireInt(values, "version", "version");
+        if (version is not (4 or 5))
+            throw Invalid("server config version must be 4 or 5.");
         if (RequireString(values, "mode", "mode") != ServerMode)
             throw Invalid("server config mode must be 'server'.");
         string transport = RequireString(values, "transport", "transport");
@@ -374,14 +368,22 @@ internal sealed record ServerConfigFile
             throw Invalid("server config transport must be 'udp', 'faketcp', or 'auto'.");
         bool streams = RequireBool(values, "streams", "streams");
 
-        string[] endpointProperties = ["host", "port"];
+        string[] endpointProperties = version == 5 ? ["host", "port", "portEnd"] : ["host", "port"];
         Dictionary<string, JsonElement> listenValues = ReadObject(values["listen"], endpointProperties, "listen");
         string listenHost = RequireString(listenValues, "host", "listen.host");
         int listenPort = RequireInt(listenValues, "port", "listen.port");
+        int listenPortEnd = listenPort;
+        if (version == 5)
+        {
+            if (!values["listen"].TryGetProperty("portEnd", out JsonElement portEndElement) ||
+                portEndElement.ValueKind != JsonValueKind.Number || !portEndElement.TryGetInt32(out listenPortEnd) ||
+                !string.Equals(portEndElement.GetRawText(), listenPortEnd.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+                throw Invalid("listen.portEnd must be an integer.");
+        }
         IPAddress listenAddress = ParseListenHostOnly(listenHost);
         if (listenPort is < 1 or > 65535) throw Invalid("listen.port must be in 1..65535.");
 
-        Dictionary<string, JsonElement> advertiseValues = ReadObject(values["advertise"], endpointProperties, "advertise");
+        Dictionary<string, JsonElement> advertiseValues = ReadObject(values["advertise"], ["host", "port"], "advertise");
         string advertiseHost = RequireString(advertiseValues, "host", "advertise.host");
         int advertisePort = RequireInt(advertiseValues, "port", "advertise.port");
 
@@ -396,7 +398,7 @@ internal sealed record ServerConfigFile
         bool reorder = RequireBool(values, "reorder", "reorder");
         ServerGatewayConfigFile gateway = ParseGateway(values["gateway"]);
         return Create(name, password, advertiseHost, advertisePort, new IPEndPoint(listenAddress, listenPort),
-            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams);
+            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams, listenPortEnd);
     }
 
     private static ServerPeerConfigFile[] ParsePeers(JsonElement element)

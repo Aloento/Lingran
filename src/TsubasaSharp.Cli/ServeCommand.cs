@@ -9,7 +9,7 @@ internal sealed record ServeOptions(
     bool CongestionControl = false);
 
 /// <summary>
-/// Runs the latest unified server from a strict v4 config over UDP, unreliable fake-TCP, or both. One
+/// Runs the latest unified server from a strict v5 config over UDP, unreliable fake-TCP, or both. One
 /// authenticated transport serves the raw-IP gateway and, when configured, upstream streams and stream datagrams.
 /// The running state file is written only after the configured listeners are bound, refreshed every
 /// five seconds, and replaced by stopped on cancellation or fault. On Windows, --windows-service hands the same loop to the
@@ -302,12 +302,12 @@ internal static class ServeCommand
         writer.WriteLine("It forwards allowed IPv4/IPv6 TCP and UDP packets, terminates TCP/UDP NAT and local DNS, answers gateway-local ICMP echo");
         writer.WriteLine("requests, and routes replies to the client and declared source address that sent the request.");
         writer.WriteLine("");
-        writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 4 and mode 'server'. Unrecognized,");
+        writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 5 and mode 'server'. Version 4 is accepted for compatibility and upgraded in memory. Unrecognized,");
         writer.WriteLine("duplicate, missing, or out-of-range fields are rejected without echoing config contents. Fields:");
         writer.WriteLine("schema, version, mode, transport, streams, listen{host,port}, advertise{host,port}, name, password, peers,");
         writer.WriteLine("fecGeneration, fecRepairs, harq, reorder, and gateway{allowedNetworks,clientNetworks,localAddresses,");
         writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient}.");
-        writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'; streams is a required boolean. Generate a matching strict v4");
+        writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'; streams is a required boolean. listen contains host, port and portEnd; portEnd is required in version 5 (a single-port version 4 config defaults it to port). Generate a matching strict v5");
         writer.WriteLine("config with 'tsubasa-sharp setup server' (streams defaults to on; use --streams off for raw-IP only).");
         writer.WriteLine("Fake-TCP requires Linux raw sockets with RST suppression (CAP_NET_RAW/CAP_NET_ADMIN) or Windows x64");
         writer.WriteLine("WinDivert as Administrator; unsupported hosts fail at bind with E_SERVE_LISTEN_FAILED. Its SYNs are");
@@ -325,7 +325,7 @@ internal static class ServeCommand
         writer.WriteLine("--cc on enables the experimental upstream-style per-path congestion controller and pacer for each");
         writer.WriteLine("client session, using delivery-rate, RTT, queue-delay and loss reports with bounded queues.");
         writer.WriteLine("It is off by default and should be enabled on clients too. This invocation override updates the");
-        writer.WriteLine("transport started by serve; it is not a field in the strict v4 config and requires a restart.");
+        writer.WriteLine("transport started by serve; it is not a field in the strict v5 config and requires a restart.");
         writer.WriteLine("");
         writer.WriteLine("The console command needs no administrator privileges. --windows-service runs the same gateway under");
         writer.WriteLine("the Windows Service Control Manager and must be launched by the SCM (installed by the server installer).");

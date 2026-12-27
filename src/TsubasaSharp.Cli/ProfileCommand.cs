@@ -352,6 +352,8 @@ internal static class ProfileCommand
     {
         string id = options.Id!;
         ClientProfile profile = await catalog.ReadAsync(id, ct).ConfigureAwait(false);
+        if (profile.Servers is { Count: > 1 })
+            throw new CliOperationException("E_PROFILE_MULTI_SERVER_EXPORT_UNSUPPORTED", "The share schema has only one server endpoint; exporting this multi-server profile would silently drop its failover list. Use 'profile show --json' to inspect the ordered servers.");
         if (options.ShareUri)
         {
             string? password = Environment.GetEnvironmentVariable(profile.PasswordEnvironmentVariable);
@@ -520,6 +522,8 @@ internal static class ProfileCommand
             stdout.WriteLine($"Profile: {id}{(activeProfile ? " (active)" : string.Empty)}");
             stdout.WriteLine("Name: " + profile.Name);
             stdout.WriteLine("Server: " + FormatEndpoint(profile.ServerHost, profile.ServerPort));
+            if (profile.Servers is { Count: > 1 })
+                stdout.WriteLine("Servers: " + string.Join(", ", profile.Servers.Select(static server => server.ToString())));
             stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"FEC: generation={profile.FecGeneration}, repairs={profile.FecRepairs}, harq={(profile.Harq ? "true" : "false")}"));
             stdout.WriteLine("Reorder: " + (profile.Reorder ? "true" : "false"));
             stdout.WriteLine("ObfsPrefix: " + ObfsPrefixText(profile.ObfsPrefix));
@@ -545,6 +549,19 @@ internal static class ProfileCommand
         writer.WriteString("obfsPrefix", ObfsPrefixText(profile.ObfsPrefix));
         writer.WriteString("carrier", CarrierText(profile.Carrier));
         WriteNullableString(writer, "lookName", profile.LookName);
+        if (profile.Servers is { } servers)
+        {
+            writer.WritePropertyName("servers");
+            writer.WriteStartArray();
+            foreach (EndpointSpec server in servers)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("host", server.Host);
+                writer.WriteNumber("port", server.Port);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
         writer.WriteBoolean("active", active);
         writer.WriteEndObject();
     }

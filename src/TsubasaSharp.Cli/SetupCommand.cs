@@ -26,7 +26,7 @@ internal sealed record SetupPeerOption(string Name, string[] AllowedClientPrefix
 /// <summary>One generated peer or shared credential share artifact, including transient URI for writing only.</summary>
 internal sealed record SetupShareArtifact(string PeerName, ShareProfile Profile, string Uri, string? UriFile, string? QrPng, byte[]? QrPngBytes, string? TerminalQr);
 
-/// <summary>Generates shareable latest-only client profiles and a strict v4 unified server configuration.</summary>
+/// <summary>Generates shareable latest-only client profiles and a strict v5 unified server configuration.</summary>
 internal static class SetupCommand
 {
     public const string SuccessSchema = "tsubasa-sharp.setup.server";
@@ -43,9 +43,12 @@ internal static class SetupCommand
         string listenText = options.Listen ?? SetupEndpoint.DefaultListenText(options.Port);
         string advertisedHost = SetupEndpoint.ResolveAdvertisedHost(options.Host);
         IPEndPoint listen;
+        int listenPortEnd;
         try
         {
-            listen = ServerConfigFile.ParseListenEndpoint(listenText);
+            IReadOnlyList<IPEndPoint> listenEndpoints = ServerConfigFile.ParseListenEndpoints(listenText);
+            listen = listenEndpoints[0];
+            listenPortEnd = listenEndpoints[^1].Port;
         }
         catch (CliOperationException ex) when (ex.Code == "E_SERVER_CONFIG_INVALID")
         {
@@ -72,14 +75,14 @@ internal static class SetupCommand
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, null, advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    peers: configuredPeers, transport: options.Transport, streams: options.Streams);
+                    peers: configuredPeers, transport: options.Transport, streams: options.Streams, listenPortEnd: listenPortEnd);
             }
             else
             {
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, SharePassword.Generate(32), advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    transport: options.Transport, streams: options.Streams);
+                    transport: options.Transport, streams: options.Streams, listenPortEnd: listenPortEnd);
             }
         }
         catch (CliOperationException ex) when (ex.Code == "E_SERVER_CONFIG_INVALID")
@@ -582,7 +585,7 @@ internal static class SetupCommand
         writer.WriteLine("                                    [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
         writer.WriteLine("                                    [--peer NAME:CIDR[,CIDR...]]...");
         writer.WriteLine("");
-        writer.WriteLine("Generates random credential passwords, a strict schema tsubasa-sharp.server.config version 4 server config,");
+        writer.WriteLine("Generates random credential passwords, a strict schema tsubasa-sharp.server.config version 5 server config,");
         writer.WriteLine("and latest-compatible share URIs. Default name: latest-v1. Default listen: *:PORT on IPv4 and IPv6.");
         writer.WriteLine("Default host: the first usable advertised IPv4 address from an up, non-loopback, non-tunnel");
         writer.WriteLine("interface, excluding loopback and 169.254.0.0/16, falling back to 127.0.0.1. Loopback endpoints warn.");
@@ -606,7 +609,7 @@ internal static class SetupCommand
         writer.WriteLine("credential, when present, cannot claim addresses reserved to named peers. The generated gateway");
         writer.WriteLine("forwards allowed IPv4/IPv6 TCP/UDP, terminates local DNS, answers gateway-local ICMP echo, requires");
         writer.WriteLine("declared sources, enables IPv6, allows up to 64 sessions, and keeps client-to-client disabled. Edit");
-        writer.WriteLine("the strict v4 server JSON to customize those fields.");
+        writer.WriteLine("the strict v5 server JSON to customize those fields.");
         writer.WriteLine("");
         writer.WriteLine("--config defaults to the platform server config path. --host must be a valid share host; --listen");
         writer.WriteLine("accepts an IP literal, '*' or 'localhost' with a port. No firewall rules are changed. Existing files");

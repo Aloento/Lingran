@@ -13,7 +13,7 @@ namespace TsubasaSharp.Cli;
 /// <summary>
 /// Product state behind the latest gateway's control plane: per-client accounting built from
 /// live transport sessions and the raw-IP bytes this gateway moved for them, plus credential
-/// reload from the same strict v4 unified server config file. Only names, counters and timestamps are exposed;
+/// reload from the same strict v5 unified server config file. Only names, counters and timestamps are exposed;
 /// passwords, derived keys and config contents never leave the reload path.
 /// </summary>
 internal sealed class ServeObservability : IDisposable

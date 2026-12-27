@@ -51,7 +51,7 @@ public sealed partial class CliServerProductTests
         CliResult general = await RunCliAsync(new[] { "--help" });
         Assert.Equal(0, general.ExitCode);
         Assert.Contains("tsubasa-sharp tun --profile PATH", general.Stdout, StringComparison.Ordinal);
-        Assert.Contains("strict v4 latest-only unified server config", general.Stdout, StringComparison.Ordinal);
+        Assert.Contains("strict v5 latest-only unified server config", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("tsubasa-sharp client ", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("tsubasa-sharp server ", general.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("Client/server", general.Stdout, StringComparison.Ordinal);
@@ -63,7 +63,7 @@ public sealed partial class CliServerProductTests
         Assert.Contains("--transport udp|faketcp|auto", general.Stdout, StringComparison.Ordinal);
 
         CliResult setup = await RunCliAsync(new[] { "setup", "server", "--help" });
-        Assert.Contains("version 4 server config", setup.Stdout, StringComparison.Ordinal);
+        Assert.Contains("version 5 server config", setup.Stdout, StringComparison.Ordinal);
         Assert.DoesNotContain("--preset", setup.Stdout, StringComparison.Ordinal);
         Assert.Contains("--transport udp|faketcp|auto", setup.Stdout, StringComparison.Ordinal);
         Assert.Contains("--streams on|off", setup.Stdout, StringComparison.Ordinal);
@@ -71,7 +71,7 @@ public sealed partial class CliServerProductTests
 
         CliResult serve = await RunCliAsync(new[] { "serve", "--help" });
         Assert.Contains("latest-only unified server", serve.Stdout, StringComparison.Ordinal);
-        Assert.Contains("version 4", serve.Stdout, StringComparison.Ordinal);
+        Assert.Contains("version 5", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("streams=true", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("--windows-service", serve.Stdout, StringComparison.Ordinal);
         Assert.Contains("faketcp", serve.Stdout, StringComparison.Ordinal);
@@ -124,7 +124,7 @@ public sealed partial class CliServerProductTests
         Assert.DoesNotContain("preset", result.Stdout, StringComparison.OrdinalIgnoreCase);
 
         ServerConfigFile config = ServerConfigFile.Load(configPath);
-        Assert.Equal(4, ServerConfigFile.Version);
+        Assert.Equal(5, ServerConfigFile.Version);
         Assert.True(config.Streams);
         Assert.Equal("latest-v1", config.Name);
         Assert.Equal("127.0.0.1", config.AdvertiseHost);
@@ -144,7 +144,7 @@ public sealed partial class CliServerProductTests
         Assert.Equal(8, config.Gateway.MaxDeclaredPrefixesPerClient);
 
         JsonObject raw = JsonNode.Parse(await File.ReadAllTextAsync(configPath))!.AsObject();
-        Assert.Equal(4, raw["version"]!.GetValue<int>());
+        Assert.Equal(5, raw["version"]!.GetValue<int>());
         Assert.Equal("server", raw["mode"]!.GetValue<string>());
         Assert.Equal("udp", raw["transport"]!.GetValue<string>());
         Assert.True(raw["streams"]!.GetValue<bool>());

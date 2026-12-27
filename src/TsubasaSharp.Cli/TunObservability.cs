@@ -15,7 +15,7 @@ internal sealed class TunObservability
 {
     private readonly object _gate = new();
     private readonly TransportOptions _transportOptions;
-    private readonly UdpTransportClient _client;
+    private readonly Func<UdpTransportClient> _client;
     private readonly Func<RawIpTunnelStatistics> _tunnelStatistics;
     private readonly Func<bool> _isRunning;
     private readonly Dictionary<byte, double> _minRttMilliseconds = new();
@@ -25,13 +25,19 @@ internal sealed class TunObservability
 
     public TunObservability(TransportOptions transportOptions, UdpTransportClient client,
         Func<RawIpTunnelStatistics> tunnelStatistics, Func<bool> isRunning)
+        : this(transportOptions, () => client, tunnelStatistics, isRunning)
+    {
+    }
+
+    public TunObservability(TransportOptions transportOptions, Func<UdpTransportClient> client,
+        Func<RawIpTunnelStatistics> tunnelStatistics, Func<bool> isRunning)
     {
         ArgumentNullException.ThrowIfNull(transportOptions);
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(tunnelStatistics);
         ArgumentNullException.ThrowIfNull(isRunning);
         _transportOptions = transportOptions;
-        _client = client;
+        _client = () => client();
         _tunnelStatistics = tunnelStatistics;
         _isRunning = isRunning;
     }
@@ -39,10 +45,11 @@ internal sealed class TunObservability
     /// <summary>Builds the point-in-time snapshot served as JSON and Prometheus text.</summary>
     public TelemetrySnapshot Snapshot()
     {
-        IReadOnlyList<TransportPathStatistics> paths = _client.PathStatistics;
-        TransportCounters counters = _client.Statistics;
+        UdpTransportClient client = _client();
+        IReadOnlyList<TransportPathStatistics> paths = client.PathStatistics;
+        TransportCounters counters = client.Statistics;
         RawIpTunnelStatistics tunnel = _tunnelStatistics();
-        bool secured = _client.IsEstablished;
+        bool secured = client.IsEstablished;
         lock (_gate)
         {
             double minRtt = double.PositiveInfinity;
@@ -94,15 +101,16 @@ internal sealed class TunObservability
     public HealthReport Health()
     {
         if (!_isRunning()) return HealthReport.Down("the raw-IP tunnel is not running");
-        if (!_client.IsEstablished) return HealthReport.NotReady("the latest transport session is not yet established");
+        if (!_client().IsEstablished) return HealthReport.NotReady("the latest transport session is not yet established");
         return HealthReport.Healthy;
     }
 
     /// <summary>Takes one link-report sample from the current counters and per-path measurements.</summary>
     public ReportSample Sample(DateTimeOffset at)
     {
-        IReadOnlyList<TransportPathStatistics> paths = _client.PathStatistics;
-        TransportCounters counters = _client.Statistics;
+        UdpTransportClient client = _client();
+        IReadOnlyList<TransportPathStatistics> paths = client.PathStatistics;
+        TransportCounters counters = client.Statistics;
         lock (_gate)
         {
             double seconds = _sampled ? Math.Max((at - _previousSampleAt).TotalSeconds, 0) : 0;

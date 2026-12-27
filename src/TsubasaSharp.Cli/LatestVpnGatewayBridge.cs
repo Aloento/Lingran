@@ -5,7 +5,7 @@ using TsubasaSharp.Vpn;
 namespace TsubasaSharp.Cli;
 
 /// <summary>
-/// Connects the strict v4 serve configuration and its latest transport keyring to the neutral
+/// Connects the strict v5 serve configuration and its latest transport keyring to the neutral
 /// VPN peer model. The configuration stays authoritative for transport options; the policy
 /// and directory produced here carry the same credentials and gateway choices, so a neutral
 /// gateway admits exactly the configured clients and a reload can install a new key set in
