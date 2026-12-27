@@ -10,7 +10,7 @@ namespace TsubasaSharp.Protocol.Tests;
 public sealed class CliLookRestLifecycleTests
 {
     private const string SamplePassword = "look-rest-relay-password-0123456789012345";
-    private const ulong LookCapabilities = ProtocolV2.LookImplementedCapabilities & ~ProtocolV2.CapTwoKeys;
+    private const ulong LookCapabilities = (ProtocolV2.LookImplementedCapabilities & ~ProtocolV2.CapTwoKeys) | ProtocolV2.CapDatagramPacket;
 
     [Fact]
     public async Task QuicLookRelay_StreamsAndUdpFlowsComeBackToTheSameRestingSession()
@@ -100,7 +100,7 @@ public sealed class CliLookRestLifecycleTests
             HandshakeTimeout = TimeSpan.FromSeconds(15),
         }, ct: timeout.Token);
         // CapTwoKeys is independent of CapBack and is negotiated by later Look contacts even without resting.
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
         Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapBack);
         Assert.False(client.SupportsCapBack);
         await RoundTripTcpAsync(client, echo.TcpPort, 0x44, timeout.Token);

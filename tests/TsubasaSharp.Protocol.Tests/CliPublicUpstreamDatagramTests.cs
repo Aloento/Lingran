@@ -79,6 +79,49 @@ public sealed class CliPublicUpstreamDatagramTests
         }
     }
 
+    [Fact]
+    public async Task PublicClientPacketDatagramsCarryLargePayloadsAndDropQuicLongHeadersAboveThePathMtu()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        int relayPort = GetFreeUdpPort();
+        await using var echo = new UdpEchoServer();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
+            new IPEndPoint(IPAddress.Loopback, relayPort), psk, cts.Token,
+            transport: CarrierSelectionMode.Udp, onReady: () => ready.TrySetResult()));
+        try
+        {
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
+            await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(
+                new IPEndPoint(IPAddress.Loopback, relayPort), psk,
+                options: new RelayStreamClientOptions { Carrier = CarrierSelectionMode.Udp, HandshakeTimeout = TimeSpan.FromSeconds(30) }, ct: cts.Token);
+            Assert.True(client.SupportsCapDatagramPacket);
+            Assert.NotEqual(0UL, client.NegotiatedCapabilities & ProtocolV2.CapDatagramPacket);
+
+            await using RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.Port, cts.Token);
+            Assert.Equal(65507, flow.MaximumDatagramPayload);
+            byte[] large = new byte[4096];
+            new Random(23).NextBytes(large);
+            large[0] &= 0xbf; // clear QUIC's long-header bit 6
+            await flow.SendAsync(large);
+            Assert.Equal(large, await ReceiveAsync(flow, cts.Token));
+
+            byte[] quic = new byte[4096];
+            new Random(29).NextBytes(quic);
+            quic[0] |= 0x40;
+            await flow.SendAsync(quic); // must be dropped, never fragmented
+            byte[] marker = [0x11, 0x22, 0x33, 0x44];
+            await flow.SendAsync(marker);
+            Assert.Equal(marker, await ReceiveAsync(flow, cts.Token));
+        }
+        finally
+        {
+            cts.Cancel();
+            Assert.Equal(0, await relayTask.WaitAsync(TimeSpan.FromSeconds(15)));
+        }
+    }
+
     private static async Task<byte[]> ReceiveAsync(RelayUdpFlow flow, CancellationToken ct)
     {
         RelayUdpDatagram? received = await flow.ReceiveAsync(TimeSpan.FromSeconds(10));

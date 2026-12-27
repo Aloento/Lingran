@@ -307,6 +307,11 @@ public sealed class UdpTransportClient : IAsyncDisposable
         get { lock (_gate) return _session?.PeerBeginsAnew == true; }
     }
 
+    public bool SupportsCapDatagramPacket
+    {
+        get { lock (_gate) return _session?.SupportsCapDatagramPacket == true; }
+    }
+
     public bool SupportsCap310
     {
         get { lock (_gate) return _session?.SupportsCap310 == true; }
@@ -627,6 +632,33 @@ public sealed class UdpTransportClient : IAsyncDisposable
             DispatchWiresLocked(wires);
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Sends an application payload without fragmentation when <paramref name="noFragment"/> is set.
+    /// Returns false when the payload was dropped because it would not fit one DATA frame.
+    /// </summary>
+    public Task<bool> TrySendPayloadAsync(ReadOnlyMemory<byte> payload, byte path, bool noFragment, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool sent;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendPayload(payload.ToArray(), path, DateTime.UtcNow, allowFragment: !noFragment);
+            sent = wires.Count != 0;
+            if (sent)
+            {
+                _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)payload.Length);
+                CheckSessionFaultLocked(_session);
+                DispatchWiresLocked(wires);
+            }
+        }
+        return Task.FromResult(sent);
     }
 
     /// <summary>

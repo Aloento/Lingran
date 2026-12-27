@@ -23,7 +23,7 @@ namespace TsubasaSharp.Client.Relay;
 /// </summary>
 public sealed class RelayStreamClient : IAsyncDisposable
 {
-    internal const ulong PublicStreamCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits;
+    internal const ulong PublicStreamCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapDatagramPacket;
     private readonly UdpTransportClient _transport;
     private readonly StreamConnection _streams;
     private readonly uint _streamToken;
@@ -62,6 +62,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     internal static ulong LookOfferedCapabilities(RelayStreamClientOptions options) =>
         (options is { LookRests: true, LookName: not null } ? ProtocolV2.LookImplementedCapabilities : PublicStreamCapabilities) |
         (options.LookName is not null ? ProtocolV2.CapTwoKeys : 0UL) |
+        ProtocolV2.CapDatagramPacket |
         (options.EnableHopMetrics ? ProtocolV2.CapHops : 0);
 
     internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider,
@@ -87,8 +88,11 @@ public sealed class RelayStreamClient : IAsyncDisposable
             ConnectionWindow = (ulong)(options?.ConnectionReceiveWindowBytes ?? 64L * 1024 * 1024),
             TailRepairEnabled = options?.TailRepairEnabled ?? true,
             PathProvider = GetStreamPaths,
+            PacketDatagramSender = SendPacketDatagram,
+            PacketDatagramEnabled = () => _transport.SupportsCapDatagramPacket && !_transport.CongestionControlEnabled,
         }, packet => SendStreamPacket(packet, 0));
         _transport.StreamPacketReceived += OnStreamPacketReceived;
+        _transport.PayloadReceived += OnTransportPayload;
         _transport.FieldsReceived += OnFieldsReceived;
         _transport.DatagramReceived += datagram => RawIpDatagramReceived?.Invoke(datagram);
         _transport.PathClosed += OnPathClosed;
@@ -106,6 +110,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>True when both ends negotiated CapDatagram; UDP stream targets require it.</summary>
     public bool SupportsCapStream => (NegotiatedCapabilities & ProtocolV2.CapStream) == ProtocolV2.CapStream;
     public bool SupportsCapDatagram => (NegotiatedCapabilities & ProtocolV2.CapDatagram) == ProtocolV2.CapDatagram;
+
+    /// <summary>True when both ends negotiated CapDatagramPacket: stream datagrams travel as outer application data.</summary>
+    public bool SupportsCapDatagramPacket => _transport.SupportsCapDatagramPacket;
 
     /// <summary>True when this proxy session rides inside a CapCarry outer hop that negotiated the capability with its first relay. Ordinary direct sessions are false.</summary>
     public bool SupportsCapCarry => _carriedTransport is not null && (_carriedTransport.OuterNegotiatedCapabilities & ProtocolV2.CapCarry) != 0;
@@ -241,7 +248,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
             StreamCap310Enabled = true,
             CapHopsEnabled = options.EnableHopMetrics,
             FecEnabled = false,
-            ReorderEnabled = false,
+            ReorderEnabled = true,
             ConnectTimeout = connectTimeout,
             KeepaliveInterval = TimeSpan.FromSeconds(15),
         };
@@ -700,7 +707,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         StreamCap310Enabled = true,
         CapHopsEnabled = _options?.EnableHopMetrics == true,
         FecEnabled = false,
-        ReorderEnabled = false,
+        ReorderEnabled = true,
     };
 
     private IReadOnlyList<StreamPathEndpoint> GetStreamPaths()
@@ -727,6 +734,30 @@ public sealed class RelayStreamClient : IAsyncDisposable
         {
             OnStreamSendFailure(ex, path);
         }
+    }
+
+    private void SendPacketDatagram(ulong streamId, ReadOnlyMemory<byte> datagram)
+    {
+        IReadOnlyList<byte> active = _transport.GetActivePaths();
+        byte path = active.Count > 0 ? active[0] : (byte)0;
+        try
+        {
+            byte[] framed = StreamDatagramCodec.Build(_streamToken, streamId, datagram.Span);
+            bool noFragment = !datagram.IsEmpty && (datagram.Span[0] & 0x40) != 0;
+            Task pending = noFragment
+                ? _transport.TrySendPayloadAsync(framed, path, noFragment: true)
+                : _transport.SendPayloadAsync(framed, path);
+            if (!pending.IsCompletedSuccessfully) _ = ObserveSendAsync(pending, path);
+        }
+        catch (Exception ex) { OnStreamSendFailure(ex, path); }
+    }
+
+    private void OnTransportPayload(TransportPayload payload)
+    {
+        if (!_transport.SupportsCapDatagramPacket) return;
+        if (!StreamDatagramCodec.TryParse(payload.Payload, out StreamPacketDatagram datagram) || datagram.Token != _streamToken) return;
+        try { _streams.ReceiveDatagram(datagram.StreamId, datagram.Datagram); }
+        catch (Exception ex) { SignalFault(ex); }
     }
 
     private async Task ObserveSendAsync(Task pending, byte path)

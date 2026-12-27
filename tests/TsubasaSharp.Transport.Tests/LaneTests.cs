@@ -100,11 +100,12 @@ public sealed class LaneTests
             StreamLaneEnabled = true,
             StreamDatagramEnabled = true,
             StreamCap310Enabled = true,
+            FecEnabled = true,
         };
         valid.Validate();
         Assert.Equal(LatestCapabilities.Offered, LatestCapabilities.OfferedBy(new TransportOptions { Psk = TestSupport.Psk }));
         Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits, LatestCapabilities.OfferedBy(new TransportOptions { Psk = TestSupport.Psk, StreamLaneEnabled = true }));
-        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapDatagram | LatestCapabilities.Cap310 | LatestCapabilities.CapAlong,
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapDatagram | LatestCapabilities.CapDatagramPacket | LatestCapabilities.Cap310 | LatestCapabilities.CapAlong,
             LatestCapabilities.OfferedBy(valid));
     }
 
@@ -183,7 +184,7 @@ public sealed class LaneTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
 
-        ulong all = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapDatagram | LatestCapabilities.Cap310;
+        ulong all = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapDatagram | LatestCapabilities.CapDatagramPacket | LatestCapabilities.Cap310;
         Assert.Equal(all, client.NegotiatedCapabilities);
         Assert.Equal(all, server.GetNegotiatedCapabilities(client.SessionId));
         Assert.Equal(all, Assert.Single(server.Sessions).NegotiatedCapabilities);

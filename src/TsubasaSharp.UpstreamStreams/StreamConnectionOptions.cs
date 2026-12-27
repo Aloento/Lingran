@@ -62,6 +62,22 @@ public sealed class StreamConnectionOptions
     /// </summary>
     public Func<IReadOnlyList<StreamPathEndpoint>>? PathProvider { get; init; }
 
+    /// <summary>
+    /// Optional CapDatagramPacket sender. When enabled, stream datagrams go directly to this
+    /// callback as outer application data rather than into the stream layer's DATAGRAM frames.
+    /// </summary>
+    public Action<ulong, ReadOnlyMemory<byte>>? PacketDatagramSender { get; init; }
+
+    /// <summary>
+    /// Optional runtime gate for PacketDatagramSender. Negotiation may complete after this connection
+    /// is constructed, so the caller can consult its current session capabilities on each send.
+    /// When unset, a supplied sender is enabled.
+    /// </summary>
+    public Func<bool>? PacketDatagramEnabled { get; init; }
+
+    /// <summary>Largest datagram accepted when PacketDatagramSender is enabled (defaults to the IPv4 UDP payload limit).</summary>
+    public int PacketDatagramMaxSize { get; init; } = 65507;
+
     /// <summary>Maximum alternative paths that may carry a COPY of a short-lived numbered packet. Zero disables copying.</summary>
     public int MaxPacketCopies { get; init; } = 2;
 
@@ -92,5 +108,7 @@ public sealed class StreamConnectionOptions
         if (MaxPacketCopies < 0) throw new ArgumentOutOfRangeException(nameof(MaxPacketCopies), "the packet copy limit cannot be negative");
         if (MaximumInFlightBatches < 1)
             throw new ArgumentOutOfRangeException(nameof(MaximumInFlightBatches), "at least one batch must be allowed in flight");
+        if (PacketDatagramMaxSize < 1 || PacketDatagramMaxSize > ushort.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(PacketDatagramMaxSize), "packet datagram size must be in 1..65535");
     }
 }

@@ -37,7 +37,7 @@ internal sealed record RelayMiddleOptions(IReadOnlyList<IPEndPoint> NextHops, Re
 /// </summary>
 internal sealed class RelayTransportHost : IAsyncDisposable
 {
-    public const ulong PublicCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312;
+    public const ulong PublicCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapDatagramPacket;
     private sealed class SessionState
     {
         public readonly uint Id;
@@ -79,6 +79,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
                 ConnectionWindow = host._connectionWindow,
                 TailRepairEnabled = host._tailRepairEnabled,
                 PathProvider = () => host.GetPaths(session.Id, token),
+                PacketDatagramSender = (streamId, datagram) => host.SendPacketDatagram(session.Id, token, streamId, datagram),
+                PacketDatagramEnabled = () => host.CanSendPacketDatagrams(session.Id),
             }, packet => host.SendStream(session.Id, token, packet, 0));
         }
     }
@@ -145,7 +147,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             StreamDatagramEnabled = true,
             StreamCap310Enabled = true,
             FecEnabled = false,
-            ReorderEnabled = false,
+            ReorderEnabled = true,
             MaxSessions = maxPeers,
             RequireDeclaredSource = false,
             CapHopsEnabled = _middle is not null,
@@ -197,12 +199,12 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _server.SessionUpdated += OnSessionUpdated;
         _server.SessionClosed += OnSessionClosed;
         _server.StreamPacketReceived += OnStreamPacket;
+        _server.PayloadReceived += OnServerPayload;
         if (_middle is not null)
         {
             _server.FieldsReceived += OnFieldsReceived;
             _server.DatagramReceived += OnServerDatagram;
             _server.CarryStreamPacketReceived += OnServerCarryStream;
-            _server.PayloadReceived += OnServerPayload;
         }
         _tickTask = Task.Run(TickLoopAsync);
     }
@@ -230,6 +232,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _server.SessionUpdated += OnSessionUpdated;
         _server.SessionClosed += OnSessionClosed;
         _server.StreamPacketReceived += OnStreamPacket;
+        _server.PayloadReceived += OnServerPayload;
         _tickTask = Task.Run(TickLoopAsync);
     }
 
@@ -261,6 +264,20 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             _sessions.Add(sessionId, session);
         }
         return session;
+    }
+
+    private bool CanSendPacketDatagrams(uint sessionId) =>
+        _server.SupportsCapDatagramPacket(sessionId) && !_server.IsCongestionControlEnabled(sessionId);
+
+    private StreamState GetOrCreateStreamLocked(SessionState session, uint token)
+    {
+        if (session.Streams.TryGetValue(token, out StreamState? stream)) return stream;
+        stream = new StreamState(session, token, this);
+        session.Streams.Add(token, stream);
+        Task accept = AcceptLoopAsync(session, stream);
+        _tasks.Add(accept);
+        _ = ObserveLoopAsync(accept, $"stream token {token:x8} accept loop");
+        return stream;
     }
 
     private void OnSessionOpened(ServerSessionInfo info)
@@ -364,14 +381,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
                 session = GetOrCreateSessionLocked(packet.SessionId);
                 session.Capabilities = _server.GetNegotiatedCapabilities(packet.SessionId);
             }
-            if (!session.Streams.TryGetValue(packet.Token, out stream))
-            {
-                stream = new StreamState(session, packet.Token, this);
-                session.Streams.Add(packet.Token, stream);
-                Task accept = AcceptLoopAsync(session, stream);
-                _tasks.Add(accept);
-                _ = ObserveLoopAsync(accept, $"stream token {packet.Token:x8} accept loop");
-            }
+            stream = GetOrCreateStreamLocked(session, packet.Token);
         }
         try { stream.Connection.ReceivePacket(packet.PathId, packet.Payload); }
         catch (Exception ex) { CliLog.Error("relay", $"stream token {packet.Token:x8} receive failed: {ex.Message}"); }
@@ -633,10 +643,26 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     private void OnServerPayload(ServerPayload packet)
     {
-        if (_middle is null || Volatile.Read(ref _disposed) != 0) return;
-        SessionState? session;
-        lock (_gate) _sessions.TryGetValue(packet.SessionId, out session);
-        if (session is null) return;
+        if (Volatile.Read(ref _disposed) != 0) return;
+        SessionState? session = null;
+        StreamState? stream = null;
+        bool packetDatagrams = false;
+        StreamPacketDatagram datagram = default;
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(packet.SessionId, out session)) return;
+            packetDatagrams = (session.Capabilities & ProtocolV2.CapDatagramPacket) != 0;
+            if (packetDatagrams && StreamDatagramCodec.TryParse(packet.Payload, out datagram))
+                stream = GetOrCreateStreamLocked(session, datagram.Token);
+        }
+        if (packetDatagrams)
+        {
+            if (stream is null) return;
+            try { stream.Connection.ReceiveDatagram(datagram.StreamId, datagram.Datagram); }
+            catch (Exception ex) { CliLog.Error("relay", $"stream token {stream.Token:x8} packet datagram receive failed: {ex.Message}"); }
+            return;
+        }
+        if (_middle is null || session is null) return;
         _ = ForwardMiddlePayloadToHopAsync(session, packet.PathId, packet.Payload);
     }
 
@@ -816,6 +842,36 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         if (Volatile.Read(ref _disposed) != 0) return;
         if (ex is InvalidOperationException or ArgumentException && !_server.GetActivePaths(sessionId).Contains(path)) return;
         CliLog.Error("relay", $"session {sessionId:x8} stream token {token:x8} send path={path} failed: {ex.Message}");
+    }
+
+    private void SendPacketDatagram(uint sessionId, uint token, ulong streamId, ReadOnlyMemory<byte> datagram)
+    {
+        TouchRelayActivity(sessionId);
+        IReadOnlyList<byte> active = _server.GetActivePaths(sessionId);
+        byte path = active.Count > 0 ? active[0] : (byte)0;
+        try
+        {
+            byte[] framed = StreamDatagramCodec.Build(token, streamId, datagram.Span);
+            bool noFragment = !datagram.IsEmpty && (datagram.Span[0] & 0x40) != 0;
+            Task send = noFragment
+                ? (Task)_server.TrySendPayloadAsync(sessionId, framed, path, noFragment: true)
+                : _server.SendPayloadAsync(sessionId, framed, path);
+            if (!send.IsCompletedSuccessfully) _ = ObservePayloadSendAsync(send, sessionId, token, path);
+        }
+        catch (Exception ex) { OnPayloadSendFailure(ex, sessionId, token, path); }
+    }
+
+    private async Task ObservePayloadSendAsync(Task send, uint sessionId, uint token, byte path)
+    {
+        try { await send.ConfigureAwait(false); }
+        catch (Exception ex) { OnPayloadSendFailure(ex, sessionId, token, path); }
+    }
+
+    private void OnPayloadSendFailure(Exception ex, uint sessionId, uint token, byte path)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        if (ex is InvalidOperationException or ArgumentException && !_server.GetActivePaths(sessionId).Contains(path)) return;
+        CliLog.Error("relay", $"session {sessionId:x8} stream token {token:x8} packet datagram path={path} failed: {ex.Message}");
     }
 
     private async Task TickLoopAsync()
@@ -1154,12 +1210,12 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _server.SessionUpdated -= OnSessionUpdated;
         _server.SessionClosed -= OnSessionClosed;
         _server.StreamPacketReceived -= OnStreamPacket;
+        _server.PayloadReceived -= OnServerPayload;
         if (_middle is not null)
         {
             _server.FieldsReceived -= OnFieldsReceived;
             _server.DatagramReceived -= OnServerDatagram;
             _server.CarryStreamPacketReceived -= OnServerCarryStream;
-            _server.PayloadReceived -= OnServerPayload;
         }
         if (_front is not null)
         {

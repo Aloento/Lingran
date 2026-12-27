@@ -26,13 +26,13 @@ public static class ProtocolV2
     public const ulong CapTwoKeys = 1UL << 16;
     /// <summary>Upstream CapWaits (bit 18, v313.05 §5.6): an idle session is kept for a silent initiator (a day with bit 3, otherwise two minutes). Implemented for stream sessions; offered only when CapStream is also offered.</summary>
     public const ulong CapWaits = 1UL << 18;
-    /// <summary>Upstream CapDatagramPacket (bit 19, v313.05 §5.13): stream datagrams travel as ordinary DATA/FRAG packets and need CapDatagram (bit 4). Recognized only; not advertised yet.</summary>
+    /// <summary>Upstream CapDatagramPacket (bit 19, v313.05 §5.13): stream datagrams travel as ordinary DATA/FRAG packets and need CapDatagram (bit 4). Offered only when latest stream datagrams are enabled.</summary>
     public const ulong CapDatagramPacket = 1UL << 19;
     /// <summary>Upstream CapAnyCut (bit 20, v313.05 §9): a TCP-header look answer is read in any segmentation. Recognized only; not advertised yet.</summary>
     public const ulong CapAnyCut = 1UL << 20;
     /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Recognized only; not advertised yet.</summary>
     public const ulong CapProbed = 1UL << 21;
-    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). Profile masks decide which of these are implemented; CapAlong is offered only when FEC is enabled, and bits outside every implemented profile stay unavailable.</summary>
+    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). Profile masks decide which of these are implemented; CapAlong and CapDatagramPacket are opt-ins, and bits outside every implemented profile stay unavailable.</summary>
     public const ulong UpstreamV313Capabilities = CapTwoKeys | CapAlong | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed;
 
     /// <summary>Upstream bits that were given up and must never be reused: 1, 2 (v1 streams) and 9, 10, 11, 13, 14 (pre-release forms of 312).</summary>
@@ -54,9 +54,9 @@ public static class ProtocolV2
     /// <summary>Capabilities implemented by the Look handshake. CapTwoKeys is available to every Look handshake (first contact negotiates the old key-share style); CapBack is only negotiated when the relay client also enables resting, and the Transport mask remains <see cref="UpstreamImplementedCapabilities"/>.</summary>
     public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack | CapTwoKeys;
 
-    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented by any profile here (apart from the opt-in CapAlong); no bit here may be advertised until its behavior is implemented.</summary>
+    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented by any profile here (apart from the opt-ins CapAlong and CapDatagramPacket); no bit here may be advertised until its behavior is implemented.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
-        UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities & ~CapAlong;
+        UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities & ~CapAlong & ~CapDatagramPacket;
 
     /// <summary>Low 22 bits (0–21) are the upstream capability space at v313.05; extensions live only in private bits 32–63.</summary>
     public const ulong UpstreamCapabilitySpaceMask = 0x3F_FFFFUL;

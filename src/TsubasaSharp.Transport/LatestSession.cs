@@ -33,11 +33,13 @@ public static class LatestCapabilities
     /// unless TransportOptions.MeshEnabled is set; both endpoints must offer it to negotiate.
     /// </summary>
     public const ulong CapMesh = 1UL << 37;
+    /// <summary>Stream datagrams travel as outer application DATA/FRAG instead of stream-layer DATAGRAM frames.</summary>
+    public const ulong CapDatagramPacket = 1UL << 19;
     /// <summary>Baseline latest capabilities offered by a raw-IP-only session.</summary>
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
-    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapAlong | CapWaits | CapMesh;
+    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapAlong | CapWaits | CapMesh | CapDatagramPacket;
 
     /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
     public static ulong OfferedBy(TransportOptions options)
@@ -51,7 +53,7 @@ public static class LatestCapabilities
         if (options.StreamLaneEnabled)
         {
             offered |= CapStream;
-            if (options.StreamDatagramEnabled) offered |= CapDatagram;
+            if (options.StreamDatagramEnabled) offered |= CapDatagram | CapDatagramPacket;
             if (options.StreamCap310Enabled) offered |= Cap310;
             if (options.CapWaitsEnabled) offered |= CapWaits;
         }
@@ -115,6 +117,7 @@ internal sealed class LatestSession : IDisposable
     {
         public required byte[] Payload { get; init; }
         public required int Path { get; init; }
+        public bool AllowFragment { get; init; } = true;
         public bool Delayed { get; set; }
     }
 
@@ -340,6 +343,7 @@ internal sealed class LatestSession : IDisposable
     public bool SupportsCap310 => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.Cap310) == LatestCapabilities.Cap310;
     public bool SupportsCapCarry => (NegotiatedCapabilities & LatestCapabilities.CapCarry) != 0;
     public bool SupportsAlong => (NegotiatedCapabilities & LatestCapabilities.CapAlong) != 0;
+    public bool SupportsCapDatagramPacket => SupportsStreamDatagrams && (NegotiatedCapabilities & LatestCapabilities.CapDatagramPacket) != 0;
     /// <summary>Whether raw WantHops/Hops fields may be sent and received: a responder announces CapHops, and an initiator may ask a responder that announced it without announcing it itself.</summary>
     public bool SupportsCapHops => _supportsCapHops;
     /// <summary>Whether both ends negotiated the opt-in local CapMesh bit for section 10 control frames and declarations.</summary>
@@ -680,6 +684,10 @@ internal sealed class LatestSession : IDisposable
 
     /// <summary>Sends one opaque non-IP payload on the forced active path using DATA/FRAG, FEC, HARQ and reorder.</summary>
     public List<byte[]> SendPayload(byte[] payload, byte path, DateTime now)
+        => SendPayload(payload, path, now, allowFragment: true);
+
+    /// <summary>Sends an opaque app payload, optionally dropping it when it would need FRAG frames.</summary>
+    public List<byte[]> SendPayload(byte[] payload, byte path, DateTime now, bool allowFragment)
     {
         ArgumentNullException.ThrowIfNull(payload);
         var sink = new List<byte[]>();
@@ -692,10 +700,10 @@ internal sealed class LatestSession : IDisposable
             EnsureActivePath(path);
             if (_congestionQueue != null)
             {
-                EnqueueCongestion((byte[])payload.Clone(), path, now);
+                EnqueueCongestion((byte[])payload.Clone(), path, now, allowFragment);
                 PumpCongestionQueue(now);
             }
-            else SendAppCore(payload, now, path);
+            else SendAppCore(payload, now, path, allowFragment);
             return sink;
         }
         finally
@@ -896,7 +904,7 @@ internal sealed class LatestSession : IDisposable
         if (!IsActivePath(path)) throw new InvalidOperationException("latest session path " + path + " is not active");
     }
 
-    private void SendAppCore(ReadOnlySpan<byte> data, DateTime now, int path)
+    private void SendAppCore(ReadOnlySpan<byte> data, DateTime now, int path, bool allowFragment = true)
     {
         PathMtuSizingParams shape = _pathMtuShaper.Current;
         int reserve = _pathMtuShaper.FecReserve;
@@ -937,6 +945,13 @@ internal sealed class LatestSession : IDisposable
         else
         {
             chunks = plan.Plan(data.Length);
+        }
+        if (!allowFragment && (chunks.Count != 1 || chunks[0].Frag))
+        {
+            // A QUIC-bearing datagram (bit 6 of its UDP payload) is lost instead of
+            // fragmented, which is how its sender learns the usable packet size.
+            Counters.Inc(ref _counters.PolicyDropped);
+            return;
         }
         uint seq = _nextSeq++;
         if (chunks.Count == 1 && !chunks[0].Frag)
@@ -1526,7 +1541,7 @@ internal sealed class LatestSession : IDisposable
         FrameTypes.Stream or FrameTypes.ShortStream or FrameTypes.ShortData or
         FrameTypes.ShortFecData or FrameTypes.ShortFecRepair or FrameTypes.Source or FrameTypes.Repair;
 
-    private void EnqueueCongestion(byte[] payload, int path, DateTime now)
+    private void EnqueueCongestion(byte[] payload, int path, DateTime now, bool allowFragment = true)
     {
         if (_congestionQueue == null) return;
         if (_congestionQueue.Count >= _options.CongestionQueueMaxDatagrams ||
@@ -1535,7 +1550,7 @@ internal sealed class LatestSession : IDisposable
             Counters.Inc(ref _counters.CongestionQueueDropped);
             return;
         }
-        _congestionQueue.Enqueue(new CongestionQueuedApp { Payload = payload, Path = path });
+        _congestionQueue.Enqueue(new CongestionQueuedApp { Payload = payload, Path = path, AllowFragment = allowFragment });
         _congestionQueuedBytes += payload.Length;
     }
 
@@ -1617,7 +1632,7 @@ internal sealed class LatestSession : IDisposable
                 return;
             }
             int before = _sink!.Count;
-            SendAppCore(item.Payload, now, chosenPath);
+            SendAppCore(item.Payload, now, chosenPath, item.AllowFragment);
             int wireBytes = 0;
             for (int i = before; i < _sink.Count; i++) wireBytes += _sink[i].Length;
             int extra = wireBytes - item.Payload.Length;

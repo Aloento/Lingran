@@ -40,7 +40,7 @@ public sealed class CliCapCarryTests
                 Paths = 2,
             }, ct: ct);
             Assert.True(client.SupportsCapCarry);
-            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities);
             Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312, client.OuterNegotiatedCapabilities);
             Assert.True(client.ActivePaths.Count >= 1);
             Assert.Contains((byte)0, client.ActivePaths);
@@ -104,10 +104,10 @@ public sealed class CliCapCarryTests
                 Carrier = CarrierSelectionMode.Udp,
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: ct);
-            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, ordinaryClient.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, ordinaryClient.NegotiatedCapabilities);
             Assert.True(carriedClient.SupportsCapCarry);
             Assert.Equal(ProtocolV2.CarryOuterCapabilities, carriedClient.OuterNegotiatedCapabilities);
-            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, carriedClient.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, carriedClient.NegotiatedCapabilities);
 
             foreach (RelayStreamClient proxy in new[] { ordinaryClient, carriedClient })
             {
@@ -153,7 +153,7 @@ public sealed class CliCapCarryTests
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: ct);
             Assert.True(client.SupportsCapCarry);
-            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities);
             Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312, client.OuterNegotiatedCapabilities);
 
             byte[] tcpPayload = new byte[24_576];

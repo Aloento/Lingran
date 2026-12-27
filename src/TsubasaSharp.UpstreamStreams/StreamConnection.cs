@@ -763,7 +763,11 @@ public sealed class StreamConnection
     }
 
     /// <summary>Largest DATAGRAM payload this connection accepts, leaving room for frame and packet framing.</summary>
-    public int MaxDatagramSize => Math.Max(0, _options.MaxPacketSize - 64);
+    public int MaxDatagramSize => PacketDatagramIsEnabled ? _options.PacketDatagramMaxSize : Math.Max(0, _options.MaxPacketSize - 64);
+
+    internal bool PacketDatagramIsEnabled => _options.PacketDatagramSender is not null && (_options.PacketDatagramEnabled?.Invoke() ?? true);
+
+    internal Action<ulong, ReadOnlyMemory<byte>>? PacketDatagramSender => PacketDatagramIsEnabled ? _options.PacketDatagramSender : null;
 
     /// <summary>Number of incoming stream packets rejected as malformed wire data.</summary>
     public long MalformedPacketCount => Interlocked.Read(ref _malformedPackets);
@@ -944,6 +948,19 @@ public sealed class StreamConnection
 
     /// <summary>Feeds one parsed stream-layer packet received on the default path 0.</summary>
     public void ReceivePacket(ReadOnlySpan<byte> encodedPacket) => ReceivePacket(0, encodedPacket);
+
+    /// <summary>Delivers a stream datagram carried as CapDatagramPacket application data.</summary>
+    public void ReceiveDatagram(ulong streamId, ReadOnlyMemory<byte> payload)
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            StreamChannel? channel = GetPeerChannelLocked(streamId);
+            if (channel is null) return;
+            if (channel.PushDatagramLocked(payload.ToArray())) _datagramsOverrun++;
+            _datagramsReceived++;
+        }
+    }
 
     /// <summary>
     /// Feeds one parsed stream-layer packet (inner bytes of an outer 0x0F frame) and the path id

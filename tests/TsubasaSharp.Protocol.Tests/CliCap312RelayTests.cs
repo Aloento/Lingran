@@ -35,7 +35,7 @@ public sealed class CliCap312RelayTests
         Assert.NotEqual(0UL, result.NegotiatedCapabilities & ProtocolV2.CapDatagram);
         Assert.NotEqual(0UL, result.NegotiatedCapabilities & ProtocolV2.Cap310);
         Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.CapTsm);
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, result.NegotiatedCapabilities);
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, result.NegotiatedCapabilities);
     }
 
     [Fact]
@@ -85,7 +85,7 @@ public sealed class CliCap312RelayTests
         RoundTripResult result = await RoundTripAsync(useLook: true);
         Assert.True(result.SupportsCap312);
         Assert.True(result.UsesUpstreamStreams);
-        Assert.Equal(ProtocolV2.LookImplementedCapabilities & ~ProtocolV2.CapTwoKeys, result.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
+        Assert.Equal((ProtocolV2.LookImplementedCapabilities & ~ProtocolV2.CapTwoKeys) | ProtocolV2.CapDatagramPacket, result.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
         Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.PrivateCapabilitiesMask);
     }
 
@@ -97,7 +97,7 @@ public sealed class CliCap312RelayTests
         RoundTripResult result = await RoundTripAsync(style);
         Assert.True(result.SupportsCap312);
         Assert.True(result.UsesUpstreamStreams);
-        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits, result.NegotiatedCapabilities);
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapDatagramPacket, result.NegotiatedCapabilities);
         Assert.Equal(0UL, result.NegotiatedCapabilities & ProtocolV2.PrivateCapabilitiesMask);
     }
 

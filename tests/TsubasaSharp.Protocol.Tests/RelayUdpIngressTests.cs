@@ -37,7 +37,7 @@ public sealed class RelayUdpIngressTests
 
             await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(host.LocalEndPoint, psk,
                 options: new RelayStreamClientOptions { HandshakeTimeout = TimeSpan.FromSeconds(3) }, ct: timeout.Token);
-            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities);
         }
     }
 }

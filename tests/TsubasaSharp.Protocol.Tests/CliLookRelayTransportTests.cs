@@ -14,7 +14,7 @@ namespace TsubasaSharp.Protocol.Tests;
 public sealed class CliLookRelayTransportTests
 {
     private const string SamplePassword = "look-relay-extra-transport-password-0123456789";
-    private const ulong PublicCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits;
+    private const ulong PublicCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapDatagramPacket;
     private const ulong LookCapabilities = PublicCapabilities | ProtocolV2.CapBack;
 
     [Fact]

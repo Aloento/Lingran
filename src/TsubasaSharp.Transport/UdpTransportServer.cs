@@ -423,6 +423,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
         lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.SupportsStreamDatagrams;
     }
 
+    public bool SupportsCapDatagramPacket(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.SupportsCapDatagramPacket;
+    }
+
     public bool SupportsCap310(uint sessionId)
     {
         lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.SupportsCap310;
@@ -823,6 +828,23 @@ public sealed class UdpTransportServer : IAsyncDisposable
             SendToLocked(wires, entry);
         }
         return Task.CompletedTask;
+    }
+
+    /// <summary>Sends an application payload, optionally dropping it instead of fragmenting; returns false when dropped.</summary>
+    public Task<bool> TrySendPayloadAsync(uint sessionId, ReadOnlyMemory<byte> payload, byte path, bool noFragment, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool sent;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = entry.Session.SendPayload(payload.ToArray(), path, DateTime.UtcNow, allowFragment: !noFragment);
+            sent = wires.Count != 0;
+            if (sent) SendToLocked(wires, entry);
+        }
+        return Task.FromResult(sent);
     }
 
     /// <summary>

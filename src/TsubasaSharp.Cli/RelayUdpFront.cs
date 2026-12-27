@@ -655,7 +655,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             carrier.SetLookShaper(_lookShapers[keyIndex]);
             var session = new TransportNegotiatedSession(
-                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & (ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops | ProtocolV2.CapAlong),
+                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & (ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops | ProtocolV2.CapAlong | ProtocolV2.CapDatagramPacket),
                 negotiated.ClientToServerKey, negotiated.ServerToClientKey);
             byte[] psk = _look!.CopyPreSharedKey(keyIndex);
             try { await _server.AdoptSessionAsync(session, psk, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }

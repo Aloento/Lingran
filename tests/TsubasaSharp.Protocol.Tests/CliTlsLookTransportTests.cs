@@ -137,7 +137,7 @@ public sealed class CliTlsLookTransportTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
-        ulong lookCapabilities = ProtocolV2.LookImplementedCapabilities;
+        ulong lookCapabilities = ProtocolV2.LookImplementedCapabilities | ProtocolV2.CapDatagramPacket;
         var options = new TransportOptions
         {
             Psk = psk.ToArray(),
@@ -183,7 +183,7 @@ public sealed class CliTlsLookTransportTests
             ServerSessionInfo primary = Assert.Single(server.Sessions);
             uint sessionId = primary.SessionId;
             Assert.Equal(client.SessionId, sessionId);
-            Assert.Equal(0x48199UL, primary.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, primary.NegotiatedCapabilities);
 
             const uint token = 0x80000051u;
             var received = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);

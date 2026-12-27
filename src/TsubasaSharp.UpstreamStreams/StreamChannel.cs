@@ -131,16 +131,24 @@ public sealed class StreamChannel
     public void SendDatagram(ReadOnlyMemory<byte> datagram)
     {
         List<OutgoingStreamPacket> outbox = new();
+        Action<ulong, ReadOnlyMemory<byte>>? packetSender = _connection.PacketDatagramSender;
+        int maxDatagramSize = _connection.MaxDatagramSize;
+        byte[]? direct = null;
         lock (_connection.Gate)
         {
             _connection.ThrowIfClosedLocked();
             ThrowIfResetLocked();
             if (_finQueued) throw new InvalidOperationException("writes are already completed for this stream");
-            if (datagram.Length > _connection.MaxDatagramSize)
+            if (datagram.Length > maxDatagramSize)
                 throw new ArgumentOutOfRangeException(nameof(datagram), "a datagram must fit in one packet");
-            _connection.EnqueueDatagramLocked(Id, datagram.ToArray());
-            _connection.FlushPendingLocked(outbox);
+            if (packetSender != null) direct = datagram.ToArray();
+            else
+            {
+                _connection.EnqueueDatagramLocked(Id, datagram.ToArray());
+                _connection.FlushPendingLocked(outbox);
+            }
         }
+        if (packetSender != null) { packetSender(Id, direct); return; }
         _connection.Dispatch(outbox);
     }
 

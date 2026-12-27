@@ -13,7 +13,7 @@ namespace TsubasaSharp.Protocol.Tests;
 public sealed class CliCapHopsTests
 {
     private const string TestPassphrase = "cap-hops-middle-relay-password-0123456789";
-    private static readonly ulong MiddleCapabilities = ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops;
+    private static readonly ulong MiddleCapabilities = ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops | ProtocolV2.CapDatagramPacket;
 
     [Fact]
     public async Task Middle_ForwardsTcpAndUdpStreams_AndReportsOwnAndNextHop()
@@ -144,7 +144,7 @@ public sealed class CliCapHopsTests
         // An ordinary client to the same middle negotiates exactly the pre-Hops public bit set.
         await using RelayStreamClient plain = await RelayStreamClient.ConnectAsync(middle.LocalEndPoint, psk,
             options: new RelayStreamClientOptions { HandshakeTimeout = TimeSpan.FromSeconds(15) }, ct: ct);
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, plain.NegotiatedCapabilities);
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, plain.NegotiatedCapabilities);
         Assert.False(plain.SupportsCapHops);
         await plain.RequestHopsAsync(ct);
     }
@@ -253,7 +253,7 @@ public sealed class CliCapHopsTests
             {
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: ct);
-            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities);
             byte[] payload = new byte[4096];
             new Random(7005).NextBytes(payload);
             await using (Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.TcpPort, ct))
