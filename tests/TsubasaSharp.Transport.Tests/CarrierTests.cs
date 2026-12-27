@@ -29,6 +29,8 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
     public TransportCarrierKind Kind { get; }
     /// <summary>When set, datagrams are silently discarded while the carrier still looks open.</summary>
     internal volatile bool Blackhole = false;
+    /// <summary>Number of following outbound sends to discard, to model a lost answer on a persistent carrier.</summary>
+    internal int DropOutbound;
     internal bool DeliverBufferedOnSubscribe { get; set; }
     internal void Connect(MemoryCarrier peer) => _peer = peer;
 
@@ -62,6 +64,7 @@ internal sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarri
         if (!IsOpen) throw new ObjectDisposedException(Name);
         if (!peer.IsOpen) throw new IOException("peer memory carrier is closed");
         if (Blackhole) return ValueTask.CompletedTask;
+        if (Volatile.Read(ref DropOutbound) > 0 && Interlocked.Decrement(ref DropOutbound) >= 0) return ValueTask.CompletedTask;
         peer._incoming.Writer.TryWrite(wire.ToArray());
         return ValueTask.CompletedTask;
     }

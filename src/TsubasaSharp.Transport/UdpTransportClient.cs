@@ -61,12 +61,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private SessionWireEmitter? _udpInlineEmitter;
     private readonly Dictionary<byte, TransportCarrierKind> _carrierKinds = new();
     private ClientCarrierPath? _primaryPath;
-    private byte[]? _clientPrivate;
-    private byte[]? _clientPublic;
+    private readonly Dictionary<string, OutstandingHandshake> _outstandingHandshakes = new(StringComparer.Ordinal);
     private LatestSession? _session;
     private Exception? _failure;
     private DateTime _lastHelloAt;
-    private DateTime _handshakeSentAt;
     private TimeSpan _retry = TimeSpan.FromMilliseconds(250);
     private BlockingDatagramPump? _tickPump;
     private long _handshakeInitiations;
@@ -84,6 +82,18 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private DateTime? _restSinceUtc;
     private DateTime? _restUntilUtc;
     private const long SkewSeconds = 120;
+
+    /// <summary>One client handshake attempt. Every retry is a new handshake with a fresh ephemeral key (§3.6), and responses are matched to the attempt whose ephC they name.</summary>
+    private sealed class OutstandingHandshake
+    {
+        public required byte[] PrivateKey { get; init; }
+        public required byte[] PublicKey { get; init; }
+        public required DateTime SentAt { get; init; }
+    }
+
+    private const int MaxOutstandingHandshakes = 32;
+    private static readonly TimeSpan OutstandingHandshakeLifetime = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan HandshakeRetryCap = TimeSpan.FromSeconds(5);
 
     public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options)
         : this(serverEndpoint, options, configureSocket: null)
@@ -457,8 +467,6 @@ public sealed class UdpTransportClient : IAsyncDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            _clientPrivate = new byte[32];
-            _clientPublic = new byte[32];
             if (!_primaryCarrier.IsOpen) throw new InvalidOperationException("primary carrier is already closed");
             var primary = new ClientCarrierPath(0, _primaryCarrier, RunCarrierSendLoopAsync);
             _primaryPath = primary;
@@ -473,9 +481,6 @@ public sealed class UdpTransportClient : IAsyncDisposable
             }
             else
             {
-                _clientPrivate = new byte[32];
-                _clientPublic = new byte[32];
-                X25519Agreement.GenerateKeyPair(_clientPrivate, _clientPublic);
                 _retry = TimeSpan.FromMilliseconds(250);
                 Interlocked.Increment(ref _handshakeInitiations);
             }
@@ -952,11 +957,37 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void SendHelloLocked(DateTime now)
     {
         long timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        byte[] hello = HandshakeCodec.BuildInit(_options.Psk, _clientPublic!, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
+        // §3.6: every init, retries included, is a new handshake with a fresh ephemeral key.
+        byte[] privateKey = new byte[32];
+        byte[] publicKey = new byte[32];
+        X25519Agreement.GenerateKeyPair(privateKey, publicKey);
+        byte[] hello = HandshakeCodec.BuildInit(_options.Psk, publicKey, timestamp, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
         if (_primaryPath == null) throw new InvalidOperationException("primary carrier path is not attached");
         _primaryPath.Send(hello);
         _lastHelloAt = now;
-        _handshakeSentAt = now;
+        PruneOutstandingHandshakesLocked(now);
+        _outstandingHandshakes[Convert.ToHexString(publicKey)] = new OutstandingHandshake { PrivateKey = privateKey, PublicKey = publicKey, SentAt = now };
+    }
+
+    private void PruneOutstandingHandshakesLocked(DateTime now)
+    {
+        List<string>? expired = null;
+        foreach (var pair in _outstandingHandshakes)
+        {
+            if (now - pair.Value.SentAt > OutstandingHandshakeLifetime) (expired ??= new List<string>()).Add(pair.Key);
+        }
+        if (expired != null) foreach (string key in expired) _outstandingHandshakes.Remove(key);
+        while (_outstandingHandshakes.Count >= MaxOutstandingHandshakes)
+        {
+            string? oldestKey = null;
+            DateTime oldest = DateTime.MaxValue;
+            foreach (var pair in _outstandingHandshakes)
+            {
+                if (pair.Value.SentAt < oldest) { oldest = pair.Value.SentAt; oldestKey = pair.Key; }
+            }
+            if (oldestKey == null) break;
+            _outstandingHandshakes.Remove(oldestKey);
+        }
     }
 
     private void FailLocked(string message, Exception? error = null)
@@ -976,8 +1007,20 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     private void HandleHandshakeResponseLocked(byte[] datagram, DateTime now)
     {
-        HandshakeError error = HandshakeCodec.TryParseResponse(datagram, _options.Psk, _clientPublic!, out HandshakeResponseMessage? message);
-        if (error != HandshakeError.None || message == null) return;
+        // Responses are sealed under the ephC they answer; any outstanding attempt may finish the handshake.
+        OutstandingHandshake? matched = null;
+        HandshakeResponseMessage? message = null;
+        foreach (OutstandingHandshake candidate in _outstandingHandshakes.Values)
+        {
+            HandshakeError tryError = HandshakeCodec.TryParseResponse(datagram, _options.Psk, candidate.PublicKey, out HandshakeResponseMessage? parsed);
+            if (tryError == HandshakeError.None && parsed != null)
+            {
+                matched = candidate;
+                message = parsed;
+                break;
+            }
+        }
+        if (matched == null || message == null) return;
         long nowSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (Math.Abs(nowSeconds - message.TimestampSeconds) > SkewSeconds)
         {
@@ -1000,14 +1043,15 @@ public sealed class UdpTransportClient : IAsyncDisposable
             return;
         }
         if (message.Ephemeral.Length != 32) return;
-        byte[] shared = X25519Agreement.DeriveSharedSecret(_clientPrivate!, message.Ephemeral);
-        TimeSpan rtt = now - _handshakeSentAt;
+        byte[] shared = X25519Agreement.DeriveSharedSecret(matched.PrivateKey, message.Ephemeral);
+        TimeSpan rtt = now - matched.SentAt;
         if (rtt < TimeSpan.FromMilliseconds(1)) rtt = TimeSpan.FromMilliseconds(100);
         if (rtt > TimeSpan.FromSeconds(2)) rtt = TimeSpan.FromSeconds(2);
-        var session = new LatestSession(_options.Psk, isClient: true, message.SessionId, _clientPublic!, message.Ephemeral, shared,
+        var session = new LatestSession(_options.Psk, isClient: true, message.SessionId, matched.PublicKey, message.Ephemeral, shared,
             LatestCapabilities.OfferedBy(_options), message.Capabilities, _options, now, rtt,
             ipv6Path: _server.Address.AddressFamily == AddressFamily.InterNetworkV6);
         _session = session;
+        _outstandingHandshakes.Clear();
         DispatchWiresLocked(session.Begin(now));
     }
 
@@ -1027,12 +1071,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
             DateTime now = DateTime.UtcNow;
             if (_session == null)
             {
-                if (_clientPublic != null && now - _lastHelloAt >= _retry)
+                if (_outstandingHandshakes.Count != 0 && now - _lastHelloAt >= _retry)
                 {
                     SendHelloLocked(now);
                     Interlocked.Increment(ref _handshakeRetransmits);
                     TimeSpan doubled = TimeSpan.FromTicks(_retry.Ticks * 2);
-                    _retry = doubled > TimeSpan.FromSeconds(2) ? TimeSpan.FromSeconds(2) : doubled;
+                    _retry = doubled > HandshakeRetryCap ? HandshakeRetryCap : doubled;
                 }
                 return;
             }

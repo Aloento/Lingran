@@ -60,6 +60,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public uint? BoundSessionId;
         public byte? BoundPath;
         public bool Closed;
+        /// <summary>Handshake sessions created on this link that have not yet bound it; cleaned up when the link closes.</summary>
+        public HashSet<uint>? PendingHandshakes;
 
         public CarrierLink(UdpTransportServer server, ITransportDatagramCarrier carrier, TransportCarrierKind kind)
         {
@@ -1006,6 +1008,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 return;
             }
         }
+        // A carrier is bound only by the first authenticated packet, so while a handshake is
+        // pending the same link may carry several outstanding attempts (§3.6), each with its
+        // own fresh ephC. Once bound, a further handshake on that link is refused as replay.
         if (carrier is { BoundSessionId: not null })
         {
             Counters.Inc(ref _serverCounters.ReplayRejected);
@@ -1064,13 +1069,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
         entry.InlineEmitter = (path, wire) => SendInlineWireLocked(entry, path, wire);
         _sessions[sessionId] = entry;
         if (remote != null) entry.PathRemotes[0] = remote;
-        if (carrier != null && !BindCarrierPathLocked(entry, carrier, 0))
-        {
-            _sessions.Remove(sessionId);
-            session.Dispose();
-            Counters.Inc(ref _serverCounters.ReplayRejected);
-            return;
-        }
+        // The carrier stays unbound while this handshake is pending. The first authenticated
+        // packet names its session and binds the link in HandleCarrierDatagram, so retries sent
+        // with fresh ephCs on one persistent carrier (fake-TCP, carried channel) can coexist.
+        if (carrier != null) (carrier.PendingHandshakes ??= new HashSet<uint>()).Add(sessionId);
         _handshakeCache[key] = new CachedHandshake { RemoteEndPoint = replyRemote, SessionId = sessionId, Response = response, Fingerprint = fingerprint, At = now, Carrier = carrier };
         PruneCacheLocked(now);
         Counters.Inc(ref _serverCounters.HandshakesCompleted);
@@ -1138,6 +1140,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
         link.BoundSessionId = entry.SessionId;
         link.BoundPath = path;
+        link.PendingHandshakes?.Remove(entry.SessionId);
         entry.PathCarriers[path] = link;
         entry.PathRemotes.Remove(path);
         if (link.Kind == TransportCarrierKind.FakeTcp) entry.FakeTcpPaths.Add(path);
@@ -1170,6 +1173,17 @@ public sealed class UdpTransportServer : IAsyncDisposable
             link.Closed = true;
             link.Complete();
             _carriers.Remove(link);
+            if (link.PendingHandshakes is { Count: > 0 })
+            {
+                foreach (uint pendingId in link.PendingHandshakes)
+                {
+                    if (!_sessions.TryGetValue(pendingId, out SessionEntry? pendingEntry)) continue;
+                    if (pendingEntry.Session.IsEstablished) continue;
+                    pendingEntry.Session.Close("handshake carrier closed" + (error != null ? ": " + error.Message : string.Empty));
+                    AddRetiredLinks(RemoveIfClosedLocked(pendingEntry, ref ended), ref retiredLinks);
+                }
+                link.PendingHandshakes.Clear();
+            }
             if (link.BoundSessionId is uint sessionId && _sessions.TryGetValue(sessionId, out SessionEntry? entry))
             {
                 if (link.BoundPath is byte path && entry.PathCarriers.TryGetValue(path, out CarrierLink? current) && ReferenceEquals(current, link))

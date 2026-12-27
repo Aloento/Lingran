@@ -20,12 +20,27 @@ public static class ProtocolV2
     /// <summary>Upstream Cap312: short headers on every latest session packet, short frame forms 0x13–0x16, and the related stream-layer behavior. Implemented and required by the latest session, relay stream client and host.</summary>
     public const ulong Cap312 = 1UL << 15;
 
+    /// <summary>Upstream CapTwoKeys (bit 16, v313.05 §9): a look client announces that it can read a standalone X25519 key share distinct from its hybrid key share. Recognized only; not advertised yet.</summary>
+    public const ulong CapTwoKeys = 1UL << 16;
+    /// <summary>Upstream CapAlong (bit 17, v313.05 §5.12): FEC repairs among packets (SOURCE 0x17, REPAIR 0x18, came report bits). Recognized only; not advertised yet.</summary>
+    public const ulong CapAlong = 1UL << 17;
+    /// <summary>Upstream CapWaits (bit 18, v313.05 §5.6): an idle session is kept for a silent initiator (a day with bit 3, otherwise two minutes). Recognized only; not advertised yet.</summary>
+    public const ulong CapWaits = 1UL << 18;
+    /// <summary>Upstream CapDatagramPacket (bit 19, v313.05 §5.13): stream datagrams travel as ordinary DATA/FRAG packets and need CapDatagram (bit 4). Recognized only; not advertised yet.</summary>
+    public const ulong CapDatagramPacket = 1UL << 19;
+    /// <summary>Upstream CapAnyCut (bit 20, v313.05 §9): a TCP-header look answer is read in any segmentation. Recognized only; not advertised yet.</summary>
+    public const ulong CapAnyCut = 1UL << 20;
+    /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Recognized only; not advertised yet.</summary>
+    public const ulong CapProbed = 1UL << 21;
+    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). None of these is implemented or advertised by the current profiles.</summary>
+    public const ulong UpstreamV313Capabilities = CapTwoKeys | CapAlong | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed;
+
     /// <summary>Upstream bits that were given up and must never be reused: 1, 2 (v1 streams) and 9, 10, 11, 13, 14 (pre-release forms of 312).</summary>
     public const ulong GivenUpCapabilities = (1UL << 1) | (1UL << 2) | (1UL << 9) | (1UL << 10) | (1UL << 11) | (1UL << 13) | (1UL << 14);
 
-    /// <summary>Every bit in the upstream-defined 16-bit capability space, including given-up bits. No bit here is free for a TsubasaSharp extension.</summary>
+    /// <summary>Every bit in the upstream-defined capability space (bits 0–21 at v313.05), including given-up bits. No bit here is free for a TsubasaSharp extension.</summary>
     public const ulong UpstreamDefinedCapabilities =
-        CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312;
+        CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312 | UpstreamV313Capabilities;
 
     /// <summary>Ordinary public profile implemented end-to-end by latest Transport and offered by plain relay, socks5/http and ordinary exit sessions, and negotiated by the inner session of a carried proxy. CapBack is only added for look sessions with relay-owned resting; CapHops and CapCarry are opt-in profiles below.</summary>
     public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
@@ -39,12 +54,12 @@ public static class ProtocolV2
     /// <summary>Capabilities offered by a relay look session with the client's resting lifecycle enabled. The look handshake negotiates CapBack separately from the Transport mask, which remains <see cref="UpstreamImplementedCapabilities"/>; the installed phase-one keys are reused after a rest.</summary>
     public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack;
 
-    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here. All are implemented by an explicit profile, so this is zero; no other upstream bit may become an advertisement.</summary>
+    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here (currently the six v313.05 bits); no bit here may be advertised until its behavior is implemented.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
         UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities;
 
-    /// <summary>Low 16 bits are the upstream capability space; extensions live only in private bits 32–63.</summary>
-    public const ulong UpstreamCapabilitySpaceMask = 0xFFFFUL;
+    /// <summary>Low 22 bits (0–21) are the upstream capability space at v313.05; extensions live only in private bits 32–63.</summary>
+    public const ulong UpstreamCapabilitySpaceMask = 0x3F_FFFFUL;
 
     /// <summary>
     /// TsubasaSharp TSMS/1 multiplexing carried in stream frames (0x0F). This is a separate,
@@ -59,7 +74,7 @@ public static class ProtocolV2
     /// <summary>TsubasaSharp-private resilient tunnel datagram extension (owned by TunnelDatagramProtocol).</summary>
     public const ulong CapTunnelDatagram = 1UL << 35;
 
-    /// <summary>All private capability positions. Extensions must use bits 32–63, never bits 16–31 or the upstream low 16 bits.</summary>
+    /// <summary>All private capability positions. Extensions must use bits 32–63, never bits 22–31 or the upstream bits 0–21.</summary>
     public const ulong PrivateCapabilitiesMask = 0xFFFF_FFFF_0000_0000UL;
 
     /// <summary>The private positions this repository has assigned so far (bits 32–35).</summary>
