@@ -55,7 +55,7 @@ public class DecodeAndMatchTests
         Network = "TCP",
         ProcessName = "app.exe",
         ProcessPath = "C:\\bin\\app.exe",
-        PackageName = "com.example.app",
+        PackageName = "org.example.test",
         WifiSsid = "Home",
         WifiBssid = "aa:bb:cc:dd:ee:ff",
         NetworkType = NetworkType.Wifi,
@@ -83,11 +83,11 @@ public class DecodeAndMatchTests
         Network("tcp"),
         ProcessName("app.exe"),
         ProcessPath("C:\\bin\\app.exe"),
-        PackageName("com.example.app"),
+        PackageName("org.example.test"),
         WifiSsid("Home"),
         WifiBssid("AA:BB:CC:DD:EE:FF"),
         ProcessPathRegex(@"app\.exe$"),
-        PackageNameRegex(@"^com\.example\."),
+        PackageNameRegex(@"^org\.example\."),
         NetworkType(0),
         NetworkIsExpensive,
         NetworkIsConstrained,
@@ -120,11 +120,11 @@ public class DecodeAndMatchTests
         // Each required fact family moves the result away from Matched when absent.
         MatchFacts[] missing =
         [
-            new MatchFacts { Domain = null, SourceAddress = AllFacts().SourceAddress, DestinationAddress = AllFacts().DestinationAddress, SourcePort = 1234, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "com.example.app", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
-            new MatchFacts { Domain = "www.example.com", DestinationAddress = AllFacts().DestinationAddress, SourcePort = 1234, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "com.example.app", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
-            new MatchFacts { Domain = "www.example.com", SourceAddress = AllFacts().SourceAddress, SourcePort = 1234, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "com.example.app", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
-            new MatchFacts { Domain = "www.example.com", SourceAddress = AllFacts().SourceAddress, DestinationAddress = AllFacts().DestinationAddress, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "com.example.app", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
-            new MatchFacts { Domain = "www.example.com", SourceAddress = AllFacts().SourceAddress, DestinationAddress = AllFacts().DestinationAddress, SourcePort = 1234, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "com.example.app", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
+            new MatchFacts { Domain = null, SourceAddress = AllFacts().SourceAddress, DestinationAddress = AllFacts().DestinationAddress, SourcePort = 1234, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "org.example.test", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
+            new MatchFacts { Domain = "www.example.com", DestinationAddress = AllFacts().DestinationAddress, SourcePort = 1234, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "org.example.test", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
+            new MatchFacts { Domain = "www.example.com", SourceAddress = AllFacts().SourceAddress, SourcePort = 1234, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "org.example.test", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
+            new MatchFacts { Domain = "www.example.com", SourceAddress = AllFacts().SourceAddress, DestinationAddress = AllFacts().DestinationAddress, DestinationPort = 443, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "org.example.test", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
+            new MatchFacts { Domain = "www.example.com", SourceAddress = AllFacts().SourceAddress, DestinationAddress = AllFacts().DestinationAddress, SourcePort = 1234, QueryType = 1, Network = "tcp", ProcessName = "app.exe", ProcessPath = "C:\\bin\\app.exe", PackageName = "org.example.test", WifiSsid = "Home", WifiBssid = "aa:bb:cc:dd:ee:ff", NetworkType = NetworkType.Wifi, NetworkIsExpensive = true, NetworkIsConstrained = true, InterfaceAddresses = AllFacts().InterfaceAddresses, DefaultInterfaceAddresses = AllFacts().DefaultInterfaceAddresses },
         ];
         // Domain and destination CIDR are one OR group. With Domain missing, a matching destination CIDR
         // already proves the group true; conversely the domain proves the group true without a destination.
@@ -170,7 +170,7 @@ public class DecodeAndMatchTests
         Assert.Equal(MatchOutcome.Matched, exact.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, exact.Rules[0].Match(new MatchFacts { Domain = "EXAMPLE.COM." }));
         Assert.Equal(MatchOutcome.NotMatched, exact.Rules[0].Match(new MatchFacts { Domain = "sub.example.com" }));
-        Assert.Equal(MatchOutcome.NotMatched, exact.Rules[0].Match(new MatchFacts { Domain = "badexample.com" }));
+        Assert.Equal(MatchOutcome.NotMatched, exact.Rules[0].Match(new MatchFacts { Domain = "badexample.test" }));
         Assert.Equal(MatchOutcome.Skipped, exact.Rules[0].Match(new MatchFacts()));
         Assert.Equal(MatchOutcome.Skipped, exact.Rules[0].Match(new MatchFacts { Domain = "bad..example" }));
         Assert.Equal(MatchOutcome.Skipped, exact.Rules[0].Match(new MatchFacts { Domain = "example.com.." }));
@@ -181,7 +181,7 @@ public class DecodeAndMatchTests
         Assert.Equal(MatchOutcome.Matched, idn.Rules[0].Match(new MatchFacts { Domain = "XN--BCHER-KVA.example" }));
 
         CompiledRuleSet inverted = Load(DefaultInverted(DomainExact("example.com")));
-        Assert.Equal(MatchOutcome.Matched, inverted.Rules[0].Match(new MatchFacts { Domain = "other.com" }));
+        Assert.Equal(MatchOutcome.Matched, inverted.Rules[0].Match(new MatchFacts { Domain = "other.test" }));
         Assert.Equal(MatchOutcome.NotMatched, inverted.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Skipped, inverted.Rules[0].Match(new MatchFacts()));
         Assert.Equal(MatchOutcome.Skipped, inverted.Rules[0].Match(new MatchFacts { Domain = "bad..name" }));
@@ -193,42 +193,42 @@ public class DecodeAndMatchTests
         CompiledRuleSet suffix = Load(Default(DomainSuffix("example.com")));
         Assert.Equal(MatchOutcome.Matched, suffix.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, suffix.Rules[0].Match(new MatchFacts { Domain = "a.b.EXAMPLE.com." }));
-        Assert.Equal(MatchOutcome.NotMatched, suffix.Rules[0].Match(new MatchFacts { Domain = "badexample.com" }));
-        Assert.Equal(MatchOutcome.NotMatched, suffix.Rules[0].Match(new MatchFacts { Domain = "example.com.evil" }));
-        Assert.Equal(MatchOutcome.NotMatched, suffix.Rules[0].Match(new MatchFacts { Domain = "xexample.com" }));
+        Assert.Equal(MatchOutcome.NotMatched, suffix.Rules[0].Match(new MatchFacts { Domain = "badexample.test" }));
+        Assert.Equal(MatchOutcome.NotMatched, suffix.Rules[0].Match(new MatchFacts { Domain = "example.test.invalid" }));
+        Assert.Equal(MatchOutcome.NotMatched, suffix.Rules[0].Match(new MatchFacts { Domain = "xexample.test" }));
 
         CompiledRuleSet idnSuffix = Load(Default(DomainSuffix("xn--bcher-kva.example")));
         Assert.Equal(MatchOutcome.Matched, idnSuffix.Rules[0].Match(new MatchFacts { Domain = "www.bücher.example." }));
         Assert.Equal(MatchOutcome.NotMatched, idnSuffix.Rules[0].Match(new MatchFacts { Domain = "badexample.example" }));
 
-        CompiledRuleSet strict = Load(Default(DomainStrictSuffix("cn")));
-        Assert.Equal(MatchOutcome.NotMatched, strict.Rules[0].Match(new MatchFacts { Domain = "cn" }));
-        Assert.Equal(MatchOutcome.Matched, strict.Rules[0].Match(new MatchFacts { Domain = "www.cn" }));
-        Assert.Equal(MatchOutcome.Matched, strict.Rules[0].Match(new MatchFacts { Domain = "a.b.CN." }));
-        Assert.Equal(MatchOutcome.NotMatched, strict.Rules[0].Match(new MatchFacts { Domain = "xcn" }));
-        Assert.Equal(MatchOutcome.NotMatched, strict.Rules[0].Match(new MatchFacts { Domain = "cn.evil" }));
+        CompiledRuleSet strict = Load(Default(DomainStrictSuffix("test")));
+        Assert.Equal(MatchOutcome.NotMatched, strict.Rules[0].Match(new MatchFacts { Domain = "test" }));
+        Assert.Equal(MatchOutcome.Matched, strict.Rules[0].Match(new MatchFacts { Domain = "www.test" }));
+        Assert.Equal(MatchOutcome.Matched, strict.Rules[0].Match(new MatchFacts { Domain = "a.b.TEST." }));
+        Assert.Equal(MatchOutcome.NotMatched, strict.Rules[0].Match(new MatchFacts { Domain = "xtest" }));
+        Assert.Equal(MatchOutcome.NotMatched, strict.Rules[0].Match(new MatchFacts { Domain = "test.invalid" }));
     }
 
     [Fact]
     public void DomainMatcher_MixedExactAndSuffixKeys_AndKeywordRegex()
     {
         CompiledRuleSet set = Load(Default(DomainKeys(
-            Encoding.ASCII.GetBytes("moc.a"),
-            Encoding.ASCII.GetBytes("moc.b\n"))));
-        Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "a.com" }));
-        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "x.a.com" }));
-        Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "b.com" }));
-        Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "x.y.b.com" }));
-        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "xb.com" }));
+            Encoding.ASCII.GetBytes("tset.a"),
+            Encoding.ASCII.GetBytes("tset.b\n"))));
+        Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "a.test" }));
+        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "x.a.test" }));
+        Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "b.test" }));
+        Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "x.y.b.test" }));
+        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "xb.test" }));
 
         CompiledRuleSet keyword = Load(Default(DomainKeyword("GOO")));
-        Assert.Equal(MatchOutcome.Matched, keyword.Rules[0].Match(new MatchFacts { Domain = "google.com" }));
+        Assert.Equal(MatchOutcome.Matched, keyword.Rules[0].Match(new MatchFacts { Domain = "google.test" }));
         Assert.Equal(MatchOutcome.Matched, keyword.Rules[0].Match(new MatchFacts { Domain = "X.GOO" }));
         Assert.Equal(MatchOutcome.NotMatched, keyword.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
 
-        CompiledRuleSet regex = Load(Default(DomainRegex(@"^www\..*\.cn$")));
-        Assert.Equal(MatchOutcome.Matched, regex.Rules[0].Match(new MatchFacts { Domain = "WWW.foo.cn." }));
-        Assert.Equal(MatchOutcome.NotMatched, regex.Rules[0].Match(new MatchFacts { Domain = "foo.cn" }));
+        CompiledRuleSet regex = Load(Default(DomainRegex(@"^www\..*\.test$")));
+        Assert.Equal(MatchOutcome.Matched, regex.Rules[0].Match(new MatchFacts { Domain = "WWW.foo.test." }));
+        Assert.Equal(MatchOutcome.NotMatched, regex.Rules[0].Match(new MatchFacts { Domain = "foo.test" }));
     }
 
     [Fact]
@@ -238,8 +238,8 @@ public class DecodeAndMatchTests
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { DestinationAddress = IPAddress.Parse("10.1.2.3") }));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "bad..name", DestinationAddress = IPAddress.Parse("10.1.2.3") }));
-        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "other.org", DestinationAddress = IPAddress.Parse("192.0.2.1") }));
-        Assert.Equal(MatchOutcome.Skipped, set.Rules[0].Match(new MatchFacts { Domain = "other.org" }));
+        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "other.test", DestinationAddress = IPAddress.Parse("192.0.2.1") }));
+        Assert.Equal(MatchOutcome.Skipped, set.Rules[0].Match(new MatchFacts { Domain = "other.test" }));
         Assert.Equal(MatchOutcome.Skipped, set.Rules[0].Match(new MatchFacts { DestinationAddress = IPAddress.Parse("192.0.2.1") }));
         Assert.Equal(MatchOutcome.Skipped, set.Rules[0].Match(new MatchFacts()));
     }
@@ -250,7 +250,7 @@ public class DecodeAndMatchTests
         CompiledRuleSet v4 = Load(Default(SourceIpCidr("192.168.1.0/24")));
         Assert.Equal(MatchOutcome.Matched, v4.Rules[0].Match(new MatchFacts { SourceAddress = IPAddress.Parse("192.168.1.42") }));
         Assert.Equal(MatchOutcome.Matched, v4.Rules[0].Match(new MatchFacts { SourceAddress = IPAddress.Parse("::ffff:192.168.1.42") }));
-        Assert.Equal(MatchOutcome.NotMatched, v4.Rules[0].Match(new MatchFacts { SourceAddress = IPAddress.Parse("192.168.2.42") }));
+        Assert.Equal(MatchOutcome.NotMatched, v4.Rules[0].Match(new MatchFacts { SourceAddress = IPAddress.Parse("198.51.100.42") }));
         Assert.Equal(MatchOutcome.Skipped, v4.Rules[0].Match(new MatchFacts()));
 
         CompiledRuleSet v6 = Load(Default(IpCidr("2001:db8::/32")));

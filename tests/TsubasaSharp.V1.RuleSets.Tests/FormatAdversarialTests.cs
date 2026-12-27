@@ -199,7 +199,7 @@ public sealed class FormatAdversarialTests
         Reject(Frame(Default(Cat([2, 0, 0, 0, 5]))), RuleSetErrorCode.Truncated);
         RuleSetFormatException nodesOnly = Reject(Frame(Default(DomainExact("a.b", "c.d", "e.f"))), RuleSetErrorCode.LimitExceeded, new RuleSetLimits { MaxMatcherNodes = 4 });
         Assert.Equal("domain", nodesOnly.Field);
-        Reject(Frame(Default(DomainExact("a.com", "b.com"))), RuleSetErrorCode.LimitExceeded, new RuleSetLimits { MaxMatcherKeys = 1 });
+        Reject(Frame(Default(DomainExact("a.test", "b.test"))), RuleSetErrorCode.LimitExceeded, new RuleSetLimits { MaxMatcherKeys = 1 });
         Reject(Frame(Default(DomainKeys(Encoding.ASCII.GetBytes(new string('a', 4097))))), RuleSetErrorCode.InvalidDomainPattern);
         Reject(RuleBytes(Cat([0, 2], AssembleMatcher([0], [0], []), [0xFF, 0])), RuleSetErrorCode.InvalidDomainMatcher);
         Reject(RuleBytes(Cat([0, 2], AssembleMatcher([0], [2], []), [0xFF, 0])), RuleSetErrorCode.InvalidDomainMatcher);

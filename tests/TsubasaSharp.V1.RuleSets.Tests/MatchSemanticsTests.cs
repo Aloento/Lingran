@@ -17,15 +17,15 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.NotMatched, proc.Rules[0].Match(new MatchFacts { ProcessName = "app.exe", ProcessPath = "c:\\bin\\app.exe" }));
         Assert.Equal(MatchOutcome.Skipped, proc.Rules[0].Match(new MatchFacts { ProcessName = "app.exe" }));
 
-        CompiledRuleSet regex = Load(Default(ProcessPathRegex(@"\.exe$"), PackageNameRegex(@"^com\.example\.")));
-        Assert.Equal(MatchOutcome.Matched, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.exe", PackageName = "com.example.tool" }));
-        Assert.Equal(MatchOutcome.NotMatched, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.EXE", PackageName = "com.example.tool" }));
-        Assert.Equal(MatchOutcome.NotMatched, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.exe", PackageName = "com.other.tool" }));
+        CompiledRuleSet regex = Load(Default(ProcessPathRegex(@"\.exe$"), PackageNameRegex(@"^org\.example\.")));
+        Assert.Equal(MatchOutcome.Matched, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.exe", PackageName = "org.example.tool" }));
+        Assert.Equal(MatchOutcome.NotMatched, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.EXE", PackageName = "org.example.tool" }));
+        Assert.Equal(MatchOutcome.NotMatched, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.exe", PackageName = "org.other.tool" }));
         Assert.Equal(MatchOutcome.Skipped, regex.Rules[0].Match(new MatchFacts { ProcessPath = "C:\\x\\a.exe" }));
 
-        CompiledRuleSet package = Load(Default(PackageName("com.example.app")));
-        Assert.Equal(MatchOutcome.Matched, package.Rules[0].Match(new MatchFacts { PackageName = "com.example.app" }));
-        Assert.Equal(MatchOutcome.NotMatched, package.Rules[0].Match(new MatchFacts { PackageName = "COM.EXAMPLE.APP" }));
+        CompiledRuleSet package = Load(Default(PackageName("org.example.test")));
+        Assert.Equal(MatchOutcome.Matched, package.Rules[0].Match(new MatchFacts { PackageName = "org.example.test" }));
+        Assert.Equal(MatchOutcome.NotMatched, package.Rules[0].Match(new MatchFacts { PackageName = "ORG.EXAMPLE.TEST" }));
         Assert.Equal(MatchOutcome.Skipped, package.Rules[0].Match(new MatchFacts()));
 
         CompiledRuleSet wifi = Load(Default(WifiSsid("Home"), WifiBssid("AA:BB:CC:DD:EE:FF")));
@@ -68,16 +68,16 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.Skipped, wifi.Rules[0].Match(new MatchFacts { InterfaceAddresses = new Dictionary<NetworkType, IReadOnlyList<IPAddress>> { [NetworkType.Ethernet] = [IPAddress.Parse("2001:db8::1")] } }));
 
         CompiledRuleSet either = Load(Default(InterfaceAddresses(
-            (NetworkType.Wifi, ["2001:db8::/32"]),
+            (NetworkType.Wifi, ["2001:db8:1::/48"]),
             (NetworkType.Ethernet, ["10.0.0.0/8"]))));
         IReadOnlyDictionary<NetworkType, IReadOnlyList<IPAddress>> Both(string wifiAddress) => new Dictionary<NetworkType, IReadOnlyList<IPAddress>>
         {
             [NetworkType.Wifi] = [IPAddress.Parse(wifiAddress)],
             [NetworkType.Ethernet] = [IPAddress.Parse("192.0.2.5")],
         };
-        Assert.Equal(MatchOutcome.Matched, either.Rules[0].Match(new MatchFacts { InterfaceAddresses = Both("2001:db8::2") }));
-        Assert.Equal(MatchOutcome.NotMatched, either.Rules[0].Match(new MatchFacts { InterfaceAddresses = Both("2001:db9::2") }));
-        Assert.Equal(MatchOutcome.Skipped, either.Rules[0].Match(new MatchFacts { InterfaceAddresses = new Dictionary<NetworkType, IReadOnlyList<IPAddress>> { [NetworkType.Wifi] = [IPAddress.Parse("2001:db9::2")] } }));
+        Assert.Equal(MatchOutcome.Matched, either.Rules[0].Match(new MatchFacts { InterfaceAddresses = Both("2001:db8:1::2") }));
+        Assert.Equal(MatchOutcome.NotMatched, either.Rules[0].Match(new MatchFacts { InterfaceAddresses = Both("2001:db8:2::2") }));
+        Assert.Equal(MatchOutcome.Skipped, either.Rules[0].Match(new MatchFacts { InterfaceAddresses = new Dictionary<NetworkType, IReadOnlyList<IPAddress>> { [NetworkType.Wifi] = [IPAddress.Parse("2001:db8:2::2")] } }));
 
         CompiledRuleSet defaultIf = Load(Default(DefaultInterfaceAddresses("10.1.0.0/16")));
         Assert.Equal(MatchOutcome.Matched, defaultIf.Rules[0].Match(new MatchFacts { DefaultInterfaceAddresses = [IPAddress.Parse("10.1.99.1")] }));
@@ -114,10 +114,10 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.Matched, or.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, or.Rules[0].Match(new MatchFacts { DestinationPort = 443 }));
         Assert.Equal(MatchOutcome.Skipped, or.Rules[0].Match(new MatchFacts()));
-        Assert.Equal(MatchOutcome.NotMatched, or.Rules[0].Match(new MatchFacts { Domain = "other.org", DestinationPort = 80 }));
+        Assert.Equal(MatchOutcome.NotMatched, or.Rules[0].Match(new MatchFacts { Domain = "other.test", DestinationPort = 80 }));
 
         CompiledRuleSet unknownOr = Load(LogicalOr(domain, port));
-        Assert.Equal(MatchOutcome.Skipped, unknownOr.Rules[0].Match(new MatchFacts { Domain = "other.org" }));
+        Assert.Equal(MatchOutcome.Skipped, unknownOr.Rules[0].Match(new MatchFacts { Domain = "other.test" }));
         // The matching domain proves OR true even though the other branch is honestly false.
         Assert.Equal(MatchOutcome.Matched, unknownOr.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 80, DestinationAddress = null }));
         // Domain missing (unknown) OR port false -> unknown -> Skipped, not NotMatched.
@@ -129,18 +129,18 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.Skipped, invertedAnd.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
 
         // Nested: (domain AND (port 443 OR package tool)) AND NOT? Keep it symmetric to check depth 2.
-        byte[] nested = LogicalAnd(domain, LogicalOr(port, Default(PackageName("com.example.tool"))));
+        byte[] nested = LogicalAnd(domain, LogicalOr(port, Default(PackageName("org.example.tool"))));
         CompiledRuleSet nestedSet = Load(nested);
         Assert.Equal(2, nestedSet.Statistics.MaxObservedDepth);
         Assert.Equal(3, nestedSet.Statistics.DefaultRuleCount);
         Assert.Equal(2, nestedSet.Statistics.LogicalRuleCount);
         Assert.Equal(5, nestedSet.Statistics.RuleCount);
-        Assert.Equal(MatchOutcome.Matched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", PackageName = "com.example.tool" }));
-        Assert.Equal(MatchOutcome.Matched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 80, PackageName = "com.example.tool" }));
-        Assert.Equal(MatchOutcome.Matched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 443, PackageName = "com.example.tool" }));
-        Assert.Equal(MatchOutcome.NotMatched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 80, PackageName = "com.other" }));
+        Assert.Equal(MatchOutcome.Matched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", PackageName = "org.example.tool" }));
+        Assert.Equal(MatchOutcome.Matched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 80, PackageName = "org.example.tool" }));
+        Assert.Equal(MatchOutcome.Matched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 443, PackageName = "org.example.tool" }));
+        Assert.Equal(MatchOutcome.NotMatched, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 80, PackageName = "org.other" }));
         Assert.Equal(MatchOutcome.Skipped, nestedSet.Rules[0].Match(new MatchFacts { Domain = "example.com", DestinationPort = 80 }));
-        Assert.Equal(MatchOutcome.Skipped, nestedSet.Rules[0].Match(new MatchFacts { PackageName = "com.example.tool" }));
+        Assert.Equal(MatchOutcome.Skipped, nestedSet.Rules[0].Match(new MatchFacts { PackageName = "org.example.tool" }));
     }
 
     [Fact]
@@ -161,17 +161,17 @@ public class MatchSemanticsTests
     public void TopLevelMatch_FirstMatchWins_AndSkippedTracking()
     {
         CompiledRuleSet set = Load(
-            Default(DomainExact("a.com")),
+            Default(DomainExact("a.test")),
             Default(Port(443)),
-            Default(DomainExact("b.com")),
+            Default(DomainExact("b.test")),
             Default(ProcessName("tool.exe")));
         Assert.Equal(4, set.Rules.Count);
         Assert.Equal(1, set.Rules[1].Index);
-        Assert.Equal(new RuleSetMatchResult(MatchOutcome.Matched, 2, 1), set.Match(new MatchFacts { Domain = "b.com" }));
+        Assert.Equal(new RuleSetMatchResult(MatchOutcome.Matched, 2, 1), set.Match(new MatchFacts { Domain = "b.test" }));
         Assert.Equal(new RuleSetMatchResult(MatchOutcome.Skipped, null, 4), set.Match(new MatchFacts()));
-        Assert.Equal(new RuleSetMatchResult(MatchOutcome.Matched, 0, 0), set.Match(new MatchFacts { Domain = "a.com" }));
-        Assert.Equal(new RuleSetMatchResult(MatchOutcome.NotMatched, null, 0), set.Match(new MatchFacts { Domain = "other.com", DestinationPort = 80, ProcessName = "x" }));
-        Assert.Equal(new RuleSetMatchResult(MatchOutcome.Matched, 1, 0), set.Match(new MatchFacts { Domain = "other.com", DestinationPort = 443 }));
+        Assert.Equal(new RuleSetMatchResult(MatchOutcome.Matched, 0, 0), set.Match(new MatchFacts { Domain = "a.test" }));
+        Assert.Equal(new RuleSetMatchResult(MatchOutcome.NotMatched, null, 0), set.Match(new MatchFacts { Domain = "other.test", DestinationPort = 80, ProcessName = "x" }));
+        Assert.Equal(new RuleSetMatchResult(MatchOutcome.Matched, 1, 0), set.Match(new MatchFacts { Domain = "other.test", DestinationPort = 443 }));
     }
 
     [Fact]
@@ -192,7 +192,7 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "sub.EXAMPLE.com." }));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "a.b.example.com" }));
-        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "badexample.com" }));
+        Assert.Equal(MatchOutcome.NotMatched, set.Rules[0].Match(new MatchFacts { Domain = "badexample.test" }));
         // A floating rule may also match the pattern at its left label boundary at the start of a prefix domain.
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "example.com.evil" }));
 
@@ -213,7 +213,7 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.Matched, glob.Rules[0].Match(new MatchFacts { Domain = "www.example.com" }));
         Assert.Equal(MatchOutcome.Matched, glob.Rules[0].Match(new MatchFacts { Domain = "a.b.example.com" }));
         Assert.Equal(MatchOutcome.NotMatched, glob.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
-        Assert.Equal(MatchOutcome.NotMatched, glob.Rules[0].Match(new MatchFacts { Domain = "badexample.com" }));
+        Assert.Equal(MatchOutcome.NotMatched, glob.Rules[0].Match(new MatchFacts { Domain = "badexample.test" }));
 
         byte[] free = AdGuard(AdGuardStored("example.com", floating: false, 0x0D));
         CompiledRuleSet freeSet = LoadProvisional(Default(free));

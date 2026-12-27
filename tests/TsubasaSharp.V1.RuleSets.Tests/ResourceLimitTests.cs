@@ -129,13 +129,13 @@ public sealed class ResourceLimitTests
         Reject(Frame(Default(SourcePort(1, 2, 3))), two);
         Reject(Frame(Default(PortRange("1:2", "3:4", "5:6"))), two);
         Reject(Frame(Default(SourcePortRange("1:2", "3:4", "5:6"))), two);
-        Assert.NotNull(SrsV5.Load(Frame(Default(IpCidr("10.0.0.0/8", "11.0.0.0/8"))), two));
-        Reject(Frame(Default(IpCidr("10.0.0.0/8", "11.0.0.0/8", "12.0.0.0/8"))), two);
-        Reject(Frame(Default(SourceIpCidr("10.0.0.0/8", "11.0.0.0/8", "12.0.0.0/8"))), two);
+        Assert.NotNull(SrsV5.Load(Frame(Default(IpCidr("10.0.0.0/8", "198.51.100.0/24"))), two));
+        Reject(Frame(Default(IpCidr("10.0.0.0/8", "198.51.100.0/24", "192.0.2.0/24"))), two);
+        Reject(Frame(Default(SourceIpCidr("10.0.0.0/8", "198.51.100.0/24", "192.0.2.0/24"))), two);
         Reject(Frame(Default(NetworkType(0, 1, 2))), two);
         Assert.NotNull(SrsV5.Load(Frame(Default(DefaultInterfaceAddresses("10.0.0.0/8"))), one));
-        Reject(Frame(Default(DefaultInterfaceAddresses("10.0.0.0/8", "11.0.0.0/8"))), one);
-        Reject(Frame(Default(InterfaceAddresses((NetworkType.Wifi, ["10.0.0.0/8"]), (NetworkType.Cellular, ["11.0.0.0/8"])))), one);
+        Reject(Frame(Default(DefaultInterfaceAddresses("10.0.0.0/8", "198.51.100.0/24"))), one);
+        Reject(Frame(Default(InterfaceAddresses((NetworkType.Wifi, ["10.0.0.0/8"]), (NetworkType.Cellular, ["198.51.100.0/24"])))), one);
     }
 
     [Fact]

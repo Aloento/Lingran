@@ -580,6 +580,11 @@
       "rule": "ip.public",
       "path": "tests/TsubasaSharp.Acme.Tests/MockAcmeServer.cs",
       "reason": "ASN.1 subject alternative name object identifier in mock CA code is misdetected as a public IPv4 address"
+    },
+    {
+      "rule": "domain.url",
+      "path": "src/TsubasaSharp.V1.RuleSets/README.md",
+      "reason": "Public official documentation links for the independently implemented ruleset decoder; no private endpoint or deployment data"
     }
   ]
 }

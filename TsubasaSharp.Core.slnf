@@ -37,7 +37,11 @@
       "tests/TsubasaSharp.V1.SplitTun.Tests/TsubasaSharp.V1.SplitTun.Tests.csproj",
       "tests/TsubasaSharp.V1.Policy.Tests/TsubasaSharp.V1.Policy.Tests.csproj",
       "tests/TsubasaSharp.V1.Dns.Tests/TsubasaSharp.V1.Dns.Tests.csproj",
-      "tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj"
+      "tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj",
+      "src/TsubasaSharp.V1.RuleSets/TsubasaSharp.V1.RuleSets.csproj",
+      "src/TsubasaSharp.V1.RuleSets.Tool/TsubasaSharp.V1.RuleSets.Tool.csproj",
+      "tests/TsubasaSharp.V1.RuleSets.Tests/TsubasaSharp.V1.RuleSets.Tests.csproj",
+      "tests/TsubasaSharp.V1.RuleSets.Tool.Tests/TsubasaSharp.V1.RuleSets.Tool.Tests.csproj"
     ]
   }
 }

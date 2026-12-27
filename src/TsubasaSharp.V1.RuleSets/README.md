@@ -129,7 +129,7 @@ semantics, not a claim that every client or upstream runtime agrees.
   a final `0x0D` (CR) after a leading dot in forward form is strict dotted suffix, matching only
   subdomains. Checked examples: exact `example.com` does not match `sub.example.com`; LF suffix
   `example.com` matches both `example.com` and `sub.example.com`; strict `.example.com` matches
-  `sub.example.com` but not `example.com`; none matches `badexample.com` or `example.com.evil`.
+  `sub.example.com` but not `example.com`; none matches `badexample.test` or `example.test.invalid`.
   Only label boundaries are consulted, never an arbitrary substring for suffix keys.
 - `*` (0x2A) in standard domain/matcher data is a literal character, never a glob or wildcard.
   A real DNS fact normally cannot contain `*`, so such a key is deliberately not expanded.
