@@ -177,6 +177,13 @@ internal sealed class RelayUdpFront : IAsyncDisposable
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
             catch (SocketException ex) when (ct.IsCancellationRequested || ex.SocketErrorCode is SocketError.OperationAborted or SocketError.Interrupted) { break; }
+            catch (SocketException ex) when (ex.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+            {
+                // A closed loopback client can cause an ICMP port-unreachable report, surfaced
+                // on Windows as WSAECONNRESET on the shared socket. It concerns that destination
+                // only; keep the ingress alive for every other wrapper and client.
+                continue;
+            }
             catch (SocketException ex)
             {
                 CliLog.Error("relay", $"udp ingress receive failed: {ex.Message}");
