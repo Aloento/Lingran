@@ -265,14 +265,15 @@ def _json_template(document: dict[str, Any]) -> str:
 
 
 def our_tun_server_config(setting: str, transport: str = "udp") -> str:
-    """Per-case strict server config (schema v3, shared password, no named peers)."""
+    """Per-case strict unified server config (schema v4, streams enabled, shared password)."""
     knobs = our_tun_profile_knobs(setting)
     if transport not in OUR_TUN_SERVER_TRANSPORT:
         raise AdapterError(f"our-tun server config has no carrier {transport!r}; supported: {', '.join(OUR_TUN_SERVER_TRANSPORT)}")
     return _json_template({
         "schema": "tsubasa-sharp.server.config",
-        "version": 3,
-        "mode": "gateway",
+        "version": 4,
+        "mode": "server",
+        "streams": True,
         "transport": OUR_TUN_SERVER_TRANSPORT[transport],
         "listen": {"host": "{server_ip}", "port": "@@wire_port@@"},
         "advertise": {"host": "{server_ip}", "port": "@@wire_port@@"},

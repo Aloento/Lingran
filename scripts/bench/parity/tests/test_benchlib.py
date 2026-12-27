@@ -120,7 +120,7 @@ class AdapterTests(unittest.TestCase):
         for setting in ("base", "adaptive"):
             for transport, server_transport, client_carrier in carriers:
                 server = json.loads(render_tokens([files[f"our-server-{setting}-{transport}.json"]], ctx, adapter_id=ours.id)[0])
-                self.assertEqual((server["schema"], server["version"], server["mode"], server["transport"]), ("tsubasa-sharp.server.config", 3, "gateway", server_transport))
+                self.assertEqual((server["schema"], server["version"], server["mode"], server["streams"], server["transport"]), ("tsubasa-sharp.server.config", 4, "server", True, server_transport))
                 self.assertEqual(server["listen"], {"host": "10.250.2.2", "port": 41000})
                 self.assertEqual(server["advertise"], {"host": "10.250.2.2", "port": 41000})
                 self.assertEqual(server["password"], "pb-test-pw")
