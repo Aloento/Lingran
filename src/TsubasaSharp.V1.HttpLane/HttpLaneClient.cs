@@ -26,6 +26,7 @@ public sealed class HttpLaneClient
     private readonly TaskCompletionSource<HttpLaneClosure> _closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Action<HttpLaneClient, ReadOnlyMemory<byte>>? _onPacketReceived;
     private readonly Action<HttpLaneClient, HttpLaneClosure>? _onClosed;
+    private readonly HttpLaneTransportSecurity _transportSecurity;
     private HttpClient? _ownedHttpClient;
     private HttpRequestMessage? _request;
     private HttpResponseMessage? _response;
@@ -42,6 +43,7 @@ public sealed class HttpLaneClient
     {
         _codec = codec;
         _ownedHttpClient = ownedHttpClient;
+        _transportSecurity = ResolveTransportSecurity(options, ownedHttpClient is not null);
         _onPacketReceived = options.OnPacketReceived;
         _onClosed = options.OnClosed;
         _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.OutboundQueueCapacity)
@@ -58,6 +60,13 @@ public sealed class HttpLaneClient
 
     /// <summary>The final closure after the lane has closed; otherwise null.</summary>
     public HttpLaneClosure? Closure => Volatile.Read(ref _closure);
+
+    /// <summary>
+    /// How this lane's HTTP transport was constructed. Production routing must accept only
+    /// <see cref="HttpLaneTransportSecurity.OwnedTls13Enforced"/> for HTTPS, together with the server's authenticated
+    /// TLS 1.3 guard; a caller-supplied client and plaintext loopback are not verified TLS 1.3 evidence.
+    /// </summary>
+    public HttpLaneTransportSecurity TransportSecurity => _transportSecurity;
 
     /// <summary>Raised for each complete, valid response TS1 packet. For early packets, use the options callback instead.</summary>
     public event Action<HttpLaneClient, ReadOnlyMemory<byte>>? PacketReceived;
@@ -232,6 +241,18 @@ public sealed class HttpLaneClient
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
+    }
+
+    internal static HttpLaneTransportSecurity ResolveTransportSecurity(HttpLaneClientOptions options, bool ownsHttpClient)
+    {
+        if (options.Endpoint.Scheme == Uri.UriSchemeHttp)
+        {
+            return HttpLaneTransportSecurity.PlaintextLoopbackTest;
+        }
+
+        return ownsHttpClient
+            ? HttpLaneTransportSecurity.OwnedTls13Enforced
+            : HttpLaneTransportSecurity.CallerSuppliedUnknown;
     }
 
     private async Task ReadLoopAsync(Stream stream)
