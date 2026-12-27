@@ -25,6 +25,16 @@ public sealed record TransportCongestionPathStatistics
     public TimeSpan QueueDelay { get; init; }
     public double Loss { get; init; }
     public double OwnLoss { get; init; }
+    /// <summary>Held limit on delivered bytes per second; zero while the path has shown no knee.</summary>
+    public double Knee { get; init; }
+    public bool Congested { get; init; }
+    public bool Filled { get; init; }
+    public bool Queues { get; init; }
+    public bool ProbeSkipped { get; init; }
+    public int GainCycles { get; init; }
+    public int FruitlessCycles { get; init; }
+    public int LossRounds { get; init; }
+    public TimeSpan LeastRtt { get; init; }
 }
 
 /// <summary>Send-side congestion state for one session. Disabled by default; no state allocates until opted in.</summary>

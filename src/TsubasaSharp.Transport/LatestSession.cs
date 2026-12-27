@@ -1073,6 +1073,15 @@ internal sealed class LatestSession : IDisposable
                     QueueDelay = view.Queue,
                     Loss = loss,
                     OwnLoss = view.OwnLoss,
+                    Knee = view.Rate.Knee,
+                    Congested = view.Rate.Congested,
+                    Filled = view.Rate.Filled,
+                    Queues = view.Rate.Queues,
+                    ProbeSkipped = view.Rate.SkipProbe,
+                    GainCycles = view.Rate.Cycles,
+                    FruitlessCycles = view.Rate.FruitlessCycles,
+                    LossRounds = view.Rate.LossRounds,
+                    LeastRtt = view.Rate.LeastRtt,
                 };
             }
             return new TransportCongestionStatistics

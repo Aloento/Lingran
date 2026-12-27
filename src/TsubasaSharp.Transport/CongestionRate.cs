@@ -67,7 +67,15 @@ internal readonly record struct CongestionRateSnapshot(
     int LossMoodRounds,
     DateTime StillUntil,
     CongestionResumeState ResumeState,
-    string ResumeOutcome);
+    string ResumeOutcome,
+    double Knee,
+    bool SkipProbe,
+    int LossRounds,
+    double LastRound,
+    double PrevRound,
+    int FruitlessCycles,
+    bool RaisedKnee,
+    double CycleFatedBytes);
 
 /// <summary>BBR-style per-path rate, window and gain state. It consumes report samples; it owns no clock or socket.</summary>
 internal sealed class CongestionRateController
@@ -86,6 +94,11 @@ internal sealed class CongestionRateController
     private readonly CongestionLossMood _mood = new();
     private readonly double[] _delivered = new double[2];
     private readonly double[] _lost = new double[2];
+    private readonly CongestionCycleFate[] _cycleFates = new CongestionCycleFate[4];
+    private readonly double[] _judgedDelivered = new double[3];
+    private readonly double[] _judgedLost = new double[3];
+    private readonly TimeSpan[] _thirdQueues = new TimeSpan[3];
+    private readonly bool[] _thirdSeen = new bool[3];
 
     private CongestionRateMode _mode;
     private double _pacingGain;
@@ -117,7 +130,6 @@ internal sealed class CongestionRateController
     private TimeSpan _queueProbe;
     private int _cycleIndex;
     private DateTime _cycleAt;
-    private DateTime _probeFrom;
     private DateTime _probedAt;
     private TimeSpan _emptyFor;
     private TimeSpan _gapMean;
@@ -141,6 +153,50 @@ internal sealed class CongestionRateController
     private string _resumeOutcome = string.Empty;
     private double _resumeCeiling;
     private bool _resumeHold;
+
+    // Per-cycle accounting and the rate limit (knee) that follows from it.
+    private double _sumCruise;
+    private double _sumCycles;
+    private long _since;
+    private bool _skip;
+    private double _over = ProbeOver;
+    private double _knee;
+    private double _kneeStep = 1.0 / 32;
+    private bool _raised;
+    private int _kneeWait;
+    private int _kneeClean;
+    private int _fruitless;
+
+    // Startup loss overrun and the top of the path's curve.
+    private double _roundDelivered;
+    private double _roundLost;
+    private DateTime _roundAt;
+    private double _lastRound;
+    private double _prevRound;
+    private int _lossRounds;
+    private double _lastFateDelivered;
+    private double _lastFateLost;
+    private double _topFateDelivered;
+    private double _topFateLost;
+    private bool _topOpen;
+    private bool _drained;
+    private double _cycleFatedBytes;
+
+    // The three thirds of a round, used to notice a queue shared by senders.
+    private DateTime _sentFrom;
+    private TimeSpan _sentFor;
+    private bool _mixed;
+    private DateTime _cutAt;
+
+    private struct CongestionCycleFate
+    {
+        public long Number;
+        public byte Id;
+        public bool Full;
+        public TimeSpan Cruise;
+        public double[] Delivered;
+        public double[] Lost;
+    }
 
     public CongestionRateController(int mss, Random? random = null)
     {
@@ -195,7 +251,7 @@ internal sealed class CongestionRateController
 
     private void CheckStartupQueue(bool appLimited)
     {
-        if (_mode != CongestionRateMode.Startup || _filled || appLimited || _minRtt == TimeSpan.Zero || _roundMinRtt == TimeSpan.Zero) return;
+        if (_mode != CongestionRateMode.Startup || _filled || _resumeHold || appLimited || _minRtt == TimeSpan.Zero || _roundMinRtt == TimeSpan.Zero) return;
         if (_roundMinRtt <= TimeSpan.FromSeconds(_minRtt.TotalSeconds * 1.25) + TimeSpan.FromMilliseconds(2))
         {
             _inflatedRounds = 0;
@@ -207,6 +263,50 @@ internal sealed class CongestionRateController
         {
             _filled = Bandwidth <= 1.25 * _inflatedBandwidth;
             _inflatedRounds = 0;
+        }
+    }
+
+    private TimeSpan QueueAllowance => TimeSpan.FromSeconds(_minRtt.TotalSeconds * 0.25);
+
+    private void CheckOverfull(bool appLimited, TimeSpan grew, TimeSpan elapsed)
+    {
+        if (_mode == CongestionRateMode.Startup && !_resumeHold && !appLimited && elapsed > TimeSpan.Zero &&
+            grew > elapsed / 2 && grew > QueueAllowance && _lastRound <= 1.25 * _prevRound)
+            _filled = true;
+    }
+
+    private bool PastLine(double delivered, double lost)
+    {
+        if (_fateRuns == 0 || _congested || _mss <= 0) return lost > delivered;
+        int packets = (int)((delivered + lost) / _mss + 0.5);
+        int dropped = (int)(lost / _mss + 0.5);
+        double edge = 1.0 / (packets + 2);
+        return CongestionStatistics.TooMany(packets, dropped, Math.Clamp(_lossDown, edge, 1 - edge));
+    }
+
+    private void AgainOnLine(double delivered, double lost)
+    {
+        if (_mode != CongestionRateMode.Drain || _mss <= 0) return;
+        int packets = (int)((delivered + lost) / _mss + 0.5);
+        int dropped = (int)(lost / _mss + 0.5);
+        int topPackets = (int)((_topFateDelivered + _topFateLost) / _mss + 0.5);
+        int topLost = (int)(_topFateLost / _mss + 0.5);
+        if (CongestionStatistics.MoreThan(topPackets, topLost, packets, dropped) < CongestionStatistics.LossAlarm)
+        {
+            if (Bandwidth > 0 && !_queues && BdpGain(0.75) >= 30 * _mss) SetKnee(Bandwidth);
+        }
+        else if (lost > 0)
+        {
+            _lossDown = (double)(topLost + dropped) / Math.Max(1, topPackets + packets);
+            int good = Math.Max(0, topPackets + packets - topLost - dropped);
+            _delivered[0] = good * (double)_mss;
+            _lost[0] = (topLost + dropped) * (double)_mss;
+            _filled = false;
+            _fullBandwidth = 0;
+            _fullBandwidthRounds = 0;
+            _lossRounds = 0;
+            _inflatedRounds = 0;
+            EnterStartup();
         }
     }
 
@@ -232,6 +332,8 @@ internal sealed class CongestionRateController
 
     public void ObserveFate(byte phase, double delivered, double lost)
     {
+        _roundDelivered += delivered;
+        _roundLost += lost;
         if (phase > 1) return;
         _delivered[phase] += delivered;
         _lost[phase] += lost;
@@ -240,7 +342,16 @@ internal sealed class CongestionRateController
             _mood.Delivered += delivered;
             _mood.Lost += lost;
         }
-        if (_fateRuns == 0 && _delivered[0] + _lost[0] >= 32.0 * _mss) WeighLoss();
+        if (_fateRuns == 0 && _delivered[0] + _lost[0] >= 32.0 * _mss)
+        {
+            double belowDelivered = _delivered[0], belowLost = _lost[0];
+            WeighLoss();
+            if (_topOpen)
+            {
+                _topOpen = false;
+                AgainOnLine(belowDelivered, belowLost);
+            }
+        }
     }
 
     public byte SendPhase(bool appLimited)
@@ -249,15 +360,45 @@ internal sealed class CongestionRateController
         return Phase(appLimited);
     }
 
+    /// <summary>Fillers do not validate a resumed rate; their phase describes only the current mode and gain.</summary>
+    public byte SendFillerPhase() => Phase(true);
+
     private byte Phase(bool appLimited)
     {
         if (appLimited && _mode != CongestionRateMode.Startup && _pacingGain <= 1) return 0;
-        if (_mode == CongestionRateMode.Drain) return 3;
+        if (_mode == CongestionRateMode.Drain) return _drained ? (byte)0 : (byte)3;
         if (_mode == CongestionRateMode.Startup) return 3;
         if (_mode != CongestionRateMode.ProbeBandwidth) return 3;
         if (_pacingGain < 1) return 0;
         if (_pacingGain > 1) return 2;
         return 1;
+    }
+
+    /// <summary>Returns the gain-cycle tag for a non-filler send, or zero when its fate is not counted by cycle.</summary>
+    public byte CycleMark(bool appLimited)
+    {
+        if (_mode != CongestionRateMode.ProbeBandwidth) return 0;
+        ref CongestionCycleFate cycle = ref _cycleFates[_cycles % 4];
+        if (appLimited)
+        {
+            cycle.Full = false;
+            return 0;
+        }
+        return cycle.Id;
+    }
+
+    public void ObserveCycleFate(byte id, byte phase, double delivered, double lost)
+    {
+        if (id == 0 || phase > 2) return;
+        for (int i = 0; i < _cycleFates.Length; i++)
+        {
+            ref CongestionCycleFate cycle = ref _cycleFates[i];
+            if (cycle.Id != id || cycle.Delivered is null) continue;
+            cycle.Delivered[phase] += delivered;
+            cycle.Lost[phase] += lost;
+            _cycleFatedBytes += delivered + lost;
+            return;
+        }
     }
 
     public void Gap(TimeSpan duration)
@@ -431,12 +572,22 @@ internal sealed class CongestionRateController
         _probeRttMin = TimeSpan.Zero;
     }
 
-    private void BeginCycle()
+    private void BeginCycle(bool full)
     {
         _cycles++;
         _probeBandwidth = Bandwidth;
         _probeQueue = _queueLast;
         _queueProbe = TimeSpan.Zero;
+        _skip = !full || (_fruitless > 0 && _cycles % (1 << Math.Min(_fruitless, 3)) != 0);
+        int index = _cycles % _cycleFates.Length;
+        _cycleFates[index] = new CongestionCycleFate
+        {
+            Number = _cycles,
+            Id = (byte)(1 + _cycles % 255),
+            Full = !_skip,
+            Delivered = new double[3],
+            Lost = new double[3],
+        };
     }
 
     private void EnterProbeBandwidth(DateTime now)
@@ -444,27 +595,27 @@ internal sealed class CongestionRateController
         _mode = CongestionRateMode.ProbeBandwidth;
         _cwndGain = 2;
         _cycleIndex = 2 + _random.Next(6);
-        BeginCycle();
+        BeginCycle(false);
         _pacingGain = ProbeGains[_cycleIndex];
         _cycleAt = now;
-        _probedAt = default;
     }
 
     private void BeginProbe(DateTime now)
     {
-        BeginCycle();
-        _probeFrom = now;
+        BeginCycle(true);
         _cycleIndex = 0;
         _cycleAt = now;
-        _pacingGain = 1 + ProbeOver;
-        _probedAt = default;
+        _pacingGain = _skip ? 1 : 1 + _over;
     }
 
     private bool ProbeRose()
     {
-        return Bandwidth > _probeBandwidth * (1 + ProbeOver / 2) &&
-            Math.Max(_queueLast.TotalSeconds, Keep.TotalSeconds) <= Math.Max(_probeQueue.TotalSeconds, Keep.TotalSeconds);
+        return !_skip && _knee == 0 && Bandwidth > _probeBandwidth * (1 + _over / 2) &&
+            MaxDuration(_queueLast, Keep) <= MaxDuration(_probeQueue, Keep);
     }
+
+    private static TimeSpan MaxDuration(TimeSpan a, TimeSpan b) => a > b ? a : b;
+    private static double Hypot(double a, double b) => Math.Sqrt(a * a + b * b);
 
     private void AdvanceCycle(DateTime now, int inflight)
     {
@@ -480,20 +631,156 @@ internal sealed class CongestionRateController
         }
         else if (!elapsed) return;
 
+        if (_pacingGain == 1) _cycleFates[_cycles % _cycleFates.Length].Cruise += now - _cycleAt;
         _cycleIndex = (_cycleIndex + 1) % ProbeGains.Length;
         if (_cycleIndex == 0)
         {
             BeginProbe(now);
             return;
         }
-        if (_cycleIndex == 2) _queues = _queueProbe > Keep;
-        _pacingGain = 1;
-        if (_cycleIndex == 1)
+        if (_cycleIndex == 2)
         {
-            _pacingGain = Math.Max(1 - ProbeOver, 0.25);
-            _emptyFor = TimeSpan.FromSeconds(_minRtt.TotalSeconds * ProbeOver / (1 - _pacingGain));
+            JudgeCycle(_cycleFates[((_cycles - 1) % _cycleFates.Length + _cycleFates.Length) % _cycleFates.Length]);
+            if (!_skip)
+            {
+                _queues = _queueProbe > Keep;
+                _queueProbe = TimeSpan.Zero;
+            }
+        }
+        _pacingGain = 1;
+        if (_cycleIndex == 1 && !_skip)
+        {
+            _pacingGain = Math.Max(1 - _over, 0.25);
+            _emptyFor = TimeSpan.FromSeconds(_minRtt.TotalSeconds * _over / (1 - _pacingGain));
         }
         _cycleAt = now;
+    }
+
+    private void JudgeCycle(CongestionCycleFate cycle)
+    {
+        if (!cycle.Full || cycle.Number < _since || _mode != CongestionRateMode.ProbeBandwidth || cycle.Delivered is null) return;
+        _sumCruise = _sumCruise * 3 / 4 + cycle.Cruise.TotalSeconds;
+        _sumCycles = _sumCycles * 3 / 4 + 1;
+        var loss = new double[3];
+        var error = new double[3];
+        double allDelivered = 0, allLost = 0;
+        for (int k = 0; k < 3; k++)
+        {
+            _judgedDelivered[k] = _judgedDelivered[k] * 3 / 4 + cycle.Delivered[k];
+            _judgedLost[k] = _judgedLost[k] * 3 / 4 + cycle.Lost[k];
+            allDelivered += _judgedDelivered[k];
+            allLost += _judgedLost[k];
+        }
+        double p = allLost / Math.Max(allDelivered + allLost, 1);
+        for (int k = 0; k < 3; k++)
+        {
+            double n = (_judgedDelivered[k] + _judgedLost[k]) / _mss;
+            if (n < 30 || _sumCruise <= 0) return;
+            loss[k] = _judgedLost[k] / (_judgedDelivered[k] + _judgedLost[k]);
+            double rounds = _sumCycles;
+            if (k == 1) rounds = Math.Max(_sumCruise / Math.Max(_minRtt.TotalSeconds, 1e-9), 1);
+            error[k] = Math.Sqrt(Math.Max(0, _mood.Variance / rounds) + p * (1 - p) / n);
+        }
+        const double gain = 1 + ProbeOver;
+        bool over = loss[1] - loss[0] > Math.Max(0.02, 2 * Hypot(error[1], error[0]));
+        double extra = (gain * (1 - loss[2]) - (1 - loss[1])) / ProbeOver;
+        double doubt = 2 * Hypot(gain * error[2], error[1]) / ProbeOver;
+        double baseline = (1 - loss[0]) / 2;
+        bool room = extra - doubt > baseline, none = extra + doubt < baseline;
+        double delivered = _judgedDelivered[1] / _sumCruise;
+        if (over && (none || _raised))
+        {
+            if (_raised) _kneeWait = Math.Min(2 * Math.Max(_kneeWait, 1), 64);
+            _raised = false;
+            SetKnee(delivered);
+        }
+        else if (over)
+        {
+            // Loss at the cruising rate has not yet shown whether the probe's extra is lost.
+        }
+        else if (_knee > 0 && (room || _raised))
+        {
+            _fruitless = 0;
+            if (_raised)
+            {
+                _raised = false;
+                _kneeWait = 1;
+                if (_kneeStep >= ProbeOver)
+                {
+                    _knee = 0;
+                    return;
+                }
+            }
+            if (!room) return;
+            _kneeClean++;
+            if (_kneeClean < _kneeWait) return;
+            _knee *= 1 + _kneeStep;
+            _kneeStep = Math.Min(2 * _kneeStep, ProbeOver);
+            _bandwidth.Reset(_bandwidthRound, _knee);
+            _raised = true;
+            _kneeClean = 0;
+            JudgeAnew();
+        }
+        else if (none)
+        {
+            _fruitless++;
+            _kneeClean = 0;
+        }
+        else if (room)
+        {
+            _fruitless = 0;
+        }
+    }
+
+    private void SetKnee(double rate)
+    {
+        _knee = Math.Max(0, rate);
+        _bandwidth.Reset(_bandwidthRound, _knee);
+        _kneeStep = 1.0 / 32;
+        _kneeClean = 0;
+        _fruitless = 0;
+        JudgeAnew();
+    }
+
+    private void JudgeAnew()
+    {
+        Array.Clear(_judgedDelivered);
+        Array.Clear(_judgedLost);
+        _sumCruise = 0;
+        _sumCycles = 0;
+        _since = _cycles + 1;
+    }
+
+    private void GiveWay(DateTime now)
+    {
+        if (_mode != CongestionRateMode.ProbeBandwidth || _mixed || _sentFrom < _cutAt || _sentFor <= TimeSpan.Zero ||
+            !_thirdSeen[0] || !_thirdSeen[1] || !_thirdSeen[2])
+            return;
+        TimeSpan keep = Keep;
+        if (_thirdQueues[0] > _thirdQueues[1] + keep && _thirdQueues[1] > _thirdQueues[2] + keep &&
+            _cycleIndex >= 2 && _probedAt == default)
+        {
+            BeginProbe(now);
+            return;
+        }
+        TimeSpan growth = MinDuration(MaxDuration(_thirdQueues[1], keep) - MaxDuration(_thirdQueues[0], keep),
+            MaxDuration(_thirdQueues[2], keep) - MaxDuration(_thirdQueues[1], keep));
+        if (growth > TimeSpan.Zero)
+        {
+            _bandwidth.Scale(1 / (1 + 3 * growth.TotalSeconds / _sentFor.TotalSeconds));
+            _cutAt = now;
+        }
+    }
+
+    private static TimeSpan MinDuration(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    private void Overrun()
+    {
+        if (_mode != CongestionRateMode.Startup || _resumeHold || _lossRounds < 2) return;
+        double high = Math.Max(_lastRound, _prevRound), low = Math.Min(_lastRound, _prevRound);
+        if (low <= 0 || low < 0.6 * high) return;
+        if (high < Bandwidth) _bandwidth.Reset(_bandwidthRound, high);
+        _filled = true;
     }
 
     public void ObserveAck(DateTime now, CongestionRateSample rs, int inflight)
@@ -508,6 +795,22 @@ internal sealed class CongestionRateController
         if (rs.Out > TimeSpan.Zero && _mode == CongestionRateMode.ProbeBandwidth && _cycleIndex < 2 && rs.Queue > _queueProbe)
             _queueProbe = rs.Queue;
         if (rs.Rtt > TimeSpan.Zero && (_tripNow == TimeSpan.Zero || rs.Rtt < _tripNow)) _tripNow = rs.Rtt;
+        if (rs.Out > TimeSpan.Zero && _sentFor > TimeSpan.Zero)
+        {
+            if (!rs.Cruised)
+            {
+                _mixed = true;
+            }
+            else if (rs.SentAt >= _sentFrom)
+            {
+                int third = (int)(3 * (rs.SentAt - _sentFrom).Ticks / (double)_sentFor.Ticks);
+                if (third < 3 && (!_thirdSeen[third] || rs.Queue < _thirdQueues[third]))
+                {
+                    _thirdQueues[third] = rs.Queue;
+                    _thirdSeen[third] = true;
+                }
+            }
+        }
 
         if (rs.PriorDelivered >= _nextRoundAt)
         {
@@ -524,18 +827,48 @@ internal sealed class CongestionRateController
                 _trip = _tripNow;
                 _tripNow = TimeSpan.Zero;
             }
+            _prevRound = _lastRound;
+            _lastRound = 0;
+            if (_roundAt != default && now > _roundAt) _lastRound = _roundDelivered / (now - _roundAt).TotalSeconds;
             CheckFullPipe(rs);
-            if (_queueSeen) _queueLast = _queueRound;
+            if (_queueSeen)
+            {
+                GiveWay(now);
+                CheckOverfull(rs.AppLimited, _queueRound - _queueLast, now - _roundAt);
+                _queueLast = _queueRound;
+                _queueSeen = false;
+            }
             CheckStartupQueue(rs.AppLimited);
             _roundMinRtt = TimeSpan.Zero;
+            double fateDelivered = _roundDelivered, fateLost = _roundLost;
+            if (_mode == CongestionRateMode.Startup)
+            {
+                _topFateDelivered = _lastFateDelivered + fateDelivered;
+                _topFateLost = _lastFateLost + fateLost;
+                _lastFateDelivered = fateDelivered;
+                _lastFateLost = fateLost;
+            }
+            if (fateDelivered + fateLost >= 32.0 * _mss && PastLine(fateDelivered, fateLost)) _lossRounds++;
+            else _lossRounds = 0;
             _mood.Round(_mss);
             WeighLoss();
-            _queueSeen = false;
+            if (_roundAt != default)
+            {
+                _sentFrom = _roundAt;
+                _sentFor = now - _roundAt;
+            }
+            Array.Clear(_thirdSeen);
+            _mixed = false;
+            _roundDelivered = 0;
+            _roundLost = 0;
+            _roundAt = now;
+            Overrun();
         }
 
         if (rs.Rate > 0 && (!rs.AppLimited || rs.Rate > Bandwidth))
         {
-            _bandwidth.Update(_bandwidthRound, rs.Rate);
+            double measured = _knee > 0 && rs.Rate > _knee ? _knee : rs.Rate;
+            _bandwidth.Update(_bandwidthRound, measured);
             _fed = _fed || !rs.AppLimited;
             _pathSampled = _pathSampled || !rs.AppLimited;
         }
@@ -575,11 +908,26 @@ internal sealed class CongestionRateController
                     _mode = CongestionRateMode.Drain;
                     _pacingGain = 1 / StartupGain;
                     _cwndGain = StartupGain;
+                    _drained = false;
+                    _topOpen = _fateRuns == 0 && _topFateLost > 0 && _inflatedRounds == 0 &&
+                        _queueLast <= QueueAllowance && _resumeCeiling == 0 && !_resumeHold;
                     _queues = _queueLast > Keep;
                 }
                 break;
             case CongestionRateMode.Drain:
-                if (inflight <= Bdp * LossFactor) EnterProbeBandwidth(now);
+                if (inflight <= Bdp * LossFactor)
+                {
+                    _drained = true;
+                    if (_topOpen)
+                    {
+                        _pacingGain = ProbeGains[1];
+                    }
+                    else
+                    {
+                        EnterProbeBandwidth(now);
+                        if (!rs.AppLimited && HeldByWindow(_trip)) Ask(1);
+                    }
+                }
                 break;
             case CongestionRateMode.ProbeBandwidth:
                 if (now < _still)
@@ -595,9 +943,12 @@ internal sealed class CongestionRateController
                     _probedAt = default;
                     if (ProbeRose())
                     {
+                        _over = Math.Min(2 * _over, StartupGain - 1);
+                        _cycleFates[_cycles % _cycleFates.Length].Full = false;
                         BeginProbe(now);
                         break;
                     }
+                    _over = ProbeOver;
                 }
                 AdvanceCycle(now, inflight);
                 break;
@@ -622,7 +973,7 @@ internal sealed class CongestionRateController
         }
 
         if (_mode != CongestionRateMode.ProbeRtt && _minRtt > TimeSpan.Zero && now >= _still &&
-            (stale || (!rs.AppLimited && HeldByWindow(rs.Rtt))))
+            (stale || (!rs.AppLimited && HeldByWindow(_trip))))
             Ask(0.5);
     }
 
@@ -660,7 +1011,7 @@ internal sealed class CongestionRateController
         get
         {
             double gain = _pacingGain;
-            if (_mode == CongestionRateMode.ProbeBandwidth && gain == 1 && _minRtt > TimeSpan.Zero && _queues)
+            if (_mode == CongestionRateMode.ProbeBandwidth && gain == 1 && _minRtt > TimeSpan.Zero && _queues && _knee == 0)
             {
                 double add = (Keep - _queueLast).TotalSeconds / _minRtt.TotalSeconds;
                 gain += Math.Clamp(add, 0, 0.25);
@@ -692,6 +1043,7 @@ internal sealed class CongestionRateController
             _mode, _pacingGain, _cwndGain, _round, Bandwidth, _fullBandwidth, _minRtt,
             least.HasValue ? least.Value : TimeSpan.Zero, _queueLast, Keep, _own, _trip, Cwnd, Bdp,
             LossFactor, _lossDown, _lossUp, _congested, _fateRuns, _filled, _pathSampled, _cycleIndex,
-            _queues, _cycles, _mood.Mean, _mood.Variance, _mood.Rounds, _still, _resumeState, _resumeOutcome);
+            _queues, _cycles, _mood.Mean, _mood.Variance, _mood.Rounds, _still, _resumeState, _resumeOutcome,
+            _knee, _skip, _lossRounds, _lastRound, _prevRound, _fruitless, _raised, _cycleFatedBytes);
     }
 }

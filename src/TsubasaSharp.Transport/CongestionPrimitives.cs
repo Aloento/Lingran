@@ -215,10 +215,100 @@ internal static class CongestionStatistics
         return tail < LossAlarm;
     }
 
+    private static readonly double[] Factor = BuildFactorials();
+
+    private static double[] BuildFactorials()
+    {
+        var table = new double[1201];
+        for (int i = 2; i < table.Length; i++) table[i] = table[i - 1] + Math.Log(i);
+        return table;
+    }
+
     public static double LogFactorial(int n)
     {
+        if (n < 0) throw new ArgumentOutOfRangeException(nameof(n));
+        if (n < Factor.Length) return Factor[n];
         double value = 0;
         for (int i = 2; i <= n; i++) value += Math.Log(i);
         return value;
+    }
+
+    private static double LogChoose(int n, int k) =>
+        k < 0 || k > n ? double.NegativeInfinity : LogFactorial(n) - LogFactorial(k) - LogFactorial(n - k);
+
+    /// <summary>Fisher's one-sided chance that the first group loses at least as large a share as seen.</summary>
+    public static double MoreThan(int n1, int k1, int n2, int k2)
+    {
+        if (n1 < 0 || n2 < 0) return 0;
+        if (k1 <= 0) return 1;
+        int n = n1 + n2, k = k1 + k2;
+        double all = LogChoose(n, n1);
+        double sum = 0;
+        for (int x = k1; x <= Math.Min(k, n1); x++)
+        {
+            if (k - x > n2) continue;
+            double term = Math.Exp(LogChoose(k, x) + LogChoose(n - k, n1 - x) - all);
+            sum += term;
+            if (term < sum * 1e-12) break;
+        }
+        return Math.Min(sum, 1);
+    }
+}
+
+/// <summary>Loss measured from peer totals at one end, aged and reset as a comparison window requires.</summary>
+internal sealed class CongestionLossTally
+{
+    private const double TauSeconds = 15;
+    private double _sent;
+    private double _recv;
+    private double _counted;
+    private DateTime _at;
+    private ulong _lastSent;
+    private ulong _lastRecv;
+    private bool _have;
+
+    public void Add(ulong sent, ulong recv, DateTime now)
+    {
+        if (_at != default && now > _at)
+        {
+            double elapsed = (now - _at).TotalSeconds;
+            if (elapsed > TauSeconds / 1000)
+            {
+                double decay = Math.Exp(-elapsed / TauSeconds);
+                _sent *= decay;
+                _recv *= decay;
+                _at = now;
+            }
+        }
+        else _at = now;
+        if (_have && sent >= _lastSent && recv >= _lastRecv)
+        {
+            ulong added = sent - _lastSent;
+            _sent += added;
+            _recv += recv - _lastRecv;
+            _counted += added;
+        }
+        _lastSent = sent;
+        _lastRecv = recv;
+        _have = true;
+    }
+
+    public (double Loss, double Packets, bool HasValue) Loss
+    {
+        get
+        {
+            double loss = _sent <= 0 ? 0 : Math.Clamp(1 - _recv / _sent, 0, 1);
+            return (loss, _sent, _sent >= 50);
+        }
+    }
+
+    public double Counted => _counted;
+
+    public void Reset()
+    {
+        _sent = _recv = _counted = 0;
+        _at = default;
+        _lastSent = _lastRecv = 0;
+        _have = false;
     }
 }

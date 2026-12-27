@@ -83,6 +83,7 @@ internal sealed class CongestionEstimator
         public bool Limited;
         public bool Pushed;
         public byte Phase;
+        public byte Cycle;
     }
 
     private DateTime _epoch;
@@ -118,6 +119,9 @@ internal sealed class CongestionEstimator
     private double _lossRecv;
     private double _ownSent;
     private double _ownRecv;
+    private double _lossCounted;
+    private readonly double[] _sinceSent = new double[16];
+    private readonly double[] _sinceRecv = new double[16];
     private DateTime _lossAt;
     private ulong _fated;
     private ulong _lost;
@@ -159,7 +163,8 @@ internal sealed class CongestionEstimator
             bool idle = _sum == _ackSum;
             bool still = now < _rate.StillUntil;
             bool limited = filler || _limitedUntil > 0 || _rate.Mode == CongestionRateMode.ProbeRtt || still;
-            byte phase = filler ? _rate.SendPhase(true) : _rate.SendPhase(limited);
+            byte phase = filler ? _rate.SendFillerPhase() : _rate.SendPhase(limited);
+            byte cycle = filler ? (byte)0 : _rate.CycleMark(limited);
             if (!filler)
             {
                 if (limited && !idle && phase == 0 &&
@@ -171,7 +176,7 @@ internal sealed class CongestionEstimator
             if (phase == 4) _rate.NoteResumeSend(wireBytes);
             bool pushed = still || (_told && _limitedUntil == 0 && !idle && _rate.SendPhase(false) > 1);
             SentTag tag = _currentTag;
-            if (_retag || idle || tag.N == 0 || tag.Limited != limited || tag.Pushed != pushed || tag.Phase != phase)
+            if (_retag || idle || tag.N == 0 || tag.Limited != limited || tag.Pushed != pushed || tag.Phase != phase || tag.Cycle != cycle)
             {
                 tag = new SentTag
                 {
@@ -183,6 +188,7 @@ internal sealed class CongestionEstimator
                     Limited = limited,
                     Pushed = pushed,
                     Phase = phase,
+                    Cycle = cycle,
                 };
                 if (tag.N == 0) tag.N = 1;
                 if (idle)
@@ -370,6 +376,12 @@ internal sealed class CongestionEstimator
                     double got = own * (ack.Packets - _last.Packets) / (double)sent;
                     _ownSent += own;
                     _ownRecv += got;
+                    _lossCounted += sent;
+                    for (int mark = 0; mark < _sinceSent.Length; mark++)
+                    {
+                        _sinceSent[mark] += own;
+                        _sinceRecv[mark] += got;
+                    }
                 }
                 else
                 {
@@ -425,7 +437,11 @@ internal sealed class CongestionEstimator
         SendInfo previousSend = default;
         bool haveTold = _haveLast && TryGetSent(_last.Counter, out previousSend);
         if (haveTold) told = previousSend.At + TimeSpan.FromTicks((long)_last.HoldMicros * 10) + _rttVar;
-        double[] phaseBytes = new double[5];
+        Span<double> phaseBytes = stackalloc double[5];
+        Span<byte> cycleIds = stackalloc byte[16];
+        Span<byte> cyclePhases = stackalloc byte[16];
+        Span<double> cycleBytes = stackalloc double[16];
+        int cycleCount = 0;
         for (ulong n = from + 1; n <= to; n++)
         {
             ulong ctr = unchecked(baseCounter + n);
@@ -433,13 +449,27 @@ internal sealed class CongestionEstimator
             _lengths.Add(item.Bytes, haveTold && item.At <= told);
             known++;
             bytes += item.Bytes;
-            byte phase = 3;
+            byte phase = 3, cycle = 0;
             if (TryGetTag(item.Tag, out SentTag tag))
             {
                 phase = tag.Phase;
+                cycle = tag.Cycle;
                 if (tag.Pushed) own -= 1;
             }
             phaseBytes[phase] += item.Bytes;
+            if (cycle != 0 && phase <= 2)
+            {
+                int slot = -1;
+                for (int i = 0; i < cycleCount; i++)
+                    if (cycleIds[i] == cycle && cyclePhases[i] == phase) { slot = i; break; }
+                if (slot < 0 && cycleCount < cycleIds.Length)
+                {
+                    slot = cycleCount++;
+                    cycleIds[slot] = cycle;
+                    cyclePhases[slot] = phase;
+                }
+                if (slot >= 0) cycleBytes[slot] += item.Bytes;
+            }
         }
         long lostBytes = bytes - (long)(ack.Bytes - _last.Bytes);
         int lost = -1;
@@ -456,6 +486,11 @@ internal sealed class CongestionEstimator
             _rate.ObserveFate((byte)phase, delivered, lostShare);
             if (phase == 4) _rate.NoteResumeFate(delivered, lostShare);
         }
+        for (int i = 0; i < cycleCount; i++)
+        {
+            double delivered = cycleBytes[i] * share;
+            _rate.ObserveCycleFate(cycleIds[i], cyclePhases[i], delivered, cycleBytes[i] - delivered);
+        }
         return own;
     }
 
@@ -468,6 +503,11 @@ internal sealed class CongestionEstimator
             _lossRecv *= decay;
             _ownSent *= decay;
             _ownRecv *= decay;
+            for (int mark = 0; mark < _sinceSent.Length; mark++)
+            {
+                _sinceSent[mark] *= decay;
+                _sinceRecv[mark] *= decay;
+            }
         }
         _lossAt = now;
     }
@@ -489,6 +529,31 @@ internal sealed class CongestionEstimator
     public (double Loss, double Packets) OwnLoss
     {
         get { lock (_gate) return (FractionLost(_ownSent, _ownRecv), _ownSent); }
+    }
+
+    /// <summary>The number of packets the lifetime loss estimate has counted, without ageing.</summary>
+    public double LossCounted
+    {
+        get { lock (_gate) return _lossCounted; }
+    }
+
+    /// <summary>Restarts one of sixteen loss-since counters, for comparing paths over the same interval.</summary>
+    public void Mark(int index)
+    {
+        if (index < 0 || index >= _sinceSent.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        lock (_gate)
+        {
+            _changes++;
+            _sinceSent[index] = 0;
+            _sinceRecv[index] = 0;
+        }
+    }
+
+    /// <summary>OwnLoss counted from the latest Mark(index), aged with the ordinary loss estimate.</summary>
+    public (double Loss, double Packets) LossSince(int index)
+    {
+        if (index < 0 || index >= _sinceSent.Length) throw new ArgumentOutOfRangeException(nameof(index));
+        lock (_gate) return (FractionLost(_sinceSent[index], _sinceRecv[index]), _sinceSent[index]);
     }
 
     public TimeSpan MinRtt
@@ -685,6 +750,9 @@ internal sealed class CongestionEstimator
             _late = 0;
             _vanished = 0;
             _lossSent = _lossRecv = _ownSent = _ownRecv = 0;
+            _lossCounted = 0;
+            Array.Clear(_sinceSent);
+            Array.Clear(_sinceRecv);
             _lossAt = default;
             _fated = _lost = 0;
             _rttSamples = 0;
