@@ -410,6 +410,21 @@ public sealed class UdpTransportClient : IAsyncDisposable
         get { lock (_gate) return _session?.PathStatistics ?? Array.Empty<TransportPathStatistics>(); }
     }
 
+    /// <summary>True when opt-in congestion control and pacing are active for this established session.</summary>
+    public bool CongestionControlEnabled
+    {
+        get { lock (_gate) return _session?.CongestionControlEnabled == true; }
+    }
+
+    /// <summary>Per-path send-side congestion diagnostics; disabled or pre-session snapshots report no paths.</summary>
+    public TransportCongestionStatistics CongestionStatistics
+    {
+        get
+        {
+            lock (_gate) return _session?.CongestionStatistics ?? new TransportCongestionStatistics();
+        }
+    }
+
     public TransportCounters Statistics
     {
         get

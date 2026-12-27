@@ -284,6 +284,19 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ? entry.Session.PathStatistics : Array.Empty<TransportPathStatistics>();
     }
 
+    /// <summary>True when opt-in congestion control and pacing are active for one session.</summary>
+    public bool IsCongestionControlEnabled(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.CongestionControlEnabled;
+    }
+
+    /// <summary>Per-path send-side congestion diagnostics for one session; unknown sessions report no paths.</summary>
+    public TransportCongestionStatistics GetCongestionStatistics(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry)
+            ? entry.Session.CongestionStatistics : new TransportCongestionStatistics();
+    }
+
     /// <summary>Latest capabilities agreed with one live session (0 when the session is unknown or not established).</summary>
     public ulong GetNegotiatedCapabilities(uint sessionId)
     {

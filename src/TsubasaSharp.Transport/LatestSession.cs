@@ -95,6 +95,13 @@ internal sealed class LatestSession : IDisposable
         public bool Acked { get; set; }
     }
 
+    private sealed class CongestionQueuedApp
+    {
+        public required byte[] Payload { get; init; }
+        public required int Path { get; init; }
+        public bool Delayed { get; set; }
+    }
+
     private readonly TransportOptions _options;
     private readonly IReadOnlyList<InnerPrefix>? _credentialAllowedPrefixes;
     private readonly Func<IPAddress, bool>? _addressReserved;
@@ -106,6 +113,9 @@ internal sealed class LatestSession : IDisposable
     private readonly FecReceiver? _fecReceiver;
     private readonly AdaptiveFecController? _adaptiveFec;
     private readonly ReorderQueue? _reorder;
+    private readonly CongestionEstimator[]? _congestion;
+    private readonly CongestionDatagramPacer? _congestionPacer;
+    private readonly Queue<CongestionQueuedApp>? _congestionQueue;
     private readonly FragmentBuffer _fragments = new();
     private readonly DateTime _epoch;
     private readonly TimeSpan _rtt;
@@ -126,6 +136,8 @@ internal sealed class LatestSession : IDisposable
     private readonly List<InnerPrefix> _peerV4 = new();
     private readonly List<InnerPrefix> _peerV6 = new();
     private byte[]? _chain;
+    private const uint CongestionReportEveryMicros = 20_000;
+    private long _congestionQueuedBytes;
     private static readonly List<byte[]> EmptySink = new(0);
     private List<byte[]>? _sink;
     private bool _sinkActive;
@@ -205,6 +217,17 @@ internal sealed class LatestSession : IDisposable
         _fecReceiver = options.FecEnabled ? new FecReceiver(options.HarqEnabled) : null;
         if (options.FecEnabled) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions(), options.FecGeneration, options.FecFlushInterval, options.HarqEnabled);
         _reorder = options.ReorderEnabled ? new ReorderQueue(options.ReorderDepth, options.ReorderHold, TimeSpan.FromSeconds(1)) : null;
+        if (options.CongestionControlEnabled)
+        {
+            _congestion = new CongestionEstimator[PacketLayer.MaxPaths];
+            for (int i = 0; i < _congestion.Length; i++)
+                _congestion[i] = new CongestionEstimator(CongestionEstimator.DefaultMss, _epoch);
+            _congestionPacer = new CongestionDatagramPacer();
+            _congestionQueue = new Queue<CongestionQueuedApp>();
+            // Upstream seeds the initiator's handshake path; the responder seeds from its first
+            // authenticated phase-one datagram when ProcessPhase1 sees it.
+            if (isClient) _congestion[0].Seed(_rtt);
+        }
     }
 
     public uint SessionId => _layer.SessionId;
@@ -439,7 +462,12 @@ internal sealed class LatestSession : IDisposable
             if (!RawIp.TryParse(rawIp, out _, out _)) throw new ArgumentException("payload is not a valid raw IPv4/IPv6 datagram", nameof(rawIp));
             if (rawIp.Length > ushort.MaxValue) throw new ArgumentException("raw IP datagram exceeds 65535 bytes", nameof(rawIp));
             if (!_options.IPv6Enabled && (rawIp[0] >> 4) == 6) throw new NotSupportedException("IPv6 inner packets are disabled by TransportOptions.IPv6Enabled");
-            SendAppCore(rawIp, now, -1);
+            if (_congestionQueue != null)
+            {
+                EnqueueCongestion(rawIp.ToArray(), -1, now);
+                PumpCongestionQueue(now);
+            }
+            else SendAppCore(rawIp, now, -1);
             return sink;
         }
         finally
@@ -462,7 +490,12 @@ internal sealed class LatestSession : IDisposable
             EnsureEstablishedForSend();
             if (payload.Length > ushort.MaxValue) throw new ArgumentException("payload exceeds 65535 bytes", nameof(payload));
             EnsureActivePath(path);
-            SendAppCore(payload, now, path);
+            if (_congestionQueue != null)
+            {
+                EnqueueCongestion((byte[])payload.Clone(), path, now);
+                PumpCongestionQueue(now);
+            }
+            else SendAppCore(payload, now, path);
             return sink;
         }
         finally
@@ -541,6 +574,7 @@ internal sealed class LatestSession : IDisposable
             byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fieldBytes);
             ulong number = _layer.NextSendNumber(1, path);
             byte[] wire = _layer.Seal(1, joined, path);
+            _congestion?[path]?.OnSend(CongestionCounter(path, number), wire.Length, now, filler: true);
             Counters.Inc(ref _counters.DatagramsSent);
             Counters.Add(ref _counters.BytesSent, wire.Length);
             _paths.NoteSent(path, number, wire.Length, now, rotate: false);
@@ -715,6 +749,7 @@ internal sealed class LatestSession : IDisposable
                 }
                 return sink;
             }
+            PumpCongestionQueue(now);
             if (_fecSender != null)
             {
                 int before = _fecSender.NextGeneration;
@@ -820,6 +855,55 @@ internal sealed class LatestSession : IDisposable
         return _counters.Snapshot();
     }
 
+    public bool CongestionControlEnabled => _congestion != null;
+
+    public TransportCongestionStatistics CongestionStatistics
+    {
+        get
+        {
+            if (_congestion == null)
+                return new TransportCongestionStatistics { Enabled = false };
+            var paths = new TransportCongestionPathStatistics[PacketLayer.MaxPaths];
+            for (int i = 0; i < paths.Length; i++)
+            {
+                CongestionView view = _congestion[i].View();
+                (double loss, bool hasLoss) = _congestion[i].Loss;
+                paths[i] = new TransportCongestionPathStatistics
+                {
+                    Path = (byte)i,
+                    PathEnabled = _paths.IsEnabled((byte)i),
+                    HasReport = view.HaveReport,
+                    HasLoss = hasLoss,
+                    AppLimited = view.LimitedUntil > view.Delivered,
+                    Mode = view.Rate.Mode.ToString(),
+                    Round = view.Rate.Round,
+                    InFlight = view.InFlight,
+                    CongestionWindow = view.Window,
+                    InitialWindow = view.InitialWindow,
+                    Bdp = view.Bdp,
+                    PacingRate = view.PacingRate,
+                    Bandwidth = view.Bandwidth,
+                    PacingGain = view.Rate.PacingGain,
+                    CwndGain = view.Rate.CwndGain,
+                    LossFactor = view.Rate.LossFactor,
+                    Srtt = view.Srtt,
+                    RttVar = view.RttVar,
+                    MinRtt = view.MinRtt,
+                    QueueDelay = view.Queue,
+                    Loss = loss,
+                    OwnLoss = view.OwnLoss,
+                };
+            }
+            return new TransportCongestionStatistics
+            {
+                Enabled = true,
+                QueuedDatagrams = _congestionQueue?.Count ?? 0,
+                QueuedBytes = _congestionQueuedBytes,
+                Paths = paths,
+            };
+        }
+    }
+
     private void SyncDeferredCounters()
     {
         if (_reorder != null)
@@ -853,6 +937,7 @@ internal sealed class LatestSession : IDisposable
         if (_closed) return;
         _closed = true;
         _faultReason = reason;
+        ClearCongestionQueue();
     }
 
     /// <summary>Enters rest without touching keys, counters, replay windows or path measurements. No wire message is sent.</summary>
@@ -864,6 +949,8 @@ internal sealed class LatestSession : IDisposable
         if (IsResting) throw new InvalidOperationException("session is already resting");
         // Detached carriers are never addressed by a sleeping session. The resume owner enables the fresh path.
         for (int path = 0; path < PacketLayer.MaxPaths; path++) _paths.Disable((byte)path);
+        ClearCongestionQueue();
+        _congestionPacer?.Reset();
         RestState = TransportRestState.Resting;
         RestSinceUtc = now;
         RestUntilUtc = now + retention;
@@ -912,7 +999,12 @@ internal sealed class LatestSession : IDisposable
     }
 
     /// <summary>Stops the session locally (no wire message).</summary>
-    public void Close() => _closed = true;
+    public void Close()
+    {
+        if (_closed) return;
+        _closed = true;
+        ClearCongestionQueue();
+    }
 
     /// <summary>Stops the session locally with a reason visible through FaultReason and the server's SessionClosed event.</summary>
     public void Close(string reason) => Fault(reason);
@@ -922,6 +1014,7 @@ internal sealed class LatestSession : IDisposable
         if (_disposed) return;
         _disposed = true;
         _closed = true;
+        ClearCongestionQueue();
         _layer.Dispose();
         _ready.Clear();
         _readyPayloads.Clear();
@@ -929,6 +1022,114 @@ internal sealed class LatestSession : IDisposable
         _readyCarryStreams.Clear();
         _readyFields.Clear();
         _fragments.Clear();
+    }
+
+    private static ulong CongestionCounter(int path, ulong number) =>
+        (1UL << 63) | ((ulong)(byte)path << 56) | (number & PacketLayer.NumberMask);
+
+    private static bool IsCongestionCarryingFrame(int type) => type is
+        FrameTypes.Data or FrameTypes.Frag or FrameTypes.FecData or FrameTypes.FecRepair or
+        FrameTypes.Stream or FrameTypes.ShortStream or FrameTypes.ShortData or
+        FrameTypes.ShortFecData or FrameTypes.ShortFecRepair;
+
+    private void EnqueueCongestion(byte[] payload, int path, DateTime now)
+    {
+        if (_congestionQueue == null) return;
+        if (_congestionQueue.Count >= _options.CongestionQueueMaxDatagrams ||
+            _congestionQueuedBytes + payload.Length > _options.CongestionQueueMaxBytes)
+        {
+            Counters.Inc(ref _counters.CongestionQueueDropped);
+            return;
+        }
+        _congestionQueue.Enqueue(new CongestionQueuedApp { Payload = payload, Path = path });
+        _congestionQueuedBytes += payload.Length;
+    }
+
+    private void DequeueCongestion()
+    {
+        if (_congestionQueue == null || _congestionQueue.Count == 0) return;
+        CongestionQueuedApp item = _congestionQueue.Dequeue();
+        _congestionQueuedBytes -= item.Payload.Length;
+    }
+
+    private void ClearCongestionQueue()
+    {
+        _congestionQueue?.Clear();
+        _congestionQueuedBytes = 0;
+    }
+
+    /// <summary>Paces queued application datagrams using the active paths' per-path estimators.</summary>
+    private void PumpCongestionQueue(DateTime now)
+    {
+        if (_congestionQueue == null || _congestionPacer == null || _congestion == null || !_sinkActive) return;
+        while (_congestionQueue.Count > 0)
+        {
+            CongestionQueuedApp item = _congestionQueue.Peek();
+            if (item.Path >= 0 && !IsActivePath((byte)item.Path))
+            {
+                DequeueCongestion();
+                Counters.Inc(ref _counters.CongestionPathDropped);
+                continue;
+            }
+            bool anyActive = false;
+            for (int i = 0; i < PacketLayer.MaxPaths; i++)
+            {
+                byte p = (byte)i;
+                if (_paths.IsEnabled(p) && !_paths[p].Dead)
+                {
+                    anyActive = true;
+                    // Offer once per app datagram attempt, as the upstream send loop does before
+                    // pacing. A later tick is the continuation of a delayed attempt, not a new
+                    // app-limited sample; calling Offer again there would hide the pacing delay.
+                    if (!item.Delayed) _congestion[i].Offer(now);
+                }
+            }
+            if (!anyActive) return;
+            int chosenPath = item.Path >= 0 ? item.Path : _paths.Pick(now);
+            double rate = 0;
+            bool haveMinRttForAll = true;
+            for (int i = 0; i < PacketLayer.MaxPaths; i++)
+            {
+                byte p = (byte)i;
+                if (!_paths.IsEnabled(p) || _paths[p].Dead) continue;
+                if (_congestion[i].MinRtt <= TimeSpan.Zero)
+                {
+                    haveMinRttForAll = false;
+                    break;
+                }
+                rate += _congestion[i].PacingRate;
+            }
+            if (!haveMinRttForAll) rate = 0;
+            CongestionPaceOutcome outcome = _congestionPacer.Begin(rate, item.Payload.Length, now,
+                _options.CongestionMaxPacingWait, out _);
+            if (outcome != CongestionPaceOutcome.Allowed)
+            {
+                for (int i = 0; i < PacketLayer.MaxPaths; i++)
+                {
+                    byte p = (byte)i;
+                    if (_paths.IsEnabled(p) && !_paths[p].Dead) _congestion[i].Held(now);
+                }
+                if (outcome == CongestionPaceOutcome.Dropped)
+                {
+                    DequeueCongestion();
+                    Counters.Inc(ref _counters.CongestionShed);
+                    continue;
+                }
+                if (!item.Delayed)
+                {
+                    item.Delayed = true;
+                    Counters.Inc(ref _counters.CongestionDelayed);
+                }
+                return;
+            }
+            int before = _sink!.Count;
+            SendAppCore(item.Payload, now, chosenPath);
+            int wireBytes = 0;
+            for (int i = before; i < _sink.Count; i++) wireBytes += _sink[i].Length;
+            int extra = wireBytes - item.Payload.Length;
+            if (extra > 0) _congestionPacer.Spend(extra);
+            DequeueCongestion();
+        }
     }
 
     private void SendPhase1Frame(byte[] frame, DateTime now, int path = -1, bool wantsReport = false)
@@ -941,6 +1142,8 @@ internal sealed class LatestSession : IDisposable
         byte[] withFields = AttachFields(frame, now, wantsReport);
         ulong number = _layer.NextSendNumber(1, chosenPath);
         byte[] wire = _layer.Seal(1, withFields, chosenPath);
+        _congestion?[chosenPath]?.OnSend(CongestionCounter(chosenPath, number), wire.Length, now,
+            filler: !IsCongestionCarryingFrame(withFields[0] & FrameTypes.TypeBits));
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
         _paths.NoteSent((byte)chosenPath, number, wire.Length, now, rotate: autoPath);
@@ -1039,7 +1242,9 @@ internal sealed class LatestSession : IDisposable
     private void InitializeDeclarations()
     {
         if (_declarations.Count > 0) return;
-        AddDeclaration(FieldTags.Every, FieldCodec.BuildEvery(SessionPaths.ReportEveryMicros));
+        AddDeclaration(FieldTags.Every, FieldCodec.BuildEvery(_options.CongestionControlEnabled
+            ? CongestionReportEveryMicros
+            : SessionPaths.ReportEveryMicros));
         if (_options.FecEnabled) AddDeclaration(FieldTags.Fec, FieldCodec.BuildFecValue(_options.FecRepairs, _options.HarqEnabled));
         if (_isClient)
         {
@@ -1106,6 +1311,7 @@ internal sealed class LatestSession : IDisposable
 
     private void ProcessPhase1(ReadOnlySpan<byte> plaintext, DateTime now, byte path)
     {
+        if (!_isClient) _congestion?[path]?.Seed(now - _epoch);
         if (!FrameCodec.TrySplitPlaintext(plaintext, out ReadOnlySpan<byte> body, out ReadOnlySpan<byte> fields))
         {
             Counters.Inc(ref _counters.MalformedFrames);
@@ -1255,6 +1461,7 @@ internal sealed class LatestSession : IDisposable
             wirePath = preferred;
         ulong number = _layer.NextSendNumber(1, wirePath);
         byte[] wire = _layer.Seal(1, joined, wirePath);
+        _congestion?[wirePath]?.OnSend(CongestionCounter(wirePath, number), wire.Length, now, filler: true);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
         Counters.Inc(ref _counters.PathReportsSent);
@@ -1340,7 +1547,15 @@ internal sealed class LatestSession : IDisposable
             {
                 if (FieldCodec.TryParseReport(item.Value, out FieldReport report))
                 {
+                    bool wasDead = _paths[report.Path].Dead;
                     _paths.NoteReportReceived(report, now);
+                    if (_congestion != null)
+                    {
+                        if (wasDead) _congestion[report.Path].SkipOutage();
+                        _congestion[report.Path].OnAck(new CongestionAck(
+                            report.Counter, report.Counter & PacketLayer.NumberMask, report.Packets,
+                            report.Bytes, report.ReceivedAtMicros, report.HoldMicros), now);
+                    }
                     Counters.Inc(ref _counters.PathReportsReceived);
                 }
                 else

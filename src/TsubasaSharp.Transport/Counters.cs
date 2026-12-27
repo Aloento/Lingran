@@ -50,6 +50,14 @@ public sealed record TransportCounters
     public long StreamFramesSent { get; init; }
     /// <summary>Authenticated outer latest STREAM frames received and resolved to a stream-layer packet.</summary>
     public long StreamFramesReceived { get; init; }
+    /// <summary>Congestion control: app datagrams first held back by the pacer for a later tick.</summary>
+    public long CongestionDelayed { get; init; }
+    /// <summary>Congestion control: app datagrams shed because their pacing wait exceeded CongestionMaxPacingWait.</summary>
+    public long CongestionShed { get; init; }
+    /// <summary>Congestion control: app datagrams shed because the bounded send queue was full.</summary>
+    public long CongestionQueueDropped { get; init; }
+    /// <summary>Congestion control: queued app datagrams dropped because their forced path stopped being active.</summary>
+    public long CongestionPathDropped { get; init; }
 }
 
 internal sealed class Counters
@@ -64,6 +72,7 @@ internal sealed class Counters
     public long PathProbesSent, PathReportsSent, PathReportsReceived;
     public long CapacityRejected, RefusedHandshakes;
     public long StreamFramesSent, StreamFramesReceived;
+    public long CongestionDelayed, CongestionShed, CongestionQueueDropped, CongestionPathDropped;
 
     public static void Inc(ref long field) => Interlocked.Increment(ref field);
     public static void Add(ref long field, long amount) => Interlocked.Add(ref field, amount);
@@ -112,6 +121,10 @@ internal sealed class Counters
         Add(ref RefusedHandshakes, other.RefusedHandshakes);
         Add(ref StreamFramesSent, other.StreamFramesSent);
         Add(ref StreamFramesReceived, other.StreamFramesReceived);
+        Add(ref CongestionDelayed, other.CongestionDelayed);
+        Add(ref CongestionShed, other.CongestionShed);
+        Add(ref CongestionQueueDropped, other.CongestionQueueDropped);
+        Add(ref CongestionPathDropped, other.CongestionPathDropped);
     }
 
     public TransportCounters Snapshot() => new()
@@ -156,5 +169,9 @@ internal sealed class Counters
         RefusedHandshakes = Read(ref RefusedHandshakes),
         StreamFramesSent = Read(ref StreamFramesSent),
         StreamFramesReceived = Read(ref StreamFramesReceived),
+        CongestionDelayed = Read(ref CongestionDelayed),
+        CongestionShed = Read(ref CongestionShed),
+        CongestionQueueDropped = Read(ref CongestionQueueDropped),
+        CongestionPathDropped = Read(ref CongestionPathDropped),
     };
 }

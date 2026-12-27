@@ -29,6 +29,21 @@ public sealed record TransportOptions
     public TimeSpan ReorderHold { get; init; } = TimeSpan.FromMilliseconds(40);
     public int ReorderDepth { get; init; } = 256;
 
+    /// <summary>
+    /// Opt-in upstream-style per-path delivery-rate, RTT and loss-driven congestion control with
+    /// aggregate pacing of DATA/FRAG app datagrams. Off by default, matching the upstream relay's
+    /// experimental -cc flag. Both ends should enable it to exchange FieldReport samples every 20 ms.
+    /// STREAM frames bypass the app pacer as upstream does but still count as carrying traffic;
+    /// keepalives, reports and other control frames count as non-carrying traffic.
+    /// </summary>
+    public bool CongestionControlEnabled { get; init; }
+    /// <summary>Maximum app datagrams waiting for pacing tokens or for an active carrier path when congestion control is enabled. Further sends are shed.</summary>
+    public int CongestionQueueMaxDatagrams { get; init; } = 256;
+    /// <summary>Maximum total app payload bytes waiting for pacing. Further sends are shed.</summary>
+    public int CongestionQueueMaxBytes { get; init; } = 1_048_576;
+    /// <summary>Longest pacing wait before a datagram is shed, matching the upstream relay's 50 ms cap. Delayed datagrams drain from bounded queue on Tick.</summary>
+    public TimeSpan CongestionMaxPacingWait { get; init; } = TimeSpan.FromMilliseconds(50);
+
     /// <summary>Largest UDP payload this end sends. Upstream tun default is 1452; inner MTU is 1380.</summary>
     public int MaxWireDatagram { get; init; } = 1452;
     public int InnerMtu { get; init; } = 1380;
@@ -91,6 +106,12 @@ public sealed record TransportOptions
         if (FecFlushInterval < TimeSpan.FromMilliseconds(1)) throw new ArgumentOutOfRangeException(nameof(FecFlushInterval));
         if (ReorderDepth < 8 || ReorderDepth > 1 << 20) throw new ArgumentOutOfRangeException(nameof(ReorderDepth));
         if (ReorderHold < TimeSpan.FromMilliseconds(1)) throw new ArgumentOutOfRangeException(nameof(ReorderHold));
+        if (CongestionQueueMaxDatagrams < 1 || CongestionQueueMaxDatagrams > 65_536)
+            throw new ArgumentOutOfRangeException(nameof(CongestionQueueMaxDatagrams));
+        if (CongestionQueueMaxBytes < 1 || CongestionQueueMaxBytes > 64 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(CongestionQueueMaxBytes));
+        if (CongestionMaxPacingWait <= TimeSpan.Zero || CongestionMaxPacingWait > TimeSpan.FromSeconds(5))
+            throw new ArgumentOutOfRangeException(nameof(CongestionMaxPacingWait));
         if (MaxWireDatagram < 128 || MaxWireDatagram > 65507) throw new ArgumentOutOfRangeException(nameof(MaxWireDatagram));
         if (InnerMtu < 20 || InnerMtu > MaxWireDatagram) throw new ArgumentOutOfRangeException(nameof(InnerMtu));
         if (KeepaliveInterval < TimeSpan.FromMilliseconds(10)) throw new ArgumentOutOfRangeException(nameof(KeepaliveInterval));
