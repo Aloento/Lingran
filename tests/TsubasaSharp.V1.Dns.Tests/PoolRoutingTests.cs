@@ -1,3 +1,5 @@
+// privacy-scan: allow-file domain.internal reason="Synthetic RFC 8375 home.arpa names are classifier fixtures only; no network lookup or deployed domain"
+
 using System.Net;
 
 namespace TsubasaSharp.V1.Dns.Tests;
@@ -837,7 +839,7 @@ public sealed class PoolRoutingTests
         var local = new DnsPool("local", localUpstream, isLocal: true);
         var router = new DnsRouter([remote, local], new DnsRouterOptions("remote"));
 
-        DnsMessage? lan = await router.ResolveAsync(TestDns.Query("printer.lan", id: 0x6701));
+        DnsMessage? lan = await router.ResolveAsync(TestDns.Query("printer.home.arpa", id: 0x6701));
         Assert.NotNull(lan);
         Assert.Equal(DnsRcode.Refused, lan.Rcode);
         DnsMessage? singleLabel = await router.ResolveAsync(TestDns.Query("nas", id: 0x6702));
@@ -853,10 +855,10 @@ public sealed class PoolRoutingTests
 
         router.UpdateRouting(new DnsRoutingConfiguration(routes:
         [
-            new DnsPoolRouteRule(DnsDomainMatchKind.DomainSuffix, "lan", "local"),
+            new DnsPoolRouteRule(DnsDomainMatchKind.DomainSuffix, "home.arpa", "local"),
             new DnsPoolRouteRule(DnsDomainMatchKind.ExactDomain, "nas", "local"),
         ]));
-        DnsMessage? routedLan = await router.ResolveAsync(TestDns.Query("printer.lan", id: 0x6704));
+        DnsMessage? routedLan = await router.ResolveAsync(TestDns.Query("printer.home.arpa", id: 0x6704));
         Assert.NotNull(routedLan);
         Assert.Equal(IPAddress.Parse("203.0.113.2"), AnswerAddress(routedLan));
         DnsMessage? routedNas = await router.ResolveAsync(TestDns.Query("nas", id: 0x6705));

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 
+// privacy-scan: allow-file ip.private reason="Synthetic private IPv6 prefixes used only to verify reserved-address classification; no network operations or endpoints"
+
 namespace TsubasaSharp.V1.Dns.Tests;
 
 public sealed class FakeIpTests
@@ -311,8 +313,8 @@ public sealed class FakeIpTests
         Assert.Null(parsed);
         Assert.False(FakeIpDnsResolver.TryParseReverseAddress(DnsName.Parse("1.2.3.4.in-addr.arpa.example"), out parsed));
         Assert.Null(parsed);
-        Assert.True(FakeIpDnsResolver.TryParseReverseAddress(DnsName.Parse("4.3.2.1.in-addr.arpa"), out parsed));
-        Assert.Equal(IPAddress.Parse("1.2.3.4"), parsed);
+        Assert.True(FakeIpDnsResolver.TryParseReverseAddress(DnsName.Parse("1.2.0.192.in-addr.arpa"), out parsed));
+        Assert.Equal(IPAddress.Parse("192.0.2.1"), parsed);
 
         IPAddress v6 = IPAddress.Parse("2001:db8::1");
         string reverseV6 = TestDns.ReverseName(v6).ToCanonicalString();
