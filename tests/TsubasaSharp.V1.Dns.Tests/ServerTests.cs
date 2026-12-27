@@ -41,6 +41,7 @@ public sealed class ServerTests
         Assert.False(server.IsRunning);
         await server.StopAsync();
         Assert.False(server.IsRunning);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => server.StartAsync());
     }
 
     [Fact]

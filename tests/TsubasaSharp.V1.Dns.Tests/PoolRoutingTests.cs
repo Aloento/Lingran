@@ -318,6 +318,33 @@ public sealed class PoolRoutingTests
     }
 
     [Fact]
+    public async Task Cache_KeySeparatesCheckingDisabledAndRestoresClientFlag()
+    {
+        var upstream = new FakeUpstream((query, _) =>
+            ValueTask.FromResult(TestDns.AnswerA(query, query.CheckingDisabled ? "203.0.113.71" : "203.0.113.70")));
+        var pool = new DnsPool("p", upstream);
+
+        DnsMessage cdQuery = TestDns.Query("cd.test", id: 0x5510);
+        cdQuery.CheckingDisabled = true;
+        DnsMessage cdReply = await pool.ResolveAsync(cdQuery);
+        Assert.Equal(IPAddress.Parse("203.0.113.71"), AnswerAddress(cdReply));
+        Assert.True(cdReply.CheckingDisabled);
+        Assert.Equal(1, upstream.Calls);
+
+        DnsMessage plainReply = await pool.ResolveAsync(TestDns.Query("cd.test", id: 0x5511));
+        Assert.Equal(IPAddress.Parse("203.0.113.70"), AnswerAddress(plainReply));
+        Assert.False(plainReply.CheckingDisabled);
+        Assert.Equal(2, upstream.Calls);
+
+        DnsMessage cdAgain = await pool.ResolveAsync(cdQuery);
+        Assert.Equal(IPAddress.Parse("203.0.113.71"), AnswerAddress(cdAgain));
+        Assert.Equal(0x5510, cdAgain.Id);
+        Assert.True(cdAgain.CheckingDisabled);
+        Assert.Equal(2, upstream.Calls);
+        Assert.Equal(1, pool.Cache.Hits);
+    }
+
+    [Fact]
     public async Task Pool_CircuitBreakerOpensAtThresholdAndRecoversAfterHalfOpenProbe()
     {
         var clock = new ManualTimeProvider();
@@ -777,6 +804,28 @@ public sealed class PoolRoutingTests
         Assert.Single(v6.Answers);
         Assert.Equal(IPAddress.Parse("2001:db8::8"), AnswerAddress(v6));
         Assert.Equal(2, upstream.Calls);
+    }
+
+    [Fact]
+    public async Task Router_BlockRulesWinOverIpv6DisabledNoData()
+    {
+        FakeUpstream upstream = FakeUpstream.AnswerA("203.0.113.9");
+        var pool = new DnsPool("p", upstream);
+        var configuration = new DnsRoutingConfiguration(
+            blocks: [new DnsBlockRule(DnsDomainMatchKind.DomainSuffix, "blocked.test", DnsRcode.NameError)]);
+        var router = new DnsRouter([pool], new DnsRouterOptions("p") { Ipv6Enabled = false }, configuration);
+
+        DnsMessage? blockedV6 = await router.ResolveAsync(TestDns.Query("www.blocked.test", DnsRecordType.AAAA, id: 0x6611));
+        Assert.NotNull(blockedV6);
+        Assert.Equal(DnsRcode.NameError, blockedV6.Rcode);
+        Assert.Equal(0x6611, blockedV6.Id);
+        Assert.Equal(0, upstream.Calls);
+
+        DnsMessage? allowedV6 = await router.ResolveAsync(TestDns.Query("allowed.test", DnsRecordType.AAAA, id: 0x6612));
+        Assert.NotNull(allowedV6);
+        Assert.Equal(DnsRcode.NoError, allowedV6.Rcode);
+        Assert.Empty(allowedV6.Answers);
+        Assert.Equal(0, upstream.Calls);
     }
 
     [Fact]

@@ -24,9 +24,9 @@ public sealed class DnsUpstreamOptions
 
     internal void Validate()
     {
-        if (Timeout <= TimeSpan.Zero)
+        if (Timeout <= TimeSpan.Zero || Timeout.TotalMilliseconds > int.MaxValue)
         {
-            throw new ArgumentOutOfRangeException(nameof(Timeout), "Timeout must be positive.");
+            throw new ArgumentOutOfRangeException(nameof(Timeout), "Timeout must be positive and within the timer range.");
         }
 
         if (MaxResponseBytes is < 12 or > 65535)

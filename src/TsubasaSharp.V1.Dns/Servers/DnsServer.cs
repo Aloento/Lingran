@@ -8,7 +8,7 @@ namespace TsubasaSharp.V1.Dns;
 /// <summary>Socket, client admission, and framing limits for a DNS listener.</summary>
 public sealed class DnsServerOptions
 {
-    /// <summary>Loopback by default. Binding a wider address requires an explicit <see cref="AllowedClients"/>.</summary>
+    /// <summary>Loopback by default. Client admission is limited to loopback ranges unless <see cref="AllowedClients"/> is supplied explicitly.</summary>
     public IPAddress ListenAddress { get; init; } = IPAddress.Loopback;
 
     public int Port { get; init; }
@@ -132,6 +132,10 @@ public sealed class DnsServer : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
+        if (_stopCts.IsCancellationRequested)
+        {
+            throw new InvalidOperationException("A stopped DnsServer cannot be started again.");
+        }
         if (Interlocked.Exchange(ref _started, 1) != 0)
         {
             throw new InvalidOperationException("A DnsServer can be started only once.");
@@ -224,8 +228,6 @@ public sealed class DnsServer : IAsyncDisposable
         {
             try { await Task.WhenAll(handlers).ConfigureAwait(false); } catch (OperationCanceledException) { }
         }
-
-        Volatile.Write(ref _started, 0);
     }
 
     public async ValueTask DisposeAsync()

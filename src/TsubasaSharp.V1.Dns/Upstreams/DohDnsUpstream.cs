@@ -24,6 +24,11 @@ public sealed class DohDnsUpstream : IDnsUpstream
             throw new ArgumentException("The DoH endpoint must include a host name.", nameof(endpoint));
         }
 
+        if (endpoint.Port is < 1 or > 65535)
+        {
+            throw new ArgumentException("The DoH endpoint must use a port between 1 and 65535.", nameof(endpoint));
+        }
+
         if (endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0)
         {
             throw new ArgumentException("The DoH endpoint must not contain user information or a fragment.", nameof(endpoint));

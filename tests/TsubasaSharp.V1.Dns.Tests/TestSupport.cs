@@ -218,7 +218,12 @@ internal abstract class LocalTlsServerBase : IAsyncDisposable
         var ssl = new SslStream(stream, leaveInnerStreamOpen: false);
         var options = new SslServerAuthenticationOptions
         {
-            ServerCertificate = _certificate,
+            // Record the server name the client put on the wire via SNI while still selecting the test certificate.
+            ServerCertificateSelectionCallback = (_, hostName) =>
+            {
+                Volatile.Write(ref _lastSniHostName, hostName);
+                return _certificate;
+            },
             EnabledSslProtocols = SslProtocols.None,
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
         };
@@ -260,6 +265,11 @@ internal abstract class LocalTlsServerBase : IAsyncDisposable
             }
         }
     }
+
+    private string? _lastSniHostName;
+
+    /// <summary>The SNI host name presented by the most recent client handshake, or null when none was sent.</summary>
+    public string? LastSniHostName => Volatile.Read(ref _lastSniHostName);
 
     protected virtual bool IsHttp => false;
 

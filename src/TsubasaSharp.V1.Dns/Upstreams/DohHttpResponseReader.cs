@@ -12,6 +12,11 @@ internal static class DohHttpResponseReader
         int headerBytes = 0;
         string statusLine = await ReadLineAsync(stream, maxHeaderBytes, cancellationToken).ConfigureAwait(false);
         headerBytes += statusLine.Length + 2;
+        if (headerBytes > maxHeaderBytes)
+        {
+            throw Protocol($"The HTTP response headers exceed the limit of {maxHeaderBytes} bytes.");
+        }
+
         string[] parts = statusLine.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2
             || parts[0] is not ("HTTP/1.1" or "HTTP/1.0")

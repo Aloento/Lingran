@@ -224,6 +224,7 @@ public sealed class BootstrapAndTlsTests
         Assert.Equal(IPAddress.Parse("203.0.113.61"), GetAddress(answer));
         Assert.Equal(45u, answer.Ttl);
         Assert.True(response.RecursionAvailable);
+        Assert.Equal("dot.test.invalid", server.LastSniHostName);
     }
 
     [Fact]
@@ -250,6 +251,7 @@ public sealed class BootstrapAndTlsTests
         Assert.Contains("Accept: application/dns-message\r\n", head, StringComparison.Ordinal);
         Assert.Contains("Content-Type: application/dns-message\r\n", head, StringComparison.Ordinal);
         Assert.Contains("Content-Length: ", head, StringComparison.Ordinal);
+        Assert.Equal("doh.test.invalid", server.LastSniHostName);
     }
 
     [Fact]

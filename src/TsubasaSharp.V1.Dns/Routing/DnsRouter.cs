@@ -147,11 +147,6 @@ public sealed class DnsRouter : IDnsResolver
             return DnsResponses.Error(query, DnsRcode.Refused);
         }
 
-        if (!_options.Ipv6Enabled && question.Type == DnsRecordType.AAAA)
-        {
-            return DnsResponses.Create(query, DnsRcode.NoError);
-        }
-
         Snapshot snapshot = Volatile.Read(ref _snapshot);
         foreach (CompiledBlock block in snapshot.Blocks)
         {
@@ -159,6 +154,11 @@ public sealed class DnsRouter : IDnsResolver
             {
                 return DnsResponses.Error(query, block.Rcode);
             }
+        }
+
+        if (!_options.Ipv6Enabled && question.Type == DnsRecordType.AAAA)
+        {
+            return DnsResponses.Create(query, DnsRcode.NoError);
         }
 
         string poolId = _options.DefaultPoolId;

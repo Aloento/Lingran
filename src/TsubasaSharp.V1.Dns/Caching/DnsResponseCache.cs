@@ -31,7 +31,7 @@ public sealed class DnsResponseCache
 {
     // A pool owns its cache, so pool/policy identity is implicit. DO, EDNS presence, payload size
     // and EDNS flags are part of the key because they can change the view returned by an upstream.
-    private readonly record struct CacheKey(string Name, ushort Type, ushort Class, bool HasEdns, ushort UdpPayloadSize, bool DnssecOk, ushort EdnsFlags);
+    private readonly record struct CacheKey(string Name, ushort Type, ushort Class, bool HasEdns, ushort UdpPayloadSize, bool DnssecOk, ushort EdnsFlags, bool CheckingDisabled);
 
     private sealed class CacheNode
     {
@@ -301,7 +301,8 @@ public sealed class DnsResponseCache
             edns is not null,
             edns?.UdpPayloadSize ?? 0,
             edns?.DnssecOk == true,
-            edns?.Flags ?? 0);
+            edns?.Flags ?? 0,
+            query.CheckingDisabled);
         return true;
     }
 }
