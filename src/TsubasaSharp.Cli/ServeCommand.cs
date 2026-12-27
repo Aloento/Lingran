@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Firewall;
 using TsubasaSharp.KernelGateway;
@@ -198,29 +199,32 @@ internal static class ServeCommand
                 return 0;
             }
 
+            // Accounting and credential reload are useful with or without the HTTP control interface:
+            // SIGHUP uses the same reload path (name, password and peers; every other setting stays
+            // restart-bound until the server gains process handover).
+            observability = new ServeObservability(gateway, config, options.ConfigPath,
+                options.ControlAddress, options.CongestionControl, logRing);
+            ServeObservability controlState = observability;
+            Func<CancellationToken, Task<ClientReloadResult>> reload = controlState.ReloadAsync;
+            if (updateHost is not null)
+            {
+                SelfUpdateServeHost activeUpdateHost = updateHost;
+                reload = async reloadToken =>
+                {
+                    // A reload must not begin from a half-installed state; recover first and make
+                    // restoration visible to the operator as a restart requirement.
+                    SelfUpdateResult recovery = await activeUpdateHost.Service.RecoverAsync(reloadToken).ConfigureAwait(false);
+                    if (!recovery.IsSuccess)
+                        throw new ManagementHookException(500,
+                            "self-update recovery failed before reload (" + SelfUpdateView.Camel(recovery.FailureCode) + ").");
+                    if (recovery.Recovery?.Outcome is SelfUpdateRecoveryOutcome.RolledBack or SelfUpdateRecoveryOutcome.RollbackCompleted)
+                        throw new ManagementHookException(409,
+                            "self-update recovery restored the previous binary; restart the server before reloading.");
+                    return await controlState.ReloadAsync(reloadToken).ConfigureAwait(false);
+                };
+            }
             if (options.ControlAddress is not null)
             {
-                observability = new ServeObservability(gateway, config, options.ConfigPath,
-                    options.ControlAddress, options.CongestionControl, logRing);
-                ServeObservability controlState = observability;
-                Func<CancellationToken, Task<ClientReloadResult>> reload = controlState.ReloadAsync;
-                if (updateHost is not null)
-                {
-                    SelfUpdateServeHost activeUpdateHost = updateHost;
-                    reload = async reloadToken =>
-                    {
-                        // A reload must not begin from a half-installed state; recover first and make
-                        // restoration visible to the operator as a restart requirement.
-                        SelfUpdateResult recovery = await activeUpdateHost.Service.RecoverAsync(reloadToken).ConfigureAwait(false);
-                        if (!recovery.IsSuccess)
-                            throw new ManagementHookException(500,
-                                "self-update recovery failed before reload (" + SelfUpdateView.Camel(recovery.FailureCode) + ").");
-                        if (recovery.Recovery?.Outcome is SelfUpdateRecoveryOutcome.RolledBack or SelfUpdateRecoveryOutcome.RollbackCompleted)
-                            throw new ManagementHookException(409,
-                                "self-update recovery restored the previous binary; restart the server before reloading.");
-                        return await controlState.ReloadAsync(reloadToken).ConfigureAwait(false);
-                    };
-                }
                 var state = new ManagementState
                 {
                     Snapshot = controlState.Snapshot,
@@ -277,6 +281,7 @@ internal static class ServeCommand
             CliLog.Info("serve", $"gateway backend={activation.Backend.ToString().ToLowerInvariant()} requested={KernelGatewayModes.Format(activation.RequestedMode)} kernelAvailable={activation.Capability.Available}" +
                 (activation.FallbackReason is null ? string.Empty : $" fallback={activation.FallbackReason}"));
             onRunning?.Invoke();
+            using PosixSignalRegistration? hangupReload = RegisterHangupReload(linked, reload);
 
             if (updateHost is not null && !linked.IsCancellationRequested)
             {
@@ -401,6 +406,44 @@ internal static class ServeCommand
             config.Gateway.ToKernelNetworks());
         return new LatestLayer3Gateway(config.ListenEndpoint, config, credentials, options.CongestionControl,
             effectiveMaxRate, effectiveTailRepair, activation);
+    }
+
+    private static PosixSignalRegistration? RegisterHangupReload(CancellationTokenSource lifetime,
+        Func<CancellationToken, Task<ClientReloadResult>> reload)
+    {
+        if (OperatingSystem.IsWindows()) return null;
+        try
+        {
+            return PosixSignalRegistration.Create(PosixSignal.SIGHUP, context =>
+            {
+                context.Cancel = true;
+                if (lifetime.IsCancellationRequested) return;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        ClientReloadResult result = await reload(lifetime.Token).ConfigureAwait(false);
+                        CliLog.Info("serve", $"SIGHUP reloaded name, password and peers; sessions closed={result.SessionsClosed}");
+                    }
+                    catch (ManagementHookException ex)
+                    {
+                        CliLog.Error("serve", $"SIGHUP reload rejected ({ex.StatusCode}): {ex.Message}");
+                    }
+                    catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+                    {
+                    }
+                    catch (Exception ex)
+                    {
+                        CliLog.Error("serve", "SIGHUP reload failed: " + ex.GetType().Name);
+                    }
+                });
+            });
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or NotSupportedException or IOException)
+        {
+            CliLog.Error("serve", "SIGHUP reload is unavailable on this platform: " + ex.GetType().Name);
+            return null;
+        }
     }
 
     private static void ValidateWorkers(ServeOptions options)
