@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null, IReadOnlyList<IPEndPoint>? ServerEndpoints = null, long? ConnectionWindowBytes = null, long? StreamWindowBytes = null);
 
 internal static class CommandLine
 {
@@ -65,7 +65,7 @@ internal static class CommandLine
         writer.WriteLine("status reports stopped/running/unknown from a service state file with explicit evidence sources.");
         writer.WriteLine("doctor exit codes: 0 all executed checks pass, 1 any executed check fails, 2 usage error;");
         writer.WriteLine("status returns 0 for any reported state (including unknown) and 2 for usage. See command --help for schemas.");
-        writer.WriteLine("setup server generates a strict v5 latest-only unified server config: one listener and keyring serve the raw-IP Layer 3 gateway and the upstream stream relay (streams default on; --peer adds named credentials); defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
+        writer.WriteLine("setup server generates a strict v6 latest-only unified server config (versions 4 and 5 are read): one listener and keyring serve the raw-IP Layer 3 gateway and the upstream stream relay (streams default on; --peer adds named credentials); defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");
         writer.WriteLine("--listen *:PORT (dual-stack IPv4/IPv6), and the first usable non-loopback IPv4 host, else IPv6 host (fallback 127.0.0.1);");
         writer.WriteLine("The config controls allowed client prefixes, client-to-client routing, local gateway addresses, DNS upstreams, IPv4/IPv6 forwarding, upstream streams and session admission limits.");
         writer.WriteLine("text mode prints the secret share URI and terminal QR; --uri-file/--qr-png write secret files; JSON is always secret-free (shareUri=null, containsSecret=false);");
@@ -121,6 +121,8 @@ internal static class CommandLine
         writer.WriteLine("  --carry-password PW    (relay --carry-listen) Chain outer-hop password; differs from --password; falls back to TSUBASA_CARRY_PASSWORD.");
         writer.WriteLine("  --via HOST:PORT        (socks5/http) Reach the final relay through an explicit CapCarry chain at this first hop; replaces --server.");
         writer.WriteLine("  --via-password PW      (socks5/http --via) Chain outer-hop password; falls back to TSUBASA_VIA_PASSWORD. Inner password remains --password.");
+        writer.WriteLine("  --conn-window SIZE     socks5/http stream relay: shared connection receive window (default 64MiB, maximum 1GiB). SIZE accepts bytes or K/M/G/KiB/MiB/GiB; an explicit flag overrides profile tuning.");
+        writer.WriteLine("  --stream-window SIZE   socks5/http stream relay: per-stream receive window (default 32MiB, maximum 1GiB). Profile tuning seeds a non-default value; a share URI cannot carry profile tuning.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 relay, socks5, http and tun: enable upstream-compatible PSK outer obfuscation on every wire datagram.");
         writer.WriteLine("  --obfs-prefix STYLE    relay/socks5/http with --obfs, or tun: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
@@ -355,6 +357,8 @@ internal static class CommandLine
         string? carryListen = null;
         string? carryPassword = null;
         IReadOnlyList<IPEndPoint>? serverEndpoints = null;
+        long? connectionWindowBytes = null;
+        long? streamWindowBytes = null;
 
         static int ParseInteger(string text, string option, int min, int max)
         {
@@ -522,6 +526,12 @@ internal static class CommandLine
                     if (!isClient && !isLocalProxy) throw new CommandLineException("--paths is only supported by client transports");
                     paths = ParseInteger(TakeValue(), "--paths", 1, ProtocolConstants.MaxPaths);
                     break;
+                case "--conn-window" when isLocalProxy:
+                    connectionWindowBytes = ParseByteSize(TakeValue(), name);
+                    break;
+                case "--stream-window" when isLocalProxy:
+                    streamWindowBytes = ParseByteSize(TakeValue(), name);
+                    break;
                 case "--hops" when command is "socks5" or "http":
                     enableHopMetrics = true;
                     break;
@@ -627,6 +637,11 @@ internal static class CommandLine
 
         if (profile != null)
         {
+            if (isLocalProxy && profile.Tuning is { } profileTuning)
+            {
+                connectionWindowBytes ??= profileTuning.ConnectionWindowBytes;
+                streamWindowBytes ??= profileTuning.StreamWindowBytes;
+            }
             if (profile.LookName is { } profileLookName)
             {
                 look ??= "quic";
@@ -775,7 +790,28 @@ internal static class CommandLine
             via,
             viaPassword,
             carryPassword,
-            serverEndpoints);
+            serverEndpoints,
+            connectionWindowBytes,
+            streamWindowBytes);
+    }
+
+    private static long ParseByteSize(string text, string option)
+    {
+        string value = text;
+        long multiplier = 1;
+        foreach ((string suffix, long factor) in new[] { ("GiB", 1024L * 1024 * 1024), ("MiB", 1024L * 1024), ("KiB", 1024L), ("G", 1000L * 1000 * 1000), ("M", 1000L * 1000), ("K", 1000L) })
+        {
+            if (value.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                value = value[..^suffix.Length];
+                multiplier = factor;
+                break;
+            }
+        }
+        if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long count) ||
+            count < 1 || count > (1024L * 1024 * 1024) / multiplier)
+            throw new CommandLineException($"{option}: expected 1 byte..1 GiB (plain bytes, or K/M/G/KiB/MiB/GiB suffix), got '{text}'");
+        return count * multiplier;
     }
 
     private static PostQuantumPolicy ParsePostQuantum(string text) => text.ToLowerInvariant() switch

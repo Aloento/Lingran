@@ -116,7 +116,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
                     BindFakeTcpFronts(endpoint.Address, port, credentials.DerivedPsks, transportOptions);
                 }
             }
-            if (config.Streams) streams = new RelayTransportHost(_server);
+            if (config.Streams) streams = new RelayTransportHost(_server, tuning: config.Tuning);
             _streams = streams;
         }
         catch

@@ -45,11 +45,11 @@ internal static class StreamRelayRuntime
     private static readonly TimeSpan HealthProbeInterval = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan HealthProbeTimeout = TimeSpan.FromMilliseconds(1500);
 
-    public static Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default) =>
-        RunSocks5Async(listen, new[] { server }, psk, ct, obfs, control, controlStream, carrier, systemProxy, systemProxyDataDirectory, systemProxyFactory, postQuantum, lookName, protocol, commandName, proxyUsername, proxyPassphrase, paths, enableHopMetrics, viaPsk);
+    public static Task<int> RunSocks5Async(IPEndPoint listen, IPEndPoint server, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default, long connectionWindowBytes = 0, long streamWindowBytes = 0) =>
+        RunSocks5Async(listen, new[] { server }, psk, ct, obfs, control, controlStream, carrier, systemProxy, systemProxyDataDirectory, systemProxyFactory, postQuantum, lookName, protocol, commandName, proxyUsername, proxyPassphrase, paths, enableHopMetrics, viaPsk, connectionWindowBytes, streamWindowBytes);
 
     /// <summary>Proxy runtime with an ordered multi-endpoint active-egress list. Only one relay session is active.</summary>
-    public static async Task<int> RunSocks5Async(IPEndPoint listen, IReadOnlyList<IPEndPoint> servers, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default)
+    public static async Task<int> RunSocks5Async(IPEndPoint listen, IReadOnlyList<IPEndPoint> servers, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, bool control = false, Stream? controlStream = null, CarrierSelectionMode carrier = CarrierSelectionMode.Auto, bool systemProxy = false, string? systemProxyDataDirectory = null, Func<SystemProxyManager>? systemProxyFactory = null, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, string? lookName = null, ProxyProtocolMode protocol = ProxyProtocolMode.Mixed, string commandName = "socks5", string? proxyUsername = null, string? proxyPassphrase = null, int paths = 1, bool enableHopMetrics = false, ReadOnlyMemory<byte> viaPsk = default, long connectionWindowBytes = 0, long streamWindowBytes = 0)
     {
         ArgumentNullException.ThrowIfNull(servers);
         if (servers.Count is < 1 or > EndpointSpecs.MaxClientEndpoints)
@@ -67,6 +67,8 @@ internal static class StreamRelayRuntime
         if (lookName is not null && postQuantum == PostQuantumPolicy.Disabled)
             throw new ArgumentException("QUIC look is inherently hybrid post-quantum and cannot be combined with --pq off; use --pq auto or require.", nameof(postQuantum));
         if (paths is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(paths), "paths must be between 1 and 16.");
+        if (connectionWindowBytes is < 0 or > 1024L * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(connectionWindowBytes), "connection window must be 0 (default) or up to 1 GiB.");
+        if (streamWindowBytes is < 0 or > 1024L * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(streamWindowBytes), "stream window must be 0 (default) or up to 1 GiB.");
         bool carried = !viaPsk.IsEmpty;
         if (carried && viaPsk.Length != 32) throw new ArgumentException("via PSK must be exactly 32 bytes", nameof(viaPsk));
         if (carried && servers.Count > 1) throw new NotSupportedException("--via supports only one outer endpoint; multi-server failover is not wired with carried sessions");
@@ -90,7 +92,12 @@ internal static class StreamRelayRuntime
                 : $"connecting relay={server} carrier={CarrierText(carrier)} capabilities=0x{PublicClientCapabilities:x} stream=upstream udp=stream obfs={(obfs is null ? "off" : obfs.PrefixStyle.ToString())}");
             try
             {
-                var relayOptions = new RelayStreamClientOptions { Carrier = carrier, PostQuantum = postQuantum, LookName = lookName, Paths = paths, EnableHopMetrics = enableHopMetrics };
+                var relayOptions = new RelayStreamClientOptions
+                {
+                    Carrier = carrier, PostQuantum = postQuantum, LookName = lookName, Paths = paths, EnableHopMetrics = enableHopMetrics,
+                    ConnectionReceiveWindowBytes = connectionWindowBytes > 0 ? connectionWindowBytes : 64L * 1024 * 1024,
+                    StreamReceiveWindowBytes = streamWindowBytes > 0 ? streamWindowBytes : 32L * 1024 * 1024,
+                };
                 client = carried
                     ? await RelayEndpointFailoverClient.ConnectCarriedAsync(servers, viaPsk, psk, obfs, relayOptions, ct).ConfigureAwait(false)
                     : await RelayEndpointFailoverClient.ConnectAsync(servers, psk, obfs, relayOptions, ct).ConfigureAwait(false);

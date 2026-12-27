@@ -107,6 +107,12 @@ public sealed class RelayStreamClientOptions
     /// </summary>
     public int Paths { get; init; } = 1;
 
+    /// <summary>Reliable stream receive window per stream, in bytes. Defaults to 32 MiB.</summary>
+    public long StreamReceiveWindowBytes { get; init; } = 32L * 1024 * 1024;
+
+    /// <summary>Reliable stream connection aggregate receive window, in bytes. Defaults to 64 MiB.</summary>
+    public long ConnectionReceiveWindowBytes { get; init; } = 64L * 1024 * 1024;
+
     /// <summary>
     /// Request and accept authenticated latest Hops reports so <see cref="RelayStreamClient.HopStatuses"/>
     /// can describe this hop and chain links beyond it. Defaults to false for ordinary proxy and exit sessions;

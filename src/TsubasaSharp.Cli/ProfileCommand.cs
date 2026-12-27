@@ -30,6 +30,8 @@ internal sealed record ProfileOptions(
 /// </summary>
 internal static class ProfileCommand
 {
+    private static readonly JsonSerializerOptions TuningJsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+
     public const string ErrorSchema = "tsubasa-sharp.profile.error";
     public const int SchemaVersion = 1;
 
@@ -354,6 +356,8 @@ internal static class ProfileCommand
         ClientProfile profile = await catalog.ReadAsync(id, ct).ConfigureAwait(false);
         if (profile.Servers is { Count: > 1 })
             throw new CliOperationException("E_PROFILE_MULTI_SERVER_EXPORT_UNSUPPORTED", "The share schema has only one server endpoint; exporting this multi-server profile would silently drop its failover list. Use 'profile show --json' to inspect the ordered servers.");
+        if (profile.Tuning is not null)
+            throw new CliOperationException("E_PROFILE_TUNING_EXPORT_UNSUPPORTED", "The share schema cannot carry profile tuning; exporting this profile would silently drop its tuning overrides. Use 'profile show --json' to inspect tuning and the tune/server config schemas for equivalent settings.");
         if (options.ShareUri)
         {
             string? password = Environment.GetEnvironmentVariable(profile.PasswordEnvironmentVariable);
@@ -529,6 +533,8 @@ internal static class ProfileCommand
             stdout.WriteLine("ObfsPrefix: " + ObfsPrefixText(profile.ObfsPrefix));
             stdout.WriteLine("Carrier: " + CarrierText(profile.Carrier));
             stdout.WriteLine("LookName: " + (profile.LookName ?? "none"));
+            if (profile.Tuning is not null)
+                stdout.WriteLine("Tuning: " + JsonSerializer.Serialize(profile.Tuning, TuningJsonOptions));
             stdout.WriteLine("Password environment variable: " + profile.PasswordEnvironmentVariable);
             stdout.WriteLine("Password: <redacted>");
         }
@@ -561,6 +567,11 @@ internal static class ProfileCommand
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
+        }
+        if (profile.Tuning is not null)
+        {
+            writer.WritePropertyName("tuning");
+            JsonSerializer.Serialize(writer, profile.Tuning, TuningJsonOptions);
         }
         writer.WriteBoolean("active", active);
         writer.WriteEndObject();

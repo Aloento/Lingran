@@ -53,7 +53,7 @@ public sealed partial class CliServerProductTests
         using var serveHelp = new StringWriter();
         ServeCommand.WriteHelp(serveHelp);
         Assert.Contains("--cc on|off", serveHelp.ToString(), StringComparison.Ordinal);
-        Assert.Contains("not a field in the strict v5 config", serveHelp.ToString(), StringComparison.Ordinal);
+        Assert.Contains("not a field in the strict v6 config", serveHelp.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -18,7 +18,7 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServerConfigFile
 {
     public const string Schema = "tsubasa-sharp.server.config";
-    public const int Version = 5;
+    public const int Version = 6;
     public const int MaxBytes = 64 * 1024;
     public const string ServerMode = "server";
     public const string DefaultTransportText = "udp";
@@ -44,6 +44,8 @@ internal sealed record ServerConfigFile
     public required int FecRepairs { get; init; }
     public required bool Harq { get; init; }
     public required bool Reorder { get; init; }
+    /// <summary>Optional in versions 4/5 for migration, always emitted in version 6. Defaults preserve prior behavior.</summary>
+    public required TuningOptions Tuning { get; init; }
     public required ServerGatewayConfigFile Gateway { get; init; }
 
     public IPEndPoint ListenEndpoint => new(ListenAddress, ListenPort);
@@ -69,7 +71,8 @@ internal sealed record ServerConfigFile
         string transport = DefaultTransportText,
         bool streams = true,
         int? listenPortEnd = null,
-        bool firewall = true)
+        bool firewall = true,
+        TuningOptions? tuning = null)
     {
         var config = new ServerConfigFile
         {
@@ -87,6 +90,7 @@ internal sealed record ServerConfigFile
             FecRepairs = fecRepairs,
             Harq = harq,
             Reorder = reorder,
+            Tuning = tuning ?? new TuningOptions(),
             Peers = peers ?? Array.Empty<ServerPeerConfigFile>(),
             Gateway = gateway ?? ServerGatewayConfigFile.CreateDefault(),
         };
@@ -141,8 +145,31 @@ internal sealed record ServerConfigFile
         FecEnabled = FecRepairs > 0,
         FecGeneration = FecGeneration,
         FecRepairs = FecRepairs,
+        FecMinRepairs = Tuning.FecMinRepairs,
+        FecResidualTarget = Tuning.FecResidualTarget,
+        FecFlushInterval = TimeSpan.FromMilliseconds(Tuning.FecFlushMs),
         HarqEnabled = Harq,
         ReorderEnabled = Reorder,
+        ReorderHold = TimeSpan.FromMilliseconds(Tuning.ReorderHoldMs),
+        ReorderDepth = Tuning.ReorderDepth,
+        KeepaliveInterval = TimeSpan.FromMilliseconds(Tuning.KeepaliveMs),
+        ConnectTimeout = TimeSpan.FromMilliseconds(Tuning.ConnectTimeoutMs),
+        SessionIdleTimeout = TimeSpan.FromMilliseconds(Tuning.SessionIdleTimeoutMs),
+        RestRetention = TimeSpan.FromSeconds(Tuning.RestRetentionSeconds),
+        RestOnCarrierLoss = Tuning.RestOnCarrierLoss,
+        MaxRetainedSessions = Tuning.MaxRetainedSessions,
+        PathMtuCalibrationEnabled = Tuning.PathMtuCalibrationEnabled,
+        PathMtuDiscoveryEnabled = Tuning.PathMtuDiscoveryEnabled,
+        SizingPolicy = Tuning.SizingPolicy switch
+        {
+            "auto" => PathMtuPolicy.Auto,
+            "padup" => PathMtuPolicy.PadUp,
+            "split" => PathMtuPolicy.Split,
+            _ => throw Invalid("tuning.sizingPolicy must be auto, padup or split."),
+        },
+        MaxWireDatagram = Tuning.MaxWireDatagram,
+        PathMtuWindowLow = Tuning.PathMtuWindowLow,
+        PathMtuWindowHigh = Tuning.PathMtuWindowHigh,
         AllowedClientPrefixes = Gateway.ClientNetworks.Select(InnerPrefix.Parse).ToArray(),
         RequireDeclaredSource = true,
         ClientToClient = Gateway.ClientToClient,
@@ -165,6 +192,11 @@ internal sealed record ServerConfigFile
             throw Invalid("server config needs password or at least one named peer.");
         _ = CarrierMode;
         ArgumentNullException.ThrowIfNull(Gateway);
+        if (Tuning is null) throw Invalid("tuning must be an object when present.");
+        try { Tuning.Validate(); }
+        catch (ClientProfileValidationException ex) { throw Invalid("tuning." + ex.Field + ": " + ex.Message); }
+        try { ToTransportOptions(); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { throw Invalid("tuning is incompatible with this server config: " + ex.Message); }
         Gateway.Validate();
         var passwords = new HashSet<string>(StringComparer.Ordinal);
         if (Password is not null)
@@ -311,6 +343,30 @@ internal sealed record ServerConfigFile
             writer.WriteNumber("fecRepairs", FecRepairs);
             writer.WriteBoolean("harq", Harq);
             writer.WriteBoolean("reorder", Reorder);
+            writer.WritePropertyName("tuning");
+            writer.WriteStartObject();
+            writer.WriteNumber("fecMinRepairs", Tuning.FecMinRepairs);
+            writer.WriteNumber("fecResidualTarget", Tuning.FecResidualTarget);
+            writer.WriteNumber("fecFlushMs", Tuning.FecFlushMs);
+            writer.WriteNumber("reorderHoldMs", Tuning.ReorderHoldMs);
+            writer.WriteNumber("reorderDepth", Tuning.ReorderDepth);
+            writer.WriteNumber("keepaliveMs", Tuning.KeepaliveMs);
+            writer.WriteNumber("connectTimeoutMs", Tuning.ConnectTimeoutMs);
+            writer.WriteNumber("sessionIdleTimeoutMs", Tuning.SessionIdleTimeoutMs);
+            writer.WriteNumber("restRetentionSeconds", Tuning.RestRetentionSeconds);
+            writer.WriteBoolean("restOnCarrierLoss", Tuning.RestOnCarrierLoss);
+            writer.WriteNumber("maxRetainedSessions", Tuning.MaxRetainedSessions);
+            writer.WriteBoolean("pathMtuCalibrationEnabled", Tuning.PathMtuCalibrationEnabled);
+            writer.WriteBoolean("pathMtuDiscoveryEnabled", Tuning.PathMtuDiscoveryEnabled);
+            writer.WriteString("sizingPolicy", Tuning.SizingPolicy);
+            writer.WriteNumber("maxWireDatagram", Tuning.MaxWireDatagram);
+            if (Tuning.PathMtuWindowLow is null) writer.WriteNull("pathMtuWindowLow");
+            else writer.WriteNumber("pathMtuWindowLow", Tuning.PathMtuWindowLow.Value);
+            if (Tuning.PathMtuWindowHigh is null) writer.WriteNull("pathMtuWindowHigh");
+            else writer.WriteNumber("pathMtuWindowHigh", Tuning.PathMtuWindowHigh.Value);
+            writer.WriteNumber("connectionWindowBytes", Tuning.ConnectionWindowBytes);
+            writer.WriteNumber("streamWindowBytes", Tuning.StreamWindowBytes);
+            writer.WriteEndObject();
             writer.WritePropertyName("gateway");
             writer.WriteStartObject();
             WriteStringArray(writer, "allowedNetworks", Gateway.AllowedNetworks);
@@ -360,13 +416,13 @@ internal sealed record ServerConfigFile
             "schema", "version", "mode", "transport", "streams", "listen", "advertise", "name", "password", "peers",
             "fecGeneration", "fecRepairs", "harq", "reorder", "gateway",
         ];
-        string[] optionalProperties = ["firewall"];
+        string[] optionalProperties = ["firewall", "tuning"];
         Dictionary<string, JsonElement> values = ReadObject(root, properties, "server config", optionalProperties);
         if (RequireString(values, "schema", "schema") != Schema)
             throw Invalid("server config schema must be '" + Schema + "'.");
         int version = RequireInt(values, "version", "version");
-        if (version is not (4 or 5))
-            throw Invalid("server config version must be 4 or 5.");
+        if (version is not (4 or 5 or 6))
+            throw Invalid("server config version must be 4, 5 or 6.");
         if (RequireString(values, "mode", "mode") != ServerMode)
             throw Invalid("server config mode must be 'server'.");
         string transport = RequireString(values, "transport", "transport");
@@ -377,12 +433,12 @@ internal sealed record ServerConfigFile
         if (values.TryGetValue("firewall", out JsonElement firewallValue))
             firewall = RequireBool(firewallValue, "firewall");
 
-        string[] endpointProperties = version == 5 ? ["host", "port", "portEnd"] : ["host", "port"];
+        string[] endpointProperties = version >= 5 ? ["host", "port", "portEnd"] : ["host", "port"];
         Dictionary<string, JsonElement> listenValues = ReadObject(values["listen"], endpointProperties, "listen");
         string listenHost = RequireString(listenValues, "host", "listen.host");
         int listenPort = RequireInt(listenValues, "port", "listen.port");
         int listenPortEnd = listenPort;
-        if (version == 5)
+        if (version >= 5)
         {
             if (!values["listen"].TryGetProperty("portEnd", out JsonElement portEndElement) ||
                 portEndElement.ValueKind != JsonValueKind.Number || !portEndElement.TryGetInt32(out listenPortEnd) ||
@@ -405,9 +461,49 @@ internal sealed record ServerConfigFile
         int fecRepairs = RequireInt(values, "fecRepairs", "fecRepairs");
         bool harq = RequireBool(values, "harq", "harq");
         bool reorder = RequireBool(values, "reorder", "reorder");
+        TuningOptions tuning = values.TryGetValue("tuning", out JsonElement tuningElement)
+            ? ParseTuning(tuningElement) : new TuningOptions();
         ServerGatewayConfigFile gateway = ParseGateway(values["gateway"]);
         return Create(name, password, advertiseHost, advertisePort, new IPEndPoint(listenAddress, listenPort),
-            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams, listenPortEnd, firewall);
+            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams, listenPortEnd, firewall, tuning);
+    }
+
+    private static TuningOptions ParseTuning(JsonElement element)
+    {
+        string[] properties =
+        [
+            "fecMinRepairs", "fecResidualTarget", "fecFlushMs", "reorderHoldMs", "reorderDepth",
+            "keepaliveMs", "connectTimeoutMs", "sessionIdleTimeoutMs", "restRetentionSeconds",
+            "restOnCarrierLoss", "maxRetainedSessions", "pathMtuCalibrationEnabled", "pathMtuDiscoveryEnabled",
+            "sizingPolicy", "maxWireDatagram", "pathMtuWindowLow", "pathMtuWindowHigh",
+            "connectionWindowBytes", "streamWindowBytes",
+        ];
+        Dictionary<string, JsonElement> values = ReadObject(element, Array.Empty<string>(), "tuning", properties);
+        TuningOptions result = new()
+        {
+            FecMinRepairs = OptionalInt(values, "fecMinRepairs", 0),
+            FecResidualTarget = OptionalDouble(values, "fecResidualTarget", 0.001),
+            FecFlushMs = OptionalInt(values, "fecFlushMs", 25),
+            ReorderHoldMs = OptionalInt(values, "reorderHoldMs", 40),
+            ReorderDepth = OptionalInt(values, "reorderDepth", 256),
+            KeepaliveMs = OptionalInt(values, "keepaliveMs", 15000),
+            ConnectTimeoutMs = OptionalInt(values, "connectTimeoutMs", 15000),
+            SessionIdleTimeoutMs = OptionalInt(values, "sessionIdleTimeoutMs", 120000),
+            RestRetentionSeconds = OptionalInt(values, "restRetentionSeconds", 86400),
+            RestOnCarrierLoss = OptionalBool(values, "restOnCarrierLoss", true),
+            MaxRetainedSessions = OptionalInt(values, "maxRetainedSessions", 64),
+            PathMtuCalibrationEnabled = OptionalBool(values, "pathMtuCalibrationEnabled", true),
+            PathMtuDiscoveryEnabled = OptionalBool(values, "pathMtuDiscoveryEnabled", true),
+            SizingPolicy = OptionalString(values, "sizingPolicy", "auto"),
+            MaxWireDatagram = OptionalInt(values, "maxWireDatagram", 1452),
+            PathMtuWindowLow = OptionalNullableInt(values, "pathMtuWindowLow"),
+            PathMtuWindowHigh = OptionalNullableInt(values, "pathMtuWindowHigh"),
+            ConnectionWindowBytes = OptionalLong(values, "connectionWindowBytes", 64L * 1024 * 1024),
+            StreamWindowBytes = OptionalLong(values, "streamWindowBytes", 32L * 1024 * 1024),
+        };
+        try { result.Validate(); }
+        catch (ClientProfileValidationException ex) { throw Invalid("tuning." + ex.Field + ": " + ex.Message); }
+        return result;
     }
 
     private static ServerPeerConfigFile[] ParsePeers(JsonElement element)
@@ -460,14 +556,13 @@ internal sealed record ServerConfigFile
         throw Invalid("listen.host must be an IP literal, '*' or 'localhost'.");
     }
 
-    private static Dictionary<string, JsonElement> ReadObject(JsonElement element, string[] properties, string scope, string[]? optional = null)
+    private static Dictionary<string, JsonElement> ReadObject(JsonElement element, string[] properties, string scope, string[]? optionalProperties = null)
     {
         if (element.ValueKind != JsonValueKind.Object) throw Invalid($"{scope} must be a JSON object.");
         var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
         {
-            if (!properties.Contains(property.Name, StringComparer.Ordinal)
-                && (optional is null || !optional.Contains(property.Name, StringComparer.Ordinal)))
+            if (!properties.Contains(property.Name, StringComparer.Ordinal) && !(optionalProperties?.Contains(property.Name, StringComparer.Ordinal) ?? false))
                 throw Invalid($"{scope} contains an unknown property.");
             if (!values.TryAdd(property.Name, property.Value))
                 throw Invalid($"{scope} contains a duplicate property.");
@@ -502,6 +597,55 @@ internal sealed record ServerConfigFile
     {
         if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Invalid($"{field} must be a boolean.");
         return value.GetBoolean();
+    }
+
+    private static int OptionalInt(Dictionary<string, JsonElement> values, string key, int fallback)
+        => values.TryGetValue(key, out JsonElement value) ? StrictInt(value, "tuning." + key) : fallback;
+
+    private static int? OptionalNullableInt(Dictionary<string, JsonElement> values, string key)
+    {
+        if (!values.TryGetValue(key, out JsonElement value) || value.ValueKind == JsonValueKind.Null) return null;
+        return StrictInt(value, "tuning." + key);
+    }
+
+    private static long OptionalLong(Dictionary<string, JsonElement> values, string key, long fallback)
+    {
+        if (!values.TryGetValue(key, out JsonElement value)) return fallback;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out long parsed) ||
+            !string.Equals(value.GetRawText(), parsed.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            throw Invalid("tuning." + key + " must be an integer.");
+        return parsed;
+    }
+
+    private static int StrictInt(JsonElement value, string field)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int parsed) ||
+            !string.Equals(value.GetRawText(), parsed.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+            throw Invalid(field + " must be an integer.");
+        return parsed;
+    }
+
+    private static double OptionalDouble(Dictionary<string, JsonElement> values, string key, double fallback)
+    {
+        if (!values.TryGetValue(key, out JsonElement value)) return fallback;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out double parsed) || !double.IsFinite(parsed))
+            throw Invalid("tuning." + key + " must be a finite number.");
+        return parsed;
+    }
+
+    private static bool OptionalBool(Dictionary<string, JsonElement> values, string key, bool fallback)
+    {
+        if (!values.TryGetValue(key, out JsonElement value)) return fallback;
+        if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Invalid("tuning." + key + " must be a boolean.");
+        return value.GetBoolean();
+    }
+
+    private static string OptionalString(Dictionary<string, JsonElement> values, string key, string fallback)
+    {
+        if (!values.TryGetValue(key, out JsonElement value)) return fallback;
+        if (value.ValueKind != JsonValueKind.String) throw Invalid("tuning." + key + " must be a string.");
+        return value.GetString()!;
     }
 
     private static string[] RequireStringArray(JsonElement element, string field, int maxCount, bool allowEmpty)

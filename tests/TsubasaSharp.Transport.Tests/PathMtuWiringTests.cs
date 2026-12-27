@@ -167,6 +167,36 @@ public sealed class PathMtuWiringTests
     }
 
     [Fact]
+    public void PinnedWindow_SurvivesPathMtuCalibration_AndIsDeclaredToPeer()
+    {
+        var pinned = new PathMtuWindow(300, 500);
+        TransportOptions options = DirectOptions() with
+        {
+            PathMtuWindowLow = pinned.Lo,
+            PathMtuWindowHigh = pinned.Hi,
+        };
+        var link = new DirectLink(options, pinned, 1000, dropBySize: true);
+        link.DriveUntilCompleted(1);
+
+        TransportPathMtuStatistics client = link.Client.PathMtuStatistics;
+        Assert.True(client.Found);
+        Assert.Equal(300, client.WindowLow);
+        Assert.Equal(500, client.WindowHigh);
+        Assert.Equal(1000, client.MaxWire);
+        Assert.Equal(1, client.CalibrationApplied);
+        Assert.Equal(300, link.Server.PathMtuStatistics.WindowLow);
+        Assert.Equal(500, link.Server.PathMtuStatistics.WindowHigh);
+
+        byte[] packet = TestSupport.V4("192.0.2.10", "198.51.100.7", 3000);
+        List<byte[]> sent = link.Client.SendRawIp(packet, link.Now.AddMilliseconds(10));
+        Assert.NotEmpty(sent);
+        Assert.All(sent, wire => Assert.True(wire.Length <= 1000));
+        Assert.DoesNotContain(sent, wire => wire.Length >= 300 && wire.Length <= 500);
+        link.Send(sent, fromClient: true);
+        Assert.Equal(packet, Assert.Single(link.Server.TakeReady()).Payload);
+    }
+
+    [Fact]
     public void PeriodicLook_DetectsMovedWindowAndReducedMtu_AndRedeclaresShape()
     {
         var link = new DirectLink(DirectOptions(), PathMtuWire.CanonicalWindow, 900, dropBySize: true);

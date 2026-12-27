@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Carrier;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Relay;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.DatagramCarrier;
@@ -64,6 +65,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
                 IsClient = false,
                 Reads312 = true,
                 Reads310 = true,
+                StreamWindow = host._streamWindow,
+                ConnectionWindow = host._connectionWindow,
                 PathProvider = () => host.GetPaths(session.Id, token),
             }, packet => host.SendStream(session.Id, token, packet, 0));
         }
@@ -83,12 +86,14 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private readonly TimeSpan _lookRestSilence;
     private readonly Task _tickTask;
     private readonly RelayMiddleOptions? _middle;
+    private readonly ulong _streamWindow;
+    private readonly ulong _connectionWindow;
     private int _disposed;
 
     public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks,
         Action<uint>? onSessionClosed, ObfsCodec? obfs = null, IPEndPoint? lookSite = null,
         LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null, CarrierSelectionMode carrier = CarrierSelectionMode.Udp,
-        TimeSpan? lookRestSilence = null, RelayMiddleOptions? middle = null)
+        TimeSpan? lookRestSilence = null, RelayMiddleOptions? middle = null, TuningOptions? tuning = null)
     {
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay listen endpoint must be IPv4 or IPv6", nameof(listen));
@@ -98,6 +103,9 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _onSessionClosed = onSessionClosed;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _lookRestSilence = lookRestSilence ?? TimeSpan.FromMilliseconds(30812.5);
+        if (tuning is not null) tuning.Validate();
+        _streamWindow = (ulong)(tuning?.StreamWindowBytes ?? 32L * 1024 * 1024);
+        _connectionWindow = (ulong)(tuning?.ConnectionWindowBytes ?? 64L * 1024 * 1024);
         if (_lookRestSilence <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(lookRestSilence));
         if (middle is not null)
         {
@@ -184,7 +192,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     /// its own stream connections, sessions and tick loop.
     /// </summary>
     internal RelayTransportHost(UdpTransportServer server, PeerTaskTracker? tasks = null,
-        Action<uint>? onSessionClosed = null, TimeProvider? timeProvider = null)
+        Action<uint>? onSessionClosed = null, TimeProvider? timeProvider = null, TuningOptions? tuning = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         _server = server;
@@ -192,6 +200,9 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         _onSessionClosed = onSessionClosed;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _lookRestSilence = TimeSpan.FromSeconds(29);
+        if (tuning is not null) tuning.Validate();
+        _streamWindow = (ulong)(tuning?.StreamWindowBytes ?? 32L * 1024 * 1024);
+        _connectionWindow = (ulong)(tuning?.ConnectionWindowBytes ?? 64L * 1024 * 1024);
         _server.SessionOpened += OnSessionOpened;
         _server.SessionUpdated += OnSessionUpdated;
         _server.SessionClosed += OnSessionClosed;
@@ -354,6 +365,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         var options = new RelayStreamClientOptions
         {
             Carrier = CarrierSelectionMode.Udp,
+            ConnectionReceiveWindowBytes = (long)_connectionWindow,
+            StreamReceiveWindowBytes = (long)_streamWindow,
             EnableHopMetrics = true,
             RequireStreamLane = false,
             HandshakeTimeout = TimeSpan.FromSeconds(15),

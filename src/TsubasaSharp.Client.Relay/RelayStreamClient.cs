@@ -82,6 +82,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
             IsClient = true,
             Reads312 = true,
             Reads310 = true,
+            StreamWindow = (ulong)(options?.StreamReceiveWindowBytes ?? 32L * 1024 * 1024),
+            ConnectionWindow = (ulong)(options?.ConnectionReceiveWindowBytes ?? 64L * 1024 * 1024),
             PathProvider = GetStreamPaths,
         }, packet => SendStreamPacket(packet, 0));
         _transport.StreamPacketReceived += OnStreamPacketReceived;
@@ -1051,6 +1053,10 @@ public sealed class RelayStreamClient : IAsyncDisposable
             throw new ArgumentException("LookName must be a valid DNS host name.", nameof(options));
         if (options.Paths is < 1 or > 16)
             throw new ArgumentOutOfRangeException(nameof(options), "Paths must be between 1 and 16.");
+        if (options.StreamReceiveWindowBytes is < 1 or > 1024L * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(options), "StreamReceiveWindowBytes must be in 1..1073741824.");
+        if (options.ConnectionReceiveWindowBytes is < 1 or > 1024L * 1024 * 1024)
+            throw new ArgumentOutOfRangeException(nameof(options), "ConnectionReceiveWindowBytes must be in 1..1073741824.");
         if (options.LookRestDelay <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(options), "LookRestDelay must be positive.");
         if (options.LookRestRetention < TimeSpan.FromSeconds(1) || options.LookRestRetention > TimeSpan.FromDays(7))

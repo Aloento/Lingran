@@ -21,6 +21,10 @@ public sealed record TransportOptions
     public int FecGeneration { get; init; } = 16;
     /// <summary>Repairs per generation this end asks the peer for (FieldFEC) and, before a peer declaration arrives, sends.</summary>
     public int FecRepairs { get; init; } = 2;
+    /// <summary>Floor for adaptive FEC repairs per generation. Zero keeps the controller floor of one unless rest is earned (upstream -fec-min).</summary>
+    public int FecMinRepairs { get; init; }
+    /// <summary>Largest expected unrecovered source fraction allowed when adaptive FEC sizes repairs (upstream -fec-target).</summary>
+    public double FecResidualTarget { get; init; } = 0.001;
     public TimeSpan FecFlushInterval { get; init; } = TimeSpan.FromMilliseconds(25);
     public bool HarqEnabled { get; init; } = true;
 
@@ -58,6 +62,9 @@ public sealed record TransportOptions
     public bool PathMtuDiscoveryEnabled { get; init; } = true;
     /// <summary>Shape DATA/FRAG around a calibrated drop window: Auto pads out when there is room and otherwise splits; PadUp or Split force that choice.</summary>
     public PathMtuPolicy SizingPolicy { get; init; } = PathMtuPolicy.Auto;
+    /// <summary>Optional pinned forbidden drop window, inclusive UDP payload bounds. Both null means no pinned window.</summary>
+    public int? PathMtuWindowLow { get; init; }
+    public int? PathMtuWindowHigh { get; init; }
 
     public TimeSpan KeepaliveInterval { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
@@ -114,6 +121,8 @@ public sealed record TransportOptions
             throw new ArgumentException("PSK must be exactly 32 bytes (use PasswordKeyDerivation.DerivePsk)", nameof(Psk));
         if (FecGeneration < 1 || FecGeneration > 256) throw new ArgumentOutOfRangeException(nameof(FecGeneration));
         if (FecRepairs < 0 || FecRepairs > 64) throw new ArgumentOutOfRangeException(nameof(FecRepairs));
+        if (FecMinRepairs < 0 || FecMinRepairs > 64) throw new ArgumentOutOfRangeException(nameof(FecMinRepairs));
+        if (!(FecResidualTarget > 0 && FecResidualTarget < 1)) throw new ArgumentOutOfRangeException(nameof(FecResidualTarget));
         if (FecFlushInterval < TimeSpan.FromMilliseconds(1)) throw new ArgumentOutOfRangeException(nameof(FecFlushInterval));
         if (ReorderDepth < 8 || ReorderDepth > 1 << 20) throw new ArgumentOutOfRangeException(nameof(ReorderDepth));
         if (ReorderHold < TimeSpan.FromMilliseconds(1)) throw new ArgumentOutOfRangeException(nameof(ReorderHold));
@@ -127,6 +136,10 @@ public sealed record TransportOptions
         if (InnerMtu < 20 || InnerMtu > MaxWireDatagram) throw new ArgumentOutOfRangeException(nameof(InnerMtu));
         if (SizingPolicy is not (PathMtuPolicy.Auto or PathMtuPolicy.PadUp or PathMtuPolicy.Split))
             throw new ArgumentException("unknown sizing policy", nameof(SizingPolicy));
+        if ((PathMtuWindowLow is null) != (PathMtuWindowHigh is null)) throw new ArgumentException("PathMtuWindowLow and PathMtuWindowHigh must be set together", nameof(PathMtuWindowLow));
+        if (PathMtuWindowLow is { } windowLow && PathMtuWindowHigh is { } windowHigh &&
+            (windowLow < 0 || windowHigh < windowLow || windowHigh >= MaxWireDatagram))
+            throw new ArgumentOutOfRangeException(nameof(PathMtuWindowLow), "The pinned drop window must be non-negative, ordered and below MaxWireDatagram.");
         if (KeepaliveInterval < TimeSpan.FromMilliseconds(10)) throw new ArgumentOutOfRangeException(nameof(KeepaliveInterval));
         if (ConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));

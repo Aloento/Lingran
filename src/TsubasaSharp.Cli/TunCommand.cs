@@ -48,7 +48,14 @@ internal sealed record TunCliOptions(
     ObfsPrefix? ObfsStyle = null,
     string? LookName = null,
     bool? CongestionControl = null,
-    string? ServerList = null);
+    string? ServerList = null,
+    int? FecMinRepairs = null,
+    double? FecResidualTarget = null,
+    bool? PathMtuCalibration = null,
+    bool? PathMtuDiscovery = null,
+    string? SizingPolicy = null,
+    int? MaxWireDatagram = null,
+    string? PathMtuWindow = null);
 
 /// <summary>Validated raw-IP tunnel and transport options; owns the derived PSK until disposal.</summary>
 internal sealed record TunPreparedOptions : IDisposable
@@ -93,6 +100,8 @@ internal static class TunCommand
         writer.WriteLine("           [--transport udp|faketcp|auto] [--paths N] [--fec-repairs N] [--fec-generation N]");
         writer.WriteLine("           [--fec-flush-ms N] [--harq on|off] [--reorder on|off] [--reorder-hold-ms N]");
         writer.WriteLine("           [--reorder-depth N] [--keepalive-ms N] [--connect-timeout-ms N] [--idle-timeout-ms N]");
+        writer.WriteLine("           [--fec-min N] [--fec-target FRACTION] [--calibrate on|off] [--pmtu on|off]");
+        writer.WriteLine("           [--policy auto|padup|split] [--wire-mtu N] [--window auto|none|LO-HI]");
         writer.WriteLine("           [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]");
         writer.WriteLine("           [--server HOST:PORT[,HOST:PORT...]]");
         writer.WriteLine("");
@@ -127,6 +136,13 @@ internal static class TunCommand
         writer.WriteLine("FEC is adaptive whenever enabled and there is no fixed-mode switch. --fec auto keeps the profile");
         writer.WriteLine("repairs and --fec off disables FEC (and HARQ unless --harq on is rejected explicitly). --harq");
         writer.WriteLine("on|off, --reorder on|off, --reorder-hold-ms and --reorder-depth override profile resequencing.");
+        writer.WriteLine("--fec-min sets the adaptive FEC repair floor (0..64) and --fec-target sets its residual loss target");
+        writer.WriteLine("as a fraction strictly between 0 and 1. --calibrate on|off enables measured path-MTU calibration;");
+        writer.WriteLine("--pmtu on|off enables discovery; --policy auto|padup|split selects how inner packets are sized.");
+        writer.WriteLine("--wire-mtu N sets the outer datagram ceiling (128..65507, default 1452); it is distinct from --mtu,");
+        writer.WriteLine("which remains the TUN inner MTU (576..1380 by default). --window auto|none clears a profile-pinned");
+        writer.WriteLine("drop window; LO-HI pins it within the outer ceiling. Tuning fields not overridden come from the");
+        writer.WriteLine("profile's optional tuning object. Pinning a window survives calibration of the wire size.");
         writer.WriteLine("--keepalive-ms, --connect-timeout-ms and --idle-timeout-ms tune session liveness. A hop limit");
         writer.WriteLine("is not a current TransportOptions setting and --hop-limit is rejected. All values are validated");
         writer.WriteLine("before a TUN device or OS route is opened.");
@@ -581,23 +597,30 @@ internal static class TunCommand
             throw new CommandLineException($"--fec: expected auto or off, got '{fecMode}'. No tunnel was started.");
         int fecGeneration = parsed.FecGeneration ?? profile.FecGeneration;
         int fecRepairs = parsed.FecRepairs ?? profile.FecRepairs;
-        int fecFlushMs = parsed.FecFlushMs ?? 25;
+        TuningOptions tuning = profile.Tuning ?? new TuningOptions();
+        int fecFlushMs = parsed.FecFlushMs ?? tuning.FecFlushMs;
+        int fecMinRepairs = parsed.FecMinRepairs ?? tuning.FecMinRepairs;
+        double fecResidualTarget = parsed.FecResidualTarget ?? tuning.FecResidualTarget;
         if (fecGeneration is < 1 or > 256)
             throw new CommandLineException("--fec-generation: expected an integer in 1..256. No tunnel was started.");
         if (fecRepairs is < 0 or > 64)
             throw new CommandLineException("--fec-repairs: expected an integer in 0..64. No tunnel was started.");
         if (fecFlushMs < 1)
             throw new CommandLineException("--fec-flush-ms: expected a positive integer number of milliseconds. No tunnel was started.");
+        if (fecMinRepairs is < 0 or > 64)
+            throw new CommandLineException("--fec-min: expected an integer in 0..64. No tunnel was started.");
+        if (!(fecResidualTarget > 0 && fecResidualTarget < 1))
+            throw new CommandLineException("--fec-target: expected a fraction greater than 0 and less than 1. No tunnel was started.");
         bool fecEnabled = fecMode != "off" && fecRepairs > 0;
         if (!fecEnabled && parsed.Harq == true)
             throw new CommandLineException("--harq on requires enabled FEC with at least one repair; use --fec auto with --fec-repairs above zero. No tunnel was started.");
         bool harq = fecEnabled && (parsed.Harq ?? profile.Harq);
         bool reorder = parsed.Reorder ?? profile.Reorder;
-        int reorderHoldMs = parsed.ReorderHoldMs ?? 40;
-        int reorderDepth = parsed.ReorderDepth ?? 256;
-        int keepaliveMs = parsed.KeepaliveMs ?? 15000;
-        int connectTimeoutMs = parsed.ConnectTimeoutMs ?? 15000;
-        int idleTimeoutMs = parsed.IdleTimeoutMs ?? 120000;
+        int reorderHoldMs = parsed.ReorderHoldMs ?? tuning.ReorderHoldMs;
+        int reorderDepth = parsed.ReorderDepth ?? tuning.ReorderDepth;
+        int keepaliveMs = parsed.KeepaliveMs ?? tuning.KeepaliveMs;
+        int connectTimeoutMs = parsed.ConnectTimeoutMs ?? tuning.ConnectTimeoutMs;
+        int idleTimeoutMs = parsed.IdleTimeoutMs ?? tuning.SessionIdleTimeoutMs;
         if (reorderHoldMs < 1)
             throw new CommandLineException("--reorder-hold-ms: expected a positive integer number of milliseconds. No tunnel was started.");
         if (reorderDepth is < 8 or > 1 << 20)
@@ -608,6 +631,43 @@ internal static class TunCommand
             throw new CommandLineException("--connect-timeout-ms: expected a positive integer number of milliseconds. No tunnel was started.");
         if (idleTimeoutMs < 1)
             throw new CommandLineException("--idle-timeout-ms: expected a positive integer number of milliseconds. No tunnel was started.");
+
+        bool calibration = parsed.PathMtuCalibration ?? tuning.PathMtuCalibrationEnabled;
+        bool pmtuDiscovery = parsed.PathMtuDiscovery ?? tuning.PathMtuDiscoveryEnabled;
+        string sizingPolicyText = parsed.SizingPolicy ?? tuning.SizingPolicy;
+        PathMtuPolicy sizingPolicy = sizingPolicyText switch
+        {
+            "auto" => PathMtuPolicy.Auto,
+            "padup" => PathMtuPolicy.PadUp,
+            "split" => PathMtuPolicy.Split,
+            _ => throw new CommandLineException("--policy/profile sizingPolicy: expected auto, padup or split. No tunnel was started."),
+        };
+        int maxWireDatagram = parsed.MaxWireDatagram ?? tuning.MaxWireDatagram;
+        if (maxWireDatagram is < 128 or > 65507)
+            throw new CommandLineException("--wire-mtu: expected an integer in 128..65507. No tunnel was started.");
+        if (maxWireDatagram < parsed.Mtu)
+            throw new CommandLineException("--wire-mtu must be at least the inner --mtu (the wire ceiling includes the transport overhead). No tunnel was started.");
+        int? windowLow = tuning.PathMtuWindowLow;
+        int? windowHigh = tuning.PathMtuWindowHigh;
+        if (parsed.PathMtuWindow is "auto" or "none")
+        {
+            windowLow = null;
+            windowHigh = null;
+        }
+        else if (parsed.PathMtuWindow is not null)
+        {
+            if (!TryParsePathMtuWindow(parsed.PathMtuWindow, out int parsedLow, out int parsedHigh))
+                throw new CommandLineException("--window: expected auto, none or LO-HI inclusive wire sizes. No tunnel was started.");
+            windowLow = parsedLow;
+            windowHigh = parsedHigh;
+        }
+        if ((windowLow is null) != (windowHigh is null))
+            throw new CommandLineException("profile/pathMtu window requires both pathMtuWindowLow and pathMtuWindowHigh, or --window auto to clear it. No tunnel was started.");
+        if (windowLow is { } low && windowHigh is { } high)
+        {
+            if (low < 0 || high < low || high >= maxWireDatagram)
+                throw new CommandLineException("--window: expected non-negative LO <= HI below the wire MTU. No tunnel was started.");
+        }
 
         string? credential = parsed.PasswordOverride ?? environment(profile.PasswordEnvironmentVariable);
         if (string.IsNullOrEmpty(credential))
@@ -656,6 +716,8 @@ internal static class TunCommand
                 FecEnabled = fecEnabled,
                 FecGeneration = fecGeneration,
                 FecRepairs = fecEnabled ? fecRepairs : 0,
+                FecMinRepairs = fecMinRepairs,
+                FecResidualTarget = fecResidualTarget,
                 FecFlushInterval = TimeSpan.FromMilliseconds(fecFlushMs),
                 HarqEnabled = harq,
                 ReorderEnabled = reorder,
@@ -664,6 +726,15 @@ internal static class TunCommand
                 KeepaliveInterval = TimeSpan.FromMilliseconds(keepaliveMs),
                 ConnectTimeout = TimeSpan.FromMilliseconds(connectTimeoutMs),
                 SessionIdleTimeout = TimeSpan.FromMilliseconds(idleTimeoutMs),
+                RestRetention = TimeSpan.FromSeconds(tuning.RestRetentionSeconds),
+                RestOnCarrierLoss = tuning.RestOnCarrierLoss,
+                MaxRetainedSessions = tuning.MaxRetainedSessions,
+                PathMtuCalibrationEnabled = calibration,
+                PathMtuDiscoveryEnabled = pmtuDiscovery,
+                SizingPolicy = sizingPolicy,
+                MaxWireDatagram = maxWireDatagram,
+                PathMtuWindowLow = windowLow,
+                PathMtuWindowHigh = windowHigh,
                 InnerMtu = parsed.Mtu,
                 IPv6Enabled = parsed.Ipv6Policy != TunnelIpv6Policy.Off,
                 CongestionControlEnabled = parsed.CongestionControl == true,
@@ -796,6 +867,13 @@ internal static class TunCommand
         string? lookName = null;
         bool? congestionControl = null;
         string? serverList = null;
+        int? fecMinRepairs = null;
+        double? fecResidualTarget = null;
+        bool? pathMtuCalibration = null;
+        bool? pathMtuDiscovery = null;
+        string? sizingPolicy = null;
+        int? maxWireDatagram = null;
+        string? pathMtuWindow = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -862,6 +940,34 @@ internal static class TunCommand
                     break;
                 case "--fec-flush-ms":
                     fecFlushMs = ParseBoundedInteger(TakeValue(), name, 1, int.MaxValue);
+                    break;
+                case "--fec-min":
+                    fecMinRepairs = ParseBoundedInteger(TakeValue(), name, 0, 64);
+                    break;
+                case "--fec-target":
+                    string targetText = TakeValue();
+                    if (!double.TryParse(targetText, NumberStyles.Float, CultureInfo.InvariantCulture, out double target) || !double.IsFinite(target) || target <= 0 || target >= 1)
+                        throw new CommandLineException("--fec-target: expected a fraction greater than 0 and less than 1 (for example 0.001). No tunnel was started.");
+                    fecResidualTarget = target;
+                    break;
+                case "--calibrate":
+                    pathMtuCalibration = ParseToggle(TakeValue(), name);
+                    break;
+                case "--pmtu":
+                    pathMtuDiscovery = ParseToggle(TakeValue(), name);
+                    break;
+                case "--policy":
+                    sizingPolicy = TakeValue().ToLowerInvariant();
+                    if (sizingPolicy is not ("auto" or "padup" or "split"))
+                        throw new CommandLineException("--policy: expected auto, padup or split. No tunnel was started.");
+                    break;
+                case "--wire-mtu":
+                    maxWireDatagram = ParseBoundedInteger(TakeValue(), name, 128, 65507);
+                    break;
+                case "--window":
+                    pathMtuWindow = TakeValue().ToLowerInvariant();
+                    if (pathMtuWindow is not ("auto" or "none") && !TryParsePathMtuWindow(pathMtuWindow, out _, out _))
+                        throw new CommandLineException("--window: expected auto, none or LO-HI inclusive wire sizes. No tunnel was started.");
                     break;
                 case "--harq":
                     harq = ParseToggle(TakeValue(), name);
@@ -1005,7 +1111,8 @@ internal static class TunCommand
             runSeconds, control, stopOnStdinEof, ipv6Policy, tunnelAddress, ipv6Address, transport, paths, fecMode,
             fecRepairs, fecGeneration, fecFlushMs, harq, reorder, reorderHoldMs, reorderDepth, keepaliveMs,
             connectTimeoutMs, idleTimeoutMs, metricsAddress, reportInterval, obfsEnabled, obfsStyle, lookName,
-            congestionControl, serverList);
+            congestionControl, serverList, fecMinRepairs, fecResidualTarget, pathMtuCalibration, pathMtuDiscovery,
+            sizingPolicy, maxWireDatagram, pathMtuWindow);
     }
 
     /// <summary>
@@ -1062,6 +1169,16 @@ internal static class TunCommand
         if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) || value < minimum || value > maximum)
             throw new CommandLineException($"{optionName}: expected an integer in {minimum.ToString(CultureInfo.InvariantCulture)}..{maximum.ToString(CultureInfo.InvariantCulture)}, got '{text}'");
         return value;
+    }
+
+    private static bool TryParsePathMtuWindow(string text, out int low, out int high)
+    {
+        low = high = 0;
+        int dash = text.IndexOf('-');
+        return dash > 0 && dash == text.LastIndexOf('-') &&
+            int.TryParse(text[..dash], NumberStyles.None, CultureInfo.InvariantCulture, out low) &&
+            int.TryParse(text[(dash + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out high) &&
+            low >= 0 && high >= low;
     }
 
     private static bool ParseToggle(string text, string optionName)

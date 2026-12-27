@@ -55,7 +55,7 @@ public sealed partial class CliServerProductTests
         Assert.Equal("127.0.0.1:41000-41002", config.ListenText);
         await File.WriteAllTextAsync(path, config.Serialize());
         ServerConfigFile loaded = ServerConfigFile.Load(path);
-        Assert.Equal(5, ServerConfigFile.Version);
+        Assert.Equal(6, ServerConfigFile.Version);
         Assert.Equal(41002, loaded.ListenPortEnd);
         Assert.Equal(3, loaded.ListenEndpoints.Count);
 
@@ -68,7 +68,7 @@ public sealed partial class CliServerProductTests
         Assert.Equal(41000, upgraded.ListenPortEnd);
         Assert.Single(upgraded.ListenEndpoints);
         using (JsonDocument parsed = JsonDocument.Parse(upgraded.Serialize()))
-            Assert.Equal(5, parsed.RootElement.GetProperty("version").GetInt32());
+            Assert.Equal(6, parsed.RootElement.GetProperty("version").GetInt32());
 
         JsonObject missingEnd = JsonNode.Parse(config.Serialize())!.AsObject();
         missingEnd["listen"]!.AsObject().Remove("portEnd");
@@ -150,5 +150,171 @@ public sealed partial class CliServerProductTests
         {
             CryptographicOperations.ZeroMemory(psk);
         }
+    }
+
+    [Fact]
+    public void TuningOptions_ProfileRoundTripsAndRejectsInvalidValues()
+    {
+        TuningOptions tuning = new()
+        {
+            FecMinRepairs = 3, FecResidualTarget = 0.005, FecFlushMs = 35, ReorderHoldMs = 77,
+            ReorderDepth = 512, KeepaliveMs = 20000, ConnectTimeoutMs = 17000, SessionIdleTimeoutMs = 90000,
+            RestRetentionSeconds = 3600, RestOnCarrierLoss = false, MaxRetainedSessions = 7,
+            PathMtuCalibrationEnabled = false, PathMtuDiscoveryEnabled = false, SizingPolicy = "split",
+            MaxWireDatagram = 1400, PathMtuWindowLow = 312, PathMtuWindowHigh = 500,
+            ConnectionWindowBytes = 1L << 20, StreamWindowBytes = 1L << 19,
+        };
+        ClientProfile profile = ClientProfile.Basic with { Name = "tuned-v1", Tuning = tuning };
+        profile.Validate();
+        using var dir = new TempDir();
+        string path = Path.Combine(dir.Path, "tuned.json");
+        new ProfileStore(path).Save(profile);
+        ClientProfile loaded = new ProfileStore(path).Load();
+        Assert.Equal(tuning, loaded.Tuning);
+        Assert.Throws<ClientProfileValidationException>(() => (profile with { Tuning = tuning with { FecResidualTarget = 0 } }).Validate());
+        Assert.Throws<ClientProfileValidationException>(() => (profile with { Tuning = tuning with { PathMtuWindowHigh = null } }).Validate());
+        Assert.Throws<ClientProfileValidationException>(() => (profile with { Tuning = tuning with { SizingPolicy = "maybe" } }).Validate());
+    }
+
+    [Fact]
+    public async Task TuningOptions_TunProfileIsSeededAndCliOverridesApply()
+    {
+        TuningOptions tuning = new()
+        {
+            FecMinRepairs = 2, FecResidualTarget = 0.02, FecFlushMs = 17, ReorderHoldMs = 88, ReorderDepth = 512,
+            KeepaliveMs = 12345, ConnectTimeoutMs = 23456, SessionIdleTimeoutMs = 34567,
+            RestRetentionSeconds = 600, RestOnCarrierLoss = false, MaxRetainedSessions = 9,
+            PathMtuCalibrationEnabled = false, PathMtuDiscoveryEnabled = false, SizingPolicy = "padup",
+            MaxWireDatagram = 1440, PathMtuWindowLow = 300, PathMtuWindowHigh = 400,
+        };
+        ClientProfile profile = ClientProfile.Basic with
+        {
+            Name = "tun-tuning", PasswordEnvironmentVariable = "TSUBASA_TUN_TUNING_TEST", FecRepairs = 4, Harq = true,
+            Tuning = tuning,
+        };
+        using var dir = new TempDir();
+        string profilePath = Path.Combine(dir.Path, "tuning-profile.json");
+        new ProfileStore(profilePath).Save(profile);
+        Func<string, string?> environment = name => name == profile.PasswordEnvironmentVariable ? LatestTestPassword : null;
+        TunCliOptions parsed = TunCommand.Parse(new[] { "--profile", profilePath });
+        using TunPreparedOptions prepared = await TunCommand.PrepareAsync(parsed, CancellationToken.None, environment: environment);
+        TransportOptions options = prepared.TransportOptions;
+        Assert.Equal(2, options.FecMinRepairs);
+        Assert.Equal(0.02, options.FecResidualTarget);
+        Assert.Equal(17, options.FecFlushInterval.TotalMilliseconds);
+        Assert.Equal(88, options.ReorderHold.TotalMilliseconds);
+        Assert.Equal(512, options.ReorderDepth);
+        Assert.Equal(12345, options.KeepaliveInterval.TotalMilliseconds);
+        Assert.Equal(23456, options.ConnectTimeout.TotalMilliseconds);
+        Assert.Equal(34567, options.SessionIdleTimeout.TotalMilliseconds);
+        Assert.Equal(TimeSpan.FromSeconds(600), options.RestRetention);
+        Assert.False(options.RestOnCarrierLoss);
+        Assert.Equal(9, options.MaxRetainedSessions);
+        Assert.False(options.PathMtuCalibrationEnabled);
+        Assert.False(options.PathMtuDiscoveryEnabled);
+        Assert.Equal(PathMtuPolicy.PadUp, options.SizingPolicy);
+        Assert.Equal(1440, options.MaxWireDatagram);
+        Assert.Equal(300, options.PathMtuWindowLow);
+        Assert.Equal(400, options.PathMtuWindowHigh);
+
+        TunCliOptions overridden = TunCommand.Parse(new[]
+        {
+            "--profile", profilePath, "--fec-min", "4", "--fec-target", "0.05", "--calibrate", "on",
+            "--pmtu", "on", "--policy", "split", "--wire-mtu", "1400", "--window", "auto",
+        });
+        using TunPreparedOptions changed = await TunCommand.PrepareAsync(overridden, CancellationToken.None, environment: environment);
+        Assert.Equal(4, changed.TransportOptions.FecMinRepairs);
+        Assert.Equal(0.05, changed.TransportOptions.FecResidualTarget);
+        Assert.True(changed.TransportOptions.PathMtuCalibrationEnabled);
+        Assert.True(changed.TransportOptions.PathMtuDiscoveryEnabled);
+        Assert.Equal(PathMtuPolicy.Split, changed.TransportOptions.SizingPolicy);
+        Assert.Equal(1400, changed.TransportOptions.MaxWireDatagram);
+        Assert.Null(changed.TransportOptions.PathMtuWindowLow);
+        Assert.Null(changed.TransportOptions.PathMtuWindowHigh);
+        Assert.Equal(PathMtuPolicy.PadUp, options.SizingPolicy);
+        await Assert.ThrowsAsync<CommandLineException>(() => TunCommand.PrepareAsync(parsed with { PathMtuWindow = "500-1600" }, CancellationToken.None, environment: environment));
+    }
+
+    [Fact]
+    public async Task TuningOptions_ServerV6PersistsAndMapsKnobsWhileV5Defaults()
+    {
+        TuningOptions tuning = new()
+        {
+            FecMinRepairs = 2, FecResidualTarget = 0.01, FecFlushMs = 21, ReorderHoldMs = 55, ReorderDepth = 400,
+            KeepaliveMs = 16000, ConnectTimeoutMs = 17000, SessionIdleTimeoutMs = 130000,
+            RestRetentionSeconds = 1800, RestOnCarrierLoss = false, MaxRetainedSessions = 8,
+            PathMtuCalibrationEnabled = false, PathMtuDiscoveryEnabled = false, SizingPolicy = "split",
+            MaxWireDatagram = 1400, PathMtuWindowLow = 312, PathMtuWindowHigh = 500,
+            ConnectionWindowBytes = 1L << 20, StreamWindowBytes = 1L << 19,
+        };
+        ServerConfigFile config = ServerConfigFile.Create("tuning-server", LatestTestPassword, "127.0.0.1", 443,
+            new IPEndPoint(IPAddress.Loopback, 41000), tuning: tuning);
+        using var dir = new TempDir();
+        string path = Path.Combine(dir.Path, "server.json");
+        await File.WriteAllTextAsync(path, config.Serialize());
+        ServerConfigFile loaded = ServerConfigFile.Load(path);
+        Assert.Equal(6, ServerConfigFile.Version);
+        Assert.Equal(tuning, loaded.Tuning);
+        TransportOptions options = loaded.ToTransportOptions();
+        Assert.Equal(2, options.FecMinRepairs);
+        Assert.Equal(0.01, options.FecResidualTarget);
+        Assert.Equal(21, options.FecFlushInterval.TotalMilliseconds);
+        Assert.Equal(55, options.ReorderHold.TotalMilliseconds);
+        Assert.Equal(400, options.ReorderDepth);
+        Assert.Equal(16000, options.KeepaliveInterval.TotalMilliseconds);
+        Assert.Equal(17000, options.ConnectTimeout.TotalMilliseconds);
+        Assert.Equal(130000, options.SessionIdleTimeout.TotalMilliseconds);
+        Assert.Equal(TimeSpan.FromSeconds(1800), options.RestRetention);
+        Assert.False(options.RestOnCarrierLoss);
+        Assert.Equal(8, options.MaxRetainedSessions);
+        Assert.False(options.PathMtuCalibrationEnabled);
+        Assert.False(options.PathMtuDiscoveryEnabled);
+        Assert.Equal(PathMtuPolicy.Split, options.SizingPolicy);
+        Assert.Equal(1400, options.MaxWireDatagram);
+        Assert.Equal(312, options.PathMtuWindowLow);
+        Assert.Equal(500, options.PathMtuWindowHigh);
+
+        JsonObject legacy = JsonNode.Parse(config.Serialize())!.AsObject();
+        legacy["version"] = 5;
+        legacy.Remove("tuning");
+        await File.WriteAllTextAsync(path, legacy.ToJsonString());
+        ServerConfigFile upgraded = ServerConfigFile.Load(path);
+        Assert.Equal(new TuningOptions(), upgraded.Tuning);
+        Assert.True(upgraded.ToTransportOptions().PathMtuCalibrationEnabled);
+
+        JsonObject bad = JsonNode.Parse(config.Serialize())!.AsObject();
+        bad["tuning"]!["fecResidualTarget"] = 0;
+        await File.WriteAllTextAsync(path, bad.ToJsonString());
+        Assert.Equal("E_SERVER_CONFIG_INVALID", Assert.Throws<CliOperationException>(() => ServerConfigFile.Load(path)).Code);
+        JsonObject unknown = JsonNode.Parse(config.Serialize())!.AsObject();
+        unknown["tuning"]!["notAField"] = 1;
+        await File.WriteAllTextAsync(path, unknown.ToJsonString());
+        Assert.Equal("E_SERVER_CONFIG_INVALID", Assert.Throws<CliOperationException>(() => ServerConfigFile.Load(path)).Code);
+    }
+
+    [Fact]
+    public void TuningOptions_ProxyCliAndProfileSelectReceiveWindows()
+    {
+        RunOptions direct = CommandLine.Parse(new[]
+        { "socks5", "--listen", "127.0.0.1:1080", "--server", "127.0.0.1:443", "--password", "secret", "--conn-window", "2MiB", "--stream-window", "900000" });
+        Assert.Equal(2L * 1024 * 1024, direct.ConnectionWindowBytes);
+        Assert.Equal(900000, direct.StreamWindowBytes);
+        Assert.Throws<CommandLineException>(() => CommandLine.Parse(new[]
+        { "socks5", "--listen", "127.0.0.1:1080", "--server", "127.0.0.1:443", "--password", "secret", "--conn-window", "0" }));
+        using var dir = new TempDir();
+        string path = Path.Combine(dir.Path, "proxy-tuned.json");
+        new ProfileStore(path).Save(ClientProfile.Basic with
+        {
+            Name = "proxy-tuned", PasswordEnvironmentVariable = "TSUBASA_PROXY_TUNING_TEST",
+            Tuning = new TuningOptions { ConnectionWindowBytes = 1234567, StreamWindowBytes = 700000 },
+        });
+        RunOptions fromProfile = CommandLine.Parse(new[] { "socks5", "--profile", path, "--listen", "127.0.0.1:1080" },
+            name => name == "TSUBASA_PROXY_TUNING_TEST" ? LatestTestPassword : null);
+        Assert.Equal(1234567, fromProfile.ConnectionWindowBytes);
+        Assert.Equal(700000, fromProfile.StreamWindowBytes);
+        RunOptions overridden = CommandLine.Parse(new[] { "socks5", "--profile", path, "--listen", "127.0.0.1:1080", "--conn-window", "1M" },
+            name => name == "TSUBASA_PROXY_TUNING_TEST" ? LatestTestPassword : null);
+        Assert.Equal(1000000, overridden.ConnectionWindowBytes);
+        Assert.Equal(700000, overridden.StreamWindowBytes);
     }
 }

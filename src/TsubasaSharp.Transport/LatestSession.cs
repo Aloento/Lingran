@@ -250,7 +250,11 @@ internal sealed class LatestSession : IDisposable
         }
         _fecSender = options.FecEnabled ? new FecSender(options.FecGeneration, options.FecRepairs, options.FecFlushInterval, options.HarqEnabled) : null;
         _fecReceiver = options.FecEnabled ? new FecReceiver(options.HarqEnabled) : null;
-        if (options.FecEnabled) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions(), options.FecGeneration, options.FecFlushInterval, options.HarqEnabled);
+        if (options.FecEnabled) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions
+        {
+            MinRedundancy = options.FecMinRepairs,
+            ResidualTarget = options.FecResidualTarget,
+        }, options.FecGeneration, options.FecFlushInterval, options.HarqEnabled);
         _reorder = options.ReorderEnabled ? new ReorderQueue(options.ReorderDepth, options.ReorderHold, TimeSpan.FromSeconds(1)) : null;
         if (options.CongestionControlEnabled)
         {
@@ -1352,12 +1356,14 @@ internal sealed class LatestSession : IDisposable
                 ? FrameTypes.ShortFecRepairHeaderSize - FrameTypes.ShortFecDataHeaderSize + 2
                 : FrameTypes.FecRepairHeaderSize - FrameTypes.FecDataHeaderSize + 2)
             : 0;
+        PathMtuWindow configuredWindow = _options.PathMtuWindowLow is { } low && _options.PathMtuWindowHigh is { } high
+            ? new PathMtuWindow(low, high) : default;
         var configured = new PathMtuSizingParams(
             outer + fecHeader,
             shortHeaders ? FrameTypes.ShortDataHeaderSize : FrameTypes.DataHeaderSize,
             FrameTypes.FragHeaderSize,
             effectiveMax,
-            default,
+            configuredWindow,
             _options.SizingPolicy);
         _pathMtuShaper = new PathMtuShaper(configured, reserve);
         _pathMtuLoss = _congestion == null ? new PathMtuLossObserver() : null;
@@ -1381,7 +1387,11 @@ internal sealed class LatestSession : IDisposable
 
     private void ApplyPathMtuCalibration(PathMtuCalibrationResult result)
     {
-        if (_pathMtuShaper.TryApply(result.Window, result.MaxWire))
+        // A configured LO-HI window is a pin: calibration may still discover a path MTU but
+        // must not replace the operator's selected drop window.
+        PathMtuWindow window = _options.PathMtuWindowLow is { } low && _options.PathMtuWindowHigh is { } high
+            ? new PathMtuWindow(low, high) : result.Window;
+        if (_pathMtuShaper.TryApply(window, result.MaxWire))
         {
             _pathMtuCalibrationApplied++;
             DeclarePathMtuShape();

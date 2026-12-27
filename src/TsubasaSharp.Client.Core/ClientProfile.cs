@@ -99,6 +99,14 @@ public sealed record ClientProfile
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<EndpointSpec>? Servers { get; init; }
 
+    /// <summary>
+    /// Optional low-level tuning. Omitted keeps engine defaults; legacy v1 profiles remain valid.
+    /// Streams consume the window fields, raw-IP TUN consumes transport tuning and the server
+    /// consumes transport/rest/stream tuning. Unsupported limits are rejected rather than ignored.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TuningOptions? Tuning { get; init; }
+
     // Candidate profile tuned for lossy links. It is not automatically selected
     // and is neither a global optimum nor a lossless preset.
     public static ClientProfile DefaultLossy { get; } = new()
@@ -198,6 +206,13 @@ public sealed record ClientProfile
             EndpointSpec first = Servers[0];
             if (!string.Equals(first.Host.Trim('[', ']'), ServerHost.Trim('[', ']'), StringComparison.OrdinalIgnoreCase) || first.Port != ServerPort)
                 throw new ClientProfileValidationException(nameof(Servers), "Servers[0] must match ServerHost and ServerPort.");
+        }
+
+        if (Tuning is not null)
+        {
+            try { Tuning.Validate(); }
+            catch (ClientProfileValidationException ex)
+            { throw new ClientProfileValidationException(nameof(Tuning), "Tuning." + ex.Field + ": " + ex.Message); }
         }
     }
 
