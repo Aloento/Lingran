@@ -17,7 +17,7 @@ namespace TsubasaSharp.Telemetry.Management;
 /// and no non-loopback Origin. The router never logs request headers or bodies, and responses
 /// carry only fixed strings, numbers and the fields product hooks supply.
 /// </summary>
-public sealed class ManagementRouter
+public sealed partial class ManagementRouter
 {
     private const string TextPlain = "text/plain; charset=utf-8";
     private const string JsonContentType = "application/json";
@@ -195,6 +195,12 @@ public sealed class ManagementRouter
                 return Users(request);
             case "/v1/flows":
                 return TunFlows(request);
+            case "/v1/about":
+                return About(request);
+            case "/v1/logs":
+                return await LogsAsync(request, ct).ConfigureAwait(false);
+            case "/v1/settings":
+                return await SettingsAsync(request, ct).ConfigureAwait(false);
             case "/v1/reload":
                 return await ReloadAsync(request, ct).ConfigureAwait(false);
             case "/switch":

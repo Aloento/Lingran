@@ -130,6 +130,18 @@ public sealed class ManagementState
 
     /// <summary>Stops the process for <c>POST /quit</c>; called at most once, after the response is flushed. Null answers 501.</summary>
     public Func<Task>? QuitAsync { get; set; }
+
+    /// <summary>The bounded redacted log ring for <c>GET /v1/logs</c>; null makes that endpoint 404.</summary>
+    public ManagementLogRing? Logs { get; set; }
+
+    /// <summary>Identity and lifetime for <c>GET /v1/about</c>; null, or a null result, makes that endpoint 404.</summary>
+    public Func<AboutInfo?>? About { get; set; }
+
+    /// <summary>Current setting metadata for <c>GET /v1/settings</c>; null makes that endpoint 404.</summary>
+    public Func<IReadOnlyList<SettingInfo>?>? Settings { get; set; }
+
+    /// <summary>Validates and applies a requested settings map for <c>POST /v1/settings</c>; null makes POST 404.</summary>
+    public Func<IReadOnlyDictionary<string, JsonNode?>, CancellationToken, Task<SettingsUpdateOutcome>>? ApplySettingsAsync { get; set; }
 }
 
 /// <summary>Limits the router and host enforce on management requests.</summary>

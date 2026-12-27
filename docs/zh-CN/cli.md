@@ -42,10 +42,10 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--nam
 ## serve
 
 ```text
-tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off]
+tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--check]
 ```
 
-运行 v4 统一服务端：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`POST /v1/reload`；`--cc` 是实验性拥塞控制。控制/状态/重载细节见[服务端](server.md#控制-api-与状态)。
+运行 v4 统一服务端：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`GET /v1/about`、`GET /v1/logs`、`GET/POST /v1/settings`、`POST /v1/reload`；`--check` 在真正启动前检查配置、凭据、平台与监听可绑定性（退出码 0 通过、1 失败、2 用法错误，且不能与 `--windows-service` 同用）；`--cc` 是实验性拥塞控制。控制/状态/重载/预检细节见[服务端](server.md#控制-api-与状态)。
 
 ## profile
 

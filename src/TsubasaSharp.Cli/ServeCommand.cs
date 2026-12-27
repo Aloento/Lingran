@@ -8,7 +8,7 @@ namespace TsubasaSharp.Cli;
 
 internal sealed record ServeOptions(
     string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
-    bool CongestionControl = false, bool? Firewall = null);
+    bool CongestionControl = false, bool? Firewall = null, bool Check = false);
 
 /// <summary>
 /// Runs the latest unified server from a strict v6 config over UDP, unreliable fake-TCP, or both. One
@@ -22,6 +22,21 @@ internal static class ServeCommand
     public static async Task<int> RunAsync(string[] args, CancellationToken cancellationToken)
     {
         ServeOptions options = Parse(args);
+        if (options.Check)
+        {
+            try
+            {
+                ServePreflightReport report = await new ServePreflight().RunAsync(options, cancellationToken).ConfigureAwait(false);
+                ServePreflight.WriteReport(Console.Out, report);
+                return report.Passed ? 0 : 1;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                ServePreflight.WriteReport(Console.Out, new ServePreflightReport(false,
+                    [new ServePreflightCheck("cancelled", "fail", "preflight was cancelled")]));
+                return 1;
+            }
+        }
         if (options.WindowsService)
         {
             if (!OperatingSystem.IsWindows())
@@ -35,7 +50,10 @@ internal static class ServeCommand
     /// <summary>Runs the unified server until cancellation; the method name is retained for the Windows service host.</summary>
     internal static async Task<int> RunRelayAsync(ServeOptions options, CancellationToken cancellationToken, Action? onRunning = null)
     {
+        var logRing = new ManagementLogRing();
+        using IDisposable logSink = CliLog.AddSink(logRing.Add);
         ServerConfigFile config = ServerConfigFile.Load(options.ConfigPath);
+        logRing.SetSecrets(config.SensitiveValues());
         using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         LatestLayer3Gateway? gateway = null;
@@ -136,7 +154,8 @@ internal static class ServeCommand
 
             if (options.ControlAddress is not null)
             {
-                observability = new ServeObservability(gateway, config, options.ConfigPath);
+                observability = new ServeObservability(gateway, config, options.ConfigPath,
+                    options.ControlAddress, options.CongestionControl, logRing);
                 ServeObservability controlState = observability;
                 var state = new ManagementState
                 {
@@ -147,6 +166,10 @@ internal static class ServeCommand
                     Flows = controlState.Flows,
                     ReloadAsync = controlState.ReloadAsync,
                     Status = controlState.Status,
+                    About = controlState.About,
+                    Logs = logRing,
+                    Settings = controlState.Settings,
+                    ApplySettingsAsync = controlState.ApplySettingsAsync,
                 };
                 var router = new ManagementRouter(state);
                 router.MapGet("/v1/status", (_, _) => Task.FromResult(ManagementResponse.Json(200, controlState.StatusJson())));
@@ -303,6 +326,7 @@ internal static class ServeCommand
         string? controlAddress = null;
         bool? congestionControl = null;
         bool? firewall = null;
+        bool check = false;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -330,6 +354,11 @@ internal static class ServeCommand
                     if (inline is not null) throw new CommandLineException("--windows-service takes no value");
                     if (windowsService) throw new CommandLineException("--windows-service may be specified only once");
                     windowsService = true;
+                    break;
+                case "--check":
+                    if (inline is not null) throw new CommandLineException("--check takes no value");
+                    if (check) throw new CommandLineException("--check may be specified only once");
+                    check = true;
                     break;
                 case "--control":
                     if (controlAddress is not null) throw new CommandLineException("--control may be specified only once");
@@ -364,12 +393,13 @@ internal static class ServeCommand
         }
 
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
-        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress, congestionControl == true, firewall);
+        if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
+        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress, congestionControl == true, firewall, check);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
         writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
@@ -431,6 +461,28 @@ internal static class ServeCommand
         writer.WriteLine("settings require a restart. Responses never include passwords or derived keys, and the");
         writer.WriteLine("interface accepts loopback hosts only. The bound address is logged to serve.log; bind failures");
         writer.WriteLine("report E_SERVE_CONTROL_FAILED and stop the gateway.");
+        writer.WriteLine("GET /v1/about returns program, version, build, protocol, started_at (UTC) and uptime_ms.");
+        writer.WriteLine("GET /v1/settings lists name, value, default, meaning, source (config or command-line) and reload");
+        writer.WriteLine("(live or restart). It omits passwords and peers; rotate credentials with POST /v1/reload.");
+        writer.WriteLine("POST /v1/settings accepts a JSON object of name to JSON value. Values are type- and range-checked");
+        writer.WriteLine("against the strict config; null restores a setting's published default when it has one. Only the");
+        writer.WriteLine("server name is live in this release: it is saved and applied through the existing reload path.");
+        writer.WriteLine("Any request touching another changed value fails with 409, code restart_required, the offending");
+        writer.WriteLine("fields, and changes nothing (no partial apply). Other values are never falsely live-reloaded.");
+        writer.WriteLine("GET /v1/logs?after=SEQ[&wait] tails a bounded in-memory ring of serve diagnostics with sequence");
+        writer.WriteLine("numbers (oldest retained 1000 lines, at most 4096 chars each, line endings normalized, and passwords,");
+        writer.WriteLine("configured secrets and common secret syntax redacted). after beyond the newest line restarts at the oldest retained line.");
+        writer.WriteLine("wait long-polls for a newer line: bare/true waits 15s, a number is milliseconds, and an ms or s suffix is");
+        writer.WriteLine("accepted; waits are capped at 30s and timeout with 200 and the current last/lines. A bare after waits not.");
+        writer.WriteLine("Control responses keep the loopback-only guard and no-store/nosniff headers.");
+        writer.WriteLine("");
+        writer.WriteLine("--check runs a preflight instead of serving: it loads and validates the config, derives credentials,");
+        writer.WriteLine("checks carrier platform prerequisites, then binds and immediately releases the configured gateway and");
+        writer.WriteLine("control listeners. It prints 'preflight: PASS' or 'preflight: FAIL' and one [pass], [fail] or [skip]");
+        writer.WriteLine("line for each of config, credentials, platform, bind and control. Exit codes: 0 if the server would");
+        writer.WriteLine("start, 1 if a check failed, 2 for usage errors. --check writes no state or log file, leaves no listener,");
+        writer.WriteLine("route or firewall change, and cannot be combined with --windows-service. A pass does not reserve the");
+        writer.WriteLine("ports, so another process can occupy them before serve starts.");
         writer.WriteLine("");
         writer.WriteLine("State uses schema tsubasa-sharp.service-state v1 at --state-file (default: platform default for status).");
         writer.WriteLine("Running state is written only after all configured listeners are bound, includes pid, processStartTimeUtc and");

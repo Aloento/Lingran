@@ -8,9 +8,22 @@ internal static class CliLog
     private static readonly object Gate = new();
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static string? _fileSinkPath;
+    private static readonly List<Action<string>> _sinks = new();
 
     public static void Info(string scope, string message) => Write(scope, message);
     public static void Error(string scope, string message) => Write(scope, "error: " + message);
+
+    /// <summary>
+    /// Subscribes to every complete, untimestamped diagnostic line (the same text written to
+    /// stderr). Sinks run while the log gate is held and must never block; a failing sink is
+    /// ignored so logging cannot stop the relay. Dispose the subscription to detach it.
+    /// </summary>
+    public static IDisposable AddSink(Action<string> sink)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        lock (Gate) _sinks.Add(sink);
+        return new SinkSubscription(sink);
+    }
 
     /// <summary>Adds a timestamped, size-rotated log next to the service state file; failures never stop the relay.</summary>
     public static void EnableFileSink(string path)
@@ -34,6 +47,11 @@ internal static class CliLog
             WriteConsole(line);
             if (_fileSinkPath is { } path)
                 WriteFile(path, $"{CliJson.UtcTimestamp(DateTimeOffset.UtcNow)} {line}");
+            foreach (Action<string> sink in _sinks)
+            {
+                try { sink(line); }
+                catch (Exception) { }
+            }
         }
     }
 
@@ -64,6 +82,20 @@ internal static class CliLog
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Security.SecurityException)
         {
             // Logging must never take down the relay; the console path already carried the message.
+        }
+    }
+
+    private sealed class SinkSubscription : IDisposable
+    {
+        private Action<string>? _sink;
+
+        public SinkSubscription(Action<string> sink) => _sink = sink;
+
+        public void Dispose()
+        {
+            Action<string>? sink = Interlocked.Exchange(ref _sink, null);
+            if (sink is null) return;
+            lock (Gate) _sinks.Remove(sink);
         }
     }
 }

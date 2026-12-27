@@ -130,6 +130,107 @@ internal static class ManagementJson
         else node.WriteTo(writer);
     }
 
+    /// <summary>GET /v1/about: compact identity and process lifetime document.</summary>
+    public static string About(AboutInfo info)
+    {
+        return JsonOutput.Write(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("program", info.Program);
+            writer.WriteString("version", info.Version);
+            writer.WriteString("build", info.Build);
+            writer.WriteString("protocol", info.Protocol);
+            writer.WriteString("started_at", info.StartedAt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture));
+            writer.WriteNumber("uptime_ms", info.UptimeMs);
+            writer.WriteEndObject();
+        }, indented: false);
+    }
+
+    /// <summary>GET /v1/logs: compact tail with the newest sequence and numbered text lines.</summary>
+    public static string Logs(ManagementLogSnapshot snapshot)
+    {
+        return JsonOutput.Write(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("last", snapshot.Last);
+            writer.WriteStartArray("lines");
+            foreach (ManagementLogEntry entry in snapshot.Lines)
+            {
+                writer.WriteStartObject();
+                writer.WriteNumber("n", entry.Sequence);
+                writer.WriteString("text", entry.Text);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }, indented: false);
+    }
+
+    /// <summary>GET /v1/settings: compact settings metadata catalog.</summary>
+    public static string Settings(IReadOnlyList<SettingInfo> settings)
+    {
+        return JsonOutput.Write(writer =>
+        {
+            writer.WriteStartObject();
+            WriteSettings(writer, settings);
+            writer.WriteEndObject();
+        }, indented: false);
+    }
+
+    /// <summary>POST /v1/settings success: applied names, closed sessions and the refreshed catalog.</summary>
+    public static string SettingsUpdated(SettingsUpdateOutcome outcome)
+    {
+        return JsonOutput.Write(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("applied");
+            foreach (string name in outcome.Applied) writer.WriteStringValue(name);
+            writer.WriteEndArray();
+            writer.WriteNumber("sessions_closed", outcome.SessionsClosed);
+            WriteSettings(writer, outcome.Settings ?? []);
+            writer.WriteEndObject();
+        }, indented: false);
+    }
+
+    /// <summary>POST /v1/settings rejection: structured error, restart marker and offending fields.</summary>
+    public static string SettingsFailure(SettingsFailure failure)
+    {
+        return JsonOutput.Write(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("error", failure.Message);
+            writer.WriteString("code", failure.Code);
+            writer.WriteBoolean("restart_required", failure.RestartRequired);
+            if (failure.Field is not null) writer.WriteString("field", failure.Field);
+            if (failure.Fields is { Count: > 0 })
+            {
+                writer.WriteStartArray("fields");
+                foreach (string name in failure.Fields) writer.WriteStringValue(name);
+                writer.WriteEndArray();
+            }
+            writer.WriteEndObject();
+        }, indented: false);
+    }
+
+    private static void WriteSettings(Utf8JsonWriter writer, IReadOnlyList<SettingInfo> settings)
+    {
+        writer.WriteStartArray("settings");
+        foreach (SettingInfo setting in settings)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", setting.Name);
+            writer.WritePropertyName("value");
+            WriteNode(writer, setting.Value);
+            writer.WritePropertyName("default");
+            WriteNode(writer, setting.Default);
+            writer.WriteString("meaning", setting.Meaning);
+            writer.WriteString("source", setting.Source);
+            writer.WriteString("reload", setting.Reload);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
     private static void WriteNames(Utf8JsonWriter writer, string name, IReadOnlyList<string>? values)
     {
         writer.WriteStartArray(name);

@@ -60,7 +60,8 @@ QR output is limited to 2331 UTF-8 bytes. `--uri-file` and `--qr-png` are secret
 
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
-  [--control ADDRESS] [--cc on|off] [--firewall on|off]
+  [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
+
 ```
 
 `--config` is required. The strict v4 file schema and every field are documented in [Configuration](configuration.md#server-configuration-v4). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Configuration is strict v4; regenerate the file with `setup server --force` or update it to the v4 schema before starting.
@@ -100,9 +101,23 @@ The gateway admits a session only when its credential's allowed client prefixes 
 | `GET /v1/users` | Live authenticated sessions and raw-IP byte totals per user |
 | `GET /v1/flows` | Gateway flow book; stream relay connections are not registered there |
 | `GET /v1/status` | Gateway counters and measured transport telemetry |
+| `GET /v1/about` | Product version/build/protocol, UTC start time and uptime |
+| `GET /v1/logs?after=SEQ[&wait=...]` | Tail the bounded redacted in-memory log ring, optionally long-polling for a new line |
+| `GET /v1/settings` | Starter setting catalog with value, default, meaning, source and reload semantics |
+| `POST /v1/settings` | Validate and apply a JSON object of settings; only `name` is live, other changed values return 409 `restart_required` |
 | `POST /v1/reload` | Re-read credential/peer changes from the config with live reload semantics |
 
 On reload, unchanged credentials keep their sessions and counters; changed or removed credentials lose admission. Other configuration changes require a restart. A control bind failure reports `E_SERVE_CONTROL_FAILED` and stops the gateway rather than running unobservable. The control endpoint is not a public API: do not expose it to the network.
+
+`GET /v1/about` reports `program`, `version`, `build`, `protocol` and the server's UTC `started_at` plus `uptime_ms`.
+
+`GET /v1/logs?after=SEQ[&wait[=DURATION]]` tails serve's bounded in-memory diagnostics ring. Sequence numbers increase monotonically; the ring keeps the newest 1000 lines of at most 4096 characters each, normalizes line endings to spaces, and redacts passwords, configured secrets and common secret syntax. A cursor beyond the newest line restarts from the oldest retained line; a cursor at the newest line returns no old lines. `wait` without a value (or `wait=true`) waits 15 seconds, a bare number is milliseconds, and `ms` or `s` suffixes are accepted; waits are capped at 30 seconds. The request returns HTTP 200 with `last` and `lines` (each `{n, text}`) when a newer line arrives or the wait times out. This ring is independent of the file `serve.log` and is lost on restart.
+
+`GET /v1/settings` returns a starter catalog of server settings: each entry has `name`, `value`, `default`, `meaning`, `source` (`config` or `command-line`) and `reload` (`live` or `restart`). It covers name, transport/streams, listen/advertise, FEC/HARQ/reorder, gateway limits and control settings. Passwords and peers are deliberately omitted; rotate them with `/v1/reload`. `POST /v1/settings` accepts a JSON object mapping setting names to JSON values. Values are type- and range-checked against the strict config, unknown names are rejected, and `null` restores a published default when one exists. Only the server `name` is live in this release: it is saved atomically and applied through the existing reload path. Any request that changes a non-live setting fails with HTTP 409, `code: "restart_required"`, `restart_required: true` and the changed `fields`, and changes nothing (no partial apply). Invalid input returns HTTP 400 with `{error, code, ...}`. Other values are never falsely live-reloaded.
+
+### Preflight (`serve --check`)
+
+`serve --config PATH --check [--control ADDRESS] [--state-file PATH]` runs the same strict config load, credential derivation, carrier platform probe, and gateway/control listener bind-and-release without serving traffic. It checks, in order, `config`, `credentials`, `platform`, `bind` and `control`; after the first failure, remaining checks are printed as `[skip]` and not run. It prints `preflight: PASS` or `preflight: FAIL` followed by one `[pass]`, `[fail]` (with its stable error code) or `[skip]` line per check, and exits 0 if the server would start, 1 if a check fails and 2 on usage errors. Preflight writes no state or log file and makes no listener, route or firewall change; it cannot be combined with `--windows-service` (usage error). It releases listeners after probing, so a pass does not reserve the ports. Platform prerequisite failures use `E_SERVE_PLATFORM_UNSUPPORTED`, gateway bind failures `E_SERVE_LISTEN_FAILED`, and control bind failures `E_SERVE_CONTROL_FAILED`.
 
 ### State and diagnostics
 

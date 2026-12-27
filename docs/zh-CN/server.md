@@ -39,7 +39,8 @@ v0.7.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-7
 ## 启动与配置文件
 
 ```text
-tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off]
+tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
+
 ```
 
 `serve` 读取严格校验的 `tsubasa-sharp.server.config` **version 4**，`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
@@ -82,17 +83,31 @@ Linux 下，`serve` 在运行期间安装一个 nftables 表 `inet tsubasa_<list
 | `GET /v1/users` | 每个客户端的活动会话与 raw-IP 字节计数。 |
 | `GET /v1/flows` | 网关流表。当前网关不登记上游流中继的逐流记录。 |
 | `GET /v1/status` | 网关计数、运行时长与实测遥测。 |
+| `GET /v1/about` | 产品版本、构建、协议、UTC 启动时间与运行时长 `uptime_ms`。 |
+| `GET /v1/logs?after=SEQ[&wait=...]` | 读取有界脱敏内存日志环，可长轮询等待新行。 |
+| `GET /v1/settings` | 设置目录：值、默认值、含义、来源与重载语义。 |
+| `POST /v1/settings` | 校验并应用设置 JSON 对象；只有 `name` 可在线应用，其他改动返回 409 `restart_required`。 |
 | `POST /v1/reload` | 重新读取配置。口令/对端变更立即生效：未变化客户端保留会话与计数，变化或被移除者失去会话；其他设置需重启。 |
+
+`GET /v1/about` 返回 `program`、`version`、`build`、`protocol` 及 UTC `started_at` 与 `uptime_ms`。
+
+`GET /v1/logs?after=SEQ[&wait[=DURATION]]` 读取 serve 的有界内存诊断日志环。序号单调递增；环保留最近 1000 行、每行最多 4096 字符，换行规范化为空格，并对口令、已配置秘密及常见秘密语法脱敏。`after` 超过最新序号时从仍保留的最旧一行重新开始，等于最新序号时不返回旧行。`wait` 不带值（或 `wait=true`）等待 15 秒，纯数字为毫秒，也可带 `ms`/`s` 后缀，上限 30 秒。有新行到达或等待超时时均返回 HTTP 200 与 `last`、`lines`（每项 `{n, text}`）。此环独立于文件 `serve.log`，重启即丢失。
+
+`GET /v1/settings` 返回设置目录，每项含 `name`、`value`、`default`、`meaning`、`source`（`config` 或 `command-line`）与 `reload`（`live` 或 `restart`），覆盖名称、transport/streams、监听/广告、FEC/HARQ/reorder、网关限制与控制选项；口令与对端有意省略，轮换仍用 `/v1/reload`。`POST /v1/settings` 接受“设置名 → JSON 值”的对象，按严格配置做类型与范围校验，拒绝未知名称；值为 `null` 时在存在公开默认值时恢复默认。本版本只有服务端 `name` 可在线生效：原子写回配置并走既有重载路径。任何改变非在线设置的请求都返回 HTTP 409、`code: "restart_required"`、`restart_required: true` 与涉及的 `fields`，且不修改任何值（不部分应用）；无效输入返回 HTTP 400 与 `{error, code, ...}`。其他设置不会被误报为可热重载。
 
 控制监听绑定失败会以 `E_SERVE_CONTROL_FAILED` 终止服务端。`--state-file PATH` 指定状态文件（平台默认由 `status` 使用同一路径）并写 schema 为 `tsubasa-sharp.service-state` v1 的心跳：所有监听器绑定成功后才写 `running`，含 PID、进程启动时间与 `health=unknown`，每 5 秒刷新；退出或失败时替换为 `stopped`。状态写入失败会停止网关。诊断日志 `serve.log` 与状态文件放在一起，不记录口令或分享 URI。
 
 `tsubasa-sharp status [--json] [--state-file PATH]` 只读取状态文件：`running` 是新鲜的心跳，`unknown` 是过期、PID 不匹配或不可用的记录，不等于连通性检查。
 
+### 启动前检查（`--check`）
+
+`serve --config PATH --check [--control ADDRESS] [--state-file PATH]` 执行与正式启动相同的严格配置加载、凭据派生、载体平台探测以及网关/控制监听绑定并立即释放，但不提供流量服务。检查按顺序为 `config`、`credentials`、`platform`、`bind`、`control`；首个失败后的检查标为 `[skip]` 且不执行。输出 `preflight: PASS` 或 `preflight: FAIL`，随后每项一行 `[pass]`、`[fail]`（带稳定错误码）或 `[skip]`；可启动返回 0，任一检查失败返回 1，用法错误返回 2。预检不写状态或日志文件，不留下监听、路由或防火墙改动，不能与 `--windows-service` 同用。探测结束后监听器已释放，因此 PASS 不预留端口。平台前置条件失败使用 `E_SERVE_PLATFORM_UNSUPPORTED`，网关绑定失败 `E_SERVE_LISTEN_FAILED`，控制绑定失败 `E_SERVE_CONTROL_FAILED`。
+
 ## 安装为服务
 
 发布包中的安装器校验 `SHA256SUMS` 后注册服务。Windows：在已提升权限的 PowerShell 运行 `install-server-en.ps1`（或下载后运行 `install-server-zh-CN.ps1`），注册自动启动的 Windows 服务；服务以 `serve --windows-service --config PATH` 在 SCM 下运行。Linux：`install-server-en.sh` / `install-server-zh-CN.sh` 准备 systemd 单元，默认以服务配置运行并保持 hardening。macOS：`install-server.zsh` 只安装当前用户 CLI 与起始配置并打印前台 `serve` 命令，不创建守护进程，也没有管理员级系统服务安装。
 
-安装后修改配置、重新加载（仅口令/对端可热重载）或重启服务前，先确认新的 v4 JSON 仍然严格合法。服务状态文件可被 `status` 读取；`--control` 的重载不是任意配置热更新。
+安装后修改配置、重新加载（仅名称、口令/对端可热重载）或重启服务前，先确认新的 v4 JSON 仍然严格合法。服务状态文件可被 `status` 读取；`--control` 的重载不是任意配置热更新。
 
 ## 调优与边界
 

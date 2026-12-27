@@ -105,10 +105,10 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT]
   [--qr-png PATH] [--force] [--json]
 
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
-  [--control ADDRESS] [--cc on|off]
+  [--control ADDRESS] [--cc on|off] [--check]
 ```
 
-`setup server` writes schema `tsubasa-sharp.server.config` v4 and refuses existing output files without `--force`. `serve` accepts strict v4 config only; `--control` is loopback TCP or `unix:PATH`; `--cc on` is experimental and needs clients to opt in.
+`setup server` writes schema `tsubasa-sharp.server.config` v4 and refuses existing output files without `--force`. `serve` accepts strict v4 config only; `--control` is loopback TCP or `unix:PATH` and adds `GET /v1/about`, `GET /v1/logs`, `GET/POST /v1/settings` and reload; `--check` runs the side-effect-free startup preflight (exit 0 pass, 1 fail, 2 usage) and cannot be combined with `--windows-service`; `--cc on` is experimental and needs clients to opt in. See [Server](server.md#management-control).
 
 ## Profiles
 

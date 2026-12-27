@@ -53,9 +53,12 @@ Servers 的安装脚本与管理方式不用于桌面 TUN；Linux 桌面请使�
 | `/v1/status` | GET — 网关计数与遥测（Transport、会话、路径、网关活动等） |
 | `/v1/users` | GET — 当前已认证会话/用户及其 raw-IP 字节总量 |
 | `/v1/flows` | GET — 网关流记录；代理流连接不会登记到这里的逐流记录 |
+| `/v1/about` | GET — 产品版本、构建、协议、UTC 启动时间与运行时长 |
+| `/v1/logs` | GET，带 `after` 游标与可选 `wait` — 读取有界脱敏内存日志环（最多 1000 行，等待上限 30 秒） |
+| `/v1/settings` | GET — 设置元数据目录；POST — 严格校验，仅 `name` 可在线应用，其他改动返回 409 `restart_required` |
 | `/v1/reload` | POST — 重新读取配置并在线应用共享口令/命名对端变更；未变客户端保留会话与计数，变更或删除的客户端失去会话；其他设置需重启 |
 
-例如使用常见的回环端口：`curl http://127.0.0.1:9090/v1/status`。不要把端口暴露到网络。systemd 下用 `systemctl status tsubasa-sharp` / `journalctl -u tsubasa-sharp` 检查服务与日志；Windows 用 Service Control Manager 或 `Get-Service tsubasa-sharp`。安装器不修改防火墙；启动时配置错误应修 JSON 并重启服务。
+例如使用常见的回环端口：`curl http://127.0.0.1:9090/v1/status`。不要把端口暴露到网络。`serve --config PATH --check` 是无副作用的启动预检：校验配置与凭据、探测载体平台并绑定后立即释放网关与控制监听，不写状态或日志文件；报告格式与退出码见[服务端](server.md#控制-api-与状态)。systemd 下用 `systemctl status tsubasa-sharp` / `journalctl -u tsubasa-sharp` 检查服务与日志；Windows 用 Service Control Manager 或 `Get-Service tsubasa-sharp`。安装器不修改防火墙；启动时配置错误应修 JSON 并重启服务。
 
 **服务端 Transport 默认值。** 一个监听器同时接受 raw-IP TUN 客户端与流代理客户端，`streams: true` 才启用后者。`transport: auto` 保留 UDP，并在允许时于同一端口附加 fake-TCP；显式 `faketcp` 不支持时会失败。广告的 host/port 必须对客户端可达；默认广告地址是首个可用 IPv4，回退到回环只适合本地使用。setup 预检无法测试运营商防火墙/NAT；请开放选定的 UDP 端口，fake-TCP 还要保证 TCP 形状的 IPv4 流量能到达主机。
 

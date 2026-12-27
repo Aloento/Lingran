@@ -389,6 +389,19 @@ internal sealed record ServerConfigFile
         CliSecureFile.WriteAtomic(path, json + "\n", overwrite, aclPolicy: CliFileAclPolicy.ServerConfig);
     }
 
+    /// <summary>Config value parser for <c>listen.host</c>: IP literals, <c>*</c> or <c>localhost</c>; never DNS.</summary>
+    internal static IPAddress ParseListenHost(string host) => ParseListenHostOnly(host);
+
+    /// <summary>Yields the configured credential strings so a log ring can scrub them; never log the result.</summary>
+    internal IEnumerable<string> SensitiveValues()
+    {
+        if (!string.IsNullOrEmpty(Password)) yield return Password;
+        foreach (ServerPeerConfigFile peer in Peers)
+        {
+            if (!string.IsNullOrEmpty(peer.Password)) yield return peer.Password;
+        }
+    }
+
     /// <summary>Offline HOST:PORT parser for local listeners. Uses IP literals, '*' or 'localhost' only (never DNS).</summary>
     public static IPEndPoint ParseListenEndpoint(string value)
     {

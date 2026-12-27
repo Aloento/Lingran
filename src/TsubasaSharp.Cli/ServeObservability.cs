@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -23,11 +24,22 @@ internal sealed class ServeObservability : IDisposable
     private readonly TransportOptions _transportOptions;
     private readonly ClientAccountingRegistry _registry;
     private readonly string _configPath;
+    private readonly string? _controlAddress;
+    private readonly bool _congestionControl;
+    private readonly ManagementLogRing? _logRing;
+    private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
+    private readonly Stopwatch _uptime = Stopwatch.StartNew();
     private readonly Dictionary<uint, SessionAccount> _accounts = new();
     private ServerConfigFile _config;
     private bool _disposed;
 
-    public ServeObservability(LatestLayer3Gateway gateway, ServerConfigFile config, string configPath)
+    public ServeObservability(
+        LatestLayer3Gateway gateway,
+        ServerConfigFile config,
+        string configPath,
+        string? controlAddress = null,
+        bool congestionControl = false,
+        ManagementLogRing? logRing = null)
     {
         ArgumentNullException.ThrowIfNull(gateway);
         ArgumentNullException.ThrowIfNull(config);
@@ -35,8 +47,12 @@ internal sealed class ServeObservability : IDisposable
         _gateway = gateway;
         _config = config;
         _configPath = configPath;
+        _controlAddress = controlAddress;
+        _congestionControl = congestionControl;
+        _logRing = logRing;
         _transportOptions = config.ToTransportOptions();
         _registry = new ClientAccountingRegistry(Describe(config));
+        _logRing?.SetSecrets(config.SensitiveValues());
         _gateway.SessionChanged += OnSessionChanged;
         _gateway.SessionEnded += OnSessionEnded;
         lock (_gate)
@@ -160,6 +176,23 @@ internal sealed class ServeObservability : IDisposable
         return Encoding.UTF8.GetString(stream.ToArray()) + "\n";
     }
 
+    /// <summary>Identity and process lifetime for <c>GET /v1/about</c>.</summary>
+    public AboutInfo About() => new()
+    {
+        Program = "tsubasa-sharp",
+        Version = CliProductInfo.Version,
+        Build = CliProductInfo.BuildCommit,
+        Protocol = "latest-server",
+        StartedAt = _startedAt,
+        UptimeMs = _uptime.ElapsedMilliseconds,
+    };
+
+    /// <summary>Current metadata catalog for <c>GET /v1/settings</c>, with no credential fields.</summary>
+    public IReadOnlyList<SettingInfo> Settings()
+    {
+        lock (_gate) return ServeSettingsCatalog.Describe(_config, _controlAddress, _congestionControl);
+    }
+
     /// <summary>
     /// Re-reads the config file and applies password and peer changes live. Every other setting
     /// is bound at startup and rejected with a bounded message when it differs. Unchanged clients
@@ -196,10 +229,95 @@ internal sealed class ServeObservability : IDisposable
                 ClientReloadResult result = _registry.Reload(descriptors);
                 int closed = _gateway.UpdatePeerKeyring(nextCredentials.Keyring);
                 _config = next;
+                _logRing?.SetSecrets(next.SensitiveValues());
                 return Task.FromResult(result with { SessionsClosed = closed });
             }
         }
     }
+
+    /// <summary>
+    /// Validates a settings map and applies only catalog values marked <c>live</c> through the
+    /// existing reload path. Non-reloadable changes are rejected before any file write.
+    /// On a reload failure the previous config file is restored best-effort.
+    /// </summary>
+    public async Task<SettingsUpdateOutcome> ApplySettingsAsync(
+        IReadOnlyDictionary<string, JsonNode?> values, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        cancellationToken.ThrowIfCancellationRequested();
+        ServerConfigFile current;
+        string? controlAddress;
+        bool congestionControl;
+        lock (_gate)
+        {
+            if (_disposed) throw new ManagementHookException(503, "the server is stopping");
+            current = _config;
+            controlAddress = _controlAddress;
+            congestionControl = _congestionControl;
+        }
+        SettingsUpdateOutcome? rejected = ServeSettingsCatalog.ValidateUpdate(
+            current, values, controlAddress, congestionControl,
+            out ServerConfigFile candidate, out IReadOnlyList<string> liveChanged);
+        if (rejected is not null) return rejected;
+        if (liveChanged.Count == 0)
+            return SettingsUpdateOutcome.Succeeded([], 0, ServeSettingsCatalog.Describe(current, controlAddress, congestionControl));
+        string previous = current.Serialize() + "\n";
+        try
+        {
+            candidate.Save(_configPath, overwrite: true);
+        }
+        catch (CliOperationException ex)
+        {
+            return SettingsFailure(500, "save_failed", "settings could not be saved: " + ex.Message);
+        }
+        catch (Exception)
+        {
+            return SettingsFailure(500, "save_failed", "settings could not be saved");
+        }
+        try
+        {
+            ClientReloadResult result = await ReloadAsync(cancellationToken).ConfigureAwait(false);
+            return SettingsUpdateOutcome.Succeeded(liveChanged, result.SessionsClosed, Settings());
+        }
+        catch (Exception ex)
+        {
+            bool restored = true;
+            try
+            {
+                CliSecureFile.WriteAtomic(_configPath, previous, overwrite: true, aclPolicy: CliFileAclPolicy.ServerConfig);
+            }
+            catch (Exception)
+            {
+                restored = false;
+            }
+            int status;
+            string code;
+            string message;
+            if (ex is ManagementHookException hook)
+            {
+                status = hook.StatusCode is >= 400 and <= 599 ? hook.StatusCode : 500;
+                code = "reload_failed";
+                message = hook.Message;
+            }
+            else if (ex is OperationCanceledException)
+            {
+                status = 503;
+                code = "cancelled";
+                message = "settings reload was cancelled";
+            }
+            else
+            {
+                status = 500;
+                code = "reload_failed";
+                message = "settings were saved but the reload failed";
+            }
+            if (!restored) message += "; the previous config could not be restored";
+            return SettingsUpdateOutcome.Failed(new SettingsFailure { StatusCode = status, Code = code, Message = message });
+        }
+    }
+
+    private static SettingsUpdateOutcome SettingsFailure(int status, string code, string message) =>
+        SettingsUpdateOutcome.Failed(new SettingsFailure { StatusCode = status, Code = code, Message = message });
 
     /// <summary>Stops tracking sessions and folds the last live bytes into client totals.</summary>
     public void Dispose()
