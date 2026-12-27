@@ -12,5 +12,6 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/TsubasaSharp.V1.Auth/TsubasaSharp.V1.Auth.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj" />
   </ItemGroup>
 </Project>
