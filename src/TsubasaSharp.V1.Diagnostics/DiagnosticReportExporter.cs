@@ -104,7 +104,7 @@ public static class DiagnosticReportExporter
                     {
                         metadata[metadataIndex++] = new DiagnosticExportMetadata
                         {
-                            Key = pair.Key,
+                            Key = Scrub(pair.Key),
                             Value = publicEvidence ? Scrub(pair.Value) : placeholder,
                         };
                     }

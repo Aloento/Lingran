@@ -7,6 +7,9 @@ public enum DnsResolverRole
     TrustedEncrypted = 1,
     LocalLoopback = 2,
     SystemDefault = 3,
+
+    /// <summary>A locally verified reference resolver (for example, a user-validated loopback listener).</summary>
+    VerifiedLocalControl = 4,
 }
 
 public enum DnsObservationOutcome
@@ -86,12 +89,12 @@ public sealed record DnsDiagnosis
 /// <summary>
 /// Pure evidence judge for a fixed, finite DNS plan. It never sends a query or changes policy. A single
 /// differing answer is recorded but is below the evidence threshold; only multiple differing vectors with
-/// usable trusted encrypted controls support the conclusion, and conflicts or missing controls stay indeterminate.
+/// usable verified controls support the conclusion, and conflicts or missing controls stay indeterminate.
 /// </summary>
 public static class DnsEvidenceJudge
 {
     private const string AnswersPrefix = "answers:";
-    private const string NxDomainToken = "nxdomain";
+    private const string NxDomainCanonicalValue = "nxdomain";
 
     private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
@@ -158,6 +161,8 @@ public static class DnsEvidenceJudge
             if (vectorObservations.Length == 0)
             {
                 incompleteObservations = true;
+                findings[i] = new DnsVectorFinding { VectorId = vectorId, Kind = DnsVectorFindingKind.Insufficient };
+                continue;
             }
 
             var usableTrusted = new List<(DnsEvidenceObservation Observation, string Canonical)>();
@@ -171,7 +176,7 @@ public static class DnsEvidenceJudge
                     continue;
                 }
 
-                if (observation.ResolverRole == DnsResolverRole.TrustedEncrypted)
+                if (IsControlRole(observation.ResolverRole))
                 {
                     usableTrusted.Add((observation, canonical));
                 }
@@ -294,11 +299,14 @@ public static class DnsEvidenceJudge
         };
     }
 
+    private static bool IsControlRole(DnsResolverRole role) =>
+        role is DnsResolverRole.TrustedEncrypted or DnsResolverRole.VerifiedLocalControl;
+
     private static string? Canonicalize(DnsEvidenceObservation observation)
     {
         if (observation.Outcome == DnsObservationOutcome.NxDomain)
         {
-            return NxDomainToken;
+            return NxDomainCanonicalValue;
         }
 
         if (observation.Outcome != DnsObservationOutcome.Answers || observation.Answers is null)

@@ -81,8 +81,8 @@ internal static class BuiltinDiagnosticMessages
         c.Add("dns.limitation.fixed-vectors-only", "This judgment covers only the fixed vectors supplied to the run; it is not proof that no other DNS interference exists.", "该判断只覆盖本次固定向量，不能证明不存在其他 DNS 干扰。");
         c.Add("dns.limitation.single-anomaly", "A single differing vector is below the threshold for pollution evidence and is not a pollution conclusion.", "仅一个向量存在差异，未达到污染证据阈值，不能据此判定污染。");
         c.Add("dns.limitation.insufficient-coverage", "Coverage or the trusted control is insufficient for a conclusion; the result is indeterminate.", "覆盖范围或可信对照不足，结论为无法判定。");
-        c.Add("dns.limitation.control-conflict", "Trusted encrypted controls disagreed, so no trusted baseline exists for this comparison.", "可信加密对照彼此不一致，无法形成可信基线。");
-        c.Add("dns.limitation.no-trusted-control", "At least one vector has no usable trusted encrypted control; it is excluded from confirmation.", "至少一个向量缺少可用的可信加密对照，不能用于确认。");
+        c.Add("dns.limitation.control-conflict", "Trusted controls (verified encrypted or verified local) disagreed, so no trusted baseline exists for this comparison.", "可信对照（经验证的加密解析器或本地解析器）彼此不一致，无法形成可信基线。");
+        c.Add("dns.limitation.no-trusted-control", "At least one vector has no usable trusted control (verified encrypted or verified local); it is excluded from confirmation.", "至少一个向量缺少可用的可信对照（经验证的加密解析器或本地解析器），不能用于确认。");
         c.Add("dns.limitation.incomplete-observations", "Some observations timed out, failed or carried no answer and were treated as missing, not as healthy.", "部分观测超时、失败或没有回答，按缺失处理，不当作正常。");
 
         AddCheck(c, "config.tun-driver",
@@ -172,10 +172,10 @@ internal static class BuiltinDiagnosticMessages
             "修复加密 DNS 通道及证书链，检查解析器地址，在不可用期间保持明文回落关闭。");
         AddCheck(c, "net.dns-leak",
             "DNS pollution and leaks", "DNS 污染与泄漏",
-            "Repeated controlled comparisons against trusted encrypted controls show resolver-level interception or a policy leak on this network.",
-            "针对可信加密对照的多次受控比较显示，此网络存在解析器层面的劫持或策略泄漏。",
-            "Review the fixed-vector evidence and resolver metadata, verify the trusted encrypted control, and route DNS through the verified tunnel; do not change policy from a single anomaly.",
-            "复核固定向量的证据与解析器元数据，确认可信加密对照，并让 DNS 经已校验的隧道解析；不要凭单个异常更改策略。");
+            "Repeated controlled comparisons against trusted controls (verified encrypted or verified local) show resolver-level interception or a policy leak on this network.",
+            "针对可信对照（经验证的加密解析器或本地解析器）的多次受控比较显示，此网络存在解析器层面的劫持或策略泄漏。",
+            "Review the fixed-vector evidence and resolver metadata, verify the trusted control, and route DNS through the verified tunnel; do not change policy from a single anomaly.",
+            "复核固定向量的证据与解析器元数据，确认可信对照，并让 DNS 经已校验的隧道解析；不要凭单个异常更改策略。");
         AddCheck(c, "net.ipv4-egress-geo",
             "IPv4 egress and geography", "IPv4 出口与地理",
             "The observed IPv4 egress matches the expected exit region for the selected policy.",
