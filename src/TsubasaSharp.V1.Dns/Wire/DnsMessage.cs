@@ -41,4 +41,32 @@ public sealed class DnsMessage
     public DnsEdns? Edns { get; set; }
 
     public bool IsQuery => !IsResponse;
+
+    /// <summary>Creates an independent copy. Records are immutable; the section lists and EDNS are copied.</summary>
+    public DnsMessage Clone()
+    {
+        var copy = new DnsMessage
+        {
+            Id = Id,
+            IsResponse = IsResponse,
+            Opcode = Opcode,
+            AuthoritativeAnswer = AuthoritativeAnswer,
+            Truncated = Truncated,
+            RecursionDesired = RecursionDesired,
+            RecursionAvailable = RecursionAvailable,
+            ZeroFlag = ZeroFlag,
+            AuthenticData = AuthenticData,
+            CheckingDisabled = CheckingDisabled,
+            Rcode = Rcode,
+            Edns = Edns is null ? null : new DnsEdns(Edns.UdpPayloadSize, Edns.DnssecOk, Edns.Flags, Edns.Version, Edns.Options)
+            {
+                ExtendedRcode = Edns.ExtendedRcode,
+            },
+        };
+        copy.Questions.AddRange(Questions);
+        copy.Answers.AddRange(Answers);
+        copy.Authority.AddRange(Authority);
+        copy.Additional.AddRange(Additional);
+        return copy;
+    }
 }
