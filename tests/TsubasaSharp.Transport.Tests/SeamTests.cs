@@ -49,11 +49,11 @@ public sealed class SeamTests
     public void CapHopsAndCapCarry_AreOfferedOnlyWhenConfigured()
     {
         var defaults = new TransportOptions { Psk = TestSupport.Psk };
-        Assert.Equal(LatestCapabilities.Offered, LatestCapabilities.OfferedBy(defaults));
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed, LatestCapabilities.OfferedBy(defaults));
         var hops = defaults with { CapHopsEnabled = true };
-        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapHops, LatestCapabilities.OfferedBy(hops));
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed | LatestCapabilities.CapHops, LatestCapabilities.OfferedBy(hops));
         var carry = defaults with { CapCarryEnabled = true };
-        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapCarry, LatestCapabilities.OfferedBy(carry));
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed | LatestCapabilities.CapCarry, LatestCapabilities.OfferedBy(carry));
         var all = defaults with
         {
             StreamLaneEnabled = true, StreamDatagramEnabled = true, StreamCap310Enabled = true,
@@ -64,7 +64,7 @@ public sealed class SeamTests
         Assert.Equal(1UL << 5, LatestCapabilities.CapCarry);
         Assert.Equal(1UL << 6, LatestCapabilities.CapHops);
         Assert.Equal(1UL << 37, LatestCapabilities.CapMesh);
-        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapMesh, LatestCapabilities.OfferedBy(defaults with { MeshEnabled = true }));
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed | LatestCapabilities.CapMesh, LatestCapabilities.OfferedBy(defaults with { MeshEnabled = true }));
     }
 
     [Fact]
@@ -132,7 +132,7 @@ public sealed class SeamTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
 
-        ulong offered = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapHops | LatestCapabilities.CapCarry;
+        ulong offered = LatestCapabilities.Offered | LatestCapabilities.CapProbed | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapHops | LatestCapabilities.CapCarry;
         Assert.Equal(offered, client.NegotiatedCapabilities);
         Assert.Equal(offered, server.GetNegotiatedCapabilities(client.SessionId));
         Assert.True(client.SupportsCapHops);
@@ -204,7 +204,7 @@ public sealed class SeamTests
         client.CarryStreamPacketReceived += _ => carrySeen = true;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
-        Assert.Equal(LatestCapabilities.Offered, client.NegotiatedCapabilities);
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed, client.NegotiatedCapabilities);
         Assert.False(client.SupportsCapHops);
         Assert.False(client.SupportsCapCarry);
         Assert.False(server.SupportsCapHops(client.SessionId));
@@ -261,8 +261,8 @@ public sealed class SeamTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
 
-        Assert.Equal(LatestCapabilities.Offered, client.NegotiatedCapabilities);
-        Assert.Equal(LatestCapabilities.Offered, server.GetNegotiatedCapabilities(client.SessionId));
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed, client.NegotiatedCapabilities);
+        Assert.Equal(LatestCapabilities.Offered | LatestCapabilities.CapProbed, server.GetNegotiatedCapabilities(client.SessionId));
         Assert.True(server.SupportsCapHops(client.SessionId));
         Assert.True(client.SupportsCapHops);
         Assert.False(client.SupportsCapCarry);

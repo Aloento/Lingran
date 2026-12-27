@@ -61,6 +61,13 @@ public sealed record TransportOptions
     public bool PathMtuCalibrationEnabled { get; init; } = true;
     /// <summary>Client only: include path-MTU discovery in calibration rounds; on by default matching upstream -pmtu=true.</summary>
     public bool PathMtuDiscoveryEnabled { get; init; } = true;
+    /// <summary>
+    /// Offer v313 CapProbed: reports on a session with it carry a 128-bit came bitmap for PROBE
+    /// packets, and a sender whose longest datagrams vanish sends eight unsolicited PROBEs (round
+    /// 0xffffffff) from half that size to it, then caps later sends at the longest that came.
+    /// Off makes this end omit the came bitmaps and use the old three-report 1220-byte ceiling.
+    /// </summary>
+    public bool CapProbedEnabled { get; init; } = true;
     /// <summary>Shape DATA/FRAG around a calibrated drop window: Auto pads out when there is room and otherwise splits; PadUp or Split force that choice.</summary>
     public PathMtuPolicy SizingPolicy { get; init; } = PathMtuPolicy.Auto;
     /// <summary>Optional pinned forbidden drop window, inclusive UDP payload bounds. Both null means no pinned window.</summary>

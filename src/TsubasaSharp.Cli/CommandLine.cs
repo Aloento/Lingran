@@ -97,14 +97,14 @@ internal static class CommandLine
         writer.WriteLine("Relay/socks5 provide local proxy servers on the latest authenticated UDP or fake-TCP transport and negotiate");
         writer.WriteLine("public upstream capabilities only: CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN)");
         writer.WriteLine("and Cap312 0x8000. Cap310 bits 7 and 8 are offered together. Ordinary sessions never advertise the private");
-        writer.WriteLine("multiplexing bits or CapCarry/CapHops: an ordinary exit and an inner carried session offer 0x8199. A relay started with --next");
+        writer.WriteLine("multiplexing bits or CapCarry/CapHops: an ordinary exit and an inner carried session offer 0x2C8199. A relay started with --next");
         writer.WriteLine("is a middle and offers CapHops 0x40 plus CapCarry 0x20 (0x81f9 with the base bits): socks5/http --hops requests measured");
         writer.WriteLine("current-hop and shifted onward reports, and carried channels/opaque payloads are forwarded to the next hop.");
         writer.WriteLine("A relay with --carry-listen HOST:FIRST-LAST also keeps --listen as an ordinary exit and opens carry listeners on separate UDP");
         writer.WriteLine("ports under --carry-password: the outer session offers Pq|Carry|312 (0x8021), and each authenticated channel runs an inner");
-        writer.WriteLine("0x8199 session under --password. socks5/http --via HOST:PORT --via-password PW replace --server and reach the final carry");
+        writer.WriteLine("0x2C8199 session under --password. socks5/http --via HOST:PORT --via-password PW replace --server and reach the final carry");
         writer.WriteLine("listener through an explicit CapCarry outer hop (plain or --obfs UDP, optional --paths extra outer paths; --look, --hops and");
-        writer.WriteLine("fake-TCP outer hops are not wired). The inner proxy session negotiates 0x8199 and its traffic/keys are end to end. A QUIC or");
+        writer.WriteLine("fake-TCP outer hops are not wired). The inner proxy session negotiates 0x2C8199 and its traffic/keys are end to end. A QUIC or");
         writer.WriteLine("TLS-record look session also offers CapBack 0x1000 by default:");
         writer.WriteLine("after 29 seconds without application activity it rests, and the next stream or UDP flow resumes the same session");
         writer.WriteLine("with a fresh Back look flow. Plain and obfuscated sessions do not rest. Streams use the upstream Tsubasa stream layer and are opened as TCP");
@@ -168,7 +168,7 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
         writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
-        writer.WriteLine("No private TSMS bits are advertised. Ordinary exit relays offer 0x8199 without CapCarry or CapHops. With --next this relay is");
+        writer.WriteLine("No private TSMS bits are advertised. Ordinary exit relays offer 0x2C8199 without CapCarry or CapHops. With --next this relay is");
         writer.WriteLine("a middle: it offers CapHops (0x40) and CapCarry (0x20), opens one onward session to --next, forwards reliable streams, udp: streams and raw");
         writer.WriteLine("IP payloads, and answers authenticated WantHops fields with its measured onward hop plus the next hop's shifted reports.");
         writer.WriteLine("It also forwards CapCarry bare channel STREAM packets and prefixed DATA payloads between its downstream and onward hops.");
@@ -179,7 +179,7 @@ internal static class CommandLine
         writer.WriteLine("With --carry-listen HOST:FIRST-LAST and --carry-password PW (distinct from --password; or TSUBASA_CARRY_PASSWORD) this relay");
         writer.WriteLine("keeps --listen as an ordinary exit and adds outer CapCarry listeners on the separate UDP ports FIRST..LAST. An outer");
         writer.WriteLine("session offers CapPq|CapCarry|Cap312 (0x8021); its bare channel STREAM packets or u16-channel-prefixed DATA packets each");
-        writer.WriteLine("feed a virtual path of an inner latest session authenticated with --password and offering 0x8199. The inner session uses");
+        writer.WriteLine("feed a virtual path of an inner latest session authenticated with --password and offering 0x2C8199. The inner session uses");
         writer.WriteLine("the same TCP/udp: proxy targets as an ordinary exit. Carry outer hops currently support plain or obfuscated UDP only:");
         writer.WriteLine("--look and fake-TCP carry outer hops are not wired; --carry-listen cannot be combined with --next on one process.");
         writer.WriteLine("QUIC and TLS-record look sessions additionally negotiate");
@@ -228,7 +228,7 @@ internal static class CommandLine
         writer.WriteLine("With --via HOST:PORT and --via-password PW (or TSUBASA_VIA_PASSWORD), --server is replaced: the local proxy first joins an");
         writer.WriteLine("explicit CapCarry outer session to the chain's first relay using the via password and plain or --obfs UDP (--paths applies");
         writer.WriteLine("to that outer hop and --carrier auto/udp is supported). The inner proxy session under --password, rides in channel 1 and");
-        writer.WriteLine("negotiates 0x8199 at the final relay started with --carry-listen. --look, --hops and fake-TCP outer hops are not wired with");
+        writer.WriteLine("negotiates 0x2C8199 at the final relay started with --carry-listen. --look, --hops and fake-TCP outer hops are not wired with");
         writer.WriteLine("--via yet. The chain password and server password must differ.");
         writer.WriteLine("With --look quic and --look-name NAME the session uses the look handshake: QUIC look over UDP, or");
         writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto look stays on UDP). Look replaces");

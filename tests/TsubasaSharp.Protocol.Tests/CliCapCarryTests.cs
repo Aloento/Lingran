@@ -41,7 +41,7 @@ public sealed class CliCapCarryTests
             }, ct: ct);
             Assert.True(client.SupportsCapCarry);
             Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities);
-            Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312, client.OuterNegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.CarryOuterCapabilities | ProtocolV2.CapProbed, client.OuterNegotiatedCapabilities);
             Assert.True(client.ActivePaths.Count >= 1);
             Assert.Contains((byte)0, client.ActivePaths);
             Assert.True(client.SupportsCapDatagram);
@@ -106,7 +106,7 @@ public sealed class CliCapCarryTests
             }, ct: ct);
             Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, ordinaryClient.NegotiatedCapabilities);
             Assert.True(carriedClient.SupportsCapCarry);
-            Assert.Equal(ProtocolV2.CarryOuterCapabilities, carriedClient.OuterNegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.CarryOuterCapabilities | ProtocolV2.CapProbed, carriedClient.OuterNegotiatedCapabilities);
             Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, carriedClient.NegotiatedCapabilities);
 
             foreach (RelayStreamClient proxy in new[] { ordinaryClient, carriedClient })
@@ -154,7 +154,7 @@ public sealed class CliCapCarryTests
             }, ct: ct);
             Assert.True(client.SupportsCapCarry);
             Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities);
-            Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312, client.OuterNegotiatedCapabilities);
+            Assert.Equal(ProtocolV2.CarryOuterCapabilities | ProtocolV2.CapProbed, client.OuterNegotiatedCapabilities);
 
             byte[] tcpPayload = new byte[24_576];
             new Random(8503).NextBytes(tcpPayload);

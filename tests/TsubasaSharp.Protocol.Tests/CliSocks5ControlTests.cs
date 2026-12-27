@@ -789,7 +789,7 @@ public sealed class CliSocks5ControlTests
             Assert.NotEqual(0UL, caps & ProtocolV2.CapDatagram);
             Assert.NotEqual(0UL, caps & ProtocolV2.Cap310);
             Assert.NotEqual(0UL, caps & ProtocolV2.Cap312);
-            Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapDatagramPacket, caps);
+            Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, caps);
             Assert.Equal(0UL, caps & (ProtocolV2.CapTsm | RelayDatagramProtocol.Capability | ProtocolV2.CapBack | ProtocolV2.CapCarry | ProtocolV2.CapHops));
 
             // Ordinary stream relays now carry datagrams as public udp: targets. The relay

@@ -17,7 +17,7 @@ public sealed record CarriedChannelPacket(byte PathId, uint Channel, byte[] Payl
 /// Latest-only outer session carrying other sessions as channels. This is the wire of a chain hop:
 /// classed STREAM packets use the channel as an outer token, while prefixed DATA payloads begin with
 /// the big-endian u16 channel. No legacy protocol or session is used. CapCarry is offered here only
-/// for a middle's onward hop or an explicit carried client; ordinary relay exits stay at 0x8199.
+/// for a middle's onward hop or an explicit carried client; ordinary relay exits use the public stream profile.
 /// </summary>
 internal sealed class RelayCarriedLink : IAsyncDisposable
 {

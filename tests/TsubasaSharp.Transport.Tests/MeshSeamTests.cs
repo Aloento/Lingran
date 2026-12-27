@@ -56,7 +56,7 @@ public sealed class MeshSeamTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
 
-        ulong negotiated = LatestCapabilities.Offered | LatestCapabilities.CapMesh | LatestCapabilities.CapHops;
+        ulong negotiated = LatestCapabilities.Offered | LatestCapabilities.CapProbed | LatestCapabilities.CapMesh | LatestCapabilities.CapHops;
         Assert.Equal(negotiated, client.NegotiatedCapabilities);
         Assert.Equal(negotiated, server.GetNegotiatedCapabilities(client.SessionId));
         Assert.True(client.SupportsMesh);
@@ -133,7 +133,7 @@ public sealed class MeshSeamTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
 
-        ulong negotiated = LatestCapabilities.Offered | LatestCapabilities.CapHops;
+        ulong negotiated = LatestCapabilities.Offered | LatestCapabilities.CapProbed | LatestCapabilities.CapHops;
         Assert.Equal(negotiated, client.NegotiatedCapabilities);
         Assert.Equal(negotiated, server.GetNegotiatedCapabilities(client.SessionId));
         Assert.Equal(0UL, client.NegotiatedCapabilities & LatestCapabilities.CapMesh);

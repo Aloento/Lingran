@@ -212,6 +212,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             _socket = new Socket(listenEndPoint.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
             try
             {
+                UdpDatagramOptions.TryEnableDontFragment(_socket);
                 // An IPv6 wildcard listen must also receive IPv4 on Windows, where a new IPv6 socket is v6-only by default.
                 if (listenEndPoint.AddressFamily == AddressFamily.InterNetworkV6 && listenEndPoint.Address.Equals(IPAddress.IPv6Any))
                     _socket.DualMode = true;

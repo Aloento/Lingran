@@ -23,7 +23,7 @@ namespace TsubasaSharp.Client.Relay;
 /// </summary>
 public sealed class RelayStreamClient : IAsyncDisposable
 {
-    internal const ulong PublicStreamCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapDatagramPacket;
+    internal const ulong PublicStreamCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapDatagramPacket | ProtocolV2.CapProbed;
     private readonly UdpTransportClient _transport;
     private readonly StreamConnection _streams;
     private readonly uint _streamToken;

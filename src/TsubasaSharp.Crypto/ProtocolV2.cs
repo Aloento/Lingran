@@ -30,7 +30,7 @@ public static class ProtocolV2
     public const ulong CapDatagramPacket = 1UL << 19;
     /// <summary>Upstream CapAnyCut (bit 20, v313.05 §9): a TCP-header look answer is read in any segmentation. Recognized only; not advertised yet.</summary>
     public const ulong CapAnyCut = 1UL << 20;
-    /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Recognized only; not advertised yet.</summary>
+    /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Implemented by latest Transport: 53-byte reports and unsolicited eight-size PROBE rounds on round 0xffffffff.</summary>
     public const ulong CapProbed = 1UL << 21;
     /// <summary>Every upstream public capability added in v313.05 (bits 16–21). Profile masks decide which of these are implemented; CapAlong and CapDatagramPacket are opt-ins, and bits outside every implemented profile stay unavailable.</summary>
     public const ulong UpstreamV313Capabilities = CapTwoKeys | CapAlong | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed;
@@ -43,7 +43,7 @@ public static class ProtocolV2
         CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312 | UpstreamV313Capabilities;
 
     /// <summary>Ordinary public profile implemented end-to-end by latest Transport and offered by plain relay, socks5/http and ordinary exit sessions, and negotiated by the inner session of a carried proxy. CapBack is only added for look sessions with relay-owned resting; CapHops and CapCarry are opt-in profiles below.</summary>
-    public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312 | CapWaits;
+    public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312 | CapWaits | CapProbed;
 
     /// <summary>Outer session of an explicit CapCarry chain hop (client --via or relay --carry-listen): Phase1 keys plus the raw classed-channel seam only; no stream lanes. The inner proxied session still negotiates <see cref="UpstreamImplementedCapabilities"/>.</summary>
     public const ulong CarryOuterCapabilities = CapPq | CapCarry | Cap312;

@@ -37,7 +37,7 @@ internal sealed record RelayMiddleOptions(IReadOnlyList<IPEndPoint> NextHops, Re
 /// </summary>
 internal sealed class RelayTransportHost : IAsyncDisposable
 {
-    public const ulong PublicCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapDatagramPacket;
+    public const ulong PublicCapabilities = ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket;
     private sealed class SessionState
     {
         public readonly uint Id;

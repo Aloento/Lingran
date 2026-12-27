@@ -15,7 +15,7 @@ namespace TsubasaSharp.Cli;
 /// their bare channel STREAM packets (or big-endian u16 channel + inner wire DATA packets) each feed a
 /// virtual latest-transport path for a separate inner server authenticated with the ordinary user PSK.
 /// The inner server is the same RelayTransportHost used by an ordinary exit, so its proxy targets, public
-/// 0x8199 inner capabilities and public stream/datagram behavior are unchanged.
+/// 0x2C8199 inner capabilities and public stream/datagram behavior are unchanged.
 /// </summary>
 internal sealed class RelayCarriedExit : IAsyncDisposable
 {

@@ -19,8 +19,8 @@ public sealed class CapabilityGuardTests
         Assert.Equal((1UL << 7) | (1UL << 8), ProtocolV2.Cap310);
         Assert.Equal(1UL << 12, ProtocolV2.CapBack);
         Assert.Equal(1UL << 15, ProtocolV2.Cap312);
-        // v313.05 public bits 16..21: CapWaits is implemented and offered with CapStream, CapTwoKeys
-        // is implemented by Look, and CapAlong/CapDatagramPacket are opt-ins; AnyCut/Probed stay unadvertised.
+        // v313.05 public bits 16..21: CapWaits and CapProbed are implemented by Transport,
+        // CapTwoKeys by Look, CapAlong/CapDatagramPacket are opt-ins; CapAnyCut stays unadvertised.
         Assert.Equal(1UL << 16, ProtocolV2.CapTwoKeys);
         Assert.Equal(1UL << 17, ProtocolV2.CapAlong);
         Assert.Equal(1UL << 18, ProtocolV2.CapWaits);
@@ -47,26 +47,26 @@ public sealed class CapabilityGuardTests
         Assert.Equal(0UL, (ProtocolV2.LookImplementedCapabilities | ProtocolV2.MiddleImplementedCapabilities) & ProtocolV2.UnimplementedUpstreamCapabilities);
         Assert.Equal(ProtocolV2.UpstreamDefinedCapabilities,
             ProtocolV2.GivenUpCapabilities | ProtocolV2.LookImplementedCapabilities | ProtocolV2.MiddleImplementedCapabilities | ProtocolV2.CapAlong | ProtocolV2.CapDatagramPacket | ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits,
+        Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312 | ProtocolV2.CapWaits | ProtocolV2.CapProbed,
             ProtocolV2.UpstreamImplementedCapabilities);
-        Assert.Equal(0x300000UL, ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.UpstreamV313Capabilities & ~(ProtocolV2.CapWaits | ProtocolV2.CapTwoKeys | ProtocolV2.CapAlong | ProtocolV2.CapDatagramPacket), ProtocolV2.UnimplementedUpstreamCapabilities);
-        Assert.Equal(ProtocolV2.CapWaits, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
+        Assert.Equal(0x100000UL, ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(ProtocolV2.UpstreamV313Capabilities & ~(ProtocolV2.CapWaits | ProtocolV2.CapProbed | ProtocolV2.CapTwoKeys | ProtocolV2.CapAlong | ProtocolV2.CapDatagramPacket), ProtocolV2.UnimplementedUpstreamCapabilities);
+        Assert.Equal(ProtocolV2.CapWaits | ProtocolV2.CapProbed, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapAlong);
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapDatagramPacket);
         Assert.Equal(ProtocolV2.CapAlong, ProtocolV2.UpstreamDefinedCapabilities & ProtocolV2.CapAlong);
-        Assert.Equal(ProtocolV2.CapWaits | ProtocolV2.CapTwoKeys, ProtocolV2.LookImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
-        Assert.Equal(0UL, ProtocolV2.LookImplementedCapabilities & (ProtocolV2.UpstreamV313Capabilities & ~(ProtocolV2.CapTwoKeys | ProtocolV2.CapWaits)));
-        Assert.Equal(ProtocolV2.CapWaits, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
+        Assert.Equal(ProtocolV2.CapWaits | ProtocolV2.CapProbed | ProtocolV2.CapTwoKeys, ProtocolV2.LookImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
+        Assert.Equal(0UL, ProtocolV2.LookImplementedCapabilities & (ProtocolV2.UpstreamV313Capabilities & ~(ProtocolV2.CapTwoKeys | ProtocolV2.CapWaits | ProtocolV2.CapProbed)));
+        Assert.Equal(ProtocolV2.CapWaits | ProtocolV2.CapProbed, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
         Assert.Equal(0UL, ProtocolV2.CarryOuterCapabilities & ProtocolV2.UpstreamV313Capabilities);
-        Assert.Equal(0x481F9UL, ProtocolV2.MiddleImplementedCapabilities);
+        Assert.Equal(0x2481F9UL, ProtocolV2.MiddleImplementedCapabilities);
         Assert.Equal(ProtocolV2.CapHops, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.CapHops);
         Assert.Equal(ProtocolV2.CapCarry, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.CapCarry);
         Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapHops | ProtocolV2.CapCarry, ProtocolV2.MiddleImplementedCapabilities);
         Assert.Equal(0x8021UL, ProtocolV2.CarryOuterCapabilities);
         Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapCarry | ProtocolV2.Cap312, ProtocolV2.CarryOuterCapabilities);
         Assert.Equal(0UL, ProtocolV2.CarryOuterCapabilities & (ProtocolV2.CapStream | ProtocolV2.CapHops | ProtocolV2.CapBack));
-        Assert.Equal(0x59199UL, ProtocolV2.LookImplementedCapabilities);
+        Assert.Equal(0x259199UL, ProtocolV2.LookImplementedCapabilities);
         Assert.Equal(ProtocolV2.CapBack, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapBack);
         Assert.Equal(ProtocolV2.CapTwoKeys, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapTwoKeys);
         Assert.Equal(ProtocolV2.CapPq | ProtocolV2.CapStream, ProtocolV2.BaselineCapabilities);
@@ -124,7 +124,7 @@ public sealed class CapabilityGuardTests
         Assert.Equal(ProtocolV2.CapBack, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapBack);
         Assert.Equal(0UL, ProtocolV2.LookImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & (ProtocolV2.CapCarry | ProtocolV2.CapHops));
-        Assert.Equal(ProtocolV2.CapWaits, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
+        Assert.Equal(ProtocolV2.CapWaits | ProtocolV2.CapProbed, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.UpstreamV313Capabilities);
         Assert.Equal(0UL, ProtocolV2.UpstreamImplementedCapabilities & ProtocolV2.CapTwoKeys);
         Assert.Equal(ProtocolV2.CapTwoKeys, ProtocolV2.LookImplementedCapabilities & ProtocolV2.CapTwoKeys);
         Assert.Equal(0UL, ProtocolV2.MiddleImplementedCapabilities & ProtocolV2.CapTwoKeys);

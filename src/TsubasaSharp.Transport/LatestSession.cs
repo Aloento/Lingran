@@ -35,11 +35,13 @@ public static class LatestCapabilities
     public const ulong CapMesh = 1UL << 37;
     /// <summary>Stream datagrams travel as outer application DATA/FRAG instead of stream-layer DATAGRAM frames.</summary>
     public const ulong CapDatagramPacket = 1UL << 19;
+    /// <summary>v313 CapProbed: reports carry a 128-packet came bitmap for PROBE frames; unsolicited probe rounds discover the path's largest passing wire size.</summary>
+    public const ulong CapProbed = 1UL << 21;
     /// <summary>Baseline latest capabilities offered by a raw-IP-only session.</summary>
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
-    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapAlong | CapWaits | CapMesh | CapDatagramPacket;
+    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapAlong | CapWaits | CapMesh | CapDatagramPacket | CapProbed;
 
     /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
     public static ulong OfferedBy(TransportOptions options)
@@ -50,6 +52,7 @@ public static class LatestCapabilities
         if (options.CapHopsEnabled) offered |= CapHops;
         if (options.CapCarryEnabled) offered |= CapCarry;
         if (options.MeshEnabled) offered |= CapMesh;
+        if (options.CapProbedEnabled) offered |= CapProbed;
         if (options.StreamLaneEnabled)
         {
             offered |= CapStream;
@@ -223,6 +226,10 @@ internal sealed class LatestSession : IDisposable
     private long _pathMtuCalibrationApplied;
     private long _pathMtuCalibrationRejected;
     private long _pathMtuLossLooks;
+    private readonly ProbedPathTracker _probedTracker = new();
+    private readonly int[] _probedVanishedStreak = new int[PacketLayer.MaxPaths];
+    private readonly int[] _probedLastVanished = new int[PacketLayer.MaxPaths];
+    private int _probedMaxWire;
 
     public LatestSession(byte[] psk, bool isClient, uint sessionId, byte[] ephC, byte[] ephS, byte[] x25519SharedSecret,
         ulong localCapabilities, ulong peerCapabilities, TransportOptions options, DateTime now, TimeSpan roundTrip,
@@ -363,6 +370,8 @@ internal sealed class LatestSession : IDisposable
     public DateTime? RestUntilUtc { get; private set; }
     /// <summary>CapWaits is negotiated for this session (still meaningful only together with CapStream).</summary>
     public bool SupportsCapWaits => (NegotiatedCapabilities & LatestCapabilities.CapWaits) != 0;
+    /// <summary>Both ends accepted CapProbed: reports carry probe came bitmaps and unsolicited rounds are enabled.</summary>
+    public bool SupportsCapProbed => (NegotiatedCapabilities & LatestCapabilities.CapProbed) != 0;
     /// <summary>Both CapWaits and CapStream are negotiated, so silence enters the day-long wait instead of the old idle fault.</summary>
     public bool WaitsForSilentPeer => SupportsCapWaits && SupportsStream;
     /// <summary>True while an idle session is kept silently for the sleeping peer (no sends, authenticated packets resume it).</summary>
@@ -1692,7 +1701,7 @@ internal sealed class LatestSession : IDisposable
         // must not replace the operator's selected drop window.
         PathMtuWindow window = _options.PathMtuWindowLow is { } low && _options.PathMtuWindowHigh is { } high
             ? new PathMtuWindow(low, high) : result.Window;
-        if (_pathMtuShaper.TryApply(window, result.MaxWire))
+        if (TryApplyShaper(window, result.MaxWire))
         {
             _pathMtuCalibrationApplied++;
             DeclarePathMtuShape();
@@ -1761,6 +1770,8 @@ internal sealed class LatestSession : IDisposable
         if (chosen < 0 || chosen >= PacketLayer.MaxPaths) return;
         ulong number = _layer.NextSendNumber(1, chosen);
         byte[] wire = _layer.Seal(1, plaintext, chosen);
+        if (PathMtuProbeCodec.TryParseProbe(plaintext, out PathMtuProbeFrame? sentProbe) && sentProbe != null)
+            _probedTracker.RecordProbe(chosen, CongestionCounter(chosen, number), wire.Length, sentProbe.Value.Generation);
         _congestion?[chosen]?.OnSend(CongestionCounter(chosen, number), wire.Length, now, filler: true);
         if (_congestion == null) _pathMtuLoss?.OnSend(chosen, CongestionCounter(chosen, number), wire.Length);
         Counters.Inc(ref _counters.DatagramsSent);
@@ -1770,8 +1781,22 @@ internal sealed class LatestSession : IDisposable
         _lastSendAt = now;
     }
 
-    private void OnPathMtuVanished(DateTime now, byte path)
+    private void OnPathMtuVanished(DateTime now, byte path, int vanishedLength)
     {
+        if (SupportsCapProbed)
+        {
+            TryStartProbedRound(now, path, vanishedLength);
+        }
+        else if ((uint)path < PacketLayer.MaxPaths && vanishedLength > 0)
+        {
+            if (_probedLastVanished[path] == vanishedLength) _probedVanishedStreak[path]++;
+            else { _probedLastVanished[path] = vanishedLength; _probedVanishedStreak[path] = 1; }
+            if (_probedVanishedStreak[path] >= 3)
+            {
+                int target = Math.Min(_pathMtuShaper.MaxWire, 1220);
+                if (target > 0) ApplyProbedMaxWire(target);
+            }
+        }
         if (_isClient)
         {
             if (_pathMtuCalibrator != null)
@@ -1784,6 +1809,40 @@ internal sealed class LatestSession : IDisposable
         {
             SendPathMtuLookNotices(now, path);
         }
+    }
+
+    /// <summary>Starts one CapProbed unsolicited round of eight sizes and sends its probes on the reported path.</summary>
+    private void TryStartProbedRound(DateTime now, byte path, int longestWire)
+    {
+        if (!SupportsCapProbed || path >= PacketLayer.MaxPaths || !_sinkActive) return;
+        if (longestWire <= 0) longestWire = _pathMtuShaper.MaxWire;
+        longestWire = Math.Min(longestWire, _pathMtuShaper.MaxWire);
+        if (!_probedTracker.TryBeginRound(path, longestWire, now, out IReadOnlyList<int> sizes)) return;
+        var frames = new List<byte[]>(sizes.Count);
+        foreach (int size in sizes)
+        {
+            if (PathMtuProbeCodec.TryBuildProbeForWire(ProbedPathTracker.UnsolicitedRound, size, _layer.CurrentOverhead, out byte[] frame))
+                frames.Add(frame);
+        }
+        if (frames.Count == 0) return;
+        frames[^1][0] |= (byte)FrameTypes.FlagWant;
+        foreach (byte[] frame in frames) SendPathMtuProbePlain(frame, now, path);
+    }
+
+    /// <summary>Applies a probe-discovered ceiling and asks the peer to honour it as our sizes largest.</summary>
+    private void ApplyProbedMaxWire(int maxWire)
+    {
+        maxWire = Math.Min(maxWire, _pathMtuShaper.MaxWire);
+        if (maxWire < 1) return;
+        _probedMaxWire = _probedMaxWire == 0 ? maxWire : Math.Min(_probedMaxWire, maxWire);
+        if (_probedMaxWire >= _pathMtuShaper.MaxWire) return;
+        if (_pathMtuShaper.TryApply(_pathMtuShaper.Window, _probedMaxWire)) DeclarePathMtuShape();
+    }
+
+    private bool TryApplyShaper(PathMtuWindow window, int maxWire)
+    {
+        if (_probedMaxWire > 0 && (maxWire == 0 || maxWire > _probedMaxWire)) maxWire = _probedMaxWire;
+        return _pathMtuShaper.TryApply(window, maxWire);
     }
 
     private byte[] FrameScratch(int minimum)
@@ -2054,6 +2113,7 @@ internal sealed class LatestSession : IDisposable
             if (wantsReport) _paths.MarkWant(path);
             if (fields.Length > 0) ProcessFields(fields, now, path);
             if (_closed) return;
+            if (SupportsCapProbed) _paths[path].ProbeCamePending = true;
             _pathMtuProbesReceived++;
             if (_isClient) _pathMtuCalibrator?.OnProbe(probe.Value);
             return;
@@ -2244,7 +2304,9 @@ internal sealed class LatestSession : IDisposable
         SessionPathState state = _paths[path];
         long receivedAt = Math.Max(0, (state.RecvHighAt - _epoch).Ticks / 10);
         long held = Math.Clamp((now - state.RecvHighAt).Ticks / 10, 0, uint.MaxValue);
-        byte[] value = SupportsAlong && state.AlongCamePending
+        // The came words describe the last 128 authenticated packets. Include them when a
+        // SOURCE/REPAIR (CapAlong) or PROBE (CapProbed) arrived since the previous report.
+        byte[] value = (SupportsAlong && state.AlongCamePending) || (SupportsCapProbed && state.ProbeCamePending)
             ? FieldCodec.BuildReportWithCame(path, state.RecvHighCounter, (ulong)state.RecvPackets, (ulong)state.RecvBytes,
                 (ulong)receivedAt, (uint)held, state.RecvCame, state.RecvCameOlder)
             : FieldCodec.BuildReport(path, state.RecvHighCounter, (ulong)state.RecvPackets, (ulong)state.RecvBytes,
@@ -2359,7 +2421,7 @@ internal sealed class LatestSession : IDisposable
             }
             if (item.Tag == FieldTags.Report)
             {
-                if (FieldCodec.TryParseReport(item.Value, out FieldReport report, cameAllowed: SupportsAlong))
+                if (FieldCodec.TryParseReport(item.Value, out FieldReport report, cameAllowed: SupportsAlong || SupportsCapProbed))
                 {
                     bool wasDead = _paths[report.Path].Dead;
                     _paths.NoteReportReceived(report, now);
@@ -2368,17 +2430,24 @@ internal sealed class LatestSession : IDisposable
                         List<AlongRepairItem> more = _alongSender.ObserveReport(report, now);
                         if (more.Count > 0) (alongRepairs ??= new List<AlongRepairItem>()).AddRange(more);
                     }
+                    if (SupportsCapProbed)
+                    {
+                        ProbedReportOutcome probed = _probedTracker.OnReport(report.Path, report, now);
+                        if (probed.CompletedRound && probed.AnyCame && probed.LongestCameWire > 0)
+                            ApplyProbedMaxWire(probed.LongestCameWire);
+                    }
                     var ack = new CongestionAck(report.Counter, report.Counter & PacketLayer.NumberMask, report.Packets,
                         report.Bytes, report.ReceivedAtMicros, report.HoldMicros);
                     if (_congestion != null)
                     {
                         if (wasDead) _congestion[report.Path].SkipOutage();
                         CongestionSample sample = _congestion[report.Path].OnAck(ack, now);
-                        if (sample.VanishedLength > 0) OnPathMtuVanished(now, path);
+                        if (sample.VanishedLength > 0) OnPathMtuVanished(now, report.Path, sample.VanishedLength);
                     }
-                    else if (_pathMtuLoss != null && _pathMtuLoss.OnAck(ack, report.Path, now) > 0)
+                    else if (_pathMtuLoss != null)
                     {
-                        OnPathMtuVanished(now, path);
+                        int vanished = _pathMtuLoss.OnAck(ack, report.Path, now);
+                        if (vanished > 0) OnPathMtuVanished(now, report.Path, vanished);
                     }
                     Counters.Inc(ref _counters.PathReportsReceived);
                 }
@@ -2423,7 +2492,7 @@ internal sealed class LatestSession : IDisposable
                 case PathMtuFields.ShapeTag:
                     if (PathMtuFields.TryParseShapeValue(item.Value, out PathMtuWindow peerWindow, out int peerMaxWire, out _))
                     {
-                        if (_pathMtuShaper.TryApply(peerWindow, peerMaxWire)) _pathMtuShapeApplied++;
+                        if (TryApplyShaper(peerWindow, peerMaxWire)) _pathMtuShapeApplied++;
                         else _pathMtuShapeRejected++;
                     }
                     else

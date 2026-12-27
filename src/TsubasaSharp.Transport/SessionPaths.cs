@@ -54,6 +54,8 @@ internal sealed class SessionPathState
     public bool HasRecvCounter;
     /// <summary>A SOURCE or REPAIR was authenticated on this path since the last report sent for it.</summary>
     public bool AlongCamePending;
+    /// <summary>A PROBE was authenticated on this path since the last report sent for it (CapProbed).</summary>
+    public bool ProbeCamePending;
     public int UnansweredProbes;
     public DateTime LastSendAt, LastReceiveAt, RecvHighAt, LastProbeAt, ProbeAt, LastReportAt;
     public DateTime RecvToldAt = DateTime.MinValue;
@@ -298,6 +300,7 @@ internal sealed class SessionPaths
         state.RecvToldPackets = state.RecvPackets;
         state.RecvToldBytes = state.RecvBytes;
         state.AlongCamePending = false;
+        state.ProbeCamePending = false;
     }
 
     public void NoteReportReceived(FieldReport report, DateTime now)

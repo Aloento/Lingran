@@ -35,6 +35,7 @@ internal static class FieldCodec
     public const byte FecFlagKeep = 0x04;
     public const byte FecFlagWide = 0x08;
     public const int ReportLength = 37;
+    /// <summary>Report with the two big-endian came bitmaps appended (128 packets), for CapAlong (bit 17) or CapProbed (bit 21).</summary>
     public const int ReportCameLength = 53;
 
     public static void Append(List<byte> buffer, byte tag, ReadOnlySpan<byte> value)
