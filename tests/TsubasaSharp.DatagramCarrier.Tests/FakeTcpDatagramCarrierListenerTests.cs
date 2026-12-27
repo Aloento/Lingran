@@ -360,4 +360,44 @@ public sealed class FakeTcpDatagramCarrierListenerTests
         Assert.True(listener.PumpCompletion.IsCompleted);
     }
 
+    [Fact]
+    public async Task DirectSinkWire_InlineCarrier_DeliversBufferedAndNewPayloadsOnTheCallingThread()
+    {
+        SinkListenerWire wire = new();
+        FakeTcpDatagramCarrierListener listener = FakeTcpDatagramCarrierListener.CreateForTest(wire);
+        wire.Push(RemoteA, new byte[] { 1 });
+        wire.Push(RemoteA, new byte[] { 2 });
+        FakeTcpDatagramCarrier carrier = await listener.AcceptAsync().AsTask().WaitAsync(Timeout);
+        List<byte[]> received = new();
+        int callbackThread = 0;
+        int subscribeThread = Environment.CurrentManagedThreadId;
+        carrier.DatagramReceived += payload =>
+        {
+            callbackThread = Environment.CurrentManagedThreadId;
+            received.Add(payload.ToArray());
+        };
+        Assert.Equal(subscribeThread, callbackThread);
+        Assert.Equal(2, received.Count);
+        Assert.Equal(new byte[] { 1 }, received[0]);
+        Assert.Equal(new byte[] { 2 }, received[1]);
+
+        int pushedOn = 0;
+        int deliveredOn = 0;
+        int countAfterPush = 0;
+        Thread pusher = new(() =>
+        {
+            pushedOn = Environment.CurrentManagedThreadId;
+            wire.Push(RemoteA, new byte[] { 3 });
+            countAfterPush = received.Count;
+            deliveredOn = callbackThread;
+        });
+        pusher.Start();
+        Assert.True(pusher.Join(Timeout));
+        Assert.Equal(pushedOn, deliveredOn);
+        Assert.Equal(3, countAfterPush);
+        Assert.Equal(new byte[] { 3 }, received[2]);
+        await carrier.DisposeAsync();
+        await listener.DisposeAsync();
+    }
+
 }

@@ -399,10 +399,11 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         return new ObjectDisposedException(nameof(FakeTcpDatagramCarrierListener), "the fake-TCP carrier listener is closed");
     }
 
-    private sealed class Flow : IFakeTcpCarrierWire
+    private sealed class Flow : IInlineFakeTcpCarrierWire
     {
         private readonly FakeTcpDatagramCarrierListener _owner;
         private readonly Queue<byte[]> _queue = new();
+        private FakeTcpDatagramCarrier? _inlineCarrier;
         private readonly SemaphoreSlim _available = new(0);
         private readonly int _capacity;
         private readonly object _gate = new();
@@ -432,15 +433,73 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
 
         public bool TryEnqueue(byte[] payload)
         {
+            FakeTcpDatagramCarrier? inline;
             lock (_gate)
             {
                 if (_closed) return false;
                 if (_queue.Count >= _capacity) return false;
                 _queue.Enqueue(payload);
+                inline = _inlineCarrier;
                 Monitor.PulseAll(_gate);
             }
             _available.Release();
+            inline?.OnInlineWireChanged();
             return true;
+        }
+
+        public void AttachInlineCarrier(FakeTcpDatagramCarrier carrier)
+        {
+            lock (_gate) _inlineCarrier = carrier;
+        }
+
+        public bool InlineEnded
+        {
+            get
+            {
+                lock (_gate) return _closed && _queue.Count == 0;
+            }
+        }
+
+        public bool InlineClosed
+        {
+            get
+            {
+                lock (_gate) return _closed;
+            }
+        }
+
+        public Exception? InlineCloseError
+        {
+            get
+            {
+                lock (_gate)
+                    return _abortError is null ? null : new IOException("the fake-TCP listener flow ended", _abortError);
+            }
+        }
+
+        public bool TryTakeInline(out byte[]? payload, out bool ended, out Exception? error)
+        {
+            lock (_gate)
+            {
+                if (_queue.Count > 0)
+                {
+                    payload = _queue.Dequeue();
+                    ended = false;
+                    error = null;
+                    return true;
+                }
+                if (_closed)
+                {
+                    payload = null;
+                    ended = true;
+                    error = _abortError is null ? null : new IOException("the fake-TCP listener flow ended", _abortError);
+                    return false;
+                }
+                payload = null;
+                ended = false;
+                error = null;
+                return false;
+            }
         }
 
         public bool TryPublish(ChannelWriter<Flow> writer)
@@ -465,7 +524,8 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
             }
             try
             {
-                carrier = new FakeTcpDatagramCarrier(this, _owner.FlowUsesCap312);
+                carrier = new FakeTcpDatagramCarrier(this, _owner.FlowUsesCap312, inlineDelivery: true);
+                carrier.OnInlineWireChanged();
                 return true;
             }
             catch (Exception ex)
@@ -556,6 +616,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         public void Close()
         {
             bool notify = false;
+            FakeTcpDatagramCarrier? inline;
             lock (_gate)
             {
                 if (!_closed)
@@ -564,24 +625,29 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
                     notify = true;
                     Monitor.PulseAll(_gate);
                 }
+                inline = _inlineCarrier;
             }
             if (notify)
             {
                 _available.Release();
                 _owner.FlowClosed(this);
+                inline?.OnInlineWireChanged();
             }
         }
 
         public void Abort(Exception? error)
         {
+            FakeTcpDatagramCarrier? inline;
             lock (_gate)
             {
                 if (_closed) return;
                 _closed = true;
                 _abortError = error;
+                inline = _inlineCarrier;
                 Monitor.PulseAll(_gate);
             }
             _available.Release();
+            inline?.OnInlineWireChanged();
         }
     }
 }

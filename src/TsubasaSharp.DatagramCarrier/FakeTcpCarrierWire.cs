@@ -24,6 +24,24 @@ internal interface IFakeTcpCarrierWire
         ReceiveAsync(cancellationToken).AsTask().GetAwaiter().GetResult();
 }
 
+/// <summary>Push-driven wire used by accepted listener flows. Datagrams stay in the flow queue until a subscriber is attached, so the carrier needs no receive thread of its own.</summary>
+internal interface IInlineFakeTcpCarrierWire : IFakeTcpCarrierWire
+{
+    /// <summary>Takes the next queued payload without waiting; reports a closed flow once its queue is empty.</summary>
+    bool TryTakeInline(out byte[]? payload, out bool ended, out Exception? error);
+
+    /// <summary>True once the flow is closed and no queued payload remains.</summary>
+    bool InlineEnded { get; }
+
+    /// <summary>True once the flow is closed, whether or not payloads are still queued.</summary>
+    bool InlineClosed { get; }
+
+    /// <summary>The terminal receive failure of a closed flow, matching what the blocking receive would throw.</summary>
+    Exception? InlineCloseError { get; }
+
+    void AttachInlineCarrier(FakeTcpDatagramCarrier carrier);
+}
+
 /// <summary>Adapts the established unreliable DatagramTcpConnection to the carrier wire boundary.</summary>
 internal sealed class DatagramTcpConnectionWire : IFakeTcpCarrierWire
 {

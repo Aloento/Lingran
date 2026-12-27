@@ -30,7 +30,10 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
     private readonly object _gate = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
-    private readonly Thread _pumpThread;
+    private readonly Thread? _pumpThread;
+    private readonly bool _inline;
+    private readonly IInlineFakeTcpCarrierWire? _inlineWire;
+    private readonly object _inlineGate = new();
     private readonly TaskCompletionSource _pumpDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly string _name;
     private Action<ReadOnlyMemory<byte>>? _datagramReceived;
@@ -42,8 +45,15 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
     private Exception? _terminalError;
     private bool _usesCap312;
     private int _pumpThreadId;
+    private int _deliveringThreadId;
+    private int _inlineFinished;
 
     internal FakeTcpDatagramCarrier(IFakeTcpCarrierWire wire, bool usesCap312 = false)
+        : this(wire, usesCap312, inlineDelivery: false)
+    {
+    }
+
+    internal FakeTcpDatagramCarrier(IFakeTcpCarrierWire wire, bool usesCap312, bool inlineDelivery)
     {
         ArgumentNullException.ThrowIfNull(wire);
         _wire = wire;
@@ -51,6 +61,14 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
         _usesCap312 = usesCap312;
         if (usesCap312)
             wire.SetUsesCap312(true);
+        if (inlineDelivery)
+        {
+            _inlineWire = wire as IInlineFakeTcpCarrierWire
+                ?? throw new ArgumentException("inline delivery requires a push-driven carrier wire", nameof(wire));
+            _inline = true;
+            _inlineWire.AttachInlineCarrier(this);
+            return;
+        }
         _pumpThread = new Thread(PumpLoop)
         {
             IsBackground = true,
@@ -111,6 +129,7 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
                 Monitor.PulseAll(_gate);
             }
             _subscriberReady.TrySetResult(true);
+            if (_inline) PumpInline();
         }
         remove
         {
@@ -438,6 +457,118 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
         }
         catch (Exception)
         {
+        }
+        if (_inline && Volatile.Read(ref _deliveringThreadId) != Environment.CurrentManagedThreadId)
+            lock (_inlineGate) FinishInline();
+    }
+
+    /// <summary>Called by a push-driven wire after it queued or closed; never blocks the caller on a subscriber.</summary>
+    internal void OnInlineWireChanged()
+    {
+        if (!_inline) return;
+        lock (_gate)
+        {
+            if (!_open) return;
+        }
+        PumpInline();
+    }
+
+    private void PumpInline()
+    {
+        int current = Environment.CurrentManagedThreadId;
+        lock (_inlineGate)
+        {
+            if (Volatile.Read(ref _deliveringThreadId) == current || Volatile.Read(ref _inlineFinished) != 0) return;
+            Volatile.Write(ref _deliveringThreadId, current);
+            Volatile.Write(ref _pumpThreadId, current);
+            try
+            {
+                DrainInline();
+                if (!IsOpen) FinishInline();
+            }
+            finally
+            {
+                Volatile.Write(ref _deliveringThreadId, 0);
+                Volatile.Write(ref _pumpThreadId, 0);
+            }
+        }
+    }
+
+    private void DrainInline()
+    {
+        while (true)
+        {
+            Action<ReadOnlyMemory<byte>>? handlers;
+            lock (_gate)
+            {
+                if (!_open) return;
+                handlers = _datagramReceived;
+            }
+            if (handlers is null)
+            {
+                // Early datagrams stay queued in the flow until a subscriber arrives. A failed flow
+                // completes immediately (like the blocking pump's closed-wire probe); a graceful close
+                // waits for a subscriber to consume queued payloads, or completes when the queue is empty.
+                if (_inlineWire!.InlineClosed)
+                {
+                    Exception? closeError = _inlineWire.InlineCloseError;
+                    if (closeError is not null)
+                    {
+                        RequestClose(closeError);
+                        return;
+                    }
+                    if (_inlineWire.InlineEnded)
+                    {
+                        RequestClose(null);
+                        return;
+                    }
+                }
+                return;
+            }
+            while (true)
+            {
+                lock (_gate)
+                {
+                    if (!_open) return;
+                    handlers = _datagramReceived;
+                }
+                if (handlers is null) return;
+                bool got = _inlineWire!.TryTakeInline(out byte[]? payload, out bool ended, out Exception? error);
+                if (got && payload is not null)
+                {
+                    try
+                    {
+                        handlers(payload.AsMemory());
+                    }
+                    catch (Exception ex)
+                    {
+                        if (IsOpen) RequestClose(ex);
+                    }
+                    continue;
+                }
+                if (ended)
+                {
+                    RequestClose(error);
+                    return;
+                }
+                return;
+            }
+        }
+    }
+
+    private void FinishInline()
+    {
+        if (Interlocked.Exchange(ref _inlineFinished, 1) != 0) return;
+        int previous = Volatile.Read(ref _pumpThreadId);
+        if (previous == 0) Volatile.Write(ref _pumpThreadId, Environment.CurrentManagedThreadId);
+        try
+        {
+            Finish();
+            _pumpDone.TrySetResult();
+        }
+        finally
+        {
+            if (previous == 0) Volatile.Write(ref _pumpThreadId, 0);
         }
     }
 
