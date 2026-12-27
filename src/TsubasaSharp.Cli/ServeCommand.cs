@@ -1,12 +1,14 @@
 using System.Net;
+using TsubasaSharp.Firewall;
 using TsubasaSharp.Telemetry;
 using TsubasaSharp.Telemetry.Management;
+using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Cli;
 
 internal sealed record ServeOptions(
     string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
-    bool CongestionControl = false);
+    bool CongestionControl = false, bool? Firewall = null);
 
 /// <summary>
 /// Runs the latest unified server from a strict v5 config over UDP, unreliable fake-TCP, or both. One
@@ -39,6 +41,31 @@ internal static class ServeCommand
         LatestLayer3Gateway? gateway = null;
         ManagementHost? controlHost = null;
         ServeObservability? observability = null;
+        NftFloodProtection? firewall = null;
+        Action<ServerSessionInfo>? firewallSessionChanged = null;
+        Action<uint, ulong, ulong>? firewallSessionEnded = null;
+        void DetachFirewallHandlers()
+        {
+            if (gateway is null) return;
+            if (firewallSessionChanged is not null) gateway.SessionChanged -= firewallSessionChanged;
+            if (firewallSessionEnded is not null) gateway.SessionEnded -= firewallSessionEnded;
+            firewallSessionChanged = null;
+            firewallSessionEnded = null;
+        }
+        async Task StopFirewallAsync()
+        {
+            NftFloodProtection? active = firewall;
+            firewall = null;
+            if (active is null) return;
+            try
+            {
+                await active.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                CliLog.Info("firewall", "cleanup failed: " + ex.GetType().Name);
+            }
+        }
         try
         {
             try
@@ -51,21 +78,58 @@ internal static class ServeCommand
                 throw ListenFailure(config, ex);
             }
 
+            bool firewallEnabled = options.Firewall ?? config.Firewall;
+            if (!firewallEnabled)
+            {
+                CliLog.Info("firewall", "disabled by configuration or --firewall off; no nftables table is managed");
+            }
+            else if (OperatingSystem.IsLinux())
+            {
+                try
+                {
+                    FloodProtectionResult firewallResult = NftFloodProtection.Start(config.ListenPort,
+                        new FloodProtectionOptions { Log = message => CliLog.Info("firewall", message) });
+                    firewall = firewallResult.Protection;
+                    CliLog.Info("firewall", firewallResult.IsActive ? firewallResult.Detail : "not active: " + firewallResult.Detail);
+                }
+                catch (Exception ex)
+                {
+                    firewall = null;
+                    CliLog.Info("firewall", "could not be started: " + ex.GetType().Name);
+                }
+            }
+            if (firewall is not null)
+            {
+                firewallSessionChanged = info => firewall?.UpdateSession(info.SessionId,
+                    info.IsEstablished ? info.RemoteEndPoint.Address : null);
+                firewallSessionEnded = (sessionId, _, _) => firewall?.UpdateSession(sessionId, null);
+                gateway.SessionChanged += firewallSessionChanged;
+                gateway.SessionEnded += firewallSessionEnded;
+            }
+
             try
             {
                 await gateway.StartAsync(linked.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (!linked.IsCancellationRequested)
             {
+                DetachFirewallHandlers();
                 await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
                 gateway = null;
                 throw ListenFailure(config, ex);
             }
+            if (firewall is not null)
+            {
+                foreach (ServerSessionInfo session in gateway.Sessions)
+                    if (session.IsEstablished) firewall.UpdateSession(session.SessionId, session.RemoteEndPoint.Address);
+            }
 
             if (linked.IsCancellationRequested)
             {
+                DetachFirewallHandlers();
                 await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
                 gateway = null;
+                await StopFirewallAsync().ConfigureAwait(false);
                 ServiceStateFile.WriteStopped(options.StateFile, config.ListenText);
                 return 0;
             }
@@ -148,6 +212,7 @@ internal static class ServeCommand
 
             try
             {
+                DetachFirewallHandlers();
                 await gateway.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -155,6 +220,7 @@ internal static class ServeCommand
                 runtimeFailure ??= ex;
             }
             gateway = null;
+            await StopFirewallAsync().ConfigureAwait(false);
 
             CliOperationException? stoppedWriteFailure = null;
             try
@@ -185,7 +251,12 @@ internal static class ServeCommand
         {
             linked.Cancel();
             await DisposeControlBestEffortAsync(controlHost, observability).ConfigureAwait(false);
-            if (gateway is not null) await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
+            if (gateway is not null)
+            {
+                DetachFirewallHandlers();
+                await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
+            }
+            await StopFirewallAsync().ConfigureAwait(false);
         }
     }
 
@@ -231,6 +302,7 @@ internal static class ServeCommand
         bool windowsService = false;
         string? controlAddress = null;
         bool? congestionControl = null;
+        bool? firewall = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -274,6 +346,16 @@ internal static class ServeCommand
                         _ => throw new CommandLineException($"--cc: expected on or off, got '{ccText}'"),
                     };
                     break;
+                case "--firewall":
+                    if (firewall is not null) throw new CommandLineException("--firewall may be specified only once");
+                    string firewallText = TakeValue().ToLowerInvariant();
+                    firewall = firewallText switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => throw new CommandLineException($"--firewall: expected on or off, got '{firewallText}'"),
+                    };
+                    break;
                 default:
                     throw new CommandLineException(option.StartsWith('-', StringComparison.Ordinal)
                         ? "unknown option for serve"
@@ -282,12 +364,12 @@ internal static class ServeCommand
         }
 
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
-        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress, congestionControl == true);
+        return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress, congestionControl == true, firewall);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
         writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
@@ -304,7 +386,7 @@ internal static class ServeCommand
         writer.WriteLine("");
         writer.WriteLine("The config is strict schema tsubasa-sharp.server.config version 5 and mode 'server'. Version 4 is accepted for compatibility and upgraded in memory. Unrecognized,");
         writer.WriteLine("duplicate, missing, or out-of-range fields are rejected without echoing config contents. Fields:");
-        writer.WriteLine("schema, version, mode, transport, streams, listen{host,port}, advertise{host,port}, name, password, peers,");
+        writer.WriteLine("schema, version, mode, transport, streams, firewall (optional, default true), listen{host,port}, advertise{host,port}, name, password, peers,");
         writer.WriteLine("fecGeneration, fecRepairs, harq, reorder, and gateway{allowedNetworks,clientNetworks,localAddresses,");
         writer.WriteLine("dnsUpstream,maxPacketBytes,maxSessions,maxDeclaredPrefixesPerClient,enableIpv6,clientToClient}.");
         writer.WriteLine("transport must be 'udp', 'faketcp', or 'auto'; streams is a required boolean. listen contains host, port and portEnd; portEnd is required in version 5 (a single-port version 4 config defaults it to port). Generate a matching strict v5");
@@ -326,6 +408,15 @@ internal static class ServeCommand
         writer.WriteLine("client session, using delivery-rate, RTT, queue-delay and loss reports with bounded queues.");
         writer.WriteLine("It is off by default and should be enabled on clients too. This invocation override updates the");
         writer.WriteLine("transport started by serve; it is not a field in the strict v5 config and requires a restart.");
+        writer.WriteLine("--firewall on|off overrides the config's optional firewall boolean (default true) for this invocation.");
+        writer.WriteLine("On Linux, serve manages only its own nftables table 'inet tsubasa_<listenPort>' through nft and");
+        writer.WriteLine("needs CAP_NET_ADMIN (root or the packaged service unit). New TCP/UDP traffic to the listen port is");
+        writer.WriteLine("limited to 1000 packets/s with a 2000-packet burst per source address (IPv6 /64), and 10000 packets/s");
+        writer.WriteLine("with a 10000-packet burst for all unauthenticated traffic together. Established conntrack flows and");
+        writer.WriteLine("authenticated session remotes are exempt. The table is recreated about one second after a host firewall");
+        writer.WriteLine("reload removes it and deleted on shutdown; other tables and host rules are never changed. A missing nft");
+        writer.WriteLine("or CAP_NET_ADMIN, or an nft error or a foreign same-named table, is logged and skipped without stopping");
+        writer.WriteLine("the server. Non-Linux hosts make no firewall changes.");
         writer.WriteLine("");
         writer.WriteLine("The console command needs no administrator privileges. --windows-service runs the same gateway under");
         writer.WriteLine("the Windows Service Control Manager and must be launched by the SCM (installed by the server installer).");

@@ -20,13 +20,14 @@
 
 ## 服务端配置
 
-`serve` 只接受严格 JSON，schema 为 `tsubasa-sharp.server.config`、`version` 为 **4**、`mode` 为 `server`。对象不允许未知或重复成员，所有字段都必须出现（`password` 可为 `null`）；未知、缺失、重复或超范围都会使启动失败，错误不回显配置内容。顶层字段：
+`serve` 只接受严格 JSON，schema 为 `tsubasa-sharp.server.config`、`version` 为 **4**、`mode` 为 `server`。对象不允许未知或重复成员，除可选的 `firewall` 外所有字段都必须出现（`password` 可为 `null`）；未知、缺失、重复、类型错误或超范围都会使启动失败，错误不回显配置内容。顶层字段：
 
 | 字段 | 类型与规则 |
 | --- | --- |
 | `schema`、`version`、`mode` | 必须分别为 `"tsubasa-sharp.server.config"`、`4`、`"server"`。 |
 | `transport` | `udp`、`faketcp` 或 `auto`。`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。 |
 | `streams` | 必填布尔值。`true` 时同一监听器还提供上游可靠 TCP 流与 `udp:` 数据报流；`false` 只提供 raw-IP 网关。 |
+| `firewall` | 可选布尔值，缺省或省略时为 `true`，非布尔值被拒绝。Linux 下 `serve` 在具备有效 `CAP_NET_ADMIN` 且能找到 `nft` 时，为监听的 TCP/UDP 端口安装并清理自己带标记的 nftables 反洪水表；`false` 或 `serve --firewall off` 禁用。缺少能力、缺少 `nft` 或安装失败只记录日志并继续无保护运行；非 Linux 不做更改。`setup server --firewall on\|off` 写入此字段。详见[服务端](server.md#linux-nftables-反洪水保护)。 |
 | `listen` | `{ "host": ..., "port": ... }`；host 必须是 IP 字面量、`*`（双栈）或 `localhost`，端口 1–65535。 |
 | `advertise` | `{ "host": ..., "port": ... }`；写入分享信息的对外端点。`setup server --host` 设置 host。 |
 | `name` | 配置/档案名称。`setup server` 默认为 `latest-v1`。 |
@@ -50,7 +51,7 @@
 | `enableIpv6` | 默认 `true`；为 `false` 时网关拒绝 IPv6 目的地/前缀。 |
 | `clientToClient` | 默认 `false`；为 `true` 才转发客户端之间的数据包。 |
 
-建议用 `setup server` 生成配置再按上表修改：v4 的 `streams` 是必填项，`fecRepairs` 多为正数（默认 2）且 HARQ/重排默认开启。服务端配置只接受上表字段。外层混淆、Look 与明文由 `serve` 按凭据自动识别，不存在服务端开关。重新加载（`POST /v1/reload`）只对共享/命名口令变更立即生效；其余字段需重启，完整说明见[服务端](server.md#控制-api-与状态)。
+建议用 `setup server` 生成配置再按上表修改：v4 的 `streams` 是必填项，`firewall` 可省略（默认 `true`），`fecRepairs` 多为正数（默认 2）且 HARQ/重排默认开启。服务端配置只接受上表字段。外层混淆、Look 与明文由 `serve` 按凭据自动识别，不存在服务端开关。重新加载（`POST /v1/reload`）只对共享/命名口令变更立即生效；其余字段需重启，完整说明见[服务端](server.md#控制-api-与状态)。
 
 ## 分享 URI
 

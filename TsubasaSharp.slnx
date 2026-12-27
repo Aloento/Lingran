@@ -7,6 +7,8 @@
   <Project Path="src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj" />
   <Project Path="src/TsubasaSharp.Protocol/TsubasaSharp.Protocol.csproj" />
   <Project Path="src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj" />
+  <Project Path="src/TsubasaSharp.Firewall/TsubasaSharp.Firewall.csproj" />
+  <Project Path="tests/TsubasaSharp.Firewall.Tests/TsubasaSharp.Firewall.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Protocol.Tests/TsubasaSharp.Protocol.Tests.csproj" />
   <Project Path="src/TsubasaSharp.UdpIoBench/TsubasaSharp.UdpIoBench.csproj" />
   <Project Path="src/TsubasaSharp.Streams/TsubasaSharp.Streams.csproj" />

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/server.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令。
+Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由或 DNS，也不执行任意本机命令；Linux 下 `serve` 默认仅管理自己的 nftables 反洪水表（见下文）。
 
 ## 运行方式
 
@@ -19,17 +19,18 @@ Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、
 
 ```text
 tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME]
-    [--transport udp|faketcp|auto] [--streams on|off]
+    [--transport udp|faketcp|auto] [--streams on|off] [--firewall on|off]
     [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH]
     [--force] [--json]
 ```
 
 - `--host` 是写入分享 URI 的对外主机名或地址。省略时选择可用的非回环 IPv4；只得到回环地址时仍使用 `127.0.0.1` 并警告。`--listen` 接受 IP 字面量、`*`（默认，双栈）或 `localhost`；`--port` 必填。
-- 默认值：名称 `latest-v1`、`transport=udp`、`streams on`、FEC 生成数/修复数 `16/2`、`harq=true`、`reorder=true`、没有外层混淆（由 `serve` 自动识别）。网关默认监听/转发 IPv4 与 IPv6 TCP/UDP、终止 DNS、应答本地 ICMP echo，`maxSessions=64`、`maxDeclaredPrefixesPerClient=8`、`clientToClient=false`、`enableIpv6=true`。
+- 默认值：名称 `latest-v1`、`transport=udp`、`streams on`、`firewall on`、FEC 生成数/修复数 `16/2`、`harq=true`、`reorder=true`、没有外层混淆（由 `serve` 自动识别）。网关默认监听/转发 IPv4 与 IPv6 TCP/UDP、终止 DNS、应答本地 ICMP echo，`maxSessions=64`、`maxDeclaredPrefixesPerClient=8`、`clientToClient=false`、`enableIpv6=true`。
 - 每个共享配置生成一个随机口令。`--peer NAME:CIDR[,CIDR...]` 可重复，生成**命名对端**：每个对端有独立随机口令，且只允许声明的客户端地址前缀。名字必须是 1–64 个 ASCII 字母、数字、`_` 或 `-`，且唯一；前缀必须是对端的 `/32` 或 `/128` 主机地址，位于 `gateway.clientNetworks` 内且互不重叠。使用命名对端时不会写共享口令，每个对端各得一份 URI/二维码。
 - 文本模式打印含明文口令的分享 URI 与终端二维码。`--uri-file PATH` 只把秘密 URI 写入仅属主可读的文件（并抑制终端 URI/二维码）；`--qr-png PATH` 写秘密 PNG；多个命名对端时这两个路径都必须包含 `{name}` 占位符。配置文件、URI 文件与二维码文件不能是同一个路径。URI 超过 2331 个 UTF-8 字节会在写入前失败。
 - `--json` 永不包含秘密：`shareUri=null`、`containsSecret=false`、`configContainsSecret=true`、`terminalQr=false`，每个 peer 只有名称、允许前缀与文件路径等非秘密字段（`shareUri=null`、`uriFile`、`qrPng`、`qrPngContainsSecret`）。它适合自动化；要取得 URI 请用文本模式或 `--uri-file`。
 - `--force` 才会覆盖已存在的配置/输出文件。写入是原子且仅属主可读的（在平台支持时）。`setup server` 不安装也不启动服务，不修改防火墙。
+- `--firewall on|off` 写入可选的 `firewall` 布尔值，默认 `on`（`true`）：Linux `serve` 为监听端口安装并清理自己的带标记 nftables 反洪水表。`off` 记录 `false`，`serve` 不做任何防火墙更改。`setup server` 本身始终不修改防火墙。
 
 ### 服务端没有预设
 
@@ -38,12 +39,12 @@ v0.5.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-7
 ## 启动与配置文件
 
 ```text
-tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off]
+tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off]
 ```
 
 `serve` 读取严格校验的 `tsubasa-sharp.server.config` **version 4**，`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
 
-- `transport`：`udp`、`faketcp` 或 `auto`；`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。`streams`（必填布尔）：是否在 Layer 3 网关之外提供上游流中继。
+- `transport`：`udp`、`faketcp` 或 `auto`；`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。`streams`（必填布尔）：是否在 Layer 3 网关之外提供上游流中继。`firewall`（可选布尔，默认 `true`）：Linux 下是否为监听端口安装并清理自己的 nftables 反洪水表。
 - `listen`、`advertise`、`name`、`password`（共享口令，可为 null）、`peers`（每项 `name`、`password`、`allowedClientPrefixes`）。
 - `fecGeneration`（1..256）、`fecRepairs`（≤64）、`harq`（要求正修复数）、`reorder`。这些是 Transport 外层设置。
 - `gateway`：`allowedNetworks`（允许的目的网段）、`clientNetworks`（客户端可声明源地址的范围）、`localAddresses`（网关应答 ICMP echo 的地址）、`dnsUpstream`（1..8 个单播解析器）、`maxPacketBytes`、`maxSessions`（0 不限）、`maxDeclaredPrefixesPerClient`（1..8）、`enableIpv6`、`clientToClient`。
@@ -65,6 +66,12 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 ### 实验性拥塞控制
 
 `--cc on|off` 是实验性的上游风格每会话/每路径拥塞控制与整形器，**默认关闭**。它不在 v4 配置文件中，只作为启动参数，修改后需要重启；要与客户端同时开启。不要把它视为已经通过 v1.0 性能门槛的功能。
+
+### Linux nftables 反洪水保护
+
+Linux 下，`serve` 在运行期间安装一个 nftables 表 `inet tsubasa_<listenPort>`（例如 `tsubasa_443`）。它需要有效的 `CAP_NET_ADMIN` 以及 `PATH` 上的 `nft`；打包的 systemd 单元提供该能力。缺少 `nft`/能力或 nft 拒绝安装时，`serve` 将原因写入 `serve.log` 并继续无此保护地运行。可选配置布尔值 `firewall` 省略时为 `true`；`firewall: false` 禁用管理，`serve --firewall on|off` 对本次运行覆盖配置。非 Linux 不做更改；`setup server` 本身始终不修改防火墙。
+
+带标记的表只有一个 input 基础链，优先级 `-10`、策略 accept，且仅匹配发往监听端口的 TCP/UDP 流量；它不会 flush 或修改其他表或规则。默认限制针对新流：单个源地址（IPv6 为 `/64`）可为 1000 包/秒、突发 2000 包；所有新流合计为 10000 包/秒、突发 10000 包，超出即丢弃。已建立/关联的 conntrack 报文以及已认证会话的主远端地址被豁免。信任条目 1 小时后过期，只要有活动会话使用该地址就会刷新；此豁免为尽力而为，不跟随客户端漫游，也不覆盖其他端口。主机防火墙重载移除该表后约 1 秒内重建；正常关闭时删除。同名但缺少 `tsubasa-sharp-flood-v1` 归属注释的表视为外部的，不会改动。该反洪水表不是通用主机防火墙；在主机防火墙中放行服务端口仍由运维负责。
 
 ## 控制 API 与状态
 
@@ -91,5 +98,5 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 - FEC/HARQ/重排属于 Transport 外层，随配置或客户端档案设置；`harq=true` 要求 `fecRepairs>0`，修复数大于 64 会被拒绝。
 - fake-TCP 依赖平台原始套接字/WinDivert 能力；不支持的绑定会失败（`E_SERVE_LISTEN_FAILED`）。它不会回退为 UDP 监听。
-- 服务端不提供防火墙、TUN、DNS 服务器配置、系统服务安装自动化之外的系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；Layer 3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
+- 除上文 Linux 自有 nftables 反洪水表外，服务端不提供通用防火墙、TUN、DNS 服务器配置或系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；Layer 3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
 - **v0.5.0 是预览版**：v1.0.0 的硬性实测性能门槛未通过（自动载体/fake-TCP CPU 约 1.3 倍、auto 交付率约 94 对 96、干净链路吞吐与尾延迟仍有差距）。Windows 服务生命周期等平台路径没有全部在实体硬件上验证；请先阅读[运维与故障排查](operations.md)与[协议](protocol.md)。

@@ -2,11 +2,11 @@
 
 **English** | [简体中文](../zh-CN/configuration.md) · [Project README](../../README.md)
 
-v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit, so there are no hidden compatibility defaults beyond those documented here.
+v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit except the documented optional `firewall` boolean (default `true` when absent), so there are no other hidden compatibility defaults.
 
 ## Server configuration v4
 
-`serve --config PATH` accepts one UTF-8 JSON object of at most 64 KiB, nesting depth 16, without comments or trailing commas. Required top-level fields are `schema`, `version`, `mode`, `transport`, `streams`, `listen`, `advertise`, `name`, `password`, `peers`, `fecGeneration`, `fecRepairs`, `harq`, `reorder` and `gateway`. The credentials below are intentionally omitted to keep this page secret-free; the shape is **not runnable until a password or peers are populated**.
+`serve --config PATH` accepts one UTF-8 JSON object of at most 64 KiB, nesting depth 16, without comments or trailing commas. Required top-level fields are `schema`, `version`, `mode`, `transport`, `streams`, `listen`, `advertise`, `name`, `password`, `peers`, `fecGeneration`, `fecRepairs`, `harq`, `reorder` and `gateway`; the optional `firewall` boolean defaults to `true` when omitted. The credentials below are intentionally omitted to keep this page secret-free; the shape is **not runnable until a password or peers are populated**.
 
 ```json
 {
@@ -15,6 +15,7 @@ v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Mi
   "mode": "server",
   "transport": "udp",
   "streams": true,
+  "firewall": true,
   "listen": { "host": "0.0.0.0", "port": 443 },
   "advertise": { "host": "vpn.example.com", "port": 443 },
   "name": "latest-v1",
@@ -47,6 +48,7 @@ v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Mi
 | `mode` | Exactly `server` (strict v4 unified mode). |
 | `transport` | `udp` (default from setup), `faketcp`, or `auto`. `auto` attaches fake-TCP where available while always keeping UDP. |
 | `streams` | Boolean. `true` offers CapStream/CapDatagram/Cap310 stream relay on the same session admission; `false` leaves only the raw-IP gateway. |
+| `firewall` | Optional boolean, default `true` when absent; non-boolean values are rejected. On Linux, `serve` installs and removes its own marked nftables anti-flood table for the listen port when effective `CAP_NET_ADMIN` and `nft` are available; `false` (or `serve --firewall off`) disables this. Missing capability or nft is logged and skipped. Non-Linux hosts are unaffected. `setup server --firewall on|off` writes this field. See [Server](server.md#linux-nftables-anti-flood-protection). |
 | `listen` | `{ "host": IP-literal, "port": 1..65535 }`. Wildcards bind both address families. A hostname is rejected here; resolve it before configuring. |
 | `advertise` | `{ "host": share-host, "port": port }` used by setup and share metadata. The advertise host must be a valid share host. |
 | `name` | Share/profile name. |
@@ -73,11 +75,11 @@ At least one credential must be usable: a non-empty shared `password`, or a non-
 | `enableIpv6` | Boolean. When false, IPv6 packets are refused; setup writes true. |
 | `clientToClient` | Boolean. Allows transport-level traffic between admitted clients; setup writes false. |
 
-The gateway validates source ownership, uniqueness of live addresses, destination allowlists, TTL, packet size and return paths. It terminates TCP and UDP NAT in user space, forwards TCP/UDP flows and answers only gateway-local ICMP echo. It does not act as a general ICMP relay and does not install firewall rules.
+The gateway validates source ownership, uniqueness of live addresses, destination allowlists, TTL, packet size and return paths. It terminates TCP and UDP NAT in user space, forwards TCP/UDP flows and answers only gateway-local ICMP echo. It does not act as a general ICMP relay and does not install firewall rules; the separate, opt-out Linux anti-flood table managed by `serve` is described in [Server](server.md#linux-nftables-anti-flood-protection).
 
 ### Generated server defaults
 
-`setup server` produces the shape above plus one generated credential mode. Its defaults: name `latest-v1`, transport `udp`, streams `on`, FEC generation 16, FEC repairs 2, HARQ on, reorder on; no obfuscation opt-in is required because the server auto-detects it. `--peer` switches to the named keyring; `--streams off` disables the stream service; `--transport auto` adds fake-TCP opportunistically. A server always requires hybrid PQ.
+`setup server` produces the shape above plus one generated credential mode. Its defaults: name `latest-v1`, transport `udp`, streams `on`, firewall on, FEC generation 16, FEC repairs 2, HARQ on, reorder on; no obfuscation opt-in is required because the server auto-detects it. `--peer` switches to the named keyring; `--streams off` disables the stream service; `--firewall off` records `firewall: false`; `--transport auto` adds fake-TCP opportunistically. A server always requires hybrid PQ.
 
 ## Client profile v1
 

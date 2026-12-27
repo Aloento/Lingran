@@ -37,7 +37,7 @@ v0.5.0 协议栈按钉住的最新 v2 世代独立实现，本次发布未内嵌
 - **系统代理。** 只影响遵守系统代理设置的应用。启用会记录恢复账本；正常停止或使用 `system-proxy recover` / `doctor --recovery` 恢复尚未完成的状态。它不是透明捕获或万能断网开关。
 - **TUN。** 创建适配器并安装路由/DNS 需要提权：桌面为管理员/root，CLI 需 root 或相应能力与工具。IPv6 自动模式先探测网关本地地址；失败时回滚 IPv6 并安装泄漏拦截路由，IPv4 继续。这不是通用 kill switch；停止/恢复失败时流量可能中断或仍走其他接口，请检查恢复结果。
 - **fake-TCP。** Linux 需要原始套接字能力（CAP_NET_RAW/CAP_NET_ADMIN 或 root）与限定范围的 RST 抑制；Windows x64 需要管理员权限与 WinDivert。Windows 服务端安装器让服务以 LocalSystem 运行。这些都是高权限，只运行可信发布二进制，并核对校验和/签名。
-- **Linux 服务加固。** 打包的 systemd 单元只保留很小的能力集，并启用 `NoNewPrivileges=yes`、`ProtectSystem=strict` 与私有运行时目录；只有单独以 root 运行的 rollout CLI 修改发布符号链接与账本。不会自动添加防火墙规则。
+- **Linux 服务加固。** 打包的 systemd 单元只保留很小的能力集（含 `CAP_NET_ADMIN`），并启用 `NoNewPrivileges=yes`、`ProtectSystem=strict` 与私有运行时目录；只有单独以 root 运行的 rollout CLI 修改发布符号链接与账本。安装器与 `setup server` 不修改防火墙规则。Linux 下 `serve` 本身默认仅管理监听端口的自有带标记 nftables 反洪水表（`inet tsubasa_<listenPort>`）：需要 `nft` 与相应能力，不可用时会记录日志并继续无此保护运行，不改动外部表，正常关闭时删除自己的表。可用 `firewall: false` 或 `--firewall on|off` 禁用；它不是通用主机防火墙。
 
 ## 隐私与数据流
 

@@ -9,6 +9,8 @@
       "tests/TsubasaSharp.Transport.Tests/TsubasaSharp.Transport.Tests.csproj",
       "src/TsubasaSharp.Protocol/TsubasaSharp.Protocol.csproj",
       "src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj",
+      "src/TsubasaSharp.Firewall/TsubasaSharp.Firewall.csproj",
+      "tests/TsubasaSharp.Firewall.Tests/TsubasaSharp.Firewall.Tests.csproj",
       "tests/TsubasaSharp.Protocol.Tests/TsubasaSharp.Protocol.Tests.csproj",
       "src/TsubasaSharp.UdpIoBench/TsubasaSharp.UdpIoBench.csproj",
       "src/TsubasaSharp.Streams/TsubasaSharp.Streams.csproj",

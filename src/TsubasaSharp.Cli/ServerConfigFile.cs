@@ -32,6 +32,8 @@ internal sealed record ServerConfigFile
     public required string TransportText { get; init; }
     /// <summary>Whether the same transport also serves upstream reliable streams and stream datagrams.</summary>
     public required bool Streams { get; init; }
+    /// <summary>Whether serve installs its own Linux nftables anti-flood table for the listen port (default true).</summary>
+    public bool Firewall { get; init; } = true;
     public required string AdvertiseHost { get; init; }
     public required int AdvertisePort { get; init; }
     public required IPAddress ListenAddress { get; init; }
@@ -66,12 +68,14 @@ internal sealed record ServerConfigFile
         IReadOnlyList<ServerPeerConfigFile>? peers = null,
         string transport = DefaultTransportText,
         bool streams = true,
-        int? listenPortEnd = null)
+        int? listenPortEnd = null,
+        bool firewall = true)
     {
         var config = new ServerConfigFile
         {
             TransportText = transport,
             Streams = streams,
+            Firewall = firewall,
             Name = name,
             Password = password,
             AdvertiseHost = advertiseHost,
@@ -277,6 +281,7 @@ internal sealed record ServerConfigFile
             writer.WriteString("mode", ServerMode);
             writer.WriteString("transport", TransportText);
             writer.WriteBoolean("streams", Streams);
+            writer.WriteBoolean("firewall", Firewall);
             writer.WritePropertyName("listen");
             writer.WriteStartObject();
             writer.WriteString("host", ListenAddress.ToString());
@@ -355,7 +360,8 @@ internal sealed record ServerConfigFile
             "schema", "version", "mode", "transport", "streams", "listen", "advertise", "name", "password", "peers",
             "fecGeneration", "fecRepairs", "harq", "reorder", "gateway",
         ];
-        Dictionary<string, JsonElement> values = ReadObject(root, properties, "server config");
+        string[] optionalProperties = ["firewall"];
+        Dictionary<string, JsonElement> values = ReadObject(root, properties, "server config", optionalProperties);
         if (RequireString(values, "schema", "schema") != Schema)
             throw Invalid("server config schema must be '" + Schema + "'.");
         int version = RequireInt(values, "version", "version");
@@ -367,6 +373,9 @@ internal sealed record ServerConfigFile
         if (transport is not ("udp" or "faketcp" or "auto"))
             throw Invalid("server config transport must be 'udp', 'faketcp', or 'auto'.");
         bool streams = RequireBool(values, "streams", "streams");
+        bool firewall = true;
+        if (values.TryGetValue("firewall", out JsonElement firewallValue))
+            firewall = RequireBool(firewallValue, "firewall");
 
         string[] endpointProperties = version == 5 ? ["host", "port", "portEnd"] : ["host", "port"];
         Dictionary<string, JsonElement> listenValues = ReadObject(values["listen"], endpointProperties, "listen");
@@ -398,7 +407,7 @@ internal sealed record ServerConfigFile
         bool reorder = RequireBool(values, "reorder", "reorder");
         ServerGatewayConfigFile gateway = ParseGateway(values["gateway"]);
         return Create(name, password, advertiseHost, advertisePort, new IPEndPoint(listenAddress, listenPort),
-            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams, listenPortEnd);
+            gateway, fecGeneration, fecRepairs, harq, reorder, peers, transport, streams, listenPortEnd, firewall);
     }
 
     private static ServerPeerConfigFile[] ParsePeers(JsonElement element)
@@ -451,13 +460,14 @@ internal sealed record ServerConfigFile
         throw Invalid("listen.host must be an IP literal, '*' or 'localhost'.");
     }
 
-    private static Dictionary<string, JsonElement> ReadObject(JsonElement element, string[] properties, string scope)
+    private static Dictionary<string, JsonElement> ReadObject(JsonElement element, string[] properties, string scope, string[]? optional = null)
     {
         if (element.ValueKind != JsonValueKind.Object) throw Invalid($"{scope} must be a JSON object.");
         var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
         {
-            if (!properties.Contains(property.Name, StringComparer.Ordinal))
+            if (!properties.Contains(property.Name, StringComparer.Ordinal)
+                && (optional is null || !optional.Contains(property.Name, StringComparer.Ordinal)))
                 throw Invalid($"{scope} contains an unknown property.");
             if (!values.TryAdd(property.Name, property.Value))
                 throw Invalid($"{scope} contains a duplicate property.");
@@ -486,8 +496,10 @@ internal sealed record ServerConfigFile
     }
 
     private static bool RequireBool(Dictionary<string, JsonElement> values, string key, string field)
+        => RequireBool(values[key], field);
+
+    private static bool RequireBool(JsonElement value, string field)
     {
-        JsonElement value = values[key];
         if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Invalid($"{field} must be a boolean.");
         return value.GetBoolean();
     }

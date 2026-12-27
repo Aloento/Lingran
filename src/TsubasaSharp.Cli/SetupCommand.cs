@@ -19,7 +19,8 @@ internal sealed record SetupServerOptions(
     bool Json,
     IReadOnlyList<SetupPeerOption>? Peers = null,
     string Transport = "udp",
-    bool Streams = true);
+    bool Streams = true,
+    bool Firewall = true);
 
 /// <summary>A repeatable setup peer request; password and URI are generated per peer.</summary>
 internal sealed record SetupPeerOption(string Name, string[] AllowedClientPrefixes);
@@ -75,14 +76,14 @@ internal static class SetupCommand
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, null, advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    peers: configuredPeers, transport: options.Transport, streams: options.Streams, listenPortEnd: listenPortEnd);
+                    peers: configuredPeers, transport: options.Transport, streams: options.Streams, listenPortEnd: listenPortEnd, firewall: options.Firewall);
             }
             else
             {
                 config = ServerConfigFile.Create(
                     options.Name ?? DefaultName, SharePassword.Generate(32), advertisedHost, options.Port, listen,
                     fecGeneration: DefaultFecGeneration, fecRepairs: DefaultFecRepairs, harq: true, reorder: true,
-                    transport: options.Transport, streams: options.Streams, listenPortEnd: listenPortEnd);
+                    transport: options.Transport, streams: options.Streams, listenPortEnd: listenPortEnd, firewall: options.Firewall);
             }
         }
         catch (CliOperationException ex) when (ex.Code == "E_SERVER_CONFIG_INVALID")
@@ -180,7 +181,7 @@ internal static class SetupCommand
                 : "WARNING: This server configuration contains a secret connection password" +
                   (qrPngContainsSecret ? " and the QR PNG contains that secret" : string.Empty) + ". Keep secret files private; do not log or share them.")
                 + hostLoopbackPart + listenLoopbackPart + endpointHint + qrPngPart
-                + " The latest transport uses its configured authenticated datagram carrier with an Argon2id-derived PSK, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. No firewall rules were changed.";
+                + " The latest transport uses its configured authenticated datagram carrier with an Argon2id-derived PSK, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. Setup changed no firewall rules.";
         }
         else
         {
@@ -190,7 +191,7 @@ internal static class SetupCommand
                   (qrPngContainsSecret ? " and QR PNG files contain those secrets" : string.Empty) + ". Keep secret files private; do not log or share them."
                 : "WARNING: The printed peer share URIs and terminal QR codes contain secret connection passwords. Share each with its named peer only over a private channel; never post, screenshot, or log them.")
                 + hostLoopbackPart + listenLoopbackPart + endpointHint + qrPngPart
-                + " The latest transport uses its configured authenticated datagram carrier with Argon2id-derived PSKs, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. No firewall rules were changed.";
+                + " The latest transport uses its configured authenticated datagram carrier with Argon2id-derived PSKs, FEC/HARQ/reorder enabled, and always negotiates hybrid post-quantum key exchange. Setup changed no firewall rules.";
         }
 
         var steps = new List<string>
@@ -201,7 +202,10 @@ internal static class SetupCommand
             steps.Add("For remote clients, re-run setup with --host <reachable-IPv4-or-IPv6-address-or-DNS-name> (use --force when replacing existing files); the current share URI is loopback-only.");
         if (listenLoopback)
             steps.Add($"For remote clients, use --listen *:{options.Port.ToString(CultureInfo.InvariantCulture)} or omit --listen; the current listener is loopback-only.");
-        steps.Add($"If remote clients should connect, allow UDP port {options.Port.ToString(CultureInfo.InvariantCulture)} in the host firewall and any NAT/router. No firewall rules were changed.");
+        steps.Add($"If remote clients should connect, allow UDP port {options.Port.ToString(CultureInfo.InvariantCulture)} in the host firewall and any NAT/router.");
+        steps.Add(config.Firewall
+            ? "Setup changes no firewall rules. On Linux, serve installs and removes its own nftables anti-flood table for this port unless firewall=false (or serve --firewall off)."
+            : "firewall=false is recorded in this config: setup changes no firewall rules and serve will not install its Linux nftables anti-flood table for this port.");
         if (options.Json)
             steps.Add(peerMode
                 ? "JSON output never includes share URIs, passwords, or QR payloads. Use --uri-file PATH with {name} and/or --qr-png PATH with {name} to write private per-peer artifacts for automation."
@@ -312,6 +316,7 @@ internal static class SetupCommand
                 writer.WriteString("listen", config.ListenText);
                 writer.WriteString("transport", config.TransportText);
                 writer.WriteBoolean("streams", config.Streams);
+                writer.WriteBoolean("firewall", config.Firewall);
                 writer.WriteNumber("fecGeneration", config.FecGeneration);
                 writer.WriteNumber("fecRepairs", config.FecRepairs);
                 writer.WriteBoolean("harq", config.Harq);
@@ -373,6 +378,7 @@ internal static class SetupCommand
                 stdout.WriteLine("listen: " + config.ListenText);
                 stdout.WriteLine("transport: " + config.TransportText);
                 stdout.WriteLine("streams: " + (config.Streams ? "true" : "false"));
+                stdout.WriteLine("firewall: " + (config.Firewall ? "true" : "false"));
                 stdout.WriteLine("fecGeneration: " + config.FecGeneration.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("fecRepairs: " + config.FecRepairs.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("harq: " + (config.Harq ? "true" : "false"));
@@ -411,6 +417,7 @@ internal static class SetupCommand
                 stdout.WriteLine("listen: " + config.ListenText);
                 stdout.WriteLine("transport: " + config.TransportText);
                 stdout.WriteLine("streams: " + (config.Streams ? "true" : "false"));
+                stdout.WriteLine("firewall: " + (config.Firewall ? "true" : "false"));
                 stdout.WriteLine("fecGeneration: " + config.FecGeneration.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("fecRepairs: " + config.FecRepairs.ToString(CultureInfo.InvariantCulture));
                 stdout.WriteLine("harq: " + (config.Harq ? "true" : "false"));
@@ -470,6 +477,7 @@ internal static class SetupCommand
         bool json = false;
         string transport = ServerConfigFile.DefaultTransportText;
         bool streams = true;
+        bool firewall = true;
         var peers = new List<SetupPeerOption>();
         var peerNames = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 1; i < args.Length; i++)
@@ -557,6 +565,15 @@ internal static class SetupCommand
                         _ => throw new CommandLineException("--streams must be on or off"),
                     };
                     break;
+                case "--firewall":
+                    string firewallText = TakeValue();
+                    firewall = firewallText switch
+                    {
+                        "on" => true,
+                        "off" => false,
+                        _ => throw new CommandLineException("--firewall must be on or off"),
+                    };
+                    break;
                 case "--force":
                     if (inline is not null) throw new CommandLineException("--force takes no value");
                     force = true;
@@ -575,13 +592,13 @@ internal static class SetupCommand
         if (port is null) throw new CommandLineException("missing required option --port PORT");
         return new SetupServerOptions(Port: port.Value, Host: host, Listen: listen, Name: name, ConfigPath: configPath,
             UriFile: uriFile, QrPng: qrPng, Force: force, Json: json, Peers: peers.Count == 0 ? null : peers.ToArray(),
-            Transport: transport, Streams: streams);
+            Transport: transport, Streams: streams, Firewall: firewall);
     }
 
     public static void WriteHelp(TextWriter writer)
     {
         writer.WriteLine("Usage: tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME]");
-        writer.WriteLine("                                    [--transport udp|faketcp|auto] [--streams on|off]");
+        writer.WriteLine("                                    [--transport udp|faketcp|auto] [--streams on|off] [--firewall on|off]");
         writer.WriteLine("                                    [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
         writer.WriteLine("                                    [--peer NAME:CIDR[,CIDR...]]...");
         writer.WriteLine("");
@@ -596,6 +613,8 @@ internal static class SetupCommand
         writer.WriteLine("this carrier policy and current settings. No legacy transport, post-quantum policy, obfuscation, or look-site switches exist.");
         writer.WriteLine("--streams on (default) serves upstream reliable streams and stream datagrams alongside the raw-IP gateway on");
         writer.WriteLine("that same listener and credentials. --streams off generates a raw-IP gateway-only server config.");
+        writer.WriteLine("--firewall on (default) records firewall=true for serve, which on Linux installs its own nftables anti-flood");
+        writer.WriteLine("table for the listen port while running. --firewall off records firewall=false so serve makes no firewall changes.");
         writer.WriteLine("");
         writer.WriteLine("Without --peer, the config has one shared password and one share URI/QR. Each repeatable --peer");
         writer.WriteLine("NAME:CIDR[,CIDR...] creates a named client credential with its own random password and explicit allowed");
@@ -612,7 +631,7 @@ internal static class SetupCommand
         writer.WriteLine("the strict v5 server JSON to customize those fields.");
         writer.WriteLine("");
         writer.WriteLine("--config defaults to the platform server config path. --host must be a valid share host; --listen");
-        writer.WriteLine("accepts an IP literal, '*' or 'localhost' with a port. No firewall rules are changed. Existing files");
+        writer.WriteLine("accepts an IP literal, '*' or 'localhost' with a port. Setup itself changes no firewall rules. Existing files");
         writer.WriteLine("are refused unless --force is given. Writes are atomic with owner-only permissions.");
         writer.WriteLine("");
         writer.WriteLine("Text output prints a warning and secrets: without --uri-file or --qr-png it prints the shared URI or");
@@ -628,7 +647,7 @@ internal static class SetupCommand
         writer.WriteLine("has only name, allowedClientPrefixes, null shareUri, uriFile, qrPng and qrPngContainsSecret. Use");
         writer.WriteLine("--uri-file and --qr-png with {name} for automation. JSON success schema tsubasa-sharp.setup.server v=1:");
         writer.WriteLine("ok, started, serviceManaged, lookSiteChecked, containsSecret, configContainsSecret, configPath, shareUri,");
-        writer.WriteLine("uriFile, name, peerCount, credentialMode, advertise, listen, transport, streams, fecGeneration, fecRepairs, harq,");
+        writer.WriteLine("uriFile, name, peerCount, credentialMode, advertise, listen, transport, streams, firewall, fecGeneration, fecRepairs, harq,");
         writer.WriteLine("reorder, obfsPrefix, terminalQr, qrPng, qrPngContainsSecret, warning, nextSteps, peers. Text output reports");
         writer.WriteLine("the same fields plus each peerShareUri and peerAllowedClientPrefixes when --peer is used. JSON error schema");
         writer.WriteLine("tsubasa-sharp.setup.server.error v=1: ok=false, started=false, code, message.");

@@ -26,13 +26,13 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 The Linux default config path used by the packaged unit and installers is `/etc/tsubasa-sharp/server.json`. Outside a service installation, choose your own durable path. `serve` writes a heartbeat status file and `serve.log` beside the state file.
 
-`setup server` never starts or installs a service and never changes firewall rules. Allow the chosen UDP port inbound, and for fake-TCP ensure the host admits the TCP-looking raw traffic. The gateway does not enable kernel forwarding or alter host firewall policy.
+`setup server` never starts or installs a service and does not itself change firewall rules. Allow the chosen UDP port inbound, and for fake-TCP ensure the host admits the TCP-looking raw traffic. The gateway does not enable kernel forwarding or alter host firewall policy. On Linux, `serve` separately installs its own opt-out nftables anti-flood table for the listen port unless `firewall: false` or `--firewall off`; see [Linux nftables anti-flood protection](#linux-nftables-anti-flood-protection).
 
 ## `setup server`
 
 ```text
 tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT]
-  [--name NAME] [--transport udp|faketcp|auto] [--streams on|off]
+  [--name NAME] [--transport udp|faketcp|auto] [--streams on|off] [--firewall on|off]
   [--peer NAME:CIDR[,CIDR...]]...
   [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]
 ```
@@ -45,11 +45,12 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT]
 | `--name NAME` | Share/profile name, default `latest-v1`. |
 | `--transport udp\|faketcp\|auto` | Carrier written to the config; default `udp`. `auto` binds UDP and adds fake-TCP where the host supports it. |
 | `--streams on\|off` | Enable the stream relay in the same listener. Default `on`. |
+| `--firewall on\|off` | Write the optional `firewall` boolean. Default `on` (`true`): Linux `serve` installs and removes its own marked nftables anti-flood table for the listen port. `off` records `false` so `serve` makes no firewall changes. Setup itself never changes firewall rules. |
 | `--peer NAME:CIDR[,CIDR...]` | Repeatable named-peer mode. Adds one credential and one or more client address ranges from `gateway.clientNetworks`. Names are 1–64 characters of `[A-Za-z0-9_-]`, unique; ranges must not overlap. |
 | `--config PATH`, `--uri-file PATH`, `--qr-png PATH` | Output paths. Existing files are refused unless `--force`. Paths must be distinct. With multiple peers, include `{name}` in a URI or QR file path. |
 | `--json` | Print a secret-free result (`tsubasa-sharp.setup.server` version 1). In peer mode the result contains per-peer metadata; share URIs remain secret and are never included. |
 
-Defaults written when not overridden: transport `udp`, streams `on`, FEC generation 16, FEC repairs 2, HARQ on, reorder on, IPv4/IPv6 forwarding on, gateway local addresses `10.111.222.2` and `fd74:7375:6261::2`, DNS upstreams `1.1.1.1` and `9.9.9.9`, max sessions 64, max declared prefixes per client 8, client-to-client off. There is no presets, PQ or obfuscation option in `setup server`: hybrid PQ is always required, and the server auto-detects plain or obfuscated UDP from its credentials.
+Defaults written when not overridden: transport `udp`, streams `on`, firewall on, FEC generation 16, FEC repairs 2, HARQ on, reorder on, IPv4/IPv6 forwarding on, gateway local addresses `10.111.222.2` and `fd74:7375:6261::2`, DNS upstreams `1.1.1.1` and `9.9.9.9`, max sessions 64, max declared prefixes per client 8, client-to-client off. There is no presets, PQ or obfuscation option in `setup server`: hybrid PQ is always required, and the server auto-detects plain or obfuscated UDP from its credentials.
 
 The shared password mode writes one random server password and one share URI. In `--peer` mode the shared password is omitted and `peers` holds one random password per named user; each peer gets its own share URI and QR. A peer client declares a `/32` or `/128` address inside its allowed prefixes. The shared credential may not claim addresses reserved by peers.
 
@@ -59,7 +60,7 @@ QR output is limited to 2331 UTF-8 bytes. `--uri-file` and `--qr-png` are secret
 
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
-  [--control ADDRESS] [--cc on|off]
+  [--control ADDRESS] [--cc on|off] [--firewall on|off]
 ```
 
 `--config` is required. The strict v4 file schema and every field are documented in [Configuration](configuration.md#server-configuration-v4). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Configuration is strict v4; regenerate the file with `setup server --force` or update it to the v4 schema before starting.
@@ -77,6 +78,12 @@ Every accepted session negotiates CapPq (ML-KEM-768) and Cap312 (short headers/f
 `--cc on` enables the experimental upstream-style per-path congestion controller and pacer for every session; default is off. The server and client both must opt in. It is an invocation option, not a config field, and changing it needs a restart.
 
 `--windows-service` is for the Service Control Manager. Running the console command needs no administrator privileges unless fake-TCP raw capture or privileged port binding is selected.
+
+### Linux nftables anti-flood protection
+
+On Linux, `serve` installs one nftables table named `inet tsubasa_<listenPort>` (for example `tsubasa_443`) for the lifetime of the server. It needs effective `CAP_NET_ADMIN` and an `nft` executable on `PATH`; the packaged systemd unit grants the capability. When `nft` or the capability is missing, or nft rejects the table, `serve` logs the reason in `serve.log` and continues without this protection. The optional config boolean `firewall` defaults to `true` when absent; `firewall: false` disables management, and `serve --firewall on|off` overrides the config for that run. Non-Linux hosts make no firewall changes, and setup itself never changes firewall rules.
+
+The marked table has one input base chain at priority `-10` with policy accept and matches only TCP/UDP traffic addressed to the listen port. It does not flush or edit other tables or rules. Default limits apply to new flows: one source address (IPv6: a `/64`) may bring 1000 packets/s with a 2000-packet burst, and all new flows together are limited to 10000 packets/s with a 10000-packet burst; excess is dropped. Established/related conntrack packets and the primary remote addresses of authenticated sessions are exempt. Trusted entries expire after one hour and are refreshed while at least one live session uses the address; this exemption is best-effort and does not follow client roaming or cover other ports. The table is recreated about once per second after a host firewall reload removes it, and is deleted on clean shutdown. A same-named table without the `tsubasa-sharp-flood-v1` ownership comment is foreign and is left untouched. This anti-flood table is not a general host firewall: opening the server port in the host firewall remains an operator action.
 
 ### Gateway behaviour
 

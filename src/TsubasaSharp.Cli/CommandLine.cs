@@ -46,9 +46,9 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp doctor [--json] [--check] [--profile PATH] [--listen HOST:PORT] [--transport udp|tcp] [--recovery [--data-dir PATH]]");
         writer.WriteLine("  tsubasa-sharp status [--json] [--state-file PATH]");
         writer.WriteLine("  tsubasa-sharp profile <list|show|use|delete|import|export|create> [options]");
-        writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME] [--transport udp|faketcp|auto] [--streams on|off]");
+        writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME] [--transport udp|faketcp|auto] [--streams on|off] [--firewall on|off]");
         writer.WriteLine("      [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
-        writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--cc on|off]");
+        writer.WriteLine("  tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--cc on|off] [--firewall on|off]");
         writer.WriteLine("  tsubasa-sharp share inspect (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share export  (--uri TEXT | --file PATH) [--json]");
         writer.WriteLine("  tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal] [--json] [--force]   (SECRET OUTPUT)");
@@ -71,6 +71,7 @@ internal static class CommandLine
         writer.WriteLine("text mode prints the secret share URI and terminal QR; --uri-file/--qr-png write secret files; JSON is always secret-free (shareUri=null, containsSecret=false);");
         writer.WriteLine("setup server performs no service install/start, and Windows services use 'serve --windows-service --config PATH';");
         writer.WriteLine("serve runs that unified server (raw-IP gateway plus upstream streams when configured) over the configured latest Transport carrier and maintains a service state file consumed by status;");
+        writer.WriteLine("the server config's optional firewall boolean (default true; setup --firewall on|off) enables serve's Linux-only nftables anti-flood table for its listen port; serve --firewall on|off overrides it for that run; Windows and non-Linux hosts are unchanged;");
         writer.WriteLine("tun and serve accept --cc on|off: the experimental upstream-style per-path congestion controller and pacer is off by default and should be enabled on both peers; serve scopes pacing to each session.");
         writer.WriteLine("tun captures raw IPv4/IPv6 packets through the OS TUN adapter and transports them through the latest UDP or fake-TCP Transport carriers; --ipv6 auto activates IPv6 only after a gateway ICMPv6 reachability probe succeeds;");
         writer.WriteLine("share inspect/export validates a share URI or file and prints only a secret-free description; share qr emits secret QR/PNG intentionally (never in JSON).");
