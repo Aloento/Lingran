@@ -14,11 +14,11 @@ Earlier project documents described an independent implementation and upstream p
 
 ## Current buildable subset
 
-`TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` contain the same 22 projects that build and test without the removed protocol code:
+`TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` contain the same 20 projects that build and test without the removed protocol code:
 
-- **Libraries:** Crypto (managed AES-256-GCM wrapper and native AWS-LC backend), Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack, Telemetry and Tun.
+- **Libraries:** Crypto (managed AES-256-GCM wrapper and native AWS-LC backend), Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack and Tun.
 - **Standalone utilities:** NetemBench and UdpIoBench.
-- **Tests:** one unit-test project for each of Crypto, Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack, Telemetry and Tun.
+- **Tests:** one unit-test project for each of Crypto, Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack and Tun.
 
 Requirements: the .NET SDK pinned by `global.json`, on Windows or Linux. From the repository root:
 
@@ -38,6 +38,7 @@ The rewrite does not remove the product capabilities listed below. Their source 
 - Layer 3 VPN, kernel gateway, TUN runtime and Windows TUN driver assets.
 - Client profiles and presets, sharing/export, presentation layer, system proxy, update and self-update.
 - The CLI, Avalonia desktop app and mobile heads with their retained commands, screens and platform glue.
+- Telemetry, health reporting and the management/control API: the retained code still mirrors upstream yamabiko-style routes and field names and needs a v1 re-specification.
 - Release, signing and packaging scripts; the previous release workflow was removed until a v1 pipeline exists.
 
 Each excluded project, the reason it cannot enter the current build, the legacy APIs or schema fields it still contains, and the migration target are tracked in the project's v1 run ledger (not shipped in this repository). New v1 modules must not reintroduce old protocol projects, namespaces, fixtures or compatibility switches.

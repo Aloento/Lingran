@@ -11,7 +11,6 @@
       "src/TsubasaSharp.Rollout/TsubasaSharp.Rollout.csproj",
       "src/TsubasaSharp.Socks5/TsubasaSharp.Socks5.csproj",
       "src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj",
-      "src/TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj",
       "src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj",
       "src/TsubasaSharp.UdpIoBench/TsubasaSharp.UdpIoBench.csproj",
       "tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj",
@@ -22,7 +21,6 @@
       "tests/TsubasaSharp.Rollout.Tests/TsubasaSharp.Rollout.Tests.csproj",
       "tests/TsubasaSharp.Socks5.Tests/TsubasaSharp.Socks5.Tests.csproj",
       "tests/TsubasaSharp.TcpStack.Tests/TsubasaSharp.TcpStack.Tests.csproj",
-      "tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj",
       "tests/TsubasaSharp.Tun.Tests/TsubasaSharp.Tun.Tests.csproj"
     ]
   }

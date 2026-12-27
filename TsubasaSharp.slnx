@@ -8,7 +8,6 @@
   <Project Path="src/TsubasaSharp.Rollout/TsubasaSharp.Rollout.csproj" />
   <Project Path="src/TsubasaSharp.Socks5/TsubasaSharp.Socks5.csproj" />
   <Project Path="src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj" />
-  <Project Path="src/TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj" />
   <Project Path="src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
   <Project Path="src/TsubasaSharp.UdpIoBench/TsubasaSharp.UdpIoBench.csproj" />
   <Project Path="tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj" />
@@ -19,6 +18,5 @@
   <Project Path="tests/TsubasaSharp.Rollout.Tests/TsubasaSharp.Rollout.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Socks5.Tests/TsubasaSharp.Socks5.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.TcpStack.Tests/TsubasaSharp.TcpStack.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Tun.Tests/TsubasaSharp.Tun.Tests.csproj" />
 </Solution>

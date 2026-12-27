@@ -14,11 +14,11 @@ v1.0.0 不兼容早期 Tsubasa-Sharp 的服务器、配置档案、配置、分�
 
 ## 当前可构建子集
 
-`TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 目前包含相同的 22 个项目，它们无需已删除的协议代码即可构建和测试：
+`TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 目前包含相同的 20 个项目，它们无需已删除的协议代码即可构建和测试：
 
-- **库：** Crypto（托管 AES-256-GCM 封装与 AWS-LC 本机后端）、Client.Net、Dns、Firewall、Qr、Rollout、Socks5、TcpStack、Telemetry、Tun。
+- **库：** Crypto（托管 AES-256-GCM 封装与 AWS-LC 本机后端）、Client.Net、Dns、Firewall、Qr、Rollout、Socks5、TcpStack、Tun。
 - **独立工具：** NetemBench、UdpIoBench。
-- **测试：** Crypto、Client.Net、Dns、Firewall、Qr、Rollout、Socks5、TcpStack、Telemetry、Tun 各有一个单元测试项目。
+- **测试：** Crypto、Client.Net、Dns、Firewall、Qr、Rollout、Socks5、TcpStack、Tun 各有一个单元测试项目。
 
 环境要求：Windows 或 Linux，以及 `global.json` 固定的 .NET SDK。在仓库根目录执行：
 
@@ -38,6 +38,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 - Layer 3 VPN、内核网关、TUN 运行时以及 Windows TUN 驱动资源。
 - 客户端配置档案与预设、分享/导出、展示层、系统代理、更新与自更新。
 - CLI、Avalonia 桌面端、移动端入口，以及其中保留的命令、界面和平台接线。
+- 遥测、健康报告与管理/控制 API：保留的代码仍采用上游 yamabiko 风格的路径和字段，需要按 v1 重新规格化。
 - 发布、签名与打包脚本；旧发布工作流已移除，待 v1 流水线建立后再恢复。
 
 每个被排除的项目、无法进入当前构建的原因、仍包含的旧 API 或配置字段以及迁移目标，均记录在项目 v1 运行台账中（不随本仓库发布）。新的 v1 模块不得重新引入旧协议项目、命名空间、夹具或兼容开关。
