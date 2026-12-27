@@ -9,7 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
-    <ProjectReference Include="../TsubasaSharp.Routing/TsubasaSharp.Routing.csproj" />
     <ProjectReference Include="../TsubasaSharp.Dns/TsubasaSharp.Dns.csproj" />
     <ProjectReference Include="../TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />

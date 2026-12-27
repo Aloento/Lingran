@@ -1,5 +1,3 @@
-using TsubasaSharp.Routing;
-
 namespace TsubasaSharp.Tun.Runtime.Tests;
 
 internal sealed class RecordingRouter : IFlowRouter

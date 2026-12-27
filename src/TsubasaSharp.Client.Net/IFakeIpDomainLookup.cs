@@ -1,6 +1,4 @@
-using ClientIpAddress = TsubasaSharp.Client.Net.IpAddress;
-
-namespace TsubasaSharp.Routing;
+namespace TsubasaSharp.Client.Net;
 
 /// <summary>Reverse lookup from the destination address of a flow to its original domain name.</summary>
 public interface IFakeIpDomainLookup
@@ -9,5 +7,5 @@ public interface IFakeIpDomainLookup
     /// Returns true and the original domain when <paramref name="address"/> is a live fake-IP mapping.
     /// Returns false when there is no mapping; the router then evaluates the flow without a domain.
     /// </summary>
-    bool TryGetDomain(ClientIpAddress address, out string domain);
+    bool TryGetDomain(IpAddress address, out string domain);
 }

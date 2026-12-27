@@ -33,7 +33,6 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_PROJECT = "src/TsubasaSharp.App.Avalonia/TsubasaSharp.App.Avalonia.csproj"
 CLI_PROJECT = "src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj"
 CRYPTO_PROJECT = "src/TsubasaSharp.Crypto/TsubasaSharp.Crypto.csproj"
-RULES_PROJECT = "src/TsubasaSharp.Rules/TsubasaSharp.Rules.csproj"
 COMPONENTS = ("core", "desktop", "android", "ios", "docs", "checks")
 WINTUN_RIDS = frozenset({"win-x64", "win-arm64"})
 WINDIVERT_FILES = frozenset({
@@ -408,10 +407,7 @@ def _classify_file(path: str, graph: Graph) -> Tuple[bool, Set[str], bool]:
             return docs, seeds, False
         return docs, seeds, True
     if path.startswith("data/"):
-        if RULES_PROJECT in graph.projects:
-            seeds.add(RULES_PROJECT)
-            return docs, seeds, False
-        return docs, seeds, True
+        return docs, seeds, False
     if path.startswith("scripts/") or path.startswith(".github/") or path in IGNORED_ROOT_FILES:
         return docs, seeds, False
     if path.startswith("packaging/") or _is_pure_docs_path(path):

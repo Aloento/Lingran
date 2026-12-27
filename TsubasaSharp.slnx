@@ -38,8 +38,6 @@
   <Project Path="tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Dns/TsubasaSharp.Dns.csproj" />
   <Project Path="tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.Rules/TsubasaSharp.Rules.csproj" />
-  <Project Path="tests/TsubasaSharp.Rules.Tests/TsubasaSharp.Rules.Tests.csproj" />
   <Project Path="src/TsubasaSharp.SystemProxy/TsubasaSharp.SystemProxy.csproj" />
   <Project Path="tests/TsubasaSharp.SystemProxy.Tests/TsubasaSharp.SystemProxy.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Presentation/TsubasaSharp.Presentation.csproj" />
@@ -50,8 +48,6 @@
   <Project Path="tests/TsubasaSharp.Qr.Tests/TsubasaSharp.Qr.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
   <Project Path="tests/TsubasaSharp.Tun.Tests/TsubasaSharp.Tun.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.Routing/TsubasaSharp.Routing.csproj" />
-  <Project Path="tests/TsubasaSharp.Routing.Tests/TsubasaSharp.Routing.Tests.csproj" />
   <Project Path="src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj" />
   <Project Path="tests/TsubasaSharp.TcpStack.Tests/TsubasaSharp.TcpStack.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Client.Relay/TsubasaSharp.Client.Relay.csproj" />

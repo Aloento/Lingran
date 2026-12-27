@@ -72,9 +72,9 @@ class AffectedComponentsTests(unittest.TestCase):
         self.assertComponents(("scripts/release/build_release.py",), {"checks"})
         self.assertComponents(("packaging/linux/install.sh",), {"docs", "checks"})
 
-    def test_native_crypto_and_rule_data_follow_the_graph(self) -> None:
+    def test_native_crypto_and_data_follow_the_graph(self) -> None:
         self.assertComponents(("native/linux-x64/libtsubasa_awslc.so",), {"core", "android", "ios", "checks"})
-        self.assertComponents(("data/rule-data/manifest.json",), {"core", "docs", "checks"})
+        self.assertComponents(("data/example.json",), {"docs", "checks"})
 
     def test_wintun_windows_payload_triggers_cli_and_desktop_only(self) -> None:
         for path in (

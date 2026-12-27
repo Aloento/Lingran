@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using TsubasaSharp.Client.Net;
-using TsubasaSharp.Routing;
 using TsubasaSharp.TcpStack;
 
 namespace TsubasaSharp.Tun.Runtime;
