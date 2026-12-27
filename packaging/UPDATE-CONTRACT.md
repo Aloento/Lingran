@@ -1,6 +1,8 @@
 
 # Auto-update feed contract (v1)
 
+**v0.5.0 preview scope.** The contracts and verification boundaries below apply to v0.5.0. They cover update/rollout integrity and staging only: passing a signature or checksum check does not clear the unpassed v1.0.0 measured-performance gate, validate hardware paths or guarantee third-party interoperability. No updater installs automatically. Without configured release signing material, bundles use an ephemeral demo key and are not a publisher identity; Windows binaries are not Authenticode-signed and the macOS app is ad-hoc signed/not notarized. See [Security & Privacy](../docs/en/security.md) and [Protocol](../docs/en/protocol.md).
+
 The release workflow produces `update-feed.json`, signs it, verifies it, and
 ships verification tooling. The repository's `src/TsubasaSharp.Update` library
 provides a C# feed model/verifier, checker, downloader, staging store and HTTPS

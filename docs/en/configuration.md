@@ -2,182 +2,167 @@
 
 **English** | [简体中文](../zh-CN/configuration.md) · [Project README](../../README.md)
 
-This page lists the persisted formats read by the server and desktop app: server JSON, client profiles, share documents, desktop capture preferences, TUN rules and the recovery journal. Passwords never belong in a profile, capture file or diagnostic export. Keep generated server configuration and secret shares owner-only.
+v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Missing, unknown, duplicate or legacy fields are rejected rather than migrated. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit, so there are no hidden compatibility defaults beyond those documented here.
 
-## Presets
+## Server configuration v4
 
-Tsubasa-Sharp ships two starting points for new client profiles and new server configurations. Both are created from a profile: `setup server` writes the same profile values into its share, and `profile create` stores them in the catalog.
-
-| Setting | `recommended` (default) | `upstream-compatible` (alias `basic`) |
-| --- | --- | --- |
-| Default profile name | `recommended-v1` | `basic-v1` |
-| `carrier` | `auto` (UDP first, then fake-TCP where supported) | `auto` |
-| `obfsPrefix` | `tls` (TLS-record outer obfuscation) | `off` |
-| `fecGeneration` / `fecRepairs` | `16` / `0` | `16` / `0` |
-| `harq` / `reorder` | `false` / `false` | `false` / `false` |
-| `lookName` | off | off |
-| Server `postQuantum` via `setup server` | `require` | `auto` |
-
-`recommended` is the default for `setup server`, `profile create` and a new profile in the desktop app. It turns on TLS-record outer obfuscation and, on the server, requires the hybrid ML-KEM upgrade. Clients that do not offer CapPq, older clients, or clients configured with obfuscation off cannot connect to a `recommended` relay; use `upstream-compatible` or `--pq auto` on the server and matching obfuscation on clients when compatibility matters. The relay still accepts `postQuantum: auto` through `serve` and explicit configuration. Client profiles do not store a post-quantum policy; the effective policy is chosen by the command or relay configuration. These are defaults for unreliable, high-interference or high-loss networks, not a guarantee of performance.
-
-`upstream-compatible` (the accepted alias `basic` restores the earlier baseline) selects `obfsPrefix: off`, no Look name, `carrier: auto`, FEC `16/0`, HARQ/reorder off and a server `postQuantum` of `auto`. Explicit CLI flags override the preset's fields: `--carrier` and `--look-name` for `profile create`, and `--pq` for `setup server`. A Look name is not accepted with `upstream-compatible`, and fake-TCP is rejected whenever a Look name is set; otherwise an explicit carrier is honored.
-
-Optional Look in the recommended preset: a profile with a valid `lookName` turns `obfsPrefix` off and requires a UDP-compatible carrier. `carrier: auto` stays UDP for Look; explicit `fake-tcp` is rejected, as is a Look name on the upstream-compatible preset. `setup server --look-site HOST:PORT` sets the Look name in the generated share to `HOST` and stores the resolved `lookSite` endpoint in the server config, forces obfuscation off and requires a UDP-compatible transport. It rejects fake-TCP, the upstream-compatible preset and `--pq off`; the relay stays hybrid-PQ. The endpoint is resolved during setup but is not probed, and there is no fallback site. `setup server` without `--look-site` creates no Look fields.
-
-FEC, HARQ and reorder remain at baseline values in relay stream mode, which does not apply them; `serve` requires `16/0/false/false`. Presets apply only when creating a new server configuration or client profile. Existing explicit configurations keep their values and are never rewritten by a preset.
-
-## Server configuration
-
-`serve --config PATH` reads one strict JSON object of at most 64 KiB, schema `tsubasa-sharp.server.config` version 1. Unknown, duplicate or missing required properties fail validation. Default path is `/etc/tsubasa-sharp/server.json` on Linux and a per-user local-application-data path on Windows and macOS. `setup server` writes this format with mode 0600 on Unix.
+`serve --config PATH` accepts one UTF-8 JSON object of at most 64 KiB, nesting depth 16, without comments or trailing commas. Required top-level fields are `schema`, `version`, `mode`, `transport`, `streams`, `listen`, `advertise`, `name`, `password`, `peers`, `fecGeneration`, `fecRepairs`, `harq`, `reorder` and `gateway`. The credentials below are intentionally omitted to keep this page secret-free; the shape is **not runnable until a password or peers are populated**.
 
 ```json
 {
   "schema": "tsubasa-sharp.server.config",
-  "version": 1,
-  "mode": "relay",
-  "transport": "auto",
-  "listen": { "host": "*", "port": 443 },
+  "version": 4,
+  "mode": "server",
+  "transport": "udp",
+  "streams": true,
+  "listen": { "host": "0.0.0.0", "port": 443 },
   "advertise": { "host": "vpn.example.com", "port": 443 },
-  "name": "recommended-v1",
-  "password": "use-your-own-strong-password",
+  "name": "latest-v1",
+  "password": null,
+  "peers": [],
   "fecGeneration": 16,
-  "fecRepairs": 0,
-  "harq": false,
-  "reorder": false,
-  "obfsPrefix": "tls",
-  "postQuantum": "require"
+  "fecRepairs": 2,
+  "harq": true,
+  "reorder": true,
+  "gateway": {
+    "allowedNetworks": ["0.0.0.0/0", "::/0"],
+    "clientNetworks": ["10.111.222.0/24", "fd74:7375:6261::/64"],
+    "localAddresses": ["10.111.222.2", "fd74:7375:6261::2"],
+    "dnsUpstream": ["1.1.1.1", "9.9.9.9"],
+    "maxPacketBytes": 65575,
+    "maxSessions": 64,
+    "maxDeclaredPrefixesPerClient": 8,
+    "enableIpv6": true,
+    "clientToClient": false
+  }
 }
 ```
 
-This example shows the `recommended` preset written by `setup server`. The password shown is a placeholder; never copy it into a real deployment. Use `setup server` to generate a random one or edit it privately.
+### Top-level fields
 
-| Field | Values and behavior |
+| Field | Type and rules |
 | --- | --- |
-| `schema`, `version`, `mode` | Fixed `tsubasa-sharp.server.config`, `1`, and `relay`. |
-| `transport` | Optional; `auto` when omitted, or explicit `udp`/`fake-tcp`. See [carriers](protocol.md#carriers). `lookSite` requires `udp` or `auto`. |
-| `listen` | `{ "host", "port" }`. Host accepts an IP literal, `*` for all IPv4/IPv6 interfaces, or `localhost` for `127.0.0.1`. It does not resolve arbitrary hostnames or accept scope IDs. Port is `1..65535`. |
-| `advertise` | `{ "host", "port" }` used in the share endpoint. Host may be a DNS name or IP; port is the client-facing port. |
-| `name`, `password` | Relay name and shared secret. Password is `32..1024` UTF-8 bytes. It is stored in plaintext in this owner-only file. |
-| `fecGeneration`, `fecRepairs`, `harq`, `reorder` | Relay configuration requires the baseline values `16`, `0`, `false`, `false`. Relay sessions do not apply outer FEC/HARQ/reorder. They are still part of the share schema so setup and clients use one profile model. |
-| `obfsPrefix` | `off`, `random` or `tls`. Omitted means `off`; the `recommended` setup preset writes `tls`. Match it on clients; it uses unauthenticated PSK AES-CTR wrapping. |
-| `postQuantum` | Optional `auto` (default when omitted), `off` or `require`. Controls CapPq offering and mandatory upgrade. `setup server` writes `require` for `recommended` and `auto` for `upstream-compatible`/`basic`. |
-| `lookSite` | Optional QUIC Look endpoint, serialized as `HOST:PORT`. Host is resolved when configuration loads, preferring IPv4. Requires `obfsPrefix` off and UDP/auto transport. Non-Look datagrams are forwarded to this real UDP site under validation and budgets. `setup server --look-site HOST:PORT` writes this field, sets the Look name in the generated share and turns obfuscation off (see [Presets](#presets)). |
-| `lookShapePath` | Optional path to a Look shape file. Requires `lookSite`. Shape schema version 1; see [Protocol](protocol.md#carriers). |
-| `vpn` | Optional Layer 3 gateway object described below; absent by default. |
+| `schema` | Exactly `tsubasa-sharp.server.config`. |
+| `version` | Exactly `4`. Versions 1–3 are not accepted. |
+| `mode` | Exactly `server` (strict v4 unified mode). Old `relay` / `vpn` modes are gone. |
+| `transport` | `udp` (default from setup), `faketcp`, or `auto`. `auto` attaches fake-TCP where available while always keeping UDP. |
+| `streams` | Boolean. `true` offers CapStream/CapDatagram/Cap310 stream relay on the same session admission; `false` leaves only the raw-IP gateway. |
+| `listen` | `{ "host": IP-literal, "port": 1..65535 }`. Wildcards bind both address families. A hostname is rejected here; resolve it before configuring. |
+| `advertise` | `{ "host": share-host, "port": port }` used by setup and share metadata. The advertise host must be a valid share host. |
+| `name` | Share/profile name. |
+| `password` | Shared server password string, or `null` in named-peer mode. It is secret material. |
+| `peers` | Array of 0–64 named peer credentials. Each entry has `name`, `password` and `allowedClientPrefixes`. |
+| `fecGeneration` | Outer FEC generation sources, 1–256. |
+| `fecRepairs` | Outer FEC repair symbols, 0–64. `harq: true` requires at least one repair. |
+| `harq` | Boolean; enables NACK-driven retransmission when FEC is enabled. |
+| `reorder` | Boolean; enables the receive reorder buffer for raw-IP transport packets. |
 
-`setup server` creates no VPN fields and no Look fields unless `--look-site HOST:PORT` is passed. Add them deliberately and restart `serve`; the config file is re-read only at startup. Its JSON status never exposes the password. Do not rely on a changed `server.json` taking effect in a running service.
+At least one credential must be usable: a non-empty shared `password`, or a non-empty `peers` array with peer passwords. Every password in the file must be distinct. Peer names are 1–64 characters of letters, digits, `_` and `-`, are unique, and each peer has 1–64 CIDR prefixes inside `gateway.clientNetworks`; peer prefix sets must not overlap. A client declared from the shared credential cannot claim an address reserved by any peer. Each peer can have an independent `allowedClientPrefixes` list. The keyring is reloadable at runtime (see [Server](server.md#management-control)).
 
-### Layer 3 gateway object
+### Gateway
 
-Enabling raw-IP Layer 3 service requires `vpn` with all of the following required properties:
+| Field | Rules and behaviour |
+| --- | --- |
+| `allowedNetworks` | 1–256 CIDRs; destinations to which the gateway may forward. Setup uses both default routes `0.0.0.0/0` and `::/0`; narrow them to limit egress. |
+| `clientNetworks` | 1–256 CIDRs from which admitted clients may declare addresses. Setup uses `10.111.222.0/24` and `fd74:7375:6261::/64`. |
+| `localAddresses` | 1–256 unique gateway-owned addresses. The gateway answers ICMP echo for them and uses them as local DNS sinks. Setup uses `.2` in each of the two client networks. Clients must use matching local addresses and peer addresses when they change the client network. |
+| `dnsUpstream` | 1–8 unique unicast DNS server addresses, used by the gateway's DNS sink. Setup uses `1.1.1.1` and `9.9.9.9`. |
+| `maxPacketBytes` | Maximum accepted IP packet size, 576–65575. Default/setup value 65575. The client TUN MTU is independent and defaults to 1380. |
+| `maxSessions` | Maximum admitted sessions; `0` means unbounded. Setup writes 64. |
+| `maxDeclaredPrefixesPerClient` | 1–8 source prefixes a client may declare (for example `/32` or `/128`). |
+| `enableIpv6` | Boolean. When false, IPv6 packets are refused; setup writes true. |
+| `clientToClient` | Boolean. Allows transport-level traffic between admitted clients; setup writes false. |
+
+The gateway validates source ownership, uniqueness of live addresses, destination allowlists, TTL, packet size and return paths. It terminates TCP and UDP NAT in user space, forwards TCP/UDP flows and answers only gateway-local ICMP echo. It does not act as a general ICMP relay and does not install firewall rules.
+
+### Generated server defaults
+
+`setup server` produces the shape above plus one generated credential mode. Its defaults: name `latest-v1`, transport `udp`, streams `on`, FEC generation 16, FEC repairs 2, HARQ on, reorder on; no obfuscation opt-in is required because the server auto-detects it. `--peer` switches to the named keyring; `--streams off` disables the stream service; `--transport auto` adds fake-TCP opportunistically. Options that do not exist in v0.5.0 include `--preset`, `--pq`, `--obfs` and `--look-site`; a server cannot disable hybrid PQ.
+
+## Client profile v1
+
+Profiles live in the per-user `TsubasaSharp/profiles` directory as `{id}.profile.json`; the active pointer is `active-profile`. Files are UTF-8 JSON up to 16 KiB. Up to 64 profiles can be listed. IDs match `[a-z0-9][a-z0-9-]{0,39}`, cannot be reserved Windows device names, and are unique.
 
 ```json
 {
-  "forwarder": "userspace",
-  "clientNetworks": ["10.111.222.0/24"],
-  "allowedNetworks": ["203.0.113.0/24"],
-  "localAddresses": ["10.111.222.254"],
-  "mtu": 1400,
-  "maxPacketBytes": 65575,
-  "maxSessions": 64,
-  "enableIcmpEcho": true
+  "schema": "tsubasa-sharp.client-profile",
+  "version": 1,
+  "profile": {
+    "name": "office",
+    "serverHost": "vpn.example.com",
+    "serverPort": 443,
+    "passwordEnvironmentVariable": "TSUBASA_PASSWORD",
+    "fecGeneration": 16,
+    "fecRepairs": 0,
+    "harq": false,
+    "reorder": false,
+    "obfsPrefix": "tls",
+    "carrier": "auto"
+  }
 }
 ```
 
-These example networks illustrate syntax and are not deployment recommendations. `forwarder` must be `userspace`. `clientNetworks` and `allowedNetworks` are non-empty allowlists of IP networks/clients. `localAddresses` are gateway-owned unicast addresses for which local delivery and ICMP echo can be provided. Array entries are non-empty strings, at most 256 each, without duplicates. Limits: `mtu` `576..65535`, `maxPacketBytes` `576..65575`, `maxSessions` `1..4096`; `enableIcmpEcho` defaults true where not specified by the gateway object's defaults. The gateway accepts only authorized client addresses and allowed destinations, checks uniqueness of live clients, decrements TTL, and owns return paths. It does not enable kernel forwarding or change host firewall rules. The desktop client CLI must use a TSMS/1 profile and a matching client address. See [Layer 3 VPN](protocol.md#layer-3-vpn).
-
-### Service state
-
-`serve` writes companion state with `schema: "tsubasa-sharp.service-state"`, `schemaVersion: 1`. Atomic writes occur at startup/change and on a five-second heartbeat. The record includes status, serving endpoints, process identifiers, start time and timestamp. `tsubasa-sharp status` checks freshness and identity. It reads state; it does not probe a listener. See [Service state and status](operations.md#service-state-and-status).
-
-## Client profiles
-
-The desktop app and `tsubasa-sharp profile` share a persistent catalog under the current user's local application data, default directory `TsubasaSharp/profiles`. Each valid profile is `<id>.profile.json`; the active pointer is `active-profile` and is replaced atomically. `--dir PATH` selects an alternate catalog. Android and iOS profiles live in their own app sandboxes.
-
-Profile IDs match `[a-z0-9][a-z0-9-]{0,39}`, are at most 64 entries in a catalog, and cannot use reserved Windows device names. New IDs default to the GUI's slug of the share name; `profile import --id ID` overrides it. `profile use`/`activate` validates the target before changing the pointer. Deleting the active profile leaves the pointer in place, which then reports `missingProfile`. A broken active pointer is reported by `list` without making the listing fail; `show` of a broken active profile exits `1`.
-
-New profiles created by `profile create` or the desktop editor start from the [recommended preset](#presets) unless another preset is selected; `upstream-compatible` (alias `basic`) restores the earlier baseline. A version-1 client profile contains:
-
-| Field | Accepted values |
+| Field | Meaning |
 | --- | --- |
-| `name` | 1–64 characters after trimming; no control characters. |
-| `serverHost`, `serverPort` | Valid share host (DNS name/IP) and port `1..65535`. |
-| `passwordEnvironmentVariable` | Environment-variable name `[A-Z][A-Z0-9_]*`, at most 128 characters; default `TSUBASA_PASSWORD`. No password is stored. |
-| `fecGeneration`, `fecRepairs` | `1..256` (default 16) and `0..256` (default 0), for direct-session outer FEC policy. |
-| `harq`, `reorder` | Booleans, default false. `harq: true` requires `fecRepairs > 0`; reorder uses the CLI's default ring/hold settings when enabled. These fields are validated but ignored by `socks5` stream sessions with a warning, and `serve` uses baseline relay behavior. |
-| `obfsPrefix` | `off`, `random` or `tls`. |
-| `carrier` | `auto` (default, including when absent in older documents), `udp` or `fake-tcp`. |
-| `upstreamStreams` | Boolean, default false. `true` selects upstream CapStream instead of TSMS/1 for `socks5` and normal TUN; rejected by Layer 3. |
-| `lookName` | Optional QUIC Look site name used as the Look ClientHello SNI. Requires obfuscation off and a non-fake-TCP carrier; `null`/absent means off. |
+| `name` | Display name, 1–64 trimmed characters. |
+| `serverHost`, `serverPort` | Server endpoint. The host is resolved once by the client, preferring IPv4; port 1–65535. |
+| `passwordEnvironmentVariable` | Name of the environment variable containing the connection password. Must match `[A-Z][A-Z0-9_]{0,127}`. No password or password hash is stored. |
+| `fecGeneration` | 1–256. |
+| `fecRepairs` | Profile validation accepts 0–256; the current `tun` command and GUI accept at most 64. |
+| `harq`, `reorder` | Booleans. `harq` requires at least one repair. |
+| `obfsPrefix` | `off`, `random` (five random decorative bytes) or `tls` (TLS application-data-record header). This is PSK-obfuscated UDP, not TLS. |
+| `carrier` | `auto`, `udp` or `fake-tcp`. Omitted defaults to `auto` when reading; the GUI writes it. |
+| `lookName` | Optional DNS hostname for QUIC Look over UDP or, with explicit fake-TCP, TLS-record Look. Cannot coexist with obfuscation. May be omitted/null. |
 
-`profile list/show` JSON adds `id` and `active` to these fields. Profile text/JSON export without `--share-uri` is a secret-free diagnostic document, not a backup. `profile export --share-uri` reads the password from the configured environment variable and prints a full credential; it fails without echoing the secret when the variable is missing or invalid. Import removes and discards the password from the share and never prints it in JSON. Set the environment variable yourself for standalone CLI use.
+Older fields such as `upstreamStreams`, `postQuantum` and legacy presets are not accepted in this v1 document. `obfsPrefix` and `lookName` are not server settings.
 
-`socks5 --profile PATH` and `tun --profile PATH` take a file path, not a catalog ID; `profile use` alone does not redirect them. Use the profile file from the catalog, or give direct server/port flags to `socks5`/`relay` where supported. Settings in the desktop profile editor and CLI preserve `carrier`, `upstreamStreams` and `lookName`.
+### Starting presets
 
-### Share URI and QR
+Presets are constructors for a **new** profile; the resulting file contains the explicit fields above. Editing an existing profile never silently reapplies a preset.
 
-Secret share URIs use the `tsubasa-sharp://v1/share?...` scheme, at most 8192 UTF-16 code units. Required query fields are `host`, `port`, `name`, `fecGeneration`, `fecRepairs`, `harq`, `reorder`, `obfsPrefix` and `secret`. Optional fields are `env`, `carrier`, `upstreamStreams` and `lookName`. `carrier` defaults to `auto` when omitted; older URIs without stream/Look choices remain valid. Unknown fields, duplicate fields, invalid values, and incompatible Look settings are rejected. The password is `32..1024` UTF-8 bytes.
+| Preset | Name written | obfsPrefix | carrier | FEC generation / repairs | HARQ / reorder |
+| --- | --- | --- | --- | --- | --- |
+| `recommended` (default) | `recommended-v1` | `tls` | `auto` | 16 / 0 | off / off |
+| `upstream-compatible` (alias `basic`) | `basic-v1` | `off` | `auto` | 16 / 0 | off / off |
 
-`share inspect` and `share export` validate a URI or share file and print only a secret-free summary; they never echo the password. `share qr` emits a QR image or terminal QR containing the **secret URI**; QR payloads are limited to 2331 UTF-8 bytes. There is no QR scanner in this repository. `setup server --qr-png` also writes a secret QR image. Treat every URI, QR and `profile export --share-uri` result as a live credential.
+Neither preset turns on Look. Supplying `--look-name` to a recommended profile switches obfuscation to `off` and must use a non-fake-TCP carrier; a Look profile is valid only for a server/relay offering that Look front. The built-in lossy candidate (`lossy-v1`, generation 16, repairs 8, HARQ/reorder off) exists as a library preset, is not selected automatically, and is not a promise of better lossy-network performance.
 
-### Secret-free export
+Server `setup` is separate: it always writes FEC 16/2, HARQ/reorder on, and the server auto-detects plain or obfuscated UDP. Client and server FEC settings need not be identical; each side decodes with its own configured scheme, and the transport negotiates its working mode. Stream sessions do not use FEC/HARQ/reorder controls.
 
-`profile export ID` (and `share export`) writes schema `tsubasa-sharp.share.export`, version 2, and can read legacy version 1. The document contains `containsSecret: false`, `encrypted: false`, the fixed warning `Secret-free diagnostic export: the password is not included. This is not an encrypted backup.`, a `profile` object and `integritySha256` over canonical profile JSON. The checksum is unkeyed SHA-256: it detects accidental modification, is not a signature or MAC, and gives no confidentiality. It includes carrier and optional `upstreamStreams`/`lookName`. It deliberately omits the password and cannot be imported as a working share; use the original secret URI/file and supply or set the password.
+## Share and export documents
+
+A share URI has the form `tsubasa-sharp://v1/share?host=…&port=…&name=…&fecGeneration=…&fecRepairs=…&harq=…&reorder=…&obfsPrefix=…&carrier=…&lookName=…&env=…&secret=…`. Unknown or duplicate query keys, fragments and invalid values are rejected. `secret` is the connection password embedded in plaintext; share URIs, terminal QRs and QR PNGs are secret material. A secret is 32–1024 bytes without control characters. Treat any saved URI or QR as a credential.
+
+A secret-free export uses schema `tsubasa-sharp.share.export` version 2 with a checksum. The checksum is unkeyed SHA-256: it detects accidental corruption, not tampering or disclosure, and the document is not encrypted. Legacy v1 exports are still accepted for inspection. `profile export`, `share export` and the GUI export never contain the password and cannot be imported as a working connection. Use `share inspect` or `profile import --uri/--file` for full share material.
 
 ## Desktop capture preferences
 
-The desktop app persists normalized `CapturePreferences` in `capture.json` under its local data directory (`TsubasaSharp/capture.json`). Version 1 is a single JSON object with these fields:
+The desktop app stores capture settings in the per-user application data directory under `TsubasaSharp/capture.json`. Password fields are never persisted. The document has version 1 and fields: `mode`, `proxyProtocol`, `mtu`, `paths`, `interfaceName` and `wintunDllPath`.
 
-| JSON field | Meaning and defaults |
-| --- | --- |
-| `version` | `1`. |
-| `mode` | `tun` (default fresh installation on Windows/Linux/macOS), `systemProxy`, or `none`. Valid values are normalized for the current platform; an invalid stored value makes the file Invalid. |
-| `enableIpv6` | `false` by default; true passes `--ipv6` for normal TUN. |
-| `createWintunAdapter` | `true` by default on Windows; normalized to false and cleared on other platforms. |
-| `rulesPath`, `ruleManifestPath` | Optional rules file path / local rule-data bundle manifest path. |
-| `dnsServers`, `dnsProtocol`, `dohUrl`, `dotHost`, `dotPort`, `dnsBootstrap`, `dnsServerName` | DNS transport and endpoints. `dnsProtocol` is `udp`, `tcp`, `doh`, or `dot`; legacy `dnsTransport` is accepted on read. `dohUrl` must be HTTPS without userinfo/fragment/IPv6 literal, max 2048; `dotHost` hostname or IPv4 without scheme/port, max 253; `dotPort` `1..65535` or null; bootstrap is 1–8 IPv4 addresses; TLS server name max 253; `dnsServers` is 1–4 IPv4 addresses for UDP/TCP. |
-| `relayIp` | Optional IPv4 relay override. |
-| `mtu` | Default `1400`; validated by tunnel host bounds. |
-| `interfaceName` | ASCII letters/digits/`_`, `.`, `-`, at most 15 characters; default `tsubasa0` on Windows/Linux and `utun` on macOS. On macOS, legacy stored `tsubasa0` is migrated to `utun`; other accepted macOS names are `auto` or a canonical explicit `utunN` (`utun0`..`utun65534`, no leading zeros). Invalid macOS names fail validation before launch. |
-| `systemDnsServers` | Optional comma/whitespace-separated IPv4 system DNS sink addresses passed as `--system-dns`. |
-| `linuxDnsBackend` | `resolvectl` (default) or `resolvconf`; other-platform field cleared. |
-| `journalPath` | Optional recovery-journal path. |
-| `wintunDllPath` | Optional Windows `wintun.dll` path; cleared on other platforms. |
+```json
+{
+  "version": 1,
+  "mode": "tun",
+  "proxyProtocol": "mixed",
+  "mtu": 1380,
+  "paths": 1,
+  "interfaceName": "tsubasa0",
+  "wintunDllPath": null
+}
+```
 
-Mode, IPv6, Windows adapter controls and DNS settings are exposed on the Settings page; TUN uses the built-in in-process managed netstack exclusively. TUN-specific fields are collapsed under **Show/Hide advanced TUN options**, platform-gated and expanded automatically when invalid stored preferences need attention. Profile carrier/upstream-stream/Look fields belong to the profile editor. The app does not expose `--password`, `--run-seconds`, `--l3-vpn`, some socket/DIRECT protection tuning, or arbitrary extra CLI arguments. It maps active preferences into the TUN child process without shell interpolation, including `--control` and `--stop-on-stdin-eof`. Stopping closes the child's stdin; only exit code `0` is shown as a clean stop with routes and DNS restored, while a nonzero or unknown exit or a timeout produces Error with restoration unconfirmed. Settings take effect on the next Start/restart.
+- `mode`: `tun` (UI label **TUN (Layer 3 VPN)**, default), `systemProxy` (**System proxy**) or `none` (**Local proxy only**).
+- `proxyProtocol`: `mixed` (default), `http` or `socks5`. TUN ignores it; Windows System proxy accepts Mixed or HTTP; Linux/macOS require Mixed; Local proxy only accepts all three.
+- `mtu`: 1280–1380, default 1380. A legacy stored value of 1400 is migrated to 1380. `paths`: 1–16, default 1.
+- `interfaceName`: TUN adapter name; `wintunDllPath`: optional Windows DLL path. The retired adapter-creation preference is ignored.
 
-Normalization clears platform-only fields on other OSes. A missing file uses platform defaults. An existing `capture.json` that is empty, oversized, unreadable, malformed, a directory or contains invalid values is reported Invalid and is not applied. The Settings/capture card shows a warning, and Start/Restart returns Error/Failed without launching any backend or applying capture; it does not silently fall back to defaults, plaintext UDP or a system proxy. Saving valid options or selecting a capture mode rewrites a valid file and clears the warning. Saving invalid input is rejected and the prior file remains. The file never contains a password, token or credential. Capture transitions are serialized so a mode change during a start, a preference update during a gated start or a retry after a readiness timeout waits for the previous TUN child process to exit and clean up. See [Client](client.md#tun-settings) for operational behavior.
+An existing unreadable, malformed or invalid capture file is fail-closed: the app warns and refuses to start until you save valid preferences. It does not fall back to another capture mode. Related UI state is kept in sibling files `shell-theme.txt`, `shell-language.txt` and the `profiles/` catalog. On Windows an elevated TUN child receives the invoking user's data directory through the approved launch path, so settings and the recovery journal belong to the user who started the app.
 
-## Environment variables
+## Environment and paths
 
-| Variable | Used by | Purpose |
-| --- | --- | --- |
-| `TSUBASA_PASSWORD` | CLI and desktop clients | Default environment variable named by a profile (a profile may name a different variable). Client processes read the password from it; profiles and capture files never store the secret. |
-| `TSUBASA_CLI_PATH` | desktop app CLI discovery | Explicit path to the `tsubasa-sharp` executable. Use it when a macOS CLI was installed with a non-default `--prefix`. |
-| `TSUBASA_ELEVATION_DATA_DIR` | elevated desktop child processes | Internal override carrying the invoking user's canonical data directory through elevation. Only a plain local absolute path is accepted; UNC/network/device paths, alternate data streams or colon components, reserved device names, trailing dots or spaces, filesystem roots, existing files and symlinks, junctions or reparse points in any existing component are rejected. `doctor --recovery` uses the resulting default directory when no explicit `--data-dir` is passed. |
-| `TSUBASA_UPDATE_FEED`, `TSUBASA_UPDATE_CHANNEL` | desktop Settings and CLI updates | Override the signed feed URL and channel. The CLI has no built-in feed; the desktop requires an explicit feed override for a non-stable channel. |
-| `TSUBASA_UPDATE_PUBLIC_KEY`, `TSUBASA_UPDATE_KEY_ID` | CLI updates | Pair a public-key PEM file path with its key ID for one invocation. Supply both or neither; command-line flags take precedence. |
-| `TSUBASA_AEAD_REQUIRE_NATIVE` | x64 test runs | When set, a missing expected native AES-GCM backend fails the test instead of allowing managed fallback. Not a product runtime setting. |
+- `TSUBASA_PASSWORD` is the default environment-variable name used by new profiles, but the actual name is whatever `passwordEnvironmentVariable` says. Set it in the environment of the process that starts the GUI/CLI. The CLI `--password` option overrides the lookup for one process; avoid literal secrets in shell history.
+- `TSUBASA_CARRY_PASSWORD`, `TSUBASA_VIA_PASSWORD`, `TSUBASA_ELEVATION_DATA_DIR` are internal/compatibility variable names used by the CLI and elevation path where applicable. Prefer documented options.
+- Server default config on Linux: `/etc/tsubasa-sharp/server.json`. The packaged unit keeps this file root-owned mode 0600. `serve` state and `serve.log` default to platform paths and can be overridden with `--state-file`.
+- TUN restore journals and system-proxy ledgers use platform paths. `--journal`, `--data-dir` and `doctor --recovery --data-dir` select/inspect them. Never edit or delete these while state is pending.
 
-## TUN rules
-
-Normal TUN takes an optional rules file (`--rules PATH` or the desktop `rulesPath`) of at most 1 MiB. It is a policy router, not a full rule-engine implementation. Accepted constructs:
-
-- one manual `GROUP` representing the relay, with the normal `PROXY` outbound;
-- exact `DOMAIN`, `DOMAIN-SUFFIX` and `DOMAIN-KEYWORD` rules routed to `PROXY` or `REJECT`;
-- `GEOSITE` rules limited to those supported domain match kinds, and domain-only `RULE-SET` references to bundled data;
-- a final `MATCH` rule selecting `PROXY`, `REJECT`, or conditionally `DIRECT`.
-
-IP/CIDR rules, destination-port rules, GEOIP, PROCESS-NAME, protocol rules, regular expressions and other unsupported kinds are refused (`E_TUN_RULES_UNSUPPORTED` or `E_TUN_RULES_INVALID`) rather than silently ignored. A non-MATCH `DIRECT` rule is refused. `MATCH,DIRECT` is accepted only where the platform provides a captured-upstream socket protector: Linux `SO_BINDTODEVICE` or Windows interface binding (`IP_UNICAST_IF`/`IPV6_UNICAST_IF`). It is unavailable on macOS. Enabling this direct path switches the default resolver to real-IP direct DNS.
-
-In `--ipv6` real-address mode, a non-MATCH domain rule with action `PROXY` is refused because real-IP flows cannot be mapped back to a domain for matching. A non-MATCH `REJECT` rule is enforced only at DNS answers, not against later raw-IP flows.
-
-`--rule-manifest PATH` loads and hash-verifies a local `RuleDataLoader` bundle; it does not download data. Missing or unreadable manifest is `E_TUN_RULES_UNREADABLE`, invalid/mismatched data is `E_TUN_RULE_DATA_INVALID`. Bundled converted geosite, geoip-lite and ruleset data live in `data/rule-data`; rule processing never contacts a subscription URL. Layer 3 rejects rules and fake-IP entirely. Mobile uses its own data-plane configuration.
-
-## TUN DNS and journal
-
-Plain DNS defaults to `1.1.1.1,9.9.9.9`. Supported transports are `udp`, `tcp` (port 53), `doh` requiring an HTTPS URL, and `dot` requiring a DoT hostname (default port 853, optional `--dot-port`). Certificates and hostnames are verified for encrypted DNS; there is no plaintext fallback. `--dns` cannot be combined with DoH/DoT. `--dns-bootstrap` pins 1–8 IPv4 addresses for dialing an encrypted-DNS hostname; `--dns-server-name` overrides the TLS server name. Without bootstrap, a hostname is resolved once before routes change and the resolver address stays on the bypass. `--system-dns` selects a usable IPv4 host in the tunnel subnet that is not the tunnel address, upstream address or relay bypass. `--relay-ip` is an IPv4 relay override resolved once before route mutation.
-
-In normal IPv4 TUN, fake-IP DNS locally answers A queries and forwards non-A queries only to configured proxy DNS transports (otherwise empty NODATA). It strips real A/AAAA answers from all sections of proxy-tier replies and address hints from SVCB/HTTPS records before caching/returning them. `--ipv6` disables fake-IP and configures both the direct and proxy DNS tiers for real A and AAAA resolution. In that mode non-MATCH domain rules with action `PROXY` are refused; non-MATCH `REJECT` applies only at DNS answers, not to later raw-IP flows. Layer 3 disables both fake-IP and the in-process DNS interceptor; the system resolver stays on its bypass unless `--system-dns` is configured. Linux uses `resolvectl` by default; `--linux-dns-backend resolvconf` journaled rewrites `/etc/resolv.conf` atomically and restores its original contents and symlink/file form.
-
-The recovery journal default is `<LocalApplicationData>/TsubasaSharp/tunnel-host.journal.json`. The desktop elevation handoff sets internal `TSUBASA_ELEVATION_DATA_DIR` to preserve the invoking user's data directory for the elevated child; the path is canonicalized and must pass the local plain-directory restrictions in [Environment variables](#environment-variables). `doctor --recovery` inspects this default directory unless an explicit `--data-dir` selects another. `--journal PATH` overrides the journal path. `--stop-on-stdin-eof` makes stdin EOF an explicit graceful-stop request; without it, closed or redirected stdin is ignored. Journal schema is `tsubasa.tunnel-host.journal`, written version 2 with IPv4 and optional IPv6 state; version 1 is accepted and interpreted as IPv6 disabled. It is limited to 1 MiB, written atomically, protected by an exclusive `.lock`, validated on read, and holds the platform snapshot and request needed for restore. It does not contain relay keys, rule text or captured packets. Clean shutdown restores recorded routes, DNS and interface state and removes the journal; a failed/incomplete restore leaves it pending and must not be edited or deleted until recovery succeeds. See [TUN recovery](operations.md#tun-recovery).
+The old server keys `mode: relay`, `postQuantum`, `obfsPrefix`, `lookSite`, `lookShapePath`, `vpn` and TUN policy fields are not recognized. Use the current schemas above.

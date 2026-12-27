@@ -2,136 +2,101 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Project README](../../README.md)
 
-Clients create a local entry point and carry its traffic to a relay or direct server. The desktop app uses the same core and NativeAOT CLI that ship in the release. Mobile apps embed the shared managed tunnel engine with a native VPN entry point. This page describes how to choose and operate each client; wire details are in [Protocol](protocol.md) and flag-level contracts in the [CLI Reference](cli.md).
+Every v0.5.0 client uses the latest authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared latest raw-IP Transport client. Older muxes, private capabilities and managed-stack TUN are not client modes in this release.
 
 ## Desktop app
 
-The Avalonia desktop app is a self-contained CoreCLR build for Windows x64/arm64, Linux x64/arm64 and macOS arm64. The archive includes the CLI under `cli/`; Windows builds also carry Wintun, and win-x64 additionally carries WinDivert. Install it per-user with the desktop one-liner from the [README Install section](../../README.md#install), or download the archive from Releases and run its bundled installer. The **Dashboard** starts and stops the selected profile. **Profiles** creates, edits, imports, deletes and shares profiles. **Settings** persists capture preferences and update controls. The app does not have a separate relay-server management UI.
+The Avalonia desktop app is built for Windows x64/arm64, Linux x64/arm64 and macOS arm64. It provides four pages:
 
-<p align="center"><img src="../../assets/screenshots/profiles-en.png" alt="Profiles page" width="900" /></p>
-<p align="center">Profile list and active profile</p>
+| Page | Purpose |
+| --- | --- |
+| **Dashboard** | Select the active node/profile, start or stop the active capture mode, and read current status and restore errors |
+| **Nodes & profiles** | Create, edit, delete and activate profiles; probe endpoint reachability; import share URIs; export a profile or share |
+| **Connections** | Bounded recent per-connection rows, populated **only in proxy capture modes**. It is not a complete list of system traffic |
+| **Logs** | Bounded, redacted local diagnostic log |
+| **Settings** | Capture mode, proxy protocol, advanced TUN options, language, theme and updates |
 
-<p align="center"><img src="../../assets/screenshots/profiles-new-en.png" alt="New profile editor" width="900" /></p>
-<p align="center">New profile: starting setup and common fields</p>
-
-<p align="center"><img src="../../assets/screenshots/settings-en.png" alt="Settings page" width="900" /></p>
-<p align="center">Settings: capture method and advanced TUN options</p>
-
-The macOS installer defaults to prefix `~/.local` and the CLI command `~/.local/bin/tsubasa-sharp`. The installed app auto-detects that default installation outside its bundle. With a custom `--prefix`, start the app with `TSUBASA_CLI_PATH` set to the installed CLI executable.
-
-### Profiles
-
-A profile stores the endpoint, tuning, carrier (`auto`, `udp`, `fake-tcp`), optional `lookName`, and `upstreamStreams`. It has a name and ID and identifies a password environment variable (default `TSUBASA_PASSWORD`); it never stores a plaintext password. The app asks for or reads the password when starting. Importing a share URI keeps the password for that running app; subsequent starts can use the stored environment-variable name in the desktop process, which may not inherit a variable exported only in another shell. Export is secret-free by default and can be copied to the clipboard or shown as a QR code; use the explicit secret-sharing output only with a trusted recipient. A share URI or PNG QR includes the password.
-
-A new profile starts from the [recommended preset](configuration.md#presets): name `recommended-v1`, host `127.0.0.1`, port `443`, carrier `auto`, TLS-record obfuscation, FEC `16/0`, HARQ/reorder off and no Look name. The **Starting setup** selector offers **Recommended** and **Upstream-compatible** only for a new profile. Editing an existing profile hides the selector and never silently overwrites its fields. Switching a draft to Upstream-compatible clears the Look host (the hint says so) and applies the baseline: obfuscation off, no Look, `postQuantum: auto` on a server. It keeps what you typed for name, host, port, password, ID, environment variable and upstream streams. Setting a valid Look name on a recommended draft turns TLS obfuscation off; Look requires a UDP-compatible carrier and fake-TCP is rejected.
-
-Only the common fields are shown first. **Show/Hide advanced connection options** reveals the rest and expands automatically for non-default settings or validation errors. Name, host, port, server password, ID, environment variable, **UpstreamStreams** and **LookName** are editable. Server password input is used for the running app and is not saved into the profile. Changes are written to the same version-1 profile catalog as `tsubasa-sharp profile`. The catalog lives under the current user's local application data (`TsubasaSharp/profiles`); use the CLI `--dir` option or `profile list --json` to locate or target a non-default catalog.
-
-When an imported share uses an ID that already exists, the primary action is **Import as a copy (keep both)**: the existing profile and password are preserved, and the copy gets a new ID suffix (for example `-2`), a ` (copy)` display name and its own password. **Replace** is styled as a danger action. The active profile shows an **Active** badge and hides the redundant **Set active** button.
+Choose **English** or **简体中文** and Light/Dark/System in Settings. An update check is explicit; downloading a verified asset only stages it and never executes or installs it automatically.
 
 ### Capture modes
 
-| Mode | Behavior | Important limits |
+| Mode | What it does | Notes |
 | --- | --- | --- |
-| TUN | Creates a local interface and uses the in-process managed netstack, installs routes and DNS policy, and forwards TCP, DNS/UDP and synthetic fake-IP traffic to the relay. | Requires elevation and platform tooling; not a kill switch; local capture uses TSMS/1 by default or CapStream when the profile selects upstream streams; neither is the Layer 3 TSLV gateway. |
-| System proxy | Applies OS proxy settings and journals the previous state for restoration. | Only applications that honor those settings; no UDP; backend coverage differs by OS. |
-| None | Runs the local engine without modifying routing or system proxy state. | No automatic interception. |
+| **TUN (Layer 3 VPN)** | Creates an OS TUN device and carries full raw IPv4/IPv6 packets through the latest transport | Default on Windows, Linux and macOS. Requires administrator/root; MTU defaults to 1380; the app uses IPv6 `auto` and installs leak-blocking IPv6 routes when IPv6 cannot be activated |
+| **System proxy** | Applies the OS proxy settings to a loopback listener started by the app, restores them on stop | Covers only applications that honour system proxy settings. Windows permits Mixed or HTTP; Linux and macOS require Mixed |
+| **Local proxy only** | Starts only a loopback proxy on an OS-assigned random port, shown on the Dashboard | Mixed, HTTP or SOCKS5 protocol; changes no routes or system proxy |
 
-`CapturePreferences.DefaultForPlatform` selects TUN wherever the host supports it, so fresh Windows, Linux and macOS installations start on TUN when no capture file exists. TUN always uses the built-in in-process managed netstack. The desktop app launches its own `tsubasa-sharp tun` child process.
+There is no proxy protocol selector for TUN. The desktop proxy listener is unauthenticated and loopback-only; do not forward its port. The app does not configure proxy usernames or passphrases. For TUN the app does not expose profile-level CC/FEC/HARQ/reorder controls beyond the fields stored in the profile, and it always uses IPv6 `auto`.
 
-Stored capture preferences fail closed. If `capture.json` exists but is empty, oversized, unreadable, malformed, a directory or contains invalid values, the Settings/capture card reports **Invalid**. **Start** and **Restart** return `Error`/`Failed` without launching a backend or applying capture; the app does not fall back to plaintext UDP, a system proxy or default capture. Saving valid options or selecting a capture mode rewrites a valid file and clears the warning. Capture transitions are serialized: changing mode during a start, updating preferences during a gated start or retrying after a readiness timeout cannot orphan a launched backend. A retry waits for the previous TUN child process to exit and clean up before starting another.
+Advanced TUN settings are collapsed by default and apply to the next TUN start: interface name, MTU 1280–1380 (default 1380), UDP paths 1–16 (default 1), and an optional `wintun.dll` path on Windows. Saving settings while a session is running does not retarget that session; stop, change and start again. Elevation happens when starting TUN: the app requests UAC on Windows, `pkexec` on Linux, or `osascript` on macOS, and preserves the invoking user's configuration directory for the elevated child.
 
-Platform setup:
+**Readiness and restore.** A start waits for the chosen backend to become ready. A normal stop restores TUN routes/DNS or system proxy via the journal/ledger and reports success only when restoration is confirmed. A failed or interrupted start/stop can leave state needing recovery; use the app's displayed recovery path or `tsubasa-sharp doctor --recovery`. TUN is not a kill switch: if cleanup fails, some traffic may fail or take another route depending on OS policy.
 
-- **Windows:** install and run the packaged app. It carries the official Wintun DLL for the matching architecture and checks for an existing adapter, creating one by default (`--create-adapter`). Linux and macOS installs do not create Windows adapters. Driver installation may require Administrator. TUN also requires elevation. The app requests UAC `runas` and passes an internal handshake so the elevated child keeps the invoking user's data directory. The UI waits for its readiness marker; a live child without the marker does not time out automatically.
-- **Linux:** TUN needs root or `CAP_NET_ADMIN` for the interface and routes, `iproute2` (`ip`), and `resolvectl` or `resolvconf` for DNS. Captured upstream sockets that opt into direct bypass may need `CAP_NET_RAW` for `SO_BINDTODEVICE`. The desktop app requests elevation with `pkexec` and falls back to instructions for running `tun` under `sudo` if polkit is unavailable. The CLI never escalates itself.
-- **macOS:** uses a `utun` control socket, `/sbin/ifconfig`, route and `/usr/sbin/networksetup`. It needs root or the system networking entitlement. The kernel selects the actual `utunN` name; the requested default interface is `utun`. On macOS, legacy stored `tsubasa0` is migrated to `utun`; other accepted interface values are `auto` or an explicit canonical `utunN` (`utun0` through `utun65534`, no leading zeros). Invalid macOS names fail save or start validation before elevation. The app requests elevation with `osascript`. TUN is unavailable without the required privileges.
+### Profiles
 
-Fake-TCP is a carrier for the relay session and is separate from TUN capture. Desktop profiles can select it for relay/socks5/TUN sessions. Linux x64/arm64 needs raw-socket privileges and scoped RST suppression; Windows x64 needs Administrator and WinDivert. Windows arm64 and macOS do not support it. See [Carriers](protocol.md#carriers).
+Profiles are files under the per-user application data directory `TsubasaSharp/profiles/<id>.profile.json`, with the active ID in `active-profile`. The CLI and GUI share this catalog. The GUI fields are:
 
-### TUN settings
+- ID, display name, server host and port;
+- password environment-variable name and an optional run-time password entered for the current app session;
+- FEC generation 1–256, FEC repairs 0–64, HARQ, reorder;
+- obfuscation prefix (off, random or TLS-record), carrier (auto, UDP only or fake-TCP; in advanced options), optional QUIC Look hostname.
 
-The Settings page stores `capture.json` through the shared capture-preferences model. TUN-specific controls are collapsed behind **Show/Hide advanced TUN options** and platform-gated. The section expands automatically when invalid stored preferences need attention. Its controls include:
+A new profile begins with a starting setup — **Recommended** or **Upstream-compatible** — only while creating it. Current values are written explicitly; later edits never rewrite a profile from a preset. Look cannot be combined with obfuscation and requires a non-fake-TCP carrier. Up to 64 profiles are supported. IDs are 1–40 lowercase letters/digits/hyphens and cannot be reserved Windows device names; invalid files are listed and skipped rather than silently overwritten.
 
-- capture mode and managed-stack checkbox, IPv6 checkbox, interface name, MTU and optional IPv4 relay address override;
-- rules path and a rule-manifest path; Linux `resolvconf` backend selection; journal path;
-- DNS transport UDP, TCP, DoH or DoT, matching server URLs/host/port, plain DNS server list, bootstrap IPv4 addresses and TLS server name;
-- system DNS server override, and on Windows the create-adapter switch and optional Wintun DLL path.
+Changes to the active profile take effect at the next session start. The app probes latency by a direct TCP handshake to the server endpoint; that number is not tunnel round-trip time. Profiles never store the password or a password hash. If neither a run-time password nor the referenced environment variable is available, start reports a missing password. Set the named variable in the environment that launches the app when using environment-based credentials.
 
-The process builder maps these to `tun --profile PATH --control --stop-on-stdin-eof` plus the applicable flags. MTU `1400` and the platform-default interface are omitted because they are defaults. Stopping closes the child's stdin to request cleanup. Only child exit code `0` is shown as Stopped with routes and DNS restored. A nonzero or unknown exit code, or a stop timeout, produces Error with restoration explicitly unconfirmed instead of claiming cleanup; a retained recovery journal must be recovered before assuming traffic bypasses the tunnel. Some controls are CLI-only: `--run-seconds`, `--password`, `--l3-vpn` and its addresses, and advanced rule/socket-protection choices. Invalid active TUN DNS fields fail save validation; inactive fields are draft input. Preferences affect the next Start or restart, not an active session. See [Configuration](configuration.md#desktop-capture-preferences) for persisted names and validation rules.
+### Sharing and export
 
-Normal IPv4 TUN uses fake-IP DNS. `--ipv6` enables dual-stack normal TUN on Windows and Linux, disables fake-IP and configures both the direct and proxy DNS tiers so real A and AAAA answers can resolve. In this mode non-MATCH domain rules with action `PROXY` are refused before capture starts; non-MATCH `REJECT` is enforced only at DNS answers, not for later raw-IP flows. UDP relay flows use capability `0x100`; standard direct UDP datagrams do not carry arbitrary TUN UDP destinations. DNS is sent through configured tunnel transports or the system resolver as chosen; DoH/DoT validate certificates and hostnames and do not fall back to plaintext. `--linux-dns-backend resolvectl` is the default; `resolvconf` journals replacement of `/etc/resolv.conf` so exact contents and symlink state can be restored. A system DNS override must be a usable host inside the tunnel subnet and cannot be the tunnel address, upstream address or relay bypass. The default ruleset has one manual relay group and `MATCH,PROXY`; rules files are local policy, not downloaded rule subscriptions. See [TUN rules](configuration.md#tun-rules) for the accepted subset.
+- **Import** accepts a `tsubasa-sharp://v1/share?…` URI, including the embedded connection password. When the ID already exists, choose overwrite/replace or import as a copy with a new ID. Overwriting replaces the stored run-time password; a copy gets its own ID.
+- **Export profile** writes the same secret-free JSON or text diagnostic as `share export`/`profile export`: checksummed, but unkeyed SHA-256 is an integrity check, not encryption. It cannot restore the password and is not a working share.
+- **Share URI/QR** is secret output. The GUI can generate one only while the share panel is open if a run-time password or environment-derived secret is available; saving it writes the password to the chosen file in plaintext. The URI embeds a generated connection password; treat it like a password.
 
-### Elevation and updates
+See [Configuration](configuration.md#client-profile-v1) for the exact profile and export schemas, and [Capture preferences](configuration.md#desktop-capture-preferences) for `capture.json`.
 
-Capture requires moving an already running app's engine to an elevated child. The original window waits for readiness and exposes no cancel control for an in-flight OS prompt. Closing the original window only stops waiting; it does not dismiss the OS prompt or terminate an elevated child that becomes ready. The elevated process may create or update journal and preference-adjacent files under its elevated identity; keep application data writable to it and avoid UNC or reparse-point paths. Elevation and prompt handling have automated coverage with injected channels, not live OS prompt tests.
+## Command-line TUN
 
-The **Updates** card checks only on explicit request. By default it reads the latest official signed feed for the stable channel and stages the desktop asset for this runtime. `TSUBASA_UPDATE_FEED` and `TSUBASA_UPDATE_CHANNEL` override the location/channel; selecting a non-stable channel requires an explicit feed override. The GUI uses its built-in demo trust store and accepts no custom trust-key field. It verifies feed signatures, metadata limits and archive digests, stages the archive transactionally, and shows the staged path with **Open folder**. It does not run the installer, replace the running app, or launch a background service. A feed signed by an ephemeral demo key different from the built-in demo key will not verify; see [Update verification](operations.md#update-verification). The CLI update commands accept an explicit feed and optional public-key material and stage files to a selected directory.
+`tsubasa-sharp tun` is the raw-IP Layer 3 client. It captures complete IPv4/IPv6 packets from a real OS TUN adapter. It does not terminate TCP in a user-space stack, does not expose SOCKS5 and does not apply domain rules or fake-IP DNS.
+
+```sh
+tsubasa-sharp tun --profile /path/to/TsubasaSharp/profiles/office.profile.json
+```
+
+With no overrides, the profile supplies server, password-environment name, carrier, obfuscation and Look. The server hostname is resolved once, preferring IPv4, then IPv6; the chosen address is fixed for the session and its route is bypassed so the transport does not loop into the TUN device. The password is read from `PasswordEnvironmentVariable`, or from `--password` when supplied; it is stretched with Argon2id to the session PSK. Every session negotiates hybrid ML-PQ; there is no off switch.
+
+Key platform defaults:
+
+- **Interface:** `tsubasa0` on Linux/Windows; a kernel-assigned `utun` on macOS.
+- **Addresses:** IPv4 `10.111.222.1/30`; IPv6 `fd74:7375:6261::1/64`. A non-default address requires matching server `localAddresses` and peer ranges.
+- **MTU:** 1380 (range 1280–1380 while IPv6 auto/require; 576–1380 only with `--ipv6 off`).
+- **DNS:** the gateway peer addresses derived from the client address. No DNS transport flags exist.
+- **IPv6:** `--ipv6 auto|off|require` (bare `--ipv6` means auto, the default). `auto` installs IPv6 then sends a gateway-local ICMPv6 echo probe; only a valid reply activates IPv6. On failure it rolls IPv6 back, installs leak-block routes, and continues IPv4 with status `blocked`. `require` fails and restores if no valid reply arrives. `off` installs block routes and never sends IPv6. An IPv6-only server endpoint fails and restores.
+
+`--transport` overrides the profile carrier: `udp`, `faketcp` or `auto`. `auto` prefers UDP, attaches fake-TCP when the platform supports it, switches on measured carrier conditions, tries UDP for half the connect-timeout budget before making fake-TCP primary, and keeps probing. If fake-TCP is unavailable, auto stays UDP. Obfuscation forces UDP. Look uses QUIC-shaped Look over UDP or, with explicit `faketcp`, TLS-record Look. `--paths 1..16` adds local UDP paths for the same endpoint; Look forbids more than one and the server must allow UDP.
+
+FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--fec-repairs`, `--fec-flush-ms`, and paired `--harq`, `--reorder`, `--reorder-hold-ms`, `--reorder-depth`. Values above 64 repairs are rejected. Setting FEC/HARQ/reorder is meaningful for the raw-IP transport only. `--cc on` opts into experimental congestion control and pacing. `--report 30s|5m` prints a periodic path scorecard (default 30s; `0` disables; stderr).
+
+### Observation and recovery
+
+- `--control` writes NDJSON to stdout: `ready` (interface, ipv6/status, mtu, backend, transport, active paths, front, server), `stats` every 500 ms (bytes/packets up/down, dropped packets, IPv6-blocked packets, active connections/paths, carrier/delivery/loss/RTT fields) and `stopped`. Logs go to stderr.
+- `--metrics 127.0.0.1:PORT` or `--metrics unix:PATH` serves JSON at `/`, Prometheus text at `/metrics`, `/healthz` and `/readyz`. Keep it loopback/local.
+- `--journal PATH` selects the restore journal (default platform path). Do not delete a journal to hide a failed restore; stop cleanly or let the next start recover it. `doctor --recovery` inspects pending TUN journals and system-proxy ledgers.
+- `--run-seconds 1..86400`, `--stop-on-stdin-eof`, interface/MTU/address overrides, `--wintun-dll`, and `--linux-dns-backend resolvectl|resolvconf` are available for services and testing.
+
+**Requirements.** Linux needs root or `CAP_NET_ADMIN` plus `iproute2` and `resolvectl`/`resolvconf` as applicable. macOS needs root or the proper entitlement and uses system networking tools. Windows needs Administrator and the bundled Wintun driver (or an explicit `--wintun-dll` path). Fake-TCP additionally needs Linux raw-socket capabilities and RST suppression, or Windows x64 Administrator/WinDivert. See [CLI Reference](cli.md#tun) for every option, and [Protocol](protocol.md#raw-ip-layer-3-tun) for the data path.
+
+## Local proxies
+
+`socks5` is a mixed SOCKS5/HTTP listener by default on `127.0.0.1:1080`. It accepts SOCKS5 CONNECT with IPv4, IPv6 or domain targets and UDP ASSOCIATE (FRAG=0; IPv4/IPv6/domain when the relay offers UDP relay). SOCKS5 BIND is refused. HTTP requests can use CONNECT or absolute-form forwarding, with keep-alive, chunked bodies, interim responses, HEAD, and Upgrade/101. Target hostnames are resolved at the relay, not locally. The proxy does not intercept TLS.
+
+`http` is the HTTP-only command; with a profile it defaults to `127.0.0.1:8080`. Both commands use the latest reliable stream path (TCP targets and `udp:` stream datagrams) over a UDP or fake-TCP carrier. They require hybrid PQ and a CapStream-capable server; a `serve` with `streams` enabled provides it. Profiles supply server, carrier, Look and obfuscation, while profile FEC/HARQ/reorder fields are ignored with a warning. A profile with a Look name still works only under Look rules.
+
+`--protocol mixed|http|socks5` selects the local protocol for either command (`socks5` defaults to mixed, `http` to HTTP-only). Proxy-level authentication is available only for SOCKS5, using `--proxy-username` and `--proxy-passphrase` (RFC 1929); HTTP proxy requests stay unauthenticated. Keep listeners on loopback unless you add a firewall and accept the risk; non-loopback binds warn. There is no Unix socket listener for the proxy. `socks5 --system-proxy` applies the bound listener to OS proxy settings and restores it on exit or failure; `http --system-proxy` is allowed only where the platform supports an HTTP-only system proxy role.
+
+`tsubasa-sharp relay --listen HOST:PORT --server HOST:PORT` runs a local forwarding entry that connects through another relay. It is not a proxy; its listening side expects a compatible session endpoint (for example another relay/client). The CLI reference documents `relay --next`, `--carry-listen`, `socks5/http --via`, `--paths` and `--hops`.
 
 ## Mobile apps
 
-### Android
+- **Android:** a universal APK for arm64-v8a and x86_64. It uses Android `VpnService` with `LatestRawIpTunnelClient` over the latest transport. It is not distributed through Google Play; sideload the release APK. Physical-device VPN behaviour has not been validated in this repository.
+- **iOS:** an arm64 app with a Packet Tunnel extension using the latest raw-IP client. The ad-hoc/self-signed IPA cannot activate Network Extensions on a stock device. Actual tunnel use requires re-signing the app **and** extension with a paid Apple Developer team and matching Network Extensions/App Groups entitlements. Without that, profile management and inspection work but the tunnel does not. A separately signed IPA is produced only when all optional Apple signing secrets are configured. Runtime is not device-validated here.
 
-The universal APK targets arm64-v8a and x86_64. Its Avalonia UI includes profile management and a real `VpnService`; starting a session asks for Android VPN consent. The engine uses the shared managed stack and rule/DNS pipeline in-process. New tunnel configuration enables IPv6 by default with a dual-stack local address, routes and DNS settings; relay carrier, `upstreamStreams` and `lookName` options are forwarded to the relay session. Unsupported carriers fail explicitly rather than being silently replaced; automatic carrier selection can settle on UDP where fake-TCP is unavailable.
-
-Install by sideload. Releases are not published on Google Play. The APK uses a repository keystore when all optional Android signing secrets are configured; otherwise the workflow generates an ephemeral demo key. Updating a build signed with a different key requires uninstalling or restoring a backup of profiles. No in-app updater is included. The VPN engine resolves the password strictly by the selected catalog profile ID; it does not substitute another profile with the same display name, and stale prompts are released when the selected profile changes. The Android VPN path has not been validated on physical hardware in this repository; interface consent, routes and real-network behavior should be verified on the target device.
-
-### iOS
-
-The iOS app manages profiles and embeds a Network Extension packet-tunnel provider (`TsubasaPacketTunnelProvider`) that adopts the shared managed tunnel engine through a packet-flow device. The extension forwards profile transport options and enables IPv6 in its network settings with the in-process managed data plane. It does not use a privileged TUN host.
-
-The normal release IPA is ad-hoc signed. Stock iOS will not activate a Network Extension signed that way, so only profile management and inspection work. Tunnel use requires re-signing both the outer app and `PlugIns/*.appex` with a paid Apple Developer team, matching App IDs and provisioning profiles, and Network Extensions and App Groups capabilities. A release workflow path can produce an Apple-signed IPA when the complete set of optional iOS repository secrets is configured; a partial set fails the build. See [Signing releases](development.md#release-workflow). Deleting an iOS profile removes its corresponding secret from the app's Keychain store. Startup adoption of a system VPN session is serialized through a single gate, so relaunching the app cannot adopt the same session twice. No iOS app is distributed through an app store, and no app-store update mechanism exists. The embedded extension's runtime has not been device-validated here; its plist and project switches have static checks.
-
-## Command line
-
-Every release archive carries the NativeAOT native executable (`tsubasa-sharp.exe` on Windows). The server archives expose the same client commands; use the desktop archive's `cli/` directory if you specifically want the bundled copy. `--help` and per-command `--help` report the exact options, defaults and JSON schemas.
-
-### Local SOCKS5 and HTTP proxy
-
-```sh
-export TSUBASA_PASSWORD='your-password'
-tsubasa-sharp socks5 --listen 127.0.0.1:1080 --server vpn.example.com:443 --control
-tsubasa-sharp socks5 --profile /path/to/profile.json --system-proxy
-```
-
-`socks5` listens on loopback by default and has no client authentication; do not expose it to untrusted networks. A connection beginning with `0x05` is handled as SOCKS5 no-authentication CONNECT. Other requests get a limited HTTP proxy: CONNECT tunnels, or one absolute-form HTTP/1.x request rewritten to origin form. Hop-by-hop proxy headers are stripped, target authority sets Host, and keep-alive, WebSocket upgrade, SOCKS5 BIND and UDP ASSOCIATE are not supported. Target hostnames are resolved at the relay.
-
-Streams use TSMS/1 by default. A profile with `upstreamStreams: true` selects CapStream for the stream layer. There is no standalone flag to toggle upstream streams; import or edit a profile. The profile also supplies `carrier`, `lookName`, obfuscation and password environment-variable name; explicit flags override applicable values. FEC, HARQ and reorder profile fields are validated but ignored in stream mode with a warning. `--carrier auto` tries UDP first and fake-TCP when possible; `--look quic --look-name NAME` enables Look over UDP, which conflicts with obfuscation. `--pq off|auto|require` sets post-quantum policy; Look is inherently hybrid and rejects `off`. `--control` emits NDJSON lifecycle and stats events on stdout while logs stay on stderr. `--system-proxy` applies the OS proxy after the relay and listener are ready, keeps a restore ledger, and restores on normal exit, relay failure and Ctrl+C. A leftover ledger is recovered before a new change.
-
-### TUN capture
-
-```sh
-export TSUBASA_PASSWORD='your-password'
-tsubasa-sharp tun --profile /path/to/profile.json --control
-tsubasa-sharp tun --profile /path/to/profile.json --rules my-rules.txt
-```
-
-`tun` is a foreground, privileged command. It loads the profile, selects the relay session's carrier/stream/Look options, creates the interface and policy, journals changes for recovery and restores them on clean shutdown (`--run-seconds` and Ctrl+C). Its TUN data plane is always the built-in in-process managed netstack. Capture is local TUN functionality: TCP uses TSMS/1 by default, or the selected CapStream when the profile sets `upstreamStreams: true`; UDP uses the private authenticated relay extension, and DNS follows rules. Layer 3 rejects `upstreamStreams`. It is not a transparent upstream-compatible VPN.
-
-`--ipv6` enables dual-stack normal capture on Windows and Linux and disables fake-IP; the default IPv6 tunnel address is `fd00:111:222::1/126`. Relay-IP override remains IPv4. macOS CLI TUN support uses `utun`. Normal TUN DNS transports are UDP, TCP (port 53), DoH (HTTPS URL) and DoT (host, default port 853). The default plain DNS servers are `1.1.1.1,9.9.9.9`; without a tunnel DNS sink they remain on the OS bypass. `--dns-bootstrap` pins IPv4 addresses for dialing an encrypted DNS hostname and `--dns-server-name` sets TLS verification/SNI; certificates and hostnames are verified and there is no plaintext fallback. Encrypted DNS cannot be combined with `--dns`. See [Configuration](configuration.md#tun-rules) and [DNS](configuration.md#tun-dns-and-journal) for accepted rules, fake-IP behavior and recovery journal details.
-
-### Layer 3 VPN client
-
-```sh
-tsubasa-sharp tun --profile /path/to/profile.json --l3-vpn --l3-address 10.111.222.1
-```
-
-`--l3-vpn` is separate from normal proxy TUN. It completes a TSLV/1 handshake inside an authenticated session, receives a client address from the gateway configuration, and exchanges complete raw IPv4 packets; add `--ipv6 --l3-ipv6-address ADDRESS` for IPv6. The tunnel local IPv4 default is `10.111.222.1`. The server's `vpn` object must enable the userspace gateway and allow the client, destination networks and local addresses. Layer 3 uses the same in-process managed netstack as normal TUN. It disables fake-IP, rules and the in-process DNS interceptor, so OS DNS stays on the bypass unless `--system-dns` is set. Only UDP DNS transport is accepted for this mode. It rejects profiles with `upstreamStreams: true`. The userspace forwarder handles TCP, UDP and ICMP echo to gateway-owned addresses; fragments and unsupported protocols are dropped. It is not exposed in the desktop GUI, does not interoperate with upstream VPN/gateway protocols, and has not been validated as a live administrative/runtime end-to-end path in this repository.
-
-### Relay, direct UDP and multipath
-
-`relay` is a flag-driven relay for local or test setups. It supports `--carrier`, `--pq`, and `--look quic --look-site HOST:PORT --look-shape PATH`; `serve` is preferred for installed relays because it uses a strict configuration file. Relay non-Look sessions use TSMS/1 or CapStream when requested. The relay's UDP extension is not upstream DATAGRAM semantics.
-
-`client` and `server` are the direct UDP endpoint commands. They omit the relay's stream/extension layer and use matching FEC/HARQ/reorder/obfs settings. `client --paths N` opens 1..16 UDP sockets (one platform endpoint each) and `--carry K` permits 0..16 extra carry paths (0 means unlimited). The server records multiple paths and reports; the client learns endpoints. Library primitives cover authenticated endpoint roaming/learning, RTT and loss reports, dead-path selection, and InPlaceOf send-placement/replacement. Packet transfer is wired for the application UDP socket path only, not the complete FEC/HARQ/queue stack. Paths are chosen at startup; there is no automatic client-triggered replacement or rekey. The hop codec API has no shipped CLI flag or production caller. Direct client/server do not offer Look, relay streams, mobile support or upstream multipath negotiation. See [Multipath and roaming](protocol.md#multipath-and-roaming).
-
-### Profiles, system proxy and updates
-
-`profile create --server HOST:PORT [--preset recommended|upstream-compatible|basic] [--name NAME] [--look-name NAME] [--carrier auto|udp|fake-tcp] [--env ENV] [--id ID] [--overwrite] [--json]` creates a profile without needing a share. It starts from the recommended preset by default, never reads, generates, saves or prints a password, and stores only the environment-variable name (default `TSUBASA_PASSWORD`). `profile list`, `show`, `use`/`activate`, `delete`, `import` and `export` operate on the shared catalog; `--dir PATH` selects another. `use` validates a profile and atomically writes the active pointer without touching running clients. `delete` removes only the profile file; if it was active, the pointer remains and reports `missingProfile`. `import` decodes one share URI or share file, saves a slug or `--id` name, refuses an existing ID without `--overwrite`, activates only when nothing is active, and never stores or prints the password. `export` defaults to a secret-free diagnostic document. `export --share-uri` is explicitly secret and reads the password from the profile's environment variable. Secret-free exports are not importable as working shares because they omit the password; the URI or full share file is required. Profile commands print JSON with `--json`; usage failures exit `2`, operational errors exit `1` with stable `E_PROFILE_*` or `E_SHARE_*` codes.
-
-`system-proxy status|enable --endpoint HOST:PORT|disable|recover` manages the OS proxy ledger without running a tunnel; `--json` and `--data-dir` are available. Windows system proxy covers WinINet settings only. macOS and GNOME use their platform proxy backends where present; unsupported environments report no usable backend. Existing settings are journaled before changes. A failed restore blocks further automatic changes until `recover` succeeds. See [Operations](operations.md#system-proxy-control).
-
-`update check` and `update download` require an explicit feed via `--feed` or `TSUBASA_UPDATE_FEED`. They verify signed feed metadata with the built-in demo key or an explicitly paired public-key/key-ID setting, enforce HTTPS and size limits, and stage verified archives. They never execute or install the archive. The desktop app has its own feed check described above. There is no mobile update UI.
-
-### Local control events
-
-`socks5 --control` and `tun --control` write newline-delimited JSON to stdout. Ready events identify `socks5` with bound `listen` and `server`, or `tun` with `command: tun`, interface, IPv6 flag and server. Stats events every 500 ms contain `timestampMs`, `activeConnections`, `totalConnections`, `bytesUp` and `bytesDown`. The SOCKS5 stream also emits a `health` event after its peer-reachability probe. A final `stopped` event ends the stream. Without `--control`, status is human-readable. Exit `0` is clean shutdown, `1` runtime/failure and `2` usage. Logs remain on stderr so parsers can consume stdout.
+Neither mobile app uses the desktop managed stack or legacy transport, includes a store update mechanism, or runs the desktop app upgrader. See [packaging](../../packaging/README.md#android-and-ios) for artifacts and signing evidence.

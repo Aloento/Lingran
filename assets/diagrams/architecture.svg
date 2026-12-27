@@ -1,128 +1,105 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc">
-  <title id="title">Tsubasa-Sharp architecture</title>
-  <desc id="desc">Clients reach the local proxy or TUN entry, pass through the shared client core and encrypted transport, and exit through the server to the upstream network.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 720" role="img" aria-labelledby="title desc">
+  <title id="title">Tsubasa-Sharp v0.5.0 architecture</title>
+  <desc id="desc">Desktop, mobile and command-line clients use the latest authenticated v2 transport over UDP or unreliable fake-TCP. One server provides a raw-IP Layer 3 gateway for tun clients and an upstream stream relay for SOCKS5 and HTTP proxy clients. Both reach the Internet through the server.</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#f3faf7"/>
-      <stop offset="1" stop-color="#e8f4f0"/>
-    </linearGradient>
-    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
-      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0f3d33" flood-opacity="0.09"/>
-    </filter>
-    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0e8f75"/>
-    </marker>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#31506b"/></marker>
     <style>
-      .title { font: 700 34px "Segoe UI", Inter, Arial, sans-serif; fill: #102a2a; }
-      .subtitle { font: 400 15px "Segoe UI", Inter, Arial, sans-serif; fill: #50656a; }
-      .card { fill: #ffffff; stroke: #d6e4df; stroke-width: 1.5; filter: url(#shadow); }
-      .kicker { font: 700 11px "Segoe UI", Inter, Arial, sans-serif; letter-spacing: 2px; fill: #0e8f75; }
-      .heading { font: 700 21px "Segoe UI", Inter, Arial, sans-serif; fill: #102a2a; }
-      .chip { fill: #f7fbf9; stroke: #dbe7e3; stroke-width: 1.2; }
-      .chip-title { font: 700 15px "Segoe UI", Inter, Arial, sans-serif; fill: #173b3b; }
-      .chip-text { font: 400 12.5px "Segoe UI", Inter, Arial, sans-serif; fill: #5a6c70; }
-      .link { stroke: #0e8f75; stroke-width: 2; fill: none; marker-end: url(#arrow); }
-      .note { font: 400 13px "Segoe UI", Inter, Arial, sans-serif; fill: #50656a; }
-      .note-strong { font: 700 13px "Segoe UI", Inter, Arial, sans-serif; fill: #0b6b58; }
-      .pill { fill: #e4f5ef; }
+      text { font-family: "Segoe UI", "Noto Sans", "Helvetica Neue", Arial, sans-serif; fill: #183047; }
+      .title { font-size: 25px; font-weight: 700; }
+      .sub { font-size: 14px; fill: #50677d; }
+      .head { font-size: 16px; font-weight: 700; }
+      .boxhead { font-size: 15px; font-weight: 700; }
+      .body { font-size: 13px; fill: #2d465c; }
+      .small { font-size: 11.5px; fill: #526a7f; }
+      .flow { stroke: #31506b; stroke-width: 2; fill: none; marker-end: url(#arrow); }
     </style>
   </defs>
-  <rect width="1280" height="720" fill="url(#bg)"/>
-  <circle cx="1218" cy="58" r="120" fill="#d9f2e8" opacity="0.55"/>
-  <circle cx="1140" cy="710" r="150" fill="#d9f2e8" opacity="0.4"/>
-  <text x="48" y="66" class="title">Tsubasa-Sharp architecture</text>
-  <text x="48" y="95" class="subtitle">One client core, several local entry points, and one encrypted tunnel to the server.</text>
-
-  <!-- Client apps -->
-  <g>
-    <rect x="40" y="130" width="260" height="438" rx="20" class="card"/>
-    <text x="64" y="162" class="kicker">CLIENT APPS</text>
-    <text x="64" y="190" class="heading">Where you connect</text>
-    <rect x="64" y="212" width="212" height="66" rx="12" class="chip"/>
-    <text x="80" y="240" class="chip-title">Desktop GUI</text>
-    <text x="80" y="260" class="chip-text">Windows · Linux · macOS</text>
-    <rect x="64" y="290" width="212" height="66" rx="12" class="chip"/>
-    <text x="80" y="318" class="chip-title">Mobile GUI</text>
-    <text x="80" y="338" class="chip-text">Android · iOS</text>
-    <rect x="64" y="368" width="212" height="66" rx="12" class="chip"/>
-    <text x="80" y="396" class="chip-title">Command line</text>
-    <text x="80" y="416" class="chip-text">client · server · relay · tun</text>
-    <rect x="64" y="460" width="212" height="72" rx="12" class="pill"/>
-    <text x="80" y="486" class="note-strong">Local state</text>
-    <text x="80" y="505" class="chip-text">Profiles · share URIs · settings</text>
-    <text x="80" y="521" class="chip-text">Passwords stay in memory</text>
-  </g>
-
-  <!-- Client core -->
-  <g>
-    <rect x="338" y="130" width="298" height="438" rx="20" class="card"/>
-    <text x="362" y="162" class="kicker">CLIENT CORE</text>
-    <text x="362" y="190" class="heading">Shared session engine</text>
-    <rect x="362" y="212" width="250" height="66" rx="12" class="chip"/>
-    <text x="378" y="240" class="chip-title">Local entry points</text>
-    <text x="378" y="260" class="chip-text">SOCKS5 · HTTP proxy · TUN + DNS</text>
-    <rect x="362" y="290" width="250" height="66" rx="12" class="chip"/>
-    <text x="378" y="318" class="chip-title">Routing &amp; policy</text>
-    <text x="378" y="338" class="chip-text">Rule sets · fake-IP · direct / proxy</text>
-    <rect x="362" y="368" width="250" height="66" rx="12" class="chip"/>
-    <text x="378" y="396" class="chip-title">Streams &amp; ingress</text>
-    <text x="378" y="416" class="chip-text">TSMS/1 default · CapStream optional</text>
-    <rect x="362" y="446" width="250" height="66" rx="12" class="chip"/>
-    <text x="378" y="474" class="chip-title">Key exchange &amp; framing</text>
-    <text x="378" y="494" class="chip-text">X25519 + ML-KEM-768 · AEAD v2</text>
-    <text x="362" y="525" class="note">TUN data plane: in-process managed netstack.</text>
-    <text x="362" y="541" class="note">Layer 3 VPN: same managed netstack, CLI gateway.</text>
-    <text x="362" y="557" class="note">Offline rules: geosite · geoip · rulesets</text>
-  </g>
-
-  <!-- Transport -->
-  <g>
-    <rect x="668" y="130" width="250" height="438" rx="20" class="card"/>
-    <text x="692" y="162" class="kicker">TRANSPORT</text>
-    <text x="692" y="190" class="heading">Encrypted carrier</text>
-    <rect x="692" y="212" width="202" height="66" rx="12" class="chip"/>
-    <text x="708" y="240" class="chip-title">UDP &amp; fake-TCP</text>
-    <text x="708" y="260" class="chip-text">UDP or fake-TCP carrier</text>
-    <rect x="692" y="290" width="202" height="66" rx="12" class="chip"/>
-    <text x="708" y="318" class="chip-title">QUIC-shaped Look</text>
-    <text x="708" y="338" class="chip-text">QUIC-shaped UDP (relay)</text>
-    <rect x="692" y="368" width="202" height="66" rx="12" class="chip"/>
-    <text x="708" y="396" class="chip-title">Obfuscation</text>
-    <text x="708" y="416" class="chip-text">Obfs prefix · padding</text>
-    <rect x="692" y="446" width="202" height="66" rx="12" class="pill"/>
-    <text x="708" y="474" class="chip-title">Optional reliability</text>
-    <text x="708" y="494" class="chip-text">FEC repair · pacing · HARQ</text>
-    <text x="692" y="544" class="note">Obfs is not authenticated.</text>
-  </g>
-
-  <!-- Server -->
-  <g>
-    <rect x="960" y="130" width="280" height="438" rx="20" class="card"/>
-    <text x="984" y="162" class="kicker">SERVER</text>
-    <text x="984" y="190" class="heading">Tunnel exit</text>
-    <rect x="984" y="212" width="232" height="66" rx="12" class="chip"/>
-    <text x="1000" y="240" class="chip-title">Ingress</text>
-    <text x="1000" y="260" class="chip-text">Handshake · auth · replay window</text>
-    <rect x="984" y="290" width="232" height="66" rx="12" class="chip"/>
-    <text x="1000" y="318" class="chip-title">Server core</text>
-    <text x="1000" y="338" class="chip-text">TSMS/1 · CapStream · Layer 3 gateway</text>
-    <rect x="984" y="368" width="232" height="66" rx="12" class="chip"/>
-    <text x="1000" y="396" class="chip-title">Upstream egress</text>
-    <text x="1000" y="416" class="chip-text">Upstream relay or direct outbound</text>
-    <rect x="984" y="446" width="232" height="66" rx="12" class="pill"/>
-    <text x="1000" y="474" class="chip-title">Operations</text>
-    <text x="1000" y="494" class="chip-text">Setup · service · status · upgrade</text>
-    <text x="984" y="544" class="note">Upstream network is reached from here</text>
-  </g>
-
-  <!-- Flow arrows -->
-  <path d="M 300 350 L 334 350" class="link"/>
-  <path d="M 636 350 L 664 350" class="link"/>
-  <path d="M 918 350 L 956 350" class="link"/>
-
-  <!-- Footer flow strip -->
-  <rect x="40" y="600" width="1200" height="84" rx="18" fill="#ffffff" stroke="#d6e4df" stroke-width="1.5" opacity="0.92"/>
-  <text x="64" y="630" class="kicker">DATA PATH</text>
-  <text x="64" y="657" class="note-strong">Local app  →  local proxy or TUN entry  →  client core  →  encrypted carrier  →  server  →  upstream network</text>
-  <text x="64" y="674" class="note">Rule data, profiles, and settings are read and written locally on the client; credentials are handled in memory.</text>
+  <rect width="1240" height="720" fill="#f7fafc"/>
+  <text x="32" y="45" class="title">Tsubasa-Sharp v0.5.0 — latest-only architecture</text>
+  <text x="32" y="69" class="sub">Preview release · one authenticated raw-IP/stream transport · target upstream v312.25 generation (tsubasa 0fcb1e0 / yamabiko f1d997d)</text>
+  <rect x="28" y="92" width="286" height="512" rx="14" fill="#ffffff" stroke="#c2d1df"/>
+  <text x="46" y="122" class="head">Clients and local entries</text>
+  <rect x="46" y="142" width="250" height="96" rx="10" fill="#eaf3fa" stroke="#7fa8c6"/>
+  <text x="60" y="166" class="boxhead">Desktop app (Windows / Linux / macOS)</text>
+  <text x="60" y="188" class="body">TUN (Layer 3, default)</text>
+  <text x="60" y="207" class="body">System proxy · Local proxy</text>
+  <text x="60" y="226" class="small">Raw OS IP packets or loopback proxy</text>
+  <rect x="46" y="254" width="250" height="92" rx="10" fill="#eaf3fa" stroke="#7fa8c6"/>
+  <text x="60" y="278" class="boxhead">Mobile: Android / iOS</text>
+  <text x="60" y="299" class="body">Latest raw-IP Transport client</text>
+  <text x="60" y="318" class="body">VpnService / Network Extension</text>
+  <text x="60" y="336" class="small">Not validated on physical hardware</text>
+  <rect x="46" y="362" width="250" height="108" rx="10" fill="#eaf3fa" stroke="#7fa8c6"/>
+  <text x="60" y="386" class="boxhead">CLI: tsubasa-sharp</text>
+  <text x="60" y="407" class="body">tun: raw-IP OS TUN adapter</text>
+  <text x="60" y="426" class="body">socks5 / http: local proxy</text>
+  <text x="60" y="445" class="body">relay: standalone forwarding exit</text>
+  <text x="60" y="462" class="small">No client/server or managed-netstack path</text>
+  <text x="46" y="497" class="small">Capture modes in the desktop app are</text>
+  <text x="46" y="513" class="small">limited to the three shown above.</text>
+  <text x="46" y="534" class="small">No rule sets, fake-IP or gVisor stack.</text>
+  <text x="46" y="567" class="small">Raw IPv4/IPv6 includes TCP, UDP and ICMP.</text>
+  <text x="46" y="587" class="small">Local proxy traffic becomes upstream streams.</text>
+  <line x1="314" y1="347" x2="352" y2="347" class="flow"/>
+  <rect x="354" y="92" width="484" height="512" rx="14" fill="#f0f7f2" stroke="#9bbba8"/>
+  <text x="374" y="122" class="head">Latest-v2 authenticated transport</text>
+  <rect x="376" y="142" width="440" height="87" rx="10" fill="#ffffff" stroke="#8fb3a1"/>
+  <text x="391" y="165" class="boxhead">Outer carrier (choose one session carrier)</text>
+  <rect x="391" y="177" width="200" height="36" rx="7" fill="#e3f0e7"/>
+  <text x="402" y="200" class="body">UDP — baseline</text>
+  <rect x="601" y="177" width="200" height="36" rx="7" fill="#e3f0e7"/>
+  <text x="612" y="200" class="body">Fake-TCP — unreliable</text>
+  <text x="391" y="224" class="small">Fake-TCP: Linux x64/arm64 (raw caps) and Windows x64 (WinDivert) only</text>
+  <rect x="376" y="242" width="440" height="83" rx="10" fill="#dcefe3" stroke="#6e9e83"/>
+  <text x="391" y="265" class="boxhead">Mandatory session security</text>
+  <text x="391" y="286" class="body">Argon2id PSK → authenticated X25519 → hybrid ML-KEM-768 (CapPq)</text>
+  <text x="391" y="306" class="body">AES-256-GCM · replay protection · Cap312 short framing</text>
+  <rect x="376" y="338" width="440" height="67" rx="10" fill="#ffffff" stroke="#8fb3a1"/>
+  <text x="391" y="360" class="boxhead">Payload inside the authenticated session</text>
+  <text x="391" y="381" class="body">Raw-IP DATA/FRAG (TUN)   or   CapStream upstream STREAM frames (proxy)</text>
+  <text x="391" y="397" class="small">CapStream companion capabilities: CapDatagram (0x10) and Cap310 (0x180)</text>
+  <rect x="376" y="418" width="440" height="70" rx="10" fill="#ffffff" stroke="#b5cbbd"/>
+  <text x="391" y="440" class="boxhead">Optional outer shaping and fronts</text>
+  <text x="391" y="459" class="body">PSK obfs (AES-256-CTR, no tag, UDP only) · Look (QUIC-shaped UDP or</text>
+  <text x="391" y="476" class="body">TLS-record-shaped over explicit fake-TCP) · CapBack 0x1000 rest/resume</text>
+  <rect x="376" y="501" width="440" height="83" rx="10" fill="#ffffff" stroke="#b5cbbd"/>
+  <text x="391" y="523" class="boxhead">Optional preview transport machinery</text>
+  <text x="391" y="542" class="body">FEC · HARQ · reorder · multipath (--paths) · PMTU calibration</text>
+  <text x="391" y="560" class="body">Experimental per-path CC + pacer (--cc on, default off)</text>
+  <text x="391" y="577" class="small">Not investments in measured v1.0.0 performance; see limits below</text>
+  <line x1="838" y1="213" x2="868" y2="213" class="flow"/>
+  <line x1="838" y1="282" x2="868" y2="282" class="flow"/>
+  <rect x="870" y="92" width="342" height="512" rx="14" fill="#ffffff" stroke="#c2d1df"/>
+  <text x="888" y="122" class="head">Unified server: serve --config PATH</text>
+  <text x="888" y="143" class="small">One listener, keyring and session admission</text>
+  <rect x="888" y="158" width="306" height="126" rx="10" fill="#eef4fb" stroke="#8ba9c7"/>
+  <text x="902" y="181" class="boxhead">Raw-IP Layer 3 gateway</text>
+  <text x="902" y="201" class="body">IPv4/IPv6 TCP/UDP forwarding (NAT)</text>
+  <text x="902" y="220" class="body">Local DNS via configured upstreams</text>
+  <text x="902" y="239" class="body">Gateway-local ICMP echo only</text>
+  <text x="902" y="259" class="small">Source-ownership and destination policy checks</text>
+  <text x="902" y="275" class="small">Used by tun; drops unsupported protocols</text>
+  <rect x="888" y="300" width="306" height="115" rx="10" fill="#eef4fb" stroke="#8ba9c7"/>
+  <text x="902" y="323" class="boxhead">Upstream stream relay (streams: true)</text>
+  <text x="902" y="343" class="body">CapStream TCP flows and CapDatagram UDP targets</text>
+  <text x="902" y="362" class="body">Resolves target hostnames; Cap310 feedback</text>
+  <text x="902" y="381" class="body">Used by socks5 / http local proxies</text>
+  <text x="902" y="400" class="small">Strict schema tsubasa-sharp.server.config v4</text>
+  <rect x="888" y="440" width="306" height="62" rx="10" fill="#f8fafc" stroke="#c2d1df"/>
+  <text x="902" y="460" class="boxhead">Local operations</text>
+  <text x="902" y="478" class="body">--control: /v1/users, /v1/flows, /v1/status, reload</text>
+  <text x="902" y="494" class="small">Loopback or Unix socket · state heartbeat · no secrets</text>
+  <rect x="888" y="517" width="306" height="66" rx="10" fill="#f8fafc" stroke="#c2d1df"/>
+  <text x="902" y="539" class="boxhead">relay --next / CapCarry middle (optional)</text>
+  <text x="902" y="557" class="body">CapHops 0x40 + CapCarry 0x20</text>
+  <text x="902" y="574" class="small">--carry-listen outer UDP range · clients use --via</text>
+  <line x1="1064" y1="440" x2="1064" y2="422" class="flow"/>
+  <rect x="912" y="628" width="258" height="48" rx="24" fill="#183047"/>
+  <text x="1041" y="658" text-anchor="middle" style="fill:#ffffff;font-size:15px;font-weight:700">Internet / destination services</text>
+  <line x1="1041" y1="628" x2="1041" y2="609" class="flow"/>
+  <line x1="1180" y1="372" x2="1195" y2="372"/><line x1="1195" y1="372" x2="1195" y2="652"/><line x1="1195" y1="652" x2="1172" y2="652" class="flow"/>
+  <rect x="28" y="622" width="850" height="74" rx="12" fill="#fff7e8" stroke="#dfc18d"/>
+  <text x="46" y="645" class="boxhead">Preview boundaries</text>
+  <text x="46" y="665" class="body">v0.5.0 is a preview. The v1.0.0 measured-performance gate has NOT passed: residual fake-TCP/auto CPU ≈ 1.3×; automatic delivery 94 vs 96;</text>
+  <text x="46" y="683" class="body">clean-path baseline throughput and tails remain short. Hardware/privileged paths unvalidated. No TSMS/1, TSLV/1, CapTsm, private caps, reliable fake-TCP, gVisor or old TUN stack on this data path.</text>
 </svg>

@@ -2,108 +2,88 @@
 
 **English** | [简体中文](../zh-CN/operations.md) · [Project README](../../README.md)
 
-Use the service manager for process lifecycle, `status` for local heartbeat evidence, and `doctor` for offline preflight. None of these proves that an internet destination is reachable through the tunnel. Start diagnosis with the executable version, the exact error code, and whether failure happens during elevation, carrier setup, handshake, capture, or data flow.
+This page is for running v0.5.0: diagnostics, local observability, restore procedures and preview limits. Command syntax is summarized in [CLI Reference](cli.md); exact options are available from `tsubasa-sharp <command> --help`.
 
 ## First checks
 
-```sh
-tsubasa-sharp version --json
+```bash
+tsubasa-sharp --version
 tsubasa-sharp doctor --json
-tsubasa-sharp doctor --profile /path/to/profile.json --json
-tsubasa-sharp doctor --recovery --json
 tsubasa-sharp status --json
 ```
 
-`doctor` performs offline runtime/executable checks and embedded Argon2id, X25519 and AES-256-GCM self-tests. Optional profile, listener and recovery-artifact checks are opt-in. It does not read a profile's password variable, contact the remote server, inspect systemd, modify routes, or perform privileged TUN checks. `--recovery` adds a read-only check of a local tunnel journal and system-proxy ledger, described under [TUN recovery](#tun-recovery). Its `NotRun` list is important: not-run checks are not passes and `complete` is always false. A successful `--listen` bind only shows availability at that moment.
+`status` is a local snapshot (no network connection); use `doctor` for environment checks. `doctor --check` performs active checks, and `--listen HOST:PORT --transport udp|tcp` checks a local listener/socket. Neither command should print a password or share URI; redact hostnames and addresses before sharing JSON.
 
-For a relay, check configuration syntax and that the advertised host/port is reachable from the client. For a client, check the target endpoint, whether UDP or TCP-looking fake-TCP traffic is admitted along the path, and whether the client and relay share the same password and applicable tuning. `serve` requires baseline tuning `16/0/false/false`; relay sessions do not use outer FEC/HARQ/reorder. `socks5` ignores profile FEC fields with a warning. Direct `client`/`server` sessions must match each other's FEC/HARQ/reorder and obfuscation. A mismatched carrier policy or a blocked carrier normally appears as handshake timeout.
+Exit codes are `0` success, `1` operational/restore failure and `2` usage/config failure. Error codes are more useful than message text. Typical areas: missing/invalid profile or environment variable, strict v4 config rejection, unsupported carrier/platform, bind/permission denial, Look/obfs conflict, failed routing/DNS install or a signature/checksum failure. Keep stderr, the command and features used.
 
-## Service state and status
+## TUN
 
-`serve` writes the state sidecar after binding successfully, updates it every five seconds, and replaces it with stopped state on clean shutdown. Default paths: Linux `/run/tsubasa-sharp/status.json` for the unit; Windows service under `%ProgramData%\Tsubasa-Sharp\server\state\status.json`; manually run Mac/Linux/Windows commands use the platform-default state path unless `--state-file` overrides it. The status reader must receive the same path via `--state-file`.
+**Must-read boundaries.** TUN installs routes and DNS on the host and needs Administrator/root. The desktop capture choices are TUN, System proxy and Local proxy; there is no rule set, fake-IP, process routing or gVisor tab. IPv4 TCP/UDP/ICMP is carried as raw IP through the latest transport; optional IPv6 `auto` probes the gateway-local IPv6 echo. `auto` failure rolls back IPv6 and installs leak-block routes while IPv4 continues; `require` fails the tunnel instead and restores; `off` installs IPv6 leak blocks without an IPv6 address. Defaults are MTU 1380, address `10.111.222.1/30`, IPv6 `fd74:7375:6261::1/64` and interface `tsubasa0` (Linux/Windows), `utun` on macOS.
 
-`tsubasa-sharp status --json` reports `running`, `stopped`, or `unknown` and always exits `0` when it can produce a report. A running heartbeat must be no older than 30 seconds (a five-second future tolerance applies). It also checks PID/process start identity when available and validates schema `tsubasa-sharp.service-state` version 1. Missing, stale, invalid, unreadable, or contradictory evidence becomes `unknown`, never a guessed `running`. `health` is `unknown` in the local heartbeat; this is local process evidence, not a remote reachability check.
-
-- **Windows service:** installed as LocalSystem auto-start `TsubasaSharpServer`, displayed as `Tsubasa-Sharp Server`. Inspect with `Get-Service TsubasaSharpServer`, control with `Start-Service`, `Stop-Service`, `Restart-Service`, or `sc.exe`. The service executable uses `serve --windows-service`; do not run that mode as a normal console command. `serve.log` is written beside the state file. Console `serve` needs no administrator rights for unprivileged ports; installed service files under ProgramData are protected.
-- **Linux systemd:** `systemctl status tsubasa-sharp.service`, `sudo journalctl -u tsubasa-sharp.service -f`, and `sudo systemctl restart tsubasa-sharp.service`. The unit uses `Restart=on-failure`, five-second restart delay, 15-second stop timeout, `RuntimeDirectory=tsubasa-sharp` and root UID with a bounded capability set. `CAP_NET_BIND_SERVICE`, `CAP_NET_RAW`, `CAP_NET_ADMIN` and `AF_NETLINK` support low ports and fake-TCP; filesystem restrictions keep `/etc` and `/usr` read-only. Logs go to the journal. Do not add `User=` without also changing config ownership and granting the needed carrier capabilities.
-- **macOS and manual runs:** run `serve` under your own supervisor or terminal. There is no packaged launchd unit. A clean Ctrl+C/SIGINT shutdown records stopped state. A process killed hard cannot update the state; status becomes stale/unknown after 30 seconds.
-
-If `status` is `unknown`, check whether the process or service is alive and whether the state file is being written. Do not treat a stale file as success and do not hand-edit it as a fix. Check service logs and rerun with a writable state path or correct service account. Windows service startup writes service-specific `serve.log` diagnostics next to state; a failure before running state leaves Service Control Manager evidence and the log rather than a fabricated heartbeat.
-
-## TUN recovery
-
-To inspect local recovery artifacts without changing them, run `tsubasa-sharp doctor --recovery [--data-dir PATH] [--json]`. `--data-dir` implies `--recovery` and checks that directory instead of the default resolved from the user data directory (honoring `TSUBASA_ELEVATION_DATA_DIR` when present, unless `--data-dir` is explicit). The added check has ID `recovery`; its data reports `dataDirectory` and the states of `tunnelJournal` and `systemProxyLedger` as `absent`, `present`, `corrupt` or `unreadable`. It never returns file contents. Neither file present passes. A valid pending journal or ledger returns `E_DOCTOR_RECOVERY_PENDING`; this can be normal during live capture, so stop capture and run the check again. Corrupt files return `E_DOCTOR_RECOVERY_CORRUPT`, unreadable files `E_DOCTOR_RECOVERY_UNREADABLE`, and a directory that cannot be resolved `E_DOCTOR_RECOVERY_DATA_DIRECTORY`. The check creates no directories or locks, never restores or deletes anything, and does not inspect live OS routes, DNS, proxy settings or file ownership. It is preflight evidence only; use the restoration steps below when a pending artifact remains after a clean stop. Without `--recovery`, the doctor report is unchanged.
-
-`tun` owns a virtual interface, routes, resolver configuration and, on Linux, optional `/etc/resolv.conf` changes. Before mutating networking it writes a recovery journal; clean shutdown restores the previous state and removes it. Default journal: `<LocalApplicationData>/TsubasaSharp/tunnel-host.journal.json` (`%LOCALAPPDATA%\TsubasaSharp` on Windows, typical `~/.local/share/TsubasaSharp` on Linux; the elevated desktop child gets the invoking user directory through `TSUBASA_ELEVATION_DATA_DIR`). `--journal PATH` overrides it. The journal is schema `tsubasa.tunnel-host.journal` version 2, accepts version 1 as IPv6-disabled, is at most 1 MiB, and includes IPv4 plus optional IPv6 restore state.
-
-If a session ends badly, `tun` may report `E_TUN_RESTORE_PENDING` or an incomplete stop (`E_TUN_STOP_FAILED`). The journal remains the source of truth. Preserve it and the same interface name; do not start a second capture or delete the journal before restoration succeeds.
-
-1. Stop the affected tunnel client and avoid changing routes/DNS by hand unless necessary. Note its error code and interface. Do not run two TUN hosts with the same journal or device.
-2. Rerun the elevated `tun` command with the **same journal and interface** (`--journal PATH --interface NAME`) using the appropriate profile (or let the desktop GUI start the same capture and perform recovery). Recovery needs the platform tools that made the original changes: `iproute2`/`resolvectl` or `resolvconf` on Linux, Wintun/Windows networking on Windows, `ifconfig`/`route`/`networksetup` on macOS.
-3. After restore succeeds, verify routes and DNS with OS tools before removing anything. Only then delete a leftover journal if the tool does not remove it. If recovery cannot run, preserve the journal and use console access to restore networking or reboot into a safe environment; do not edit its JSON.
-
-On a normal stop, confirm virtual routes are gone before assuming traffic bypasses the tunnel. There is no kill switch; if cleanup fails, packets may follow broken routes or leak through other interfaces depending on OS policy. TUN always uses the built-in in-process managed netstack.
-
-Common TUN errors:
-
-| Code | Meaning and next check |
+| Symptom | What to check |
 | --- | --- |
-| `E_TUN_RULES_UNREADABLE`, `E_TUN_RULES_INVALID`, `E_TUN_RULES_UNSUPPORTED` | Rules file missing/unreadable, malformed, or uses unsupported forms such as DIRECT/IP/port/process/regex. In `--ipv6` mode, non-MATCH domain rules with action `PROXY` are also refused. Reduce the rule file to the documented subset. |
-| `E_TUN_RULE_DATA_INVALID` | Rule manifest/data failed validation or hash checks. Restore bundled data rather than editing counts/hashes. |
-| `E_TUN_RELAY_ADDRESS`, `E_TUN_OPTIONS_INVALID` | Relay address could not be resolved/used or option combination invalid (for example IPv6 requirements or invalid DNS endpoint/MTU). |
-| `E_TUN_RESTORE_PENDING`, `E_TUN_STOP_FAILED` | Previous network state is still pending restoration or stop failed. Follow the recovery steps above. |
+| Cannot open adapter/elevation | Run desktop as Administrator or CLI from an elevated shell with required tools; verify TUN driver can load. On Windows packaging, Wintun ships for both x64/arm64. |
+| Tunnel starts then reverts | Read the first error. Check MTU range (1280–1380 with IPv6 auto/require, down to 576 with off), interface name collisions, route table/DNS backend. |
+| IPv6 auto gives IPv4-only | The local gateway ICMPv6 probe failed and was rolled back by design. Use a reachable `--ipv6-address`, choose `off` deliberately, or diagnose gateway IPv6/enableIpv6 and upstream routing. |
+| DNS fails | In TUN mode DNS is configured toward the gateway; server `gateway.dnsUpstream` must resolve names. Check local DNS backend (Linux `--linux-dns-backend resolvectl|resolvconf`); the fallback is not a leak fix. |
+| Fake-TCP unavailable | Use UDP, or provide platform support: Linux x64/arm64 raw capabilities and iptables/nftables; Windows x64 Admin + WinDivert. Windows arm64/macOS support only UDP; explicit fake-TCP/conflicting Look fails. |
+| Interrupted run | Next start handles a recorded journal; if cleanup previously failed, follow the error's recovery guidance. Do not delete a pending journal before routes are restored. |
 
-Windows TUN needs Wintun, elevation, and working adapter creation; the package includes `wintun.dll` and adapter creation defaults on in the GUI. To use a specific DLL or existing adapter inspect the Settings Wintun fields or CLI `--wintun-dll` and `--create-adapter`. Linux needs `iproute2`, root or `CAP_NET_ADMIN`, a working DNS backend and (for direct bypass rules) `CAP_NET_RAW`. macOS uses `utun` and elevation or networking entitlement. If privileged TUN appears to start but traffic fails, inspect host route/DNS state, TUN host startup errors, and the selected carrier; route mutation itself has unit/mock coverage rather than live validation here.
+On Linux, install the packaged systemd unit or invoke the CLI with the documented capabilities; the README's server install path is for the server, not desktop TUN. For raw diagnostics, run `tun --control` to stream NDJSON `ready`, `stats` (about every 500 ms) and `stopped` records to stdout. Stats include active/total connections, bytes/packets up/down, IPv6-blocked packets, dropped packets, active paths and carrier counters. Use `--run-seconds N` for a bounded run and `--stop-on-stdin-eof` for supervisor-managed runs.
 
-## System proxy control
+- `--metrics ADDRESS` (loopback or `unix:PATH`) serves local JSON at `/`, Prometheus text at `/metrics`, plus `/healthz` and `/readyz`. It is not an internet-facing API.
+- `--report DURATION` prints a local scorecard (for example `30s` or `5m`; `0` disables); with `--control` it goes to stderr so stdout stays NDJSON. The scorecard reports what was measured; it does not change the v1.0.0 performance verdict below.
+- Profile transport FEC/HARQ/reorder values configure the latest raw-IP transport. `--fec auto|off`, `--fec-repairs`, `--fec-generation`, `--fec-flush-ms`, `--harq on|off`, `--reorder on|off`, reorder hold/depth, keepalive/connect/idle timeouts, carrier, obfs, Look and experimental `--cc on|off` are command/config choices where applicable; `--cc on` must match the server.
+- If the desktop cannot install a capture change, stop the tunnel and inspect the reported restore error. Closing the window is not a substitute for a clean stop.
 
-The desktop app and CLI share `system-proxy-ledger.json`. `socks5 --system-proxy` applies a ledger after its listener/session is ready; `--system-proxy-data-dir DIR` isolates its ledger like CLI `--data-dir` for standalone system-proxy commands. Standalone `system-proxy enable --endpoint HOST:PORT` leaves the OS proxy applied after it exits, so run `disable`/`recover` or the matching desktop restore. The listener must still be running for proxy traffic to work.
+## System proxy and local proxy
 
-Recovery follows three safe cases: restore when OS settings still match the applied record; drop the ledger when settings already equal the original; leave newer user settings untouched when they differ. A corrupt or foreign ledger is preserved and reported as an error rather than cached data overwriting the user's configuration. Unsupported backends or unavailable platform roles produce a report; Windows covers WinINet HTTP/HTTPS roles, while macOS/GNOME use their backends where present. Applications that ignore system proxy, most UDP, and protocols the backend does not cover bypass this capture. If proxy settings point to a dead port, disable or recover through the tool or restore manually using the reported error context.
+The desktop System proxy mode and CLI system-proxy commands change OS proxy settings only; they do not alter routes or transparently capture non-cooperating apps. `system-proxy status` shows current state; `system-proxy enable --endpoint HOST:PORT` points eligible apps at the local listener; `disable` restores recorded settings. If the app was interrupted and settings remain, `system-proxy recover` (or `doctor --recovery`) reads the recovery ledger; optional `--data-dir` selects its directory. Do not run recovery while another tunnel owns the settings.
 
-## Upgrading and recovery
+The local server endpoint should be the loopback address of your `socks5` (default `127.0.0.1:1080`, mixed SOCKS5/HTTP by default) or `http` (default `127.0.0.1:8080`, HTTP-only by default) process. SOCKS5 username/passphrase is accepted only by the SOCKS5 protocol; HTTP proxy requests are not covered. Keep these listeners on loopback. SOCKS5 BIND is refused; CONNECT and UDP ASSOCIATE are supported. Absolute-form HTTP, CONNECT and Upgrade/101 work through HTTP; plain HTTP proxy request bodies for CONNECT tunnel to the relay.
 
-### Linux signed rollout
+## Unified server
 
-Use signed rollout commands, not a rerun of the bootstrap installer, to update a Linux server. Supply a matching signed manifest, archive and trusted public key. See [Server](server.md#upgrading-and-rollback) for verification and backup steps. Typical operator sequence:
+`serve` reads a strict schema `tsubasa-sharp.server.config` version 4 file with `mode: "server"`; unknown/misspelled fields and old schemas fail rather than being ignored. The default Linux path is `/etc/tsubasa-sharp/server.json`; Windows service uses the configured `program-data` equivalent when no `--config` is supplied by the service wrapper. `--state-file PATH` selects the service-state JSON (schema `tsubasa-sharp.service-state`, version 1): it reports one of the states and a liveness heartbeat every 5 seconds; unknown health is explicit. `--windows-service` runs as the Windows service host entry and should be chosen by the service manager/installer, not an interactive shell.
 
-```sh
-sudo tsubasa-sharp upgrade --manifest /path/to/release-<version>.json --artifact-dir /path/to/artifacts
-sudo tsubasa-sharp rollout status --json
-sudo tsubasa-sharp rollback
-sudo tsubasa-sharp rollout recover
-```
+**Manage locally.** `serve --control ADDRESS` enables a read-only-ish local management server (plus reload). ADDRESS must be a loopback host with a port or `unix:PATH`: `127.0.0.1:PORT`, `[::1]:PORT`, `localhost:PORT` or a Unix socket path. It is not authenticated at the HTTP layer; bind only loopback/owner-only socket, and protect the host account. Responses contain no passwords/share URIs but do contain session addresses and counters.
 
-A failed or interrupted switch triggers automatic restore when possible. Exit `1` with `rolledBack` means the new release did not stay active and the previous one was restored; `rollbackFailed` means automatic recovery could not finish and the transaction journal remains. `rollout recover` retries from that journal and is safe to repeat; with no pending transaction it makes no changes. `rollback` uses the single previous verified backup retained by the last upgrade and consumes it, so a second rollback is unavailable. Preserve `/var/lib/tsubasa-sharp/rollout/state.json`, `transaction.json` and backups. `rollout status` reads the ledger without calling systemd; cross-check with `systemctl status` and the health state file. Initial bootstrap failures surface as `E_ROLLOUT_BOOTSTRAP_START_FAILED` or `E_ROLLOUT_BOOTSTRAP_UNHEALTHY`; check unit logs and health state before retrying. The Linux/systemd package and rollout lifecycle have not been verified live in this repository; validate on a staging host before production.
-
-Windows updates use a newer release's server installer, which preserves existing `server.json` and restarts the service. macOS CLI updates replace the supervised executable while stopped. Keep the previous archive for manual rollback. Never downgrade by deleting the rollout ledger; a signed upgrade to a newer version is the supported forward path.
-
-### Client updates
-
-Desktop and CLI archives are updated by installing a newer verified release; there is no automatic installation. The desktop **Settings → Updates** card checks on explicit click, using the stable official feed unless `TSUBASA_UPDATE_FEED`/`TSUBASA_UPDATE_CHANNEL` overrides it. Non-stable channels require an explicit feed. It verifies signed metadata and the archive digest, commits staging transactionally, and displays the staged path with **Open folder**. It does not execute the archive or replace the app. No feed URL is hardcoded for the CLI: supply `--feed` or `TSUBASA_UPDATE_FEED`. Android and iOS have no update UI, and no mobile release is discoverable through the desktop update staging card.
-
-## Update verification
-
-Both feed formats require HTTPS, enforce bounded redirects that never downgrade to HTTP, and verify an ECDSA P-256 signature and schema before trusting notes, versions or asset URLs. Feed JSON limits are 256 KiB, 128 assets, 16 KiB release notes and 256-character asset paths; downloads are limited to 512 MiB and a bounded redirect count (default five). Asset size and SHA-256 must match the signed feed before atomic staging commit. A staged archive is never executed or installed by the client staging libraries. Concurrent download commands use separate slots; staging state is committed via `state.json`, and cleanup of superseded files is best-effort.
-
-The desktop app trusts only embedded demo key ID `tsubasa-demo-2026` (the default demo anchor) and provides no custom key field. It does not accept arbitrary update URLs beyond the documented feed override or use a feed's key ID to replace trust. The official feed published by a workflow without release signing secrets is typically signed with a fresh ephemeral demo key, which the built-in demo trust anchor will not accept. Do not disable verification to work around this: configure stable release signing, or use CLI `--public-key FILE --key-id ID` (or both `TSUBASA_UPDATE_PUBLIC_KEY` and `TSUBASA_UPDATE_KEY_ID`) with the matching release public key and key ID. A key ID alone is insufficient; the CLI uses embedded demo trust unless both are supplied. `SIGNING.txt` and `release-signing-public.pem` identify the trust material for a release bundle.
-
-`update check` exit `0` covers `upToDate`, `available` and `noReleaseForPlatform`; `download` exit `0` covers `staged`, `upToDate` and `noReleaseForPlatform`. Errors/cancel are `1`, usage `2`. `stagedPath` is present only when a file was staged. See the [CLI Reference](cli.md#updates) and [update feed contract](../../packaging/UPDATE-CONTRACT.md) for field-level details; the relative link resolves inside the repository documentation tree.
-
-## Credentials, logs and cleanup
-
-To rotate a relay password, stop the service, generate a new owner-only `server.json` or replace its `password` privately, start and confirm the heartbeat, then redistribute a new share URI out of band. Restart is required; running servers do not hot-reload config. Old clients fail authentication. There is no account database to revoke individually. Do not reuse the old URI/QR; delete old secret files and shell history containing it where practical. Server logs and client diagnostics don't print passwords by design, but can reveal endpoints, destination names and timing. Redact before sharing. Full server uninstall removes the service/files but typically keeps configuration unless purged; remove secret backups and config deliberately. Desktop uninstallers may leave user profiles, capture settings and journals; keep a pending tunnel journal until routes/DNS recover, and remove the system-proxy ledger only after proxy settings no longer point at the app.
-
-## Known failure patterns
-
-| Symptom | Check |
+| Endpoint | Method and contents |
 | --- | --- |
-| TLS handshake or session timeout | Password mismatch, endpoint/firewall, wrong obfuscation, mismatched carrier, upstream peer lacking CapPq under `require`. |
-| `E_TRANSPORT_UNSUPPORTED` | fake-TCP requested on Windows arm64, macOS, mobile unsupported path, or bad IPv6 endpoint; choose UDP where appropriate. |
-| Fake-TCP bind/probe failure | Linux raw socket capabilities and iptables/nftables RST suppression; Windows x64 Administrator and WinDivert files beside executable. Auto mode should still retain UDP. |
-| Look fails | Must be UDP, no obfs/fake-TCP, valid reachable `lookSite`, valid shape file; no TCP/TLS fallback. Check non-Look traffic forwarding separately. |
-| TUN IPv6 fails | Host must support IPv6 setup; default address/prefix/DNS must be valid; layer 3 requires its own IPv6 client flag; fake-IP must be off. In normal `--ipv6` TUN, remove non-MATCH domain rules whose action is `PROXY`; non-MATCH `REJECT` affects only DNS answers. |
-| Mobile tunnel unavailable | Android needs VPN consent and is not hardware-validated here. iOS release IPA lacks usable extension signing on a stock device; re-sign both targets with paid-team profiles. |
-| Upstream stream/relay mismatch | Upstream interoperability is only established for base v2 UDP datagrams with matching settings. Local TSMS/1, Look, Layer 3, relay extension and multipath are not upstream protocols. |
+| `/v1/status` | GET — server counters and telemetry such as transport/session/path/gateway activity |
+| `/v1/users` | GET — live authenticated sessions/users and their raw-IP byte totals |
+| `/v1/flows` | GET — gateway flow book; proxy stream connections are not registered per flow here |
+| `/v1/reload` | POST — re-reads live password/named-peer changes without dropping the listener where supported; other settings still require a service restart |
 
-For security implications and report handling, see [Security & Privacy](security.md).
+Example with the usual loopback port: `curl http://127.0.0.1:9090/v1/status`. Do not expose this port to a network. On systemd, inspect the service with `systemctl status tsubasa-sharp` / `journalctl -u tsubasa-sharp`; on Windows use the Service Control Manager, `Get-Service TsubasaSharpServer`, `Start-Service TsubasaSharpServer` or `Stop-Service TsubasaSharpServer` (the display name is Tsubasa-Sharp Server). The installer does not alter the firewall. A startup config error should be fixed in the JSON and the service restarted.
+
+**Server transport defaults.** One listener accepts raw-IP TUN clients and stream proxy clients; `streams: true` enables the latter. `transport: auto` keeps UDP and adds fake-TCP on the same port when permitted; explicit `faketcp` fails if unsupported. Advertised host/port must be reachable by clients; default advertised host is an advertised first usable IPv4 and falling back to loopback is only useful locally. Setup preflight cannot test provider firewalls/NAT. Open the chosen UDP port and, for fake-TCP, make sure TCP-looking IPv4 traffic reaches the host.
+
+## Named peers, sharing and rotation
+
+`setup server --peer NAME:CIDR[,CIDR...]` creates a named credential with its own generated password, allowed client prefixes and a per-peer share URI/QR. Peer names and prefixes must not overlap, and prefixes must be inside `gateway.clientNetworks`. `--uri-file PATH` / `--qr-png PATH` accept a `{name}` placeholder when multiple peers exist; QR payloads are capped at 2331 UTF-8 bytes. `setup server` defaults to streams on and generates a gateway that forwards TCP/UDP with local DNS and gateway-local ICMP echo; no service is installed or started.
+
+`share inspect --uri URI` or `--file PATH` parses without dumping the secret; add `--json` for machine-readable secret-free output. `share export` creates the same secret-free export. `share qr` can render terminal/PNG output from a URI/file and needs `--force` to overwrite. Keep share output private because it contains the connection password. If a share leaks, set a new password/regenerate the peer and restart or reload the server, then redistribute. `--control POST /v1/reload` re-reads password and peer changes; removing a live connection's credential may need a restart/expiry to be fully effective. `setup server --force` rewrites outputs: check existing files before replacing them.
+
+## Updates, rollbacks and signed rollout
+
+These commands are for release operators and do not auto-install:
+
+- `update check` validates feed metadata; `update download` verifies a matching asset and stages it under the update directory, then prints the path. Supply the trust material explicitly through `--feed`, `--channel`, `--asset-kind`, `--updates-dir`, `--public-key`, `--key-id` or the paired `TSUBASA_UPDATE_*` environment variables described by `update --help`. Release feeds are signed ECDSA P-256; signature, channel/asset/kind and checksum validation are required.
+- The desktop updater uses the built-in pinned trust anchor (demo key in default/test builds), shows availability/progress/staged location, and does not launch an installer. Windows binaries have no Authenticode signature and the macOS app is ad-hoc/not notarized. Verify a release's signature independently before trusting a demo build.
+- `rollout status`, `rollout recover`, `rollout bootstrap --version 0.5.0 --release-dir DIR` manage the signed Linux update ledger/link; `upgrade` and `rollback` move to a verified version. All need the operator's local public key/current trust. They never restart services themselves unless the documented packaging procedure says to do so.
+- Android/iOS have no update controller. Replace a build only from a source you trust.
+
+See [packaging/UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md) for feed/schema/signing details and [packaging/README.md](../../packaging/README.md) for install/uninstall layout.
+
+## Validation status
+
+v0.5.0 is a **preview**. The **v1.0.0 hard measured-performance gate has not passed**:
+
+- residual fake-TCP/automatic-mode CPU cost is about **1.3×**;
+- automatic delivery is **94 vs 96**;
+- clean-path baseline throughput and tail measurements remain short of the gate.
+
+Therefore do not present v0.5.0 as meeting v1.0.0 performance targets even when functional tests pass. Treat fake-TCP, obfuscation, Look/CapBack, multipath, CapHops/CapCarry chains, CC/pacing and automatic carrier switching as experimental. The project has not validated Android or iOS tunnels on physical hardware; iOS ad-hoc builds still need a paid team's signed Network Extension entitlement to run on stock devices. Privileged TUN/route/DNS mutation, actual service installs and third-party live interoperability need validation in your environment. Earlier TSMS/TSLV/private-capability performance figures and compatibility results do not apply.
+
+When escalating, include version, OS/architecture, carrier/mode/features, exact CLI or UI action, exit/error code, redacted status/control output and whether a restore journal/ledger is pending. Never send a password, share URI, QR image, raw config with credentials, key material or packet capture in public.
