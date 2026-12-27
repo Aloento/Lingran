@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using TsubasaSharp.V1.Cover.Certificates;
@@ -29,6 +30,7 @@ public sealed class MirrorWebSocketTests
         ListenAddress = IPAddress.Loopback,
         ListenPort = 0,
         ManagementPort = 0,
+        TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         Mirror = mirror,
         Certificates = new CoverCertificateOptions
         {
