@@ -40,7 +40,7 @@ The compatibility target is upstream `tsubasa` `14fe23b6` / `yamabiko` `f1d997d`
 | --- | --- |
 | Wire compatibility | Reference target is upstream `tsubasa` `14fe23b6` / `yamabiko` `f1d997d` (v313.05); independent implementation, no upstream source vendored. Pin is not a blanket real-binary interoperability claim for every optional feature. Selected pinned Look interoperability scenarios, including multipath, pass |
 | Performance | No measured performance-parity claim. Functional tests do not establish throughput, latency or CPU cost; optional carriers, congestion control and pacing are optional or diagnostic |
-| Linux userspace lab | Real-machine runs in isolated network namespaces exercise the packaged client/server on real hosts, including terminal and DNS-sink checks. Coverage is not universal; see the [lab limitations](../../scripts/lab/README.md) |
+| Linux userspace lab | Real-machine runs in isolated network namespaces exercise the packaged client/server on real hosts, including terminal and DNS-sink checks. Coverage is not universal. |
 | Kernel gateway and hardening | Linux kernel activation is covered by planners and unit tests, not that userspace lab. Service/rollout packaging and Windows service paths remain fixture/automated tested; live upgrades require operator validation |
 | Hardware | Privileged TUN, fake-TCP and mobile packet-tunnel paths are not validated on every OS or physical device. iOS needs matching signing entitlements for its tunnel extension |
 | Operational limits | Look, shape calibration, obfs, multipath and congestion control are optional. No feature is a censorship-bypass, anonymity or uptime guarantee |
