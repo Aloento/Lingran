@@ -16,7 +16,7 @@ internal static class IosTunnelStatusDefaults
             ProfileId = profileId,
             Status = status,
         }.ToJson();
-        using var defaults = new NSUserDefaults(IosTunnelConstants.AppGroupId);
+        using var defaults = new NSUserDefaults(IosTunnelConstants.AppGroupId, NSUserDefaultsType.SuiteName);
         defaults.SetString(json, IosTunnelConstants.AppGroupTunnelStatusKey);
     }
 
@@ -24,7 +24,7 @@ internal static class IosTunnelStatusDefaults
     {
         try
         {
-            using var defaults = new NSUserDefaults(IosTunnelConstants.AppGroupId);
+            using var defaults = new NSUserDefaults(IosTunnelConstants.AppGroupId, NSUserDefaultsType.SuiteName);
             string? json = defaults.StringForKey(IosTunnelConstants.AppGroupTunnelStatusKey);
             return IosTunnelStatusRecord.TryParse(json, profileId, out ClientTunnelStatus? status) ? status : null;
         }
@@ -38,7 +38,7 @@ internal static class IosTunnelStatusDefaults
     {
         try
         {
-            using var defaults = new NSUserDefaults(IosTunnelConstants.AppGroupId);
+            using var defaults = new NSUserDefaults(IosTunnelConstants.AppGroupId, NSUserDefaultsType.SuiteName);
             defaults.RemoveObject(IosTunnelConstants.AppGroupTunnelStatusKey);
         }
         catch (Exception)

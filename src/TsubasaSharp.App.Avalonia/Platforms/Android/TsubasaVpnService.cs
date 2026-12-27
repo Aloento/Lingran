@@ -6,6 +6,7 @@ using Android.Graphics.Drawables;
 using Android.Net;
 using Android.OS;
 using Android.Runtime;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Core.Tunneling;
 using OperationCanceledException = System.OperationCanceledException;
 
