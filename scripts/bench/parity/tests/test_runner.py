@@ -187,9 +187,15 @@ class PreflightTests(unittest.TestCase):
     def test_capability_gaps_are_skipped_with_reasons(self):
         scenarios = {s.id: s for s in make_scenarios("netem")}
         carrier = scenarios["carrier-udp-block-auto"]
-        reason = runner.preflight_skip(carrier, self.ours, _cfg(), self.env)
+        # latest our-socks5 declares auto too; pinned yamabiko remains UDP-only.
+        socks = builtin_adapters()["our-socks5"]
+        yamabiko = builtin_adapters()["upstream-yamabiko"]
+        auto_proxy = Scenario(id="auto-proxy", suite="netem", setting="adaptive", app="socks5-tcp", transport="auto")
+        reason = runner.preflight_skip(auto_proxy, yamabiko, _cfg(), self.env)
         self.assertIn("does not support carrier", reason)
         self.assertIn("auto", reason)
+        self.assertIsNone(runner.preflight_skip(auto_proxy, socks, _cfg(), self.env))
+        self.assertIsNone(runner.preflight_skip(carrier, self.ours, _cfg(), self.env))
         self.assertIn("lacks netem", runner.preflight_skip(scenarios["loss-05-adaptive"], self.ours, _cfg(), {**self.env, "netem_available": False}))
         self.assertIn("root", runner.preflight_skip(scenarios["loss-05-adaptive"], self.ours, _cfg(), {**self.env, "is_root": False}))
         self.assertIsNone(runner.preflight_skip(scenarios["loss-05-adaptive"], self.ours, _cfg(), self.env))
@@ -197,9 +203,14 @@ class PreflightTests(unittest.TestCase):
 
     def test_fake_tcp_requires_root_and_declared_carrier(self):
         scenario = Scenario(id="fake", suite="netem", setting="adaptive", transport="fake-tcp")
-        self.assertIsNone(runner.preflight_skip(scenario, self.upstream, _cfg(), self.env))
-        self.assertIn("requires root", runner.preflight_skip(scenario, self.upstream, _cfg(), {**self.env, "is_root": False}))
-        self.assertIn("does not support carrier", runner.preflight_skip(scenario, self.ours, _cfg(), self.env))
+        self.assertIsNone(runner.preflight_skip(scenario, builtin_adapters()["upstream-tun"], _cfg(), self.env))
+        self.assertIsNone(runner.preflight_skip(scenario, self.ours, _cfg(), self.env))
+        self.assertIn("needs root", runner.preflight_skip(scenario, self.ours, _cfg(), {**self.env, "is_root": False}))
+        socks = builtin_adapters()["our-socks5"]
+        fake_proxy = Scenario(id="fake-proxy", suite="netem", setting="adaptive", app="socks5-tcp", transport="fake-tcp")
+        self.assertIsNone(runner.preflight_skip(fake_proxy, socks, _cfg(), self.env))
+        yamabiko = builtin_adapters()["upstream-yamabiko"]
+        self.assertIn("does not support carrier", runner.preflight_skip(fake_proxy, yamabiko, _cfg(), self.env))
         missing_setting = Scenario(id="x", suite="netem", setting="turbo", transport="udp")
         self.assertIn("has no profile", runner.preflight_skip(missing_setting, self.upstream, _cfg(), self.env))
         removed_fixed = Scenario(id="removed", suite="netem", setting="fec", transport="udp")
@@ -217,13 +228,18 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("needs root", runner.preflight_skip(scenario, tun, _cfg(), {**self.env, "is_root": False, "tun_device": True}))
         self.assertIsNone(runner.preflight_skip(scenario, tun, _cfg(), {**self.env, "tun_device": True}))
 
-    def test_our_tun_needs_tun_device_and_only_declares_udp(self):
+    def test_our_tun_needs_tun_device_and_declares_all_carriers(self):
         scenario = make_scenarios("netem")[0]
         self.assertIn("needs /dev/net/tun", runner.preflight_skip(scenario, self.ours, _cfg(), {**self.env, "tun_device": False}))
         self.assertIsNone(runner.preflight_skip(scenario, self.ours, _cfg(), self.env))
         carrier = next(s for s in make_scenarios("netem") if s.id == "carrier-udp-block-auto")
-        reason = runner.preflight_skip(carrier, self.ours, _cfg(), self.env)
-        self.assertIn("does not support carrier", reason)
+        self.assertIsNone(runner.preflight_skip(carrier, self.ours, _cfg(), self.env))
+        # Raw-IP TUN still opens /dev/net/tun regardless of the carrier policy.
+        self.assertIn("needs /dev/net/tun", runner.preflight_skip(carrier, self.ours, _cfg(), {**self.env, "tun_device": False}))
+        for transport in ("udp", "fake-tcp", "auto"):
+            candidate = Scenario(id=f"our-{transport}", suite="netem", setting="adaptive", transport=transport)
+            self.assertIsNone(runner.preflight_skip(candidate, self.ours, _cfg(), self.env))
+            self.assertIn("needs root", runner.preflight_skip(candidate, self.ours, _cfg(), {**self.env, "is_root": False}))
         # TUN is netem-only; loopback stays a direct-suite reference run.
         self.assertIn("netem", runner.preflight_skip(scenario, self.ours, _cfg(suite="loopback"), self.env))
 
@@ -247,6 +263,19 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("no workload for application mode 'udp-echo'", runner.preflight_skip(scenarios["throughput-clean-adaptive"], tcp_adapter, _cfg(), proxy_env))
         self.assertIn("netem", runner.preflight_skip(tcp_scenario, tcp_adapter, _cfg(suite="loopback"), proxy_env))
         self.assertIn("root", runner.preflight_skip(udp_scenario, udp_adapter, _cfg(), {**proxy_env, "is_root": False}))
+        # Our relay/proxy pair covers SOCKS5 TCP+UDP over udp/fake-tcp/auto;
+        # it needs root netns but not /dev/net/tun.
+        socks = builtin_adapters()["our-socks5"]
+        for sid, scenario in scenarios.items():
+            if not sid.startswith("proxy-"):
+                continue
+            self.assertIsNone(runner.preflight_skip(scenario, socks, _cfg(), proxy_env), sid)
+            self.assertIn("root", runner.preflight_skip(scenario, socks, _cfg(), {**proxy_env, "is_root": False}), sid)
+        for sid in ("proxy-tcp-faketcp-adaptive", "proxy-tcp-auto-adaptive"):
+            self.assertIn("does not support carrier", runner.preflight_skip(scenarios[sid], tcp_adapter, _cfg(), proxy_env))
+        for sid in ("proxy-udp-faketcp-adaptive", "proxy-udp-auto-adaptive"):
+            self.assertIn("does not support carrier", runner.preflight_skip(scenarios[sid], udp_adapter, _cfg(), proxy_env))
+        self.assertIn("no workload for application mode 'udp-echo'", runner.preflight_skip(scenarios["throughput-clean-adaptive"], socks, _cfg(), proxy_env))
 
     def test_fault_scenario_is_skipped_when_effective_duration_cannot_cover_it(self):
         recovery = next(s for s in make_scenarios("netem") if s.id == "recovery-blackout-3s-adaptive")

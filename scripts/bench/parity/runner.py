@@ -747,8 +747,11 @@ def run_one_case(
         server_ns = env.server_ns if env else None
         client_ns = env.client_ns if env else None
 
-        tcp_echo = scenario.app == "socks5-tcp"
-        echo_argv = [sys.executable, "-u", str(WORKLOAD_PY), "tcp-echo" if tcp_echo else "echo", "--listen", echo_listen]
+        if scenario.app == "socks5-tcp":
+            echo_mode = "tcp-echo"
+        else:
+            echo_mode = "echo"
+        echo_argv = [sys.executable, "-u", str(WORKLOAD_PY), echo_mode, "--listen", echo_listen]
         echo = RunningProc("echo", echo_argv, case_dir / "echo.log", cwd=case_dir, env=child_env, ns=server_ns)
         procs.append(echo)
         echo.wait_ready(r"ECHO_READY", 10.0, "echo server")

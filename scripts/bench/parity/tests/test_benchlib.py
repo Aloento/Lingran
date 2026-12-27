@@ -46,6 +46,12 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(clone.apps, adapter.apps)
             self.assertEqual(clone.needs_server_echo_alias, adapter.needs_server_echo_alias)
 
+    def test_exported_our_tun_adapter_matches_builtin(self):
+        expected = builtin_adapters()["our-tun"].to_dict()
+        expected["description"] += " Exported copy for inspection/customization; the built-in adapter is the suite default."
+        actual = json.loads((ROOT / "examples" / "our-tun.adapter.json").read_text(encoding="utf-8"))
+        self.assertEqual(actual, expected)
+
     def test_legacy_our_direct_is_removed_and_defaults_are_latest_tun(self):
         registry = builtin_adapters()
         self.assertNotIn("our-direct", registry)
@@ -56,60 +62,87 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("upstream-yamabiko", registry)
         self.assertIn("upstream-yamabiko-udp", registry)
 
-    def test_our_tun_adapter_is_the_latest_raw_ip_tun_path_only(self):
+    def test_our_tun_adapter_is_the_latest_raw_ip_tun_path_with_three_carriers(self):
         ours = builtin_adapters()["our-tun"]
         self.assertEqual(ours.mode, "tun")
-        self.assertEqual(ours.carriers, ["udp"])
+        self.assertEqual(ours.carriers, ["udp", "fake-tcp", "auto"])
         self.assertEqual(sorted(ours.settings), ["adaptive", "base"])
         self.assertEqual(ours.apps, ["udp-echo"])
         self.assertTrue(ours.needs_server_echo_alias)
-        self.assertNotIn("fake-tcp", ours.transport_args)
-        self.assertNotIn("auto", ours.transport_args)
+        self.assertEqual(ours.transport_args, {
+            "udp": ["--transport", "udp"],
+            "fake-tcp": ["--transport", "faketcp"],
+            "auto": ["--transport", "auto"],
+        })
         self.assertEqual(ours.server_argv[2:4], ["serve", "--config"])
         self.assertNotIn("server", ours.server_argv[:4])
         # client argv is: python guard -- dotnet CLI tun ...
         self.assertEqual(ours.client_argv[:4], ["{python}", "{netns_etc_guard_py}", "--", "{dotnet}"])
         self.assertIn("tun", ours.client_argv)
         self.assertNotIn("client", ours.client_argv)
-        self.assertIn("--transport", ours.client_argv)
-        self.assertEqual(ours.client_argv[ours.client_argv.index("--transport") + 1], "udp")
+        self.assertIn("{transport_args}", ours.client_argv)
+        self.assertNotIn("--transport", ours.client_argv)
+        # serve reads carrier policy from the per-carrier config file, not a flag.
+        self.assertIn("our-server-{setting}-{transport}.json", " ".join(ours.server_argv))
+        self.assertNotIn("{transport_args}", ours.server_argv)
+        self.assertNotIn("--transport", ours.server_argv)
         self.assertIn("--control", ours.client_argv)
         self.assertIn("--linux-dns-backend", ours.client_argv)
         self.assertEqual(ours.client_argv[ours.client_argv.index("--linux-dns-backend") + 1], "resolvconf")
         self.assertEqual(ours.client_argv[ours.client_argv.index("--ipv6") + 1], "off")
-        self.assertIn(r"serve: running protocol=latest-l3 transport=udp listen=", ours.ready_regex_server)
+        ready_server = __import__("re").compile(ours.ready_regex_server)
+        for transport in ("udp", "faketcp", "auto"):
+            self.assertIsNotNone(ready_server.search(f"tsubasa-sharp serve: running protocol=latest-l3 transport={transport} listen=10.250.2.2:41000"))
+        self.assertIsNone(ready_server.search("tsubasa-sharp serve: running protocol=latest-l3 transport=quic listen=10.250.2.2:41000"))
         self.assertEqual(ours.ready_regex_client, r'"event":"ready","command":"tun"')
         self.assertIsNotNone(__import__("re").compile(ours.ready_regex_client))
+        ctx = {
+            "run_dir": "run", "server_wire_addr": "10.250.2.2:41000", "password": "pw",
+            "tun_client_name": "pbtunc", "server_ip": "10.250.2.2", "wire_port": "41000",
+            "python": "python", "netns_etc_guard_py": "netns_etc_guard.py", "dotnet": "dotnet", "cli_dll": "cli.dll",
+        }
+        for transport, expected in (("udp", "udp"), ("fake-tcp", "faketcp"), ("auto", "auto")):
+            for setting in ("base", "adaptive"):
+                ctx.update({"setting": setting, "transport": transport})
+                argv = render_tokens(
+                    ours.client_argv, ctx, setting_args=ours.settings[setting],
+                    transport_args=ours.transport_args[transport], adapter_id=ours.id,
+                )
+                self.assertEqual(argv[argv.index("--transport") + 1], expected)
+                self.assertTrue(any(token.endswith(f"our-tun-{setting}-{transport}.json") for token in argv))
 
     def test_our_tun_files_are_real_latest_config_and_profile_documents(self):
-        import re
         ours = builtin_adapters()["our-tun"]
         files = {item["path"]: item["content"] for item in ours.files}
         ctx = {"server_ip": "10.250.2.2", "wire_port": "41000", "password": "pb-test-pw"}
+        carriers = (("udp", "udp", "udp"), ("fake-tcp", "faketcp", "fake-tcp"), ("auto", "auto", "auto"))
+        self.assertEqual(len(files), 2 * len(carriers) * 2)
         for setting in ("base", "adaptive"):
-            server = json.loads(render_tokens([files[f"our-server-{setting}.json"]], ctx, adapter_id=ours.id)[0])
-            self.assertEqual((server["schema"], server["version"], server["mode"], server["transport"]), ("tsubasa-sharp.server.config", 3, "gateway", "udp"))
-            self.assertEqual(server["listen"], {"host": "10.250.2.2", "port": 41000})
-            self.assertEqual(server["advertise"], {"host": "10.250.2.2", "port": 41000})
-            self.assertEqual(server["password"], "pb-test-pw")
-            self.assertEqual(server["peers"], [])
-            self.assertEqual(server["gateway"]["clientNetworks"], ["10.111.222.0/24"])
-            self.assertEqual(server["gateway"]["localAddresses"], ["10.111.222.2"])
-            self.assertFalse(server["gateway"]["enableIpv6"])
-            self.assertEqual(server["gateway"]["maxPacketBytes"], 65575)
-            self.assertEqual(server["gateway"]["allowedNetworks"], ["0.0.0.0/0"])
-            profile_doc = json.loads(render_tokens([files[f"our-tun-{setting}.json"]], ctx, adapter_id=ours.id)[0])
-            self.assertEqual((profile_doc["schema"], profile_doc["version"]), ("tsubasa-sharp.client-profile", 1))
-            profile = profile_doc["profile"]
-            self.assertEqual((profile["serverHost"], profile["serverPort"]), ("10.250.2.2", 41000))
-            self.assertEqual(profile["passwordEnvironmentVariable"], "TSUBASA_PARITY_PASSWORD")
-            self.assertEqual((profile["obfsPrefix"], profile["carrier"]), ("off", "udp"))
-            if setting == "base":
-                expected = (16, 0, False, False)
-            else:
-                expected = (16, 1, True, True)
-            for doc in (server, profile):
-                self.assertEqual((doc["fecGeneration"], doc["fecRepairs"], doc["harq"], doc["reorder"]), expected)
+            for transport, server_transport, client_carrier in carriers:
+                server = json.loads(render_tokens([files[f"our-server-{setting}-{transport}.json"]], ctx, adapter_id=ours.id)[0])
+                self.assertEqual((server["schema"], server["version"], server["mode"], server["transport"]), ("tsubasa-sharp.server.config", 3, "gateway", server_transport))
+                self.assertEqual(server["listen"], {"host": "10.250.2.2", "port": 41000})
+                self.assertEqual(server["advertise"], {"host": "10.250.2.2", "port": 41000})
+                self.assertEqual(server["password"], "pb-test-pw")
+                self.assertEqual(server["peers"], [])
+                self.assertEqual(server["gateway"]["clientNetworks"], ["10.111.222.0/24"])
+                self.assertEqual(server["gateway"]["localAddresses"], ["10.111.222.2"])
+                self.assertFalse(server["gateway"]["enableIpv6"])
+                self.assertEqual(server["gateway"]["maxPacketBytes"], 65575)
+                self.assertEqual(server["gateway"]["allowedNetworks"], ["0.0.0.0/0"])
+                profile_doc = json.loads(render_tokens([files[f"our-tun-{setting}-{transport}.json"]], ctx, adapter_id=ours.id)[0])
+                self.assertEqual((profile_doc["schema"], profile_doc["version"]), ("tsubasa-sharp.client-profile", 1))
+                profile = profile_doc["profile"]
+                self.assertEqual((profile["serverHost"], profile["serverPort"]), ("10.250.2.2", 41000))
+                self.assertEqual(profile["passwordEnvironmentVariable"], "TSUBASA_PARITY_PASSWORD")
+                self.assertEqual((profile["obfsPrefix"], profile["carrier"]), ("off", client_carrier))
+                self.assertNotIn("upstreamStreams", profile)
+                if setting == "base":
+                    expected = (16, 0, False, False)
+                else:
+                    expected = (16, 1, True, True)
+                for doc in (server, profile):
+                    self.assertEqual((doc["fecGeneration"], doc["fecRepairs"], doc["harq"], doc["reorder"]), expected)
 
     def test_proxy_adapters_declare_their_workloads_and_yamabiko_toml(self):
         registry = builtin_adapters()
@@ -131,6 +164,76 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn("{", text)
         self.assertIn("udp = false", tcp_toml)
         self.assertIn("udp = true", udp_toml)
+
+    def test_our_proxy_adapter_uses_latest_relay_and_stream_proxy(self):
+        socks = builtin_adapters()["our-socks5"]
+        self.assertEqual((socks.mode, socks.apps, socks.carriers, sorted(socks.settings)), (
+            "proxy", ["socks5-tcp", "socks5-udp"], ["udp", "fake-tcp", "auto"], ["adaptive"],
+        ))
+        self.assertFalse(socks.requires_root)
+        self.assertTrue(socks.needs_server_echo_alias)
+        self.assertEqual(socks.server_argv[:3], ["{dotnet}", "{cli_dll}", "relay"])
+        self.assertEqual(socks.server_argv[socks.server_argv.index("--password") + 1], "{password}")
+        self.assertEqual(socks.server_argv[socks.server_argv.index("--listen") + 1], "{server_wire_addr}")
+        self.assertEqual(socks.client_argv[2], "socks5")
+        self.assertEqual(socks.client_argv[socks.client_argv.index("--protocol") + 1], "socks5")
+        self.assertEqual(socks.client_argv[socks.client_argv.index("--listen") + 1], "{app_listen}")
+        self.assertIn("--control", socks.client_argv)
+        for argv in (socks.server_argv, socks.client_argv):
+            self.assertIn("{transport_args}", argv)
+            self.assertIn("{setting_args}", argv)
+        ready_regex = __import__("re").compile(socks.ready_regex_client)
+        ready = json.dumps({"v": 1, "event": "ready", "command": "socks5", "listen": "127.0.0.1:41001", "server": "10.250.2.2:41000"}, separators=(",", ":"))
+        self.assertIsNotNone(ready_regex.search(ready))
+        self.assertIsNone(ready_regex.search(ready.replace("socks5", "other")))
+        server_regex = __import__("re").compile(socks.ready_regex_server)
+        for line in (
+            "tsubasa-sharp relay: ready listen=10.250.2.2:41000 carriers=udp carrier-mode=udp capabilities=0x8199 streams=upstream udp=stream",
+            "tsubasa-sharp relay: ready listen=10.250.2.2:41000 carriers=udp,fake-tcp carrier-mode=fake-tcp capabilities=0x8199 streams=upstream udp=stream",
+            "tsubasa-sharp relay: ready listen=10.250.2.2:41000 carriers=udp,fake-tcp carrier-mode=auto capabilities=0x8199 streams=upstream udp=stream",
+            "tsubasa-sharp relay: ready listen=10.250.2.2:41000 carriers=udp carrier-mode=auto capabilities=0x8199 streams=upstream udp=stream",
+        ):
+            self.assertIsNotNone(server_regex.search(line), line)
+        # Pre-a6f5ac0 relay logs lacked carrier-mode; that banner is no longer latest readiness.
+        self.assertIsNone(server_regex.search(
+            "tsubasa-sharp relay: ready listen=10.250.2.2:41000 carriers=udp capabilities=0x8199 streams=upstream udp=stream"
+        ))
+        self.assertEqual(socks.settings, {"adaptive": []})
+        self.assertEqual(socks.transport_args, {
+            "udp": ["--carrier", "udp"],
+            "fake-tcp": ["--carrier", "fake-tcp"],
+            "auto": ["--carrier", "auto"],
+        })
+        self.assertIn("carrier-mode", socks.notes)
+        self.assertIn("ignored by the stream proxy", socks.notes)
+        self.assertIn("not a matched FEC comparison", socks.notes)
+        self.assertIn("no pinned yamabiko baseline", socks.notes)
+        self.assertEqual(socks.files[0]["path"], "our-proxy-profile.json")
+        profile_doc = json.loads(render_tokens(
+            [socks.files[0]["content"]],
+            {"server_ip": "10.250.2.2", "wire_port": "41000"}, adapter_id=socks.id,
+        )[0])["profile"]
+        self.assertEqual((profile_doc["serverHost"], profile_doc["serverPort"], profile_doc["carrier"]), ("10.250.2.2", 41000, "udp"))
+        self.assertEqual(profile_doc["passwordEnvironmentVariable"], "TSUBASA_PARITY_PASSWORD")
+        self.assertNotIn("upstreamStreams", profile_doc)
+        ctx = {
+            "dotnet": "dotnet", "cli_dll": "cli.dll", "server_wire_addr": "10.250.2.2:41000",
+            "password": "pw", "run_dir": "run", "app_listen": "127.0.0.1:41001",
+        }
+        for transport in ("udp", "fake-tcp", "auto"):
+            tokens = {"setting": "adaptive", "transport": transport}
+            server_argv = render_tokens(
+                socks.server_argv, {**ctx, **tokens}, setting_args=socks.settings["adaptive"],
+                transport_args=socks.transport_args[transport], adapter_id=socks.id,
+            )
+            client_argv = render_tokens(
+                socks.client_argv, {**ctx, **tokens}, setting_args=socks.settings["adaptive"],
+                transport_args=socks.transport_args[transport], adapter_id=socks.id,
+            )
+            for argv in (server_argv, client_argv):
+                self.assertEqual(argv[argv.index("--carrier") + 1], transport)
+            self.assertEqual(server_argv[2], "relay")
+            self.assertEqual(client_argv[2], "socks5")
 
     def test_profiles_are_only_base_or_adaptive_and_no_builtin_claims_fixed_fec(self):
         self.assertEqual(benchlib.PROFILE_SETTINGS, ("base", "adaptive"))
@@ -209,7 +312,7 @@ class AdapterTests(unittest.TestCase):
             adapter_from_dict(mutated(schema="wrong"))
         with self.assertRaises(AdapterError):
             adapter_from_dict(mutated(carriers=["udp", "carrier-pigeon"]))
-        bad = mutated(carriers=["udp", "auto"])  # transport_args lacks auto
+        bad = mutated(carriers=["udp", "auto"], transport_args={"udp": ["--transport", "udp"]})  # transport_args lacks auto
         with self.assertRaises(AdapterError):
             adapter_from_dict(bad)
         bad_argv = mutated(client_argv=["bin", "client"])  # no setting_args/transport_args
@@ -236,7 +339,7 @@ class AdapterTests(unittest.TestCase):
         custom["id"] = "our-final-direct"
         custom["description"] = "test final template"
         custom["carriers"] = ["udp", "fake-tcp", "auto"]
-        custom["transport_args"] = {"udp": ["--carrier", "udp"], "fake-tcp": ["--carrier", "fake-tcp"], "auto": ["--carrier", "auto"]}
+        custom["transport_args"] = {"udp": ["--transport", "udp"], "fake-tcp": ["--transport", "faketcp"], "auto": ["--transport", "auto"]}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "adapter.json"
             path.write_text(json.dumps(custom), encoding="utf-8")
@@ -295,11 +398,18 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(carrier.fault["kind"], "udp_block")
         self.assertTrue(carrier.timeline)
         proxy = {s.id: s for s in scenarios if s.id.startswith("proxy-")}
-        self.assertEqual(set(proxy), {"proxy-tcp-adaptive", "proxy-udp-adaptive"})
-        self.assertEqual((proxy["proxy-tcp-adaptive"].setting, proxy["proxy-tcp-adaptive"].app, proxy["proxy-tcp-adaptive"].transport), ("adaptive", "socks5-tcp", "udp"))
-        self.assertEqual((proxy["proxy-udp-adaptive"].setting, proxy["proxy-udp-adaptive"].app, proxy["proxy-udp-adaptive"].transport), ("adaptive", "socks5-udp", "udp"))
+        expected_proxy = {}
+        for proto, app in (("tcp", "socks5-tcp"), ("udp", "socks5-udp")):
+            for transport, id_part in (("udp", ""), ("fake-tcp", "faketcp-"), ("auto", "auto-")):
+                expected_proxy[f"proxy-{proto}-{id_part}adaptive"] = (app, transport)
+        self.assertEqual({sid: (s.app, s.transport) for sid, s in proxy.items()}, expected_proxy)
+        for scenario in proxy.values():
+            self.assertEqual(scenario.setting, "adaptive")
+            self.assertEqual(scenario.payload_bytes, 1024 if scenario.app == "socks5-udp" else 1200)
+        fake = next(s for s in scenarios if s.id == "carrier-faketcp-adaptive")
+        self.assertEqual((fake.transport, fake.setting, fake.app), ("fake-tcp", "adaptive", "udp-echo"))
         self.assertEqual({s.setting for s in scenarios}, {"base", "adaptive"})
-        self.assertEqual(len(ids), 18)
+        self.assertEqual(len(ids), 23)
         self.assertTrue(all(s.app == "udp-echo" for s in scenarios if not s.id.startswith("proxy-")))
         self.assertGreater(carrier.duration_s, carrier.fault["at_s"] + 5)
 
@@ -387,6 +497,10 @@ class StatsTests(unittest.TestCase):
         self.assertEqual(auto_comparison_pairs(adapters), [("upstream-tun", "our-tun")])
         direct_like = Adapter(id="other-direct", mode="direct", server_argv=["s", "{setting_args}", "{transport_args}"], client_argv=["c", "{setting_args}", "{transport_args}"], settings={"base": []}, carriers=["udp"], transport_args={"udp": []})
         self.assertEqual(auto_comparison_pairs(adapters + [direct_like]), [("upstream-tun", "our-tun"), ("upstream-direct", "other-direct")])
+        self.assertEqual(
+            auto_comparison_pairs(select_adapters(list(builtin_adapters()))),
+            [("upstream-tun", "our-tun"), ("upstream-yamabiko", "our-socks5"), ("upstream-yamabiko-udp", "our-socks5")],
+        )
 
     def test_flatten_workload_metrics(self):
         flat = benchlib.flatten_workload_metrics({"offered_mbps": 1.0, "delivered_mbps": 2.0, "delivery_ratio": 1.0, "sent": 10, "echoes_unique": 10, "duplicates": 0, "rtt_ms": {"p50": 1.0, "p95": 2.0, "p99": 3.0, "max": 4.0}})

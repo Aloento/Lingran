@@ -1,17 +1,16 @@
 {
   "id": "our-tun",
-  "description": "Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only). Exported copy for inspection/customization; the built-in adapter is the suite default.",
+  "description": "Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over the latest UDP, fake-TCP or auto carrier. Exported copy for inspection/customization; the built-in adapter is the suite default.",
   "mode": "tun",
   "server_argv": [
     "{dotnet}",
     "{cli_dll}",
     "serve",
     "--config",
-    "{run_dir}/our-server-{setting}.json",
+    "{run_dir}/our-server-{setting}-{transport}.json",
     "--state-file",
-    "{run_dir}/our-serve-{setting}.state.json",
-    "{setting_args}",
-    "{transport_args}"
+    "{run_dir}/our-serve-{setting}-{transport}.state.json",
+    "{setting_args}"
   ],
   "client_argv": [
     "{python}",
@@ -21,7 +20,7 @@
     "{cli_dll}",
     "tun",
     "--profile",
-    "{run_dir}/our-tun-{setting}.json",
+    "{run_dir}/our-tun-{setting}-{transport}.json",
     "--password",
     "{password}",
     "--interface",
@@ -35,9 +34,7 @@
     "--linux-dns-backend",
     "resolvconf",
     "--journal",
-    "{run_dir}/our-tun-{setting}.journal.json",
-    "--transport",
-    "udp",
+    "{run_dir}/our-tun-{setting}-{transport}.journal.json",
     "--control",
     "{setting_args}",
     "{transport_args}"
@@ -46,38 +43,83 @@
     "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
     "DOTNET_NOLOGO": "1"
   },
-  "ready_regex_server": "tsubasa-sharp serve: running protocol=latest-l3 transport=udp listen=",
+  "ready_regex_server": "tsubasa-sharp serve: running protocol=latest-l3 transport=(?:udp|faketcp|auto) listen=",
   "ready_regex_client": "\"event\":\"ready\",\"command\":\"tun\"",
   "settings": {
     "base": [],
     "adaptive": []
   },
   "transport_args": {
-    "udp": []
+    "udp": [
+      "--transport",
+      "udp"
+    ],
+    "fake-tcp": [
+      "--transport",
+      "faketcp"
+    ],
+    "auto": [
+      "--transport",
+      "auto"
+    ]
   },
   "carriers": [
-    "udp"
+    "udp",
+    "fake-tcp",
+    "auto"
   ],
   "files": [
     {
-      "path": "our-server-base.json",
+      "path": "our-server-base-udp.json",
       "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"udp\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-base\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 0,\n  \"harq\": false,\n  \"reorder\": false,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
     },
     {
-      "path": "our-tun-base.json",
+      "path": "our-tun-base-udp.json",
       "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-base\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 0,\n    \"harq\": false,\n    \"reorder\": false,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\"\n  }\n}\n"
     },
     {
-      "path": "our-server-adaptive.json",
+      "path": "our-server-base-fake-tcp.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"faketcp\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-base\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 0,\n  \"harq\": false,\n  \"reorder\": false,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
+    },
+    {
+      "path": "our-tun-base-fake-tcp.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-base\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 0,\n    \"harq\": false,\n    \"reorder\": false,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"fake-tcp\"\n  }\n}\n"
+    },
+    {
+      "path": "our-server-base-auto.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"auto\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-base\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 0,\n  \"harq\": false,\n  \"reorder\": false,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
+    },
+    {
+      "path": "our-tun-base-auto.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-base\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 0,\n    \"harq\": false,\n    \"reorder\": false,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"auto\"\n  }\n}\n"
+    },
+    {
+      "path": "our-server-adaptive-udp.json",
       "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"udp\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-adaptive\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 1,\n  \"harq\": true,\n  \"reorder\": true,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
     },
     {
-      "path": "our-tun-adaptive.json",
+      "path": "our-tun-adaptive-udp.json",
       "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-adaptive\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 1,\n    \"harq\": true,\n    \"reorder\": true,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\"\n  }\n}\n"
+    },
+    {
+      "path": "our-server-adaptive-fake-tcp.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"faketcp\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-adaptive\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 1,\n  \"harq\": true,\n  \"reorder\": true,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
+    },
+    {
+      "path": "our-tun-adaptive-fake-tcp.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-adaptive\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 1,\n    \"harq\": true,\n    \"reorder\": true,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"fake-tcp\"\n  }\n}\n"
+    },
+    {
+      "path": "our-server-adaptive-auto.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.server.config\",\n  \"version\": 3,\n  \"mode\": \"gateway\",\n  \"transport\": \"auto\",\n  \"listen\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"advertise\": {\n    \"host\": \"{server_ip}\",\n    \"port\": {wire_port}\n  },\n  \"name\": \"parity-our-tun-adaptive\",\n  \"password\": \"{password}\",\n  \"peers\": [],\n  \"fecGeneration\": 16,\n  \"fecRepairs\": 1,\n  \"harq\": true,\n  \"reorder\": true,\n  \"gateway\": {\n    \"allowedNetworks\": [\n      \"0.0.0.0/0\"\n    ],\n    \"clientNetworks\": [\n      \"10.111.222.0/24\"\n    ],\n    \"localAddresses\": [\n      \"10.111.222.2\"\n    ],\n    \"dnsUpstream\": [\n      \"1.1.1.1\",\n      \"9.9.9.9\"\n    ],\n    \"maxPacketBytes\": 65575,\n    \"maxSessions\": 64,\n    \"maxDeclaredPrefixesPerClient\": 8,\n    \"enableIpv6\": false,\n    \"clientToClient\": false\n  }\n}\n"
+    },
+    {
+      "path": "our-tun-adaptive-auto.json",
+      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-adaptive\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 1,\n    \"harq\": true,\n    \"reorder\": true,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"auto\"\n  }\n}\n"
     }
   ],
   "requires_root": true,
-  "notes": "Latest raw-IP TUN path only. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile: base = FEC off/HARQ off/reorder off. adaptive = FEC enabled with the latest AdaptiveFecController (generation 16, opening repairs 1), HARQ on, reorder on. No fixed-FEC profile exists: TunCommand rejects --fec-mode fixed, --fec-repairs is only the opening count, and the CLI/profile cannot set MinRedundancy or ResidualTarget. Upstream adaptive uses its own controller with -fec-min 0 (a floor, not a fixed count) and target 0.001; this is adaptive-vs-adaptive, not a matched FEC algorithm. --ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo. UDP only: fake-TCP/auto TUN carriers are not declared.",
+  "notes": "Latest raw-IP TUN path only over UDP, fake-TCP or auto. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile and carrier: base = FEC off/HARQ off/reorder off. adaptive = FEC enabled with the latest AdaptiveFecController (generation 16, opening repairs 1), HARQ on, reorder on. No fixed-FEC profile exists: TunCommand rejects --fec-mode fixed, --fec-repairs is only the opening count, and the CLI/profile cannot set MinRedundancy or ResidualTarget. Upstream adaptive uses its own controller with -fec-min 0 (a floor, not a fixed count) and target 0.001; this is adaptive-vs-adaptive, not a matched FEC algorithm. --ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. The server config transport is udp, faketcp or auto; the client passes the matching --transport udp|faketcp|auto explicitly (overriding the profile carrier). auto tries UDP and adds fake-TCP when the platform probe succeeds; in carrier-udp-block-auto the relay's UDP forwarding is then dropped and delivery must continue over fake-TCP. fake-TCP/auto need Linux raw sockets plus RST suppression via iptables or nftables with CAP_NET_RAW/CAP_NET_ADMIN (root in the workflow). The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo.",
   "source": "builtin",
   "apps": [
     "udp-echo"

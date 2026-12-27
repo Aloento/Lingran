@@ -60,9 +60,9 @@ class Adapter:
     notes: str = ""
     source: str = "builtin"
     apps: list[str] = field(default_factory=lambda: ["udp-echo"])
-    # our-tun's server is a userspace L3 gateway with no kernel TUN. Its
-    # adapter needs the shared tunnel echo IP to be local in the server
-    # namespace (the runner adds TUN_SERVER_IP/32 on the server's lo).
+    # A userspace server (our-tun's L3 gateway or our relay proxy) has no
+    # kernel TUN that would make the shared echo IP local to the server
+    # namespace. The runner adds TUN_SERVER_IP/32 on the server's lo instead.
     needs_server_echo_alias: bool = False
 
     def to_dict(self) -> dict:
@@ -138,8 +138,8 @@ def adapter_from_dict(payload: dict, *, source: str = "<memory>") -> Adapter:
     needs_server_echo_alias = payload.get("needs_server_echo_alias", False)
     if not isinstance(needs_server_echo_alias, bool):
         raise AdapterError(f"adapter {adapter_id}: needs_server_echo_alias must be a boolean")
-    if needs_server_echo_alias and mode != "tun":
-        raise AdapterError(f"adapter {adapter_id}: needs_server_echo_alias is only valid for mode=tun")
+    if needs_server_echo_alias and mode not in ("tun", "proxy"):
+        raise AdapterError(f"adapter {adapter_id}: needs_server_echo_alias is only valid for mode=tun or mode=proxy")
     settings = payload.get("settings")
     if not isinstance(settings, dict) or not settings:
         raise AdapterError(f"adapter {adapter_id}: settings must be a non-empty object")
@@ -170,10 +170,14 @@ def adapter_from_dict(payload: dict, *, source: str = "<memory>") -> Adapter:
     if not server_argv or not client_argv:
         raise AdapterError(f"adapter {adapter_id}: server_argv and client_argv are required")
     for field_name, argv in (("server_argv", server_argv), ("client_argv", client_argv)):
-        if "{setting_args}" not in argv:
-            raise AdapterError(f"adapter {adapter_id}: {field_name} must contain the token {{setting_args}}")
-        if "{transport_args}" not in argv:
-            raise AdapterError(f"adapter {adapter_id}: {field_name} must contain the token {{transport_args}}")
+        # Flags can be routed inline, or a per-profile/per-carrier artifact can be
+        # selected through its filename. Both variants must stay observable to
+        # the schema so a custom adapter cannot silently ignore the harness choice.
+        joined = " ".join(argv)
+        if "{setting_args}" not in argv and "{setting}" not in joined:
+            raise AdapterError(f"adapter {adapter_id}: {field_name} must contain {{setting_args}} or select a per-setting file with {{setting}}")
+        if "{transport_args}" not in argv and "{transport}" not in joined:
+            raise AdapterError(f"adapter {adapter_id}: {field_name} must contain {{transport_args}} or select a per-carrier file with {{transport}}")
     ready_server = payload.get("ready_regex_server", "")
     ready_client = payload.get("ready_regex_client", "")
     if not isinstance(ready_server, str) or not isinstance(ready_client, str):
@@ -233,6 +237,9 @@ OUR_TUN_PASSWORD_ENV = "TSUBASA_PARITY_PASSWORD"
 OUR_TUN_CLIENT_V4 = "10.111.222.1"
 OUR_TUN_GATEWAY_V4 = "10.111.222.2"
 _JSON_PORT_PLACEHOLDER = '"@@wire_port@@"'
+# The server config and client profile spell the same carrier policy differently.
+OUR_TUN_SERVER_TRANSPORT = {"udp": "udp", "fake-tcp": "faketcp", "auto": "auto"}
+OUR_TUN_CLIENT_CARRIER = {"udp": "udp", "fake-tcp": "fake-tcp", "auto": "auto"}
 
 
 def our_tun_profile_knobs(setting: str) -> dict[str, Any]:
@@ -257,14 +264,16 @@ def _json_template(document: dict[str, Any]) -> str:
     return text.replace(_JSON_PORT_PLACEHOLDER, "{wire_port}")
 
 
-def our_tun_server_config(setting: str) -> str:
+def our_tun_server_config(setting: str, transport: str = "udp") -> str:
     """Per-case strict server config (schema v3, shared password, no named peers)."""
     knobs = our_tun_profile_knobs(setting)
+    if transport not in OUR_TUN_SERVER_TRANSPORT:
+        raise AdapterError(f"our-tun server config has no carrier {transport!r}; supported: {', '.join(OUR_TUN_SERVER_TRANSPORT)}")
     return _json_template({
         "schema": "tsubasa-sharp.server.config",
         "version": 3,
         "mode": "gateway",
-        "transport": "udp",
+        "transport": OUR_TUN_SERVER_TRANSPORT[transport],
         "listen": {"host": "{server_ip}", "port": "@@wire_port@@"},
         "advertise": {"host": "{server_ip}", "port": "@@wire_port@@"},
         "name": f"parity-our-tun-{setting}",
@@ -288,14 +297,43 @@ def our_tun_server_config(setting: str) -> str:
     })
 
 
-def our_tun_client_profile(setting: str) -> str:
+def our_tun_client_profile(setting: str, transport: str = "udp") -> str:
     """Per-case strict client profile (schema v1) consumed by ``tun --profile``."""
     knobs = our_tun_profile_knobs(setting)
+    if transport not in OUR_TUN_CLIENT_CARRIER:
+        raise AdapterError(f"our-tun client profile has no carrier {transport!r}; supported: {', '.join(OUR_TUN_CLIENT_CARRIER)}")
     return _json_template({
         "schema": "tsubasa-sharp.client-profile",
         "version": 1,
         "profile": {
             "name": f"parity-our-tun-{setting}",
+            "serverHost": "{server_ip}",
+            "serverPort": "@@wire_port@@",
+            "passwordEnvironmentVariable": OUR_TUN_PASSWORD_ENV,
+            "fecGeneration": knobs["fec_generation"],
+            "fecRepairs": knobs["fec_repairs"],
+            "harq": knobs["harq"],
+            "reorder": knobs["reorder"],
+            "obfsPrefix": "off",
+            "carrier": OUR_TUN_CLIENT_CARRIER[transport],
+        },
+    })
+
+
+def our_proxy_client_profile() -> str:
+    """Version-1 client profile for the stream proxy commands.
+
+    The profile's carrier is a fixed UDP default; the our-socks5 adapter passes the
+    scenario carrier explicitly on both relay and socks5 commands. The stream
+    path does not implement outer FEC/HARQ/reorder, so these required profile
+    values (matching adaptive) are ignored with a warning on stderr.
+    """
+    knobs = our_tun_profile_knobs("adaptive")
+    return _json_template({
+        "schema": "tsubasa-sharp.client-profile",
+        "version": 1,
+        "profile": {
+            "name": "parity-our-proxy",
             "serverHost": "{server_ip}",
             "serverPort": "@@wire_port@@",
             "passwordEnvironmentVariable": OUR_TUN_PASSWORD_ENV,
@@ -376,8 +414,9 @@ def builtin_adapters() -> dict[str, Adapter]:
     client_common = ["-password", "{password}", "-window", "none", "-calibrate=false", "-pmtu=false", "-cc=false", "-obfs=false", "-look", "", "-paths", "1"]
     our_files: list[dict[str, str]] = []
     for setting in PROFILE_SETTINGS:
-        our_files.append({"path": f"our-server-{setting}.json", "content": our_tun_server_config(setting)})
-        our_files.append({"path": f"our-tun-{setting}.json", "content": our_tun_client_profile(setting)})
+        for carrier in VALID_CARRIERS:
+            our_files.append({"path": f"our-server-{setting}-{carrier}.json", "content": our_tun_server_config(setting, carrier)})
+            our_files.append({"path": f"our-tun-{setting}-{carrier}.json", "content": our_tun_client_profile(setting, carrier)})
     yamabiko_server_argv = [
         "{upstream_tun}", "-mode", "server", "-listen", "{server_wire_addr}", "-tun", "{tun_server_name}",
         "-tun-addr", "{tun_server_addr}", "-tun-mtu", "1380", "-password", "{password}", "-streams",
@@ -420,24 +459,27 @@ def builtin_adapters() -> dict[str, Adapter]:
         ),
         Adapter(
             id="our-tun",
-            description="Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only).",
+            description="Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over the latest UDP, fake-TCP or auto carrier.",
             mode="tun",
-            server_argv=["{dotnet}", "{cli_dll}", "serve", "--config", "{run_dir}/our-server-{setting}.json", "--state-file", "{run_dir}/our-serve-{setting}.state.json", "{setting_args}", "{transport_args}"],
-            client_argv=["{python}", "{netns_etc_guard_py}", "--", "{dotnet}", "{cli_dll}", "tun", "--profile", "{run_dir}/our-tun-{setting}.json", "--password", "{password}", "--interface", "{tun_client_name}", "--mtu", "1380", "--address", OUR_TUN_CLIENT_V4, "--ipv6", "off", "--linux-dns-backend", "resolvconf", "--journal", "{run_dir}/our-tun-{setting}.journal.json", "--transport", "udp", "--control", "{setting_args}", "{transport_args}"],
+            server_argv=["{dotnet}", "{cli_dll}", "serve", "--config", "{run_dir}/our-server-{setting}-{transport}.json", "--state-file", "{run_dir}/our-serve-{setting}-{transport}.state.json", "{setting_args}"],
+            client_argv=["{python}", "{netns_etc_guard_py}", "--", "{dotnet}", "{cli_dll}", "tun", "--profile", "{run_dir}/our-tun-{setting}-{transport}.json", "--password", "{password}", "--interface", "{tun_client_name}", "--mtu", "1380", "--address", OUR_TUN_CLIENT_V4, "--ipv6", "off", "--linux-dns-backend", "resolvconf", "--journal", "{run_dir}/our-tun-{setting}-{transport}.journal.json", "--control", "{setting_args}", "{transport_args}"],
             env={"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"},
-            ready_regex_server=r"tsubasa-sharp serve: running protocol=latest-l3 transport=udp listen=",
+            ready_regex_server=r"tsubasa-sharp serve: running protocol=latest-l3 transport=(?:udp|faketcp|auto) listen=",
             ready_regex_client=r'"event":"ready","command":"tun"',
             settings={setting: [] for setting in PROFILE_SETTINGS},
-            transport_args={"udp": []},
-            carriers=["udp"],
+            transport_args={"udp": ["--transport", "udp"], "fake-tcp": ["--transport", "faketcp"], "auto": ["--transport", "auto"]},
+            carriers=list(VALID_CARRIERS),
             files=our_files,
             requires_root=True,
-            notes=("Latest raw-IP TUN path only. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile: "
+            notes=("Latest raw-IP TUN path only over UDP, fake-TCP or auto. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile and carrier: "
                    "base = FEC off/HARQ off/reorder off. adaptive = FEC enabled with the latest AdaptiveFecController (generation 16, opening repairs 1), HARQ on, reorder on. "
                    "No fixed-FEC profile exists: TunCommand rejects --fec-mode fixed, --fec-repairs is only the opening count, and the CLI/profile cannot set MinRedundancy or ResidualTarget. "
                    "Upstream adaptive uses its own controller with -fec-min 0 (a floor, not a fixed count) and target 0.001; this is adaptive-vs-adaptive, not a matched FEC algorithm. "
                    "--ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. "
-                   "The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo. UDP only: fake-TCP/auto TUN carriers are not declared."),
+                   "The server config transport is udp, faketcp or auto; the client passes the matching --transport udp|faketcp|auto explicitly (overriding the profile carrier). "
+                   "auto tries UDP and adds fake-TCP when the platform probe succeeds; in carrier-udp-block-auto the relay's UDP forwarding is then dropped and delivery must continue over fake-TCP. "
+                   "fake-TCP/auto need Linux raw sockets plus RST suppression via iptables or nftables with CAP_NET_RAW/CAP_NET_ADMIN (root in the workflow). "
+                   "The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo."),
             apps=["udp-echo"],
             needs_server_echo_alias=True,
         ),
@@ -478,6 +520,39 @@ def builtin_adapters() -> dict[str, Adapter]:
             apps=["socks5-udp"],
         ),
     ]
+    our_relay_server_argv = ["{dotnet}", "{cli_dll}", "relay", "--listen", "{server_wire_addr}", "--password", "{password}", "{setting_args}", "{transport_args}"]
+    our_relay_ready = r"tsubasa-sharp relay: ready listen=\S+ carriers=(?:udp|udp,fake-tcp) carrier-mode=(?:udp|fake-tcp|auto) capabilities=0x[0-9A-Fa-f]+ streams=upstream udp=stream"
+    our_relay_transport_args = {"udp": ["--carrier", "udp"], "fake-tcp": ["--carrier", "fake-tcp"], "auto": ["--carrier", "auto"]}
+    our_proxy_notes = (
+        "Current Tsubasa-Sharp CLI only: latest authenticated relay (`relay --carrier udp|fake-tcp|auto`) plus the SOCKS5 stream proxy (`socks5 --protocol socks5`) on the same host. "
+        "The client and relay receive the same explicit `--carrier`: udp is UDP only; fake-tcp is plain raw-TCP fake-TCP (requires Linux raw sockets/RST suppression or Windows WinDivert as Administrator); auto starts on UDP and adds a measured fake-TCP fallback carrier when raw support is available, otherwise stays UDP-only. "
+        "Relay readiness includes `carrier-mode=...` and reports `carriers=udp` or `carriers=udp,fake-tcp` depending on raw fake-TCP availability. "
+        "The relay is the latest v2 authenticated transport (CapStream/CapDatagram; logs report `udp=stream`), with no outer FEC or reorder flag. "
+        "The client profile's required FEC/HARQ/reorder fields are ignored by the stream proxy (one stderr warning); the proxy adapter exposes only the adaptive scenario label and is a proxy-path comparison, not a matched FEC comparison. "
+        "The relay runs in the server netns and dials the shared echo target 10.252.0.1 directly (userspace, no kernel TUN), so the runner adds 10.252.0.1/32 on the server namespace's lo. "
+        "The SOCKS5 proxy socket binds `app_listen` (127.0.0.1:app_port) in the client netns; readiness requires the relay ready line and the JSON control ready event. "
+        "Netns root is required; no /dev/net/tun is needed for these proxy adapters."
+    )
+    adapters.extend([
+        Adapter(
+            id="our-socks5",
+            description="Current Tsubasa-Sharp CLI latest relay (`relay --carrier udp|fake-tcp|auto`) + `socks5 --protocol socks5 --carrier ...` stream proxy; plain auto can add measured fake-TCP fallback where raw support exists.",
+            mode="proxy",
+            server_argv=our_relay_server_argv,
+            client_argv=["{dotnet}", "{cli_dll}", "socks5", "--profile", "{run_dir}/our-proxy-profile.json", "--password", "{password}", "--listen", "{app_listen}", "--protocol", "socks5", "--control", "{setting_args}", "{transport_args}"],
+            env={"DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"},
+            ready_regex_server=our_relay_ready,
+            ready_regex_client=r'"event":"ready","command":"socks5"',
+            settings={"adaptive": []},
+            transport_args=our_relay_transport_args,
+            carriers=list(VALID_CARRIERS),
+            files=[{"path": "our-proxy-profile.json", "content": our_proxy_client_profile()}],
+            requires_root=False,
+            notes=(our_proxy_notes + " Apps: `socks5-tcp` (CONNECT to echo_target, length-prefixed stream) and `socks5-udp` (RFC 1928 UDP ASSOCIATE; latest relay datagram streams accept at most 1136-byte payloads with 1200-byte stream packets, so every proxy-udp scenario sends 1024-byte packets). The profile carrier remains udp and the explicit --carrier overrides it for each scenario. Auto proxy scenarios have no UDP-block fault; they exercise carrier startup/fallback plumbing under impairment, not a forced failover. Fake-TCP/auto proxy scenarios currently have no pinned yamabiko baseline (yamabiko adapters are UDP only)."),
+            apps=["socks5-tcp", "socks5-udp"],
+            needs_server_echo_alias=True,
+        ),
+    ])
     return {adapter.id: adapter for adapter in adapters}
 
 
@@ -681,19 +756,34 @@ def make_scenarios(suite: str) -> list[Scenario]:
         delay_ms=20, rate_mbit=100, pps=400, duration_s=26.0, warmup_s=1.5, drain_s=2.0,
         timeline=True, fault={"kind": "udp_block", "at_s": 6.0},
     ))
-    # Proxy-mode scenarios: runnable only by adapters declaring the matching
-    # workload app (upstream-yamabiko / upstream-yamabiko-udp). Other adapters
-    # record them as skipped capability gaps.
     scenarios.append(Scenario(
-        id="proxy-tcp-adaptive", suite="netem", setting="adaptive", app="socks5-tcp",
-        title="yamabiko SOCKS5 proxy TCP CONNECT via exit-side streams; 40 ms RTT, 100 Mbit, adaptive profile",
-        delay_ms=20, rate_mbit=100, pps=200, duration_s=8.0, warmup_s=1.5, drain_s=2.0,
+        id="carrier-faketcp-adaptive", suite="netem", setting="adaptive", transport="fake-tcp",
+        title="Explicit fake-TCP raw-IP carrier; 40 ms RTT, 100 Mbit, adaptive profile",
+        delay_ms=20, rate_mbit=100, pps=400, duration_s=8.0, warmup_s=1.5, drain_s=2.0,
     ))
-    scenarios.append(Scenario(
-        id="proxy-udp-adaptive", suite="netem", setting="adaptive", app="socks5-udp",
-        title="yamabiko SOCKS5 proxy UDP ASSOCIATE as datagrams on streams; 40 ms RTT, 100 Mbit, adaptive profile",
-        delay_ms=20, rate_mbit=100, pps=200, duration_s=8.0, warmup_s=1.5, drain_s=2.0,
-    ))
+    # Proxy-mode scenarios: a workload app must match (SOCKS5 TCP vs UDP) and
+    # the adapter must declare the carrier. Pinned yamabiko exposes SOCKS5 over
+    # UDP only; our-socks5 supports all three latest relay/socks5 carriers.
+    # TUN adapters and mismatched proxy adapters record explicit skips.
+    proxy_matrix = (
+        ("tcp", "socks5-tcp", "SOCKS5 proxy TCP CONNECT via exit-side streams", None),
+        ("udp", "socks5-udp", "SOCKS5 proxy UDP ASSOCIATE as datagrams on streams", 1024),
+    )
+    for proto, app, title, payload_bytes in proxy_matrix:
+        for transport, id_part, carrier_note in (
+            ("udp", "", "UDP carrier"),
+            ("fake-tcp", "faketcp-", "explicit fake-TCP carrier"),
+            ("auto", "auto-", "auto carrier (UDP plus measured fake-TCP fallback where available)"),
+        ):
+            payload_note = ", 1024-byte payload" if payload_bytes is not None else ""
+            extra = {} if payload_bytes is None else {"payload_bytes": payload_bytes}
+            scenarios.append(Scenario(
+                id=f"proxy-{proto}-{id_part}adaptive", suite="netem", setting="adaptive",
+                app=app, transport=transport,
+                title=f"{title}; {carrier_note}; 40 ms RTT, 100 Mbit, adaptive profile{payload_note}",
+                delay_ms=20, rate_mbit=100, pps=200, duration_s=8.0, warmup_s=1.5, drain_s=2.0,
+                **extra,
+            ))
     return scenarios
 
 
@@ -864,12 +954,20 @@ def compare_aggregates(
 
 
 def auto_comparison_pairs(adapters: Sequence[Adapter]) -> list[tuple[str, str]]:
-    """Pair every non-upstream adapter with an upstream adapter of the same mode."""
+    """Pair every non-upstream adapter with an upstream adapter sharing mode, settings, a carrier and at least one workload app."""
     pairs: list[tuple[str, str]] = []
     for candidate in adapters:
         if candidate.id.startswith("upstream"):
             continue
-        baselines = [a for a in adapters if a.id.startswith("upstream") and a.mode == candidate.mode and a.id != candidate.id]
+        baselines = [
+            a for a in adapters
+            if a.id.startswith("upstream")
+            and a.mode == candidate.mode
+            and a.id != candidate.id
+            and set(a.apps) & set(candidate.apps)
+            and set(a.settings) & set(candidate.settings)
+            and set(a.carriers) & set(candidate.carriers)
+        ]
         for baseline in baselines:
             if baseline.id == candidate.id:
                 continue
