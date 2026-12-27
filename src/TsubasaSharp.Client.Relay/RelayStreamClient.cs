@@ -251,7 +251,12 @@ public sealed class RelayStreamClient : IAsyncDisposable
         try
         {
             await client.StartAsync(ct).ConfigureAwait(false);
-            await client.AttachAdditionalPathsAsync(server, psk, obfs, options, transportOptions, ct).ConfigureAwait(false);
+            // Establishing extra look paths can take longer than the idle-rest delay on a slow
+            // scheduler. Treat connection setup as application work so an explicit PathJoin is
+            // never sent to a transport that has already started resting.
+            client.RegisterApplication();
+            try { await client.AttachAdditionalPathsAsync(server, psk, obfs, options, transportOptions, ct).ConfigureAwait(false); }
+            finally { client.OnApplicationClosed(); }
             if (autoSupported) client.StartAutoFakeAttach(server, psk, options, connectTimeout);
             connected = true;
             return client;

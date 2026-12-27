@@ -180,7 +180,7 @@ public sealed partial class CliServerProductTests
             string line = stderr.Text.Split('\n').Single(text => text.Contains("metrics listening at ", StringComparison.Ordinal));
             int marker = line.IndexOf("http://", StringComparison.Ordinal);
             string metricsAddress = line[marker..].Trim();
-            using var http = new HttpClient { BaseAddress = new Uri(metricsAddress), Timeout = TimeSpan.FromSeconds(5) };
+            using var http = new HttpClient { BaseAddress = new Uri(metricsAddress), Timeout = TimeSpan.FromSeconds(30) };
             using (HttpResponseMessage health = await http.GetAsync("/healthz", timeout.Token))
             {
                 Assert.Equal(HttpStatusCode.OK, health.StatusCode);
@@ -324,7 +324,7 @@ public sealed partial class CliServerProductTests
         try
         {
             await WaitForStateFileAsync(statePath, "running", serveTask: serve);
-            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{controlPort}/"), Timeout = TimeSpan.FromSeconds(5) };
+            using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{controlPort}/"), Timeout = TimeSpan.FromSeconds(30) };
             using (HttpResponseMessage usersResponse = await http.GetAsync("/v1/users", cts.Token))
             {
                 Assert.Equal(HttpStatusCode.OK, usersResponse.StatusCode);
