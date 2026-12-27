@@ -157,6 +157,9 @@ public sealed class LaneTests
                 StreamLaneEnabled = true,
                 StreamDatagramEnabled = true,
                 StreamCap310Enabled = true,
+                // This test asserts a fixed frame-size bound; leave live PMTU sizing to its own tests.
+                PathMtuCalibrationEnabled = false,
+                PathMtuDiscoveryEnabled = false,
             });
         var serverStreams = new ConcurrentQueue<ServerStreamPacket>();
         server.StreamPacketReceived += packet =>
