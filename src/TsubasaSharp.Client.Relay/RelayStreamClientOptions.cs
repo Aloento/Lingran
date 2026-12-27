@@ -29,21 +29,26 @@ public sealed class RelayStreamClientOptions
     public RelayUdpOptions? UdpOptions { get; init; }
 
     /// <summary>
-    /// Carrier policy. <see cref="CarrierSelectionMode.Auto"/> (the default) and
-    /// <see cref="CarrierSelectionMode.Udp"/> currently use UDP only: auto does not yet probe or fall
-    /// back to fake-TCP. <see cref="CarrierSelectionMode.FakeTcp"/> selects the TLS-record look over
-    /// fake-TCP carriers and requires <see cref="LookName"/>; plain fake-TCP without look is not wired yet.
-    /// Auto look sessions never leave UDP. Ordinary relay streams use only upstream public capabilities.
+    /// Carrier policy. <see cref="CarrierSelectionMode.Auto"/> (the default) starts on UDP. For a plain
+    /// relay and look session it leaves UDP only when the raw fake-TCP probe succeeds: it attaches a
+    /// second fake-TCP carrier while UDP remains available, then the Transport judge moves traffic only
+    /// after measured transfer windows. If UDP does not establish within <see cref="UdpFallbackDelay"/> it
+    /// tries fake-TCP and adds a UDP path for measured takeover back where supported. Without raw
+    /// fake-TCP support auto stays on UDP. Auto look/obfuscated sessions stay on UDP to preserve their
+    /// wrappers. <see cref="CarrierSelectionMode.FakeTcp"/> without <see cref="LookName"/> is the plain
+    /// fake-TCP carrier; with a name it selects TLS-record look over fake-TCP. Obfuscation cannot be
+    /// combined with fake-TCP. Ordinary relay streams use only public capabilities; auto is not offered
+    /// as CapBack and has no rest/come-back lifecycle.
     /// </summary>
     public CarrierSelectionMode Carrier { get; init; } = CarrierSelectionMode.Auto;
 
     /// <summary>
-    /// Legacy auto-fallback delay retained for source compatibility and validation. Auto currently stays on UDP for the full <see cref="HandshakeTimeout"/>.
+    /// Time a plain automatic session waits for its initial UDP handshake before trying fake-TCP. Defaults to two seconds.
     /// </summary>
     public TimeSpan UdpFallbackDelay { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// Legacy fake-TCP attempt bound retained for source compatibility and validation. TLS look dials use the smaller of five seconds and <see cref="HandshakeTimeout"/>.
+    /// Bound for an automatic or explicit fake-TCP dial, including TLS look. The shorter of this value and <see cref="HandshakeTimeout"/> is used.
     /// </summary>
     public TimeSpan FakeTcpConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
@@ -80,9 +85,11 @@ public sealed class RelayStreamClientOptions
     public bool LookReturning { get; init; }
 
     /// <summary>
-    /// Total number of simultaneous latest transport paths, including the primary path. Defaults to 1.
+    /// Number of ordinary latest transport paths requested, including the primary path. Defaults to 1.
     /// For QUIC and TLS look sessions, paths 1..N-1 are opened with authenticated returning-ticket
     /// path-join look handshakes; plain and obfuscated UDP sessions add independently bound UDP sockets. Values are 1 to 16.
+    /// A plain automatic session's measured fake-TCP shadow carrier (or a UDP recovery path after fake-TCP fallback)
+    /// is additional to this count.
     /// </summary>
     public int Paths { get; init; } = 1;
 }

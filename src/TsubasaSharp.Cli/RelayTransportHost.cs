@@ -1,7 +1,10 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using TsubasaSharp.Carrier;
 using TsubasaSharp.Crypto;
+using TsubasaSharp.DatagramCarrier;
+using TsubasaSharp.FakeTcp;
 using TsubasaSharp.L3Vpn;
 using TsubasaSharp.Look;
 using TsubasaSharp.Obfs;
@@ -58,6 +61,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private readonly UdpTransportServer _server;
     private readonly RelayUdpFront _front;
     private readonly RelayFakeTcpLookFront? _fakeTcpLook;
+    private readonly RelayFakeTcpCarrierFront? _fakeTcpPlain;
     private readonly ObfsCodec? _ownedObfs;
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
@@ -69,7 +73,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks,
         Action<uint>? onSessionClosed, ObfsCodec? obfs = null, IPEndPoint? lookSite = null,
-        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null, bool enableFakeTcpLook = false)
+        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null, CarrierSelectionMode carrier = CarrierSelectionMode.Udp)
     {
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay listen endpoint must be IPv4 or IPv6", nameof(listen));
@@ -94,12 +98,29 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             ObfsCodec ingressObfs = obfs ?? (_ownedObfs = new ObfsCodec(psk.Span));
             _front = new RelayUdpFront(listen, _server, ingressObfs, psk, lookSite, lookShape, timeProvider,
                 LatestCapabilities.OfferedBy(options));
-            if (enableFakeTcpLook)
+            if (carrier == CarrierSelectionMode.FakeTcp && lookSite is not null)
             {
-                if (lookSite is null) throw new ArgumentException("fake-TCP TLS look requires a look site endpoint", nameof(lookSite));
                 _fakeTcpLook = new RelayFakeTcpLookFront(
                     new IPEndPoint(_front.LocalEndPoint.Address, _front.LocalEndPoint.Port), _server, psk,
                     LatestCapabilities.OfferedBy(options), timeProvider);
+            }
+            else if (carrier is CarrierSelectionMode.Auto or CarrierSelectionMode.FakeTcp)
+            {
+                FakeTcpCapability capability = FakeTcpCapabilities.Probe(_front.LocalEndPoint.AddressFamily);
+                if (capability.Supported)
+                {
+                    _fakeTcpPlain = new RelayFakeTcpCarrierFront(
+                        new IPEndPoint(_front.LocalEndPoint.Address, _front.LocalEndPoint.Port), _server, psk,
+                        LatestCapabilities.OfferedBy(options), timeProvider);
+                }
+                else if (carrier == CarrierSelectionMode.FakeTcp)
+                {
+                    throw new PlatformNotSupportedException("fake-TCP relay ingress is unavailable: " + capability.Detail);
+                }
+                else
+                {
+                    CliLog.Info("relay", $"carrier auto: fake-TCP unavailable ({capability.Detail}); serving UDP only");
+                }
             }
         }
         catch
@@ -116,6 +137,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     }
 
     public IPEndPoint LocalEndPoint => _front.LocalEndPoint;
+    internal string CarrierSummary => _fakeTcpLook is not null || _fakeTcpPlain is not null ? "udp,fake-tcp" : "udp";
+    internal bool FakeTcpIngressEnabled => _fakeTcpLook is not null || _fakeTcpPlain is not null;
     public int ActiveSessions => _server.ActiveSessionCount;
     internal IReadOnlyList<byte> GetActivePaths(uint sessionId) => _server.GetActivePaths(sessionId);
     internal IReadOnlyList<TransportPathStatistics> GetPathStatistics(uint sessionId) => _server.GetPathStatistics(sessionId);
@@ -126,6 +149,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         await _server.StartAsync(ct).ConfigureAwait(false);
         _front.Start(ct);
         _fakeTcpLook?.Start(ct);
+        _fakeTcpPlain?.Start(ct);
     }
 
     private SessionState GetOrCreateSessionLocked(uint sessionId)
@@ -473,6 +497,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         try { await _server.DisposeAsync().ConfigureAwait(false); } catch { }
         try { await _front.DisposeAsync().ConfigureAwait(false); } catch { }
         if (_fakeTcpLook is not null) { try { await _fakeTcpLook.DisposeAsync().ConfigureAwait(false); } catch { } }
+        if (_fakeTcpPlain is not null) { try { await _fakeTcpPlain.DisposeAsync().ConfigureAwait(false); } catch { } }
         try { await _tickTask.ConfigureAwait(false); } catch { }
         Task[] pending = _tasks.Snapshot();
         try { await Task.WhenAll(pending).ConfigureAwait(false); } catch { }

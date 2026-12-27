@@ -47,18 +47,18 @@ public sealed class RelayLatestOnlyTests
     }
 
     [Fact]
-    public async Task Connect_RejectsUnwiredCarrierAndInvalidLookNamesBeforeNetworking()
+    public async Task Connect_RejectsUnsupportedObfsCarrierAndInvalidLookNamesBeforeNetworking()
     {
         byte[] psk = RandomNumberGenerator.GetBytes(32);
+        using var obfs = new ObfsCodec(psk);
         await Assert.ThrowsAsync<NotSupportedException>(() => RelayStreamClient.ConnectAsync(
-            Loopback, psk, options: new RelayStreamClientOptions { Carrier = CarrierSelectionMode.FakeTcp }).AsTask());
+            Loopback, psk, obfs, new RelayStreamClientOptions { Carrier = CarrierSelectionMode.FakeTcp }).AsTask());
         await Assert.ThrowsAsync<NotSupportedException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, options: new RelayStreamClientOptions { PostQuantum = PostQuantumPolicy.Disabled }).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, options: new RelayStreamClientOptions { LookName = "bad name" }).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, options: new RelayStreamClientOptions { LookName = "127.0.0.1" }).AsTask());
-        using var obfs = new ObfsCodec(psk);
         await Assert.ThrowsAsync<ArgumentException>(() => RelayStreamClient.ConnectAsync(
             Loopback, psk, obfs, new RelayStreamClientOptions { LookName = "cloudflare.com" }).AsTask());
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>

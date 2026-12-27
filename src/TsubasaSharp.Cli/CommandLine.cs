@@ -112,12 +112,14 @@ internal static class CommandLine
         writer.WriteLine("  --reorder-depth N      Enable reorder and set ring depth, 1..1048576 (rounded up to a power of two, minimum 8; default 256).");
         writer.WriteLine("  --reorder-hold MS      Enable reorder and set the hold timer in milliseconds, 1..60000 (default 40; a trailing 'ms' is accepted).");
         writer.WriteLine("  --reorder-late MS      Enable reorder and set the late-accept window in milliseconds, 0..600000 (default 1000; 0 drops late data).");
-        writer.WriteLine("  --paths N              relay look clients: open N local paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP.");
+        writer.WriteLine("  --paths N              relay/socks5 clients: open N ordinary paths (1..16, default 1). Extra paths join the authenticated session over QUIC look, TLS look over fake-TCP, or plain/obfs UDP; an automatic plain session's measured fake-TCP shadow carrier is additional.");
         writer.WriteLine("  --carry N              (client) Declare the maximum number of paths that may carry traffic at once (0..16, 0 = unlimited).");
         writer.WriteLine("  --obfs                 Enable upstream-compatible PSK outer obfuscation on every wire datagram (all commands).");
         writer.WriteLine("  --obfs-prefix STYLE    With --obfs: none/random (default, random 5-byte prefix) or tls (17 03 03 + length).");
-        writer.WriteLine("  --carrier MODE         relay and socks5 only: udp, fake-tcp or auto (default). auto uses UDP only; explicit fake-tcp is supported");
-        writer.WriteLine("                         with --look quic as the TLS-record look over fake-TCP (requires raw fake-TCP support: Linux raw sockets or Windows x64 WinDivert as Administrator).");
+        writer.WriteLine("  --carrier MODE         relay and socks5 only: udp, fake-tcp or auto (default). Plain auto starts on UDP and, where raw fake-TCP");
+        writer.WriteLine("                         support is available, adds a fake-TCP carrier for measured switching/fallback; look and obfuscated auto sessions stay on UDP.");
+        writer.WriteLine("                         Explicit fake-tcp selects the plain carrier, or with --look quic the TLS-record look over fake-TCP. Raw fake-TCP needs");
+        writer.WriteLine("                         Linux raw sockets or Windows x64 WinDivert as Administrator.");
         writer.WriteLine("  --pq MODE              client, server, relay and socks5: off (do not advertise CapPq), auto (default; advertise CapPq and");
         writer.WriteLine("                         upgrade with the ML-KEM-768 0x0e exchange when both peers negotiate it) or require (fail the");
         writer.WriteLine("                         handshake when the peer does not negotiate CapPq). No application data is sent under phase-0 keys.");
@@ -189,16 +191,18 @@ internal static class CommandLine
         writer.WriteLine("QUIC 1-RTT short headers and carries unrecognized UDP datagrams to the look site (site fallback is UDP only).");
         writer.WriteLine("With --carrier fake-tcp --look quic --look-site HOST:PORT it answers the TLS-record look over fake-TCP and");
         writer.WriteLine("shapes authenticated data as TLS records. Look cannot be combined with --obfs or a disabled post-quantum exchange.");
+        writer.WriteLine("With --carrier auto --look quic the relay keeps the QUIC look over UDP only.");
         writer.WriteLine("With --look-shape PATH the first valid sample of a schemaVersion 1 calibration JSON sets the server first-flight");
         writer.WriteLine("datagram sizes, packet classes and padding; the default is two 1250-byte datagrams (Initial with ACK + ServerHello,");
         writer.WriteLine("then Handshake). The sample's per-datagram afterMs values are validated but are not applied as send delays.");
         writer.WriteLine("");
         writer.WriteLine("Carrier selection:");
         writer.WriteLine("  udp       Listen on UDP only. This supports plain upstream, obfuscated and QUIC look clients on the same port.");
-        writer.WriteLine("  fake-tcp  Listen on raw-TCP fake-TCP only for the TLS-record look (requires --look quic --look-site HOST:PORT).");
+        writer.WriteLine("  fake-tcp  Listen on plain raw-TCP fake-TCP only. With --look quic --look-site HOST:PORT it instead answers the TLS-record look over fake-TCP.");
         writer.WriteLine("            Linux x64/arm64 needs root or CAP_NET_RAW/CAP_NET_ADMIN with iptables/nftables; Windows x64 needs an Administrator");
         writer.WriteLine("            process with WinDivert.dll and WinDivert64.sys beside the executable. TLS look has no unauthenticated site fallback.");
-        writer.WriteLine("  auto      Default. Uses the UDP carrier only; it does not measure or fall back to fake-TCP yet.");
+        writer.WriteLine("  auto      Default. Serves UDP and, when raw fake-TCP is available, plain fake-TCP carriers on the same endpoint for measured");
+        writer.WriteLine("            relay switching and fallback. If raw fake-TCP is unavailable it serves UDP only and logs that fallback. With --look quic it stays on UDP.");
     }
 
     public static void WriteSocks5(TextWriter writer)
@@ -220,7 +224,7 @@ internal static class CommandLine
         writer.WriteLine("With --protocol http the listener accepts only HTTP; with --protocol socks5 it accepts only SOCKS5.");
         writer.WriteLine("With --obfs, the link to the relay is wrapped in the PSK obfuscation layer.");
         writer.WriteLine("With --look quic and --look-name NAME the session uses the look handshake: QUIC look over UDP, or");
-        writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto stays on UDP). Look replaces");
+        writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto look stays on UDP). Look replaces");
         writer.WriteLine("obfuscation and cannot be combined with --obfs. A profile with lookName enables look implicitly.");
         writer.WriteLine("Look always negotiates CapPq (hybrid), so --pq off is refused with --look; auto and require work.");
         writer.WriteLine("");
@@ -240,8 +244,9 @@ internal static class CommandLine
         writer.WriteLine("                         Human-readable logs and the profile warning stay on stderr.");
         writer.WriteLine("  --obfs                 Enable PSK obfuscation; a profile with obfsPrefix tls/random enables it implicitly.");
         writer.WriteLine("  --obfs-prefix STYLE    none/random (default) or tls; overrides the profile's obfsPrefix style.");
-        writer.WriteLine("  --carrier MODE         udp, fake-tcp or auto; overrides the profile's carrier (default auto). auto uses UDP only.");
-        writer.WriteLine("                         Explicit fake-tcp requires --look quic (or a profile lookName): it selects the TLS-record look over fake-TCP and needs raw fake-TCP support.");
+        writer.WriteLine("  --carrier MODE         udp, fake-tcp or auto; overrides the profile's carrier (default auto). Plain auto starts on UDP and adds a");
+        writer.WriteLine("                         fake-TCP carrier for measured switching/fallback when raw support is available; auto look/obfs stays on UDP.");
+        writer.WriteLine("                         Explicit fake-tcp is plain fake-TCP, or TLS-record look with --look quic or a profile lookName; both need raw fake-TCP support.");
         writer.WriteLine("  --system-proxy         Apply this machine's manual system proxy to the bound listener after the listener is bound and");
         writer.WriteLine("                         before --control reports ready (wildcard binds are applied as loopback). The shared restore");
         writer.WriteLine("                         ledger is written before the operating-system settings change. The original settings are");
@@ -262,7 +267,7 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Profile notes: the password is read only from the environment variable named by the profile");
         writer.WriteLine("(when --password is absent); a missing or empty variable is an error naming that variable.");
-        writer.WriteLine("The profile's carrier field selects udp, fake-tcp or auto for the link to the relay; --carrier overrides it. Plain fake-TCP without look is not wired.");
+        writer.WriteLine("The profile's carrier field selects udp, fake-tcp or auto for the link to the relay; --carrier overrides it. Plain auto adds fake-TCP only when raw support is available.");
         writer.WriteLine("The profile is still validated in full, but its FEC, HARQ and reorder fields do not apply in socks5 stream mode;");
         writer.WriteLine("one warning on stderr names the ignored fields (fecGeneration, fecRepairs, harq, reorder).");
         writer.WriteLine("");

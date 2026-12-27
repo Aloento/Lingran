@@ -51,14 +51,32 @@ public sealed class CliCap312RelayTests
 
 
     [Fact]
-    public async Task FakeTcpWithoutLookSiteAndShapeWithoutSite_AreRejectedBeforeListening()
+    public async Task ShapeWithoutSite_IsRejectedBeforeListening()
     {
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
         var listen = new IPEndPoint(IPAddress.Loopback, GetFreeUdpPort());
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await Assert.ThrowsAsync<ArgumentException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp));
         await Assert.ThrowsAsync<ArgumentException>(() => StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, lookShape: QuicLookServerShapes.Default));
         Assert.False(cts.IsCancellationRequested);
+    }
+
+    [Fact]
+    public async Task FakeTcpWithoutLookSite_UsesPlainCarrierOrReportsPlatformUnsupported()
+    {
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        var listen = new IPEndPoint(IPAddress.Loopback, GetFreeUdpPort());
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task<int> relay = StreamRelayRuntime.RunRelayAsync(listen, psk, cts.Token, transport: CarrierSelectionMode.FakeTcp);
+        if (!FakeTcpCapabilities.Probe(listen.AddressFamily).Supported)
+        {
+            PlatformNotSupportedException error = await Assert.ThrowsAsync<PlatformNotSupportedException>(() => relay);
+            Assert.Contains("fake-TCP relay ingress is unavailable", error.Message);
+            return;
+        }
+        await Task.Delay(100, cts.Token);
+        Assert.False(relay.IsCompleted);
+        cts.Cancel();
+        Assert.Equal(0, await relay);
     }
 
     [Fact]

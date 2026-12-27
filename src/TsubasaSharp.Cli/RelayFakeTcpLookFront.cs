@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Threading.Channels;
+using TsubasaSharp.Crypto;
 using TsubasaSharp.DatagramCarrier;
 using TsubasaSharp.FakeTcp;
 using TsubasaSharp.Protocol;
@@ -281,6 +282,7 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
                     TimeProvider = _timeProvider,
                     MaxPeers = 4096,
                 },
+                UsesCap312 = (offeredCapabilities & ProtocolV2.Cap312) != 0,
             };
             _synGate = new FakeTcpSynGate(_psk, _timeProvider);
             _listener = FakeTcpDatagramCarrierListener.Bind((ushort)listen.Port, initialSequence, _synGate, options, listen.Address);

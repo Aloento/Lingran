@@ -3,6 +3,8 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Crypto;
+using TsubasaSharp.DatagramCarrier;
+using TsubasaSharp.FakeTcp;
 using TsubasaSharp.L3Vpn;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Protocol;
@@ -27,6 +29,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private readonly IPEndPoint _remoteEndPoint;
     private readonly TimeProvider _timeProvider;
     private readonly CancellationTokenSource _tickCancellation = new();
+    private Task? _autoAttachTask;
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _stateGate = new();
     private readonly object _disposeGate = new();
@@ -35,6 +38,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private Task? _disposeTask;
     private int _disposed;
     private int _terminal;
+    private bool _autoStartedOnFakeTcp;
 
     internal static ulong RequiredCapabilities(RelayStreamClientOptions options, CarrierKind carrier) =>
         ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312;
@@ -42,7 +46,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     internal static ulong OfferedCapabilities(RelayStreamClientOptions options, CarrierKind carrier, bool autoSelection = false) =>
         PublicStreamCapabilities;
 
-    private RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider)
+    internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider)
     {
         _transport = transport;
         _streamToken = streamToken;
@@ -89,8 +93,36 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>Always null: the private Layer 3 channel is retired.</summary>
     public IL3VpnDatagramChannel? L3DatagramChannel => null;
 
-    /// <summary>The primary carrier used by this latest session.</summary>
-    public CarrierKind SelectedCarrier => CarrierKind.Udp;
+    /// <summary>The carrier currently selected for relay traffic: the primary kind until automatic carrier selection moves it, or fake-TCP after a measured move.</summary>
+    public CarrierKind SelectedCarrier
+    {
+        get
+        {
+            if (_transport.CarrierAutoSelectionEnabled &&
+                _transport.CarrierAutoSelectedPath is byte selected &&
+                _transport.GetCarrierKind(selected) == TransportCarrierKind.FakeTcp)
+                return CarrierKind.FakeTcp;
+            return _transport.GetCarrierKind(0) == TransportCarrierKind.FakeTcp ? CarrierKind.FakeTcp : CarrierKind.Udp;
+        }
+    }
+
+    /// <summary>True while this session has both UDP and fake-TCP carriers and the Transport auto judge is running.</summary>
+    public bool CarrierAutoSelectionEnabled => _transport.CarrierAutoSelectionEnabled;
+
+    /// <summary>The path chosen by the Transport automatic carrier judge, or null when auto selection is not active.</summary>
+    public byte? CarrierAutoSelectedPath => _transport.CarrierAutoSelectedPath;
+
+    /// <summary>The latest immutable automatic carrier judge snapshot, including measured transfer ticks.</summary>
+    public TsubasaSharp.Transport.AutoWireSnapshot? CarrierAutoWireState => _transport.CarrierAutoWireState;
+
+    /// <summary>True when the automatic carrier judge is asking for its other wire to be kept alive for a probe.</summary>
+    public bool CarrierAutoProbeWanted => _transport.CarrierAutoProbeWanted;
+
+    /// <summary>True only for a fallback session that established on fake-TCP and is asking UDP to take over once it answers.</summary>
+    internal bool AutoStartedOnFakeTcp => _autoStartedOnFakeTcp;
+
+    /// <summary>Internal access for deterministic in-memory automatic-carrier tests.</summary>
+    internal UdpTransportClient Transport => _transport;
 
     /// <summary>Always null: live carrier migration is managed by the latest transport paths.</summary>
     public CarrierSnapshot? CarrierState => null;
@@ -120,8 +152,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>Raised once when the client ends, with the terminal fault or null for clean disposal.</summary>
     public event Action<Exception?>? Faulted;
 
-    /// <summary>Connects to a latest relay over the primary UDP carrier and installs the public stream lane.</summary>
-    /// <remarks>An <paramref name="obfs"/> wraps every wire datagram with the PSK obfuscation before UDP transmission. A <see cref="RelayStreamClientOptions.LookName"/> instead runs the QUIC look hybrid handshake over UDP (or, with <see cref="CarrierSelectionMode.FakeTcp"/>, the TLS-record hybrid handshake over fake-TCP) and adopts its keys in latest Transport; it cannot be combined with obfs. Plain fake-TCP without look and retired private Layer 3 options are rejected.</remarks>
+    /// <summary>Connects to a latest relay and installs the public upstream stream lane.</summary>
+    /// <remarks><see cref="CarrierSelectionMode.Auto"/> starts on UDP and, where the raw fake-TCP probe succeeds, adds a second plain fake-TCP carrier for measured fallback. Auto look/obfs sessions remain UDP-only to preserve their wrappers. <see cref="CarrierSelectionMode.FakeTcp"/> without look uses plain fake-TCP as path 0 and rejects obfs. With <see cref="RelayStreamClientOptions.LookName"/> it runs the TLS-record look instead. Retired private Layer 3 options are rejected.</remarks>
     public static async ValueTask<RelayStreamClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, ObfsCodec? obfs = null, RelayStreamClientOptions? options = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -133,7 +165,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
         ValidateOptions(options);
         if (options.L3Datagrams is not null) throw new NotSupportedException("Private Layer 3 relay datagrams are retired; use the latest raw-IP transport instead.");
         if (options.LookName is not null && obfs is not null) throw new ArgumentException("QUIC look cannot be combined with obfuscation.", nameof(obfs));
-        if (options.Carrier == CarrierSelectionMode.FakeTcp && options.LookName is null) throw new NotSupportedException("plain fake-TCP is not yet wired into the latest relay client; use QUIC look over UDP or fake-TCP with a look name.");
+        if (options.LookName is null && obfs is not null && options.Carrier == CarrierSelectionMode.FakeTcp)
+            throw new NotSupportedException("Obfuscation is not supported over fake-TCP relay carriers.");
         if (options.PostQuantum == PostQuantumPolicy.Disabled) throw new NotSupportedException("Latest relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
         ct.ThrowIfCancellationRequested();
 
@@ -151,6 +184,11 @@ public sealed class RelayStreamClient : IAsyncDisposable
             ConnectTimeout = connectTimeout,
             KeepaliveInterval = TimeSpan.FromSeconds(15),
         };
+        bool plainAuto = options.Carrier == CarrierSelectionMode.Auto && options.LookName is null && obfs is null;
+        bool autoSupported = plainAuto && FakeTcpCapabilities.Probe(server.AddressFamily).Supported;
+        if (plainAuto && autoSupported)
+            return await ConnectPlainAutoAsync(server, psk, options, transportOptions, connectTimeout, ct).ConfigureAwait(false);
+
         UdpTransportClient transport;
         if (options.LookName is not null)
         {
@@ -160,32 +198,195 @@ public sealed class RelayStreamClient : IAsyncDisposable
                 : await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
                     options.TimeProvider, options.HandshakeTimeout, options.LookReturning, ct).ConfigureAwait(false);
         }
-        else if (obfs is null)
-        {
-            transport = new UdpTransportClient(server, transportOptions);
-        }
-        else
+        else if (obfs is not null)
         {
             var socket = new RelayUdpSocketCarrier("udp-obfs", server.Address.AddressFamily, server);
             var wrapped = new ObfsDatagramCarrier(socket, obfs);
             transport = new UdpTransportClient(wrapped, server, transportOptions, TransportCarrierKind.Udp);
         }
-        uint token = CreateStreamToken();
-        var client = new RelayStreamClient(transport, token, server, options.TimeProvider);
+        else if (options.Carrier == CarrierSelectionMode.FakeTcp)
+        {
+            FakeTcpCapability capability = FakeTcpCapabilities.Probe(server.AddressFamily);
+            if (!capability.Supported)
+                throw new PlatformNotSupportedException("fake-TCP relay carrier is unavailable: " + capability.Detail);
+            FakeTcpDatagramCarrier fake = await DialFakeTcpAsync(server, psk, options, connectTimeout, ct).ConfigureAwait(false);
+            try { transport = new UdpTransportClient(fake, server, transportOptions, TransportCarrierKind.FakeTcp); }
+            catch
+            {
+                await fake.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+        }
+        else
+        {
+            transport = new UdpTransportClient(server, transportOptions);
+        }
+        var client = new RelayStreamClient(transport, CreateStreamToken(), server, options.TimeProvider);
+        bool connected = false;
         try
         {
             await client.StartAsync(ct).ConfigureAwait(false);
             await client.AttachAdditionalPathsAsync(server, psk, obfs, options, transportOptions, ct).ConfigureAwait(false);
+            if (autoSupported) client.StartAutoFakeAttach(server, psk, options, connectTimeout);
+            connected = true;
             return client;
         }
-        catch
+        finally
         {
-            await client.DisposeAsync().ConfigureAwait(false);
-            throw;
+            if (!connected) await client.DisposeAsync().ConfigureAwait(false);
         }
     }
 
-    private async Task StartAsync(CancellationToken ct)
+    private static async ValueTask<FakeTcpDatagramCarrier> DialFakeTcpAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        RelayStreamClientOptions options, TimeSpan connectTimeout, CancellationToken ct)
+    {
+        TimeSpan dialBudget = options.FakeTcpConnectTimeout < connectTimeout ? options.FakeTcpConnectTimeout : connectTimeout;
+        return await FakeTcpDatagramCarrier.ConnectAsync(server, psk, new FakeTcpDatagramCarrierOptions
+        {
+            DialTimeout = dialBudget,
+            UsesCap312 = true,
+            Connection = new DatagramTcpConnectionOptions { TimeProvider = options.TimeProvider },
+        }, ct).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<RelayStreamClient> ConnectPlainAutoAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        RelayStreamClientOptions options, TransportOptions transportOptions, TimeSpan connectTimeout, CancellationToken ct)
+    {
+        TimeSpan udpBudget = options.UdpFallbackDelay < connectTimeout ? options.UdpFallbackDelay : connectTimeout;
+        var udpTransport = new UdpTransportClient(server, transportOptions);
+        var udpClient = new RelayStreamClient(udpTransport, CreateStreamToken(), server, options.TimeProvider);
+        Exception? udpFailure = null;
+        using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            attempt.CancelAfter(udpBudget);
+            try { await udpClient.StartAsync(attempt.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                udpFailure = new TimeoutException($"UDP carrier did not establish within {udpBudget}.");
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                udpFailure = ex;
+            }
+        }
+        if (udpFailure is null)
+        {
+            try { await udpClient.AttachAdditionalPathsAsync(server, psk, null, options, transportOptions, ct).ConfigureAwait(false); }
+            catch
+            {
+                await udpClient.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
+            udpClient.StartAutoFakeAttach(server, psk, options, connectTimeout);
+            return udpClient;
+        }
+        await udpClient.DisposeAsync().ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        FakeTcpDatagramCarrier? fake;
+        try { fake = await DialFakeTcpAsync(server, psk, options, connectTimeout, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            throw new TimeoutException($"automatic carrier selection could not establish UDP ({udpFailure.Message}) or fake-TCP ({ex.Message})", new AggregateException(udpFailure, ex));
+        }
+        UdpTransportClient fakeTransport;
+        try { fakeTransport = new UdpTransportClient(fake, server, transportOptions, TransportCarrierKind.FakeTcp); }
+        catch
+        {
+            await fake.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+        var fakeClient = new RelayStreamClient(fakeTransport, CreateStreamToken(), server, options.TimeProvider);
+        bool success = false;
+        try
+        {
+            await fakeClient.StartAsync(ct).ConfigureAwait(false);
+            await fakeClient.AttachAdditionalPathsAsync(server, psk, null, options, transportOptions, ct).ConfigureAwait(false);
+            if (!await fakeClient.EnableAutoFromFakePrimaryAsync(null, ct).ConfigureAwait(false))
+                throw new InvalidOperationException("fake-TCP fallback session could not enable measured UDP takeover.");
+            success = true;
+            return fakeClient;
+        }
+        finally
+        {
+            if (!success) await fakeClient.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void StartAutoFakeAttach(IPEndPoint server, ReadOnlyMemory<byte> psk, RelayStreamClientOptions options, TimeSpan connectTimeout)
+    {
+        CancellationToken ct = _tickCancellation.Token;
+        Task task = AttachAutoFakeCoreAsync(server, psk, options, connectTimeout, ct);
+        lock (_stateGate) _autoAttachTask = task;
+    }
+
+    private async Task AttachAutoFakeCoreAsync(IPEndPoint server, ReadOnlyMemory<byte> psk, RelayStreamClientOptions options,
+        TimeSpan connectTimeout, CancellationToken ct)
+    {
+        try
+        {
+            FakeTcpDatagramCarrier carrier = await DialFakeTcpAsync(server, psk, options, connectTimeout, ct).ConfigureAwait(false);
+            await AttachAutoFakeCarrierAsync(carrier, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch { }
+    }
+
+    /// <summary>Adds an open fake-TCP carrier after UDP is established and starts the Transport judge. The helper always owns and disposes the carrier on failure.</summary>
+    internal async Task<bool> AttachAutoFakeCarrierAsync(ITransportDatagramCarrier carrier, CancellationToken ct)
+    {
+        bool success = false;
+        try
+        {
+            byte path = await _transport.AddCarrierAsync(carrier, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) return false;
+            _transport.EnableCarrierAutoSelection(0, path, startsOnFakeTcp: false);
+            _autoStartedOnFakeTcp = false;
+            success = true;
+            return true;
+        }
+        finally
+        {
+            if (!success)
+            {
+                try { await carrier.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    /// <summary>After a fake-TCP primary session, adds (or reuses) a UDP path and enables measured takeover. With null, a new UDP path is added through Transport.</summary>
+    internal async Task<bool> EnableAutoFromFakePrimaryAsync(ITransportDatagramCarrier? udpRecovery, CancellationToken ct)
+    {
+        bool success = false;
+        try
+        {
+            byte udpPath = 0;
+            if (udpRecovery is not null)
+                udpPath = await _transport.AddCarrierAsync(udpRecovery, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
+            else
+            {
+                foreach (byte path in _transport.GetActivePaths())
+                    if (path != 0 && _transport.GetCarrierKind(path) == TransportCarrierKind.Udp) { udpPath = path; break; }
+                if (udpPath == 0) udpPath = await _transport.AddUdpPathAsync(ct).ConfigureAwait(false);
+            }
+            if (ct.IsCancellationRequested) return false;
+            _transport.EnableCarrierAutoSelection(udpPath, 0, startsOnFakeTcp: true);
+            _autoStartedOnFakeTcp = true;
+            success = true;
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return false; }
+        catch { return false; }
+        finally
+        {
+            if (!success && udpRecovery is not null)
+            {
+                try { await udpRecovery.DisposeAsync().ConfigureAwait(false); } catch { }
+            }
+        }
+    }
+
+    internal async Task StartAsync(CancellationToken ct)
     {
         await _transport.StartAsync(ct).ConfigureAwait(false);
         ulong negotiated = _transport.NegotiatedCapabilities;
@@ -462,6 +663,12 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private async Task DisposeCoreAsync()
     {
         _tickCancellation.Cancel();
+        Task? autoAttach;
+        lock (_stateGate) autoAttach = _autoAttachTask;
+        if (autoAttach is not null)
+        {
+            try { await autoAttach.ConfigureAwait(false); } catch { }
+        }
         try { _streams.Close(); } catch { }
         try { await _transport.DisposeAsync().ConfigureAwait(false); } catch { }
         try { await _transport.Completion.ConfigureAwait(false); } catch { }

@@ -10,5 +10,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/TsubasaSharp.Client.Relay/TsubasaSharp.Client.Relay.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.Transport/TsubasaSharp.Transport.csproj" />
   </ItemGroup>
 </Project>
