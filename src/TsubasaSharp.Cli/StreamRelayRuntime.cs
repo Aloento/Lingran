@@ -378,7 +378,7 @@ internal static class StreamRelayRuntime
 
 
     /// <summary>Runs the latest-only UDP relay with public upstream stream targets and datagram targets.</summary>
-    public static async Task<int> RunRelayAsync(IPEndPoint listen, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, CarrierSelectionMode transport = CarrierSelectionMode.Auto, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, L3VpnGateway? vpnGateway = null, TimeSpan? postQuantumExchangeTimeout = null, Action<uint>? onSessionClosed = null, int maxPeers = DefaultMaxPeers, PeerTaskTracker? taskTracker = null, RelayDatagramServerOptions? relayDatagramOptions = null, RelayL3DatagramSessionHandler? l3DatagramHandler = null, TunnelDatagramRailOptions? l3DatagramRailOptions = null)
+    public static async Task<int> RunRelayAsync(IPEndPoint listen, ReadOnlyMemory<byte> psk, CancellationToken ct, ObfsCodec? obfs = null, CarrierSelectionMode transport = CarrierSelectionMode.Auto, PostQuantumPolicy postQuantum = PostQuantumPolicy.Opportunistic, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null, L3VpnGateway? vpnGateway = null, TimeSpan? postQuantumExchangeTimeout = null, Action<uint>? onSessionClosed = null, int maxPeers = DefaultMaxPeers, PeerTaskTracker? taskTracker = null, RelayDatagramServerOptions? relayDatagramOptions = null, RelayL3DatagramSessionHandler? l3DatagramHandler = null, TunnelDatagramRailOptions? l3DatagramRailOptions = null, Action? onReady = null)
     {
         if (maxPeers < 1) throw new ArgumentOutOfRangeException(nameof(maxPeers));
         if (postQuantumExchangeTimeout is { } timeout && timeout != Timeout.InfiniteTimeSpan && timeout <= TimeSpan.Zero)
@@ -398,6 +398,7 @@ internal static class StreamRelayRuntime
         {
             await host.StartAsync(link.Token).ConfigureAwait(false);
             CliLog.Info("relay", $"ready listen={host.LocalEndPoint} carriers={(transport == CarrierSelectionMode.FakeTcp ? "udp,fake-tcp" : "udp")} capabilities=0x{RelayTransportHost.PublicCapabilities:x} streams=upstream udp=stream");
+            onReady?.Invoke();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, link.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (link.IsCancellationRequested) { }
         }

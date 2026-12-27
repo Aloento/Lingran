@@ -25,13 +25,14 @@ public sealed class CliLookRelayTransportTests
         using var lookSite = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var lookSiteEndPoint = (IPEndPoint)lookSite.Client.LocalEndPoint!;
         using var relayCts = new CancellationTokenSource();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
-            relayEndPoint, psk, relayCts.Token, lookSite: lookSiteEndPoint));
+            relayEndPoint, psk, relayCts.Token, lookSite: lookSiteEndPoint, onReady: () => ready.TrySetResult()));
         await using var echo = new UdpEchoServer();
         RelayStreamClient? client = null;
         try
         {
-            await Task.Delay(150, timeout.Token);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), timeout.Token);
             client = await ConnectWithRetryAsync(relayTask, relayEndPoint, psk, look: true, timeout.Token);
             Assert.Equal(PublicCapabilities, client.NegotiatedCapabilities);
 
@@ -73,12 +74,13 @@ public sealed class CliLookRelayTransportTests
         using var lookSite = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var lookSiteEndPoint = (IPEndPoint)lookSite.Client.LocalEndPoint!;
         using var relayCts = new CancellationTokenSource();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
-            relayEndPoint, psk, relayCts.Token, obfs: obfs, lookSite: lookSiteEndPoint));
+            relayEndPoint, psk, relayCts.Token, obfs: obfs, lookSite: lookSiteEndPoint, onReady: () => ready.TrySetResult()));
         await using var echo = new TcpEchoServer();
         try
         {
-            await Task.Delay(150, timeout.Token);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), timeout.Token);
             foreach ((string name, ObfsCodec? codec, bool look) in new[]
             {
                 ("plain", (ObfsCodec?)null, false),

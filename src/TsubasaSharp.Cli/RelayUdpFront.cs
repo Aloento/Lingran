@@ -29,6 +29,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         private int _closed;
         private int _mode;
         private QuicLookDataShaper? _lookShaper;
+        private byte[]? _firstHandshake;
 
         public InboundCarrier(RelayUdpFront front, IPEndPoint remote, int mode)
         {
@@ -48,6 +49,12 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         public int Mode => Volatile.Read(ref _mode);
         public void SetMode(int mode) => Volatile.Write(ref _mode, mode);
         public bool IsLookData => Volatile.Read(ref _lookShaper) is not null;
+        public void RememberHandshake(byte[] inner) => Volatile.Write(ref _firstHandshake, inner);
+        public bool IsHandshakeRetransmit(byte[] inner)
+        {
+            byte[]? first = Volatile.Read(ref _firstHandshake);
+            return first is not null && first.AsSpan().SequenceEqual(inner);
+        }
         public void SetLookShaper(QuicLookDataShaper shaper) => Volatile.Write(ref _lookShaper, shaper);
 
         public bool TryUnwrapLook(byte[] datagram, out byte[] inner)
@@ -242,9 +249,13 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         // established session is a new connection, not a retransmit of that old session's
         // handshake. Retire the stale carrier so the next wrapper (plain, long or short
         // obfs) is classified and adopted from a clean state.
-        if (carrier is not null && !carrier.IsLookData && inner.Length >= 4 &&
-            BinaryPrimitives.ReadUInt32BigEndian(inner) == 0 && HasEstablishedSessionAt(remote))
+        bool freshHandshake = inner.Length >= 4 && BinaryPrimitives.ReadUInt32BigEndian(inner) == 0;
+        if (carrier is not null && !carrier.IsLookData && freshHandshake && !carrier.IsHandshakeRetransmit(inner))
         {
+            // The old session may already have been removed from the server while its
+            // ingress mapping is still waiting to unwind. Compare the handshake itself,
+            // not just session presence: identical sid=0 bytes are this carrier's own
+            // retry, while a different handshake is a new wrapper/client on a reused port.
             InboundCarrier? stale = null;
             lock (_gate)
             {
@@ -267,6 +278,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 if (!_carriers.TryGetValue(remote, out carrier))
                 {
                     carrier = new InboundCarrier(this, remote, mode);
+                    if (freshHandshake) carrier.RememberHandshake(inner);
                     _carriers.Add(remote, carrier);
                     created = true;
                 }
