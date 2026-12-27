@@ -14,7 +14,8 @@ namespace TsubasaSharp.Cli;
 internal sealed record ServeOptions(
     string ConfigPath, string StateFile, bool WindowsService = false, string? ControlAddress = null,
     bool CongestionControl = false, bool? Firewall = null, bool Check = false, SelfUpdateCliInputs? SelfUpdate = null,
-    bool? TailRepair = null, long? MaxRateBitsPerSecond = null, int Workers = 1, KernelGatewayMode? GatewayMode = null);
+    bool? TailRepair = null, long? MaxRateBitsPerSecond = null, int Workers = 1, KernelGatewayMode? GatewayMode = null,
+    string? MeshDirectory = null);
 
 /// <summary>
 /// Runs the latest unified server from a strict v6 config over UDP, unreliable fake-TCP, or both. One
@@ -92,6 +93,8 @@ internal static class ServeCommand
         ServerConfigFile config = ServerConfigFile.Load(options.ConfigPath);
         logRing.SetSecrets(config.SensitiveValues());
         using ServerCredentialSet credentials = ServerCredentialSet.Derive(config);
+        ServerCredentialSet? meshCredentials = null;
+        LiveMeshRuntime? meshRuntime = null;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         LatestLayer3Gateway? gateway = null;
         ManagementHost? controlHost = null;
@@ -125,15 +128,35 @@ internal static class ServeCommand
         }
         try
         {
+            if (options.MeshDirectory is not null)
+            {
+                try
+                {
+                    meshRuntime = LiveMeshRuntime.Load(options.MeshDirectory);
+                    IReadOnlyList<TransportPeer> meshPeers = meshRuntime.CreateTransportPeers(credentials.Keyring.Peers);
+                    meshCredentials = credentials.WithAdditionalPeers(meshPeers);
+                }
+                catch (Exception ex)
+                {
+                    meshRuntime?.Dispose();
+                    meshRuntime = null;
+                    meshCredentials?.Dispose();
+                    meshCredentials = null;
+                    throw new CliOperationException("E_MESH_LIVE_LOAD_FAILED",
+                        $"mesh state in {options.MeshDirectory} could not be loaded ({ex.GetType().Name}).");
+                }
+            }
+            ServerCredentialSet effectiveCredentials = meshCredentials ?? credentials;
             try
             {
                 // Constructing the gateway binds the UDP socket and prepares the forwarder.
-                gateway = CreateGateway(options, config, credentials);
+                gateway = CreateGateway(options, config, effectiveCredentials, meshRuntime);
             }
             catch (Exception ex)
             {
                 throw ListenFailure(config, ex);
             }
+            if (meshRuntime is not null) meshRuntime.Attach(gateway, credentials);
 
             StreamWireShaperStatistics shaper = gateway.GetStatistics().StreamShaper ?? StreamWireShaperStatistics.Disabled;
             if (shaper.Enabled)
@@ -250,6 +273,8 @@ internal static class ServeCommand
                     });
                     updateControl.Map(router);
                 }
+                if (meshRuntime is not null)
+                    router.MapGet("/v1/mesh", (_, _) => Task.FromResult(ManagementResponse.Json(200, meshRuntime.StatusJson())));
                 try
                 {
                     controlHost = ManagementHost.Start(router, new ManagementHostOptions { Address = options.ControlAddress });
@@ -338,6 +363,10 @@ internal static class ServeCommand
                 runtimeFailure ??= ex;
             }
             gateway = null;
+            meshRuntime?.Dispose();
+            meshRuntime = null;
+            meshCredentials?.Dispose();
+            meshCredentials = null;
             await StopFirewallAsync().ConfigureAwait(false);
 
             CliOperationException? stoppedWriteFailure = null;
@@ -384,12 +413,17 @@ internal static class ServeCommand
                 DetachFirewallHandlers();
                 await DisposeGatewayBestEffortAsync(gateway).ConfigureAwait(false);
             }
+            meshRuntime?.Dispose();
+            meshRuntime = null;
+            meshCredentials?.Dispose();
+            meshCredentials = null;
             await StopFirewallAsync().ConfigureAwait(false);
         }
     }
 
     /// <summary>Builds the production gateway with the serve invocation's opt-in transport options.</summary>
-    internal static LatestLayer3Gateway CreateGateway(ServeOptions options, ServerConfigFile config, ServerCredentialSet credentials)
+    internal static LatestLayer3Gateway CreateGateway(ServeOptions options, ServerConfigFile config, ServerCredentialSet credentials,
+        LiveMeshRuntime? meshRuntime = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(config);
@@ -405,7 +439,7 @@ internal static class ServeCommand
         KernelGatewayActivation activation = KernelGatewayActivationSelector.Select(requestedMode, config.Gateway.Kernel,
             config.Gateway.ToKernelNetworks());
         return new LatestLayer3Gateway(config.ListenEndpoint, config, credentials, options.CongestionControl,
-            effectiveMaxRate, effectiveTailRepair, activation);
+            effectiveMaxRate, effectiveTailRepair, activation, meshRuntime is not null);
     }
 
     private static PosixSignalRegistration? RegisterHangupReload(CancellationTokenSource lifetime,
@@ -494,6 +528,7 @@ internal static class ServeCommand
         int workers = 1;
         bool workersSpecified = false;
         KernelGatewayMode? gatewayMode = null;
+        string? meshDirectory = null;
         for (int i = 0; i < args.Length; i++)
         {
             string raw = args[i];
@@ -580,6 +615,10 @@ internal static class ServeCommand
                         throw new CommandLineException($"--gateway: expected userspace, kernel, or auto, got '{gatewayText}'");
                     gatewayMode = parsedGateway;
                     break;
+                case "--mesh":
+                    if (meshDirectory is not null) throw new CommandLineException("--mesh may be specified only once");
+                    meshDirectory = FullPath(TakeValue(), "--mesh");
+                    break;
                 default:
                     if (option.StartsWith("--self-update-", StringComparison.Ordinal))
                     {
@@ -607,7 +646,7 @@ internal static class ServeCommand
         if (configPath is null) throw new CommandLineException("missing required option --config PATH");
         if (check && windowsService) throw new CommandLineException("--check cannot be combined with --windows-service");
         return new ServeOptions(configPath, stateFile ?? Path.GetFullPath(StatusCommand.DefaultStateFilePath()), windowsService, controlAddress,
-            congestionControl == true, firewall, check, selfUpdate?.ToInputs(), tailRepair, maxRate, workers, gatewayMode);
+            congestionControl == true, firewall, check, selfUpdate?.ToInputs(), tailRepair, maxRate, workers, gatewayMode, meshDirectory);
     }
 
     private static long ParseMaxRate(string text)
@@ -630,7 +669,7 @@ internal static class ServeCommand
 
     public static void WriteHelp(TextWriter writer)
     {
-        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--check] [--gateway userspace|kernel|auto]");
+        writer.WriteLine("Usage: tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off] [--firewall on|off] [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--check] [--gateway userspace|kernel|auto] [--mesh DIR]");
         writer.WriteLine("");
         writer.WriteLine("Serves the latest-only unified server: one authenticated transport runs the raw-IP Layer 3 gateway and,");
         writer.WriteLine("when streams=true, the upstream reliable stream relay (TCP targets and udp: stream datagrams) on the");
@@ -719,6 +758,15 @@ internal static class ServeCommand
         writer.WriteLine("interface accepts loopback hosts only. The bound address is logged to serve.log; bind failures");
         writer.WriteLine("report E_SERVE_CONTROL_FAILED and stop the gateway.");
         writer.WriteLine("GET /v1/about returns program, version, build, protocol, started_at (UTC) and uptime_ms.");
+        writer.WriteLine("--mesh DIR opts in to the metadata-only v1 mesh control seam. DIR must be an existing mesh state");
+        writer.WriteLine("directory (owner.pub, node.seed, map.bin); mesh features stay inactive until the local node is an");
+        writer.WriteLine("active non-owner member in its reduced map. The");
+        writer.WriteLine("gateway enables its private mesh capability only for this invocation; mesh peers authenticate with");
+        writer.WriteLine("pairwise PSKs derived from the signed map. MAP certificates/records and held/seen-from declarations");
+        writer.WriteLine("are verified and reduced, changed maps are saved atomically, and revoked mesh peers lose their key.");
+        writer.WriteLine("GET /v1/mesh on --control reports authenticated mesh peers, digests, counters and share-ledger counts.");
+        writer.WriteLine("This pass does not implement hole punching, discovery, exit/relay data forwarding, share consumption");
+        writer.WriteLine("enforcement or a live-share control action; non-mesh sessions and all existing gateway paths are unchanged.");
         writer.WriteLine("GET /v1/settings lists name, value, default, meaning, source (config or command-line) and reload");
         writer.WriteLine("(live or restart). It omits passwords and peers; rotate credentials with POST /v1/reload.");
         writer.WriteLine("POST /v1/settings accepts a JSON object of name to JSON value. Values are type- and range-checked");

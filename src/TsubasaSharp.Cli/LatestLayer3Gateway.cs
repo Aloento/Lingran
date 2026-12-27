@@ -79,8 +79,10 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 
     /// <summary>Binds the UDP socket and prepares forwarding; call <see cref="StartAsync"/> to begin serving.</summary>
     /// <param name="congestionControl">Enable opt-in per-session latest-transport congestion control and pacing.</param>
+    /// <param name="meshEnabled">Offer the private opt-in mesh control capability; requires mesh credentials from the caller.</param>
     public LatestLayer3Gateway(IPEndPoint listenEndPoint, ServerConfigFile config, ServerCredentialSet credentials, bool congestionControl = false,
-        long? maxStreamWireBitsPerSecond = null, bool? tailRepairEnabled = null, KernelGatewayActivation? gatewayActivation = null)
+        long? maxStreamWireBitsPerSecond = null, bool? tailRepairEnabled = null, KernelGatewayActivation? gatewayActivation = null,
+        bool meshEnabled = false)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(credentials);
@@ -101,6 +103,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         if (_gatewayActivation.Backend == KernelGatewayBackend.Kernel)
             transportOptions = transportOptions with { ClientToClient = false };
         if (congestionControl) transportOptions = transportOptions with { CongestionControlEnabled = true };
+        if (meshEnabled) transportOptions = transportOptions with { MeshEnabled = true };
         TuningOptions tuning = config.Tuning with { TailRepairEnabled = tailRepairEnabled ?? config.Tuning.TailRepairEnabled };
         _server = new UdpTransportServer(transportOptions, credentials.Keyring, null, maxStreamWireBitsPerSecond);
         RelayTransportHost? streams = null;
@@ -150,6 +153,8 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _server.SessionOpened += OnSessionChanged;
         _server.SessionUpdated += OnSessionChanged;
         _server.SessionClosed += OnSessionClosed;
+        _server.MeshFrameReceived += OnMeshFrameReceived;
+        _server.MeshFieldsReceived += OnMeshFieldsReceived;
     }
 
     /// <summary>The bound UDP or fake-TCP listener, including the assigned ephemeral port when one was requested.</summary>
@@ -183,6 +188,24 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
 
     /// <summary>Raised once a session ended, outside the ownership lock, with its raw-IP byte totals.</summary>
     internal event Action<uint, ulong, ulong>? SessionEnded;
+
+    /// <summary>Raised for a MAP/VIA frame on a session that negotiated the private mesh capability.</summary>
+    internal event Action<ServerMeshFrame>? MeshFrameReceived;
+
+    /// <summary>Raised for held/seen-from declaration fields on a session that negotiated mesh.</summary>
+    internal event Action<ServerFields>? MeshFieldsReceived;
+
+    /// <summary>True only when both ends negotiated the private opt-in mesh capability for this session.</summary>
+    internal bool IsMeshNegotiated(uint sessionId) =>
+        (_server.GetNegotiatedCapabilities(sessionId) & LatestCapabilities.CapMesh) != 0;
+
+    /// <summary>Sends one MAP/VIA control frame to a mesh-negotiated session.</summary>
+    internal Task SendMeshFrameAsync(uint sessionId, byte[] frame, CancellationToken cancellationToken = default) =>
+        _server.SendMeshFrameAsync(sessionId, frame, 0, cancellationToken);
+
+    /// <summary>Sends held/seen-from declaration fields to a mesh-negotiated session.</summary>
+    internal Task SendMeshFieldsAsync(uint sessionId, IReadOnlyList<TransportField> fields, CancellationToken cancellationToken = default) =>
+        _server.SendMeshFieldsAsync(sessionId, fields, 0, cancellationToken);
 
     /// <summary>Starts the transport receive loops and the single ordered forwarding worker.</summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -320,6 +343,30 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         foreach (Action<ServerSessionInfo> handler in handlers.GetInvocationList())
         {
             try { handler(session); }
+            catch (Exception) { }
+        }
+    }
+
+    private void OnMeshFrameReceived(ServerMeshFrame frame) => RaiseMeshFrameReceived(frame);
+
+    private void OnMeshFieldsReceived(ServerFields fields)
+    {
+        Action<ServerFields>? handlers = MeshFieldsReceived;
+        if (handlers is null) return;
+        foreach (Action<ServerFields> handler in handlers.GetInvocationList())
+        {
+            try { handler(fields); }
+            catch (Exception) { }
+        }
+    }
+
+    private void RaiseMeshFrameReceived(ServerMeshFrame frame)
+    {
+        Action<ServerMeshFrame>? handlers = MeshFrameReceived;
+        if (handlers is null) return;
+        foreach (Action<ServerMeshFrame> handler in handlers.GetInvocationList())
+        {
+            try { handler(frame); }
             catch (Exception) { }
         }
     }
@@ -719,8 +766,12 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         _server.SessionOpened -= OnSessionChanged;
         _server.SessionUpdated -= OnSessionChanged;
         _server.SessionClosed -= OnSessionClosed;
+        _server.MeshFrameReceived -= OnMeshFrameReceived;
+        _server.MeshFieldsReceived -= OnMeshFieldsReceived;
         SessionChanged = null;
         SessionEnded = null;
+        MeshFrameReceived = null;
+        MeshFieldsReceived = null;
         _cts.Cancel();
         if (_streams is not null)
         {

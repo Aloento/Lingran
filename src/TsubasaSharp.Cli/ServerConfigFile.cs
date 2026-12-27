@@ -839,6 +839,32 @@ internal sealed class ServerCredentialSet : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns a new credential set containing the configured keys plus mesh node pair keys. The
+    /// original set stays owned by its caller; both sets zero their own derived copies on dispose.
+    /// </summary>
+    internal ServerCredentialSet WithAdditionalPeers(IReadOnlyList<TransportPeer> additionalPeers)
+    {
+        ArgumentNullException.ThrowIfNull(additionalPeers);
+        var peers = new List<TransportPeer>(Keyring.Peers.Count + additionalPeers.Count);
+        peers.AddRange(Keyring.Peers);
+        peers.AddRange(additionalPeers);
+        ReadOnlySpan<byte> shared = HasSharedKey && _derived.Count > 0 ? _derived[0] : default;
+        TransportPeerKeyring merged = TransportPeerKeyring.Create(peers, shared);
+        var derived = new List<byte[]>(_derived.Count + additionalPeers.Count);
+        try
+        {
+            foreach (byte[] psk in _derived) derived.Add((byte[])psk.Clone());
+            foreach (TransportPeer peer in additionalPeers) derived.Add(peer.Psk.ToArray());
+            return new ServerCredentialSet(merged, derived);
+        }
+        catch
+        {
+            foreach (byte[] psk in derived) CryptographicOperations.ZeroMemory(psk);
+            throw;
+        }
+    }
+
     public void Dispose()
     {
         foreach (byte[] psk in _derived) CryptographicOperations.ZeroMemory(psk);
