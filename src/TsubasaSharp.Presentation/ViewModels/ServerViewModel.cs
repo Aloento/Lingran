@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Presentation.Localization;
 
 namespace TsubasaSharp.Presentation;
@@ -67,6 +68,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     private string _fecRepairs = string.Empty;
     private bool _harq;
     private bool _reorder;
+    private bool _firewall = true;
     private string _allowedNetworksText = string.Empty;
     private string _clientNetworksText = string.Empty;
     private string _localAddressesText = string.Empty;
@@ -99,6 +101,8 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         _loc = loc ?? throw new ArgumentNullException(nameof(loc));
         Peers = new ObservableCollection<ServerPeerViewModel>();
         _snapshot = service.Snapshot;
+        TuningEditor = new TuningEditorViewModel(_loc);
+        TuningEditor.Changed += OnTuningEditorChanged;
         NewCommand = new RelayCommand(RequestNew, () => !_busy && CanEditConfig);
         ValidateCommand = new RelayCommand(() => ValidateDraft(), () => !_busy && CanEditConfig);
         StartCommand = new AsyncRelayCommand(StartAsync, () => CanStart);
@@ -137,6 +141,9 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     public string Transport { get => _transport; set => SetField(ref _transport, value); }
     public IReadOnlyList<string> TransportOptions { get; } = ["udp", "faketcp", "auto"];
     public bool Streams { get => _streams; set => SetField(ref _streams, value); }
+    /// <summary>Shared catalog-driven editor for every TuningOptions field.</summary>
+    public TuningEditorViewModel TuningEditor { get; }
+    public bool Firewall { get => _firewall; set => SetField(ref _firewall, value); }
     public string FecGeneration { get => _fecGeneration; set => SetField(ref _fecGeneration, value); }
     public string FecRepairs { get => _fecRepairs; set => SetField(ref _fecRepairs, value); }
     public bool Harq { get => _harq; set => SetField(ref _harq, value); }
@@ -395,36 +402,43 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         RefreshCommands();
     }
 
-    private ServerConfigDraft BuildDraft() => new()
+    private ServerConfigDraft BuildDraft()
     {
-        Name = Name,
-        UseSharedPassword = UseSharedPassword,
-        Password = Password,
-        AdvertiseHost = AdvertiseHost,
-        AdvertisePort = AdvertisePort,
-        ListenHost = ListenHost,
-        ListenPort = ListenPort,
-        ListenPortEnd = ListenPortEnd,
-        Transport = Transport,
-        Streams = Streams,
-        FecGeneration = FecGeneration,
-        FecRepairs = FecRepairs,
-        Harq = Harq,
-        Reorder = Reorder,
-        Peers = Peers.Select(peer => peer.ToDraft()).ToArray(),
-        Gateway = new ServerGatewayDraft
+        if (!TuningEditor.TryBuild(out TuningOptions? tuning, out string? tuningError))
+            throw new ArgumentException(tuningError ?? "Tuning settings are invalid.");
+        return new ServerConfigDraft
         {
-            AllowedNetworks = ServerPeerViewModel.ParseLines(AllowedNetworksText),
-            ClientNetworks = ServerPeerViewModel.ParseLines(ClientNetworksText),
-            LocalAddresses = ServerPeerViewModel.ParseLines(LocalAddressesText),
-            DnsUpstream = ServerPeerViewModel.ParseLines(DnsUpstreamText),
-            MaxPacketBytes = MaxPacketBytes,
-            MaxSessions = MaxSessions,
-            MaxDeclaredPrefixesPerClient = MaxDeclaredPrefixesPerClient,
-            EnableIpv6 = EnableIpv6,
-            ClientToClient = ClientToClient,
-        },
-    };
+            Name = Name,
+            UseSharedPassword = UseSharedPassword,
+            Password = Password,
+            AdvertiseHost = AdvertiseHost,
+            AdvertisePort = AdvertisePort,
+            ListenHost = ListenHost,
+            ListenPort = ListenPort,
+            ListenPortEnd = ListenPortEnd,
+            Transport = Transport,
+            Streams = Streams,
+            FecGeneration = FecGeneration,
+            FecRepairs = FecRepairs,
+            Harq = Harq,
+            Reorder = Reorder,
+            Firewall = Firewall,
+            Tuning = tuning,
+            Peers = Peers.Select(peer => peer.ToDraft()).ToArray(),
+            Gateway = new ServerGatewayDraft
+            {
+                AllowedNetworks = ServerPeerViewModel.ParseLines(AllowedNetworksText),
+                ClientNetworks = ServerPeerViewModel.ParseLines(ClientNetworksText),
+                LocalAddresses = ServerPeerViewModel.ParseLines(LocalAddressesText),
+                DnsUpstream = ServerPeerViewModel.ParseLines(DnsUpstreamText),
+                MaxPacketBytes = MaxPacketBytes,
+                MaxSessions = MaxSessions,
+                MaxDeclaredPrefixesPerClient = MaxDeclaredPrefixesPerClient,
+                EnableIpv6 = EnableIpv6,
+                ClientToClient = ClientToClient,
+            },
+        };
+    }
 
     private void ApplyDraft(ServerConfigDraft draft)
     {
@@ -445,6 +459,8 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
             FecRepairs = draft.FecRepairs;
             Harq = draft.Harq;
             Reorder = draft.Reorder;
+            Firewall = draft.Firewall;
+            TuningEditor.Load(draft.Tuning);
             Peers.Clear();
             foreach (ServerPeerDraft peer in draft.Peers)
             {
@@ -509,6 +525,8 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
     }
 
     private void MarkPeerDirty() => MarkDirty();
+
+    private void OnTuningEditorChanged(object? sender, EventArgs e) => MarkDirty();
 
     private void MarkDirty()
     {
@@ -596,5 +614,7 @@ public sealed class ServerViewModel : ObservableObject, IDisposable
         _disposed = true;
         _loc.LanguageChanged -= OnLanguageChanged;
         _service.Changed -= OnServiceChanged;
+        TuningEditor.Changed -= OnTuningEditorChanged;
+        TuningEditor.Dispose();
     }
 }

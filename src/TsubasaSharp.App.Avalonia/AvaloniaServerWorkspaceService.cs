@@ -484,6 +484,8 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
         FecRepairs = config.FecRepairs.ToString(CultureInfo.InvariantCulture),
         Harq = config.Harq,
         Reorder = config.Reorder,
+        Firewall = config.Firewall,
+        Tuning = config.Tuning,
         Peers = config.Peers.Select(peer => new ServerPeerDraft
         {
             Name = peer.Name,
@@ -560,7 +562,9 @@ public sealed class AvaloniaServerWorkspaceService : IServerWorkspaceService
             peers,
             draft.Transport?.Trim() ?? string.Empty,
             draft.Streams,
-            listenPortEnd);
+            listenPortEnd,
+            draft.Firewall,
+            draft.Tuning);
     }
 
     private static int ParseInt(string? value, string field)

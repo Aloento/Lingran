@@ -54,6 +54,22 @@ internal static class Program
                     return WriteOperationalUsageError("doctor", ex);
                 }
             }
+            if (args[0] == "settings")
+            {
+                if (CommandLine.HasHelpFlag(args.AsSpan(1)))
+                {
+                    SettingsCommand.WriteHelp(Console.Out);
+                    return 0;
+                }
+                try
+                {
+                    return SettingsCommand.Run(args.AsSpan(1), Console.Out, Console.Error);
+                }
+                catch (CommandLineException ex)
+                {
+                    return WriteOperationalUsageError("settings", ex);
+                }
+            }
             if (args[0] == "status")
             {
                 if (CommandLine.HasHelpFlag(args.AsSpan(1)))

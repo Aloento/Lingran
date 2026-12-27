@@ -200,6 +200,9 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     private string _editorFailoverServers = string.Empty;
     private bool _editorPreserveServerList;
     private bool _isAdvancedEditorOpen;
+    private bool _editorTuningExplicit;
+    private bool _editorTuningChanged;
+    private bool _editorTuningHasNonDefaults;
     private PresetOptionViewModel _selectedPreset;
     private ObfsOptionViewModel _selectedObfs;
     private CarrierOptionViewModel _selectedCarrier;
@@ -228,6 +231,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         ArgumentNullException.ThrowIfNull(loc);
         _catalog = catalog;
         _loc = loc;
+        TuningEditor = new TuningEditorViewModel(loc);
+        TuningEditor.Changed += OnTuningEditorChanged;
         _probe = probe;
         _passwords = passwords;
         _profileSecretRemoved = profileSecretRemoved;
@@ -286,6 +291,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
     public IReadOnlyList<PresetOptionViewModel> PresetOptions { get; }
     public IReadOnlyList<ObfsOptionViewModel> ObfsOptions { get; }
     public IReadOnlyList<CarrierOptionViewModel> CarrierOptions { get; }
+    /// <summary>Shared catalog-driven editor for the profile's optional transport tuning object.</summary>
+    public TuningEditorViewModel TuningEditor { get; }
 
     public AsyncRelayCommand ReloadCommand { get; }
     public RelayCommand BeginCreateCommand { get; }
@@ -643,6 +650,10 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == defaults.ObfsPrefix) ?? ObfsOptions[0];
         _selectedCarrier = CarrierOptions.FirstOrDefault(o => o.Value == defaults.Carrier) ?? CarrierOptions[0];
         _isAdvancedEditorOpen = false;
+        _editorTuningExplicit = false;
+        _editorTuningChanged = false;
+        _editorTuningHasNonDefaults = false;
+        TuningEditor.Load(null);
         _pendingDelete = null;
         _editorOpen = true;
         RaiseAllPropertiesChanged();
@@ -677,6 +688,10 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _selectedPreset = PresetOptions.Single(o => o.Value == ClientPreset.Recommended);
         _selectedObfs = ObfsOptions.FirstOrDefault(o => o.Value == profile.ObfsPrefix) ?? ObfsOptions[0];
         _selectedCarrier = CarrierOptions.FirstOrDefault(o => o.Value == profile.Carrier) ?? CarrierOptions[0];
+        _editorTuningExplicit = profile.Tuning is not null;
+        _editorTuningChanged = false;
+        _editorTuningHasNonDefaults = profile.Tuning is not null && !profile.Tuning.Equals(new TuningOptions());
+        TuningEditor.Load(profile.Tuning);
         // Show optional settings immediately when the profile already relies on them, so an edit
         // never looks like a plain connection while silently keeping a custom protocol setup.
         _isAdvancedEditorOpen = HasNonDefaultAdvancedOptions();
@@ -718,7 +733,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             || !string.IsNullOrWhiteSpace(_editorLookName)
             || !string.IsNullOrWhiteSpace(_editorFailoverServers)
             || (_selectedObfs?.Value ?? ObfsPrefix.Off) != defaults.ObfsPrefix
-            || (_selectedCarrier?.Value ?? CarrierSelectionMode.Auto) != defaults.Carrier;
+            || (_selectedCarrier?.Value ?? CarrierSelectionMode.Auto) != defaults.Carrier
+            || _editorTuningHasNonDefaults;
     }
 
     /// <summary>Applies a preset's protocol settings to the open new-profile draft without saving it.</summary>
@@ -791,7 +807,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         if (profile is null)
         {
             if (HasIdError || HasPasswordEnvError || HasFecGenerationError || HasFecRepairsError
-                || HasLookNameError || HasFailoverServersError || HasEditorGeneralError)
+                || HasLookNameError || HasFailoverServersError || HasEditorGeneralError || TuningEditor.HasError)
                 SetAdvancedEditorOpen(true);
             RaiseAllPropertiesChanged();
             return;
@@ -947,6 +963,16 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             failoverEndpoints.Add(endpoint);
         }
 
+        TuningOptions? tuning = null;
+        if (_editorTuningChanged || _editorTuningExplicit)
+        {
+            if (!TuningEditor.TryBuild(out tuning, out _))
+            {
+                ok = false;
+                _editorTuningHasNonDefaults = true;
+            }
+        }
+
         if (!ok)
             return null;
 
@@ -963,6 +989,7 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             ObfsPrefix = _selectedObfs?.Value ?? ObfsPrefix.Off,
             Carrier = _selectedCarrier?.Value ?? CarrierSelectionMode.Auto,
             LookName = hasLookName ? lookName : null,
+            Tuning = tuning,
             Servers = failoverEndpoints.Count > 0 || _editorPreserveServerList
                 ? [new EndpointSpec(host, port), .. failoverEndpoints]
                 : null,
@@ -1039,6 +1066,13 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _failoverServersErrorKey = null;
         _editorGeneralKey = null;
         _editorGeneralDetail = null;
+    }
+    private void OnTuningEditorChanged(object? sender, EventArgs e)
+    {
+        _editorTuningChanged = true;
+        _editorTuningHasNonDefaults = !TuningEditor.TryBuild(out TuningOptions? tuning, out _)
+            || tuning is null || !tuning.Equals(new TuningOptions());
+        RaisePropertyChanged(nameof(EditorUsesAdvancedOptions));
     }
 
     public void RequestDeleteSelected()
@@ -1246,6 +1280,8 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
         _loc.LanguageChanged -= OnLanguageChanged;
         if (_passwords is not null)
             _passwords.Changed -= OnPasswordsChanged;
+        TuningEditor.Changed -= OnTuningEditorChanged;
+        TuningEditor.Dispose();
         Export.Dispose();
     }
 }

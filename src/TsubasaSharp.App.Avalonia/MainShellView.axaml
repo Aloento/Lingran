@@ -7,6 +7,32 @@
         x:DataType="vm:ShellViewModel"
         Classes="shell">
     <UserControl.DataTemplates>
+        <!-- Shared catalog-driven tuning editor for client profiles and server workspaces. -->
+        <DataTemplate DataType="vm:TuningEditorViewModel" x:DataType="vm:TuningEditorViewModel">
+            <StackPanel Spacing="8">
+                <TextBlock Classes="label" Text="{ui:Loc Settings.Tuning.Title}" />
+                <TextBlock Classes="caption" Text="{ui:Loc Settings.Tuning.Hint}" />
+                <Border Classes="error" IsVisible="{Binding HasError}">
+                    <TextBlock Classes="caption" Foreground="{DynamicResource TextBrush}" Text="{Binding ErrorText}" />
+                </Border>
+                <ItemsControl ItemsSource="{Binding Fields}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:TuningFieldViewModel">
+                            <StackPanel Spacing="3" Margin="0,0,0,12">
+                                <TextBlock Classes="label" Text="{Binding Label}" IsVisible="{Binding IsText}" />
+                                <TextBox Text="{Binding Text, Mode=TwoWay}" IsVisible="{Binding IsText}" AutomationProperties.Name="{Binding Label}" />
+                                <CheckBox Content="{Binding Label}" IsChecked="{Binding BoolValue, Mode=TwoWay}" IsVisible="{Binding IsBoolean}" AutomationProperties.Name="{Binding Label}" />
+                                <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding SelectedChoice, Mode=TwoWay}" HorizontalAlignment="Stretch"
+                                          IsVisible="{Binding IsChoice}" AutomationProperties.Name="{Binding Label}" />
+                                <TextBlock Classes="caption" Text="{Binding Constraints}" />
+                                <TextBlock Classes="caption" Text="{Binding Hint}" />
+                                <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding ErrorText}" IsVisible="{Binding HasError}" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </DataTemplate>
         <!-- ============================ Server (desktop) ============================ -->
         <DataTemplate DataType="vm:ServerViewModel" x:DataType="vm:ServerViewModel">
             <StackPanel Spacing="16">
@@ -125,7 +151,9 @@
                             </StackPanel>
                             <CheckBox Grid.Row="6" Content="{ui:Loc Server.Field.Harq}" IsChecked="{Binding Harq, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Harq}" />
                             <CheckBox Grid.Row="6" Grid.Column="1" Content="{ui:Loc Server.Field.Reorder}" IsChecked="{Binding Reorder, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Server.Field.Reorder}" />
+                            <CheckBox Grid.Row="7" Grid.ColumnSpan="2" Content="{ui:Loc Settings.Server.Firewall.Label}" IsChecked="{Binding Firewall, Mode=TwoWay}" AutomationProperties.Name="{ui:Loc Settings.Server.Firewall.Label}" />
                         </Grid>
+                        <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Settings.Server.Firewall.Hint}" />
                         <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Hint.Credentials}" />
                         <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Hint.Listen}" />
                         <TextBlock Classes="caption" TextWrapping="Wrap" Text="{ui:Loc Server.Hint.Transport}" />
@@ -170,6 +198,9 @@
                     </StackPanel>
                 </Border>
 
+                <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
+                    <ContentControl Content="{Binding TuningEditor}" />
+                </Border>
                 <Border Classes="card" IsEnabled="{Binding CanEditConfig}">
                     <StackPanel Spacing="12">
                         <TextBlock Classes="section" Text="{ui:Loc Server.Gateway.Title}" />
@@ -748,6 +779,9 @@
                                 <TextBlock Classes="caption" Foreground="{DynamicResource DangerBrush}" Text="{Binding FailoverServersErrorText}" IsVisible="{Binding HasFailoverServersError}" />
                             </StackPanel>
                         </Grid>
+                        <StackPanel Spacing="8" IsVisible="{Binding IsAdvancedEditorOpen}">
+                            <ContentControl Content="{Binding TuningEditor}" />
+                        </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <Button Classes="primary" Content="{ui:Loc Nodes.Editor.Save}" Command="{Binding SaveEditorCommand}" />
                             <Button Classes="ghost" Content="{ui:Loc Nodes.Cancel}" Command="{Binding CancelEditorCommand}" />

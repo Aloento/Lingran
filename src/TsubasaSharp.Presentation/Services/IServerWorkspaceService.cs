@@ -1,3 +1,5 @@
+using TsubasaSharp.Client.Core;
+
 namespace TsubasaSharp.Presentation;
 
 /// <summary>Lifecycle of the local server process managed by the desktop workspace.</summary>
@@ -12,7 +14,7 @@ public enum ServerProcessState
 /// <summary>One captured stdout/stderr line from the local server process.</summary>
 public sealed record ServerLogEntry(long Sequence, string Source, string Text);
 
-/// <summary>An editor snapshot of a v5 server configuration. Values stay textual so validation can report field errors.</summary>
+/// <summary>An editor snapshot of a v6 server configuration. Values stay textual so validation can report field errors.</summary>
 public sealed record ServerConfigDraft
 {
     public required string Name { get; init; }
@@ -29,6 +31,10 @@ public sealed record ServerConfigDraft
     public required string FecRepairs { get; init; }
     public required bool Harq { get; init; }
     public required bool Reorder { get; init; }
+    /// <summary>Linux nftables anti-flood opt-out; preserved as an optional value on older configs.</summary>
+    public bool Firewall { get; init; } = true;
+    /// <summary>Shared transport tuning; null is the legacy default object.</summary>
+    public TuningOptions? Tuning { get; init; }
     public required IReadOnlyList<ServerPeerDraft> Peers { get; init; }
     public required ServerGatewayDraft Gateway { get; init; }
 }
@@ -65,7 +71,7 @@ public sealed record ServerWorkspaceSnapshot
 
 /// <summary>
 /// Desktop-provided server configuration and process service. Implementations delegate validation
-/// and persistence to the CLI's v5 server configuration and run the real <c>serve</c> command.
+/// and persistence to the CLI's v6 server configuration and run the real <c>serve</c> command.
 /// </summary>
 public interface IServerWorkspaceService : IDisposable
 {

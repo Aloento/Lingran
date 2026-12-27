@@ -46,6 +46,7 @@ internal static class CommandLine
         writer.WriteLine("  tsubasa-sharp --version [--json]                 (same as version --json)");
         writer.WriteLine("  tsubasa-sharp doctor [--json] [--check] [--profile PATH] [--listen HOST:PORT] [--transport udp|tcp] [--recovery [--data-dir PATH]]");
         writer.WriteLine("  tsubasa-sharp status [--json] [--state-file PATH]");
+        writer.WriteLine("  tsubasa-sharp settings describe [--json]");
         writer.WriteLine("  tsubasa-sharp profile <list|show|use|delete|import|export|create> [options]");
         writer.WriteLine("  tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME] [--transport udp|faketcp|auto] [--streams on|off] [--firewall on|off]");
         writer.WriteLine("      [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH] [--force] [--json]");
@@ -64,6 +65,7 @@ internal static class CommandLine
         writer.WriteLine("doctor runs offline preflight checks and lists runtime-only/unavailable checks in notRun;");
         writer.WriteLine("  --recovery adds a read-only filesystem check for pending TUN journal / system-proxy restore-ledger files (optional --data-dir); it never restores OS routing, DNS or proxy state;");
         writer.WriteLine("status reports stopped/running/unknown from a service state file with explicit evidence sources.");
+        writer.WriteLine("settings describe lists the transport tuning fields shared by profile.json and server.json; --json emits tsubasa-sharp.settings-catalog v1 with bounds, defaults, CLI equivalents and persisted client capabilities.");
         writer.WriteLine("doctor exit codes: 0 all executed checks pass, 1 any executed check fails, 2 usage error;");
         writer.WriteLine("status returns 0 for any reported state (including unknown) and 2 for usage. See command --help for schemas.");
         writer.WriteLine("setup server generates a strict v6 latest-only unified server config (versions 4 and 5 are read): one listener and keyring serve the raw-IP Layer 3 gateway and the upstream stream relay (streams default on; --peer adds named credentials); defaults are FEC generation=16 repairs=2, harq=true, reorder=true,");

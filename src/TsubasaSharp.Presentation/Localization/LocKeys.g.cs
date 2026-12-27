@@ -1147,4 +1147,166 @@ public static class LocKeys
      /// <summary><c>Nodes.Detail.Servers</c></summary>
     public const string NodesDetailServers = "Nodes.Detail.Servers";
 
+
+    /// <summary><c>Settings.Tuning.Title</c></summary>
+    public const string SettingsTuningTitle = "Settings.Tuning.Title";
+
+    /// <summary><c>Settings.Tuning.Hint</c></summary>
+    public const string SettingsTuningHint = "Settings.Tuning.Hint";
+
+    /// <summary><c>Settings.Tuning.FecMinRepairs.Label</c></summary>
+    public const string SettingsTuningFecMinRepairsLabel = "Settings.Tuning.FecMinRepairs.Label";
+
+    /// <summary><c>Settings.Tuning.FecMinRepairs.Hint</c></summary>
+    public const string SettingsTuningFecMinRepairsHint = "Settings.Tuning.FecMinRepairs.Hint";
+
+    /// <summary><c>Settings.Tuning.FecResidualTarget.Label</c></summary>
+    public const string SettingsTuningFecResidualTargetLabel = "Settings.Tuning.FecResidualTarget.Label";
+
+    /// <summary><c>Settings.Tuning.FecResidualTarget.Hint</c></summary>
+    public const string SettingsTuningFecResidualTargetHint = "Settings.Tuning.FecResidualTarget.Hint";
+
+    /// <summary><c>Settings.Tuning.FecFlushMs.Label</c></summary>
+    public const string SettingsTuningFecFlushMsLabel = "Settings.Tuning.FecFlushMs.Label";
+
+    /// <summary><c>Settings.Tuning.FecFlushMs.Hint</c></summary>
+    public const string SettingsTuningFecFlushMsHint = "Settings.Tuning.FecFlushMs.Hint";
+
+    /// <summary><c>Settings.Tuning.ReorderHoldMs.Label</c></summary>
+    public const string SettingsTuningReorderHoldMsLabel = "Settings.Tuning.ReorderHoldMs.Label";
+
+    /// <summary><c>Settings.Tuning.ReorderHoldMs.Hint</c></summary>
+    public const string SettingsTuningReorderHoldMsHint = "Settings.Tuning.ReorderHoldMs.Hint";
+
+    /// <summary><c>Settings.Tuning.ReorderDepth.Label</c></summary>
+    public const string SettingsTuningReorderDepthLabel = "Settings.Tuning.ReorderDepth.Label";
+
+    /// <summary><c>Settings.Tuning.ReorderDepth.Hint</c></summary>
+    public const string SettingsTuningReorderDepthHint = "Settings.Tuning.ReorderDepth.Hint";
+
+    /// <summary><c>Settings.Tuning.KeepaliveMs.Label</c></summary>
+    public const string SettingsTuningKeepaliveMsLabel = "Settings.Tuning.KeepaliveMs.Label";
+
+    /// <summary><c>Settings.Tuning.KeepaliveMs.Hint</c></summary>
+    public const string SettingsTuningKeepaliveMsHint = "Settings.Tuning.KeepaliveMs.Hint";
+
+    /// <summary><c>Settings.Tuning.ConnectTimeoutMs.Label</c></summary>
+    public const string SettingsTuningConnectTimeoutMsLabel = "Settings.Tuning.ConnectTimeoutMs.Label";
+
+    /// <summary><c>Settings.Tuning.ConnectTimeoutMs.Hint</c></summary>
+    public const string SettingsTuningConnectTimeoutMsHint = "Settings.Tuning.ConnectTimeoutMs.Hint";
+
+    /// <summary><c>Settings.Tuning.SessionIdleTimeoutMs.Label</c></summary>
+    public const string SettingsTuningSessionIdleTimeoutMsLabel = "Settings.Tuning.SessionIdleTimeoutMs.Label";
+
+    /// <summary><c>Settings.Tuning.SessionIdleTimeoutMs.Hint</c></summary>
+    public const string SettingsTuningSessionIdleTimeoutMsHint = "Settings.Tuning.SessionIdleTimeoutMs.Hint";
+
+    /// <summary><c>Settings.Tuning.RestRetentionSeconds.Label</c></summary>
+    public const string SettingsTuningRestRetentionSecondsLabel = "Settings.Tuning.RestRetentionSeconds.Label";
+
+    /// <summary><c>Settings.Tuning.RestRetentionSeconds.Hint</c></summary>
+    public const string SettingsTuningRestRetentionSecondsHint = "Settings.Tuning.RestRetentionSeconds.Hint";
+
+    /// <summary><c>Settings.Tuning.RestOnCarrierLoss.Label</c></summary>
+    public const string SettingsTuningRestOnCarrierLossLabel = "Settings.Tuning.RestOnCarrierLoss.Label";
+
+    /// <summary><c>Settings.Tuning.RestOnCarrierLoss.Hint</c></summary>
+    public const string SettingsTuningRestOnCarrierLossHint = "Settings.Tuning.RestOnCarrierLoss.Hint";
+
+    /// <summary><c>Settings.Tuning.MaxRetainedSessions.Label</c></summary>
+    public const string SettingsTuningMaxRetainedSessionsLabel = "Settings.Tuning.MaxRetainedSessions.Label";
+
+    /// <summary><c>Settings.Tuning.MaxRetainedSessions.Hint</c></summary>
+    public const string SettingsTuningMaxRetainedSessionsHint = "Settings.Tuning.MaxRetainedSessions.Hint";
+
+    /// <summary><c>Settings.Tuning.PathMtuCalibrationEnabled.Label</c></summary>
+    public const string SettingsTuningPathMtuCalibrationEnabledLabel = "Settings.Tuning.PathMtuCalibrationEnabled.Label";
+
+    /// <summary><c>Settings.Tuning.PathMtuCalibrationEnabled.Hint</c></summary>
+    public const string SettingsTuningPathMtuCalibrationEnabledHint = "Settings.Tuning.PathMtuCalibrationEnabled.Hint";
+
+    /// <summary><c>Settings.Tuning.PathMtuDiscoveryEnabled.Label</c></summary>
+    public const string SettingsTuningPathMtuDiscoveryEnabledLabel = "Settings.Tuning.PathMtuDiscoveryEnabled.Label";
+
+    /// <summary><c>Settings.Tuning.PathMtuDiscoveryEnabled.Hint</c></summary>
+    public const string SettingsTuningPathMtuDiscoveryEnabledHint = "Settings.Tuning.PathMtuDiscoveryEnabled.Hint";
+
+    /// <summary><c>Settings.Tuning.SizingPolicy.Label</c></summary>
+    public const string SettingsTuningSizingPolicyLabel = "Settings.Tuning.SizingPolicy.Label";
+
+    /// <summary><c>Settings.Tuning.SizingPolicy.Hint</c></summary>
+    public const string SettingsTuningSizingPolicyHint = "Settings.Tuning.SizingPolicy.Hint";
+
+    /// <summary><c>Settings.Tuning.MaxWireDatagram.Label</c></summary>
+    public const string SettingsTuningMaxWireDatagramLabel = "Settings.Tuning.MaxWireDatagram.Label";
+
+    /// <summary><c>Settings.Tuning.MaxWireDatagram.Hint</c></summary>
+    public const string SettingsTuningMaxWireDatagramHint = "Settings.Tuning.MaxWireDatagram.Hint";
+
+    /// <summary><c>Settings.Tuning.PathMtuWindowLow.Label</c></summary>
+    public const string SettingsTuningPathMtuWindowLowLabel = "Settings.Tuning.PathMtuWindowLow.Label";
+
+    /// <summary><c>Settings.Tuning.PathMtuWindowLow.Hint</c></summary>
+    public const string SettingsTuningPathMtuWindowLowHint = "Settings.Tuning.PathMtuWindowLow.Hint";
+
+    /// <summary><c>Settings.Tuning.PathMtuWindowHigh.Label</c></summary>
+    public const string SettingsTuningPathMtuWindowHighLabel = "Settings.Tuning.PathMtuWindowHigh.Label";
+
+    /// <summary><c>Settings.Tuning.PathMtuWindowHigh.Hint</c></summary>
+    public const string SettingsTuningPathMtuWindowHighHint = "Settings.Tuning.PathMtuWindowHigh.Hint";
+
+    /// <summary><c>Settings.Tuning.ConnectionWindowBytes.Label</c></summary>
+    public const string SettingsTuningConnectionWindowBytesLabel = "Settings.Tuning.ConnectionWindowBytes.Label";
+
+    /// <summary><c>Settings.Tuning.ConnectionWindowBytes.Hint</c></summary>
+    public const string SettingsTuningConnectionWindowBytesHint = "Settings.Tuning.ConnectionWindowBytes.Hint";
+
+    /// <summary><c>Settings.Tuning.StreamWindowBytes.Label</c></summary>
+    public const string SettingsTuningStreamWindowBytesLabel = "Settings.Tuning.StreamWindowBytes.Label";
+
+    /// <summary><c>Settings.Tuning.StreamWindowBytes.Hint</c></summary>
+    public const string SettingsTuningStreamWindowBytesHint = "Settings.Tuning.StreamWindowBytes.Hint";
+
+    /// <summary><c>Settings.Server.Firewall.Label</c></summary>
+    public const string SettingsServerFirewallLabel = "Settings.Server.Firewall.Label";
+
+    /// <summary><c>Settings.Server.Firewall.Hint</c></summary>
+    public const string SettingsServerFirewallHint = "Settings.Server.Firewall.Hint";
+
+    /// <summary><c>Settings.Capability.ObfsPrefix</c></summary>
+    public const string SettingsCapabilityObfsPrefix = "Settings.Capability.ObfsPrefix";
+
+    /// <summary><c>Settings.Capability.LookName</c></summary>
+    public const string SettingsCapabilityLookName = "Settings.Capability.LookName";
+
+    /// <summary><c>Settings.Capability.Carrier</c></summary>
+    public const string SettingsCapabilityCarrier = "Settings.Capability.Carrier";
+
+    /// <summary><c>Settings.Capability.FailoverServers</c></summary>
+    public const string SettingsCapabilityFailoverServers = "Settings.Capability.FailoverServers";
+
+    /// <summary><c>Settings.Capability.ProfileTuning</c></summary>
+    public const string SettingsCapabilityProfileTuning = "Settings.Capability.ProfileTuning";
+
+    /// <summary><c>Settings.Capability.Routes</c></summary>
+    public const string SettingsCapabilityRoutes = "Settings.Capability.Routes";
+
+    /// <summary><c>Settings.Capability.Reconnect</c></summary>
+    public const string SettingsCapabilityReconnect = "Settings.Capability.Reconnect";
+
+    /// <summary><c>Settings.Capability.ShareTuning</c></summary>
+    public const string SettingsCapabilityShareTuning = "Settings.Capability.ShareTuning";
+
+    /// <summary><c>Settings.Capability.ServerTuning</c></summary>
+    public const string SettingsCapabilityServerTuning = "Settings.Capability.ServerTuning";
+
+    /// <summary><c>Settings.Capability.ServerFirewall</c></summary>
+    public const string SettingsCapabilityServerFirewall = "Settings.Capability.ServerFirewall";
+
+    /// <summary><c>Settings.Capability.ControlLiveSettings</c></summary>
+    public const string SettingsCapabilityControlLiveSettings = "Settings.Capability.ControlLiveSettings";
+
+    /// <summary><c>Settings.Capability.ControlReload</c></summary>
+    public const string SettingsCapabilityControlReload = "Settings.Capability.ControlReload";
 }

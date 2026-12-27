@@ -25,10 +25,11 @@
     <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
     <ProjectReference Include="../TsubasaSharp.DatagramCarrier/TsubasaSharp.DatagramCarrier.csproj" />
     <ProjectReference Include="../TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Presentation/TsubasaSharp.Presentation.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Protocol.Tests" />
-    <!-- The desktop workspace reuses the strict v5 server config parser, validator, and secure save path. -->
+    <!-- The desktop workspace reuses the strict v6 server config parser, validator, and secure save path. -->
     <InternalsVisibleTo Include="TsubasaSharp.App.Avalonia" />
   </ItemGroup>
   <ItemGroup>
