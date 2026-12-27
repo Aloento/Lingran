@@ -44,9 +44,20 @@ public sealed record TransportOptions
     /// <summary>Longest pacing wait before a datagram is shed, matching the upstream relay's 50 ms cap. Delayed datagrams drain from bounded queue on Tick.</summary>
     public TimeSpan CongestionMaxPacingWait { get; init; } = TimeSpan.FromMilliseconds(50);
 
-    /// <summary>Largest UDP payload this end sends. Upstream tun default is 1452; inner MTU is 1380.</summary>
+    /// <summary>Largest UDP payload this end sends. Upstream tun default is 1452; inner MTU is 1380. Over IPv6 the usable wire ceiling is 20 bytes lower.</summary>
     public int MaxWireDatagram { get; init; } = 1452;
     public int InnerMtu { get; init; } = 1380;
+
+    /// <summary>
+    /// Client only: calibrate the path's forbidden drop window and, when enabled below, its path
+    /// MTU using PROBEREQ/PROBE rounds; on by default matching upstream -calibrate=true.
+    /// Both ends always answer PROBEREQ and apply SIZES declarations, including when this is false.
+    /// </summary>
+    public bool PathMtuCalibrationEnabled { get; init; } = true;
+    /// <summary>Client only: include path-MTU discovery in calibration rounds; on by default matching upstream -pmtu=true.</summary>
+    public bool PathMtuDiscoveryEnabled { get; init; } = true;
+    /// <summary>Shape DATA/FRAG around a calibrated drop window: Auto pads out when there is room and otherwise splits; PadUp or Split force that choice.</summary>
+    public PathMtuPolicy SizingPolicy { get; init; } = PathMtuPolicy.Auto;
 
     public TimeSpan KeepaliveInterval { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
@@ -114,6 +125,8 @@ public sealed record TransportOptions
             throw new ArgumentOutOfRangeException(nameof(CongestionMaxPacingWait));
         if (MaxWireDatagram < 128 || MaxWireDatagram > 65507) throw new ArgumentOutOfRangeException(nameof(MaxWireDatagram));
         if (InnerMtu < 20 || InnerMtu > MaxWireDatagram) throw new ArgumentOutOfRangeException(nameof(InnerMtu));
+        if (SizingPolicy is not (PathMtuPolicy.Auto or PathMtuPolicy.PadUp or PathMtuPolicy.Split))
+            throw new ArgumentException("unknown sizing policy", nameof(SizingPolicy));
         if (KeepaliveInterval < TimeSpan.FromMilliseconds(10)) throw new ArgumentOutOfRangeException(nameof(KeepaliveInterval));
         if (ConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));

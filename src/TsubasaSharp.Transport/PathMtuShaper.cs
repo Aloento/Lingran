@@ -10,12 +10,21 @@ namespace TsubasaSharp.Transport;
 internal sealed class PathMtuShaper
 {
     private readonly object _gate = new();
+    private readonly int _fecReserve;
     private PathMtuSizingParams _current;
 
-    /// <summary>Stores a validated configured shape. Throws when the shape has no legal datagram size.</summary>
-    public PathMtuShaper(PathMtuSizingParams configured)
+    /// <summary>
+    /// Stores a validated configured shape. Throws when the shape has no legal datagram size.
+    /// <paramref name="fecReserve"/> is the extra wire room reserved for a repair frame whose
+    /// coded payload is two bytes longer than its longest source symbol plus the header difference;
+    /// the advertised maximum stays the raw path ceiling, while the source planner sees the net one.
+    /// </summary>
+    public PathMtuShaper(PathMtuSizingParams configured, int fecReserve = 0)
     {
+        if (fecReserve < 0 || fecReserve >= PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(fecReserve));
         configured.Validate();
+        _fecReserve = fecReserve;
+        ValidateEffective(configured);
         Configured = configured;
         _current = configured;
     }
@@ -26,10 +35,16 @@ internal sealed class PathMtuShaper
     /// <summary>The currently accepted shape.</summary>
     public PathMtuSizingParams Current { get { lock (_gate) return _current; } }
 
+    /// <summary>Extra wire bytes held back for repair symbols.</summary>
+    public int FecReserve => _fecReserve;
+
+    /// <summary>Largest DATA/FRAG wire payload left after the repair reserve.</summary>
+    public int EffectiveMaxWire => MaxWire - _fecReserve;
+
     /// <summary>The window currently avoided when sending.</summary>
     public PathMtuWindow Window => Current.Window;
 
-    /// <summary>The largest wire payload currently allowed when sending.</summary>
+    /// <summary>The largest wire payload currently allowed as the advertised path ceiling.</summary>
     public int MaxWire => Current.MaxWire;
 
     /// <summary>
@@ -42,8 +57,7 @@ internal sealed class PathMtuShaper
         lock (_gate)
         {
             var candidate = _current with { Window = window, MaxWire = maxWire > 0 ? maxWire : _current.MaxWire };
-            try { candidate.Validate(); }
-            catch (ArgumentException) { return false; }
+            if (!ValidateEffective(candidate)) return false;
             _current = candidate;
             return true;
         }
@@ -54,11 +68,16 @@ internal sealed class PathMtuShaper
     {
         lock (_gate)
         {
-            try { candidate.Validate(); }
-            catch (ArgumentException) { return false; }
+            if (!ValidateEffective(candidate)) return false;
             _current = candidate;
             return true;
         }
+    }
+
+    private bool ValidateEffective(PathMtuSizingParams candidate)
+    {
+        try { (candidate with { MaxWire = candidate.MaxWire - _fecReserve }).Validate(); return true; }
+        catch (ArgumentException) { return false; }
     }
 
     /// <summary>Restores the configured shape.</summary>

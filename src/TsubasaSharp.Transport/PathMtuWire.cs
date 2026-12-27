@@ -1,7 +1,7 @@
 namespace TsubasaSharp.Transport;
 
 /// <summary>How an oversized or in-window datagram is reshaped before it is sealed.</summary>
-internal enum PathMtuPolicy
+public enum PathMtuPolicy
 {
     /// <summary>Pad up out of the window when there is room below MaxWire; otherwise split.</summary>
     Auto = 0,

@@ -127,9 +127,10 @@ internal static class FrameCodec
         return result;
     }
 
-    public static byte[] BuildData(uint seq, ReadOnlySpan<byte> data, bool shortForm)
+    public static byte[] BuildData(uint seq, ReadOnlySpan<byte> data, bool shortForm, int padTo = 0)
     {
         if (data.Length > ushort.MaxValue) throw new ArgumentException("DATA payload too large", nameof(data));
+        if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
         if (shortForm)
         {
             var frame = new byte[FrameTypes.ShortDataHeaderSize + data.Length];
@@ -140,7 +141,8 @@ internal static class FrameCodec
             data.CopyTo(frame.AsSpan(FrameTypes.ShortDataHeaderSize));
             return frame;
         }
-        var longFrame = new byte[FrameTypes.DataHeaderSize + data.Length];
+        int length = Math.Max(FrameTypes.DataHeaderSize + data.Length, padTo);
+        var longFrame = new byte[length];
         longFrame[0] = FrameTypes.Data;
         BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(1), (ushort)data.Length);
         BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(3), seq);
@@ -148,12 +150,14 @@ internal static class FrameCodec
         return longFrame;
     }
 
-    public static byte[] BuildFrag(ushort messageId, uint seq, int offset, int total, ReadOnlySpan<byte> data)
+    public static byte[] BuildFrag(ushort messageId, uint seq, int offset, int total, ReadOnlySpan<byte> data, int padTo = 0)
     {
         if (total < 0 || total > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(total));
         if ((long)offset + data.Length > total) throw new ArgumentException("fragment exceeds its message total", nameof(data));
         if (data.Length > ushort.MaxValue) throw new ArgumentException("fragment payload too large", nameof(data));
-        var frame = new byte[FrameTypes.FragHeaderSize + data.Length];
+        if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
+        int length = Math.Max(FrameTypes.FragHeaderSize + data.Length, padTo);
+        var frame = new byte[length];
         frame[0] = FrameTypes.Frag;
         BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(1), messageId);
         BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(3), seq);
@@ -185,8 +189,9 @@ internal static class FrameCodec
         return longFrame;
     }
 
-    public static byte[] BuildFecRepair(uint generation, ushort k, int repairIndex, uint seed, ReadOnlySpan<byte> coded, bool shortForm)
+    public static byte[] BuildFecRepair(uint generation, ushort k, int repairIndex, uint seed, ReadOnlySpan<byte> coded, bool shortForm, int padTo = 0)
     {
+        if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
         if (shortForm)
         {
             if (repairIndex < 0 || repairIndex > 255) throw new ArgumentOutOfRangeException(nameof(repairIndex));
@@ -199,7 +204,8 @@ internal static class FrameCodec
             coded.CopyTo(frame.AsSpan(FrameTypes.ShortFecRepairHeaderSize));
             return frame;
         }
-        var longFrame = new byte[FrameTypes.FecRepairHeaderSize + coded.Length];
+        int length = Math.Max(FrameTypes.FecRepairHeaderSize + coded.Length, padTo);
+        var longFrame = new byte[length];
         longFrame[0] = FrameTypes.FecRepair;
         BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(1), generation);
         BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(5), k);

@@ -405,6 +405,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
         get { lock (_gate) return _failure?.Message; }
     }
 
+    /// <summary>Adaptive drop-window, probe and path-MTU diagnostics; a disabled or pre-session client reports an empty snapshot.</summary>
+    public TransportPathMtuStatistics PathMtuStatistics
+    {
+        get { lock (_gate) return _session?.PathMtuStatistics ?? new TransportPathMtuStatistics(); }
+    }
+
     /// <summary>Per-path measurements and delivery counters for this session.</summary>
     public IReadOnlyList<TransportPathStatistics> PathStatistics
     {
@@ -459,7 +465,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
             _carrierKinds[0] = _primaryCarrierKind;
             if (_negotiatedSession != null)
             {
-                _session = LatestSession.Adopt(_negotiatedSession, _options, DateTime.UtcNow, TimeSpan.FromMilliseconds(100));
+                _session = LatestSession.Adopt(_negotiatedSession, _options, DateTime.UtcNow, TimeSpan.FromMilliseconds(100),
+                    ipv6Path: _server.Address.AddressFamily == AddressFamily.InterNetworkV6);
                 Interlocked.Exchange(ref _handshakesCompleted, 1);
                 _established.TrySetResult();
             }
@@ -985,7 +992,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         if (rtt < TimeSpan.FromMilliseconds(1)) rtt = TimeSpan.FromMilliseconds(100);
         if (rtt > TimeSpan.FromSeconds(2)) rtt = TimeSpan.FromSeconds(2);
         var session = new LatestSession(_options.Psk, isClient: true, message.SessionId, _clientPublic!, message.Ephemeral, shared,
-            LatestCapabilities.OfferedBy(_options), message.Capabilities, _options, now, rtt);
+            LatestCapabilities.OfferedBy(_options), message.Capabilities, _options, now, rtt,
+            ipv6Path: _server.Address.AddressFamily == AddressFamily.InterNetworkV6);
         _session = session;
         DispatchWiresLocked(session.Begin(now));
     }

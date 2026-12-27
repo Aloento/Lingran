@@ -278,6 +278,13 @@ public sealed class UdpTransportServer : IAsyncDisposable
         lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.IsEstablished;
     }
 
+    /// <summary>Adaptive drop-window, probe and path-MTU diagnostics for one session; an unknown session reports an empty snapshot.</summary>
+    public TransportPathMtuStatistics GetPathMtuStatistics(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry)
+            ? entry.Session.PathMtuStatistics : new TransportPathMtuStatistics();
+    }
+
     /// <summary>Returns per-path delivery/measurement state for a live session (empty when the session is unknown).</summary>
     public IReadOnlyList<TransportPathStatistics> GetPathStatistics(uint sessionId)
     {
@@ -622,8 +629,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
             Func<IPAddress, bool>? reservedCheck = !credential.StreamsOnly && !credential.IsBound
                 ? address => _keyring.IsAddressReserved(address)
                 : null;
+            bool ipv6Path = carrier is ITransportCarrierInfo carrierInfo
+                && carrierInfo.RemoteEndPoint is IPEndPoint adoptRemote
+                && adoptRemote.AddressFamily == AddressFamily.InterNetworkV6;
             var session = LatestSession.Adopt(negotiatedSession, _options, now, TimeSpan.FromMilliseconds(100),
-                credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly);
+                credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly, ipv6Path: ipv6Path);
             var link = new CarrierLink(this, carrier, carrierKind);
             _carriers.Add(link);
             try { link.Attach(); }
@@ -1031,7 +1041,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
             : null;
         var session = new LatestSession(credential.Psk.ToArray(), isClient: false, sessionId, hello.Ephemeral, serverPublic, shared,
             LatestCapabilities.OfferedBy(_options), hello.Capabilities, _options, now, TimeSpan.FromMilliseconds(100),
-            credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly);
+            credentialAllowed, reservedCheck, rawIpDisabled: credential.StreamsOnly,
+            ipv6Path: replyRemote.AddressFamily == AddressFamily.InterNetworkV6);
         var entry = new SessionEntry
         {
             SessionId = sessionId,

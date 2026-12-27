@@ -167,11 +167,31 @@ internal sealed class LatestSession : IDisposable
     private readonly bool _adoptedEstablished;
     private readonly bool _supportsCapHops;
     private string? _faultReason;
+    private readonly bool _pathMtuIpv6;
+    private PathMtuShaper _pathMtuShaper = null!;
+    private PathMtuProbeResponder _pathMtuResponder = null!;
+    private PathMtuCalibrator? _pathMtuCalibrator;
+    private PathMtuLossObserver? _pathMtuLoss;
+    private DateTime _pathMtuNow;
+    private DateTime _pathMtuReplyNow;
+    private int _pathMtuReplyPath = -1;
+    private ushort _pathMtuShapeVersion;
+    private long _pathMtuRequestsSent;
+    private long _pathMtuRequestsReceived;
+    private long _pathMtuProbesSent;
+    private long _pathMtuProbesReceived;
+    private long _pathMtuLookNoticesSent;
+    private long _pathMtuShapeDeclarations;
+    private long _pathMtuShapeApplied;
+    private long _pathMtuShapeRejected;
+    private long _pathMtuCalibrationApplied;
+    private long _pathMtuCalibrationRejected;
+    private long _pathMtuLossLooks;
 
     public LatestSession(byte[] psk, bool isClient, uint sessionId, byte[] ephC, byte[] ephS, byte[] x25519SharedSecret,
         ulong localCapabilities, ulong peerCapabilities, TransportOptions options, DateTime now, TimeSpan roundTrip,
         IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null,
-        bool rawIpDisabled = false, TransportNegotiatedSession? negotiatedSession = null)
+        bool rawIpDisabled = false, TransportNegotiatedSession? negotiatedSession = null, bool ipv6Path = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate(requirePsk: false);
@@ -199,6 +219,7 @@ internal sealed class LatestSession : IDisposable
         _addressReserved = addressReserved;
         _rawIpDisabled = rawIpDisabled;
         _isClient = isClient;
+        _pathMtuIpv6 = ipv6Path;
         _epoch = now;
         _rtt = roundTrip > TimeSpan.Zero ? roundTrip : TimeSpan.FromMilliseconds(100);
         _lastSendAt = now;
@@ -214,8 +235,6 @@ internal sealed class LatestSession : IDisposable
         {
             _adoptedEstablished = true;
             _layer.SetUpgradedKeys(negotiatedSession.ClientToServerKey.Span, negotiatedSession.ServerToClientKey.Span);
-            InitializeDeclarations();
-            _lastFieldsSent = now - TimeSpan.FromMilliseconds(25);
         }
         else
         {
@@ -237,6 +256,12 @@ internal sealed class LatestSession : IDisposable
             // Upstream seeds the initiator's handshake path; the responder seeds from its first
             // authenticated phase-one datagram when ProcessPhase1 sees it.
             if (isClient) _congestion[0].Seed(_rtt);
+        }
+        InitializePathMtu();
+        if (negotiatedSession != null)
+        {
+            InitializeDeclarations();
+            _lastFieldsSent = now - TimeSpan.FromMilliseconds(25);
         }
     }
 
@@ -264,9 +289,50 @@ internal sealed class LatestSession : IDisposable
     public byte? LastOpenedPath { get; private set; }
     public TransportOptions Options => _options;
 
+    /// <summary>Adaptive drop-window, probe and path-MTU state for this session at the time of reading.</summary>
+    public TransportPathMtuStatistics PathMtuStatistics
+    {
+        get
+        {
+            PathMtuCalibrator? calibrator = _pathMtuCalibrator;
+            PathMtuShaper shaper = _pathMtuShaper;
+            PathMtuWindow window = shaper.Window;
+            return new TransportPathMtuStatistics
+            {
+                Enabled = calibrator != null,
+                DiscoveryEnabled = calibrator?.Settings.DiscoverMtu ?? _options.PathMtuDiscoveryEnabled,
+                Ipv6Path = _pathMtuIpv6,
+                Phase = calibrator?.Phase.ToString() ?? "Disabled",
+                Found = calibrator?.Found ?? false,
+                WindowActive = window.IsActive,
+                WindowLow = window.Lo,
+                WindowHigh = window.Hi,
+                ConfiguredMaxWire = _options.MaxWireDatagram,
+                MaxWire = shaper.MaxWire,
+                EffectiveMaxWire = shaper.EffectiveMaxWire,
+                FecReserve = shaper.FecReserve,
+                SizingPolicy = shaper.Current.Policy,
+                CompletedRuns = calibrator?.CompletedRuns ?? 0,
+                NextDueUtc = calibrator?.NextDue is TimeSpan due ? _epoch + due : null,
+                LastSendFailure = calibrator?.LastSendFailure?.Message,
+                ProbeRequestsSent = _pathMtuRequestsSent,
+                ProbeRequestsReceived = _pathMtuRequestsReceived,
+                ProbesSent = _pathMtuProbesSent,
+                ProbesReceived = _pathMtuProbesReceived,
+                LookNoticesSent = _pathMtuLookNoticesSent,
+                ShapeDeclarationsSent = _pathMtuShapeDeclarations,
+                ShapeApplied = _pathMtuShapeApplied,
+                ShapeRejected = _pathMtuShapeRejected,
+                CalibrationApplied = _pathMtuCalibrationApplied,
+                CalibrationRejected = _pathMtuCalibrationRejected,
+                LossLooks = _pathMtuLossLooks,
+            };
+        }
+    }
+
     /// <summary>Adopts the phase-one keys agreed by a wire-compatible external handshake; no plain handshake or phase-0 exchange runs.</summary>
     public static LatestSession Adopt(TransportNegotiatedSession negotiatedSession, TransportOptions options, DateTime now, TimeSpan roundTrip,
-        IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null, bool rawIpDisabled = false)
+        IReadOnlyList<InnerPrefix>? credentialAllowedPrefixes = null, Func<IPAddress, bool>? addressReserved = null, bool rawIpDisabled = false, bool ipv6Path = false)
     {
         ArgumentNullException.ThrowIfNull(negotiatedSession);
         ArgumentNullException.ThrowIfNull(options);
@@ -274,7 +340,7 @@ internal sealed class LatestSession : IDisposable
         ulong caps = negotiatedSession.NegotiatedCapabilities;
         return new LatestSession(Array.Empty<byte>(), negotiatedSession.IsClient, negotiatedSession.SessionId,
             Array.Empty<byte>(), Array.Empty<byte>(), Array.Empty<byte>(), caps, caps, options, now, roundTrip,
-            credentialAllowedPrefixes, addressReserved, rawIpDisabled, negotiatedSession);
+            credentialAllowedPrefixes, addressReserved, rawIpDisabled, negotiatedSession, ipv6Path);
     }
     public IReadOnlyList<InnerPrefix> ClientPrefixes => _clientPrefixes;
     public IReadOnlyList<InnerPrefix> PeerPrefixes => _isClient ? ConcatPeerPrefixes() : _clientPrefixes;
@@ -542,7 +608,7 @@ internal sealed class LatestSession : IDisposable
     {
         if (token == 0) throw new ArgumentOutOfRangeException(nameof(token), "STREAM tokens are non-zero");
         int header = _streamShortForms && _heard.Contains(token) ? FrameTypes.ShortStreamHeaderSize : FrameTypes.StreamHeaderSize;
-        int budget = _options.MaxWireDatagram - _layer.CurrentOverhead - PendingFieldsSize() - header;
+        int budget = _pathMtuShaper.EffectiveMaxWire - _layer.CurrentOverhead - PendingFieldsSize() - header;
         return Math.Max(0, budget);
     }
 
@@ -592,6 +658,7 @@ internal sealed class LatestSession : IDisposable
             ulong number = _layer.NextSendNumber(1, path);
             byte[] wire = _layer.Seal(1, joined, path);
             _congestion?[path]?.OnSend(CongestionCounter(path, number), wire.Length, now, filler: true);
+            if (_congestion == null) _pathMtuLoss?.OnSend(path, CongestionCounter(path, number), wire.Length);
             Counters.Inc(ref _counters.DatagramsSent);
             Counters.Add(ref _counters.BytesSent, wire.Length);
             _paths.NoteSent(path, number, wire.Length, now, rotate: false);
@@ -653,46 +720,74 @@ internal sealed class LatestSession : IDisposable
 
     private void SendAppCore(ReadOnlySpan<byte> data, DateTime now, int path)
     {
+        PathMtuSizingParams shape = _pathMtuShaper.Current;
+        int reserve = _pathMtuShaper.FecReserve;
         int pending = PendingFieldsSize();
-        int outer = _layer.CurrentOverhead;
-        bool fec = _fecSender != null;
-        bool shortHeaders = _layer.ShortHeaders;
-        int fecOverhead = fec ? (shortHeaders ? FrameTypes.ShortFecDataHeaderSize : FrameTypes.FecDataHeaderSize) : 0;
-        int overhead = outer + fecOverhead + pending;
-        int dataHeader = shortHeaders ? FrameTypes.ShortDataHeaderSize : FrameTypes.DataHeaderSize;
-        int dataBudget = _options.MaxWireDatagram - overhead - dataHeader;
-        if (dataBudget < 1) dataBudget = _options.MaxWireDatagram - outer - fecOverhead - dataHeader;
-        int fragBudget = _options.MaxWireDatagram - overhead - FrameTypes.FragHeaderSize;
-        if (fragBudget < 1) fragBudget = _options.MaxWireDatagram - outer - fecOverhead - FrameTypes.FragHeaderSize;
-        if (dataBudget < 1 || fragBudget < 1) throw new InvalidOperationException("MaxWireDatagram is too small for latest frame headers");
-        uint seq = _nextSeq++;
-        if (data.Length <= dataBudget)
+        PathMtuSizingParams plan = shape with { Overhead = shape.Overhead + pending, MaxWire = shape.MaxWire - reserve };
+        try
         {
-            if (fec)
+            plan.Validate();
+        }
+        catch (ArgumentException)
+        {
+            // A large unacknowledged declaration must not make the payload unsendable:
+            // plan without fields; AttachFields drops them if they no longer fit.
+            plan = shape with { MaxWire = shape.MaxWire - reserve };
+            try { plan.Validate(); }
+            catch (ArgumentException)
             {
-                byte[] inner = FrameCodec.BuildData(seq, data, shortForm: shortHeaders);
-                Counters.Inc(ref _counters.DataFramesSent);
-                SendDataBearing(inner, now, path);
+                throw new InvalidOperationException("MaxWireDatagram is too small for latest frame headers");
+            }
+        }
+        bool shortHeaders = _layer.ShortHeaders;
+        IReadOnlyList<PathMtuChunk> chunks;
+        bool shortForm = false;
+        if (shortHeaders)
+        {
+            chunks = plan.Plan(data.Length);
+            if (chunks.Count != 1 || chunks[0].Frag || chunks[0].PadTo == FrameTypes.ShortDataHeaderSize + data.Length)
+            {
+                shortForm = true;
             }
             else
             {
-                byte[] frame = FrameCodec.BuildData(seq, data, shortForm: shortHeaders);
-                Counters.Inc(ref _counters.DataFramesSent);
-                SendPhase1Frame(frame, now, path);
+                // Short DATA has no padding; a single in-window datagram needs the long form.
+                plan = plan with { DataHeader = FrameTypes.DataHeaderSize };
+                chunks = plan.Plan(data.Length);
             }
+        }
+        else
+        {
+            chunks = plan.Plan(data.Length);
+        }
+        uint seq = _nextSeq++;
+        if (chunks.Count == 1 && !chunks[0].Frag)
+        {
+            PathMtuChunk chunk = chunks[0];
+            byte[] inner = shortForm
+                ? FrameCodec.BuildData(seq, data, shortForm: true)
+                : FrameCodec.BuildData(seq, data, shortForm: false, padTo: chunk.PadTo);
+            Counters.Inc(ref _counters.DataFramesSent);
+            if (_fecSender != null) SendDataBearing(inner, now, path);
+            else SendPhase1Frame(inner, now, path);
             return;
         }
         ushort messageId = _nextMsgId++;
-        int offset = 0;
         int total = data.Length;
-        while (offset < total)
+        for (int i = 0; i < chunks.Count; i++)
         {
-            int length = Math.Min(fragBudget, total - offset);
-            byte[] inner = FrameCodec.BuildFrag(messageId, seq, offset, total, data.Slice(offset, length));
+            PathMtuChunk chunk = chunks[i];
+            if (!chunk.Frag) throw new InvalidOperationException("a multi-chunk plan must use FRAG frames");
+            // The first frame carries the pending declaration acknowledgements. Later
+            // chunks of the same message see a smaller pending block; keep their padded
+            // wire size on the planned target instead of letting them slip into the
+            // drop window.
+            int pendingNow = PendingFieldsSize();
+            int padTo = chunk.PadTo + Math.Max(0, pending - pendingNow);
+            byte[] inner = FrameCodec.BuildFrag(messageId, seq, chunk.Off, total, data.Slice(chunk.Off, chunk.Len), padTo: padTo);
             Counters.Inc(ref _counters.FragFramesSent);
-            if (fec) SendDataBearing(inner, now, path);
+            if (_fecSender != null) SendDataBearing(inner, now, path);
             else SendPhase1Frame(inner, now, path);
-            offset += length;
         }
     }
 
@@ -708,8 +803,9 @@ internal sealed class LatestSession : IDisposable
         List<FecRepairItem> repairs = sender.AddSource(innerLongFrame, now, out uint generation, out int index, out bool plain);
         if (plain)
         {
-            // The peer said its path earned Rest: a little traffic goes as plain DATA.
-            SendPhase1Frame(innerLongFrame, now, path);
+            // The peer said its path earned Rest: a little traffic goes as plain DATA
+            // without the FEC source header. Repad that smaller wire out of the window.
+            SendPhase1Frame(FitPlainFecFrame(innerLongFrame), now, path);
             return;
         }
         int sealedCount = sender.NextGeneration - before;
@@ -720,12 +816,58 @@ internal sealed class LatestSession : IDisposable
         SendRepairs(repairs, now, path);
     }
 
+    private byte[] FitPlainFecFrame(byte[] frame)
+    {
+        PathMtuSizingParams shape = _pathMtuShaper.Current;
+        PathMtuWindow window = shape.Window;
+        if (!window.IsActive) return frame;
+        int wire = _layer.CurrentOverhead + PendingFieldsSize() + frame.Length;
+        if (!window.Contains(wire)) return frame;
+        int target = window.Hi + 1;
+        if (target > shape.MaxWire || target <= wire) return frame;
+        byte[] padded = new byte[frame.Length + (target - wire)];
+        frame.CopyTo(padded, 0);
+        return padded;
+    }
+
     private void SendRepairs(List<FecRepairItem> items, DateTime now, int path = -1)
     {
         foreach (FecRepairItem item in items)
         {
-            bool shortForm = _layer.ShortHeaders && item.Ordinal >= 0 && item.Ordinal <= 255;
-            byte[] frame = FrameCodec.BuildFecRepair(item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm);
+            int outer = _layer.CurrentOverhead + PendingFieldsSize();
+            int rawMax = _pathMtuShaper.MaxWire;
+            PathMtuWindow window = _pathMtuShaper.Window;
+            bool shortForm = _layer.ShortHeaders && item.Ordinal >= 0 && item.Ordinal <= byte.MaxValue;
+            int padTo = 0;
+            if (shortForm)
+            {
+                // A short repair has no padding. Use it only when its exact size
+                // is legal and outside the window; otherwise pad the long form.
+                var shortParams = new PathMtuSizingParams(outer, FrameTypes.ShortFecRepairHeaderSize,
+                    FrameTypes.FecRepairHeaderSize, rawMax, window, PathMtuPolicy.PadUp);
+                IReadOnlyList<PathMtuChunk>? plan = null;
+                try { plan = shortParams.Plan(item.Coded.Length); }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                if (plan != null && plan.Count == 1 && !plan[0].Frag &&
+                    plan[0].PadTo == FrameTypes.ShortFecRepairHeaderSize + item.Coded.Length)
+                {
+                    byte[] shortFrame = FrameCodec.BuildFecRepair(item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm: true);
+                    Counters.Inc(ref _counters.FecRepairsSent);
+                    SendPhase1Frame(shortFrame, now, path);
+                    continue;
+                }
+            }
+            try
+            {
+                var longParams = new PathMtuSizingParams(outer, FrameTypes.FecRepairHeaderSize,
+                    FrameTypes.FecRepairHeaderSize, rawMax, window, PathMtuPolicy.PadUp);
+                IReadOnlyList<PathMtuChunk> plan = longParams.Plan(item.Coded.Length);
+                if (plan.Count == 1 && !plan[0].Frag) padTo = plan[0].PadTo;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            byte[] frame = FrameCodec.BuildFecRepair(item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm: false, padTo: padTo);
             Counters.Inc(ref _counters.FecRepairsSent);
             SendPhase1Frame(frame, now, path);
         }
@@ -792,6 +934,8 @@ internal sealed class LatestSession : IDisposable
                 if (update is FecDeclarationUpdate decision) DeclareFec(decision);
             }
             if (_reorder != null) _reorder.Release(now - _epoch, EmitAfterReorder);
+            _pathMtuNow = now;
+            _pathMtuCalibrator?.Tick(now - _epoch);
             if ((_seenToAck.Count > 0 || HasUnackedDeclarations()) && now - _lastFieldsSent >= TimeSpan.FromMilliseconds(25))
                 SendPhase1Frame(FrameCodec.BuildNone(), now);
             foreach (byte probePath in _paths.CollectProbes(now))
@@ -1154,6 +1298,141 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
+    private void InitializePathMtu()
+    {
+        bool shortHeaders = _layer.ShortHeaders;
+        int outer = _layer.CurrentOverhead;
+        int effectiveMax = PathMtuWire.MaxWireForFamily(_options.MaxWireDatagram, _pathMtuIpv6);
+        bool fec = _fecSender != null;
+        int fecHeader = fec ? (shortHeaders ? FrameTypes.ShortFecDataHeaderSize : FrameTypes.FecDataHeaderSize) : 0;
+        int reserve = fec
+            ? (shortHeaders
+                ? FrameTypes.ShortFecRepairHeaderSize - FrameTypes.ShortFecDataHeaderSize + 2
+                : FrameTypes.FecRepairHeaderSize - FrameTypes.FecDataHeaderSize + 2)
+            : 0;
+        var configured = new PathMtuSizingParams(
+            outer + fecHeader,
+            shortHeaders ? FrameTypes.ShortDataHeaderSize : FrameTypes.DataHeaderSize,
+            FrameTypes.FragHeaderSize,
+            effectiveMax,
+            default,
+            _options.SizingPolicy);
+        _pathMtuShaper = new PathMtuShaper(configured, reserve);
+        _pathMtuLoss = _congestion == null ? new PathMtuLossObserver() : null;
+        _pathMtuResponder = new PathMtuProbeResponder(
+            plaintext => SendPathMtuProbePlain(plaintext, _pathMtuReplyNow, _pathMtuReplyPath),
+            outer,
+            PathMtuProbeResponder.DefaultMaxProbesPerRequest);
+        if (_isClient && _options.PathMtuCalibrationEnabled)
+        {
+            _pathMtuCalibrator = new PathMtuCalibrator(
+                new PathMtuCalibrationSettings
+                {
+                    MaxWire = effectiveMax,
+                    DiscoverMtu = _options.PathMtuDiscoveryEnabled,
+                    Watched = null,
+                },
+                SendPathMtuProbeRequest,
+                ApplyPathMtuCalibration);
+        }
+    }
+
+    private void ApplyPathMtuCalibration(PathMtuCalibrationResult result)
+    {
+        if (_pathMtuShaper.TryApply(result.Window, result.MaxWire))
+        {
+            _pathMtuCalibrationApplied++;
+            DeclarePathMtuShape();
+        }
+        else
+        {
+            _pathMtuCalibrationRejected++;
+        }
+    }
+
+    private void DeclarePathMtuShape()
+    {
+        _pathMtuShapeVersion++;
+        if (_pathMtuShapeVersion == 0) _pathMtuShapeVersion = 1;
+        byte[] value = PathMtuFields.BuildShapeValue(_pathMtuShaper.Window, _pathMtuShaper.MaxWire, _pathMtuShapeVersion);
+        _declarations[PathMtuFields.ShapeTag] = new Declaration { Value = value, Version = _pathMtuShapeVersion };
+        _pathMtuShapeDeclarations++;
+        _lastFieldsSent = DateTime.MinValue;
+    }
+
+    private void SendPathMtuProbeRequest(uint generation, PathMtuProbeSpec[] specs)
+    {
+        _pathMtuRequestsSent++;
+        SendPhase1Frame(PathMtuProbeCodec.BuildRequest(generation, specs), _pathMtuNow);
+    }
+
+    private void RespondPathMtuRequest(PathMtuProbeRequest request, DateTime now, byte path)
+    {
+        _pathMtuReplyNow = now;
+        _pathMtuReplyPath = path;
+        try
+        {
+            int emitted = _pathMtuResponder.Respond(request);
+            _pathMtuProbesSent += emitted;
+        }
+        finally
+        {
+            _pathMtuReplyPath = -1;
+        }
+    }
+
+    private void SendPathMtuLookNotices(DateTime now, byte path)
+    {
+        _pathMtuReplyNow = now;
+        _pathMtuReplyPath = path;
+        try
+        {
+            int emitted = _pathMtuResponder.SendLookNotice();
+            _pathMtuLookNoticesSent += emitted;
+        }
+        finally
+        {
+            _pathMtuReplyPath = -1;
+        }
+    }
+
+    private void SendPathMtuProbePlain(byte[] plaintext, DateTime now, int path)
+    {
+        if (!_sinkActive) return;
+        int chosen = path;
+        if (chosen < 0)
+        {
+            if (!_paths.AnyEnabled) return;
+            chosen = _paths.Pick(now);
+        }
+        if (chosen < 0 || chosen >= PacketLayer.MaxPaths) return;
+        ulong number = _layer.NextSendNumber(1, chosen);
+        byte[] wire = _layer.Seal(1, plaintext, chosen);
+        _congestion?[chosen]?.OnSend(CongestionCounter(chosen, number), wire.Length, now, filler: true);
+        if (_congestion == null) _pathMtuLoss?.OnSend(chosen, CongestionCounter(chosen, number), wire.Length);
+        Counters.Inc(ref _counters.DatagramsSent);
+        Counters.Add(ref _counters.BytesSent, wire.Length);
+        _pathMtuProbesSent++;
+        AddWire(wire);
+        _lastSendAt = now;
+    }
+
+    private void OnPathMtuVanished(DateTime now, byte path)
+    {
+        if (_isClient)
+        {
+            if (_pathMtuCalibrator != null)
+            {
+                _pathMtuLossLooks++;
+                _pathMtuCalibrator.Look();
+            }
+        }
+        else
+        {
+            SendPathMtuLookNotices(now, path);
+        }
+    }
+
     private void SendPhase1Frame(byte[] frame, DateTime now, int path = -1, bool wantsReport = false)
     {
         if (!_sinkActive) throw new InvalidOperationException("no outgoing sink is active");
@@ -1166,6 +1445,7 @@ internal sealed class LatestSession : IDisposable
         byte[] wire = _layer.Seal(1, withFields, chosenPath);
         _congestion?[chosenPath]?.OnSend(CongestionCounter(chosenPath, number), wire.Length, now,
             filler: !IsCongestionCarryingFrame(withFields[0] & FrameTypes.TypeBits));
+        if (_congestion == null) _pathMtuLoss?.OnSend(chosenPath, CongestionCounter(chosenPath, number), wire.Length);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
         _paths.NoteSent((byte)chosenPath, number, wire.Length, now, rotate: autoPath);
@@ -1243,7 +1523,10 @@ internal sealed class LatestSession : IDisposable
             flagged[0] = (byte)((flagged[0] & FrameTypes.TypeBits) | FrameTypes.FlagWant);
             return flagged;
         }
-        if (frame.Length + fields.Count + 2 > _options.MaxWireDatagram)
+        int fieldLimit = _pathMtuShaper.EffectiveMaxWire;
+        if ((frame[0] & FrameTypes.TypeBits) is FrameTypes.FecRepair or FrameTypes.ShortFecRepair)
+            fieldLimit += _pathMtuShaper.FecReserve;
+        if (frame.Length + fields.Count + 2 > fieldLimit)
         {
             if (!wantsReport) return frame;
             byte[] flagged = (byte[])frame.Clone();
@@ -1280,6 +1563,7 @@ internal sealed class LatestSession : IDisposable
             AddAddressDeclaration(FieldTags.Addrs4, v4, AddressFamily.InterNetwork);
             AddAddressDeclaration(FieldTags.Addrs6, v6, AddressFamily.InterNetworkV6);
         }
+        if (_isClient && _pathMtuIpv6) DeclarePathMtuShape();
     }
 
     private void AddAddressDeclaration(byte tag, List<InnerPrefix> prefixes, AddressFamily family)
@@ -1340,6 +1624,35 @@ internal sealed class LatestSession : IDisposable
             return;
         }
         bool wantsReport = (plaintext[0] & FrameTypes.FlagWant) != 0;
+        byte probeType = (byte)(body[0] & FrameTypes.TypeBits);
+        if (probeType == PathMtuProbeCodec.RequestType)
+        {
+            if (!PathMtuProbeCodec.TryParseRequest(body, out PathMtuProbeRequest? request) || request == null)
+            {
+                Counters.Inc(ref _counters.MalformedFrames);
+                return;
+            }
+            if (wantsReport) _paths.MarkWant(path);
+            if (fields.Length > 0) ProcessFields(fields, now, path);
+            if (_closed) return;
+            _pathMtuRequestsReceived++;
+            RespondPathMtuRequest(request, now, path);
+            return;
+        }
+        if (probeType == PathMtuProbeCodec.ProbeType)
+        {
+            if (!PathMtuProbeCodec.TryParseProbe(body, out PathMtuProbeFrame? probe) || probe == null)
+            {
+                Counters.Inc(ref _counters.MalformedFrames);
+                return;
+            }
+            if (wantsReport) _paths.MarkWant(path);
+            if (fields.Length > 0) ProcessFields(fields, now, path);
+            if (_closed) return;
+            _pathMtuProbesReceived++;
+            if (_isClient) _pathMtuCalibrator?.OnProbe(probe.Value);
+            return;
+        }
         if (!FrameCodec.TryParse(body, wantsReport: wantsReport, shortAllowed: _layer.ShortHeaders, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame) || frame == null)
         {
             Counters.Inc(ref _counters.MalformedFrames);
@@ -1484,6 +1797,7 @@ internal sealed class LatestSession : IDisposable
         ulong number = _layer.NextSendNumber(1, wirePath);
         byte[] wire = _layer.Seal(1, joined, wirePath);
         _congestion?[wirePath]?.OnSend(CongestionCounter(wirePath, number), wire.Length, now, filler: true);
+        if (_congestion == null) _pathMtuLoss?.OnSend(wirePath, CongestionCounter(wirePath, number), wire.Length);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);
         Counters.Inc(ref _counters.PathReportsSent);
@@ -1571,12 +1885,17 @@ internal sealed class LatestSession : IDisposable
                 {
                     bool wasDead = _paths[report.Path].Dead;
                     _paths.NoteReportReceived(report, now);
+                    var ack = new CongestionAck(report.Counter, report.Counter & PacketLayer.NumberMask, report.Packets,
+                        report.Bytes, report.ReceivedAtMicros, report.HoldMicros);
                     if (_congestion != null)
                     {
                         if (wasDead) _congestion[report.Path].SkipOutage();
-                        _congestion[report.Path].OnAck(new CongestionAck(
-                            report.Counter, report.Counter & PacketLayer.NumberMask, report.Packets,
-                            report.Bytes, report.ReceivedAtMicros, report.HoldMicros), now);
+                        CongestionSample sample = _congestion[report.Path].OnAck(ack, now);
+                        if (sample.VanishedLength > 0) OnPathMtuVanished(now, path);
+                    }
+                    else if (_pathMtuLoss != null && _pathMtuLoss.OnAck(ack, report.Path, now) > 0)
+                    {
+                        OnPathMtuVanished(now, path);
                     }
                     Counters.Inc(ref _counters.PathReportsReceived);
                 }
@@ -1598,7 +1917,8 @@ internal sealed class LatestSession : IDisposable
                 continue;
             }
             _seenToAck.Add((item.Tag, declarationVersion));
-            if (_appliedVersions.TryGetValue(item.Tag, out ushort previous) && declarationVersion <= previous) continue;
+            if (_appliedVersions.TryGetValue(item.Tag, out ushort previous) &&
+                (item.Tag == PathMtuFields.ShapeTag ? !PathMtuFields.IsNewerVersion(declarationVersion, previous) : declarationVersion <= previous)) continue;
             switch (item.Tag)
             {
                 case FieldTags.Fec:
@@ -1617,6 +1937,17 @@ internal sealed class LatestSession : IDisposable
                     if (FieldCodec.TryParseEvery(item.Value, out uint everyMicros)) _peerEveryMicros = everyMicros;
                     else Counters.Inc(ref _counters.MalformedFrames);
                     break;
+                case PathMtuFields.ShapeTag:
+                    if (PathMtuFields.TryParseShapeValue(item.Value, out PathMtuWindow peerWindow, out int peerMaxWire, out _))
+                    {
+                        if (_pathMtuShaper.TryApply(peerWindow, peerMaxWire)) _pathMtuShapeApplied++;
+                        else _pathMtuShapeRejected++;
+                    }
+                    else
+                    {
+                        Counters.Inc(ref _counters.MalformedFrames);
+                    }
+                    break;
                 case FieldTags.Carry:
                     if (!_isClient && FieldCodec.TryGetVersioned(item.Value, out _, out ReadOnlySpan<byte> carry) && carry.Length >= 1)
                         _paths.SetAlone((carry[0] & 0x80) != 0);
@@ -1629,7 +1960,7 @@ internal sealed class LatestSession : IDisposable
         _ = now;
     }
 
-    private void ApplyFecDeclaration(int redundancy, byte flags)
+    internal void ApplyFecDeclaration(int redundancy, byte flags)
     {
         bool harq = (flags & FieldCodec.FecFlagHarq) != 0;
         _peerHarq = harq;
