@@ -164,8 +164,8 @@ public sealed class StreamConnectionWholeSymbolTests
         Assert.True(whole.Members > 2);
         Assert.True(whole.Repairs >= whole.Members - 1,
             $"whole symbols need at least one symbol per missing member: members={whole.Members}, repairs={whole.Repairs}");
-        Assert.True(whole.Repairs <= whole.Members + 4,
-            $"whole-symbol recovery should need about one repair per loss plus a bounded tail: members={whole.Members}, repairs={whole.Repairs}");
+        Assert.True(whole.Repairs <= whole.Members + (whole.Members - 1),
+            $"whole-symbol recovery should stay bounded by the measured-loss tail: members={whole.Members}, repairs={whole.Repairs}");
         Assert.True(whole.Repairs < 2 * (whole.Members - 1),
             $"whole-symbol overhead should stay below the two-half requirement: members={whole.Members}, repairs={whole.Repairs}");
     }
@@ -182,17 +182,17 @@ public sealed class StreamConnectionWholeSymbolTests
         }, packet => sent.Add(packet.ToArray()));
         StreamChannel channel = connection.Open("echo");
         // Open is an independently closed urgent K=1 stripe. Each small write below produces its
-        // own numbered bulk packet, filling one 256-member stripe without any report or timer.
+        // own numbered bulk packet, filling one normal stripe to its flight target without a report.
         await channel.WriteAsync(new byte[] { 1 });
-        for (int i = 1; i < StreamProtocol.StripeMax; i++) await channel.WriteAsync(new byte[] { (byte)i });
+        for (int i = 1; i < StreamProtocol.StripeMin - 1; i++) await channel.WriteAsync(new byte[] { (byte)i });
         Assert.Empty(Frames(sent).OfType<WholeRepairFrame>());
 
         await channel.WriteAsync(new byte[] { 0x55 });
         List<WholeRepairFrame> tails = Frames(sent).OfType<WholeRepairFrame>().ToList();
         WholeRepairFrame tail = Assert.Single(tails);
         Assert.Equal(2UL, tail.First);
-        Assert.Equal((ulong)(StreamProtocol.StripeMax - 1), tail.Span);
-        Assert.Equal((ulong)StreamProtocol.StripeMax, tail.K);
+        Assert.Equal((ulong)(StreamProtocol.StripeMin - 1), tail.Span);
+        Assert.Equal((ulong)StreamProtocol.StripeMin, tail.K);
         Assert.Equal(0L, clock.Now);
         Assert.True(tail.Coded.Length > 0);
         // No report has been fed and no Tick has run, so the repair was scheduled by stripe closure.

@@ -39,6 +39,7 @@ public sealed class StreamChannel
     private TaskCompletionSource? _datagramSignal;
     internal double _latelyBytes;
     internal double _answerBytes;
+    private ulong _connAllowance;
 
     internal StreamChannel(StreamConnection connection, ulong id, bool isLocal, string address, bool openPending)
     {
@@ -49,6 +50,7 @@ public sealed class StreamChannel
         Accepted = isLocal;
         _openPending = openPending;
         _recvMax = connection.Options.StreamWindow;
+        GrantConnectionAllowanceLocked();
     }
 
     public ulong Id { get; }
@@ -292,12 +294,40 @@ public sealed class StreamChannel
             ulong connRoom = _connection.ConnectionPeerMaximum > _connection.ConnectionSent
                 ? _connection.ConnectionPeerMaximum - _connection.ConnectionSent
                 : 0;
-            if (peerRoom > 0 && connRoom > 0) return true;
+            if (peerRoom > 0 && connRoom > 0 && _connAllowance > 0) return true;
         }
         return _finQueued && !_finSent && _pending.Count == 0 && _sendOffset == _finOffset;
     }
 
     internal long PendingByteCount => _pending.Count;
+
+    /// <summary>True while bytes or a FIN are still waiting for flow-control credit.</summary>
+    internal bool HasUnsentBulkDataLocked()
+    {
+        return _pending.Count > 0 || (_finQueued && !_finSent);
+    }
+
+    /// <summary>Grants this stream a fresh quarter share of the remaining connection send window.</summary>
+    internal void GrantConnectionAllowanceLocked()
+    {
+        ulong remaining = _connection.ConnectionPeerMaximum > _connection.ConnectionSent
+            ? _connection.ConnectionPeerMaximum - _connection.ConnectionSent
+            : 0;
+        ulong share = remaining / 4;
+        if (remaining > 0 && share == 0) share = 1;
+        if (share > _connAllowance) _connAllowance = share;
+    }
+
+    /// <summary>Replaces a baseline-derived allowance when a peer announces its real window.</summary>
+    internal void ResetConnectionAllowanceLocked()
+    {
+        ulong remaining = _connection.ConnectionPeerMaximum > _connection.ConnectionSent
+            ? _connection.ConnectionPeerMaximum - _connection.ConnectionSent
+            : 0;
+        ulong share = remaining / 4;
+        if (remaining > 0 && share == 0) share = 1;
+        _connAllowance = share;
+    }
 
     internal bool IsBesideCandidateLocked(double busiestLatelyBytes, double worthBytes, bool reads312)
     {
@@ -387,12 +417,13 @@ public sealed class StreamChannel
             return true;
         }
 
-        return TryFillBulkPacketLocked(writer, maxPacket);
+        return TryFillBulkPacketLocked(writer, maxPacket, out _);
     }
 
     /// <summary>Appends stream data or FIN only; control frames remain queued for the priority path.</summary>
-    internal bool TryFillBulkPacketLocked(WireWriter writer, int maxPacket)
+    internal bool TryFillBulkPacketLocked(WireWriter writer, int maxPacket, out bool finSentThisWrite)
     {
+        finSentThisWrite = false;
         if (_resetSent || _resetReceived) return false;
         int before = writer.Length;
         int fixedLength = 2 + Uvarint.EncodedLength(Id) + Uvarint.EncodedLength(_sendOffset);
@@ -400,7 +431,7 @@ public sealed class StreamChannel
         ulong connRoom = _connection.ConnectionPeerMaximum > _connection.ConnectionSent
             ? _connection.ConnectionPeerMaximum - _connection.ConnectionSent
             : 0;
-        ulong credit = Math.Min(peerRoom, connRoom);
+        ulong credit = Math.Min(peerRoom, Math.Min(connRoom, _connAllowance));
         ReadOnlyMemory<byte> head = _pending.PeekContiguous();
         int maxByCredit = (int)Math.Min((ulong)head.Length, credit);
         int n = Math.Min(maxByCredit, maxPacket);
@@ -417,6 +448,7 @@ public sealed class StreamChannel
                     return false;
                 }
                 _finSent = true;
+                finSentThisWrite = true;
                 return true;
             }
             return false;
@@ -431,11 +463,12 @@ public sealed class StreamChannel
         }
         _pending.Discard(n);
         _sendOffset += (ulong)n;
+        _connAllowance -= (ulong)n;
         _connection.ConnectionSent += (ulong)n;
         _latelyBytes += n;
         _answerBytes += n;
         _connection.RecomputeBusiestLatelyLocked();
-        if (fin) _finSent = true;
+        if (fin) { _finSent = true; finSentThisWrite = true; }
         StreamConnection.Pulse(ref _writeSignal);
         return true;
     }
@@ -449,14 +482,27 @@ public sealed class StreamChannel
             return;
         }
         ulong end = frame.Offset + length;
+        ulong delta = end > _recvHigh ? end - _recvHigh : 0;
+        ulong connWindow = _connection.Options.ConnectionWindow;
+        ulong connTolerance = Math.Max(StreamProtocol.DefaultConnectionWindow, connWindow) - connWindow;
+        ulong connLimit = _connection.ConnectionRecvMaximum > ulong.MaxValue - connTolerance
+            ? ulong.MaxValue
+            : _connection.ConnectionRecvMaximum + connTolerance;
+        bool exceedsConnection = delta > 0
+            && (_connection.ConnectionReceived > connLimit || delta > connLimit - _connection.ConnectionReceived);
         if (_resetSent || _resetReceived)
         {
             // The peer counts what it sent on a reset stream against the connection window.
-            if (end > _recvHigh)
+            if (delta > 0 && !exceedsConnection)
             {
-                _connection.ConnectionReceived += end - _recvHigh;
+                _connection.ConnectionReceived += delta;
                 _recvHigh = end;
             }
+            return;
+        }
+        if (exceedsConnection)
+        {
+            InitiateResetLocked(StreamResetCodes.FlowControlViolation);
             return;
         }
         ulong window = _connection.Options.StreamWindow;
@@ -466,13 +512,14 @@ public sealed class StreamChannel
             InitiateResetLocked(StreamResetCodes.FlowControlViolation);
             return;
         }
-        if (end > _recvHigh)
+        if (delta > 0)
         {
-            _connection.ConnectionReceived += end - _recvHigh;
+            _connection.ConnectionReceived += delta;
             _recvHigh = end;
         }
         if (frame.Fin)
         {
+            _connection.NoteUrgentReportLocked();
             _finReceived = true;
             _finRecvOffset = end;
             // A zero-length FIN carries no data, so it cannot rely on the data path to wake a

@@ -18,6 +18,21 @@ public sealed class StreamConnectionOptions
     public int RetransmitMilliseconds { get; init; } = 200;
 
     /// <summary>
+    /// Proactively repair closed or quiet stripes from the measured loss rate. Disabling this
+    /// keeps report-driven repairs only. The default matches the latest stream layer.
+    /// </summary>
+    public bool TailRepairEnabled { get; init; } = true;
+
+    /// <summary>
+    /// Compatibility switch for the old timer-driven resend path. New connections rely on
+    /// FEC repairs and receiver reports instead; enabling this restores retransmission on Tick.
+    /// </summary>
+    public bool LegacyRetransmitEnabled { get; init; }
+
+    /// <summary>Testing and diagnostics hook: use two-half FEC coding from the first stripe.</summary>
+    internal bool ForceHalfRepairs { get; init; }
+
+    /// <summary>
     /// True when the peer negotiated Cap312 and reads the latest compact stream-layer forms:
     /// LAST/MEMBER tails, LREPAIR, brief member/repair forms, and WAYS trail reports.
     /// The caller derives this from the session's negotiated capabilities; it is not advertised here.

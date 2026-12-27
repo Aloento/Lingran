@@ -45,6 +45,8 @@ public static class StreamProtocol
     /// <summary>All stripes a TALLY may name when the peer reads Cap310 extensions.</summary>
     public const int MaxTallyStripesAll = 400;
     public const int StripeMax = 256;
+    /// <summary>Smallest normal stripe; closed stripes grow with the measured round-trip flight.</summary>
+    public const int StripeMin = 64;
     public const int StripeRepairsMax = 4 * StripeMax;
 
     public const ulong DefaultStreamWindow = 32UL << 20;

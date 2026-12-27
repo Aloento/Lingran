@@ -211,9 +211,13 @@ public sealed class StreamConnectionTests
     }
 
     [Fact]
-    public async Task StalledStripeFallsBackToRetransmissionOnTick()
+    public async Task LegacyStalledStripeFallsBackToRetransmissionOnTick()
     {
-        TestPair pair = CreatePair();
+        TestPair pair = CreatePair(clientOptions: c => new StreamConnectionOptions
+        {
+            NowMilliseconds = () => c.Now,
+            LegacyRetransmitEnabled = true,
+        });
         var (local, remote) = await OpenAndAcceptAsync(pair);
         bool dropping = true;
         pair.Tap.DropClientToServer = packet =>
