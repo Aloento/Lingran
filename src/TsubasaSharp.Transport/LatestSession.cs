@@ -138,6 +138,7 @@ internal sealed class LatestSession : IDisposable
     private long _reportedLate;
     private long _reportedFecRecovered;
     private bool _closed;
+    private bool _restExpired;
     private bool _disposed;
     private readonly bool _adoptedEstablished;
     private string? _faultReason;
@@ -203,6 +204,13 @@ internal sealed class LatestSession : IDisposable
     public bool IsEstablished => _adoptedEstablished || _pq.Done;
     public bool IsClosed => _closed;
     public string? FaultReason => _faultReason;
+    /// <summary>Rest lifecycle without wire signaling. Resting stops timers, sends and packet acceptance until a caller rebinds a fresh authenticated carrier.</summary>
+    public TransportRestState RestState { get; private set; } = TransportRestState.Active;
+    public bool IsResting => RestState == TransportRestState.Resting;
+    /// <summary>True once the retention deadline expired and closed the session locally.</summary>
+    public bool RestExpired => _restExpired;
+    public DateTime? RestSinceUtc { get; private set; }
+    public DateTime? RestUntilUtc { get; private set; }
     /// <summary>The authenticated path of the most recent datagram, or null when it was rejected or not opened.</summary>
     public byte? LastOpenedPath { get; private set; }
     public TransportOptions Options => _options;
@@ -267,7 +275,7 @@ internal sealed class LatestSession : IDisposable
     }
 
     /// <summary>A path is active when its carrier is enabled locally and peer reports/probes have not marked it dead.</summary>
-    public bool IsActivePath(byte path) => path < PacketLayer.MaxPaths && _paths.IsEnabled(path) && !_paths[path].Dead;
+    public bool IsActivePath(byte path) => !IsResting && path < PacketLayer.MaxPaths && _paths.IsEnabled(path) && !_paths[path].Dead;
 
     /// <summary>Snapshot of path ids in 0..15 currently usable for forced-path sends.</summary>
     public byte[] GetActivePaths()
@@ -319,7 +327,7 @@ internal sealed class LatestSession : IDisposable
         _sinkActive = true;
         try
         {
-            if (_closed) return EmptySink;
+            if (_closed || IsResting) return EmptySink;
             if (IsEstablished)
             {
                 byte[] rented = ArrayPool<byte>.Shared.Rent(wire.Length);
@@ -404,6 +412,7 @@ internal sealed class LatestSession : IDisposable
         try
         {
             if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
+            if (IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
             if (!IsEstablished) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
             if (!RawIp.TryParse(rawIp, out _, out _)) throw new ArgumentException("payload is not a valid raw IPv4/IPv6 datagram", nameof(rawIp));
             if (rawIp.Length > ushort.MaxValue) throw new ArgumentException("raw IP datagram exceeds 65535 bytes", nameof(rawIp));
@@ -487,6 +496,7 @@ internal sealed class LatestSession : IDisposable
     private void EnsureEstablishedForSend()
     {
         if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
+        if (IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
         if (!IsEstablished) throw new InvalidOperationException("session is not established (post-quantum exchange pending)");
     }
 
@@ -584,6 +594,17 @@ internal sealed class LatestSession : IDisposable
         try
         {
             if (_closed) return sink;
+            if (IsResting)
+            {
+                if (RestUntilUtc is DateTime until && now >= until)
+                {
+                    RestState = TransportRestState.Expired;
+                    _restExpired = true;
+                    _closed = true;
+                    _faultReason = "rest retention expired";
+                }
+                return sink;
+            }
             if (!IsEstablished)
             {
                 if (now - _pqStartedAt > TimeSpan.FromSeconds(8))
@@ -719,6 +740,62 @@ internal sealed class LatestSession : IDisposable
         if (_closed) return;
         _closed = true;
         _faultReason = reason;
+    }
+
+    /// <summary>Enters rest without touching keys, counters, replay windows or path measurements. No wire message is sent.</summary>
+    internal void BeginRest(DateTime now, TimeSpan retention)
+    {
+        retention = TransportRestPolicy.ValidateRetention(retention);
+        if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
+        if (!IsEstablished) throw new InvalidOperationException("session is not established");
+        if (IsResting) throw new InvalidOperationException("session is already resting");
+        // Detached carriers are never addressed by a sleeping session. The resume owner enables the fresh path.
+        for (int path = 0; path < PacketLayer.MaxPaths; path++) _paths.Disable((byte)path);
+        RestState = TransportRestState.Resting;
+        RestSinceUtc = now;
+        RestUntilUtc = now + retention;
+        _restExpired = false;
+    }
+
+    /// <summary>Returns a resting session to service after its owner bound a fresh authenticated carrier.</summary>
+    internal bool EndRest(DateTime now)
+    {
+        if (IsResting is false) return false;
+        RestState = TransportRestState.Resumed;
+        RestUntilUtc = null;
+        _lastSendAt = now;
+        _lastReceiveAt = now;
+        return true;
+    }
+
+    internal void RestoreRestState(DateTime? since, DateTime? until)
+    {
+        if (RestState != TransportRestState.Resumed) return;
+        RestState = TransportRestState.Resting;
+        RestSinceUtc = since;
+        RestUntilUtc = until;
+    }
+
+    /// <summary>Sends the first post-rest keepalive on the freshly bound path of a resumed session.</summary>
+    internal List<byte[]> SendRestartKeepalive(byte path, DateTime now)
+    {
+        var sink = new List<byte[]>();
+        _sink = sink;
+        _sinkActive = true;
+        try
+        {
+            EnsureEstablishedForSend();
+            EnsureActivePath(path);
+            Counters.Inc(ref _counters.KeepalivesSent);
+            SendPhase1Frame(FrameCodec.BuildKeepalive(), now, path);
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            _sinkActive = false;
+            SyncDeferredCounters();
+        }
     }
 
     /// <summary>Stops the session locally (no wire message).</summary>

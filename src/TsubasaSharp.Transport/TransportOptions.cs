@@ -51,6 +51,12 @@ public sealed record TransportOptions
     public bool ClientToClient { get; init; }
     /// <summary>Server: maximum concurrent sessions; 0 means no transport-level limit. At the limit new authenticated handshakes get a v2 refusal and existing sessions keep running.</summary>
     public int MaxSessions { get; init; }
+    /// <summary>Default retention for a resting session. Rest retains keys, counters, replay windows and path measurements; it is not a wire capability and never makes plain Transport advertise CapBack.</summary>
+    public TimeSpan RestRetention { get; init; } = TimeSpan.FromHours(24);
+    /// <summary>Server: when the last carrier of a carrier-only session closes, keep the session Resting until its retention deadline instead of closing it immediately.</summary>
+    public bool RestOnCarrierLoss { get; init; } = true;
+    /// <summary>Server: bound on sessions kept in Resting state; 0 means no extra bound. The oldest resting sessions are expired first.</summary>
+    public int MaxRetainedSessions { get; init; } = 64;
     /// <summary>Local policy gate for IPv6 inner packets and declarations. No wire capability or field is added; false rejects IPv6 sends, declarations and deliveries.</summary>
     public bool IPv6Enabled { get; init; } = true;
     public int MaxDeclaredPrefixesPerClient { get; init; } = 8;
@@ -80,6 +86,8 @@ public sealed record TransportOptions
         if (ConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));
         if (MaxSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxSessions));
+        TransportRestPolicy.ValidateRetention(RestRetention);
+        if (MaxRetainedSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxRetainedSessions));
         if (MaxDeclaredPrefixesPerClient < 1 || MaxDeclaredPrefixesPerClient > 8) throw new ArgumentOutOfRangeException(nameof(MaxDeclaredPrefixesPerClient));
         if (StreamDatagramEnabled && !StreamLaneEnabled)
             throw new ArgumentException("StreamDatagramEnabled requires StreamLaneEnabled (CapDatagram is only meaningful with CapStream)", nameof(StreamDatagramEnabled));

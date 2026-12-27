@@ -201,8 +201,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
     public event Action<ServerSessionInfo>? SessionOpened;
     /// <summary>Raised when a session's established state or declared inner prefixes change.</summary>
     public event Action<ServerSessionInfo>? SessionUpdated;
-    /// <summary>Raised on a background thread when a session is removed after a fault, idle timeout, keyring update or local close.</summary>
+    /// <summary>Raised on a background thread when a session is removed after a fault, idle timeout, keyring update, rest expiry or local close.</summary>
     public event Action<SessionEnded>? SessionClosed;
+    /// <summary>Raised outside the server lock on Resting, Resumed and Expired transitions (including retention-capacity expiry).</summary>
+    public event Action<ServerRestStatus>? RestStateChanged;
 
     /// <summary>The bound UDP listener endpoint, or an unspecified zero address when this is a carrier-only server.</summary>
     public IPEndPoint LocalEndPoint => _socket?.LocalEndPoint is IPEndPoint bound ? bound
@@ -211,13 +213,45 @@ public sealed class UdpTransportServer : IAsyncDisposable
     public bool UdpListenerEnabled => _socket != null;
     /// <summary>Configured MaxSessions admission limit; 0 means unbounded.</summary>
     public int MaxSessions => _options.MaxSessions;
-    /// <summary>Number of sessions currently admitted (including sessions still finishing the PQ exchange).</summary>
+    /// <summary>Number of sessions currently admitted (including resting sessions and sessions still finishing the PQ exchange).</summary>
     public int ActiveSessionCount
     {
         get
         {
             lock (_gate) return _sessions.Count;
         }
+    }
+
+    /// <summary>Number of admitted sessions currently in rest; they still count against MaxSessions.</summary>
+    public int RestingSessionCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                int count = 0;
+                foreach (SessionEntry entry in _sessions.Values) if (entry.Session.IsResting) count++;
+                return count;
+            }
+        }
+    }
+
+    /// <summary>True while a session is known, active or resting; false after expiry/removal. This is the Here predicate for a look Back handshake.</summary>
+    public bool HasSession(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && !entry.Session.IsClosed;
+    }
+
+    /// <summary>True when the session exists and is sleeping with all carriers detached.</summary>
+    public bool IsSessionResting(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.IsResting;
+    }
+
+    /// <summary>Server rest status for a live active, resting, resumed or newly expired session; null when unknown.</summary>
+    public ServerRestStatus? GetRestStatus(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? CaptureRestStatus(entry) : null;
     }
 
     public IReadOnlyList<ServerSessionInfo> Sessions
@@ -294,6 +328,112 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (entry.PathCarriers.TryGetValue(path, out CarrierLink? link)) return link.Kind;
             return entry.PathRemotes.ContainsKey(path) ? TransportCarrierKind.Udp : null;
         }
+    }
+
+    /// <summary>
+    /// Detaches every carrier and endpoint and puts an established session to rest without closing it.
+    /// Keys, session id, packet counters, replay windows, negotiated capabilities and measured path state
+    /// remain intact and no packets are sent while resting. On expiry the session closes with
+    /// "rest retention expired". This is local lifecycle only: plain Transport never advertises CapBack.
+    /// Calling it for an already resting session is idempotent and does not extend the deadline.
+    /// </summary>
+    public Task<ServerRestStatus> RetainSessionAsync(uint sessionId, TimeSpan? retention = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        TimeSpan keep = TransportRestPolicy.ValidateRetention(retention ?? _options.RestRetention);
+        ServerRestStatus status;
+        List<ServerSessionInfo>? updated = null;
+        List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
+        List<ServerRestStatus>? restChanges = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsEstablished) throw new InvalidOperationException("session " + sessionId + " is not established");
+            if (entry.Session.IsResting) status = CaptureRestStatus(entry);
+            else
+            {
+                DateTime now = DateTime.UtcNow;
+                status = BeginRestLocked(entry, now, keep, ref ended, ref retiredLinks, ref restChanges);
+            }
+        }
+        RaiseRestStateChanges(restChanges);
+        RaiseEvents(null, updated, null, ended);
+        RetireCarriers(retiredLinks);
+        return Task.FromResult(status);
+    }
+
+    /// <summary>Resumes a resting session by binding an open carrier from a fresh authenticated look flow to one path.</summary>
+    public Task<ServerSessionInfo> ResumeCarrierAsync(uint sessionId, byte path, ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+        => ResumeCarrierAsync(sessionId, path, carrier, KindOf(carrier), cancellationToken);
+
+    /// <summary>
+    /// Rebinds a resting session to a fresh carrier with an explicit wire kind. No handshake, PQ exchange,
+    /// admission, prefix declaration or capability renegotiation occurs: the existing session is reused,
+    /// its old endpoints/carriers stay detached, only the chosen path becomes active, and the first packet
+    /// is a post-rest keepalive encrypted with the preserved phase-one keys and counters. Replay protection
+    /// from before rest stays in force. The carrier becomes owned by the server.
+    /// </summary>
+    public Task<ServerSessionInfo> ResumeCarrierAsync(uint sessionId, byte path, ITransportDatagramCarrier carrier, TransportCarrierKind kind, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(carrier);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (path >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        ServerSessionInfo info;
+        ServerRestStatus status;
+        Action<ServerRestStatus>? restHandler = RestStateChanged;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsResting) throw new InvalidOperationException("session " + sessionId + " is not resting");
+            DateTime now = DateTime.UtcNow;
+            if (entry.Session.RestUntilUtc is DateTime until && now >= until)
+                throw new InvalidOperationException("session " + sessionId + " rest retention has expired");
+            if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
+            foreach (CarrierLink existing in _carriers)
+                if (ReferenceEquals(existing.Carrier, carrier)) throw new InvalidOperationException("carrier is already accepted by this server");
+            DateTime? since = entry.Session.RestSinceUtc, previousUntil = entry.Session.RestUntilUtc;
+            if (!entry.Session.EndRest(now)) throw new InvalidOperationException("session " + sessionId + " is not resting");
+            var link = new CarrierLink(this, carrier, kind);
+            _carriers.Add(link);
+            try
+            {
+                link.Attach();
+                if (!carrier.IsOpen || link.Closed) throw new InvalidOperationException("carrier closed while resuming the session");
+                if (!BindCarrierPathLocked(entry, link, path)) throw new InvalidOperationException("carrier could not be bound to path " + path);
+                entry.Session.EnablePath(path);
+                if (carrier is ITransportCarrierInfo carrierInfo && carrierInfo.RemoteEndPoint is IPEndPoint remote)
+                    entry.RemoteEndPoint = remote;
+                SendToLocked(entry.Session.SendRestartKeepalive(path, now), entry);
+                status = CaptureRestStatus(entry);
+                info = CaptureInfo(entry);
+            }
+            catch
+            {
+                if (entry.PathCarriers.TryGetValue(path, out CarrierLink? current) && ReferenceEquals(current, link))
+                {
+                    entry.PathCarriers.Remove(path);
+                    entry.FakeTcpPaths.Remove(path);
+                }
+                if (!link.Closed)
+                {
+                    link.Closed = true;
+                    link.Complete();
+                }
+                _carriers.Remove(link);
+                ApplyApartLocked(entry);
+                entry.Session.DisablePath(path);
+                entry.Session.RestoreRestState(since, previousUntil);
+                throw;
+            }
+        }
+        if (restHandler != null)
+        {
+            try { restHandler(status); } catch { }
+        }
+        return Task.FromResult(info);
     }
 
     /// <summary>Enables a known path (carrier or UDP endpoint) of one live session for sending/probing.</summary>
@@ -633,6 +773,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
         List<CarrierLink>? retiredLinks = null;
+        List<ServerRestStatus>? restChanges = null;
         lock (_gate)
         {
             if (_disposed) return;
@@ -641,12 +782,18 @@ public sealed class UdpTransportServer : IAsyncDisposable
             {
                 if (!_sessions.ContainsKey(entry.SessionId)) continue;
                 SendToLocked(entry.Session.Tick(now), entry);
+                if (entry.Session.RestState == TransportRestState.Expired)
+                {
+                    restChanges ??= new List<ServerRestStatus>();
+                    restChanges.Add(CaptureRestStatus(entry));
+                }
                 DrainReadyLocked(entry, now, ref deliveries);
                 DrainLanesLocked(entry, ref payloads, ref streams);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
         }
+        RaiseRestStateChanges(restChanges);
         RaiseEvents(null, updated, deliveries, ended);
         Raise(PayloadReceived, payloads);
         Raise(StreamPacketReceived, streams);
@@ -924,6 +1071,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
         List<CarrierLink>? retiredLinks = null;
+        List<ServerRestStatus>? restChanges = null;
         lock (_gate)
         {
             if (_disposed || link.Closed) return;
@@ -939,7 +1087,12 @@ public sealed class UdpTransportServer : IAsyncDisposable
                     entry.Session.DisablePath(path);
                     ApplyApartLocked(entry);
                     if (entry.PathCarriers.Count == 0 && entry.PathRemotes.Count == 0)
-                        entry.Session.Close("all session carriers closed" + (error != null ? ": " + error.Message : string.Empty));
+                    {
+                        if (_options.RestOnCarrierLoss && entry.Session.IsEstablished && !entry.Session.IsResting)
+                            BeginRestLocked(entry, DateTime.UtcNow, _options.RestRetention, ref ended, ref retiredLinks, ref restChanges);
+                        else
+                            entry.Session.Close("all session carriers closed" + (error != null ? ": " + error.Message : string.Empty));
+                    }
                 }
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
@@ -947,9 +1100,62 @@ public sealed class UdpTransportServer : IAsyncDisposable
             retiredLinks ??= new List<CarrierLink>();
             retiredLinks.Add(link);
         }
+        RaiseRestStateChanges(restChanges);
         RaiseEvents(null, updated, null, ended);
         RetireCarriers(retiredLinks);
     }
+
+    private static ServerRestStatus CaptureRestStatus(SessionEntry entry)
+        => new(entry.SessionId, entry.Credential.Name, entry.Session.RestState, entry.Session.RestSinceUtc, entry.Session.RestUntilUtc);
+
+    /// <summary>
+    /// Puts an established entry to rest, detaches every carrier and endpoint and enforces
+    /// MaxRetainedSessions by expiring the oldest other resting sessions. Must run under _gate.
+    /// </summary>
+    private ServerRestStatus BeginRestLocked(SessionEntry entry, DateTime now, TimeSpan retention,
+        ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks, ref List<ServerRestStatus>? restChanges)
+    {
+        entry.Session.BeginRest(now, retention);
+        var detached = new List<CarrierLink>();
+        foreach (CarrierLink link in entry.PathCarriers.Values.Distinct())
+        {
+            if (link.Closed) continue;
+            link.Closed = true;
+            link.Complete();
+            _carriers.Remove(link);
+            detached.Add(link);
+        }
+        entry.PathCarriers.Clear();
+        entry.FakeTcpPaths.Clear();
+        entry.PathRemotes.Clear();
+        AddRetiredLinks(detached.ToArray(), ref retiredLinks);
+        ServerRestStatus resting = CaptureRestStatus(entry);
+        restChanges ??= new List<ServerRestStatus>();
+        restChanges.Add(resting);
+        int max = _options.MaxRetainedSessions;
+        while (max > 0)
+        {
+            int count = 0;
+            SessionEntry? oldest = null;
+            foreach (SessionEntry other in _sessions.Values)
+            {
+                if (!other.Session.IsResting) continue;
+                count++;
+                if (ReferenceEquals(other, entry)) continue;
+                if (oldest == null || other.Session.RestSinceUtc.GetValueOrDefault(DateTime.MinValue) < oldest.Session.RestSinceUtc.GetValueOrDefault(DateTime.MinValue))
+                    oldest = other;
+            }
+            if (count <= max || oldest == null) break;
+            var expired = new ServerRestStatus(oldest.SessionId, oldest.Credential.Name, TransportRestState.Expired,
+                oldest.Session.RestSinceUtc, oldest.Session.RestUntilUtc);
+            restChanges.Add(expired);
+            oldest.Session.Close("rest retention capacity exceeded");
+            AddRetiredLinks(RemoveIfClosedLocked(oldest, ref ended), ref retiredLinks);
+        }
+        return resting;
+    }
+
+    private void RaiseRestStateChanges(List<ServerRestStatus>? changes) => Raise(RestStateChanged, changes);
 
     private static ServerSessionInfo CaptureInfo(SessionEntry entry)
     {

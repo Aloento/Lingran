@@ -30,10 +30,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
         // Subscribe only after the session and carrier map are ready: a carrier may already hold
         // datagrams produced by an external handshake and pump them as soon as it gets a subscriber.
-        public void Attach(Action<byte, ReadOnlyMemory<byte>> received, Action<byte, Exception?> closed)
+        public void Attach(Action<ClientCarrierPath, ReadOnlyMemory<byte>> received, Action<ClientCarrierPath, Exception?> closed)
         {
-            Carrier.DatagramReceived += datagram => received(PathId, datagram);
-            Carrier.Closed += error => closed(PathId, error);
+            Carrier.DatagramReceived += datagram => received(this, datagram);
+            Carrier.Closed += error => closed(this, error);
         }
 
         public bool Enqueue(byte[] wire) => _outbound.Writer.TryWrite(wire);
@@ -78,6 +78,9 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private bool _autoProbeWanted;
     private ulong _autoDeliveredBytes;
     private ulong _autoStreamBytes;
+    private TransportRestState _restState = TransportRestState.Active;
+    private DateTime? _restSinceUtc;
+    private DateTime? _restUntilUtc;
     private const long SkewSeconds = 120;
 
     public UdpTransportClient(IPEndPoint serverEndpoint, TransportOptions options)
@@ -170,6 +173,23 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public event Action<TransportStreamPacket>? StreamPacketReceived;
     /// <summary>Raised when a path carrier closes (null is a graceful local close); remaining paths keep the session.</summary>
     public event Action<byte, Exception?>? PathClosed;
+    /// <summary>Raised on Resting, Resumed and Expired transitions of the latest session (never a new session).</summary>
+    public event Action<TransportRestStatus>? RestStateChanged;
+
+    /// <summary>Current rest lifecycle; SessionId is zero before StartAsync and keys/counters stay unchanged across Resting/Resumed.</summary>
+    public TransportRestStatus RestStatus
+    {
+        get
+        {
+            lock (_gate) return new TransportRestStatus(_session?.SessionId ?? 0, _restState, _restSinceUtc, _restUntilUtc);
+        }
+    }
+
+    /// <summary>True between a successful SuspendAsync and ResumeCarrierAsync (or retention expiry).</summary>
+    public bool IsResting
+    {
+        get { lock (_gate) return _restState == TransportRestState.Resting; }
+    }
 
     /// <summary>
     /// Completes when this transport session ends. It faults with the session failure, or completes
@@ -188,7 +208,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
 
     public bool IsEstablished
     {
-        get { lock (_gate) return _session is { IsEstablished: true, IsClosed: false } && _failure == null; }
+        get { lock (_gate) return _session is { IsEstablished: true, IsClosed: false, IsResting: false } && _failure == null; }
     }
 
     /// <summary>Latest capabilities agreed with the server for the live session (0 before the handshake response).</summary>
@@ -444,6 +464,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
             if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendRawIp(rawIp.ToArray(), DateTime.UtcNow);
             _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)rawIp.Length);
@@ -465,6 +486,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
             if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendPayload(payload.ToArray(), path, DateTime.UtcNow);
             _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)payload.Length);
@@ -487,6 +509,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
             if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
             List<byte[]> wires = _session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
             _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)streamPacket.Length);
@@ -573,6 +596,118 @@ public sealed class UdpTransportClient : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Puts an established session to rest once its owner has no open streams or datagram flows.
+    /// The transition preserves the session id, phase-one keys, packet counters, replay windows
+    /// and path measurements, completes every current carrier without a client failure, and stops
+    /// all timers, probes and sends. Call <see cref="ResumeCarrierAsync(byte, ITransportDatagramCarrier, TransportCarrierKind, CancellationToken)"/> after a fresh authenticated look Back handshake.
+    /// </summary>
+    public async Task<TransportRestStatus> SuspendAsync(TimeSpan? retention = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        TimeSpan keep = TransportRestPolicy.ValidateRetention(retention ?? _options.RestRetention);
+        TransportRestStatus status;
+        List<ClientCarrierPath> paths;
+        Action<TransportRestStatus>? handler = RestStateChanged;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null || !_session.IsEstablished || _session.IsClosed)
+                throw new InvalidOperationException("client session is not established");
+            if (_session.IsResting) throw new InvalidOperationException("session is already resting");
+            DateTime now = DateTime.UtcNow;
+            _session.BeginRest(now, keep);
+            _restState = TransportRestState.Resting;
+            _restSinceUtc = now;
+            _restUntilUtc = now + keep;
+            paths = new List<ClientCarrierPath>(_carrierPaths.Values);
+            _carrierPaths.Clear();
+            _carrierKinds.Clear();
+            _primaryPath = null;
+            _autoProbeWanted = false;
+            foreach (ClientCarrierPath path in paths)
+            {
+                path.Complete();
+                while (path.Reader.TryRead(out _)) { }
+            }
+            status = new TransportRestStatus(_session.SessionId, TransportRestState.Resting, _restSinceUtc, _restUntilUtc);
+        }
+        RaiseRestState(handler, status);
+        // Do not hold _gate while disposing a carrier: its Closed event can arrive concurrently.
+        foreach (ClientCarrierPath path in paths)
+        {
+            try { await path.SendTask.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch { }
+            try { await path.Carrier.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
+        return status;
+    }
+
+    /// <summary>Binds an already look-shaped carrier to this resting client session, reusing its existing phase-one session.</summary>
+    public Task<TransportRestStatus> ResumeCarrierAsync(byte path, ITransportDatagramCarrier carrier, CancellationToken cancellationToken = default)
+        => ResumeCarrierAsync(path, carrier, KindOf(carrier), cancellationToken);
+
+    /// <summary>
+    /// Rebinds a fresh, already-authenticated and shaped carrier at path 0..15 to a resting latest
+    /// session. No new session is adopted and negotiated capabilities, keys, counters, replay
+    /// windows and path measurements are unchanged. The first resumed wire is a keepalive on the chosen path.
+    /// </summary>
+    public Task<TransportRestStatus> ResumeCarrierAsync(byte path, ITransportDatagramCarrier carrier, TransportCarrierKind kind, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(carrier);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (path >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
+        TransportRestStatus status;
+        Action<TransportRestStatus>? handler = RestStateChanged;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null || !_session.IsEstablished || _session.IsClosed)
+                throw new InvalidOperationException("client session is not established");
+            if (!_session.IsResting) throw new InvalidOperationException("session is not resting; use AttachCarrierAsync for an active session");
+            if (!carrier.IsOpen) throw new InvalidOperationException("carrier is not open");
+            foreach (ClientCarrierPath existing in _carrierPaths.Values)
+                if (ReferenceEquals(existing.Carrier, carrier)) throw new InvalidOperationException("carrier is already attached to this client");
+            DateTime? since = _restSinceUtc, until = _restUntilUtc;
+            DateTime now = DateTime.UtcNow;
+            if (!_session.EndRest(now)) throw new InvalidOperationException("session is not resting");
+            _restState = TransportRestState.Resumed;
+            _restUntilUtc = null;
+            var entry = new ClientCarrierPath(path, carrier, RunCarrierSendLoopAsync);
+            _carrierPaths.Add(path, entry);
+            _carrierKinds[path] = kind;
+            try
+            {
+                entry.Attach(OnCarrierDatagram, OnCarrierClosed);
+                if (carrier is UdpSocketDatagramCarrier udp) udp.Start();
+                _session.EnablePath(path);
+                List<byte[]> wake = _session.SendRestartKeepalive(path, now);
+                DispatchWiresLocked(wake);
+            }
+            catch
+            {
+                _carrierPaths.Remove(path);
+                _carrierKinds.Remove(path);
+                entry.Complete();
+                _session.DisablePath(path);
+                _session.RestoreRestState(since, until);
+                _restState = TransportRestState.Resting;
+                _restUntilUtc = until;
+                throw;
+            }
+            status = new TransportRestStatus(_session.SessionId, TransportRestState.Resumed, since, null);
+        }
+        RaiseRestState(handler, status);
+        return Task.FromResult(status);
+    }
+
+    private static void RaiseRestState(Action<TransportRestStatus>? handler, TransportRestStatus status)
+    {
+        if (handler == null) return;
+        try { handler(status); } catch { }
+    }
+
     private static TransportCarrierKind KindOf(ITransportDatagramCarrier carrier)
         => carrier is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
 
@@ -580,6 +715,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     {
         if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
         if (_session == null || !_session.IsEstablished || _session.IsClosed) throw new InvalidOperationException("client session is not established");
+        if (_session.IsResting) throw new InvalidOperationException("session is resting; use ResumeCarrierAsync instead of attaching to a resting session");
     }
 
     private void AttachCarrierLocked(byte path, ITransportDatagramCarrier carrier, TransportCarrierKind kind)
@@ -603,8 +739,9 @@ public sealed class UdpTransportClient : IAsyncDisposable
         _session!.EnablePath(path);
     }
 
-    private void OnCarrierDatagram(byte expectedPath, ReadOnlyMemory<byte> wire)
+    private void OnCarrierDatagram(ClientCarrierPath source, ReadOnlyMemory<byte> wire)
     {
+        byte expectedPath = source.PathId;
         byte[] datagram = wire.ToArray();
         List<RawIpDatagram>? ready = null;
         List<TransportPayload>? payloads = null;
@@ -613,7 +750,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         lock (_gate)
         {
             if (_disposed || _failure != null) return;
-            if (!_carrierPaths.TryGetValue(expectedPath, out ClientCarrierPath? source)) return;
+            if (!_carrierPaths.TryGetValue(expectedPath, out ClientCarrierPath? current) || !ReferenceEquals(current, source)) return;
             DateTime now = DateTime.UtcNow;
             if (_session == null)
             {
@@ -643,19 +780,21 @@ public sealed class UdpTransportClient : IAsyncDisposable
         RaiseStreams(streams);
     }
 
-    private void OnCarrierClosed(byte path, Exception? error)
+    private void OnCarrierClosed(ClientCarrierPath entry, Exception? error)
     {
         Action<byte, Exception?>? handler = PathClosed;
+        byte path = entry.PathId;
         lock (_gate)
         {
             if (_disposed) return;
-            if (!_carrierPaths.Remove(path, out ClientCarrierPath? entry)) return;
+            if (!_carrierPaths.TryGetValue(path, out ClientCarrierPath? current) || !ReferenceEquals(current, entry)) return;
+            _carrierPaths.Remove(path);
             _carrierKinds.Remove(path);
             entry.Complete();
             _session?.DisablePath(path);
             if (_session == null && path == 0 && _failure == null)
                 FailLocked("primary carrier closed before handshake" + (error != null ? ": " + error.Message : string.Empty), error);
-            else if (_carrierPaths.Count == 0 && _session != null && _failure == null && !_session.IsClosed)
+            else if (_carrierPaths.Count == 0 && _session != null && _failure == null && !_session.IsClosed && !_session.IsResting)
                 FailLocked("all session carriers closed" + (error != null ? ": " + error.Message : string.Empty), error);
         }
         if (handler != null)
@@ -679,7 +818,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
                     catch (OperationCanceledException) when (_cts.IsCancellationRequested) { return; }
                     catch (Exception ex)
                     {
-                        OnCarrierClosed(path.PathId, ex);
+                        OnCarrierClosed(path, ex);
                         return;
                     }
                 }
@@ -689,7 +828,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         catch (ChannelClosedException) { }
         catch (Exception ex)
         {
-            OnCarrierClosed(path.PathId, ex);
+            OnCarrierClosed(path, ex);
         }
     }
 
@@ -771,6 +910,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<TransportPayload>? payloads = null;
         List<TransportStreamPacket>? streams = null;
         bool becameEstablished = false;
+        TransportRestStatus? expiredRest = null;
+        Action<TransportRestStatus>? restHandler = null;
         lock (_gate)
         {
             if (_disposed || _failure != null) return;
@@ -787,8 +928,16 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 return;
             }
             LatestSession session = _session;
-            if (_autoWire != null) UpdateAutoWireLocked(session, now);
-            DispatchWiresLocked(session.Tick(now));
+            if (_autoWire != null && !session.IsResting) UpdateAutoWireLocked(session, now);
+            List<byte[]> ticked = session.Tick(now);
+            if (session.RestState == TransportRestState.Expired && _restState != TransportRestState.Expired)
+            {
+                _restState = TransportRestState.Expired;
+                _restUntilUtc = session.RestUntilUtc;
+                expiredRest = new TransportRestStatus(session.SessionId, _restState, _restSinceUtc, _restUntilUtc);
+                restHandler = RestStateChanged;
+            }
+            DispatchWiresLocked(ticked);
             CheckSessionFaultLocked(session);
             if (session.ReadyCount > 0) ready = session.TakeReady();
             if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
@@ -801,6 +950,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             }
         }
         if (becameEstablished) _established.TrySetResult();
+        if (expiredRest != null) RaiseRestState(restHandler, expiredRest);
         RaiseReady(ready);
         RaisePayloads(payloads);
         RaiseStreams(streams);
