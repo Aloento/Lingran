@@ -92,6 +92,13 @@ public sealed class DnsRecord
         return new DnsRecord(owner, DnsRecordType.CNAME, DnsClass.IN, ttl, DnsWireCodec.EncodeName(target));
     }
 
+    public static DnsRecord CreatePtr(DnsName owner, DnsName target, uint ttl)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(target);
+        return new DnsRecord(owner, DnsRecordType.PTR, DnsClass.IN, ttl, DnsWireCodec.EncodeName(target));
+    }
+
     public DnsRecord WithTtl(uint ttl) => new(Name, Type, Class, ttl, _rdata);
 
     public DnsRecord WithRData(ReadOnlySpan<byte> rdata) => new(Name, Type, Class, Ttl, rdata);

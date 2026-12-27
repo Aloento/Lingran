@@ -20,7 +20,15 @@ public static class DnsResponses
         response.Questions.AddRange(query.Questions);
         if (query.Edns is { } edns)
         {
-            response.Edns = new DnsEdns(edns.UdpPayloadSize, edns.DnssecOk, flags: 0, version: 0);
+            DnsEdns responseEdns = new(edns.UdpPayloadSize, edns.DnssecOk, flags: 0, version: 0);
+            if ((int)rcode > 15)
+            {
+                responseEdns = new DnsEdns(edns.UdpPayloadSize, edns.DnssecOk, flags: 0, version: 0)
+                {
+                    ExtendedRcode = (byte)((int)rcode >> 4),
+                };
+            }
+            response.Edns = responseEdns;
         }
 
         return response;

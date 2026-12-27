@@ -29,7 +29,9 @@ public sealed class DnsResponseCacheOptions
 /// </summary>
 public sealed class DnsResponseCache
 {
-    private readonly record struct CacheKey(string Name, ushort Type, ushort Class, bool DnssecOk);
+    // A pool owns its cache, so pool/policy identity is implicit. DO, EDNS presence, payload size
+    // and EDNS flags are part of the key because they can change the view returned by an upstream.
+    private readonly record struct CacheKey(string Name, ushort Type, ushort Class, bool HasEdns, ushort UdpPayloadSize, bool DnssecOk, ushort EdnsFlags);
 
     private sealed class CacheNode
     {
@@ -284,7 +286,22 @@ public sealed class DnsResponseCache
 
         DnsQuestion question = query.Questions[0];
         string name = question.Name.ToCanonicalString().ToLowerInvariant();
-        key = new CacheKey(name, (ushort)question.Type, (ushort)question.Class, query.Edns?.DnssecOk == true);
+        // EDNS options (for example client subnet or cookies) can make answers client-specific;
+        // such queries bypass the shared cache instead of mixing views.
+        if (query.Edns is { Options.Count: > 0 })
+        {
+            return false;
+        }
+
+        DnsEdns? edns = query.Edns;
+        key = new CacheKey(
+            name,
+            (ushort)question.Type,
+            (ushort)question.Class,
+            edns is not null,
+            edns?.UdpPayloadSize ?? 0,
+            edns?.DnssecOk == true,
+            edns?.Flags ?? 0);
         return true;
     }
 }
