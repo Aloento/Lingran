@@ -1,4 +1,5 @@
 using System.Numerics;
+// privacy-scan: allow-file ip.public ip.private ip.linklocal ip.cgnat reason="Synthetic classifier and routing-plan fixture addresses only; no routing, probing or deployed endpoints"
 using TsubasaSharp.V1.SplitTun.Addressing;
 
 namespace TsubasaSharp.V1.SplitTun.Tests;
