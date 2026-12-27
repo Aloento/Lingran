@@ -44,7 +44,7 @@
 | `clientNetworks` | 客户端可声明的源地址总范围，默认 `10.111.222.0/24` 与 `fd74:7375:6261::/64`；命名对端的允许前缀必须在其内。 |
 | `localAddresses` | 网关应答 ICMP echo 的本地地址，默认 `10.111.222.2` 与 `fd74:7375:6261::2`；非默认 TUN 身份需与这里匹配。 |
 | `dnsUpstream` | 1–8 个单播解析器，默认 `1.1.1.1`、`9.9.9.9`；网关终止本地 DNS 请求时向上游解析。 |
-| `maxPacketBytes` | 网关允许的原始 IP 包最大值（协议上限 64 KiB，最小按 L3 协议约束）。 |
+| `maxPacketBytes` | 网关允许的原始 IP 包最大值（协议上限 64 KiB，最小按 Layer 3 协议约束）。 |
 | `maxSessions` | 最大会话数，默认 64；`0` 表示不限。 |
 | `maxDeclaredPrefixesPerClient` | 每个客户端可声明的源前缀数量，1–8，默认 8。 |
 | `enableIpv6` | 默认 `true`；为 `false` 时网关拒绝 IPv6 目的地/前缀。 |

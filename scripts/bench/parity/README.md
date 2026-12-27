@@ -22,7 +22,7 @@ existing CI or release workflows, and it never copies upstream source into this 
   network namespaces under `tc netem`. `upstream-tun` runs the pinned upstream
   `tsubasa-tun -mode server/client` with explicit non-default flags. `our-tun` runs the
   **current production CLI**: `serve --config <v3 JSON>` (latest transport server + latest
-  L3 gateway/NAT in userspace) paired with `tun --profile <client-profile JSON>` (latest
+  Layer 3 gateway/NAT in userspace) paired with `tun --profile <client-profile JSON>` (latest
   `RawIpTunnelHost` + raw IPv4 packets over the latest transport client). Both are
   declared for `udp`, `fake-tcp` and `auto` carriers. A generated config/profile pair is
   created for every profile × carrier; `serve` takes its carrier from the server JSON and
@@ -159,7 +159,7 @@ not a valid like-for-like baseline for new results**:
 * Its `upstream-tun` argv omitted the explicit `server_common`/`client_common` flags, so
   upstream's default window shaping, calibration, PMTU, paths, CC/obfs/look settings were
   still enabled contrary to the README of that revision. Its `our-tun` processes ran the
-  full userspace L3 gateway/NAT, while process-tree CPU missed upstream's kernel TUN/NAT
+  full userspace Layer 3 gateway/NAT, while process-tree CPU missed upstream's kernel TUN/NAT
   work. It had no whole-host CPU numbers.
 * Its `fec` rows were **FEC-on adaptive-equivalent** rows on both sides. Our side always
   used its adaptive controller (repairs opened at 1); upstream used `-fec-min 0` adaptive
@@ -353,7 +353,7 @@ An adapter is a JSON document (`tsubasa-parity-adapter/1`) describing `mode`
 per-transport argv fragments, readiness regexes, optional env, optional files to
 materialize per case, declared `carriers`/`settings`, `apps` (workloads it can run;
 default `["udp-echo"]`) and optional `needs_server_echo_alias` (userspace servers: the
-`our-tun` L3 gateway or the `our-socks5` relay). Unknown
+`our-tun` Layer 3 gateway or the `our-socks5` relay). Unknown
 adapters can be loaded with `--adapter-file FILE` (one object or
 `{"adapters": [...]}`); a loaded file overrides or adds by `id`. Run `adapters` to
 validate and list:
@@ -370,7 +370,7 @@ Built-ins (`builtin_adapters()`):
 |---|---|---|---|---|---|
 | `upstream-direct` | direct | udp, fake-tcp, auto | base, adaptive | udp-echo | pinned `tsubasa-server`/`tsubasa-client`; loopback reference only (current CLI has no direct mode) |
 | `upstream-tun` | tun | udp, fake-tcp, auto | base, adaptive | udp-echo | `tsubasa-tun -mode server/client` in fresh netns; TUN `pbtuns`/`pbtunc`, 10.252.0.1/2, MTU 1380 |
-| `our-tun` | tun | udp, fake-tcp, auto | base, adaptive | udp-echo | current CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN via `RawIpTunnelHost` over Udp/FakeTcp/auto carrier; Linux, root, `/dev/net/tun`, raw-socket privileges for fake-TCP |
+| `our-tun` | tun | udp, fake-tcp, auto | base, adaptive | udp-echo | current CLI: `serve --config` latest Layer 3 gateway + `tun --profile` raw-IP TUN via `RawIpTunnelHost` over Udp/FakeTcp/auto carrier; Linux, root, `/dev/net/tun`, raw-socket privileges for fake-TCP |
 | `upstream-yamabiko` | proxy | udp | adaptive | socks5-tcp | yamabiko f1d997d SOCKS5/HTTP proxy + pinned `tsubasa-tun -streams`; `[streams] tcp=true udp=false` |
 | `upstream-yamabiko-udp` | proxy | udp | adaptive | socks5-udp | same, with `[streams] udp=true`: SOCKS5 UDP ASSOCIATE datagrams on streams |
 | `our-socks5` | proxy | udp, fake-tcp, auto | adaptive label only | socks5-tcp, socks5-udp | current CLI `relay --carrier udp|fake-tcp|auto` + `socks5 --protocol socks5 --carrier ...`; plain auto can add measured fake-TCP fallback; stream path ignores FEC/HARQ/reorder; root/netns, no `/dev/net/tun`, raw-socket/RST privilege for fake/auto |
@@ -479,7 +479,7 @@ Two harness-only network adaptations make this path measurable and are gated by
 adapter flags (never production defaults):
 
 * `needs_server_echo_alias: true` - before workloads start the harness adds
-  `10.252.0.1/32 dev lo` in the **server** netns. The L3 gateway and the `our-socks5`
+  `10.252.0.1/32 dev lo` in the **server** netns. The Layer 3 gateway and the `our-socks5`
   relay are userspace (no kernel TUN on the server) and forward/dial the echo target
   10.252.0.1; that address must be local in the server namespace. Not applied for
   upstream-tun or yamabiko.
@@ -669,7 +669,7 @@ From `workload.py`'s report (unique received echoes/sent during measurement):
   measurement wall seconds * 100` (100 = one full core; >100 is possible).
   `cpu_us_per_mib_delivered = tunnel CPU seconds * 1e6 / MiB echoed` - lower is
   better for the same delivered work. **Scope differs by implementation:** for
-  `our-tun` this includes the userspace L3 gateway, UDP NAT and return path in `serve`,
+  `our-tun` this includes the userspace Layer 3 gateway, UDP NAT and return path in `serve`,
   plus the TUN client and .NET runtime; for `upstream-tun` the process tree captures
   neither kernel TUN forwarding/NAT nor veth/softirq work. It is therefore not a total
   CPU-cost comparison across implementations by itself (the same caveat is recorded in

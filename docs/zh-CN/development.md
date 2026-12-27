@@ -66,7 +66,7 @@ python scripts/ci/test-affected.py
 
 ## v0.5.0 预览边界
 
-latest-only 重写是有意的：以前的 TSMS/1、TSLV/1 格式、CapTsm/私有能力位、可靠 fake-TCP、旧普通 TUN 流水线、gVisor、规则集/fake-IP 以及私有 L3 中继数据报扩展都不在受支持范围。不要在文档中加入依赖已移除参数（`client`、`server`、`--rules`、`--dns`、`--l3-vpn`、`--hop-limit`、`--fec fixed`、旧 TUN `--dns-*`）或已移除服务端字段（`preset`、`postQuantum`、流调优字段）的内容；命令语法以 `src/TsubasaSharp.Cli/CommandLine.cs` 与当前帮助为准，而不是旧发布说明。
+latest-only 重写是有意的：以前的 TSMS/1、TSLV/1 格式、CapTsm/私有能力位、可靠 fake-TCP、旧普通 TUN 流水线、gVisor、规则集/fake-IP 以及私有 Layer 3 中继数据报扩展都不在受支持范围。不要在文档中加入依赖已移除参数（`client`、`server`、`--rules`、`--dns`、`--l3-vpn`、`--hop-limit`、`--fec fixed`、旧 TUN `--dns-*`）或已移除服务端字段（`preset`、`postQuantum`、流调优字段）的内容；命令语法以 `src/TsubasaSharp.Cli/CommandLine.cs` 与当前帮助为准，而不是旧发布说明。
 
 **v1.0.0 实测性能门槛尚未通过。** 残留 fake-TCP/自动模式 CPU 约为 1.3 倍，自动投递 94 对 96，干净基线的吞吐与尾延迟测量仍未达标。功能测试全绿不是性能达标。Look、混淆、fake-TCP、多路径、CapHops/CapCarry 链、CC/pacing 与自动切换仍是实验性/预览功能；移动端未在实体硬件验证，iOS ad-hoc 构建在未签名授权时不能启用扩展。测试通过也不代表获得隐私、匿名或抗审查保证。
 

@@ -678,7 +678,7 @@ def run_one_case(
         if netem:
             env = linux_env.LinuxNetns()
             env.setup()
-            # A userspace L3 gateway (our-tun) has no kernel TUN on the server
+            # A userspace Layer 3 gateway (our-tun) has no kernel TUN on the server
             # side, so make the shared inner echo target local to the server
             # namespace without changing the topology other adapters use.
             if adapter.needs_server_echo_alias:

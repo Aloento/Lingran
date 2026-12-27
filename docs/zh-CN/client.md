@@ -22,7 +22,7 @@ Tsubasa-Sharp 提供桌面应用、Android、iOS 与命令行四种客户端形�
 
 **TUN（Layer 3 VPN）**
 
-- Windows、Linux 与 macOS 受支持桌面的新安装默认方式。它创建系统 TUN 适配器，把完整的 IPv4/IPv6 TCP、UDP、ICMP 原始数据包通过最新 raw-IP Transport 送往服务端 L3 网关；没有内置用户态 TCP 栈，不是本地代理。
+- Windows、Linux 与 macOS 受支持桌面的新安装默认方式。它创建系统 TUN 适配器，把完整的 IPv4/IPv6 TCP、UDP、ICMP 原始数据包通过最新 raw-IP Transport 送往服务端 Layer 3 网关；没有内置用户态 TCP 栈，不是本地代理。
 - 需要管理员权限（Windows/macOS）或 root（Linux）。Windows 使用 Wintun 库，Linux 需要 `iproute2` 和 `resolvectl`/`resolvconf`，macOS 使用 utun。
 - IPv6 默认在安装地址/路由/DNS 后探测网关的本地 ICMPv6 echo；只有探测成功才启用。失败时回滚 IPv6 并安装本地拦截路由，IPv4 继续工作，状态为 `ipv6=false`/`ipv6Status=blocked`。
 - 高级选项只有**接口名**、**MTU**（1380 默认；界面范围 1280–1380）、**UDP 路径数**（1–16，默认 1）与 **Windows `wintun.dll` 路径**，保存后在下次 TUN 启动时生效。捕获方式设置保存到 `capture.json`；载体会读取当前档案的 `carrier`，`auto` 在支持 raw fake-TCP 的平台可测量式回退，否则使用 UDP。
@@ -45,7 +45,7 @@ Tsubasa-Sharp 提供桌面应用、Android、iOS 与命令行四种客户端形�
 
 ## TUN 的运行方式与权限
 
-`tun` 是前台命令：打开系统 TUN 设备、配置 IPv4 与 IPv6 地址、路由和 DNS，再通过最新 raw-IP Transport 原样收发 TCP/UDP/ICMP 包；按 Ctrl+C 或退出时恢复接口/路由/DNS，并保留恢复日志（journal）以便下次启动时处理未完成的清理。适用场景：让操作系统上的任意应用（包括 ICMP）经服务端 L3 网关访问 `allowedNetworks`。
+`tun` 是前台命令：打开系统 TUN 设备、配置 IPv4 与 IPv6 地址、路由和 DNS，再通过最新 raw-IP Transport 原样收发 TCP/UDP/ICMP 包；按 Ctrl+C 或退出时恢复接口/路由/DNS，并保留恢复日志（journal）以便下次启动时处理未完成的清理。适用场景：让操作系统上的任意应用（包括 ICMP）经服务端 Layer 3 网关访问 `allowedNetworks`。
 
 | 平台 | 接口与依赖 | 说明 |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ sudo tsubasa-sharp tun --profile /path/to/TsubasaSharp/profiles/office.profile.j
 - `--carrier udp|fake-tcp|auto`：`udp` 只走 UDP；`fake-tcp` 使用不可靠 fake-TCP 载体（Linux 原始套接字或 Windows x64 WinDivert；依赖平台与权限）；`auto` 在 UDP 基础上，于支持 raw fake-TCP 的平台添加测量式 fake-TCP 切换/回退。`--look quic` 或 `--obfs` 的 auto 会话留在 UDP；对 `relay`，显式 `--carrier fake-tcp --look quic` 变为 fake-TCP 上的 TLS 记录 Look。
 - `--obfs [--obfs-prefix none|random|tls]` 启用仅 UDP 的外层 PSK 混淆；`--look quic --look-name NAME` 用 Look 替代混淆，两者不能组合。Look 会话可协商 CapBack：29 秒无应用活动后休息，新流恢复同一会话。
 - 上游链式选项：`relay --next` 作为中间节点（CapHops + CapCarry），`relay --carry-listen HOST:FIRST-LAST --carry-password PW` 提供独立 CapCarry 端口，客户端用 `--via HOST:PORT --via-password PW`；这些只支持 plain/obfs UDP 外层，`--via` 不能与 `--server` 同用，且外层与内层口令必须不同。详见 [CLI 参考](cli.md)。
-- 普通会话只提供公开能力位：CapPq、CapStream、CapDatagram、Cap310、Cap312（`0x8199`）；`tun` 的 raw-IP 会话与 L3 网关走同一套 Transport。
+- 普通会话只提供公开能力位：CapPq、CapStream、CapDatagram、Cap310、Cap312（`0x8199`）；`tun` 的 raw-IP 会话与 Layer 3 网关走同一套 Transport。
 
 ### 配置档案参数
 

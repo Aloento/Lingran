@@ -20,7 +20,7 @@
       "carriers": [
         "udp"
       ],
-      "description": "Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only).",
+      "description": "Current Tsubasa-Sharp CLI: `serve --config` latest Layer 3 gateway + `tun --profile` raw-IP TUN over UdpTransportClient (UDP only).",
       "id": "our-tun",
       "mode": "tun",
       "notes": "Latest raw-IP TUN path only. Per-case server config (schema v3, shared password, peers=[]) and client profile carry the profile: base = FEC off/HARQ off/reorder off. adaptive = FEC enabled with the latest AdaptiveFecController (generation 16, opening repairs 1), HARQ on, reorder on. No fixed-FEC profile exists: TunCommand rejects --fec-mode fixed, --fec-repairs is only the opening count, and the CLI/profile cannot set MinRedundancy or ResidualTarget. Upstream adaptive uses its own controller with -fec-min 0 (a floor, not a fixed count) and target 0.001; this is adaptive-vs-adaptive, not a matched FEC algorithm. --ipv6 off avoids requiring an IPv6 default route in the netns; the tun process runs under netns_etc_guard.py so its resolvconf DNS changes touch only a private tmpfs /etc, never the host. The userspace gateway has no kernel TUN, so the runner makes the shared echo target 10.252.0.1/32 local on the server namespace's lo. UDP only: fake-TCP/auto TUN carriers are not declared.",

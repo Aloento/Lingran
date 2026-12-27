@@ -1,6 +1,6 @@
 {
   "id": "our-tun",
-  "description": "Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over the latest UDP, fake-TCP or auto carrier. Exported copy for inspection/customization; the built-in adapter is the suite default.",
+  "description": "Current Tsubasa-Sharp CLI: `serve --config` latest Layer 3 gateway + `tun --profile` raw-IP TUN over the latest UDP, fake-TCP or auto carrier. Exported copy for inspection/customization; the built-in adapter is the suite default.",
   "mode": "tun",
   "server_argv": [
     "{dotnet}",

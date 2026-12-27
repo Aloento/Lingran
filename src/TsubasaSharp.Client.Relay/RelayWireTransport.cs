@@ -38,7 +38,7 @@ internal sealed class FakeTcpRelayWire : IRelayWireTransport
 
     // The unreliable fake-TCP wire carries one relay datagram per TCP payload segment.
     // Packet loss, duplication and reordering are handled by the layer above this wire:
-    // the shared FEC/HARQ/reorder rail for L3 raw IP datagrams, or the upstream reliable
+    // the shared FEC/HARQ/reorder rail for Layer 3 raw IP datagrams, or the upstream reliable
     // stream protocol for ordinary proxy streams. This class never adds reliability.
     public void Send(ReadOnlySpan<byte> data) => _connection.Send(data);
 

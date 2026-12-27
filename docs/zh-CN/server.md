@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/server.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP L3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置。旧的“中继”与“网关”是两条独立命令/配置的思路已被取代；`relay` 仍作为独立中继命令存在，`serve` 则是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令。
+Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置。旧的“中继”与“网关”是两条独立命令/配置的思路已被取代；`relay` 仍作为独立中继命令存在，`serve` 则是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令。
 
 ## 运行方式
 
@@ -43,7 +43,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 `serve` 读取严格校验的 `tsubasa-sharp.server.config` **version 4**，`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
 
-- `transport`：`udp`、`faketcp` 或 `auto`；`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。`streams`（必填布尔）：是否在 L3 网关之外提供上游流中继。
+- `transport`：`udp`、`faketcp` 或 `auto`；`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。`streams`（必填布尔）：是否在 Layer 3 网关之外提供上游流中继。
 - `listen`、`advertise`、`name`、`password`（共享口令，可为 null）、`peers`（每项 `name`、`password`、`allowedClientPrefixes`）。
 - `fecGeneration`（1..256）、`fecRepairs`（≤64）、`harq`（要求正修复数）、`reorder`。这些是 Transport 外层设置。
 - `gateway`：`allowedNetworks`（允许的目的网段）、`clientNetworks`（客户端可声明源地址的范围）、`localAddresses`（网关应答 ICMP echo 的地址）、`dnsUpstream`（1..8 个单播解析器）、`maxPacketBytes`、`maxSessions`（0 不限）、`maxDeclaredPrefixesPerClient`（1..8）、`enableIpv6`、`clientToClient`。
@@ -56,9 +56,9 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 - **fake-TCP 监听器**自动识别：明文签名的 Transport 载体，以及每个共享/命名密钥的 TLS 记录 Look。混淆只支持 UDP。
 - 所有会话仍要求 CapPq；未通过认证或形状不匹配的报文不会建立会话。Look 会话还会协商 CapBack `0x1000`：29 秒无应用活动后休息，新的 Back 流恢复同一会话。
 
-`streams=true` 时，同一监听器也接受上游流：可靠 TCP 流，以及以 `udp:` 为目标的数据报流。目标域名只在服务端解析，客户端不解析目标。`streams=false` 时只提供 raw-IP L3 网关。
+`streams=true` 时，同一监听器也接受上游流：可靠 TCP 流，以及以 `udp:` 为目标的数据报流。目标域名只在服务端解析，客户端不解析目标。`streams=false` 时只提供 raw-IP Layer 3 网关。
 
-### L3 网关
+### Layer 3 网关
 
 网关接收客户端通过 raw-IP Transport 发来的完整 IPv4/IPv6 数据包：转发 `allowedNetworks` 内的 TCP 与 UDP，终止本地 TCP/UDP NAT，使用 `dnsUpstream` 终止本地 DNS，应答 `localAddresses` 的 ICMP echo，并向已认证客户端声明的源前缀回包。`enableIpv6=false` 拒绝 IPv6；`clientToClient=true` 才允许客户端之间的数据包转发（默认 false）。`--address`/`--ipv6-address` 等是客户端 TUN 侧的地址设置，不是网关的 `clientNetworks`。
 
@@ -91,5 +91,5 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--con
 
 - FEC/HARQ/重排属于 Transport 外层，随配置或客户端档案设置；`harq=true` 要求 `fecRepairs>0`，修复数大于 64 会被拒绝。
 - fake-TCP 依赖平台原始套接字/WinDivert 能力；不支持的绑定会失败（`E_SERVE_LISTEN_FAILED`）。它不会回退为 UDP 监听。
-- 服务端不提供防火墙、TUN、DNS 服务器配置、系统服务安装自动化之外的系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；L3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
+- 服务端不提供防火墙、TUN、DNS 服务器配置、系统服务安装自动化之外的系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；Layer 3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
 - **v0.5.0 是预览版**：v1.0.0 的硬性实测性能门槛未通过（自动载体/fake-TCP CPU 约 1.3 倍、auto 交付率约 94 对 96、干净链路吞吐与尾延迟仍有差距）。Windows 服务生命周期等平台路径没有全部在实体硬件上验证；请先阅读[运维与故障排查](operations.md)与[协议](protocol.md)。

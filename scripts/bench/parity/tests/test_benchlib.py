@@ -560,7 +560,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Whole-host CPU context (Linux `/proc/stat`, not per-netns)", report)
         self.assertIn("no per-network-namespace CPU accounting", report)
         self.assertIn("| s1 | our-direct | 2 | 1.600 [1.500, 1.700] | 77.5 [75.0, 80.0] | 750.0 [700.0, 800.0] |", report)
-        self.assertIn("userspace L3 gateway, UDP NAT and return path", report)
+        self.assertIn("userspace Layer 3 gateway, UDP NAT and return path", report)
         self.assertIn("kernel TUN forwarding, UDP NAT, veth work and softirq are outside", report)
 
     def test_report_without_host_samples_says_so(self):

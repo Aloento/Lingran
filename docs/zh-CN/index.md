@@ -7,8 +7,8 @@
 ## 版本范围：v0.5.0 与 latest-only
 
 - **v0.5.0 是预览版。** v1.0.0 的硬性实测性能门槛尚未通过：与固定上游相比，自动载体与 fake-TCP 仍有约 1.3 倍的 CPU 开销，auto 交付率约为 94 对 96，干净链路的基准吞吐与尾延迟仍有差距。
-- **只有一条协议路径。** 最新 raw-IP Transport 在经认证的会话中承载两种流量：桌面 `tun` 的完整 IPv4/IPv6 原始数据包（L3）与上游流/数据报（TCP 与 `udp:` 目标）。`serve` 在同一监听器和密钥环上同时提供 L3 网关与流中继。
-- **旧实现已移除。** 旧 TSMS/TSLV、CapTsm 与私有复用能力位、可靠 fake-TCP、旧 TUN 流水线、gVisor、`client` 与 `server` 直连命令都不再存在，也没有回退开关。旧的 `--l3-vpn` 开关已由 `tun` 本身（raw-IP L3）替代。
+- **只有一条协议路径。** 最新 raw-IP Transport 在经认证的会话中承载两种流量：桌面 `tun` 的完整 IPv4/IPv6 原始数据包（Layer 3）与上游流/数据报（TCP 与 `udp:` 目标）。`serve` 在同一监听器和密钥环上同时提供 Layer 3 网关与流中继。
+- **旧实现已移除。** 旧 TSMS/TSLV、CapTsm 与私有复用能力位、可靠 fake-TCP、旧 TUN 流水线、gVisor、`client` 与 `server` 直连命令都不再存在，也没有回退开关。旧的 `--l3-vpn` 开关已由 `tun` 本身（raw-IP Layer 3）替代。
 - **服务端不再有预设。** `setup server` 现在生成严格校验的 `tsubasa-sharp.server.config` v4，默认启用流、FEC 16/2、HARQ 与重排，始终要求混合后量子会话，并自动识别明文、PSK 混淆与 Look 外层。
 - **完整性与硬件验证分开看。** 回环互操作测试、单元测试和发布构建覆盖了协议与多数数据路径，但提权后的桌面 TUN、真实网络上的 fake-TCP、Windows 服务生命周期、移动端 VPN 与 iOS 扩展运行时没有在所有平台完成实体硬件验证。详见[开发](development.md)与[运维与故障排查](operations.md)。
 
@@ -21,7 +21,7 @@
 | [客户端](client.md) | 桌面 GUI 与三种捕获方式、Android 与 iOS、CLI 客户端 |
 | [CLI 参考](cli.md) | 全部命令、选项、控制输出、JSON 与退出码 |
 | [配置](configuration.md) | 服务端 v4 配置、分享 URI、客户端配置档案、桌面首选项、恢复账本与更新信任 |
-| [协议](protocol.md) | 公开能力位、Transport、raw-IP L3、流与数据报、Look/obfs、上游互操作 |
+| [协议](protocol.md) | 公开能力位、Transport、raw-IP Layer 3、流与数据报、Look/obfs、上游互操作 |
 | [安全与隐私](security.md) | 信任模型、密码学、机密、权限、签名与漏洞报告 |
 | [开发](development.md) | 工具链、构建、测试、互操作/性能脚本、CI 与发布 |
 | [运维与故障排查](operations.md) | 诊断、服务、TUN 恢复、系统代理恢复、更新与常见故障 |
@@ -31,8 +31,8 @@
 | 组件 | 职责 |
 | --- | --- |
 | `tsubasa-sharp` CLI | 发布包中的 NativeAOT 可执行文件；提供 `serve`、`setup server`、`relay`、`socks5`、`http`、`tun`、`profile`、`share`、`status`、`doctor`、`update`、`upgrade`/`rollback`/`rollout`、`system-proxy`、`version`。 |
-| 统一服务端 `serve` | 读取 v4 配置，在一个监听器上同时运行 raw-IP L3 网关和上游流中继（`streams=true` 时）；使用共享口令与/或命名对端密钥环。 |
-| raw-IP L3 网关 | 转发允许网络内的 IPv4/IPv6 TCP 与 UDP，终止本地 TCP/UDP NAT 与 DNS，应答网关本地的 ICMP echo，并向客户端声明的源前缀回包。 |
+| 统一服务端 `serve` | 读取 v4 配置，在一个监听器上同时运行 raw-IP Layer 3 网关和上游流中继（`streams=true` 时）；使用共享口令与/或命名对端密钥环。 |
+| raw-IP Layer 3 网关 | 转发允许网络内的 IPv4/IPv6 TCP 与 UDP，终止本地 TCP/UDP NAT 与 DNS，应答网关本地的 ICMP echo，并向客户端声明的源前缀回包。 |
 | `tun` | 打开系统 TUN 适配器，原样收发 IPv4/IPv6 TCP/UDP/ICMP 包；可选 IPv6 探测、MTU、路径、FEC/HARQ/重排、混淆或 Look；不是本地代理，也没有用户态 TCP 栈。 |
 | 普通代理 `socks5` / `http` / `relay` | 通过最新 Transport 的上游流层提供本地 SOCKS5（含 UDP ASSOCIATE）与 HTTP 代理、中继或中继链；支持 `--system-proxy` 恢复账本。 |
 | 桌面应用 | Windows、Linux、macOS 上的 Avalonia 界面；捕获方式为 TUN（Layer 3 VPN）、系统代理、仅本地代理；管理配置档案、日志与手动暂存的更新。 |
@@ -66,7 +66,7 @@
 | 术语 | 含义 |
 | --- | --- |
 | Transport | 最新加密会话/载体层；UDP 或不可靠 fake-TCP（DatagramTcp）承载，带认证与加密。 |
-| L3 网关 | `serve` 中处理 raw IPv4/IPv6 包、NAT、DNS 与 ICMP echo 的网关组件。 |
+| Layer 3 网关 | `serve` 中处理 raw IPv4/IPv6 包、NAT、DNS 与 ICMP echo 的网关组件。 |
 | 命名对端 | `setup server --peer NAME:CIDR` 创建的独立口令与源前缀受限的客户端凭据。 |
 | Look | 以 QUIC 形状（UDP）或 TLS 记录形状（fake-TCP）呈现的握手/外层；由同一密钥环认证，可协商 CapBack。 |
 | CapBack | `0x1000`，Look 会话在 29 秒无应用活动后休息（rest），新的 Back 流恢复同一会话的能力。 |

@@ -76,7 +76,7 @@ curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/ins
 
 ## 你可以做什么
 
-- **运行统一服务端**：`serve` 用一份严格的 v4 配置、一个监听器和一套密钥环，同时提供 raw-IP L3 网关与上游可靠流/数据报中继。`setup server` 生成随机口令、配置、分享 URI 与二维码；`--peer NAME:CIDR` 为多名客户端分别发放命名凭据；`--control` 提供只读状态、用户/流列表和配置重载。
+- **运行统一服务端**：`serve` 用一份严格的 v4 配置、一个监听器和一套密钥环，同时提供 raw-IP Layer 3 网关与上游可靠流/数据报中继。`setup server` 生成随机口令、配置、分享 URI 与二维码；`--peer NAME:CIDR` 为多名客户端分别发放命名凭据；`--control` 提供只读状态、用户/流列表和配置重载。
 - **在桌面使用 Layer 3 TUN**：`tun` 打开系统 TUN 适配器，把完整的 IPv4/IPv6 TCP、UDP、ICMP 报文交给最新 raw-IP Transport，经 UDP 或不可靠 fake-TCP 载体到达服务端网关。它没有内置的用户态 TCP 栈，不是本地代理。`--transport udp|faketcp|auto` 选择载体；`--ipv6 auto|off|require` 控制网关探测与拦截；`--paths`、FEC/HARQ/重排与实验性 `--cc` 可调。
 - **在桌面或命令行使用普通代理**：`socks5` 默认提供混合 SOCKS5 + HTTP 回环监听，`http` 只提供 HTTP 代理。支持 SOCKS5 CONNECT（IPv4/IPv6/域名）、UDP ASSOCIATE、HTTP CONNECT、绝对形式 HTTP、分块传输与协议升级；目标域名只在中继侧解析。可选 SOCKS5 用户名口令认证。`--system-proxy` 设置操作系统代理并在退出时恢复。
 - **上游协议互操作**：会话只协商公开能力位：CapPq、CapStream、CapDatagram、Cap310（TALLY/AGAIN）与 Cap312；普通客户端/中继提供 `0x8199`。可选做中继链（`relay --next`，CapHops）或分层转发（`relay --carry-listen` 与客户端 `--via`，CapCarry）；Look 可协商 CapBack `0x1000`。
@@ -85,7 +85,7 @@ curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/ins
 - **调整流与传输**：上游流层提供 CapStream 可靠流、stream 数据报、FEC、PMTU 校准默认开启、多路径（`--paths 1..16`）；`--cc on|off` 默认关，是实验性的每路径拥塞控制/整形器，需两端同时启用，STREAM 不经过它。
 - **管理配置档案**：桌面应用与 CLI 共用当前用户的 `TsubasaSharp/profiles` 目录。新建档案可选“推荐”或“兼容上游版本”起始方案；编辑既有档案不会重写其设置。支持导入/导出分享 URI、口令内存存储、日志与按点击检查的签名更新。
 
-<p align="center"><img src="assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.5.0 架构：桌面客户端、最新 raw-IP Transport 与统一 serve（L3 网关和上游流）" width="900" /></p>
+<p align="center"><img src="assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.5.0 架构：桌面客户端、最新 raw-IP Transport 与统一 serve（Layer 3 网关和上游流）" width="900" /></p>
 
 ## 服务端
 
@@ -100,7 +100,7 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 `--host` 应填写客户端能够访问的地址或域名，`--port` 应填写客户端能够访问的端口。`setup server` 每次生成随机口令，写出严格校验的 `tsubasa-sharp.server.config` v4 配置，并打印保密的分享 URI 与终端二维码；也可以用 `--uri-file` 或 `--qr-png` 写入仅属主可读的文件。它不安装也不启动服务、不修改防火墙规则；已有配置需要 `--force` 才会覆盖。默认配置监听双栈 `*:443`、`transport=udp`、启用流（`--streams on`）、FEC 生成数/修复数 16/2、开启 HARQ 与重排；UDP 监听器自动识别明文、PSK 混淆与 QUIC Look 握手。选择 `faketcp` 或 `auto` 时同一端口还会接受 fake-TCP 与 TLS 记录 Look（`auto` 同时保留 UDP）。服务端始终要求混合后量子会话，没有关闭开关，也不再接受旧的 `--preset`、`--pq`、`--obfs` 或 `--look-site` 选项。
 
-需要给多名客户端分别发放凭据时，重复传入 `--peer NAME:CIDR[,CIDR...]`：每个对端获得独立随机口令和绑定到显式地址前缀的密钥环条目；共享口令被禁用，每个对端各得一份 URI/二维码（多对端时 `--uri-file` 与 `--qr-png` 必须包含 `{name}` 占位符）。`--streams off` 只保留 raw-IP L3 网关。`--json` 输出包含 `configContainsSecret=true` 与 `shareUri=null`，不会打印口令或 URI，适合自动化。
+需要给多名客户端分别发放凭据时，重复传入 `--peer NAME:CIDR[,CIDR...]`：每个对端获得独立随机口令和绑定到显式地址前缀的密钥环条目；共享口令被禁用，每个对端各得一份 URI/二维码（多对端时 `--uri-file` 与 `--qr-png` 必须包含 `{name}` 占位符）。`--streams off` 只保留 raw-IP Layer 3 网关。`--json` 输出包含 `configContainsSecret=true` 与 `shareUri=null`，不会打印口令或 URI，适合自动化。
 
 直接运行 `serve` 是控制台模式，不需要管理员权限；安装为 Windows 服务（`--windows-service`）或 Linux systemd 单元请使用发布包中的安装脚本。`serve --control 127.0.0.1:9090` 仅在回环或 `unix:` 地址提供管理 API；`--cc on` 需客户端也开启。v4 配置字段、网关网络规则、密钥环、控制 API 与状态文件见[服务端](docs/zh-CN/server.md)和[配置](docs/zh-CN/configuration.md)。
 
@@ -114,7 +114,7 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 “设置”中的**捕获方式**只有三项；更改前须先停止当前会话：
 
-- **TUN（Layer 3 VPN）**：在受支持的桌面平台（Windows、Linux、macOS）上全新安装默认选中。它通过最新的 raw-IP Transport 承载完整 L3 流量，需要管理员权限（Windows/macOS）或 root（Linux）。IPv6 默认经本地网关探测启用；探测失败时保留 IPv4 并安装拦截路由，避免 IPv6 旁路。高级选项包括接口名、MTU、UDP 路径数与 Windows `wintun.dll` 路径，保存后在下次 TUN 会话生效；载体、FEC、HARQ、重排与外层形式来自当前档案。
+- **TUN（Layer 3 VPN）**：在受支持的桌面平台（Windows、Linux、macOS）上全新安装默认选中。它通过最新的 raw-IP Transport 承载完整 Layer 3 流量，需要管理员权限（Windows/macOS）或 root（Linux）。IPv6 默认经本地网关探测启用；探测失败时保留 IPv4 并安装拦截路由，避免 IPv6 旁路。高级选项包括接口名、MTU、UDP 路径数与 Windows `wintun.dll` 路径，保存后在下次 TUN 会话生效；载体、FEC、HARQ、重排与外层形式来自当前档案。
 - **系统代理**：不需要管理员权限或 TUN。应用启动本地代理并设置操作系统代理，只有遵守系统代理的应用会被接管；停止或退出时恢复原设置。Windows 仅支持混合或仅 HTTP 代理角色；Linux 与 macOS 需要混合监听。HTTP 认证不受支持，单独“仅 SOCKS5”不能用于系统代理。
 - **仅本地代理**：只在 `127.0.0.1` 的随机端口上启动本地代理，不修改系统代理或路由；协议可选**混合（HTTP + SOCKS5，默认）**、**仅 HTTP**、**仅 SOCKS5**，仪表盘会显示实际端点。桌面本地代理不要求认证，请不要把它转发或暴露到其他接口。
 

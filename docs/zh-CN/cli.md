@@ -45,7 +45,7 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--nam
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off]
 ```
 
-运行 v4 统一服务端：一个监听器同时承载 raw-IP L3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`POST /v1/reload`；`--cc` 是实验性拥塞控制。控制/状态/重载细节见[服务端](server.md#控制-api-与状态)。
+运行 v4 统一服务端：一个监听器同时承载 raw-IP Layer 3 网关与（`streams=true` 时）上游流中继。`--state-file` 指定心跳状态文件；`--windows-service` 只在服务控制管理器下使用；`--control` 接受仅回环 HTTP 地址或 `unix:PATH`，提供 `GET /v1/users`、`GET /v1/flows`、`GET /v1/status`、`POST /v1/reload`；`--cc` 是实验性拥塞控制。控制/状态/重载细节见[服务端](server.md#控制-api-与状态)。
 
 ## profile
 
@@ -136,7 +136,7 @@ tsubasa-sharp tun --profile PATH [--password PW] [--interface NAME] [--mtu N]
     [--cc on|off] [--obfs] [--obfs-prefix none|random|tls] [--look-name NAME]
 ```
 
-打开真实 OS TUN 适配器，把完整 IPv4/IPv6 TCP/UDP/ICMP 包通过最新 raw-IP Transport 发送到服务端 L3 网关；**这是 Layer 3 VPN，不是本地 TCP 栈或代理**。`--profile` 提供服务器、口令环境变量、FEC/HARQ/重排、载体与 `obfsPrefix`/`lookName`；只有当服务端 v4 配置启用了同名密钥与对应网关策略时才可连接。前台运行；Ctrl+C、`--run-seconds N`（1–86400）或 `--stop-on-stdin-eof` 触发优雅停止并恢复 OS 状态。
+打开真实 OS TUN 适配器，把完整 IPv4/IPv6 TCP/UDP/ICMP 包通过最新 raw-IP Transport 发送到服务端 Layer 3 网关；**这是 Layer 3 VPN，不是本地 TCP 栈或代理**。`--profile` 提供服务器、口令环境变量、FEC/HARQ/重排、载体与 `obfsPrefix`/`lookName`；只有当服务端 v4 配置启用了同名密钥与对应网关策略时才可连接。前台运行；Ctrl+C、`--run-seconds N`（1–86400）或 `--stop-on-stdin-eof` 触发优雅停止并恢复 OS 状态。
 
 ### 地址、IPv6 与 MTU
 

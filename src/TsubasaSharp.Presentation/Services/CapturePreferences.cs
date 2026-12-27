@@ -124,7 +124,7 @@ public sealed record CapturePreferences
         return string.Equals(name, "utun" + unit.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
-    /// <summary>Returns a trimmed, normalized copy and validates the L3 TUN interface options.</summary>
+    /// <summary>Returns a trimmed, normalized copy and validates the Layer 3 TUN interface options.</summary>
     public CapturePreferences Normalize()
     {
         if (!Enum.IsDefined(Mode))

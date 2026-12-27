@@ -86,7 +86,7 @@ Linux 默认配置路径是 `/etc/tsubasa-sharp/server.json`；Windows 与 macOS
 
 默认 `transport=udp`，监听双栈 `*:443`；也可以 `setup server --transport faketcp` 或 `auto`，后两者在同一数值端口上接受 fake-TCP（`auto` 同时保留 UDP）。若使用 fake-TCP，防火墙必须同时允许该端口的 TCP；UDP 至少允许 UDP。
 
-只想保留 raw-IP L3 网关时加 `--streams off`。需要按客户端分别发凭据时，重复 `--peer NAME:CIDR[,CIDR...]`（例如 `--peer alice:10.111.222.2/32 --peer bob:10.111.222.3/32`）；此时没有共享口令，每个对端各得一份 URI/二维码。详见[服务端](server.md)。
+只想保留 raw-IP Layer 3 网关时加 `--streams off`。需要按客户端分别发凭据时，重复 `--peer NAME:CIDR[,CIDR...]`（例如 `--peer alice:10.111.222.2/32 --peer bob:10.111.222.3/32`）；此时没有共享口令，每个对端各得一份 URI/二维码。详见[服务端](server.md)。
 
 `setup server` 不安装服务，也不启动进程。前台运行 `serve` 用于验证；正式部署可以使用发布包的 Windows 服务或 Linux systemd 安装器。调试时可加 `--control 127.0.0.1:9090`，然后读取 `/v1/status`。
 

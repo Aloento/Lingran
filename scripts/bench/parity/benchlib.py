@@ -60,7 +60,7 @@ class Adapter:
     notes: str = ""
     source: str = "builtin"
     apps: list[str] = field(default_factory=lambda: ["udp-echo"])
-    # A userspace server (our-tun's L3 gateway or our relay proxy) has no
+    # A userspace server (our-tun's Layer 3 gateway or our relay proxy) has no
     # kernel TUN that would make the shared echo IP local to the server
     # namespace. The runner adds TUN_SERVER_IP/32 on the server's lo instead.
     needs_server_echo_alias: bool = False
@@ -460,7 +460,7 @@ def builtin_adapters() -> dict[str, Adapter]:
         ),
         Adapter(
             id="our-tun",
-            description="Current Tsubasa-Sharp CLI: `serve --config` latest L3 gateway + `tun --profile` raw-IP TUN over the latest UDP, fake-TCP or auto carrier.",
+            description="Current Tsubasa-Sharp CLI: `serve --config` latest Layer 3 gateway + `tun --profile` raw-IP TUN over the latest UDP, fake-TCP or auto carrier.",
             mode="tun",
             server_argv=["{dotnet}", "{cli_dll}", "serve", "--config", "{run_dir}/our-server-{setting}-{transport}.json", "--state-file", "{run_dir}/our-serve-{setting}-{transport}.state.json", "{setting_args}"],
             client_argv=["{python}", "{netns_etc_guard_py}", "--", "{dotnet}", "{cli_dll}", "tun", "--profile", "{run_dir}/our-tun-{setting}-{transport}.json", "--password", "{password}", "--interface", "{tun_client_name}", "--mtu", "1380", "--address", OUR_TUN_CLIENT_V4, "--ipv6", "off", "--linux-dns-backend", "resolvconf", "--journal", "{run_dir}/our-tun-{setting}-{transport}.journal.json", "--control", "{setting_args}", "{transport_args}"],
@@ -1089,7 +1089,7 @@ def render_markdown(summary: dict) -> str:
     lines.append("")
     lines.append("## CPU accounting and fault recovery")
     lines.append("")
-    lines.append("**Process-tree tunnel CPU.** Tunnel CPU is server+client process-tree CPU time sampled between the workload measurement_begin/measurement_end markers. Percent is that CPU time divided by measurement wall time times 100 (100 = one full core consumed). µs/MiB is tunnel CPU seconds per delivered MiB (server+client combined). On our-tun this process tree includes the userspace L3 gateway, UDP NAT and return path because they run inside `serve`; on upstream-tun kernel TUN forwarding, UDP NAT, veth work and softirq are outside the two user processes. Both sides exclude netem/tc softirq, the workload generator, the echo process and unrelated host tasks. It is userspace tunnel-process cost, not total system cost.")
+    lines.append("**Process-tree tunnel CPU.** Tunnel CPU is server+client process-tree CPU time sampled between the workload measurement_begin/measurement_end markers. Percent is that CPU time divided by measurement wall time times 100 (100 = one full core consumed). µs/MiB is tunnel CPU seconds per delivered MiB (server+client combined). On our-tun this process tree includes the userspace Layer 3 gateway, UDP NAT and return path because they run inside `serve`; on upstream-tun kernel TUN forwarding, UDP NAT, veth work and softirq are outside the two user processes. Both sides exclude netem/tc softirq, the workload generator, the echo process and unrelated host tasks. It is userspace tunnel-process cost, not total system cost.")
     lines.append("")
     lines.append("| Scenario | Adapter | n | Tunnel CPU s | Tunnel CPU % | CPU µs/MiB delivered | Recovery ms | Post-fault delivery % |")
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|")
