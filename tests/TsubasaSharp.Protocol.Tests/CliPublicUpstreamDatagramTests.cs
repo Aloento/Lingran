@@ -23,18 +23,20 @@ public sealed class CliPublicUpstreamDatagramTests
         byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
         int relayPort = GetFreeUdpPort();
         await using var echo = new UdpEchoServer();
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task<int> relayTask = Task.Run(() => StreamRelayRuntime.RunRelayAsync(
             new IPEndPoint(IPAddress.Loopback, relayPort), psk, cts.Token,
-            transport: CarrierSelectionMode.Udp));
+            transport: CarrierSelectionMode.Udp, onReady: () => ready.TrySetResult()));
         try
         {
-            await Task.Delay(150, cts.Token);
+            // Wait for the socket and ready line instead of guessing how long a loaded runner needs.
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), cts.Token);
             await using RelayStreamClient client = await RelayStreamClient.ConnectAsync(
                 new IPEndPoint(IPAddress.Loopback, relayPort), psk,
                 options: new RelayStreamClientOptions
                 {
                     Carrier = CarrierSelectionMode.Udp,
-                    HandshakeTimeout = TimeSpan.FromSeconds(10),
+                    HandshakeTimeout = TimeSpan.FromSeconds(30),
                 }, ct: cts.Token);
 
             Assert.True(client.UsesUpstreamStreams);
