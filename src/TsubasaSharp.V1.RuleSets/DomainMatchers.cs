@@ -209,10 +209,12 @@ internal sealed class DomainConditionSet
             return true;
         }
 
+        HashSet<string>.AlternateLookup<ReadOnlySpan<char>> suffixAny = _suffixAny.GetAlternateLookup<ReadOnlySpan<char>>();
+        HashSet<string>.AlternateLookup<ReadOnlySpan<char>> suffixStrict = _suffixStrict.GetAlternateLookup<ReadOnlySpan<char>>();
         for (int i = domain.IndexOf('.'); i >= 0; i = domain.IndexOf('.', i + 1))
         {
             ReadOnlySpan<char> tail = domain.AsSpan(i + 1);
-            if (_suffixAny.Contains(tail.ToString()) || _suffixStrict.Contains(tail.ToString()))
+            if (suffixAny.Contains(tail) || suffixStrict.Contains(tail))
             {
                 return true;
             }
@@ -239,9 +241,13 @@ internal sealed class DomainConditionSet
 }
 
 /// <summary>
-/// Matcher for encoded AdGuard-domain trie keys. Keys are reversed hostname globs with boundary
-/// markers documented in README.md (0x08 leading, 0x0A trailing, 0x0D trailing, '*' interior).
-/// This class has no mutable state and is safe for concurrent readers.
+/// PROVISIONAL interpretation of encoded AdGuard-domain trie keys for explicit experiments only.
+/// There is no public specification for these stored markers, so this is neither an upstream
+/// compatibility claim nor a verified AdGuard rule semantics. Enabled only by
+/// RuleSetLimits.AllowProvisionalAdGuard. Keys are reversed hostname globs with this library
+/// approximation: optional leading 0x08 means floating, optional trailing 0x0A requires a
+/// label boundary on the right, trailing 0x0D is free, interior ASCII '*' is a glob, and
+/// no marker is an exact reversed hostname. Immutable after compilation; thread-safe readers.
 /// </summary>
 internal sealed class AdGuardMatcher
 {
@@ -257,7 +263,7 @@ internal sealed class AdGuardMatcher
     private readonly record struct WildcardPattern(string Glob, bool Floating, char Terminal);
 
     /// <summary>Adds one stored (still reversed) key. Returns false if the key encoding is not recognized.</summary>
-    public bool TryAddKey(ReadOnlySpan<byte> key)
+    public bool TryAddKey(ReadOnlySpan<byte> key, DecodeBudget budget)
     {
         if (key.Length == 0)
         {
@@ -287,6 +293,7 @@ internal sealed class AdGuardMatcher
 
         char[] chars = new char[end - start];
         bool hasWildcard = false;
+        int length = 0;
         for (int i = start; i < end; i++)
         {
             byte b = key[i];
@@ -307,20 +314,17 @@ internal sealed class AdGuardMatcher
             if (c == '*')
             {
                 hasWildcard = true;
+                if (length > 0 && chars[length - 1] == '*') continue;
             }
 
-            chars[i - start] = c;
+            chars[length++] = c;
         }
 
-        string glob = new(chars);
+        string glob = new(chars, 0, length);
         KeyCount++;
         if (hasWildcard)
         {
-            if (_wildcards.Count >= 65_536)
-            {
-                return false;
-            }
-
+            budget.ReserveAdGuardWildcard(length);
             _wildcards.Add(new WildcardPattern(glob, floating, terminal));
             return true;
         }
@@ -361,95 +365,74 @@ internal sealed class AdGuardMatcher
 
     public bool Matches(string canonicalDomain)
     {
-        char[] chars = canonicalDomain.ToCharArray();
-        Array.Reverse(chars);
-        string q = new(chars);
+        string q = string.Create(canonicalDomain.Length, canonicalDomain, static (span, source) =>
+        {
+            for (int i = 0; i < span.Length; i++) span[i] = source[source.Length - 1 - i];
+        });
         int n = q.Length;
 
-        if (_exact.Contains(q))
-        {
-            return true;
-        }
+        // Span lookups avoid allocating a substring per candidate. DomainText limits a
+        // canonical domain to 253 characters, so every loop here has a fixed small upper bound.
+        if (_exact.Count > 0 && _exact.GetAlternateLookup<ReadOnlySpan<char>>().Contains(q)) return true;
 
         if (_anchoredBoundary.Count > 0)
         {
+            HashSet<string>.AlternateLookup<ReadOnlySpan<char>> lookup = _anchoredBoundary.GetAlternateLookup<ReadOnlySpan<char>>();
             for (int end = 1; end <= n; end++)
             {
-                if (end != n && q[end] != '.')
-                {
-                    continue;
-                }
-
-                if (_anchoredBoundary.Contains(q[..end]))
-                {
-                    return true;
-                }
+                if (end != n && q[end] != '.') continue;
+                if (lookup.Contains(q.AsSpan(0, end))) return true;
             }
         }
 
         if (_anchoredFree.Count > 0)
         {
-            // Trailing 0x0D without 0x08 is our documented prefix-domain approximation:
-            // in reversed form the pattern is a suffix of the domain (original prefix).
-            foreach (string glob in _anchoredFree)
+            // PROVISIONAL approximation: trailing 0x0D without 0x08 is an original-name
+            // prefix rule, tested as a suffix of the reversed domain.
+            HashSet<string>.AlternateLookup<ReadOnlySpan<char>> lookup = _anchoredFree.GetAlternateLookup<ReadOnlySpan<char>>();
+            for (int start = 0; start < n; start++)
             {
-                if (q.EndsWith(glob, StringComparison.Ordinal))
-                {
-                    return true;
-                }
+                if (lookup.Contains(q.AsSpan(start))) return true;
             }
         }
 
         if (_floatingExact.Count > 0)
         {
+            HashSet<string>.AlternateLookup<ReadOnlySpan<char>> lookup = _floatingExact.GetAlternateLookup<ReadOnlySpan<char>>();
             for (int start = 0; start < n; start++)
             {
-                if (_floatingExact.Contains(q[start..]))
-                {
-                    return true;
-                }
+                if (lookup.Contains(q.AsSpan(start))) return true;
             }
         }
 
         if (_floatingBoundary.Count > 0)
         {
+            HashSet<string>.AlternateLookup<ReadOnlySpan<char>> lookup = _floatingBoundary.GetAlternateLookup<ReadOnlySpan<char>>();
             for (int start = 0; start < n; start++)
             {
                 for (int end = start + 1; end <= n; end++)
                 {
-                    if (end != n && q[end] != '.')
-                    {
-                        continue;
-                    }
-
-                    if (_floatingBoundary.Contains(q[start..end]))
-                    {
-                        return true;
-                    }
+                    if (end != n && q[end] != '.') continue;
+                    if (lookup.Contains(q.AsSpan(start, end - start))) return true;
                 }
             }
         }
 
         if (_floatingFree.Count > 0)
         {
+            HashSet<string>.AlternateLookup<ReadOnlySpan<char>> lookup = _floatingFree.GetAlternateLookup<ReadOnlySpan<char>>();
             for (int start = 0; start < n; start++)
             {
                 for (int end = start + 1; end <= n; end++)
                 {
-                    if (_floatingFree.Contains(q[start..end]))
-                    {
-                        return true;
-                    }
+                    if (lookup.Contains(q.AsSpan(start, end - start))) return true;
                 }
             }
         }
 
         foreach (WildcardPattern pattern in _wildcards)
         {
-            if (MatchWildcard(pattern, q))
-            {
-                return true;
-            }
+            if (MatchWildcard(pattern, q)) return true;
         }
 
         return false;
@@ -457,51 +440,46 @@ internal sealed class AdGuardMatcher
 
     private static bool MatchWildcard(WildcardPattern pattern, string q)
     {
-        int firstStart = pattern.Floating ? 0 : 0;
-        int lastStart = pattern.Floating ? q.Length - 1 : 0;
-        for (int start = firstStart; start <= lastStart; start++)
+        int n = q.Length;
+        // One NFA simulation handles all starts: floating patterns seed every position,
+        // anchored patterns seed only position zero. This is O(pattern * domain) time and
+        // stack-only (at most 127 booleans per row because canonical domains are <= 253).
+        Span<bool> current = stackalloc bool[n + 1];
+        Span<bool> next = stackalloc bool[n + 1];
+        if (pattern.Floating)
         {
-            bool[] current = new bool[q.Length + 1];
-            current[start] = true;
-            foreach (char token in pattern.Glob)
-            {
-                bool[] next = new bool[q.Length + 1];
-                if (token == '*')
-                {
-                    bool seen = false;
-                    for (int i = 0; i <= q.Length; i++)
-                    {
-                        seen |= current[i];
-                        next[i] = seen;
-                    }
-                }
-                else
-                {
-                    for (int i = 0; i < q.Length; i++)
-                    {
-                        if (current[i] && q[i] == token)
-                        {
-                            next[i + 1] = true;
-                        }
-                    }
-                }
+            current.Fill(true);
+        }
+        else
+        {
+            current[0] = true;
+        }
 
-                current = next;
+        foreach (char token in pattern.Glob)
+        {
+            next.Clear();
+            if (token == '*')
+            {
+                next[0] = current[0];
+                for (int i = 1; i <= n; i++) next[i] = current[i] || next[i - 1];
+            }
+            else
+            {
+                for (int i = 1; i <= n; i++)
+                {
+                    if (current[i - 1] && q[i - 1] == token) next[i] = true;
+                }
             }
 
-            for (int end = start; end <= q.Length; end++)
-            {
-                if (!current[end])
-                {
-                    continue;
-                }
+            Span<bool> swap = current;
+            current = next;
+            next = swap;
+        }
 
-                if (pattern.Terminal == '\0' ? end == q.Length
-                    : pattern.Terminal == '\r' || end == q.Length || q[end] == '.')
-                {
-                    return true;
-                }
-            }
+        for (int end = 1; end <= n; end++)
+        {
+            if (!current[end]) continue;
+            if (pattern.Terminal == '\r' || end == n || (pattern.Terminal == '\n' && q[end] == '.')) return true;
         }
 
         return false;
@@ -518,6 +496,7 @@ internal static class RegexFactory
         }
 
         budget.Regex();
+        budget.ReserveMemory(512UL + (ulong)pattern.Length * 32UL, "compiled regex estimate");
         try
         {
             return new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));

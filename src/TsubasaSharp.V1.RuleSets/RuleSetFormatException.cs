@@ -20,6 +20,7 @@ public enum RuleSetErrorCode
     InvalidPortRange,
     InvalidRegex,
     UnsupportedRegex,
+    UnsupportedFeature,
     InvalidNetwork,
     InvalidStructure,
     LimitExceeded,

@@ -22,12 +22,16 @@ internal sealed class DecodeBudget
     public int MatcherNodes { get; private set; }
     public int Regexes { get; private set; }
     public int MaxObservedDepth { get; private set; }
+    public long AccountedMemory { get; private set; }
+    public int AdGuardWildcardPatterns { get; private set; }
+    public int AdGuardWildcardCharacters { get; private set; }
 
     public void Rule(int depth, bool logical)
     {
         CheckTime();
         if (depth > MaxObservedDepth) MaxObservedDepth = depth;
         if (logical) LogicalRules++; else DefaultRules++;
+        ReserveMemory(256, "rule node");
         if (++Rules > Limits.MaxRules) Limit("rule count exceeds MaxRules.");
     }
 
@@ -40,30 +44,61 @@ internal sealed class DecodeBudget
     {
         CheckCount(count, Limits.MaxStrings - Strings, "string entry count", "MaxStrings");
         Strings += (int)count;
+        ReserveMemory(checked(24UL + count * 8UL), "string list slots");
     }
 
     public void ReserveSetEntries(ulong count)
     {
         CheckCount(count, Limits.MaxSetEntries - SetEntries, "set entry count", "MaxSetEntries");
         SetEntries += (int)count;
+        ReserveMemory(checked(count * 24UL), "set entries");
     }
 
     public void ReserveMatcherNodes(ulong count)
     {
         CheckCount(count, Limits.MaxMatcherNodes - MatcherNodes, "matcher node count", "MaxMatcherNodes");
         MatcherNodes += (int)count;
+        ReserveMemory(checked(count * 32UL), "matcher nodes");
     }
 
     public void ReserveMatcherKeys(ulong count)
     {
         CheckCount(count, Limits.MaxMatcherKeys - MatcherKeys, "matcher key count", "MaxMatcherKeys");
         MatcherKeys += (int)count;
+        ReserveMemory(checked(count * 128UL), "matcher keys");
     }
 
     public void Regex()
     {
         CheckTime();
         if (++Regexes > Limits.MaxRegexes) Limit("regex count exceeds MaxRegexes.");
+    }
+
+    public void ReserveMemory(ulong bytes, string what)
+    {
+        if (bytes > (ulong)int.MaxValue || bytes > (ulong)(Limits.MaxAccountedMemoryBytes - AccountedMemory))
+        {
+            Limit("accounted memory exceeds MaxAccountedMemoryBytes while reserving " + what + ".");
+        }
+
+        AccountedMemory += (long)bytes;
+    }
+
+    public void ReserveAdGuardWildcard(int characters)
+    {
+        CheckTime();
+        if (AdGuardWildcardPatterns >= Limits.MaxAdGuardWildcardPatterns)
+        {
+            Limit("wildcard AdGuard key count exceeds MaxAdGuardWildcardPatterns.");
+        }
+
+        if (characters > Limits.MaxAdGuardWildcardCharacters - AdGuardWildcardCharacters)
+        {
+            Limit("wildcard AdGuard key characters exceed MaxAdGuardWildcardCharacters.");
+        }
+
+        AdGuardWildcardPatterns++;
+        AdGuardWildcardCharacters += characters;
     }
 
     public void CheckTime()
@@ -205,6 +240,7 @@ internal ref struct SrsCursor
         }
 
         ReadOnlySpan<byte> bytes = ReadBytes((int)length, field);
+        _budget.ReserveMemory(checked(24UL + length * 2UL), "decoded string " + field);
         try
         {
             return StrictUtf8.GetString(bytes);
@@ -229,8 +265,8 @@ internal static class SrsV5Decoder
     {
         limits.Validate();
         DecodeBudget budget = new(limits);
-        byte[] raw = Decompress(encoded, limits, budget);
-        SrsCursor cursor = new(raw, budget);
+        ArraySegment<byte> raw = Decompress(encoded, limits, budget);
+        SrsCursor cursor = new(raw.AsSpan(), budget);
         ulong countValue = cursor.ReadVarUInt("rule count");
         budget.ReserveRules(countValue);
         int count = (int)countValue;
@@ -266,7 +302,7 @@ internal static class SrsV5Decoder
         return new CompiledRuleSet(rules.AsReadOnly(), stats);
     }
 
-    private static byte[] Decompress(ReadOnlyMemory<byte> inputMemory, RuleSetLimits limits, DecodeBudget budget)
+    private static ArraySegment<byte> Decompress(ReadOnlyMemory<byte> inputMemory, RuleSetLimits limits, DecodeBudget budget)
     {
         ReadOnlySpan<byte> input = inputMemory.Span;
         if (input.Length < 3)
@@ -302,9 +338,12 @@ internal static class SrsV5Decoder
         int compressedLength = input.Length - 4;
         // Feed the zlib decoder one byte per read. ZLibStream otherwise buffers input ahead and
         // can hide trailing bytes, so source.Position would not identify the exact stream end.
-        using ExactReadStream source = new(inputMemory[4..].ToArray());
+        // ExactReadStream keeps a view of the caller's memory instead of copying the payload.
+        using ExactReadStream source = new(inputMemory[4..]);
         using ZLibStream zlib = new(source, CompressionMode.Decompress, leaveOpen: true);
-        using MemoryStream output = new(Math.Min(limits.MaxDecompressedBytes, Math.Max(1024, compressedLength * 4)));
+        int initialCapacity = Math.Min(limits.MaxDecompressedBytes, Math.Max(1024, Math.Min(compressedLength * 4, 64 * 1024)));
+        budget.ReserveMemory((ulong)initialCapacity, "decompression buffer");
+        using MemoryStream output = new(initialCapacity);
         byte[] buffer = new byte[64 * 1024];
         try
         {
@@ -315,6 +354,23 @@ internal static class SrsV5Decoder
                 if (output.Length + read > limits.MaxDecompressedBytes)
                 {
                     throw new RuleSetFormatException(RuleSetErrorCode.LimitExceeded, "Decompressed input exceeds MaxDecompressedBytes.");
+                }
+
+                int needed = checked((int)output.Length + read);
+                if (needed > output.Capacity)
+                {
+                    int grownCapacity = Math.Min(limits.MaxDecompressedBytes, Math.Max(needed, checked(output.Capacity * 2)));
+                    if (grownCapacity < needed)
+                    {
+                        throw new RuleSetFormatException(RuleSetErrorCode.LimitExceeded, "Decompressed input exceeds MaxDecompressedBytes.");
+                    }
+
+                    budget.ReserveMemory((ulong)(grownCapacity - output.Capacity), "decompression buffer growth");
+                    output.Capacity = grownCapacity;
+                    if (output.Capacity > grownCapacity)
+                    {
+                        budget.ReserveMemory((ulong)(output.Capacity - grownCapacity), "decompression buffer rounding");
+                    }
                 }
 
                 output.Write(buffer, 0, read);
@@ -339,13 +395,17 @@ internal static class SrsV5Decoder
             throw new RuleSetFormatException(RuleSetErrorCode.TrailingBytes, "Unconsumed trailing bytes after the zlib stream.");
         }
 
-        byte[] result = output.ToArray();
         // ZLibStream may return EOF without validating or even consuming the Adler-32 trailer
         // when the underlying stream itself ends. Check the trailer independently: this
         // rejects truncated streams and checksum corruption as well as corrupt deflate data.
-        if (input.Length < 6 || BinaryPrimitives.ReadUInt32BigEndian(input[^4..]) != Adler32(result))
+        if (input.Length < 6 || BinaryPrimitives.ReadUInt32BigEndian(input[^4..]) != Adler32(output.GetBuffer().AsSpan(0, checked((int)output.Length))))
         {
             throw new RuleSetFormatException(RuleSetErrorCode.InvalidCompression, "Invalid or incomplete zlib Adler-32 trailer.");
+        }
+
+        if (!output.TryGetBuffer(out ArraySegment<byte> result))
+        {
+            throw new InvalidOperationException("MemoryStream unexpectedly exposed no buffer.");
         }
 
         return result;
@@ -377,10 +437,10 @@ internal static class SrsV5Decoder
 
     private sealed class ExactReadStream : Stream
     {
-        private readonly byte[] _data;
+        private readonly ReadOnlyMemory<byte> _data;
         private int _position;
 
-        public ExactReadStream(byte[] data) => _data = data;
+        public ExactReadStream(ReadOnlyMemory<byte> data) => _data = data;
 
         public int Consumed => _position;
         public override bool CanRead => true;
@@ -392,14 +452,14 @@ internal static class SrsV5Decoder
         public override int Read(byte[] buffer, int offset, int count)
         {
             if (count <= 0 || _position >= _data.Length) return 0;
-            buffer[offset] = _data[_position++];
+            buffer[offset] = _data.Span[_position++];
             return 1;
         }
 
         public override int Read(Span<byte> buffer)
         {
             if (buffer.IsEmpty || _position >= _data.Length) return 0;
-            buffer[0] = _data[_position++];
+            buffer[0] = _data.Span[_position++];
             return 1;
         }
 
@@ -438,6 +498,7 @@ internal static class SrsV5Decoder
 
         ulong childCount = cursor.ReadVarUInt("logical child count");
         budget.ReserveRules(childCount);
+        budget.ReserveMemory(checked(childCount * 8UL), "rule child references");
         RuleNode[] children = new RuleNode[(int)childCount];
         for (int i = 0; i < children.Length; i++)
         {
@@ -579,13 +640,19 @@ internal static class SrsV5Decoder
                     break;
                 case 16:
                 {
+                    if (!limits.AllowProvisionalAdGuard)
+                    {
+                        throw cursor.Error(RuleSetErrorCode.UnsupportedFeature,
+                            "AdGuard domain matcher (tag 16) has no publicly verified v5 semantics; decoding is disabled by default. AllowProvisionalAdGuard is an explicit, PROVISIONAL opt-in.");
+                    }
+
                     List<byte[]> keys = ReadMatcherKeys(ref cursor, budget, "adguard matcher");
                     if (keys.Count > 0)
                     {
                         AdGuardMatcher matcher = new();
                         foreach (byte[] key in keys)
                         {
-                            if (!matcher.TryAddKey(key))
+                            if (!matcher.TryAddKey(key, budget))
                             {
                                 throw cursor.Error(RuleSetErrorCode.InvalidDomainPattern, "Malformed AdGuard domain matcher key.");
                             }
@@ -897,10 +964,12 @@ internal static class SrsV5Decoder
         ulong maxWords = ((ulong)budget.Limits.MaxMatcherNodes + 63) / 64 + 1;
         ulong leavesWords = cursor.ReadVarUInt(field + " leaves word count");
         if (leavesWords > maxWords) throw cursor.Error(RuleSetErrorCode.LimitExceeded, "Too many leaves bitmap words.");
+        budget.ReserveMemory(checked(leavesWords * 8UL), "matcher leaves bitmap");
         ulong[] leaves = new ulong[(int)leavesWords];
         for (int i = 0; i < leaves.Length; i++) leaves[i] = cursor.ReadUInt64Be(field + " leaves bitmap");
         ulong labelWords = cursor.ReadVarUInt(field + " label bitmap word count");
         if (labelWords > maxWords) throw cursor.Error(RuleSetErrorCode.LimitExceeded, "Too many label bitmap words.");
+        budget.ReserveMemory(checked(labelWords * 8UL), "matcher label bitmap");
         ulong[] labelBitmap = new ulong[(int)labelWords];
         for (int i = 0; i < labelBitmap.Length; i++) labelBitmap[i] = cursor.ReadUInt64Be(field + " label bitmap");
         ulong labelsLengthValue = cursor.ReadVarUInt(field + " labels length");
@@ -936,6 +1005,27 @@ internal static class SrsV5Decoder
         }
 
         int nodeCount = (int)oneCount;
+        // A canonical succinct trie has exactly N-1 edge labels and the minimum whole number
+        // of 64-bit words for its leaves and its 2N-1 unary degree bits. Extra zero words or
+        // high padding bits would give multiple encodings for one trie, so reject them.
+        if (labelsLength != nodeCount - 1)
+        {
+            throw cursor.Error(RuleSetErrorCode.InvalidDomainMatcher, "Matcher labels length must equal node count minus one.");
+        }
+
+        if (leavesWords != (ulong)((nodeCount + 63) / 64) || labelWords != (ulong)((2L * nodeCount - 1 + 63) / 64))
+        {
+            throw cursor.Error(RuleSetErrorCode.InvalidDomainMatcher, "Matcher bitmap word counts are not canonical for the trie size.");
+        }
+
+        for (long bit = usedBits; bit < totalBits; bit++)
+        {
+            if (((labelBitmap[(int)(bit >> 6)] >> (int)(bit & 63)) & 1UL) != 0)
+            {
+                throw cursor.Error(RuleSetErrorCode.InvalidDomainMatcher, "Label bitmap has padding bits beyond the trie encoding.");
+            }
+        }
+
         budget.ReserveMatcherNodes((ulong)nodeCount);
         int[] parent = new int[nodeCount];
         byte[] edge = new byte[nodeCount];
@@ -945,6 +1035,7 @@ internal static class SrsV5Decoder
         long bitIndex = 0;
         for (int node = 0; node < nodeCount; node++)
         {
+            int previousEdge = -1;
             while (true)
             {
                 if (bitIndex >= usedBits)
@@ -960,8 +1051,15 @@ internal static class SrsV5Decoder
                     throw cursor.Error(RuleSetErrorCode.InvalidDomainMatcher, "Matcher trie edges and labels are inconsistent.");
                 }
 
+                int childEdge = labels[labelIndex++];
+                if (childEdge <= previousEdge)
+                {
+                    throw cursor.Error(RuleSetErrorCode.InvalidDomainMatcher, "Sibling labels must be in strictly increasing canonical order.");
+                }
+
+                previousEdge = childEdge;
                 parent[nextNode] = node;
-                edge[nextNode] = labels[labelIndex++];
+                edge[nextNode] = (byte)childEdge;
                 nextNode++;
             }
         }
@@ -1010,6 +1108,7 @@ internal static class SrsV5Decoder
             }
 
             byte[] key = new byte[length];
+            budget.ReserveMemory((ulong)length, "matcher key bytes");
             int index = length - 1;
             for (int cur = node; cur > 0; cur = parent[cur]) key[index--] = edge[cur];
             keys.Add(key);

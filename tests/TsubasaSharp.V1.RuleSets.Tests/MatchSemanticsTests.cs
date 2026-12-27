@@ -177,9 +177,18 @@ public class MatchSemanticsTests
     [Fact]
     public void AdGuardMatcher_OwnApproximationOfStoredGlobMarkers()
     {
+        byte[] defaultRule = AdGuard(AdGuardStored("example.com", floating: false, 0));
+        RuleSetFormatException denied = Assert.Throws<RuleSetFormatException>(() => Load(Default(defaultRule)));
+        Assert.Equal(RuleSetErrorCode.UnsupportedFeature, denied.Code);
+        Assert.Equal("adguard", denied.Field);
+
+        // Everything below exercises a PROVISIONAL opt-in approximation, not verified v5 semantics.
+        RuleSetLimits provisional = RuleSetLimits.Default with { AllowProvisionalAdGuard = true };
+        CompiledRuleSet LoadProvisional(params byte[][] rules) => SrsV5.Load(Frame(rules), provisional);
+
         // 0x08 prefix + reversed hostname + 0x0A: a floating domain suffix on label boundaries.
         byte[] floatingBoundary = AdGuard(AdGuardStored("example.com", floating: true, 0x0A));
-        CompiledRuleSet set = Load(Default(floatingBoundary));
+        CompiledRuleSet set = LoadProvisional(Default(floatingBoundary));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "sub.EXAMPLE.com." }));
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "a.b.example.com" }));
@@ -188,26 +197,26 @@ public class MatchSemanticsTests
         Assert.Equal(MatchOutcome.Matched, set.Rules[0].Match(new MatchFacts { Domain = "example.com.evil" }));
 
         byte[] anchoredBoundary = AdGuard(AdGuardStored("example.com", floating: false, 0x0A));
-        CompiledRuleSet anchored = Load(Default(anchoredBoundary));
+        CompiledRuleSet anchored = LoadProvisional(Default(anchoredBoundary));
         Assert.Equal(MatchOutcome.Matched, anchored.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, anchored.Rules[0].Match(new MatchFacts { Domain = "sub.example.com" }));
         Assert.Equal(MatchOutcome.NotMatched, anchored.Rules[0].Match(new MatchFacts { Domain = "example.com.evil" }));
         Assert.Equal(MatchOutcome.Skipped, anchored.Rules[0].Match(new MatchFacts()));
 
         byte[] anchoredExact = AdGuard(AdGuardStored("example.com", floating: false, 0));
-        CompiledRuleSet exact = Load(Default(anchoredExact));
+        CompiledRuleSet exact = LoadProvisional(Default(anchoredExact));
         Assert.Equal(MatchOutcome.Matched, exact.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.NotMatched, exact.Rules[0].Match(new MatchFacts { Domain = "sub.example.com" }));
 
         byte[] wildcard = AdGuard(AdGuardStored("*.example.com", floating: false, 0x0A));
-        CompiledRuleSet glob = Load(Default(wildcard));
+        CompiledRuleSet glob = LoadProvisional(Default(wildcard));
         Assert.Equal(MatchOutcome.Matched, glob.Rules[0].Match(new MatchFacts { Domain = "www.example.com" }));
         Assert.Equal(MatchOutcome.Matched, glob.Rules[0].Match(new MatchFacts { Domain = "a.b.example.com" }));
         Assert.Equal(MatchOutcome.NotMatched, glob.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.NotMatched, glob.Rules[0].Match(new MatchFacts { Domain = "badexample.com" }));
 
         byte[] free = AdGuard(AdGuardStored("example.com", floating: false, 0x0D));
-        CompiledRuleSet freeSet = Load(Default(free));
+        CompiledRuleSet freeSet = LoadProvisional(Default(free));
         Assert.Equal(MatchOutcome.Matched, freeSet.Rules[0].Match(new MatchFacts { Domain = "example.com" }));
         Assert.Equal(MatchOutcome.Matched, freeSet.Rules[0].Match(new MatchFacts { Domain = "example.com.evil" }));
     }

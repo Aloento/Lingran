@@ -9,7 +9,8 @@ namespace TsubasaSharp.V1.RuleSets.Tests;
 
 /// <summary>
 /// Independent, test-only SRS-v5 fixture encoder written from the wire layout notes in
-/// docs/srs-v5.md. It deliberately shares no production helper with the decoder.
+/// independent format-notes vector file for the decoder. It deliberately shares no production
+/// helper with the decoder.
 /// </summary>
 internal static class SrsTestCodec
 {

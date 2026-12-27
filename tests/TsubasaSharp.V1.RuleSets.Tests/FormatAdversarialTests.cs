@@ -209,7 +209,9 @@ public sealed class FormatAdversarialTests
         Reject(RuleBytes(Cat([0, 2], AssembleMatcher([0], [3], [97]), [0xFF, 0])), RuleSetErrorCode.InvalidDomainMatcher);
         Reject(RuleBytes(Cat([0, 2], AssembleMatcher([1], [1], []), [0xFF, 0])), RuleSetErrorCode.InvalidDomainPattern);
         Reject(RuleBytes(Cat([0, 2], AssembleMatcher([0], [0], [97]), [0xFF, 0])), RuleSetErrorCode.InvalidDomainMatcher);
-        Reject(RuleBytes(Cat([0, 16], AssembleMatcher([2], [1], []), [0xFF, 0])), RuleSetErrorCode.InvalidDomainMatcher);
+        Reject(RuleBytes(Cat([0, 16], AssembleMatcher([2], [1], []), [0xFF, 0])), RuleSetErrorCode.UnsupportedFeature);
+        Reject(RuleBytes(Cat([0, 16], AssembleMatcher([2], [1], []), [0xFF, 0])), RuleSetErrorCode.InvalidDomainMatcher,
+            RuleSetLimits.Default with { AllowProvisionalAdGuard = true });
     }
 
     [Fact]
