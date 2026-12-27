@@ -92,7 +92,7 @@ tsubasa-sharp relay --listen HOST:PORT [--password PW] [--carrier udp|fake-tcp|a
     [--carry-listen HOST:FIRST-LAST --carry-password PW]
 ```
 
-独立的中继出口/中间节点。`--listen` 监听最新认证 Transport；`--password`（或 `TSUBASA_PASSWORD`）是共享口令。`--carrier` 默认 `auto`：明文 auto 从 UDP 开始，在具备 raw fake-TCP 的平台添加测量式切换/回退；`--obfs` 或 Look 的 auto 会话留在 UDP。`--look quic --look-site HOST:PORT` 要求 UDP：`--look-site` 是未带 Look 握手的自反数据报被转到的真实 HTTP/3 站点；`--look-shape PATH` 是 `schemaVersion=1` 的校准 JSON，其首个有效样本决定首包长度/类别/填充（默认两个 1250 字节数据报）。fake-TCP Look 没有无认证站点回退。`--look` 不能与 `--obfs` 同用。
+独立的中继出口/中间节点。`--listen` 监听最新认证 Transport；`--password`（或 `TSUBASA_PASSWORD`）是共享口令。`--carrier` 默认 `auto`：明文 auto 从 UDP 开始，在具备 raw fake-TCP 的平台添加测量式切换/回退；`--obfs` 或 Look 的 auto 会话留在 UDP。`--look quic --look-site HOST:PORT`：UDP 时提供 QUIC Look，显式 `--carrier fake-tcp` 时提供 TLS 记录 Look；`--look-site` 是未带本中继 Look 握手的 UDP 数据报被转到的真实 HTTP/3 站点，fake-TCP Look 没有无认证站点回退。`--look-shape PATH` 是 `schemaVersion=1` 的校准 JSON，其首个有效样本决定首包长度/类别/填充（默认两个 1250 字节数据报）。`--look` 不能与 `--obfs` 同用。
 
 `--next HOST:PORT` 让中继作为中间节点指向下一跳，提供 CapHops `0x40` 与 CapCarry `0x20`（加基础位为 `0x81f9`）；`--up-password PW` 是下一跳口令，缺省沿用 `--password`。`--carry-listen HOST:FIRST-LAST` 在另外的 UDP 端口范围（也可单端口）打开 CapCarry 监听，外层使用 `--carry-password`（或 `TSUBASA_CARRY_PASSWORD`，必须与内层口令不同），每个认证通道内跑使用 `--password` 的 `0x8199` 会话；`--listen` 仍是普通出口。`--carry-listen` 不能与 `--next` 在同一进程组合。兼容性细节见[协议](protocol.md#能力协商)。
 

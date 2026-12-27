@@ -89,18 +89,18 @@
 
 ## 桌面捕获首选项
 
-`capture.json`（版本 1）位于共享 app-data 目录，只保存捕获偏好，不保存口令或令牌：
+`capture.json`（版本 1）位于当前用户的 app-data 目录下的 `TsubasaSharp/`，只保存捕获偏好，不保存口令或令牌。JSON 字段为：
 
 | 字段 | 含义 |
 | --- | --- |
-| `Mode` | `Tun`、`SystemProxy` 或 `LocalProxy`（界面标签为 TUN（Layer 3 VPN）、系统代理、仅本地代理）；新安装桌面默认 TUN。 |
-| `ProxyProtocol` | `Mixed`、`HttpOnly` 或 `Socks5Only`；默认 Mixed，仅对本地/系统代理有效，TUN 忽略。系统代理在 Windows 可为 Mixed/HttpOnly，Linux/macOS 只能 Mixed；Socks5Only 从不适用于系统代理。 |
-| `Mtu` | 桌面 TUN 的 MTU，默认 1380，因 GUI 保持 IPv6 探测启用而必须处于 1280–1380。 |
-| `Paths` | TUN 的 UDP 路径数，默认 1，1–16。 |
-| `InterfaceName` | TUN 接口名，Windows/Linux 默认 `tsubasa0`，macOS 默认 `utun`。 |
-| `WintunDllPath` | 可选的显式 `wintun.dll` 路径；空表示使用捆绑库。 |
+| `mode` | `tun`、`systemProxy` 或 `none`（界面标签分别为 TUN（Layer 3 VPN）、系统代理、仅本地代理）；新安装桌面默认 `tun`。 |
+| `proxyProtocol` | `mixed`（默认）、`http` 或 `socks5`；仅对本地/系统代理有效，TUN 忽略。系统代理在 Windows 可为 mixed/http，Linux/macOS 只能 mixed；socks5 从不适用于系统代理。 |
+| `mtu` | 桌面 TUN 的 MTU，默认 1380，因 GUI 保持 IPv6 探测启用而必须处于 1280–1380；旧的 1400 值会迁移为 1380。 |
+| `paths` | TUN 的 UDP 路径数，默认 1，1–16；缺失时按 1 处理。 |
+| `interfaceName` | TUN 接口名，Windows/Linux 默认 `tsubasa0`，macOS 默认 `utun`。 |
+| `wintunDllPath` | 可选的显式 `wintun.dll` 路径；空表示使用捆绑库。 |
 
-首选项保存后，TUN 接口/MTU/路径数在下次 TUN 启动时生效。已存在但为空、超大、不可读、格式错误或值非法的 `capture.json` 会得到警告；应用在保存有效选项或重新选择捕获方式前拒绝启动捕获，不会静默回退到平台默认、明文 UDP 或系统代理。修改捕获方式前先停止会话。旧的规则清单、DNS 传输、适配器/规则字段已移除。
+首选项保存后，TUN 接口/MTU/路径数在下次 TUN 启动时生效。已存在但为空、超大、不可读、格式错误或值非法的 `capture.json` 会得到警告；应用在保存有效选项或重新选择捕获方式前拒绝启动捕获，不会静默回退到平台默认、明文 UDP 或系统代理。修改捕获方式前先停止会话。已退役的 `createWintunAdapter` 等未知偏好字段会被忽略，旧的规则清单、DNS 传输与规则字段不再存在。
 
 ## 系统代理恢复账本
 
