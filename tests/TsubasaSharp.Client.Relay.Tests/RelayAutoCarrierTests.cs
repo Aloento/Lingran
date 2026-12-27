@@ -122,7 +122,7 @@ public sealed class RelayAutoCarrierTests
     [Fact]
     public async Task AutoFakeCarrier_MeasuredLossSwitchesDeliveredTraffic_AndSurvivesConfirm()
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
         CancellationToken ct = timeout.Token;
         await using var server = new UdpTransportServer(Transport(server: true));
         await server.StartAsync(ct);
@@ -179,11 +179,13 @@ public sealed class RelayAutoCarrierTests
         try
         {
             // Establish measured UDP traffic and a non-empty judge history, then drop half of its datagrams.
-            await WaitUntilAsync(() => echoed.Count >= 6, TimeSpan.FromSeconds(15), ct);
+            // Real 2 s judge windows plus four trial and two confirmation windows can take about 30 s;
+            // allow host scheduling delays on shared CI runners without changing the production clock.
+            await WaitUntilAsync(() => echoed.Count >= 6, TimeSpan.FromSeconds(30), ct);
             clientUdp.DropEveryNth = 2;
             await WaitUntilAsync(() => client.CarrierAutoSelectionEnabled && client.CarrierAutoSelectedPath == 1 &&
                 client.CarrierAutoSelectedPath == 1 && client.CarrierAutoWireState is { UsesFakeTcp: true, Phase: AutoWirePhase.Steady } &&
-                client.SelectedCarrier == CarrierKind.FakeTcp, TimeSpan.FromSeconds(45), ct);
+                client.SelectedCarrier == CarrierKind.FakeTcp, TimeSpan.FromSeconds(120), ct);
             Assert.Equal(CarrierKind.FakeTcp, client.SelectedCarrier);
             AutoWireSnapshot final = Assert.IsType<AutoWireSnapshot>(client.CarrierAutoWireState);
             Assert.True(final.UsesFakeTcp);

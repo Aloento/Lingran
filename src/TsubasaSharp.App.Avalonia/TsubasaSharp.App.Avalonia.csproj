@@ -38,6 +38,10 @@
     <ApplicationVersion>1</ApplicationVersion>
     <AppBundleManifest>Platforms/iOS/Info.plist</AppBundleManifest>
     <DefineConstants>$(DefineConstants);IOS</DefineConstants>
+    <!-- BouncyCastle is linked transitively for cryptography; the iOS linker reports its
+         dependency-wide IL2104 warning as an error under WarningsAsErrors. Keep the
+         single-warning suppression scoped to the trimmed iOS host bundle. -->
+    <NoWarn>$(NoWarn);IL2104</NoWarn>
     <!-- Network Extension and App Groups entitlements are applied only when code signing is enabled.
          An ad-hoc build has no provisioning profile that grants Network Extension, so it cannot start a tunnel. -->
     <CodesignEntitlements Condition="'$(EnableCodeSigning)' != 'false'">Platforms/iOS/Entitlements.plist</CodesignEntitlements>
