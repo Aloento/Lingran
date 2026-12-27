@@ -3,8 +3,8 @@
 Reusable, policy-free core for explicit signed self-update trials (the v313.05 install/trial/rollback flow).
 It builds on `TsubasaSharp.Update` (signed feed verification, pinned HTTPS downloader) and
 `TsubasaSharp.Rollout` (safe archive extraction, archive limits). The library itself owns no CLI, HTTP endpoint,
-configuration schema, timer, or supervisor: the host calls the explicit methods below. This branch adds the
-opt-in wiring in `TsubasaSharp.Cli` (`tsubasa-sharp self-update` and `serve --self-update-*`), documented below.
+configuration schema, timer, or supervisor: the host calls the explicit methods below. The opt-in host
+wiring lives in `TsubasaSharp.Cli` as `tsubasa-sharp self-update` and `serve --self-update-*`, documented below.
 
 ## Security model
 
@@ -163,24 +163,24 @@ A trial started by the CLI `trigger` while a server is running behaves the same 
 process reads the pending trial, evaluates it as healthy and keeps it before the deadline. The running process is
 not signalled by the CLI command; the operator/service manager performs the restart.
 
-## Limits and remaining integration steps
+## Limits and host responsibilities
 
 - **No internal timer.** Deadlines are enforced whenever state is acted on: startup confirmation, explicit
   `evaluate`/`keep`, `trigger`, or recovery. A pending trial does not roll itself back while no process acts on
   it. Use the service manager's restart policy (`Restart=on-failure`/`always`) so an exit 1 is followed by a
   start of the on-disk binary, which then evaluates or rolls back; an OS-level failure to exec the new binary or a
-  crash before managed Main cannot self-heal without an external watchdog/rollout supervisor. Packaging units
-  (systemd/Windows service) were not changed in this pass.
+  crash before managed Main cannot self-heal without an external watchdog/rollout supervisor. Packaging
+  units retain their existing restart policy and do not enable self-update flags automatically.
 - **No zero-downtime handoff / no in-process re-exec.** Trigger and rollback always stop the server and rely on a
   service manager or operator to start the on-disk binary. Staged release directories are not garbage-collected
   beyond preserving the immediate previous `.before`.
 - **No config schema changes.** Self-update is configured only by CLI flags/environment or the library options;
   the `--control` endpoint set grows only when the host is enabled. Trial confirmation is "server reached
   listening"; there are no application-level liveness probes, canaries or multi-node coordination.
-- **Suggested follow-up:** wire self-update flags into packaging/service-manager units with an explicit restart
-  policy, add an operator health probe that calls `evaluate`, and decide release-directory retention. The core API
-  in this README (`TriggerAsync`, `KeepAsync`, `EvaluateTrialAsync`, `RollbackAsync`, `RecoverAsync`,
-  `GetStateAsync`, `CreateLocal`) stays the seam for embedding.
+- **Host integration ownership:** Packaging units do not enable self-update flags automatically. Operators
+  supply the opt-in flags and an explicit restart policy, provide a health probe that calls `evaluate`, and
+  manage release-directory retention. The core API in this README (`TriggerAsync`, `KeepAsync`,
+  `EvaluateTrialAsync`, `RollbackAsync`, `RecoverAsync`, `GetStateAsync`, `CreateLocal`) is the embedding seam.
 
 ## Tests
 

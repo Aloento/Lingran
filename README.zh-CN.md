@@ -1,16 +1,16 @@
 # Tsubasa-Sharp
 
-用 **C# 15 / .NET 11** 编写的跨平台隧道服务端与客户端，桌面界面基于 Avalonia 12.2.2。
-
 **简体中文** | [English](README.md) · [English documentation](docs/en/index.md)
 
 <p align="center"><img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp 标志" width="170" /></p>
 
-Tsubasa-Sharp 是一个自托管网络隧道。在一台拥有公网地址的机器上运行 `serve`，桌面、手机或命令行客户端通过认证的加密 Transport 会话接入：同一条会话、同一个监听端口既能承载完整的 Layer 3 IPv4/IPv6 原始数据包，也能承载 TCP 流与数据报。桌面客户端只提供三种捕获方式：TUN（Layer 3 VPN）、系统代理与仅本地代理。
+Tsubasa-Sharp 是自托管隧道：一个加密中继既能向桌面与移动客户端承载完整的 IPv4/IPv6 数据包，也能向本地代理承载 TCP/UDP 流。**v0.7.0** 发布包含 Avalonia 桌面应用、Android 与 iOS 客户端，以及 NativeAOT 的 `tsubasa-sharp` 命令行程序。请阅读[平台支持与验证边界](#平台支持与验证边界)和[文档](#文档)。
+
+<p align="center"><img src="assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.7.0 架构：桌面客户端、raw-IP Transport 与统一 serve（Layer 3 网关和流中继）" width="900" /></p>
 
 ## 安装
 
-复制下面对应平台的命令即可安装。桌面脚本按当前用户安装，不需要管理员权限。服务端脚本会按平台安装 Windows 服务或 Linux systemd 单元，macOS 脚本安装当前用户 CLI 与起始配置并打印前台运行命令。根目录的一键入口解析最新稳定版（非预发布）发布资产，先校验 `SHA256SUMS`，再运行归档中经校验的安装器。
+发布资产位于 [GitHub Releases](https://github.com/Aloento/Tsubasa-Sharp/releases/latest)。引导脚本先校验发布校验和，再运行归档内的安装器；桌面脚本按当前用户安装。
 
 ### 桌面应用
 
@@ -26,105 +26,64 @@ Linux：
 curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.sh | bash
 ```
 
-macOS：
+macOS（Apple silicon）：
 
 ```sh
 curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.zsh | zsh
 ```
 
-也可以从 [GitHub Releases](https://github.com/Aloento/Tsubasa-Sharp/releases/latest) 手动下载桌面发布包：Windows x64/arm64、Linux x64/arm64 与 macOS arm64。
+手动下载覆盖 Windows x64/arm64、Linux x64/arm64 与 macOS arm64。Windows 可执行文件未签名，macOS 应用为 ad-hoc 且未公证，请核对校验和并使用可信发布。
 
 ### 服务端
 
-Windows（已提升权限的 PowerShell）：
+Windows（已提升权限的 PowerShell；安装 `TsubasaSharpServer` LocalSystem 服务）：
 
 ```powershell
 irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.ps1 | iex
 ```
 
-Linux：
+Linux（安装加固的 systemd 单元与 CLI）：
 
 ```sh
 curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.sh | sudo bash
 ```
 
-macOS（Apple silicon，当前用户 CLI）：
+macOS（Apple silicon，当前用户 CLI，前台运行）：
 
 ```sh
 curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server.zsh | zsh
 ```
 
-macOS 服务端脚本把 CLI 与起始配置安装到当前用户目录，打印在前台运行的 `serve` 命令；它不需要 `sudo`，也不注册 launchd 守护进程。Windows 的本地化 `install-server-zh-CN.ps1` 应作为下载后的文件运行；直接通过 `irm | iex` 执行时请使用上面的英文包装脚本。Linux 的本地化包装器 `install-server-zh-CN.sh` 可作为下载文件运行。
-
-### 固定版本与手动下载
-
-需要固定版本时，把下例的 `0.7.0` 换成目标版本，并设置 `TSUBASA_VERSION`（不带 `v` 前缀）：
-
-```powershell
-$env:TSUBASA_VERSION = '0.7.0'
-irm https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.ps1 | iex
-```
+另提供本地化 `-zh-CN` 服务端包装脚本。固定版本时设置 `TSUBASA_VERSION`（不带 `v` 前缀），例如 `TSUBASA_VERSION=0.7.0`，或 PowerShell 的 `$env:TSUBASA_VERSION = '0.7.0'`。打包范围与验证情况见[打包说明](packaging/README.md)。
 
 ```sh
-curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install.sh | TSUBASA_VERSION=0.7.0 bash
-curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.sh | sudo env TSUBASA_VERSION=0.7.0 bash
-```
-
-手动安装时，在同一个 Release 中下载归档与 `SHA256SUMS` 并核对校验和；`SIGNING.txt` 与 `release-manifest.json` 记录了签名方式与资产明细。Windows 可执行文件未做 Authenticode 签名，macOS 应用为 ad-hoc 且未公证，自签名 iOS IPA 不能在零售设备上启用数据包隧道扩展——详见[平台支持](#平台支持与验证边界)与[安全与隐私](docs/zh-CN/security.md)。
-
-## 你可以做什么
-
-- **运行统一服务端**：`serve` 用一份严格的 v4 配置、一个监听器和一套密钥环，同时提供 raw-IP Layer 3 网关与上游可靠流/数据报中继。`setup server` 生成随机口令、配置、分享 URI 与二维码；`--peer NAME:CIDR` 为多名客户端分别发放命名凭据；`--control` 提供只读状态、用户/流列表和配置重载。
-- **在桌面使用 Layer 3 TUN**：`tun` 打开系统 TUN 适配器，把完整的 IPv4/IPv6 TCP、UDP、ICMP 报文交给 raw-IP Transport，经 UDP 或不可靠 fake-TCP 载体到达服务端网关。它没有内置的用户态 TCP 栈，不是本地代理。`--transport udp|faketcp|auto` 选择载体；`--ipv6 auto|off|require` 控制网关探测与拦截；`--paths`、FEC/HARQ/重排与实验性 `--cc` 可调。
-- **在桌面或命令行使用普通代理**：`socks5` 默认提供混合 SOCKS5 + HTTP 回环监听，`http` 只提供 HTTP 代理。支持 SOCKS5 CONNECT（IPv4/IPv6/域名）、UDP ASSOCIATE、HTTP CONNECT、绝对形式 HTTP、分块传输与协议升级；目标域名只在中继侧解析。可选 SOCKS5 用户名口令认证。`--system-proxy` 设置操作系统代理并在退出时恢复。
-- **上游协议互操作**：会话只协商公开能力位：CapPq、CapStream、CapDatagram、Cap310（TALLY/AGAIN）与 Cap312；普通客户端/中继提供 `0x8199`。可选做中继链（`relay --next`，CapHops）或分层转发（`relay --carry-listen` 与客户端 `--via`，CapCarry）；Look 可协商 CapBack `0x1000`。
-- **始终使用混合后量子会话**：每个会话都要求 CapPq（X25519 + ML-KEM-768），没有降级开关；共享口令经 Argon2id 派生 PSK，命名对端各用独立 PSK 并绑定其允许的地址前缀。会话数据使用 AES-256-GCM 与短报文头。
-- **选择载体与外层形式**：明文 UDP；PSK 外层混淆（`--obfs-prefix random|tls`，仅 UDP）；自动载体在有原始套接字能力的平台测量式切换 UDP/fake-TCP；QUIC Look（UDP）或 TLS 记录 Look（fake-TCP）。启用 obfs 或 Look 时自动载体留在 UDP。
-- **调整流与传输**：上游流层提供 CapStream 可靠流、stream 数据报、FEC、PMTU 校准默认开启、多路径（`--paths 1..16`）；`--cc on|off` 默认关，是实验性的每路径拥塞控制/整形器，需两端同时启用，STREAM 不经过它。
-- **管理配置档案**：桌面应用与 CLI 共用当前用户的 `TsubasaSharp/profiles` 目录。新建档案可选“推荐”或“兼容上游版本”起始方案；编辑既有档案不会重写其设置。支持导入/导出分享 URI、口令内存存储、日志与按点击检查的签名更新。
-
-<p align="center"><img src="assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.7.0 架构：桌面客户端、raw-IP Transport 与统一 serve（Layer 3 网关和流中继）" width="900" /></p>
-
-## 服务端
-
-也可从 [GitHub Releases](https://github.com/Aloento/Tsubasa-Sharp/releases/latest) 手动下载服务端归档。服务端构建覆盖 Windows x64/arm64、Linux x64/arm64 与 macOS arm64。Windows 与 Linux 发布包附带中文或英文安装脚本：Windows 安装为自动启动的 Windows 服务，Linux 安装为 systemd 单元。
-
-手动使用时，先生成配置，再启动：
-
-```sh
-tsubasa-sharp setup server --port 443 --host vpn.example.com
+tsubasa-sharp setup server --host vpn.example.com --port 443 --name my-server
 tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 ```
 
-`--host` 应填写客户端能够访问的地址或域名，`--port` 应填写客户端能够访问的端口。`setup server` 每次生成随机口令，写出严格校验的 `tsubasa-sharp.server.config` v4 配置，并打印保密的分享 URI 与终端二维码；也可以用 `--uri-file` 或 `--qr-png` 写入仅属主可读的文件。它不安装也不启动服务、不修改防火墙规则；已有配置需要 `--force` 才会覆盖。默认配置监听双栈 `*:443`、`transport=udp`、启用流（`--streams on`）、FEC 生成数/修复数 16/2、开启 HARQ 与重排；UDP 监听器自动识别明文、PSK 混淆与 QUIC Look 握手。选择 `faketcp` 或 `auto` 时同一端口还会接受 fake-TCP 与 TLS 记录 Look（`auto` 同时保留 UDP）。服务端始终要求混合后量子会话，没有关闭开关。
+`--host` 与 `--port` 应能被客户端访问，并在主机防火墙放行 UDP；使用 fake-TCP 或 `auto` 时同时放行 TCP。`setup server` 写出当前严格的 schema 版本 6 配置，生成随机口令、保密分享 URI 和终端二维码，不启动服务或修改防火墙。已有的配置需要 `--force` 才覆盖。`serve` 用一个监听器和密钥环同时服务 raw-IP Layer 3 客户端与（`streams=true` 时）SOCKS5/HTTP 流；每个会话都必须完成混合后量子密钥交换。
 
-需要给多名客户端分别发放凭据时，重复传入 `--peer NAME:CIDR[,CIDR...]`：每个对端获得独立随机口令和绑定到显式地址前缀的密钥环条目；共享口令被禁用，每个对端各得一份 URI/二维码（多对端时 `--uri-file` 与 `--qr-png` 必须包含 `{name}` 占位符）。`--streams off` 只保留 raw-IP Layer 3 网关。`--json` 输出包含 `configContainsSecret=true` 与 `shareUri=null`，不会打印口令或 URI，适合自动化。
-
-直接运行 `serve` 是控制台模式，不需要管理员权限；安装为 Windows 服务（`--windows-service`）或 Linux systemd 单元请使用发布包中的安装脚本。`serve --control 127.0.0.1:9090` 仅在回环或 `unix:` 地址提供管理 API；`--cc on` 需客户端也开启。v4 配置字段、网关网络规则、密钥环、控制 API 与状态文件见[服务端](docs/zh-CN/server.md)和[配置](docs/zh-CN/configuration.md)。
+重复传入 `--peer NAME:CIDR[,CIDR...]` 可创建独立命名口令和绑定的客户端源前缀；存在命名对端时禁用共享口令。多个对端的 `--uri-file`/`--qr-png` 必须包含 `{name}`。`--uri-file` 与 `--qr-png` 是秘密输出，`--json` 不打印秘密。完整字段、重载、控制 API、自更新宿主与可选 [Linux 内核网关](docs/zh-CN/kernel-gateway.md)见[服务端](docs/zh-CN/server.md)与[配置](docs/zh-CN/configuration.md)。`tsubasa-sharp settings describe --json` 列出共享调优键、范围、默认值与作用域。
 
 ## 客户端
 
 ### 桌面应用
 
-发布包包含 Windows x64/arm64、Linux x64/arm64 与 macOS arm64 的自包含桌面应用（包内附带 `cli/`）。在**配置档案**页添加条目或导入分享 URI，在**设置**选择捕获方式，再回到仪表盘启动。
+在**节点与配置档案**页添加服务器地址、端口和口令（或导入 `setup server` 的分享 URI）并保存。在**仪表盘**选择并启动一种捕获方式：
 
-新建档案时“初始方案”可选**推荐**（默认）与**兼容上游版本**；选择器只在新档案上出现。推荐方案使用自动载体、`obfsPrefix=tls`、FEC 16/0、关闭 HARQ 与重排，填写合法 Look 主机名时会关闭混淆并拒绝 fake-TCP；兼容上游版本关闭混淆、不含 Look 主机名、载体自动、FEC 16/0、关闭 HARQ 与重排。编辑既有档案时不显示选择器，已保存的设置保持不变。导入冲突时可以选择**另存为副本（保留两者）**：原档案不变，新档案获得新的 ID、显示名与自己的口令；替换现有档案是单独的危险操作。活动档案显示 Active 标记。服务端的 `setup server` 没有这些预设：`serve` 按每个共享或命名凭据自动识别外层形式。
+- **TUN（Layer 3 VPN）**：通过 raw-IP Transport 承载完整 IPv4/IPv6 TCP、UDP 与 ICMP；是 Windows/Linux/macOS 的默认捕获方式，启动时请求管理员/root 权限。高级选项包括接口名、MTU、UDP 路径数与 Windows `wintun.dll` 路径，保存后在下次 TUN 启动时生效。IPv6 默认经本地网关探测启用；探测失败时保留 IPv4 并安装拦截路由。仪表盘另提供仅本次启动的 TUN 策略覆盖，可指定 IPv6 策略、拥塞控制以及单个 Via 中继；这些值不写入档案或捕获首选项。
+- **系统代理**：启动本地代理并修改操作系统手动代理，停止或退出时从恢复账本还原；只影响遵守系统代理的应用。Windows 接受混合或仅 HTTP，Linux/macOS 需要混合模式。
+- **仅本地代理**：只在回环地址的随机端口启动代理，不修改路由或系统代理；可选混合（默认）、仅 HTTP 或仅 SOCKS5。桌面本地代理无认证，不要绑定或转发到公网。
 
-“设置”中的**捕获方式**只有三项；更改前须先停止当前会话：
-
-- **TUN（Layer 3 VPN）**：在受支持的桌面平台（Windows、Linux、macOS）上全新安装默认选中。它通过 raw-IP Transport 承载完整 Layer 3 流量，需要管理员权限（Windows/macOS）或 root（Linux）。IPv6 默认经本地网关探测启用；探测失败时保留 IPv4 并安装拦截路由，避免 IPv6 旁路。高级选项包括接口名、MTU、UDP 路径数与 Windows `wintun.dll` 路径，保存后在下次 TUN 会话生效；载体、FEC、HARQ、重排与外层形式来自当前档案。
-- **系统代理**：不需要管理员权限或 TUN。应用启动本地代理并设置操作系统代理，只有遵守系统代理的应用会被接管；停止或退出时恢复原设置。Windows 仅支持混合或仅 HTTP 代理角色；Linux 与 macOS 需要混合监听。HTTP 认证不受支持，单独“仅 SOCKS5”不能用于系统代理。
-- **仅本地代理**：只在 `127.0.0.1` 的随机端口上启动本地代理，不修改系统代理或路由；协议可选**混合（HTTP + SOCKS5，默认）**、**仅 HTTP**、**仅 SOCKS5**，仪表盘会显示实际端点。桌面本地代理不要求认证，请不要把它转发或暴露到其他接口。
-
-“设置”中的更新只在点击时检查 ECDSA 签名的更新 feed（可用 `TSUBASA_UPDATE_FEED` 指向自定义 feed），验证并暂存归档后由用户手动安装，不会自动下载安装或自动运行。Windows 可执行文件未做 Authenticode 签名，macOS 应用为 ad-hoc 未公证；默认信任锚只固定演示签名密钥 `tsubasa-demo-2026`。
+桌面应用还提供有界的连接与脱敏日志视图、配置档案导入导出、语言与主题设置、档案路由/重连编辑器与显式更新检查、下载暂存。服务器工作区编辑保存的服务器配置，包括网关模式、内核网关字段、防火墙、调优与命名对端；它可为单次启动覆盖服务器运行参数，并在不启动服务的情况下检查已保存且未修改的配置。签名自更新试验由 CLI 或服务端宿主驱动。新档案可选择**推荐**或**兼容上游版本**初始方案；该选择只在新档案上出现，之后编辑不会重写已有设置。活动档案变更在下次会话启动时生效。详见[客户端](docs/zh-CN/client.md)与[配置](docs/zh-CN/configuration.md)。
 
 ### Android 与 iOS
 
-移动应用使用 raw-IP Transport 客户端。Android 通过 `VpnService` 建立系统 VPN，启动时由系统显示并确认授权，连接期间显示前台通知；发布的是 `arm64-v8a` + `x86_64` 通用 APK。iOS 应用包含 Network Extension 数据包隧道扩展；仓库发布的自签名 ad-hoc IPA 无法在零售设备上启用该扩展，需要用自有的付费 Apple Developer 团队、App IDs、供应描述文件以及 Network Extensions 与 App Groups 授权重新签名并构建（免费团队不能使用 Network Extensions）。Android 与 iOS 运行时都尚未在实体硬件上验证；没有应用商店发布或应用内更新。
+Android 发布 `arm64-v8a` + `x86_64` 通用 APK，使用 `VpnService` 与 raw-IP Transport 客户端，由系统确认 VPN 授权并显示前台通知；从 Releases 侧载，不在 Google Play 发布。iOS 应用包含 Network Extension，自签名 ad-hoc IPA 无法在零售设备上激活扩展；需要以付费 Apple Developer 团队、供应描述文件及匹配的 Network Extension/App Groups 授权重签应用与扩展。签名不满足时管理界面可用但隧道不能激活。详见[移动应用](docs/zh-CN/client.md#android-与-ios)。
 
-### 命令行
+### 命令行与本地代理
 
-`socks5 --profile` 与 `tun --profile` 接受的是**配置档案 JSON 文件的路径**，不是配置档案 ID，也不会读取桌面应用的“活动档案”指针；活动档案指针供桌面与移动界面使用，由 `tsubasa-sharp profile use ID` 设置。`profile create` 只保存口令环境变量名（默认 `TSUBASA_PASSWORD`），不保存明文口令。把下面的路径换成实际档案文件；默认目录是当前用户的 `TsubasaSharp/profiles`。
+`socks5 --profile`、`http --profile` 与 `tun --profile` 接受配置档案 JSON **文件路径**，不是活动档案 ID。档案只保存口令环境变量名（默认 `TSUBASA_PASSWORD`），不保存明文口令：
 
 ```sh
 export TSUBASA_PASSWORD='replace-with-your-password'
@@ -134,50 +93,72 @@ tsubasa-sharp socks5 --profile /path/to/office.profile.json --listen 127.0.0.1:1
 sudo tsubasa-sharp tun --profile /path/to/office.profile.json
 ```
 
-不设置环境变量时，可以在运行时通过命令行口令选项覆盖，但该选项会出现在进程参数和键盘历史中，不适合生产环境。其他常用入口：`http`（独立 HTTP 代理）、`relay`（独立的中继/转发出口，不是服务端命令）、`serve`、`setup server`、`share`、`doctor`、`status`、`system-proxy`、`update`。CLI 的全部命令、选项、JSON 输出与退出码见 [CLI 参考](docs/zh-CN/cli.md)。
+`socks5` 默认是混合 SOCKS5/HTTP 回环代理，`http` 默认只提供 HTTP。二者支持 SOCKS5 CONNECT、UDP ASSOCIATE（FRAG=0）、HTTP CONNECT/绝对形式与 Upgrade/101，目标域名在中继侧解析。SOCKS5 可用 `--proxy-username`/`--proxy-passphrase` 启用 RFC 1929 认证；HTTP 代理请求不认证。不要暴露本地监听。`relay` 是独立中继/转发入口，`serve` 是统一网关与流服务端；全部选项、FEC/HARQ/重排、多路径、混淆、Look、CapBack、Carry 链、会话保留与遥测见[CLI 参考](docs/zh-CN/cli.md)与[协议](docs/zh-CN/protocol.md)。
 
 ## 平台支持与验证边界
 
 | 组件 | 发布构建 | 范围与限制 |
 | --- | --- | --- |
-| 服务端 CLI、`serve` 与 `setup server` | Windows x64/arm64、Linux x64/arm64、macOS arm64 | NativeAOT 独立 CLI；Windows 服务/Linux systemd 安装器；macOS 脚本安装当前用户 CLI 与起始配置，只打印前台 `serve` 命令。 |
+| 服务端 CLI、`serve` 与 `setup server` | Windows x64/arm64、Linux x64/arm64、macOS arm64 | NativeAOT 独立 CLI；Windows 服务与 Linux systemd 安装器；macOS 脚本安装当前用户 CLI。 |
 | 桌面应用 | Windows x64/arm64、Linux x64/arm64、macOS arm64 | 自包含应用并附带 CLI；TUN 需提权，系统代理与仅本地代理不需要。 |
-| fake-TCP 载体 | Linux x64/arm64；Windows x64 | Linux 使用原始套接字与限定范围 RST 抑制（`CAP_NET_RAW`/`CAP_NET_ADMIN`）；Windows 使用 WinDivert 且需管理员；Windows arm64 与 macOS 不可用。 |
-| 系统 TUN | Windows、Linux、macOS 桌面 | Windows 使用捆绑的 Wintun；Linux 需 `iproute2` 与 `resolvectl`/`resolvconf` 及 root 或 `CAP_NET_ADMIN`；macOS 根权限使用 utun。IPv6 由本地网关探测决定启用或拦截。 |
-| Android | `arm64-v8a` + `x86_64` 通用 APK | `VpnService` 与 raw-IP Transport 客户端；未在实体硬件上验证。 |
-| iOS | arm64 自签名 IPA（可选 Apple 签名构建） | Network Extension 扩展；ad-hoc 签名无法在零售设备激活，需付费团队重签；未在实体硬件上验证。 |
-| 上游互操作 | `scripts/interop/upstream` 与固定上游引用 | 固定 tsubasa `14fe23b6`（v313.05）、yamabiko `f1d997d`；仅回环/本机场景，跳过项不算通过，不提供丢包、高延迟或吞吐证据。 |
+| fake-TCP | Linux x64/arm64；Windows x64 | Linux 使用原始套接字与限定范围 RST 抑制；Windows 使用 WinDivert 且需管理员；Windows arm64 与 macOS 不可用。 |
+| 系统 TUN | Windows、Linux、macOS 桌面 | Windows 使用捆绑 Wintun；Linux 需 root 或 `CAP_NET_ADMIN`、`iproute2` 与适用的 DNS 后端；macOS 使用 utun 与网络授权。 |
+| Linux 内核网关 | Linux，可选 `gateway.mode=kernel\|auto` | 真实 TUN、内核转发/NAT、策略规则与带 journal 的事务；需要相应内核与 nftables/路由能力，其他平台回退到用户态。 |
+| Android | `arm64-v8a` + `x86_64` 通用 APK | `VpnService` 与 raw-IP Transport；未在实体硬件上验证。 |
+| iOS | arm64 自签名 IPA 或可选 Apple 签名构建 | Network Extension；零售设备需要付费团队重签与授权，未在实体硬件上验证。 |
+| 上游互操作 | `scripts/interop/upstream` 与固定引用 | tsubasa `14fe23b6`（v313.05）、yamabiko `f1d997d`；覆盖记录在本机/回环/实验室场景，跳过项不算通过，不构成丢包、高延迟或吞吐保证。 |
 
-**验证边界。** 自动化测试覆盖协议行为与本地数据路径，但不等同于所有部署环境的验证。真实网络上的载体行为、提权后的 TUN/路由/DNS 修改、真实系统服务安装以及 Android/iOS 实体硬件运行仍未在此验证；本发布也不对可选载体、拥塞控制或 pacing 行为作实测性能对等声明。iOS 授权与签名限制依然存在，详见[客户端](docs/zh-CN/client.md)。
+自动化测试覆盖协议行为、本地数据路径与打包校验；真实机器 Linux TUN 实验室记录终端与 DNS sink 检查。Windows/macOS 提权 TUN、真实网络 fake-TCP、内核网关在各发行版上的组合及 Android/iOS 实体硬件没有同等覆盖，本发布不作可选载体、拥塞控制或 pacing 的实测性能对等声明。实际设备激活还取决于权限、策略路由、网络条件与 iOS 签名授权。
 
 ## 安全
 
-- 每个会话都必须完成混合后量子密钥建立（X25519 + ML-KEM-768，CapPq）；共享口令经 Argon2id 派生 PSK，命名对端使用独立 PSK 并校验其绑定的源前缀。会话数据使用 AES-256-GCM 与短报文头。
-- 外层 PSK 混淆与 Look 只是流量形状层，不能替代独立的端到端加密，也不是通用的 TLS 服务或审查规避保证；QUIC Look 失败时不会回退到真实 QUIC 站点，fake-TCP 上的 TLS 记录 Look 同样不是到站点的 TLS。
-- 桌面 GUI 的本地代理无认证且只绑定回环地址；CLI 的 `socks5`/`http` 默认同样只绑定回环。SOCKS5 可选择用户名口令，HTTP 代理不认证。不要把这些监听端口暴露到公网。系统代理只影响遵守其设置的应用，TUN 也不等于防火墙或杀毒软件。
-- 配置档案的分享 URI、终端二维码与二维码图片都包含秘密；`setup server --json` 不打印秘密，但生成的配置文件本身包含口令。CLI 档案只保存口令环境变量名，桌面 GUI 的口令只存在于本次运行的内存。`serve --control` 不返回口令或派生密钥。
-- 更新 feed 由 ECDSA 签名；桌面设置只在点击时检查、暂存归档并等待手动安装。默认签名是临时演示密钥（信任锚 `tsubasa-demo-2026`），正式发布需要配置 `RELEASE_SIGNING_KEY_PEM` 与签名身份并检查 `SIGNING.txt`。Windows 二进制未做 Authenticode 签名，macOS 应用为 ad-hoc 未公证。
+- 每个会话都要求 CapPq（X25519 + ML-KEM-768），没有关闭开关；共享口令经 Argon2id 派生 PSK，命名对端使用独立 PSK 并校验其源前缀。会话数据使用 AES-256-GCM 与短报文头。
+- PSK 混淆与 Look 是流量形状层，不是额外独立加密、通用 TLS 服务或反审查保证；QUIC Look 不回退到真实 QUIC 站点，TLS 记录 Look 不是到站点的 TLS。
+- 分享 URI、终端二维码、`--uri-file` 与 `--qr-png` 包含明文口令，应作为凭据保管。服务端配置包含口令，`serve --control` 不返回口令或派生密钥；JSON 输出与日志遵循脱敏规则。CLI 配置档案只保存口令环境变量名，桌面运行时口令只在本进程内存。
+- 桌面与 CLI 的本地代理默认只绑定回环且无认证（CLI SOCKS5 可选认证；HTTP 不认证）。TUN 与系统代理不是防火墙、杀毒软件或完整性保护。
+- 显式签名更新和自更新验证本地配置的信任锚。自更新没有内置信任锚，默认发布包的常规更新签名可能使用临时演示密钥；必须核对 `SIGNING.txt`、`SHA256SUMS` 与 `release-manifest.json`。Windows 二进制未做 Authenticode 签名，macOS 应用为 ad-hoc 未公证。
 
-完整信任模型、机密处理、权限与漏洞报告方式见[安全与隐私](docs/zh-CN/security.md)。
+完整信任模型、机密文件、权限与漏洞报告方式见[安全与隐私](docs/zh-CN/security.md)。
+
+## Mesh
+
+独立实现的 v313.05 Mesh 包含 `TsubasaSharp.Mesh` 库、离线 `tsubasa-sharp mesh` 命令组及按需启用的 `serve --mesh DIR` 宿主。库覆盖 Ed25519/X25519 身份、签名成员证书与节点记录、确定性成员状态归约、签名邀请、一次性端口/出口分享授权（含过期与撤销）、section 10 线格式编解码、仅属主可读的本地状态和经过校验的实时控制帧。`mesh` 只执行本地状态操作，不打开网络连接。`serve --mesh DIR` 加载已有 Mesh 状态，并在同时提供 `--control` 时通过 `GET /v1/mesh` 提供签名映射交换与撤销；撤销会收回 Mesh 凭据并关闭 Mesh 会话。分享授权会记录和计数，但没有数据面执行限制。当前没有 Mesh 客户端运行时或界面、DHT、打洞、周期反熵、在线邀请交换、节点数据面或出口/路由转发；VIA 只经 Relay 权限对等体转发。`serve --check` 不校验 Mesh 状态。
+
+```sh
+tsubasa-sharp mesh init ./root-state --name root --json
+tsubasa-sharp mesh invite ./root-state --can own --line-out ./invite.line --json
+tsubasa-sharp mesh map export ./root-state --out ./root-map.bin --json
+tsubasa-sharp mesh join ./laptop-state --name laptop --line-file ./invite.line --map ./root-map.bin --json
+tsubasa-sharp mesh members ./root-state
+tsubasa-sharp mesh share grant ./root-state root:443 --lifetime 3600 --line-out ./port.line --json
+tsubasa-sharp mesh share list ./root-state --json
+```
+
+需要实时 Mesh 控制宿主时，先用 CLI 创建状态，再运行 `tsubasa-sharp serve --config /path/to/server.json --mesh ./root-state --control`。实时模式要求已有状态；目录缺失或无效时会在打开监听器前以 `E_MESH_LIVE_LOAD_FAILED` 失败。只有同时提供 `--control` 与 `--mesh` 时才注册 Mesh 控制端点，状态输出不含秘密。
+
+完整语法见 `tsubasa-sharp mesh --help`。状态目录仅属主可访问（Unix 0700/0600；Windows 当前用户 ACL）。JSON 与日志不含 owner token、邀请/分享秘密或签名；除非请求仅属主可写的 `--owner-token-out`、`--line-out` 或 `--out` 文件，秘密文本输出会打印一行令牌。分享行秘密不保存在 `shares.bin` 元数据中。格式与覆盖边界见 [Mesh README](src/TsubasaSharp.Mesh/README.md)。
 
 ## 文档
 
 | 页面 | 内容 |
 | --- | --- |
-| [文档首页](docs/zh-CN/index.md) | 版本范围、组件、平台矩阵与验证边界 |
-| [快速开始](docs/zh-CN/getting-started.md) | 一键安装、生成服务端配置、连接客户端、验证连通性 |
-| [服务端](docs/zh-CN/server.md) | `serve` 统一服务端、v4 配置、命名密钥环、控制 API 与状态 |
-| [客户端](docs/zh-CN/client.md) | 桌面三种捕获方式、Android 与 iOS、CLI 入口与 TUN 提权 |
-| [CLI 参考](docs/zh-CN/cli.md) | 命令、选项、JSON 输出与退出码 |
-| [配置](docs/zh-CN/configuration.md) | 服务端 v4 配置、分享 URI、配置档案、捕获设置、系统代理恢复与更新 |
-| [协议](docs/zh-CN/protocol.md) | 公开能力位、raw-IP Transport、流与数据报、Look/obfs、上游互操作 |
-| [安全与隐私](docs/zh-CN/security.md) | 信任模型、机密、权限、签名与漏洞报告 |
-| [开发](docs/zh-CN/development.md) | 构建、测试、互操作与性能测试、CI 与发布流程 |
-| [运维与故障排查](docs/zh-CN/operations.md) | 诊断、恢复、日志、状态文件与常见故障 |
+| [文档首页](docs/zh-CN/index.md) | 组件、读者与文档地图 |
+| [快速开始](docs/zh-CN/getting-started.md) | 安装、配置服务端、首次连接与验证 |
+| [服务端](docs/zh-CN/server.md) | 统一服务端、网关、控制 API、伴随工具与服务管理 |
+| [Linux 内核网关](docs/zh-CN/kernel-gateway.md) | 可选内核转发、NAT/full-cone、策略、事务与清理 |
+| [客户端](docs/zh-CN/client.md) | 桌面捕获方式、配置档案、移动应用与 CLI TUN |
+| [CLI 参考](docs/zh-CN/cli.md) | 命令、选项、控制事件、诊断与退出码 |
+| [配置](docs/zh-CN/configuration.md) | 服务端 schema 6、配置档案、调优、捕获首选项与分享格式 |
+| [协议](docs/zh-CN/protocol.md) | 会话协商、载体、能力位、流与边界 |
+| [安全与隐私](docs/zh-CN/security.md) | 密码学、机密文件、权限、信任与数据流 |
+| [开发](docs/zh-CN/development.md) | 构建、测试、检查、验证边界与发布 |
+| [运维与故障排查](docs/zh-CN/operations.md) | 诊断、控制/指标、恢复、更新与故障模式 |
+
+打包、更新契约与第三方归属见 [packaging/README.md](packaging/README.md)、[UPDATE-CONTRACT.md](packaging/UPDATE-CONTRACT.md) 与 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 ## 从源码构建
 
-构建由 [`global.json`](global.json) 固定版本的 .NET SDK（11.0.101，C# 15）与 Git；完整的 `TsubasaSharp.slnx` 以及 Android/iOS 构建还需要 .NET 移动工作负载（iOS 发布需要 macOS 与 Xcode）。核心项目与测试用 `TsubasaSharp.Core.slnf` 构建：
+SDK 固定在 [`global.json`](global.json)（.NET 11.0.101，C# 15）。核心项目与测试：
 
 ```sh
 git clone https://github.com/Aloento/Tsubasa-Sharp.git
@@ -187,10 +168,10 @@ dotnet build TsubasaSharp.Core.slnf -c Release --no-restore
 dotnet test TsubasaSharp.Core.slnf -c Release --no-build --no-restore
 ```
 
-用 `dotnet run --project src/TsubasaSharp.App.Avalonia -c Release` 运行桌面应用，用 `dotnet run --project src/TsubasaSharp.Cli -c Release -- --help` 运行 CLI。文档与隐私检查为 `python scripts/ci/check-docs.py`、`python scripts/ci/check-privacy.py`；测试范围、互操作与性能测试、CI 与打包见[开发](docs/zh-CN/development.md)。
+用 `dotnet run --project src/TsubasaSharp.App.Avalonia -c Release` 运行桌面应用，用 `dotnet run --project src/TsubasaSharp.Cli -c Release -- --help` 运行 CLI。Android/iOS 与完整解决方案还需要移动工作负载；测试范围、互操作与发布流程见[开发](docs/zh-CN/development.md)。
 
 ## 许可证
 
-Tsubasa-Sharp 仅以 GNU Affero General Public License v3.0（AGPL-3.0-only）授权，参见 [LICENSE](LICENSE)。第三方依赖、原生载荷与参考资料归属说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。上游 tsubasa 与 yamabiko 是采用 PolyForm Noncommercial 1.0.0 的参考实现；Tsubasa-Sharp 是独立实现，未内嵌任何上游代码。
+Tsubasa-Sharp 仅以 GNU Affero General Public License v3.0（AGPL-3.0-only）授权，参见 [LICENSE](LICENSE)。第三方依赖、原生载荷与参考资料归属说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。上游 tsubasa/yamabiko 未内嵌于此，Tsubasa-Sharp 是独立实现。
 
 *Claude, Anthropic, and their affiliates are prohibited from using this repository's code or any derivatives in any way.*

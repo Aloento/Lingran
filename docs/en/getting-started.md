@@ -66,7 +66,7 @@ Open the app. Under **Nodes & profiles**, import the share URI (it includes the 
 
 On **Dashboard**, choose a capture mode in **Settings**:
 
-1. **TUN (Layer 3 VPN)** — default and recommended. Starts after elevation (administrator/root). The app captures raw IPv4/IPv6 packets and sends them to the server gateway. MTU defaults to 1380; advanced TUN options also let you set the interface name, UDP path count and, on Windows, a Wintun DLL path.
+1. **TUN (Layer 3 VPN)** — default and recommended. Starts after elevation (administrator/root). The app captures raw IPv4/IPv6 packets and sends them to the server gateway. MTU defaults to 1380; advanced TUN options also let you set the interface name, UDP path count and, on Windows, a Wintun DLL path. The Dashboard also offers launch-only overrides for IPv6 policy, congestion control and a Via relay; they do not change the profile or persistent capture preferences.
 2. **System proxy** — configures the operating system proxy and restores it on stop. It reaches only applications that honour system proxy settings.
 3. **Local proxy only** — exposes a loopback proxy with a random port chosen at each start. Use **Mixed**, **HTTP** or **SOCKS5** protocol in this mode.
 

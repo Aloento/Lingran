@@ -10,7 +10,7 @@
 
 需要 Linux、`/dev/net/tun`、`CAP_NET_ADMIN`（通常为 root），以及 `PATH` 中可用的 `ip`、`nft`、`iptables`、`ip6tables`。内核需要 `inet` nftables、NAT/conntrack、IPv4/IPv6 转发与 masquerade。UDP full-cone 还使用动态 nftables map 及 `fib daddr type local` 预路由检查。接口名、路由表与规则优先级必须未被占用，默认分别为 `tsubasa0`、`65000`、`100`。journal 默认位于 `/var/lib/tsubasa-sharp/kernel-gateway.journal.json`，所在目录必须可写且持久。
 
-`gateway.mode` 可选值为 `userspace`（默认）、`kernel`、`auto`，是 v4 配置的可选兼容字段。`gateway.kernel` 的各个子字段也均可省略，默认如下：
+`gateway.mode` 可选值为 `userspace`（默认）、`kernel`、`auto`；它与 `gateway.kernel` 均可省略，使用以下默认值：
 
 ```json
 "gateway": {
@@ -54,4 +54,4 @@
 
 ## 边界
 
-这是 Layer 3 转发器，不是通用防火墙/NAT 管理器。主机既有防火墙策略仍可能阻止转发；需要时请通过主机自身策略另行放行。能力探测只能检查工具、设备与 `CAP_NET_ADMIN`，不能保证内核已加载全部 nftables NAT 模块；实际失败会中止并回滚，`auto` 也不会在启动后静默切换。现有 TUN 为单队列，吞吐受管理与加解密循环限制。单元测试覆盖规划器、命令参数、解析器、journal、恢复语义与选择器；真实 Linux 验证应检查前后 sysctls、规则/路由、nftables、iptables、TUN 和 journal，并覆盖正常停止与崩溃恢复。
+这是 Layer 3 转发器，不是通用防火墙/NAT 管理器。主机既有防火墙策略仍可能阻止转发；需要时请通过主机自身策略另行放行。能力探测只能检查工具、设备与 `CAP_NET_ADMIN`，不能保证内核已加载全部 nftables NAT 模块；实际失败会中止并回滚，`auto` 也不会在启动后静默切换。现有 TUN 为单队列，吞吐受管理与加解密循环限制。单元测试覆盖规划器、命令参数、解析器、journal、恢复语义与选择器；真实 Linux 验证应检查前后 sysctls、规则/路由、nftables、iptables、TUN 和 journal，并覆盖正常停止与崩溃恢复。已记录的真实实验针对用户态 TUN 的终端与 DNS sink 路径，不涵盖内核网关的实际启用。

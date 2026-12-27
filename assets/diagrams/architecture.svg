@@ -28,7 +28,7 @@
   <text x="60" y="278" class="boxhead">Mobile: Android / iOS</text>
   <text x="60" y="299" class="body">Raw-IP Transport client</text>
   <text x="60" y="318" class="body">VpnService / Network Extension</text>
-  <text x="60" y="336" class="small">Not validated on physical hardware</text>
+  <text x="60" y="336" class="small">Physical-device validation is environment-specific</text>
   <rect x="46" y="362" width="250" height="108" rx="10" fill="#eaf3fa" stroke="#7fa8c6"/>
   <text x="60" y="386" class="boxhead">CLI: tsubasa-sharp</text>
   <text x="60" y="407" class="body">tun: raw-IP OS TUN adapter</text>
@@ -42,7 +42,7 @@
   <text x="46" y="587" class="small">Local proxy traffic becomes upstream streams.</text>
   <line x1="314" y1="347" x2="352" y2="347" class="flow"/>
   <rect x="354" y="92" width="484" height="512" rx="14" fill="#f0f7f2" stroke="#9bbba8"/>
-  <text x="374" y="122" class="head">Latest-v2 authenticated transport</text>
+  <text x="374" y="122" class="head">Authenticated v2 transport</text>
   <rect x="376" y="142" width="440" height="87" rx="10" fill="#ffffff" stroke="#8fb3a1"/>
   <text x="391" y="165" class="boxhead">Outer carrier (choose one session carrier)</text>
   <rect x="391" y="177" width="200" height="36" rx="7" fill="#e3f0e7"/>
@@ -65,7 +65,7 @@
   <rect x="376" y="501" width="440" height="83" rx="10" fill="#ffffff" stroke="#b5cbbd"/>
   <text x="391" y="523" class="boxhead">Optional transport machinery</text>
   <text x="391" y="542" class="body">FEC · HARQ · reorder · multipath (--paths) · PMTU calibration</text>
-  <text x="391" y="560" class="body">Experimental per-path CC + pacer (--cc on, default off)</text>
+  <text x="391" y="560" class="body">Optional data-path CC + pacer (--cc on, default off)</text>
   <text x="391" y="577" class="small">No measured performance-parity claim; see validation boundaries below</text>
   <line x1="838" y1="213" x2="868" y2="213" class="flow"/>
   <line x1="838" y1="282" x2="868" y2="282" class="flow"/>
@@ -84,7 +84,7 @@
   <text x="902" y="343" class="body">CapStream TCP flows and CapDatagram UDP targets</text>
   <text x="902" y="362" class="body">Resolves target hostnames; Cap310 feedback</text>
   <text x="902" y="381" class="body">Used by socks5 / http local proxies</text>
-  <text x="902" y="400" class="small">Strict schema tsubasa-sharp.server.config v4</text>
+  <text x="902" y="400" class="small">Strict schema tsubasa-sharp.server.config v6</text>
   <rect x="888" y="440" width="306" height="62" rx="10" fill="#f8fafc" stroke="#c2d1df"/>
   <text x="902" y="460" class="boxhead">Local operations</text>
   <text x="902" y="478" class="body">--control: /v1/users, /v1/flows, /v1/status, reload</text>

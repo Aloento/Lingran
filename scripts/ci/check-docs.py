@@ -3,7 +3,8 @@
 
 The checker is read-only and uses only the Python standard library. It checks:
 
-* docs/en and docs/zh-CN contain exactly the same ten Markdown pages;
+* docs/en and docs/zh-CN contain exactly the same registered Markdown pages;
+  the page set and per-language H1 titles are defined once in PAGE_TITLES;
 * each page has one H1 with the required title for its language;
 * every relative Markdown/HTML link and image resolves to a file in the
   repository, and anchors on Markdown targets exist;
@@ -44,6 +45,7 @@ PAGE_TITLES = {
     "index.md": {"en": "Tsubasa-Sharp Documentation", "zh-CN": "Tsubasa-Sharp 文档"},
     "getting-started.md": {"en": "Getting Started", "zh-CN": "快速开始"},
     "server.md": {"en": "Server", "zh-CN": "服务端"},
+    "kernel-gateway.md": {"en": "Linux kernel gateway", "zh-CN": "Linux 内核网关"},
     "client.md": {"en": "Client", "zh-CN": "客户端"},
     "cli.md": {"en": "CLI Reference", "zh-CN": "CLI 参考"},
     "configuration.md": {"en": "Configuration", "zh-CN": "配置"},
@@ -597,7 +599,7 @@ class DocsChecker:
             for page in PAGE_TITLES:
                 required = (self.root / "docs" / lang / page).resolve()
                 if required not in targets:
-                    self.add(name, f"README must link to all ten {lang} documentation pages; missing docs/{lang}/{page}")
+                    self.add(name, f"README must link to all {len(PAGE_TITLES)} {lang} documentation pages; missing docs/{lang}/{page}")
             image_targets = set()
             for link in scan.links:
                 if not link.image:

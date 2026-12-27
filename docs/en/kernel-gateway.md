@@ -15,7 +15,7 @@ This mode is Linux-only. It is not a FreeBSD, macOS or Windows feature; those pl
 
 ## Configuration
 
-`gateway.mode` selects the backend: `userspace` (default), `kernel`, or `auto`. It is optional for compatibility with existing v4 configs. `gateway.kernel` is also optional; omitted subfields take these defaults:
+`gateway.mode` selects the backend: `userspace` (default), `kernel`, or `auto`. Both `gateway.mode` and `gateway.kernel` are optional; omitted fields take these defaults:
 
 ```json
 "gateway": {
@@ -86,4 +86,4 @@ Recovery is scoped to the journal recorded resources and uses exact ownership ch
 - This is a Layer 3 forwarder, not a general NAT/firewall manager for other host services. Existing firewall policies can still deny forwarded packets; add rules only through your host's policy mechanism if needed.
 - Capability probing checks presence and effective `CAP_NET_ADMIN`; the kernel may still reject a feature (missing nftables NAT modules, disabled netfilter, read-only sysctls). Such errors abort and roll back the transaction; they are not silently converted into userspace fallback except in `auto` mode before activation.
 - TUN is single-queue via the existing `LinuxTunDevice`; performance is bounded by the managed read/write loop and transport crypto. There is no FreeBSD kernel backend.
-- The unit test project covers planners, nftables/ip/iptables argument generation, JSON parsers, journal/crash semantic validation, compatibility selectors and strict config. Real Linux validation must use a disposable netns or host and verify host state before/after (sysctls, ip rules/routes, nftables, iptables, TUN and journal), including graceful stop and stale-journal recovery.
+- The unit test project covers planners, nftables/ip/iptables argument generation, JSON parsers, journal/crash semantic validation, compatibility selectors and strict config. Real Linux validation must use a disposable netns or host and verify host state before/after (sysctls, ip rules/routes, nftables, iptables, TUN and journal), including graceful stop and stale-journal recovery. The recorded userspace TUN lab covers terminal and DNS-sink paths, not kernel-gateway activation.

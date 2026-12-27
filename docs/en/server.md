@@ -13,7 +13,7 @@ A raw-IP client never opens streams, and stream clients do not use the gateway. 
 
 The release server archives contain the NativeAOT CLI, bundled Windows carrier/TUN DLLs where applicable, a Windows service installer and a Linux systemd unit/installer. Use the release installers:
 
-- **Windows:** `install-server-en.ps1` (elevated PowerShell) installs `tsubasa-sharp.exe` under the server directory, creates a v4 config if missing, registers `TsubasaSharpServer` and starts it. The service command is `tsubasa-sharp.exe serve --windows-service --config <server.json> --state-file <status.json>`.
+- **Windows:** `install-server-en.ps1` (elevated PowerShell) installs `tsubasa-sharp.exe` under the server directory, creates a current schema version 6 config with `setup server` when missing, registers `TsubasaSharpServer` and starts it. The service command is `tsubasa-sharp.exe serve --windows-service --config <server.json> --state-file <status.json>`.
 - **Linux:** `install-server-en.sh` bootstraps the first rollout release and starts the hardened unit. Run `tsubasa-sharp rollout bootstrap` manually after a manual archive install. See [Operations](operations.md#updates-rollbacks-and-signed-rollout).
 - **macOS:** `install-server.zsh` installs the Apple-silicon CLI and a starter config per user and prints the foreground `serve` command. It installs no daemon.
 
@@ -61,10 +61,11 @@ QR output is limited to 2331 UTF-8 bytes. `--uri-file` and `--qr-png` are secret
 ```text
 tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
   [--control ADDRESS] [--cc on|off] [--firewall on|off] [--check]
+  [--mesh DIR] [--self-update-* OPTIONS]
   [--tail-repair on|off] [--max-rate RATE] [--workers 1] [--gateway userspace|kernel|auto]
 ```
 
-`--config` is required. The strict server file schema (versions 4, 5 and 6 are accepted; setup writes 6) is documented in [Configuration](configuration.md#server-configuration-versions-46). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Regenerate the file with `setup server --force` when its version is not accepted.
+`--config` is required. The current schema version 6 and its fields are documented in [Configuration](configuration.md#server-configuration-version-6). `serve` accepts strict versions 4, 5 and 6; versions 4 and 5 are migration inputs, and `setup server` writes version 6. Versions 5 and 6 require `listen.portEnd`; version 4 has no such field. Unknown fields, duplicates, wrong types and out-of-range values are rejected. `tsubasa-sharp settings describe --json` is the separate read-only shared tuning catalog; it lists constraints, scopes and storage without changing a server.
 
 ### Transport and protocol admission
 
@@ -74,9 +75,9 @@ The `transport` field chooses a carrier; there is no separate obfuscation or Loo
 - **`faketcp`:** an unreliable raw-TCP-shaped carrier for platforms that support it. Explicit selection fails with `E_SERVE_LISTEN_FAILED` if prerequisites are missing. It is available on Linux x64/arm64 with raw-socket capabilities and RST suppression, and Windows x64 with Administrator rights and bundled WinDivert files. Windows arm64 and macOS are unsupported.
 - **`auto`:** binds UDP and additionally attaches fake-TCP on the same port where the platform, address family and privileges allow it; failure of the optional fake-TCP side keeps UDP serving. On fake-TCP, plain signed carriers and TLS-record Look are distinguished per credential.
 
-Every accepted session negotiates CapPq (ML-KEM-768) and Cap312 (short headers/frames). There is no non-PQ mode. The configuration's `fecGeneration`, `fecRepairs`, `harq` and `reorder` are used for raw-IP transport recovery and affect transport sessions. Stream traffic has its own reliability and pacing; stream-client profiles do not control the outer transport tuning.
+Every accepted session negotiates CapPq (ML-KEM-768) and Cap312 (short headers/frames), and default offers include CapProbed. FEC offers CapAlong; stream sessions offer CapStream and Cap310/CapDatagramPacket (ordinary outer datagrams or stream DATAGRAM fallback), CapWaits for silent-session retention and CapBack/CapTwoKeys for Look. Relay/middle roles separately offer CapHops/CapCarry. There is no non-PQ mode. The configuration's `fecGeneration`, `fecRepairs`, `harq` and `reorder` are used for raw-IP transport recovery and affect transport sessions. Stream traffic has its own reliability and pacing; stream-client profiles do not control the outer transport tuning.
 
-`--cc on` enables the experimental upstream-style per-path congestion controller and pacer for every session; default is off. The server and client both must opt in. It is an invocation option, not a config field, and changing it needs a restart.
+`--cc on` enables optional upstream-style data-path congestion control and pacing for every session; default is off. It covers queued application datagrams (at most 256 datagrams or 1 MiB, with a 50 ms maximum wait and drop), while reliable streams bypass the pacer. The server and client both must opt in. It is an invocation option, not a config field, and changing it needs a restart.
 
 `--tail-repair on|off` overrides `tuning.tailRepairEnabled` for stream FEC tail repair; the default is on. `socks5`, `http` and `relay` accept the same override, and a client profile can set `tuning.tailRepairEnabled`.
 
@@ -111,21 +112,26 @@ The gateway admits a session only when its credential's allowed client prefixes 
 | `GET /v1/status` | Gateway counters and measured transport telemetry |
 | `GET /v1/about` | Product version/build/protocol, UTC start time and uptime |
 | `GET /v1/logs?after=SEQ[&wait=...]` | Tail the bounded redacted in-memory log ring, optionally long-polling for a new line |
-| `GET /v1/settings` | Starter setting catalog with value, default, meaning, source and reload semantics |
+| `GET /v1/settings` | Server control setting catalog with value, default, meaning, source and reload semantics |
 | `POST /v1/settings` | Validate and apply a JSON object of settings; only `name` is live, other changed values return 409 `restart_required` |
-| `POST /v1/reload` | Re-read credential/peer changes from the config with live reload semantics |
+| `POST /v1/reload` | Re-read live name/password/peer changes from config; unchanged credentials keep sessions, changed or removed ones lose admission. On POSIX, `SIGHUP` performs the same reload even without `--control` |
+| `GET /v1/mesh` | Only with both `--mesh DIR` and `--control`: live mesh status, signed map exchange and revocation; never secrets |
+| `GET /v1/update` | With the opt-in self-update host: durable trial/update state and deadline, never the confirmation token |
+| `POST /v1/update/trigger` | Download, verify and stage the signed candidate; returns a one-time confirmation ticket, then stops for the supervisor to restart (self-update host only) |
+| `POST /v1/update/keep` | Confirm a running trial with `{generation, confirmationToken}` (self-update host only) |
+| `POST /v1/update/rollback` | Restore the previous binary, then stop for supervisor restart (self-update host only) |
 
-On reload, unchanged credentials keep their sessions and counters; changed or removed credentials lose admission. Other configuration changes require a restart. A control bind failure reports `E_SERVE_CONTROL_FAILED` and stops the gateway rather than running unobservable. The control endpoint is not a public API: do not expose it to the network.
+On reload, unchanged credentials keep their sessions and counters; changed or removed credentials lose admission. Other configuration changes require a restart. POSIX `SIGHUP` reloads the same live name, password and named peers and does not require `--control`; Windows has no SIGHUP handler. Neither the endpoint nor SIGHUP performs a zero-downtime binary switch. A control bind failure reports `E_SERVE_CONTROL_FAILED` and stops the gateway rather than running unobservable. The control endpoint is not a public API: do not expose it to the network.
 
 `GET /v1/about` reports `program`, `version`, `build`, `protocol` and the server's UTC `started_at` plus `uptime_ms`.
 
 `GET /v1/logs?after=SEQ[&wait[=DURATION]]` tails serve's bounded in-memory diagnostics ring. Sequence numbers increase monotonically; the ring keeps the newest 1000 lines of at most 4096 characters each, normalizes line endings to spaces, and redacts passwords, configured secrets and common secret syntax. A cursor beyond the newest line restarts from the oldest retained line; a cursor at the newest line returns no old lines. `wait` without a value (or `wait=true`) waits 15 seconds, a bare number is milliseconds, and `ms` or `s` suffixes are accepted; waits are capped at 30 seconds. The request returns HTTP 200 with `last` and `lines` (each `{n, text}`) when a newer line arrives or the wait times out. This ring is independent of the file `serve.log` and is lost on restart.
 
-`GET /v1/settings` returns a starter catalog of server settings: each entry has `name`, `value`, `default`, `meaning`, `source` (`config` or `command-line`) and `reload` (`live` or `restart`). It covers name, transport/streams, listen/advertise, FEC/HARQ/reorder, gateway limits and control settings. Passwords and peers are deliberately omitted; rotate them with `/v1/reload`. `POST /v1/settings` accepts a JSON object mapping setting names to JSON values. Values are type- and range-checked against the strict config, unknown names are rejected, and `null` restores a published default when one exists. Only the server `name` is live in this release: it is saved atomically and applied through the existing reload path. Any request that changes a non-live setting fails with HTTP 409, `code: "restart_required"`, `restart_required: true` and the changed `fields`, and changes nothing (no partial apply). Invalid input returns HTTP 400 with `{error, code, ...}`. Other values are never falsely live-reloaded.
+`GET /v1/settings` returns the server control setting catalog: each entry has `name`, `value`, `default`, `meaning`, `source` (`config` or `command-line`) and `reload` (`live` or `restart`). It covers name, transport/streams, listen/advertise, FEC/HARQ/reorder, gateway limits and control settings. Passwords and peers are deliberately omitted; rotate them with `/v1/reload`. This control catalog is distinct from `tsubasa-sharp settings describe --json`, which describes shared client/server tuning metadata, constraints, scopes and storage. `POST /v1/settings` accepts a JSON object mapping setting names to JSON values. Values are type- and range-checked against the strict config, unknown names are rejected, and `null` restores a published default when one exists. Only the server `name` is live: it is saved atomically and applied through the existing reload path. Any request that changes a non-live setting fails with HTTP 409, `code: "restart_required"`, `restart_required: true` and the changed `fields`, and changes nothing (no partial apply). Invalid input returns HTTP 400 with `{error, code, ...}`. Other values are not live-reloaded.
 
 ### Preflight (`serve --check`)
 
-`serve --config PATH --check [--control ADDRESS] [--state-file PATH]` runs the same strict config load, credential derivation, carrier platform probe, and gateway/control listener bind-and-release without serving traffic. It checks, in order, `config`, `credentials`, `platform`, `bind` and `control`; after the first failure, remaining checks are printed as `[skip]` and not run. It prints `preflight: PASS` or `preflight: FAIL` followed by one `[pass]`, `[fail]` (with its stable error code) or `[skip]` line per check, and exits 0 if the server would start, 1 if a check fails and 2 on usage errors. Preflight writes no state or log file and makes no listener, route or firewall change; it cannot be combined with `--windows-service` (usage error). It releases listeners after probing, so a pass does not reserve the ports. Platform prerequisite failures use `E_SERVE_PLATFORM_UNSUPPORTED`, gateway bind failures `E_SERVE_LISTEN_FAILED`, and control bind failures `E_SERVE_CONTROL_FAILED`.
+`serve --config PATH --check [--control ADDRESS] [--state-file PATH]` runs the same strict config load, credential derivation, carrier platform probe, and gateway/control listener bind-and-release without serving traffic. It checks, in order, `config`, `credentials`, `platform`, `bind` and `control`; after the first failure, remaining checks are printed as `[skip]` and not run. It prints `preflight: PASS` or `preflight: FAIL` followed by one `[pass]`, `[fail]` (with its stable error code) or `[skip]` line per check, and exits 0 if the server would start, 1 if a check fails and 2 on usage errors. Preflight writes no state or log file and makes no listener, route or firewall change; it cannot be combined with `--windows-service` (usage error). It releases listeners after probing, so a pass does not reserve the ports. `--check` does not load or validate `--mesh` state; actual startup reports such problems as `E_MESH_LIVE_LOAD_FAILED`. Platform prerequisite failures use `E_SERVE_PLATFORM_UNSUPPORTED`, gateway bind failures `E_SERVE_LISTEN_FAILED`, and control bind failures `E_SERVE_CONTROL_FAILED`.
 
 ### State and diagnostics
 
@@ -133,10 +139,20 @@ On reload, unchanged credentials keep their sessions and counters; changed or re
 
 `tsubasa-sharp status [--json] [--state-file PATH]` reads that heartbeat offline. It is not a probe. Use client control/metrics events to verify an actual session. Exit codes are 0 success, 1 operational failure, 2 usage error. Common server errors include `E_SERVE_LISTEN_FAILED`, `E_SERVE_CONFIG_INVALID`, `E_SERVE_CONTROL_FAILED`, and `E_TRANSPORT_UNSUPPORTED`.
 
+## Mesh control host
+
+`serve --mesh DIR` opts into the live Mesh runtime over existing owner-only state created by the offline `mesh` commands: `owner.pub`, `owner.token`, `node.seed`, `map.bin` and optional `shares.bin`. It is off by default. Missing or invalid state fails startup before listeners bind with `E_MESH_LIVE_LOAD_FAILED`; `--check` does not validate mesh state. With `--control`, `GET /v1/mesh` exposes signed map exchange and revocation status using schema `tsubasa-sharp.mesh.live-status` v1 without secrets. Revocation withdraws mesh credentials and closes mesh sessions.
+
+The live feature is server-side only. Tsubasa-Sharp provides no Mesh client runtime or UI, DHT, hole punching, periodic anti-entropy, live invitation exchange, node dataplane or exit/route forwarding. Share grants are recorded and counted, not enforced; VIA forwards only through Relay-right active peers. The Mesh capability is a private opt-in bit, not an upstream v313.05 public capability; both ends need it, and the offline CLI never opens a network connection. See the [Mesh README](../../src/TsubasaSharp.Mesh/README.md).
+
 ## Services, updates and rollout
 
-- **Windows:** rerunning the newer server installer replaces the payload and restarts `TsubasaSharpServer`; it keeps an existing `server.json`. There is no signed rollout controller. Manual rollback installs a previously verified archive. Fake-TCP requires win-x64 with WinDivert; arm64 rejects it.
+### Self-update and signed rollout
+
+- **Windows:** rerunning the newer server installer replaces the payload and restarts `TsubasaSharpServer`; it keeps an existing `server.json`. Signed self-update is opt-in as described below. Manual rollback can also reinstall a previously verified archive. Fake-TCP requires win-x64 with WinDivert; arm64 rejects it.
 - **Linux:** the hardened systemd unit runs the stable `current/tsubasa-sharp` symlink. Payload updates use the separately signed release manifest through `upgrade`, `rollback` and `rollout recover/status`. `update check` / `update download` are a different mechanism: the app-update feed only stages files and never installs or executes them.
 - **macOS:** run `serve` under your own supervisor. It is a per-user CLI install, not a launchd service.
+
+`serve` enables the self-update host only when at least one `--self-update-*` flag or `TSUBASA_SELF_UPDATE_*` environment variable is supplied. Feed and pinned trust material are mandatory; no trust anchor is built in. Before binding, the host recovers an interrupted transaction. After listening, it confirms a pending trial or rolls back on start failure. Trigger, keep and rollback are also available explicitly through `tsubasa-sharp self-update` (`status`, `check`, `trigger`, `keep`, `rollback`, `recover`, `evaluate`); `trigger` emits a one-time confirmation ticket, `evaluate --health` accepts an external verdict, and `rollback` restores `.before`. There is no internal timer, polling loop, re-exec or zero-downtime switch: trigger and rollback stop the server after their response so the service manager can start the on-disk binary. Durable update state is owner-only and the confirmation token never appears in status, check, keep, logs or the control status response. See [Self-update wiring](../../src/TsubasaSharp.SelfUpdate/README.md) and the [CLI reference](cli.md#environment-variables).
 
 Full operational procedures are in [Operations & Troubleshooting](operations.md). For the release channel and signing contract, see [Update feed contract](../../packaging/UPDATE-CONTRACT.md) and [packaging](../../packaging/README.md).

@@ -117,7 +117,8 @@ EXPECTED_SECRETS = (
     "IOS_APP_PROVISIONING_PROFILE_BASE64",
     "IOS_EXTENSION_PROVISIONING_PROFILE_BASE64",
 )
-MARKER_RE = re.compile(r"\b[MGL][0-9]+\b")
+# Do not treat a dotted namespace/property segment such as Settings.Profile.L3.Routes as a milestone.
+MARKER_RE = re.compile(r"(?<![A-Za-z0-9_.])[MGL][0-9]+(?![A-Za-z0-9_.])")
 
 
 class Report:
@@ -739,13 +740,13 @@ def check_ci_change_detection(report: Report, root: Path) -> None:
     all_components = {"core", "desktop", "android", "ios", "docs", "checks"}
     report.check(set(module.COMPONENTS) == all_components, "affected.py exports every CI component", "got %r" % (module.COMPONENTS,))
     scenarios = (
-        ("server-only change does not build clients", ("src/TsubasaSharp.Cli/Program.cs",), {"core", "checks"}),
+        ("CLI server change rebuilds core tests and the desktop client that references CLI", ("src/TsubasaSharp.Cli/Program.cs",), {"core", "desktop", "checks"}),
         ("iOS-only change does not trigger Android", ("src/TsubasaSharp.App.Avalonia/Platforms/iOS/AppDelegate.cs",), {"ios", "checks"}),
         ("Android-only change does not trigger iOS", ("src/TsubasaSharp.App.Avalonia/Platforms/Android/AndroidManifest.xml",), {"android", "checks"}),
         ("desktop-only app file triggers only desktop", ("src/TsubasaSharp.App.Avalonia/Program.cs",), {"desktop", "checks"}),
         ("shared client core triggers every dependent", ("src/TsubasaSharp.Client.Core/ClientOptions.cs",), {"core", "desktop", "android", "ios", "checks"}),
         ("shared app file triggers all app heads without core build", ("src/TsubasaSharp.App.Avalonia/MainWindow.axaml",), {"desktop", "android", "ios", "checks"}),
-        ("packet runtime dependencies stay in core tests", ("src/TsubasaSharp.Dns/DnsClient.cs", "src/TsubasaSharp.Tun.Runtime/TunRuntime.cs"), {"core", "checks"}),
+        ("packet runtime dependencies rebuild core tests and the desktop client through CLI", ("src/TsubasaSharp.Dns/DnsClient.cs", "src/TsubasaSharp.Tun.Runtime/TunRuntime.cs"), {"core", "desktop", "checks"}),
         ("linked iOS tunnel source triggers its desktop test project", ("src/TsubasaSharp.App.Avalonia/Platforms/iOS/Shared/IosTunnelConstants.cs",), {"core", "ios", "checks"}),
         ("linked Android rule source triggers its desktop test project", ("src/TsubasaSharp.App.Avalonia/Platforms/Android/TsubasaVpnOptions.cs",), {"core", "android", "checks"}),
         ("desktop-only dependency does not trigger mobile", ("src/TsubasaSharp.SystemProxy/WindowsProxy.cs",), {"core", "desktop", "checks"}),
@@ -909,10 +910,10 @@ def check_release_tooling(report: Report, root: Path) -> None:
         "release notes distinguish the Android VpnService client from the ad-hoc signed iOS build and its signing limits",
     )
     report.check(
-        all(token in notes for token in ("Protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and streams", "Calibration and observability", "Independent implementation", "Validation limits"))
+        all(token in notes for token in ("Protocol stack", "Raw-IP Layer 3 tunnel", "Proxies and streams", "Calibration and observability", "Independent implementation", "Validation limits", "strict schema v6 server configuration", "v313.05", "recorded real-machine Linux lab runs"))
         and "v1.2.3" in notes
-        and not any(token in notes for token in ("v0.5.0", "Latest-only", "latest-only", "preview release", "v1.0.0 performance-parity gate")),
-        "release notes summarize v1.2.3 final-state capabilities, independent implementation and validation limits without preview history",
+        and not any(token in notes for token in ("v0.5.0", "Latest-only", "latest-only", "preview release", "v1.0.0 performance-parity gate", "strict v4", "legacy framing", "retired during migration", "Existing legacy", "not all been live-validated")),
+        "release notes summarize v1.2.3 final-state capabilities, independent implementation and validation limits without stale version or migration history",
     )
     report.check(
         "Windows service `TsubasaSharpServer`" in notes and "per-user Scheduled Task" not in notes and "not a Windows SCM service" not in notes,

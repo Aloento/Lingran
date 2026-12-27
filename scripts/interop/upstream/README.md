@@ -1,4 +1,4 @@
-# Upstream interoperability harness (latest-only)
+# Upstream interoperability harness
 
 This directory measures real-binary interoperability with pinned latest upstream `tsubasa` and
 `yamabiko`. It is a test harness only: no upstream source is copied into this repository.
@@ -99,12 +99,12 @@ Capability checks (`parsing.py`): every negotiated `caps=0x...` line in our CLI 
 the required public bits; a mask with any bit >= 32 or a reserved public bit fails. When our side
 logs no negotiated line and the role is a server, its advertised `capabilities=0x...` mask is
 checked instead; a negotiated `caps=` line, when present, is authoritative. Required bits for the
-stream scenarios: `CapPq | CapStream | CapDatagram | Cap310 | Cap312` = `0x8199`.
+stream scenarios (the required subset): `CapPq | CapStream | CapDatagram | Cap310 | Cap312` = `0x8199`. The current default stream session offers and negotiates `0x48199`, adding `CapWaits`.
 v313.05's `CapTwoKeys`, `CapAlong`, `CapWaits`, `CapDatagramPacket`, `CapAnyCut` and
 `CapProbed` bits are recognized public bits and are allowed when negotiated, but are not
 globally required by these baseline masks; scenarios that exercise them must check them
 explicitly. The Look rest scenarios additionally require `CapBack` for our client (the passing
-our-client run negotiated `0x9199`).
+our-client run negotiated `0x49199` when CapWaits is included).
 
 Raw-IP VPN scenarios are not capability-mask scenarios. The generated upstream driver asserts that
 the pinned `relay.NewPacketClient` did not negotiate streams or datagrams, the gateway must log its
@@ -180,8 +180,8 @@ The stream client driver reports `HANDSHAKE ...` (`obfs_prefix`, `look`, `look_n
 run fails unless all `paths` are open, at least one is active, and an active path has sent
 traffic. For our-client multipath runs the oracle is the pinned upstream relay's throttled
 `paths (* carries traffic):` log line: the harness waits up to 12 s for it to report all
-requested paths. This is distinct from the baseline happy-path mask `0x8199`: Look can negotiate
-`0x9199` (including `CapBack`), and the rest scenarios require that bit. The Look rest scenarios
+requested paths. This is distinct from the required subset `0x8199`: the current plain stream session normally negotiates
+`0x48199`, and Look can add `CapBack` for `0x49199`; the rest scenarios require that bit. The Look rest scenarios
 take at least 32 s of idle each; allow roughly 70 s for both. The upstream-to-our-server Look
 scenarios point our relay at a local UDP echo as the site shape. Our-client Look scenarios use
 the pinned upstream relay, which resolves the real `example.com:443` for that shape; a network

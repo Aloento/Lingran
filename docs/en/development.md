@@ -17,7 +17,8 @@ The repository is a C# 15 / .NET 11 solution targeting the authenticated v2 wire
 | Outer fronts and recovery | `src/TsubasaSharp.FakeTcp`, `src/TsubasaSharp.Obfs`, `src/TsubasaSharp.Look`, `src/TsubasaSharp.RelayPaths`, `src/TsubasaSharp.Carrier` |
 | Proxy and streams | `src/TsubasaSharp.Client.Relay`, `src/TsubasaSharp.Client.Net`, `src/TsubasaSharp.Streams`, `src/TsubasaSharp.UpstreamStreams`, `src/TsubasaSharp.Socks5`, `src/TsubasaSharp.RelayRuntime` |
 | OS capture | `src/TsubasaSharp.Tun`, `src/TsubasaSharp.Tun.Runtime`, `src/TsubasaSharp.SystemProxy`, `src/TsubasaSharp.Dns` |
-| UI, sharing and ops | `src/TsubasaSharp.Presentation`, `src/TsubasaSharp.App.Avalonia`, the Android/iOS heads, `TsubasaSharp.Share`, `Qr`, `Update`, `Rollout`, `Telemetry` |
+| UI, sharing and ops | `src/TsubasaSharp.Presentation`, `src/TsubasaSharp.App.Avalonia`, the Android/iOS heads, `TsubasaSharp.Share`, `Qr`, `Update`, `Rollout`, `Telemetry`, `SelfUpdate` |
+| Mesh and shared settings | `src/TsubasaSharp.Mesh` (wire codecs, owner-only ledger store and offline CLI; opt-in transport seams), `src/TsubasaSharp.Presentation/Settings` |
 
 The shipped `tun` path goes through `LatestRawIpTunnelClient` and the v2 transport. `serve` uses `LatestLayer3Gateway` and the stream service on one listener.
 
@@ -43,7 +44,7 @@ NativeAOT CLI smoke checks belong in packaging tests; `dotnet run` does not prov
 
 ## Tests and what they prove
 
-Focused projects cover Argon2id/AES/HKDF/hybrid KEM vectors, v2 session/capabilities/short framing, FEC/HARQ/reorder and reorder/incomplete generations, UDP/fake-TCP/datagram carriers, obfs, Look/shape, relay multipath/CapHops/CC, raw-IP validation and gateway policy, upstream streams, SOCKS5/HTTP parsing, profiles/capture config, share/QR, DNS, system-proxy restore, TUN restore/runtime logic with injected hosts, tunnel host/config strictness, telemetry/control, update/rollout signing, presentation and mobile static checks.
+Focused projects cover Argon2id/AES/HKDF/hybrid KEM vectors, v2 session/capabilities/short framing, FEC/HARQ/reorder and reorder/incomplete generations, UDP/fake-TCP/datagram carriers, obfs, Look/shape, relay multipath/CapHops/CC, raw-IP validation and gateway policy, upstream streams, SOCKS5/HTTP parsing, profiles/capture config, share/QR, DNS, system-proxy restore, TUN restore/runtime logic with injected hosts, tunnel host/config strictness, telemetry/control, update/rollout signing, signed self-update trials and recovery, kernel-gateway planners, mesh codecs/ledger/transport seams, the shared settings catalog, presentation and mobile static checks.
 
 Run an affected test project first, then the core filter for regressions. Tests use loopback sockets, in-memory carriers and fake platform hosts unless a test explicitly says otherwise. They do **not** prove live OS prompts, route/DNS mutation on every OS, fake-TCP behaviour across real networks, privileged service installation, physical Android/iOS tunnel operation or live third-party interoperability. See [Operations](operations.md#validation-status) for the release's validation statement.
 
@@ -68,13 +69,15 @@ python scripts/ci/test-affected.py
 
 Commands and configuration in this guide describe the current release. Derive command syntax from `src/TsubasaSharp.Cli/CommandLine.cs` and current help.
 
-**Validation is not a performance-parity claim.** Automated tests cover protocol behavior, local data paths and strict configuration; they do not establish measured performance parity. Look, obfs, fake-TCP, multipath, carry chains, CC/pacing and automatic switching remain experimental or diagnostic. Mobile is not hardware-validated, and iOS ad-hoc builds cannot activate the extension without signed entitlements. No privacy, anonymity or censorship-resistance guarantee follows from passing tests.
+**Validation is not a performance-parity claim.** Automated tests cover protocol behavior, local data paths, strict configuration, gateway planners, settings metadata, offline mesh and signed self-update state transitions; they do not establish measured performance parity. Optional carriers, Look, obfs, fake-TCP, multipath, carry chains, CC/pacing and automatic switching have automated coverage, not universal physical validation. Real-machine Linux lab evidence records userspace TUN terminal and DNS-sink checks in isolated network namespaces; kernel-gateway activation, Windows/macOS TUN, fake-TCP across real networks, client-to-client traffic, mobile devices and iOS signing entitlements are not validated by that lab. No privacy, anonymity or censorship-resistance guarantee follows from passing tests.
 
 ## CI and release
 
 Workflows under `.github/workflows` are the authority for current job matrices. In general CI evaluates affected projects, runs docs/privacy/package/release checks, builds/tests the core filter on Windows and Ubuntu, and runs desktop/mobile sanity jobs when their inputs change. Privileged network integration and real mobile hardware are not part of ordinary unit CI.
 
-Release packaging builds CLI, desktop and mobile assets, then assembles signed checksums/update feed/rollout manifests. Release examples use `0.7.0`. Desktop update feed v1 uses ECDSA P-256 signatures; Linux signed rollout uses signed manifests and an operator-local trust key. Demo signing keys are not publisher identity; do not commit signing material. See [packaging/README.md](../../packaging/README.md), [UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md), and [Security & Privacy](security.md#authentication-updates-and-signing). `upgrade`, `rollback`, `rollout`, and `update download` verify but never auto-install in this release.
+Release packaging builds CLI, desktop and mobile assets, then assembles signed checksums/update feed/rollout manifests. Release examples use `0.7.0`. Desktop update feed v1 uses ECDSA P-256 signatures; Linux signed rollout uses signed manifests and an operator-local trust key. Demo signing keys are not publisher identity; do not commit signing material. See [packaging/README.md](../../packaging/README.md), [UPDATE-CONTRACT.md](../../packaging/UPDATE-CONTRACT.md), and [Security & Privacy](security.md#authentication-updates-and-signing).
+
+The feed/staging commands (`update download` and desktop Settings) and signed Linux `upgrade`/`rollback`/`rollout` do not launch installers themselves. The explicit `self-update` trial is a separate opt-in path: after an operator-configured trigger and supervisor restart, it runs health evaluation, one-time-ticket keep confirmation or rollback and crash recovery. It requires operator-supplied feed and trust material; packaging units do not enable it automatically.
 
 ## Changing the code or docs
 

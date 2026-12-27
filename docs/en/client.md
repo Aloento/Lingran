@@ -2,33 +2,36 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Project README](../../README.md)
 
-Every v0.7.0 client uses the authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared raw-IP Transport client.
+Every v0.7.0 client uses the authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared raw-IP Transport client. The desktop app also has a local server workspace; signed self-update trials are an explicit CLI/server path.
 
 ## Desktop app
 
-The Avalonia desktop app is built for Windows x64/arm64, Linux x64/arm64 and macOS arm64. It provides four pages:
+The Avalonia desktop app is built for Windows x64/arm64, Linux x64/arm64 and macOS arm64. Its pages are:
 
 | Page | Purpose |
 | --- | --- |
-| **Dashboard** | Select the active node/profile, start or stop the active capture mode, and read current status and restore errors |
+| **Dashboard** | Select the active node/profile, start or stop the active capture mode, read current status and restore errors, and set launch-only TUN overrides for IPv6 policy, congestion control and a single Via relay |
 | **Nodes & profiles** | Create, edit, delete and activate profiles; probe endpoint reachability; import share URIs; export a profile or share |
 | **Connections** | Bounded recent per-connection rows, populated **only in proxy capture modes**. It is not a complete list of system traffic |
 | **Logs** | Bounded, redacted local diagnostic log |
-| **Settings** | Capture mode, proxy protocol, advanced TUN options, language, theme and updates |
+| **Settings** | Capture mode, proxy protocol, persistent advanced TUN options, language, theme and updates |
+| **Server** | Edit a strict v6 server configuration (server/transport settings, named peers, gateway mode and kernel gateway fields, firewall and shared tuning), validate or save it, set launch-only serve overrides, check readiness, and start or stop the local `serve` process with a live state and bounded log view |
 
-Choose **English** or **简体中文** and Light/Dark/System in Settings. An update check is explicit; downloading a verified asset only stages it and never executes or installs it automatically.
+Choose **English** or **简体中文** and Light/Dark/System in Settings. An update check is explicit; downloading a verified asset only stages it and never executes or installs it automatically. The Server workspace edits the local server configuration and lifecycle rather than the client profile. It persists gateway mode (`userspace`/`kernel`/`auto`) and kernel gateway fields (interface name, route table, rule priority, journal path and UDP full-cone); its tuning editor also covers shared catalog fields including server tuning and firewall. The separate profile editor persists routes, reconnect policy and supported profile tuning; share-side tuning persistence is not available. For a server start, the workspace can override congestion control, firewall, tail repair, gateway backend, maximum rate and control address without writing those run overrides back to `server.json`. **Check readiness** applies the same overrides to `serve --check` on the saved, unmodified configuration while the local process is stopped or in a failed state; it never starts the server. The desktop has no controls for `--workers`, `--windows-service` or `serve --self-update-*`. The explicit signed `self-update` trial belongs to `tsubasa-sharp self-update` and opt-in `serve --self-update-*`; desktop Settings does not install a trial or provide rollback.
 
 ### Capture modes
 
 | Mode | What it does | Notes |
 | --- | --- | --- |
-| **TUN (Layer 3 VPN)** | Creates an OS TUN device and carries full raw IPv4/IPv6 packets through the Transport | Default on Windows, Linux and macOS. Requires administrator/root; MTU defaults to 1380; the app uses IPv6 `auto` and installs leak-blocking IPv6 routes when IPv6 cannot be activated |
+| **TUN (Layer 3 VPN)** | Creates an OS TUN device and carries full raw IPv4/IPv6 packets through the Transport | Default on Windows, Linux and macOS. Requires administrator/root; MTU defaults to 1380; IPv6 policy defaults to `auto`, which probes IPv6 and installs leak-blocking routes when it cannot be activated. The Dashboard can override IPv6 policy for one launch |
 | **System proxy** | Applies the OS proxy settings to a loopback listener started by the app, restores them on stop | Covers only applications that honour system proxy settings. Windows permits Mixed or HTTP; Linux and macOS require Mixed |
 | **Local proxy only** | Starts only a loopback proxy on an OS-assigned random port, shown on the Dashboard | Mixed, HTTP or SOCKS5 protocol; changes no routes or system proxy |
 
-There is no proxy protocol selector for TUN. The desktop proxy listener is unauthenticated and loopback-only; do not forward its port. The app does not configure proxy usernames or passphrases. For TUN the app does not expose profile-level CC/FEC/HARQ/reorder controls beyond the fields stored in the profile, and it always uses IPv6 `auto`.
+There is no proxy protocol selector for TUN. The desktop proxy listener is unauthenticated and loopback-only; do not forward its port. The app does not configure proxy usernames or passphrases. For TUN, profile-level FEC, HARQ and reorder values come from the profile. Congestion control and IPv6 policy have launch-only overrides on the Dashboard; without an override they use the profile/default behavior, so IPv6 defaults to `auto`.
 
 Advanced TUN settings are collapsed by default and apply to the next TUN start: interface name, MTU 1280–1380 (default 1380), UDP paths 1–16 (default 1), and an optional `wintun.dll` path on Windows. Saving settings while a session is running does not retarget that session; stop, change and start again. Elevation happens when starting TUN: the app requests UAC on Windows, `pkexec` on Linux, or `osascript` on macOS, and preserves the invoking user's configuration directory for the elevated child.
+
+The Dashboard also provides **Tunnel policy for this launch**: IPv6 `auto`/`off`/`require` (default `auto`), congestion control `inherit`/`on`/`off` (default `inherit`), and optional Via host, port and password. These runtime overrides are never written to the profile, `capture.json` or logs and reset when the TUN workspace is recreated. `auto` probes IPv6 and blocks leaks when it is unavailable, `off` disables IPv6, and `require` refuses to start when the probe fails. Via is one final raw-IP relay and cannot be combined with Look, a multi-server profile or a fake-TCP outer hop; enter a hostname or IP literal without brackets and a port from 1 to 65535. Leave the password blank to use `TSUBASA_VIA_PASSWORD`; a non-blank password is passed only through the child process environment, cleared after every start attempt and redacted from logs.
 
 **Readiness and restore.** A start waits for the chosen backend to become ready. A normal stop restores TUN routes/DNS or system proxy via the journal/ledger and reports success only when restoration is confirmed. A failed or interrupted start/stop can leave state needing recovery; use the app's displayed recovery path or `tsubasa-sharp doctor --recovery`. TUN is not a kill switch: if cleanup fails, some traffic may fail or take another route depending on OS policy.
 
@@ -39,6 +42,9 @@ Profiles are files under the per-user application data directory `TsubasaSharp/p
 - ID, display name, server host and port;
 - password environment-variable name and an optional run-time password entered for the current app session;
 - FEC generation 1–256, FEC repairs 0–64, HARQ, reorder;
+- optional additional server endpoints (`servers[]`), ordered failover with the primary endpoint first; only one is active at a time and there is no load balancing;
+- direct routes (CIDR prefixes, at most 256; the default route applies when none are specified) and reconnect policy: enabled by default, initial delay 1000 ms, max delay 30000 ms, unlimited attempts (`0`), attempt timeout 30000 ms and health-check interval 2000 ms;
+- optional shared `tuning` values (transport, MTU calibration, retained sessions, flow-control windows and stream rate/tail repair); secret-free exports and share URIs omit tuning;
 - obfuscation prefix (off, random or TLS-record), carrier (auto, UDP only or fake-TCP; in advanced options), optional QUIC Look hostname.
 
 A new profile begins with a starting setup — **Recommended** or **Upstream-compatible** — only while creating it. Current values are written explicitly; later edits never rewrite a profile from a preset. Look cannot be combined with obfuscation and requires a non-fake-TCP carrier. Up to 64 profiles are supported. IDs are 1–40 lowercase letters/digits/hyphens and cannot be reserved Windows device names; invalid files are listed and skipped rather than silently overwritten.
@@ -61,7 +67,7 @@ See [Configuration](configuration.md#client-profile-v1) for the exact profile an
 tsubasa-sharp tun --profile /path/to/TsubasaSharp/profiles/office.profile.json
 ```
 
-With no overrides, the profile supplies server, password-environment name, carrier, obfuscation and Look. The server hostname is resolved once, preferring IPv4, then IPv6; the chosen address is fixed for the session and its route is bypassed so the transport does not loop into the TUN device. The password is read from `PasswordEnvironmentVariable`, or from `--password` when supplied; it is stretched with Argon2id to the session PSK. Every session negotiates hybrid ML-PQ; there is no off switch.
+With no overrides, the profile supplies server, password-environment name, carrier, obfuscation and Look. The server hostname is resolved for each connection attempt, preferring IPv4 then IPv6; the chosen address stays fixed for that session and its route is bypassed so the transport does not loop into the TUN device. With reconnect enabled, a failure or address move re-resolves the active endpoint name without reinstalling the TUN device. The password is read from `PasswordEnvironmentVariable`, or from `--password` when supplied; it is stretched with Argon2id to the session PSK. Every session negotiates hybrid ML-PQ; there is no off switch.
 
 Key platform defaults:
 
@@ -71,9 +77,9 @@ Key platform defaults:
 - **DNS:** the gateway peer addresses derived from the client address. No DNS transport flags exist.
 - **IPv6:** `--ipv6 auto|off|require` (bare `--ipv6` means auto, the default). `auto` installs IPv6 then sends a gateway-local ICMPv6 echo probe; only a valid reply activates IPv6. On failure it rolls IPv6 back, installs leak-block routes, and continues IPv4 with status `blocked`. `require` fails and restores if no valid reply arrives. `off` installs block routes and never sends IPv6. An IPv6-only server endpoint fails and restores.
 
-`--transport` overrides the profile carrier: `udp`, `faketcp` or `auto`. `auto` prefers UDP, attaches fake-TCP when the platform supports it, switches on measured carrier conditions, tries UDP for half the connect-timeout budget before making fake-TCP primary, and keeps probing. If fake-TCP is unavailable, auto stays UDP. Obfuscation forces UDP. Look uses QUIC-shaped Look over UDP or, with explicit `faketcp`, TLS-record Look. `--paths 1..16` adds local UDP paths for the same endpoint; Look forbids more than one and the server must allow UDP.
+`--transport` overrides the profile carrier: `udp`, `faketcp` or `auto`. `auto` prefers UDP, attaches fake-TCP when the platform supports it, switches on measured carrier conditions, tries UDP for half the connect-timeout budget before making fake-TCP primary, and keeps probing. If fake-TCP is unavailable, auto stays UDP. Obfuscation forces UDP. Look uses QUIC-shaped Look over UDP or, with explicit `faketcp`, TLS-record Look. `--paths 1..16` adds local UDP paths for the same endpoint; raw-IP `tun` permits only one path when Look is used and the server must allow UDP. Proxy streams can join extra Look paths as Back flows with CapBack; see Local proxies below.
 
-FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--fec-repairs`, `--fec-flush-ms`, and paired `--harq`, `--reorder`, `--reorder-hold-ms`, `--reorder-depth`. Values above 64 repairs are rejected. Setting FEC/HARQ/reorder is meaningful for the raw-IP transport only. `--cc on` opts into experimental congestion control and pacing. `--report 30s|5m` prints a periodic path scorecard (default 30s; `0` disables; stderr).
+FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--fec-repairs`, `--fec-flush-ms`, and paired `--harq`, `--reorder`, `--reorder-hold-ms`, `--reorder-depth`. Values above 64 repairs are rejected. Setting FEC/HARQ/reorder is meaningful for the raw-IP transport only. `--cc on` opts into optional congestion control and pacing. `--report 30s|5m` prints a periodic path scorecard (default 30s; `0` disables; stderr).
 
 ### Observation and recovery
 
@@ -88,7 +94,7 @@ FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--
 
 `socks5` is a mixed SOCKS5/HTTP listener by default on `127.0.0.1:1080`. It accepts SOCKS5 CONNECT with IPv4, IPv6 or domain targets and UDP ASSOCIATE (FRAG=0; IPv4/IPv6/domain when the relay offers UDP relay). SOCKS5 BIND is refused. HTTP requests can use CONNECT or absolute-form forwarding, with keep-alive, chunked bodies, interim responses, HEAD, and Upgrade/101. Target hostnames are resolved at the relay, not locally. The proxy does not intercept TLS.
 
-`http` is the HTTP-only command; with a profile it defaults to `127.0.0.1:8080`. Both commands use the reliable stream path (TCP targets and `udp:` stream datagrams) over a UDP or fake-TCP carrier. They require hybrid PQ and a CapStream-capable server; a `serve` with `streams` enabled provides it. Profiles supply server, carrier, Look and obfuscation, while profile FEC/HARQ/reorder fields are ignored with a warning. A profile with a Look name still works only under Look rules.
+`http` is the HTTP-only command; with a profile it defaults to `127.0.0.1:8080`. Both commands use the reliable stream path (TCP targets and `udp:` stream datagrams) over a UDP or fake-TCP carrier. They require hybrid PQ and a CapStream-capable server; a `serve` with `streams` enabled provides it. Profiles supply server, carrier, Look and obfuscation, while profile FEC/HARQ/reorder fields are ignored with a warning. A profile with a Look name still works only under Look rules; profile routes and reconnect policy remain client-side TUN settings and do not apply to local proxies.
 
 `--protocol mixed|http|socks5` selects the local protocol for either command (`socks5` defaults to mixed, `http` to HTTP-only). Proxy-level authentication is available only for SOCKS5, using `--proxy-username` and `--proxy-passphrase` (RFC 1929); HTTP proxy requests stay unauthenticated. Keep listeners on loopback unless you add a firewall and accept the risk; non-loopback binds warn. There is no Unix socket listener for the proxy. `socks5 --system-proxy` applies the bound listener to OS proxy settings and restores it on exit or failure; `http --system-proxy` is allowed only where the platform supports an HTTP-only system proxy role.
 
@@ -96,7 +102,7 @@ FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--
 
 ## Mobile apps
 
-- **Android:** a universal APK for arm64-v8a and x86_64. It uses Android `VpnService` with `LatestRawIpTunnelClient` over the Transport. It is not distributed through Google Play; sideload the release APK. Physical-device VPN behaviour has not been validated in this repository.
-- **iOS:** an arm64 app with a Packet Tunnel extension using the raw-IP client. The ad-hoc/self-signed IPA cannot activate Network Extensions on a stock device. Actual tunnel use requires re-signing the app **and** extension with a paid Apple Developer team and matching Network Extensions/App Groups entitlements. Without that, profile management and inspection work but the tunnel does not. A separately signed IPA is produced only when all optional Apple signing secrets are configured. Runtime is not device-validated here.
+- **Android:** a universal APK for arm64-v8a and x86_64. It uses Android `VpnService` with `LatestRawIpTunnelClient` over the Transport. It is not distributed through Google Play; sideload the release APK. Automated tests do not validate physical-device VPN behaviour; use a device in your target environment to verify it.
+- **iOS:** an arm64 app with a Packet Tunnel extension using the raw-IP client. The ad-hoc/self-signed IPA cannot activate Network Extensions on a stock device. Actual tunnel use requires re-signing the app **and** extension with a paid Apple Developer team and matching Network Extensions/App Groups entitlements. Without that, profile management and inspection work but the tunnel does not. A separately signed IPA is produced only when all optional Apple signing secrets are configured. Physical-device runtime validation depends on the target device and signing setup and is not supplied by unit tests.
 
 Neither mobile app includes a store update mechanism or runs the desktop app upgrader. See [packaging](../../packaging/README.md#android-and-ios) for artifacts and signing evidence.

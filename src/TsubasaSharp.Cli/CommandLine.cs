@@ -63,7 +63,7 @@ internal static class CommandLine
         writer.WriteLine("      Explicit signed self-update with a dated trial and .before backup; no polling and no built-in trust anchor.");
         writer.WriteLine("      'serve --self-update-*' or TSUBASA_SELF_UPDATE_* enables host recovery, trial confirmation and /v1/update control.");
         writer.WriteLine("  tsubasa-sharp system-proxy <status|enable|disable|recover> [--endpoint HOST:PORT] [--data-dir DIR] [--json]");
-        writer.WriteLine("  tsubasa-sharp mesh <init|new|identity|owner|invite|join|status|show|members|record|map|share> [options]   (offline v313.05 mesh core; no dataplane yet)");
+        writer.WriteLine("  tsubasa-sharp mesh <init|new|identity|owner|invite|join|status|show|members|record|map|share> [options]   (offline v313.05 mesh core; local identity, membership and share operations)");
         writer.WriteLine("");
         writer.WriteLine("Version prints build/runtime metadata (--version --json is the JSON form);");
         writer.WriteLine("doctor runs offline preflight checks and lists runtime-only/unavailable checks in notRun;");

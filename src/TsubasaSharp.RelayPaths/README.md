@@ -1,8 +1,8 @@
 # TsubasaSharp.RelayPaths
 
-`TsubasaSharp.RelayPaths` is a fresh, I/O-free C# model of the latest Tsubasa relay path wire, control, replay, discovery and carried-session rules. It is a library for integration, not a relay, VPN, client, or transport. It does not reference or extend the repository's older `SessionMobility`, `MultipathSession`, `RelayLiveCarrier`, or private capability code.
+`TsubasaSharp.RelayPaths` is an I/O-free C# model of the v313.05 Tsubasa relay path wire, control, replay, discovery and carried-session rules. It is a library for integration, not a relay, VPN, client, or transport, and does not depend on private capability implementations.
 
-The behavioural reference is the pinned upstream `tsubasa` tree at commit `0fcb1e03`. The C# implementation was written independently; upstream is PolyForm Noncommercial and is not a source of copied code. The library targets the repository's shared `net11.0`, nullable-enabled, warnings-as-errors build.
+The behavioural reference is the pinned upstream `tsubasa` tree at commit `14fe23b6` (v313.05). The C# implementation was written independently; upstream is PolyForm Noncommercial and is not a source of copied code. The library targets the repository's shared `net11.0`, nullable-enabled, warnings-as-errors build.
 
 ## Project layout
 
@@ -80,9 +80,9 @@ $dotnet = Join-Path $HOME '.dotnet/dotnet.exe' # or any .NET 11 SDK
 
 The suite covers exact field bytes/layouts and caps, malformed/truncated frames and fields, replay-window reorder/duplicate/boundary behaviour, short-counter wrapping, AES-GCM tamper/wrong-session/wrong-path/phase/forgery cases (no replay advance), declaration retry/version wrap/ack semantics, Every clamping and report thresholds, hop timing/replacement, path source and report-state rules, port-binding coalescing/expiry/auth precedence, exploration place order/flags, carry allocation/wrap/queue bounds/drops/bare and prefixed demux, and carried-size arithmetic.
 
-## Deliberately not implemented here (integration gaps)
+## Scope boundaries
 
-This is a coherent first protocol slice, not complete parity with every latest upstream feature. Before replacing older protocols, the integration must supply or separately implement the following:
+This library is a protocol model, not complete parity with every upstream feature. Callers supply or separately implement the following:
 
 * **Transport and session runtime.** No sockets, UDP/TCP/fake-TCP wire, listener port-range socket set, server/session tables, upstream relay connections, client loop, stream API, timers or scheduling. `CarryPort` is a pure queue/demux model, not a carrier for real I/O; it has no carrier/carriedWire multi-client registry, hidden peer addresses, wake/deadline plumbing or close-the-wire logic.
 * **Handshake and cryptography lifecycle.** No key agreement (including KEM), PSK handshake, transcript, key derivation, handshake authentication, rekey/phase switch protocol, replay of handshake, key ids or session establishment. Keys must be installed externally. `InstallKeys` does not reset send numbers or replay windows for that phase, and there is no API to rotate/erase a single phase; do not reset keys/counters underneath the class in production. `Seal`/`TryOpen` are not thread-safe; no ratchet, epoch-resume or nonce-persistence exists.

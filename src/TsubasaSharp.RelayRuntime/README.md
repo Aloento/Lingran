@@ -1,8 +1,8 @@
 # TsubasaSharp.RelayRuntime
 
-`TsubasaSharp.RelayRuntime` is the reusable latest-relay path runtime slice. It composes the existing `TsubasaSharp.RelayPaths` wire/control/security/carry models with `TsubasaSharp.UpstreamStreams.StreamConnection`, while leaving sockets, clocks, key agreement, discovery I/O and host lifecycle to the caller. It is new code with no dependency on the older `SessionMobility`, `MultipathSession`, `RelayLiveCarrier` or private capability implementations.
+`TsubasaSharp.RelayRuntime` is a reusable relay path runtime library. It composes `TsubasaSharp.RelayPaths` wire/control/security/carry models with `TsubasaSharp.UpstreamStreams.StreamConnection`, while leaving sockets, clocks, key agreement, discovery I/O and host lifecycle to the caller. It does not depend on private capability implementations.
 
-The behavioural reference is the pinned upstream `tsubasa` tree at `0fcb1e03`; this is an independently written C# implementation, not a copy of the PolyForm Noncommercial upstream. It targets the repository's `net11.0` nullable/warnings-as-errors build and has AOT/trim analyzers enabled.
+The behavioural reference is the pinned upstream `tsubasa` tree at `14fe23b6` (v313.05); this is an independently written C# implementation, not a copy of the PolyForm Noncommercial upstream. It targets the repository's `net11.0` nullable/warnings-as-errors build and has AOT/trim analyzers enabled.
 
 ## Project layout
 
@@ -100,9 +100,9 @@ $dotnet = Join-Path $HOME '.dotnet/dotnet.exe' # or any .NET 11 SDK
 
 The 17 Release test cases cover exact STREAM full/short bodies and malformed bodies, a deterministic in-process datagram network, authenticated endpoint learning and newer/older/forged/replay route behavior, dead-path probing/revival, periodic Every/report triggering, all declaration families with Seen acks, hop ask/reply chain replacement and a pure three-link middle whose downstream reply carries its own upstream segment plus the next hop's picture, carry and active path limit selection, Place proof creation+authentication/replay/heir mismatch/forgery, short data headers, options/lifecycle guards, an inner `StreamConnection` open/accept/bidirectional FIN exchange, large payload segmentation/reassembly, deterministic loss recovery through `Tick` with both explicit and default bridge clocks, Cap312 compact inner packets through short relay STREAM bodies, and bridge validation. The existing `TsubasaSharp.RelayPaths.Tests` suite remains the detailed wire/replay/control unit coverage (78 cases, including opaque classed carry forwarding through a middle hop) and `TsubasaSharp.UpstreamStreams.Tests` covers the reused stream layer.
 
-## Deliberately not implemented (honest gaps)
+## Scope boundaries
 
-This is a tested runtime slice, not full latest upstream parity or a working relay replacement. Hosts must still supply the following or keep using the existing runtime until separately implemented:
+This library is a tested runtime layer, not a standalone relay replacement. Hosts supply the following integration pieces:
 
 * **Network I/O and relay operation.** No sockets, UDP/TCP or fake-TCP framing, listeners, port-range socket pool, relay forwarding loop between links, NAT/tun/VPN integration, stream mux over multiple tokens, retransmission at the relay path level, path failover socket rebinding, timers, CLI flags or edits to `RelayStreamClient`/the existing runtime. The transport seam is the whole integration boundary. A `Relay` role currently differs only in default route learning; it does not forward packets, answer hop queries automatically or terminate carried child sessions.
 * **Handshake and key lifecycle.** No KEM/PSK handshake, key derivation/confirmation, session id allocation, phase transition scheduling, key erase/ratchet, nonce persistence, handshake replay protection or reconnect logic. `InstallKeys` phases are caller-managed and do not reset counters/windows. Short-header/STREAM capability negotiation is policy input, not negotiated here.

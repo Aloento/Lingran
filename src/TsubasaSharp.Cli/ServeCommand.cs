@@ -721,7 +721,7 @@ internal static class ServeCommand
         writer.WriteLine("--gateway overrides gateway.mode for this invocation and affects only the forwarding backend. In kernel");
         writer.WriteLine("mode, clientToClient permits client-to-client flows through kernel policy; allowedNetworks still bounds");
         writer.WriteLine("egress, and localAddresses remain userspace-handled gateway addresses. kernel.udpFullCone enables the");
-        writer.WriteLine("nftables dynamic UDP endpoint map for full-cone and internal hairpin NAT (v313.05 experimental).");
+        writer.WriteLine("nftables dynamic UDP endpoint map for full-cone and internal hairpin NAT (optional v313.05 backend).");
         writer.WriteLine("GET /v1/status reports gatewayRuntime{requestedMode,backend,fallbackReason,capability} and kernel TUN counters.");
         writer.WriteLine("--tail-repair on|off overrides the config's optional tuning.tailRepairEnabled (default on) for this run.");
         writer.WriteLine("--max-rate RATE caps aggregate outgoing STREAM traffic across shaped UDP carriers for all clients.");
