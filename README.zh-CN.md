@@ -6,6 +6,8 @@
 
 Tsubasa-Sharp 是自托管隧道：一个加密中继既能向桌面与移动客户端承载完整的 IPv4/IPv6 数据包，也能向本地代理承载 TCP/UDP 流。**v0.7.0** 发布包含 Avalonia 桌面应用、Android 与 iOS 客户端，以及 NativeAOT 的 `tsubasa-sharp` 命令行程序。请阅读[平台支持与验证边界](#平台支持与验证边界)和[文档](#文档)。
 
+**上游兼容性截止版本：** v0.7.0 是最后一个具有上游兼容性的 Tsubasa-Sharp 版本。后续版本不再承诺兼容上游 Tsubasa 协议或线协议。
+
 <p align="center"><img src="assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.7.0 架构：桌面客户端、raw-IP Transport 与统一 serve（Layer 3 网关和流中继）" width="900" /></p>
 
 ## 安装

@@ -6,6 +6,8 @@ Tsubasa-Sharp is a self-hosted network tunnel. A client captures traffic as a ra
 
 The compatibility target is upstream `tsubasa` `14fe23b6` / `yamabiko` `f1d997d` (v313.05). Tsubasa-Sharp is an independent C# implementation and vendors no upstream source. Functional tests and lab evidence define validation boundaries; the release makes no measured performance-parity claim.
 
+**End of upstream compatibility:** v0.7.0 is the final Tsubasa-Sharp release with upstream compatibility. Later releases do not promise compatibility with the upstream Tsubasa protocol or wire surfaces.
+
 ## Documentation map
 
 | Guide | Read it for |

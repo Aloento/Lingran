@@ -563,6 +563,8 @@ def _notes_markdown(
         "",
         f"Channel: {channel} · Commit: {commit} · Version tag: v{version}",
         "",
+        "**End of upstream compatibility:** v0.7.0 is the final Tsubasa-Sharp release with upstream compatibility. Later releases do not promise compatibility with the upstream Tsubasa protocol or wire surfaces.",
+        "",
         "## Downloads",
         "",
         "| Platform | Server / CLI (NativeAOT) | Desktop client (self-contained) |",

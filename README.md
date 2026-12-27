@@ -6,6 +6,8 @@
 
 Tsubasa-Sharp is a self-hosted tunnel for reaching your own server. A single encrypted relay can carry raw IPv4/IPv6 packets for desktop and mobile clients and reliable TCP/UDP streams for local proxies. The **v0.7.0** release includes the Avalonia desktop app, Android and iOS clients, and the `tsubasa-sharp` CLI. See [capabilities at a glance](#capabilities-at-a-glance), the [documentation map](#documentation), and the [validation limits](#validation-limits).
 
+**End of upstream compatibility:** v0.7.0 is the final Tsubasa-Sharp release with upstream compatibility. Later releases do not promise compatibility with the upstream Tsubasa protocol or wire surfaces.
+
 <p align="center"><img src="assets/diagrams/architecture.svg" alt="v0.7.0 architecture: desktop, mobile and CLI clients connect through the authenticated transport to one server providing raw-IP Layer 3 gateway and stream relay" width="940" /></p>
 
 ## Server
