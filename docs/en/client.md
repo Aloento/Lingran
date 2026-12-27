@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/client.md) · [Project README](../../README.md)
 
-Every v0.5.0 client uses the latest authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared latest raw-IP Transport client. Older muxes, private capabilities and managed-stack TUN are not client modes in this release.
+Every v0.5.0 client uses the latest authenticated transport. A desktop or server installation includes the desktop app and `tsubasa-sharp` CLI; Android and iOS ship the shared latest raw-IP Transport client.
 
 ## Desktop app
 
@@ -99,4 +99,4 @@ FEC overrides: `--fec auto|off` (auto uses the profile), `--fec-generation`, `--
 - **Android:** a universal APK for arm64-v8a and x86_64. It uses Android `VpnService` with `LatestRawIpTunnelClient` over the latest transport. It is not distributed through Google Play; sideload the release APK. Physical-device VPN behaviour has not been validated in this repository.
 - **iOS:** an arm64 app with a Packet Tunnel extension using the latest raw-IP client. The ad-hoc/self-signed IPA cannot activate Network Extensions on a stock device. Actual tunnel use requires re-signing the app **and** extension with a paid Apple Developer team and matching Network Extensions/App Groups entitlements. Without that, profile management and inspection work but the tunnel does not. A separately signed IPA is produced only when all optional Apple signing secrets are configured. Runtime is not device-validated here.
 
-Neither mobile app uses the desktop managed stack or legacy transport, includes a store update mechanism, or runs the desktop app upgrader. See [packaging](../../packaging/README.md#android-and-ios) for artifacts and signing evidence.
+Neither mobile app includes a store update mechanism or runs the desktop app upgrader. See [packaging](../../packaging/README.md#android-and-ios) for artifacts and signing evidence.

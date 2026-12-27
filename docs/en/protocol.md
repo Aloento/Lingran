@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/protocol.md) · [Project README](../../README.md)
 
-v0.5.0 implements the **latest upstream-style v2 wire generation** rather than the project's former TSMS/1, TSLV/1 and private-capability protocols. The target is pinned upstream `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d` (v312.25 generation). Tsubasa-Sharp v0.5.0 is an independent implementation; no upstream source is vendored in this release, and historical releases are not represented as clean-room. Pinning is a target statement, not a claim that every optional feature has passed real-binary interoperability testing.
+v0.5.0 implements the **latest upstream-style v2 wire generation**. The target is pinned upstream `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d` (v312.25 generation). Tsubasa-Sharp v0.5.0 is an independent implementation; no upstream source is vendored in this release, and the implementation is independent. Pinning is a target statement, not a claim that every optional feature has passed real-binary interoperability testing.
 
 <p align="center"><img src="../../assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.5.0 data path: clients, latest transport, unified server and Internet" width="900" /></p>
 
@@ -16,9 +16,9 @@ v0.5.0 implements the **latest upstream-style v2 wire generation** rather than t
 ## Latest-v2 session
 
 - **Password to key.** The connection password is UTF-8 and stretched with Argon2id v1.3: three iterations, 64 MiB memory, parallelism 4, 32-byte output, fixed salt `tsubasa-psk-v1\0\0`. The result is the pre-shared key. The same password/credential must exist on both endpoints; a named peer has its own.
-- **Handshake and transition.** Peers negotiate a transcript including capabilities and establish ephemeral X25519 material authenticated under the pre-shared key. Hybrid post-quantum key exchange then runs in phase 0 as ML-KEM-768 symbols; application traffic is not released until it succeeds. Session keys are derived with HKDF-SHA256 with role and transcript context. No non-PQ mode exists: `--pq off` is rejected and the old `postQuantum` server field is gone.
+- **Handshake and transition.** Peers negotiate a transcript including capabilities and establish ephemeral X25519 material authenticated under the pre-shared key. Hybrid post-quantum key exchange then runs in phase 0 as ML-KEM-768 symbols; application traffic is not released until it succeeds. Session keys are derived with HKDF-SHA256 with role and transcript context. Hybrid post-quantum exchange is mandatory.
 - **Packets.** Phase-1 traffic is protected with AES-256-GCM (16-byte tag), per-direction keys, nonces and replay windows. Cap312 negotiation switches to compact 8-byte short headers and short DATA/FEC frame forms where allowed. CapPq (0x1) and Cap312 (0x8000) are mandatory baseline capabilities.
-- **Payload types.** Raw-IP sessions deliver validated IPv4/IPv6 datagrams as opaque application DATA/FRAG frames. Stream sessions carry opaque upstream stream-layer packets in STREAM frames controlled by CapStream; the transport does not inspect stream payloads. The obsolete private bits, TSMS/1 magic, TSLV/1 gateway framing, 0x100 relay datagram extension and old managed TUN pipeline are not part of this wire or CLI.
+- **Payload types.** Raw-IP sessions deliver validated IPv4/IPv6 datagrams as opaque application DATA/FRAG frames. Stream sessions carry opaque upstream stream-layer packets in STREAM frames controlled by CapStream; the transport does not inspect stream payloads.
 
 ### Public capabilities
 
@@ -83,7 +83,7 @@ A raw-IP client uses the same latest-v2 transport and session admission as the s
 
 On the server, the gateway admits the authenticated credential, maps its declared `/32` or `/128` sources and forwards allowed TCP/UDP flows (user-space NAT), serves local DNS from configured upstreams, and answers ICMP echo only for its own `localAddresses`. Other ICMP, unsupported protocols, spoofed sources, disallowed destinations and oversized packets are dropped. Client IPv6 `auto` performs a gateway-local ICMPv6 echo probe before using IPv6; IPv6 failure rolls back to leak-block routes while IPv4 proceeds. IPv4-only operation is supported with client `--ipv6 off` and/or server `enableIpv6: false`.
 
-The mobile apps use the latest raw-IP client over UDP/UDP-only Transport, not the former managed stack. They have not been validated on physical hardware here. Desktop TUN and the server gateway are distinct from the stream relay used by `socks5`/`http`; one unified server carries both when streams are on.
+The mobile apps use the latest raw-IP client over UDP Transport. They have not been validated on physical hardware here. Desktop TUN and the server gateway are distinct from the stream relay used by `socks5`/`http`; one unified server carries both when streams are on.
 
 ## Stream relay, SOCKS5 and HTTP
 
@@ -93,8 +93,7 @@ Local protocol handling is separate from the wire: SOCKS5 CONNECT and UDP ASSOCI
 
 ## Compatibility and validation boundaries
 
-- **Wire version.** Earlier Tsubasa-Sharp releases and documents targeted a different stack (TSMS/1, TSLV/1, CapTsm and private capabilities, reliable fake-TCP, old normal TUN/gVisor). None of those peers, configs, profiles or commands are compatible with v0.5.0. No migration shim exists.
-- **Upstream targets.** Capability values and naming follow the pinned upstream generation. This release does not repeat older releases' interoperability measurements; the reproducible harnesses under `scripts/interop` are development tools, not a CI guarantee for every Look, obfs, fake-TCP, multipath, carry, CC or TUN combination.
+- **Upstream targets.** Capability values and naming follow the pinned upstream generation. The reproducible harnesses under `scripts/interop` are development tools, not a CI guarantee for every Look, obfs, fake-TCP, multipath, carry, CC or TUN combination.
 - **Measured performance gate.** v0.5.0 is a preview. The v1.0.0 measured-performance gate **has not passed**: residual fake-TCP/auto CPU is about 1.3×, automatic delivery is 94 versus 96, and clean-path baseline throughput and tail measurements remain short of the target. Functional correctness tests do not replace those measurements.
 - **Hardware and deployment.** Routing/DNS mutation, privileged desktop TUN, fake-TCP on real networks, mobile hardware and iOS entitlement signing are not validated on physical hardware here. Server/admin lifecycle is statically and fixture tested; validate in your environment before relying on it.
 

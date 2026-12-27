@@ -19,7 +19,7 @@
 | 操作系统捕获 | `src/TsubasaSharp.Tun`、`src/TsubasaSharp.Tun.Runtime`、`src/TsubasaSharp.SystemProxy`、`src/TsubasaSharp.Dns` |
 | 界面、分享与运维 | `src/TsubasaSharp.Presentation`、`src/TsubasaSharp.App.Avalonia`、Android/iOS 工程、`TsubasaSharp.Share`、`Qr`、`Update`、`Rollout`、`Telemetry` |
 
-`tun` 实际走 `LatestRawIpTunnelClient` 与最新 v2 Transport，不再走旧的托管 TUN 流水线或 gVisor；`serve` 在一个监听器里使用 `LatestLayer3Gateway` 和最新流服务。仓库中可能保留仅供归档测试或旧依赖使用的退役源码（例如老网关帧与托管 TCP 栈相关文件），它们没有接入 v0.5.0 的命令或配置，不应视为受支持的线格式或 CLI 接口。
+`tun` 使用 `LatestRawIpTunnelClient` 与最新 v2 Transport；`serve` 在一个监听器里使用 `LatestLayer3Gateway` 和最新流服务。
 
 ## 构建与运行
 
@@ -66,7 +66,7 @@ python scripts/ci/test-affected.py
 
 ## v0.5.0 预览边界
 
-latest-only 重写是有意的：以前的 TSMS/1、TSLV/1 格式、CapTsm/私有能力位、可靠 fake-TCP、旧普通 TUN 流水线、gVisor、规则集/fake-IP 以及私有 Layer 3 中继数据报扩展都不在受支持范围。不要在文档中加入依赖已移除参数（`client`、`server`、`--rules`、`--dns`、`--l3-vpn`、`--hop-limit`、`--fec fixed`、旧 TUN `--dns-*`）或已移除服务端字段（`preset`、`postQuantum`、流调优字段）的内容；命令语法以 `src/TsubasaSharp.Cli/CommandLine.cs` 与当前帮助为准，而不是旧发布说明。
+本指南的命令与配置描述当前版本。命令语法以 `src/TsubasaSharp.Cli/CommandLine.cs` 与当前帮助为准。
 
 **v1.0.0 实测性能门槛尚未通过。** 残留 fake-TCP/自动模式 CPU 约为 1.3 倍，自动投递 94 对 96，干净基线的吞吐与尾延迟测量仍未达标。功能测试全绿不是性能达标。Look、混淆、fake-TCP、多路径、CapHops/CapCarry 链、CC/pacing 与自动切换仍是实验性/预览功能；移动端未在实体硬件验证，iOS ad-hoc 构建在未签名授权时不能启用扩展。测试通过也不代表获得隐私、匿名或抗审查保证。
 
@@ -78,7 +78,7 @@ latest-only 重写是有意的：以前的 TSMS/1、TSLV/1 格式、CapTsm/私�
 
 ## 修改代码或文档
 
-1. 线格式更改要接入最新 raw-IP/流 Transport 与公开能力。v0.5.0 的目标是上游 `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d`（v312.25 世代）；当前发布是独立实现，不内嵌上游源码，历史发布/快照也不被宣称为净室。不要把上游实现代码复制进项目。
+1. 线格式更改要接入最新 raw-IP/流 Transport 与公开能力。v0.5.0 的目标是上游 `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d`（v312.25 世代）；当前发布是独立实现，不内嵌上游源码。不要把上游实现代码复制进项目。
 2. 同步更新已知答案/协议测试、受影响项目检查以及两种语言页面。未读接收该选项或字段的解析器/模型前，不要写入文档。
 3. 密码学/签名依赖及原生载荷的来源声明保留在 [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md)；原生载荷变化时更新所需哈希与打包检查。
 4. 明确保留安全声明与预览/性能限制；缺少实体硬件验证是发布说明的一部分，不能靠单元测试消除。

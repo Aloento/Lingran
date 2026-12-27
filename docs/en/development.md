@@ -19,7 +19,7 @@ The repository is a C# 15 / .NET 11 solution targeting the latest-v2 generation 
 | OS capture | `src/TsubasaSharp.Tun`, `src/TsubasaSharp.Tun.Runtime`, `src/TsubasaSharp.SystemProxy`, `src/TsubasaSharp.Dns` |
 | UI, sharing and ops | `src/TsubasaSharp.Presentation`, `src/TsubasaSharp.App.Avalonia`, the Android/iOS heads, `TsubasaSharp.Share`, `Qr`, `Update`, `Rollout`, `Telemetry` |
 
-The shipped `tun` path goes through `LatestRawIpTunnelClient` and the latest-v2 transport, not the former managed TUN pipeline or gVisor. `serve` uses `LatestLayer3Gateway` and the latest stream service on one listener. Some retired legacy projects/files (for example the old `L3Vpn` framing and managed TcpStack code) still exist in the tree for archival tests or dependencies, but are not wired into v0.5.0 commands or configuration. Do not treat their presence as supported wire/CLI surface.
+The shipped `tun` path goes through `LatestRawIpTunnelClient` and the latest-v2 transport. `serve` uses `LatestLayer3Gateway` and the latest stream service on one listener.
 
 ## Build and run
 
@@ -66,7 +66,7 @@ python scripts/ci/test-affected.py
 
 ## v0.5.0 preview boundaries
 
-The latest-only rewrite is intentional: previous TSMS/1/TSLV/1 formats, CapTsm/private capabilities, reliable fake-TCP, the old normal TUN pipeline, gVisor, rule sets/fake-IP and the private Layer 3 relay datagram extension are not supported surfaces. Do not add docs that depend on removed flags (`client`, `server`, `--rules`, `--dns`, `--l3-vpn`, `--hop-limit`, `--fec fixed`, old TUN `--dns-*` options) or removed server fields (`preset`, `postQuantum`, stream tuning fields). Derive command syntax from `src/TsubasaSharp.Cli/CommandLine.cs` and current help, not prior release notes.
+Commands and configuration in this guide describe the current release. Derive command syntax from `src/TsubasaSharp.Cli/CommandLine.cs` and current help.
 
 **The v1.0.0 measured-performance gate has not passed.** Residual fake-TCP/automatic-mode CPU is about 1.3×, automatic delivery is 94 versus 96, and clean-path baseline throughput and tail measurements remain short of target. Functional tests green is not a performance release. Look, obfs, fake-TCP, multipath, carry chains, CC/pacing and automatic switching remain experimental/preview; mobile is not hardware-validated and iOS ad-hoc builds cannot activate the extension without signed entitlements. No privacy/anonymity/censorship-resistance guarantee follows from passing tests.
 
@@ -78,7 +78,7 @@ Release packaging builds CLI, desktop and mobile assets, then assembles signed c
 
 ## Changing the code or docs
 
-1. Wire changes through the latest raw-IP/stream transport and public capabilities. The v0.5.0 protocol targets upstream `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d` (v312.25 generation); this release is an independent implementation and vendors no upstream source. Prior releases/historical snapshots are not claimed clean-room. Do not copy upstream implementation code into the project.
+1. Wire changes through the latest raw-IP/stream transport and public capabilities. The v0.5.0 protocol targets upstream `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d` (v312.25 generation); this release is an independent implementation and vendors no upstream source. Do not copy upstream implementation code into the project.
 2. Update known-answer/protocol tests, affected-project checks and both language pages. Never document an option or file field without reading the parser/model that accepts it.
 3. Keep cryptographic/signing dependencies and native payloads' provenance notices in [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md); update required hashes/packaging checks when a binary payload changes.
 4. Keep security claims and preview/performance limits explicit; missing physical-hardware validation is a release note, not something a unit test can erase.

@@ -15,7 +15,7 @@
     </style>
   </defs>
   <rect width="1240" height="720" fill="#f7fafc"/>
-  <text x="32" y="45" class="title">Tsubasa-Sharp v0.5.0 — latest-only architecture</text>
+  <text x="32" y="45" class="title">Tsubasa-Sharp v0.5.0 architecture</text>
   <text x="32" y="69" class="sub">Preview release · one authenticated raw-IP/stream transport · target upstream v312.25 generation (tsubasa 0fcb1e0 / yamabiko f1d997d)</text>
   <rect x="28" y="92" width="286" height="512" rx="14" fill="#ffffff" stroke="#c2d1df"/>
   <text x="46" y="122" class="head">Clients and local entries</text>
@@ -34,10 +34,10 @@
   <text x="60" y="407" class="body">tun: raw-IP OS TUN adapter</text>
   <text x="60" y="426" class="body">socks5 / http: local proxy</text>
   <text x="60" y="445" class="body">relay: standalone forwarding exit</text>
-  <text x="60" y="462" class="small">No client/server or managed-netstack path</text>
+  <text x="60" y="462" class="small">Raw TUN, SOCKS5, HTTP and stream relay</text>
   <text x="46" y="497" class="small">Capture modes in the desktop app are</text>
   <text x="46" y="513" class="small">limited to the three shown above.</text>
-  <text x="46" y="534" class="small">No rule sets, fake-IP or gVisor stack.</text>
+  <text x="46" y="534" class="small">Native raw-IP capture and local proxy modes.</text>
   <text x="46" y="567" class="small">Raw IPv4/IPv6 includes TCP, UDP and ICMP.</text>
   <text x="46" y="587" class="small">Local proxy traffic becomes upstream streams.</text>
   <line x1="314" y1="347" x2="352" y2="347" class="flow"/>
@@ -101,5 +101,5 @@
   <rect x="28" y="622" width="850" height="74" rx="12" fill="#fff7e8" stroke="#dfc18d"/>
   <text x="46" y="645" class="boxhead">Preview boundaries</text>
   <text x="46" y="665" class="body">v0.5.0 is a preview. The v1.0.0 measured-performance gate has NOT passed: residual fake-TCP/auto CPU ≈ 1.3×; automatic delivery 94 vs 96;</text>
-  <text x="46" y="683" class="body">clean-path baseline throughput and tails remain short. Hardware/privileged paths unvalidated. No TSMS/1, TSLV/1, CapTsm, private caps, reliable fake-TCP, gVisor or old TUN stack on this data path.</text>
+  <text x="46" y="683" class="body">clean-path baseline throughput and tails remain short. Hardware/privileged paths unvalidated.</text>
 </svg>

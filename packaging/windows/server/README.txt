@@ -35,10 +35,9 @@ Quick install (PowerShell 5.1+, elevated Administrator prompt):
   - Verifies SHA256SUMS, copies the payload to <InstallDir>\current, creates <InstallDir>\server.json when missing (setup server), and registers the automatic Windows service "TsubasaSharpServer" (display name "Tsubasa-Sharp Server") that runs under the Service Control Manager:
         tsubasa-sharp.exe serve --windows-service --config "<InstallDir>\server.json" --state-file "<InstallDir>\state\status.json"
   - The service runs as LocalSystem. The installer starts it unless -NoStart is passed and prints next steps. Administrator rights are required unless -NoService is passed.
-  - Scheduled Tasks created by earlier installers are stopped and unregistered when found; their config is copied to ProgramData when the target config is new.
   - Options: -Port 443 -Listen 0.0.0.0:443 -HostName <host> -ConfigPath <path> -NoService -NoStart -SkipVerify -Force. -NoTask is a compatibility alias for -NoService; it installs files and config without registering a service and defaults InstallDir to %LOCALAPPDATA%\Programs\Tsubasa-Sharp\server.
 
-v0.5.0 preview: setup writes a strict config version 4 for the unified latest-only server: raw-IP Layer 3 gateway (IPv4/IPv6 TCP/UDP forwarding, local DNS, gateway-local ICMP echo) and streams enabled, on one listener with hybrid ML-KEM-768 mandatory for every current client. There are no `--preset`, `--pq`, `postQuantum` or `--look-site` setup options and no old TSMS/TSLV peers. Clients choose carrier, obfs or Look per connection; UDP auto-detects plain, obfuscated and QUIC-Look traffic using the credential keyring. Add repeatable `--peer NAME:CIDR` for named users; use `{name}` in `--uri-file`/`--qr-png` paths when several peers exist. Existing config files are refused unless `--force` is passed.
+v0.5.0 preview: setup writes a strict config version 4 for the unified latest-only server: raw-IP Layer 3 gateway (IPv4/IPv6 TCP/UDP forwarding, local DNS, gateway-local ICMP echo) and streams enabled, on one listener with hybrid ML-KEM-768 mandatory for every current client. Clients choose carrier, obfs or Look per connection; UDP auto-detects plain, obfuscated and QUIC-Look traffic using the credential keyring. Add repeatable `--peer NAME:CIDR` for named users; use `{name}` in `--uri-file`/`--qr-png` paths when several peers exist. Existing config files are refused unless `--force` is passed.
 
 Setup output includes the share URI and server password. Keep it private and share it only with people who should connect. The server config is JSON containing the password; protect the file with administrator/system permissions. `-NoService` is for staged files and does not create a service or Scheduled Task. setup does not start a service or change firewall rules. The v1.0.0 measured-performance gate has not passed; see the shipped docs and Protocol for preview limits.
 
@@ -66,6 +65,6 @@ Update: run the installer from the newer server archive again. Existing server.j
 Uninstall:
 
   powershell -ExecutionPolicy Bypass -File "<InstallDir>\uninstall-server.ps1"
-  Add -PurgeConfig to also delete server.json. Uninstall must run elevated; it removes the TsubasaSharpServer service and any remaining Scheduled Task from earlier installs.
+  Add -PurgeConfig to also delete server.json. Uninstall must run elevated; it removes the TsubasaSharpServer service.
 
 Signing: the executable is not Authenticode-signed; SmartScreen may warn. SHA-256 checksums detect changed bytes but are not publisher signatures. Verify the release bundle's signed metadata against trust material obtained through a trusted channel.

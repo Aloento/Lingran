@@ -18,7 +18,7 @@ Exit codes are `0` success, `1` operational/restore failure and `2` usage/config
 
 ## TUN
 
-**Must-read boundaries.** TUN installs routes and DNS on the host and needs Administrator/root. The desktop capture choices are TUN, System proxy and Local proxy; there is no rule set, fake-IP, process routing or gVisor tab. IPv4 TCP/UDP/ICMP is carried as raw IP through the latest transport; optional IPv6 `auto` probes the gateway-local IPv6 echo. `auto` failure rolls back IPv6 and installs leak-block routes while IPv4 continues; `require` fails the tunnel instead and restores; `off` installs IPv6 leak blocks without an IPv6 address. Defaults are MTU 1380, address `10.111.222.1/30`, IPv6 `fd74:7375:6261::1/64` and interface `tsubasa0` (Linux/Windows), `utun` on macOS.
+**Must-read boundaries.** TUN installs routes and DNS on the host and needs Administrator/root. The desktop capture choices are TUN, System proxy and Local proxy. IPv4 TCP/UDP/ICMP is carried as raw IP through the latest transport; optional IPv6 `auto` probes the gateway-local IPv6 echo. `auto` failure rolls back IPv6 and installs leak-block routes while IPv4 continues; `require` fails the tunnel instead and restores; `off` installs IPv6 leak blocks without an IPv6 address. Defaults are MTU 1380, address `10.111.222.1/30`, IPv6 `fd74:7375:6261::1/64` and interface `tsubasa0` (Linux/Windows), `utun` on macOS.
 
 | Symptom | What to check |
 | --- | --- |
@@ -44,7 +44,7 @@ The local server endpoint should be the loopback address of your `socks5` (defau
 
 ## Unified server
 
-`serve` reads a strict schema `tsubasa-sharp.server.config` version 4 file with `mode: "server"`; unknown/misspelled fields and old schemas fail rather than being ignored. The default Linux path is `/etc/tsubasa-sharp/server.json`; Windows service uses the configured `program-data` equivalent when no `--config` is supplied by the service wrapper. `--state-file PATH` selects the service-state JSON (schema `tsubasa-sharp.service-state`, version 1): it reports one of the states and a liveness heartbeat every 5 seconds; unknown health is explicit. `--windows-service` runs as the Windows service host entry and should be chosen by the service manager/installer, not an interactive shell.
+`serve` reads a strict schema `tsubasa-sharp.server.config` version 4 file with `mode: "server"`; unknown or misspelled fields fail rather than being ignored. The default Linux path is `/etc/tsubasa-sharp/server.json`; Windows service uses the configured `program-data` equivalent when no `--config` is supplied by the service wrapper. `--state-file PATH` selects the service-state JSON (schema `tsubasa-sharp.service-state`, version 1): it reports one of the states and a liveness heartbeat every 5 seconds; unknown health is explicit. `--windows-service` runs as the Windows service host entry and should be chosen by the service manager/installer, not an interactive shell.
 
 **Manage locally.** `serve --control ADDRESS` enables a read-only-ish local management server (plus reload). ADDRESS must be a loopback host with a port or `unix:PATH`: `127.0.0.1:PORT`, `[::1]:PORT`, `localhost:PORT` or a Unix socket path. It is not authenticated at the HTTP layer; bind only loopback/owner-only socket, and protect the host account. Responses contain no passwords/share URIs but do contain session addresses and counters.
 
@@ -84,6 +84,6 @@ v0.5.0 is a **preview**. The **v1.0.0 hard measured-performance gate has not pas
 - automatic delivery is **94 vs 96**;
 - clean-path baseline throughput and tail measurements remain short of the gate.
 
-Therefore do not present v0.5.0 as meeting v1.0.0 performance targets even when functional tests pass. Treat fake-TCP, obfuscation, Look/CapBack, multipath, CapHops/CapCarry chains, CC/pacing and automatic carrier switching as experimental. The project has not validated Android or iOS tunnels on physical hardware; iOS ad-hoc builds still need a paid team's signed Network Extension entitlement to run on stock devices. Privileged TUN/route/DNS mutation, actual service installs and third-party live interoperability need validation in your environment. Earlier TSMS/TSLV/private-capability performance figures and compatibility results do not apply.
+v0.5.0 does not yet meet all v1.0.0 performance targets. Treat fake-TCP, obfuscation, Look/CapBack, multipath, CapHops/CapCarry chains, CC/pacing and automatic carrier switching as experimental. The project has not validated Android or iOS tunnels on physical hardware; iOS ad-hoc builds still need a paid team's signed Network Extension entitlement to run on stock devices. Privileged TUN/route/DNS mutation, actual service installs and third-party live interoperability need validation in your environment.
 
 When escalating, include version, OS/architecture, carrier/mode/features, exact CLI or UI action, exit/error code, redacted status/control output and whether a restore journal/ledger is pending. Never send a password, share URI, QR image, raw config with credentials, key material or packet capture in public.

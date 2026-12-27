@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/configuration.md) · [项目 README](../../README.zh-CN.md)
 
-本页列出 v0.5.0 的持久配置与机密边界：服务端 v4 配置、分享 URI、客户端配置档案、桌面捕获首选项、系统代理恢复账本、更新信任与环境变量。命令参数见 [CLI 参考](cli.md)；旧文档中的 `preset` 服务端字段、`postQuantum`、`upstreamStreams`、规则清单、DNS 传输与 TUN 地址/`--l3-vpn` 类捕获字段已不再存在。
+本页列出 v0.5.0 的持久配置与机密边界：服务端 v4 配置、分享 URI、客户端配置档案、桌面捕获首选项、系统代理恢复账本、更新信任与环境变量。命令参数见 [CLI 参考](cli.md)。
 
 ## 文件位置
 
@@ -50,7 +50,7 @@
 | `enableIpv6` | 默认 `true`；为 `false` 时网关拒绝 IPv6 目的地/前缀。 |
 | `clientToClient` | 默认 `false`；为 `true` 才转发客户端之间的数据包。 |
 
-建议用 `setup server` 生成配置再按上表修改，而不是从旧版复制：v4 的 `streams` 是必填项，`fecRepairs` 多为正数（默认 2）且 HARQ/重排默认开启，`streams` 与旧 `relay` 模式的限制也不再相同。没有 `preset`、`postQuantum`、`obfsPrefix`、`lookSite` 或 `upstreamStreams` 字段。外层混淆、Look 与明文由 `serve` 按凭据自动识别，不存在服务端开关。重新加载（`POST /v1/reload`）只对共享/命名口令变更立即生效；其余字段需重启，完整说明见[服务端](server.md#控制-api-与状态)。
+建议用 `setup server` 生成配置再按上表修改：v4 的 `streams` 是必填项，`fecRepairs` 多为正数（默认 2）且 HARQ/重排默认开启。服务端配置只接受上表字段。外层混淆、Look 与明文由 `serve` 按凭据自动识别，不存在服务端开关。重新加载（`POST /v1/reload`）只对共享/命名口令变更立即生效；其余字段需重启，完整说明见[服务端](server.md#控制-api-与状态)。
 
 ## 分享 URI
 
@@ -95,12 +95,12 @@
 | --- | --- |
 | `mode` | `tun`、`systemProxy` 或 `none`（界面标签分别为 TUN（Layer 3 VPN）、系统代理、仅本地代理）；新安装桌面默认 `tun`。 |
 | `proxyProtocol` | `mixed`（默认）、`http` 或 `socks5`；仅对本地/系统代理有效，TUN 忽略。系统代理在 Windows 可为 mixed/http，Linux/macOS 只能 mixed；socks5 从不适用于系统代理。 |
-| `mtu` | 桌面 TUN 的 MTU，默认 1380，因 GUI 保持 IPv6 探测启用而必须处于 1280–1380；旧的 1400 值会迁移为 1380。 |
+| `mtu` | 桌面 TUN 的 MTU，默认 1380，因 GUI 保持 IPv6 探测启用而必须处于 1280–1380。 |
 | `paths` | TUN 的 UDP 路径数，默认 1，1–16；缺失时按 1 处理。 |
 | `interfaceName` | TUN 接口名，Windows/Linux 默认 `tsubasa0`，macOS 默认 `utun`。 |
 | `wintunDllPath` | 可选的显式 `wintun.dll` 路径；空表示使用捆绑库。 |
 
-首选项保存后，TUN 接口/MTU/路径数在下次 TUN 启动时生效。已存在但为空、超大、不可读、格式错误或值非法的 `capture.json` 会得到警告；应用在保存有效选项或重新选择捕获方式前拒绝启动捕获，不会静默回退到平台默认、明文 UDP 或系统代理。修改捕获方式前先停止会话。已退役的 `createWintunAdapter` 等未知偏好字段会被忽略，旧的规则清单、DNS 传输与规则字段不再存在。
+首选项保存后，TUN 接口/MTU/路径数在下次 TUN 启动时生效。已存在但为空、超大、不可读、格式错误或值非法的 `capture.json` 会得到警告；应用在保存有效选项或重新选择捕获方式前拒绝启动捕获，不会静默回退到平台默认、明文 UDP 或系统代理。修改捕获方式前先停止会话。未知偏好字段会被忽略。
 
 ## 系统代理恢复账本
 

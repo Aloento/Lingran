@@ -8,8 +8,6 @@
 
 Tsubasa-Sharp 是一个自托管网络隧道。在一台拥有公网地址的机器上运行 `serve`，桌面、手机或命令行客户端通过一条最新的加密 Transport 会话接入：同一条会话、同一个监听端口既能承载完整的 Layer 3 IPv4/IPv6 原始数据包，也能承载上游 TCP 流与数据报。桌面客户端只提供三种捕获方式：TUN（Layer 3 VPN）、系统代理与仅本地代理。
 
-v0.5.0 是 **latest-only 预览版**：旧的 TSMS/TSLV、CapTsm 与私有能力位、可靠 fake-TCP、旧 TUN 流水线、gVisor，以及 `client`、`server` 直连命令均已移除。请以本 README 与 `docs/zh-CN/` 当前内容为准，不要沿用旧版文档中的预设或命令行选项。
-
 ## 安装
 
 复制下面对应平台的命令即可安装。桌面脚本按当前用户安装，不需要管理员权限。服务端脚本会按平台安装 Windows 服务或 Linux systemd 单元，macOS 脚本安装当前用户 CLI 与起始配置并打印前台运行命令。根目录的一键入口解析最新稳定版（非预发布）发布资产，先校验 `SHA256SUMS`，再运行归档中经校验的安装器。
@@ -98,7 +96,7 @@ tsubasa-sharp setup server --port 443 --host vpn.example.com
 tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 ```
 
-`--host` 应填写客户端能够访问的地址或域名，`--port` 应填写客户端能够访问的端口。`setup server` 每次生成随机口令，写出严格校验的 `tsubasa-sharp.server.config` v4 配置，并打印保密的分享 URI 与终端二维码；也可以用 `--uri-file` 或 `--qr-png` 写入仅属主可读的文件。它不安装也不启动服务、不修改防火墙规则；已有配置需要 `--force` 才会覆盖。默认配置监听双栈 `*:443`、`transport=udp`、启用流（`--streams on`）、FEC 生成数/修复数 16/2、开启 HARQ 与重排；UDP 监听器自动识别明文、PSK 混淆与 QUIC Look 握手。选择 `faketcp` 或 `auto` 时同一端口还会接受 fake-TCP 与 TLS 记录 Look（`auto` 同时保留 UDP）。服务端始终要求混合后量子会话，没有关闭开关，也不再接受旧的 `--preset`、`--pq`、`--obfs` 或 `--look-site` 选项。
+`--host` 应填写客户端能够访问的地址或域名，`--port` 应填写客户端能够访问的端口。`setup server` 每次生成随机口令，写出严格校验的 `tsubasa-sharp.server.config` v4 配置，并打印保密的分享 URI 与终端二维码；也可以用 `--uri-file` 或 `--qr-png` 写入仅属主可读的文件。它不安装也不启动服务、不修改防火墙规则；已有配置需要 `--force` 才会覆盖。默认配置监听双栈 `*:443`、`transport=udp`、启用流（`--streams on`）、FEC 生成数/修复数 16/2、开启 HARQ 与重排；UDP 监听器自动识别明文、PSK 混淆与 QUIC Look 握手。选择 `faketcp` 或 `auto` 时同一端口还会接受 fake-TCP 与 TLS 记录 Look（`auto` 同时保留 UDP）。服务端始终要求混合后量子会话，没有关闭开关。
 
 需要给多名客户端分别发放凭据时，重复传入 `--peer NAME:CIDR[,CIDR...]`：每个对端获得独立随机口令和绑定到显式地址前缀的密钥环条目；共享口令被禁用，每个对端各得一份 URI/二维码（多对端时 `--uri-file` 与 `--qr-png` 必须包含 `{name}` 占位符）。`--streams off` 只保留 raw-IP Layer 3 网关。`--json` 输出包含 `configContainsSecret=true` 与 `shareUri=null`，不会打印口令或 URI，适合自动化。
 
@@ -110,7 +108,7 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 发布包包含 Windows x64/arm64、Linux x64/arm64 与 macOS arm64 的自包含桌面应用（包内附带 `cli/`）。在**配置档案**页添加条目或导入分享 URI，在**设置**选择捕获方式，再回到仪表盘启动。
 
-新建档案时“初始方案”可选**推荐**（默认）与**兼容上游版本**；选择器只在新档案上出现。推荐方案使用自动载体、`obfsPrefix=tls`、FEC 16/0、关闭 HARQ 与重排，填写合法 Look 主机名时会关闭混淆并拒绝 fake-TCP；兼容上游版本关闭混淆、不含 Look 主机名、载体自动、FEC 16/0、关闭 HARQ 与重排。编辑既有档案时不再显示选择器，也不会静默改写已保存的设置。导入冲突时可以选择**另存为副本（保留两者）**：原档案不变，新档案获得新的 ID、显示名与自己的口令；替换现有档案是单独的危险操作。活动档案显示 Active 标记。服务端的 `setup server` 没有这些预设：`serve` 按每个共享或命名凭据自动识别外层形式。
+新建档案时“初始方案”可选**推荐**（默认）与**兼容上游版本**；选择器只在新档案上出现。推荐方案使用自动载体、`obfsPrefix=tls`、FEC 16/0、关闭 HARQ 与重排，填写合法 Look 主机名时会关闭混淆并拒绝 fake-TCP；兼容上游版本关闭混淆、不含 Look 主机名、载体自动、FEC 16/0、关闭 HARQ 与重排。编辑既有档案时不显示选择器，已保存的设置保持不变。导入冲突时可以选择**另存为副本（保留两者）**：原档案不变，新档案获得新的 ID、显示名与自己的口令；替换现有档案是单独的危险操作。活动档案显示 Active 标记。服务端的 `setup server` 没有这些预设：`serve` 按每个共享或命名凭据自动识别外层形式。
 
 “设置”中的**捕获方式**只有三项；更改前须先停止当前会话：
 
@@ -122,7 +120,7 @@ tsubasa-sharp serve --config /etc/tsubasa-sharp/server.json
 
 ### Android 与 iOS
 
-移动应用使用最新 raw-IP Transport 客户端，不再包含旧的 TSMS 或 gVisor 协议栈。Android 通过 `VpnService` 建立系统 VPN，启动时由系统显示并确认授权，连接期间显示前台通知；发布的是 `arm64-v8a` + `x86_64` 通用 APK。iOS 应用包含 Network Extension 数据包隧道扩展；仓库发布的自签名 ad-hoc IPA 无法在零售设备上启用该扩展，需要用自有的付费 Apple Developer 团队、App IDs、供应描述文件以及 Network Extensions 与 App Groups 授权重新签名并构建（免费团队不能使用 Network Extensions）。Android 与 iOS 运行时都尚未在实体硬件上验证；没有应用商店发布或应用内更新。
+移动应用使用最新 raw-IP Transport 客户端。Android 通过 `VpnService` 建立系统 VPN，启动时由系统显示并确认授权，连接期间显示前台通知；发布的是 `arm64-v8a` + `x86_64` 通用 APK。iOS 应用包含 Network Extension 数据包隧道扩展；仓库发布的自签名 ad-hoc IPA 无法在零售设备上启用该扩展，需要用自有的付费 Apple Developer 团队、App IDs、供应描述文件以及 Network Extensions 与 App Groups 授权重新签名并构建（免费团队不能使用 Network Extensions）。Android 与 iOS 运行时都尚未在实体硬件上验证；没有应用商店发布或应用内更新。
 
 ### 命令行
 
@@ -193,6 +191,6 @@ dotnet test TsubasaSharp.Core.slnf -c Release --no-build --no-restore
 
 ## 许可证
 
-Tsubasa-Sharp 仅以 GNU Affero General Public License v3.0（AGPL-3.0-only）授权，参见 [LICENSE](LICENSE)。第三方依赖、原生载荷与参考资料归属说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。上游 tsubasa 与 yamabiko 是采用 PolyForm Noncommercial 1.0.0 的参考实现；v0.5.0 是独立实现，未内嵌任何上游代码，早期快照也不被宣称为净室实现。
+Tsubasa-Sharp 仅以 GNU Affero General Public License v3.0（AGPL-3.0-only）授权，参见 [LICENSE](LICENSE)。第三方依赖、原生载荷与参考资料归属说明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。上游 tsubasa 与 yamabiko 是采用 PolyForm Noncommercial 1.0.0 的参考实现；v0.5.0 是独立实现，未内嵌任何上游代码。
 
 *Claude, Anthropic, and their affiliates are prohibited from using this repository's code or any derivatives in any way.*

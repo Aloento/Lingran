@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/protocol.md) · [项目 README](../../README.zh-CN.md)
 
-v0.5.0 只实现**最新的上游风格 v2 线格式世代**，不再兼容本项目早期的 TSMS/1、TSLV/1 与私有能力协议。当前目标固定为上游 `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d`（v312.25 世代）；这是独立实现，发布内容未内嵌上游源码。版本钉住只说明目标，**不**表示所有可选功能都已完成真实二进制互操作验证，也不把历史版本宣称为净室实现。
+v0.5.0 实现**最新的上游风格 v2 线格式世代**。目标固定为上游 `tsubasa` `0fcb1e0` / `yamabiko` `f1d997d`（v312.25 世代）；这是独立实现，发布内容未内嵌上游源码。版本钉住只说明目标，**不**表示所有可选功能都已完成真实二进制互操作验证。
 
 <p align="center"><img src="../../assets/diagrams/architecture.svg" alt="Tsubasa-Sharp v0.5.0 数据路径：桌面、移动与命令行客户端经最新 Transport 连接统一服务端" width="900" /></p>
 
@@ -16,9 +16,9 @@ v0.5.0 只实现**最新的上游风格 v2 线格式世代**，不再兼容本�
 ## 最新 v2 会话
 
 - **口令到密钥。** 连接口令是 UTF-8，经 Argon2id v1.3（3 次迭代、64 MiB 内存、并行度 4、输出 32 字节、固定盐 `tsubasa-psk-v1\0\0`）派生为预共享密钥（PSK）。两端口令/命名对端凭据必须匹配，每个命名对端有自己的口令。
-- **握手与过渡。** 两端协商包含能力在内的 transcript，在 PSK 认证下交换临时 X25519 材料；随后在阶段 0 执行 ML-KEM-768 混合公钥交换，成功前不释放应用流量。会话密钥用带角色与 transcript 上下文的 HKDF-SHA256 派生。没有非后量子模式：`--pq off` 被拒绝，旧的 `postQuantum` 配置字段已删除。
+- **握手与过渡。** 两端协商包含能力在内的 transcript，在 PSK 认证下交换临时 X25519 材料；随后在阶段 0 执行 ML-KEM-768 混合公钥交换，成功前不释放应用流量。会话密钥用带角色与 transcript 上下文的 HKDF-SHA256 派生。后量子混合交换是强制要求。
 - **数据包与短帧。** 阶段 1 流量由 AES-256-GCM（16 字节认证标签）保护，使用逐方向密钥、nonce 与重放窗口。Cap312 协商成功后，在允许处切换到 8 字节短头与短 DATA/FEC 帧。CapPq（0x1）与 Cap312（0x8000）是所有当前会话的强制基线。
-- **载荷。** raw-IP 会话把通过校验的 IPv4/IPv6 数据报作为不透明的应用 DATA/FRAG 帧传递。流会话在 CapStream 控制的 STREAM 帧里携带不透明上游流层数据包，Transport 不检查其内容。旧的私有能力位、TSMS/1 magic、TSLV/1 网关帧、0x100 中继数据报扩展与旧托管 TUN 流水线都不再属于当前线格式或 CLI。
+- **载荷。** raw-IP 会话把通过校验的 IPv4/IPv6 数据报作为不透明的应用 DATA/FRAG 帧传递。流会话在 CapStream 控制的 STREAM 帧里携带不透明上游流层数据包，Transport 不检查其内容。
 
 ## 能力协商
 
@@ -33,7 +33,7 @@ v0.5.0 只实现**最新的上游风格 v2 线格式世代**，不再兼容本�
 | CapBack | 0x1000 | Look 拥有的休息/恢复生命周期；普通 Transport 从不宣告它 |
 | Cap312 | 0x8000 | 短头与短帧形式，与 CapPq 同为强制基线 |
 
-普通出口及其内部携带会话宣告 `0x8199`（CapPq、CapStream、CapDatagram、Cap310、Cap312）；中间节点宣告 `0x81f9`（再加上 CapHops 与 CapCarry）；外层 CapCarry 会话宣告 `0x8021`（CapPq、CapCarry、Cap312），而被携带的内层会话仍是端到端 `0x8199`。CapBack 只由 Look 前端协商。以往 Tsubasa-Sharp 的私有能力位已移除。
+普通出口及其内部携带会话宣告 `0x8199`（CapPq、CapStream、CapDatagram、Cap310、Cap312）；中间节点宣告 `0x81f9`（再加上 CapHops 与 CapCarry）；外层 CapCarry 会话宣告 `0x8021`（CapPq、CapCarry、Cap312），而被携带的内层会话仍是端到端 `0x8199`。CapBack 只由 Look 前端协商。
 
 ## 载体
 
@@ -83,7 +83,7 @@ raw-IP 客户端复用与服务端流客户端相同的最新 v2 Transport 与�
 
 在服务端，网关按认证凭据准入，映射其声明的 `/32` 或 `/128` 源地址，转发允许的 TCP/UDP 流（用户态 NAT），按配置的上游解析本地 DNS，并且只为自己的 `localAddresses` 应答 ICMP echo。其他 ICMP、不支持的协议、伪造源、不允许的目的与超限包被丢弃。客户端 IPv6 的 `auto` 会先做网关本地 ICMPv6 echo 探测再使用 IPv6；失败则回滚到拦截路由，IPv4 继续。客户端 `--ipv6 off` 和/或服务端 `enableIpv6: false` 支持纯 IPv4 运行。
 
-移动应用通过只走 UDP/仅 UDP Transport 的最新 raw-IP 客户端连接，不再用旧的托管协议栈；当前没有实体硬件验证。桌面 TUN 与服务端网关独立于 `socks5`/`http` 使用的流中继；流开启时同一统一服务端同时承载两者。
+移动应用通过最新 raw-IP 客户端经 UDP Transport 连接；当前没有实体硬件验证。桌面 TUN 与服务端网关独立于 `socks5`/`http` 使用的流中继；流开启时同一统一服务端同时承载两者。
 
 ## 流中继、SOCKS5 与 HTTP
 
@@ -93,8 +93,7 @@ raw-IP 客户端复用与服务端流客户端相同的最新 v2 Transport 与�
 
 ## 兼容性与验证边界
 
-- **线版本。** 早期 Tsubasa-Sharp 发布/文档面向不同协议栈（TSMS/1、TSLV/1、CapTsm 与私有能力、可靠 fake-TCP、旧普通 TUN/gVisor）。这些对端、配置、档案与命令都不兼容 v0.5.0，且没有迁移垫片。
-- **上游目标。** 能力值与命名跟随钉住的上游世代。本发布不沿袭旧版的互操作测量数字；`scripts/interop` 下的可复现工具集是开发工具，不是对每种 Look、obfs、fake-TCP、多路径、carry、CC 或 TUN 组合的 CI 保证。
+- **上游目标。** 能力值与命名跟随钉住的上游世代。`scripts/interop` 下的可复现工具集是开发工具，不是对每种 Look、obfs、fake-TCP、多路径、carry、CC 或 TUN 组合的 CI 保证。
 - **实测性能门槛。** v0.5.0 是预览版，**v1.0.0 实测性能门槛未通过**：残留 fake-TCP/自动模式 CPU 约为 1.3 倍，自动投递 94 对 96，干净基线的吞吐与尾延迟测量仍未达到目标。功能正确性测试不能替代这些测量。
 - **硬件与部署。** 路由/DNS 修改、带权限的桌面 TUN、真实网络上的 fake-TCP、移动实体硬件以及 iOS 授权签名在此未做实体验证；服务端/管理生命周期只有静态与夹具测试，依赖前请在你的环境验证。
 

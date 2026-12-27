@@ -6,12 +6,12 @@ Tsubasa-Sharp is a self-hosted tunnel, not an anonymity network. The server you 
 
 ## Implementation provenance
 
-The v0.5.0 protocol stack was prepared as an independent implementation of the pinned latest-v2 generation, and no upstream `tsubasa` source is vendored in this release. Prior releases and historical snapshots are **not** represented as clean-room; that distinction matters when evaluating provenance. Dependencies and their licenses are listed in [THIRD-PARTY-NOTICES](../../THIRD-PARTY-NOTICES.md). Project code is AGPL-3.0-only.
+The v0.5.0 protocol stack was prepared as an independent implementation of the pinned latest-v2 generation, and no upstream `tsubasa` source is vendored in this release. Dependencies and their licenses are listed in [THIRD-PARTY-NOTICES](../../THIRD-PARTY-NOTICES.md). Project code is AGPL-3.0-only.
 
 ## Cryptography
 
 - **Transport session.** Current sessions derive a 32-byte PSK from the connection password with Argon2id v1.3 (t=3, m=64 MiB, p=4, 32-byte output, fixed protocol salt), authenticate an ephemeral X25519-based handshake, and run an ML-KEM-768 hybrid exchange in phase 0. Application traffic is released only after the hybrid exchange succeeds. Traffic is protected with AES-256-GCM using per-direction keys, nonces and replay protection; Cap312 short framing is negotiated. There is no PQ-off mode.
-- **Capabilities.** Public capabilities and their meanings are in [Protocol](protocol.md#public-capabilities). The former TSMS/1, TSLV/1, CapTsm, private capabilities and managed TUN stack are not used by this release's clients/server. `--pq off` and old `postQuantum` config keys are rejected.
+- **Capabilities.** Public capabilities and their meanings are in [Protocol](protocol.md#public-capabilities). Only current configuration fields and documented flags are accepted.
 - **Obfuscation is not a security boundary.** The optional `--obfs` wrapper is PSK-keyed AES-256-CTR with a 17-byte decorative prefix/nonce and **no authentication tag**. It does not provide AEAD, deniability, length hiding or traffic-flow confidentiality beyond the encrypted latest session inside. It is not TLS or QUIC and must not be used without the authenticated transport.
 - **Look is shape, not transport-layer TLS.** QUIC-shaped and TLS-record-shaped Look shape handshakes and flights and use hybrid X25519 + ML-KEM-768 for the Look exchange, but they are synthetic fronts, not a connection to a genuine TLS/QUIC endpoint. There is no TLS/TCP fallback. Look is experimental and not a censorship-bypass guarantee.
 - **Forward secrecy and rest.** Ephemeral X25519 and ML-KEM keys are generated per session/handshake; a stolen long-term password still requires deriving the PSK. Resting Look sessions retain keys for up to their configured retention, so a host compromise during rest can expose resumable state.

@@ -4,7 +4,7 @@
 
 Tsubasa-Sharp is a self-hosted network tunnel. A client captures traffic as a raw-IP Layer 3 TUN device or exposes a local SOCKS5/HTTP proxy; an authenticated session carries it to a server you operate, and the server forwards allowed traffic to the Internet.
 
-This documentation describes **v0.5.0**, a preview release built around the current latest-v2 transport. Older configuration files, profiles, commands and screenshots do not describe this release. The v1.0.0 measured-performance gate has **not** been passed.
+This documentation describes **v0.5.0**, a preview release built around the current latest-v2 transport.  The v1.0.0 measured-performance gate has **not** been passed.
 
 ## Documentation map
 
@@ -22,18 +22,13 @@ This documentation describes **v0.5.0**, a preview release built around the curr
 
 ## What is in v0.5.0
 
-- **Raw-IP Layer 3 TUN.** `tsubasa-sharp tun` creates an operating-system TUN device and carries complete IPv4/IPv6 packets, including TCP, UDP and ICMP, through the latest authenticated transport. It is the normal client data plane, not an optional legacy mode.
+- **Raw-IP Layer 3 TUN.** `tsubasa-sharp tun` creates an operating-system TUN device and carries complete IPv4/IPv6 packets, including TCP, UDP and ICMP, through the latest authenticated transport. It is the normal client data plane.
 - **One unified server.** `tsubasa-sharp serve` serves the raw-IP Layer 3 gateway and, when streams are enabled, the upstream-compatible reliable stream relay on one listener, keyring and session admission path.
 - **Ordinary local proxies.** `socks5` exposes a mixed SOCKS5/HTTP listener with CONNECT, HTTP forwarding and SOCKS5 UDP ASSOCIATE. `http` exposes an HTTP-only proxy. Both carry streams over upstream CapStream with the latest carrier.
 - **Current wire generation.** Public capabilities include CapPq, CapStream, CapDatagram, Cap310 and Cap312. Hybrid ML-KEM-768 is mandatory, short headers are negotiated, and FEC/HARQ/reorder and path-MTU calibration belong to the data path.
 - **Optional network shape controls.** UDP or an unreliable fake-TCP carrier, automatic carrier selection, PSK obfuscation, QUIC-shaped or TLS-record-shaped Look, multiple paths, experimental per-path congestion control, CapHops via a middle relay and CapCarry via `--via` / `--carry-listen`.
 - **Desktop and mobile clients.** The desktop app has three capture modes — TUN, System proxy and Local proxy only. Android and iOS use the latest raw-IP Transport client; neither is validated on physical hardware in this repository.
 
-## Removed from earlier releases
-
-The old TSMS/1 stream mux, TSLV/1 gateway framing, CapTsm, the private relay datagram and other private capability profiles, the reliable fake-TCP transport, the old normal TUN packet pipeline and gVisor are gone. So are the old server presets, `postQuantum` config field, `tun --l3-vpn`, rules/fake-IP/DNS-transport flags, the direct `client` and `server` commands, and `upstreamStreams` in profiles.
-
-Do not carry forward commands or documents from v0.4 or earlier. A strict v4 server config or current client profile is required. Start from [Configuration](configuration.md) when migrating.
 
 ## Release status and validation boundaries
 

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/getting-started.md) · [项目 README](../../README.zh-CN.md)
 
-本页带你安装服务端与客户端、生成第一份配置、建立第一条连接并验证它。v0.5.0 是 latest-only 预览版：请只使用本页与 `docs/zh-CN/` 描述的选项，不要沿用旧版预设或 `client`/`server` 命令。
+本页带你安装服务端与客户端、生成第一份配置、建立第一条连接并验证它。v0.5.0 是 latest-only 预览版；本页与 `docs/zh-CN/` 描述当前版本的选项。
 
 ## 一键安装
 

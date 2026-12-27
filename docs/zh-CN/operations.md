@@ -18,7 +18,7 @@ tsubasa-sharp status --json
 
 ## TUN
 
-**必须了解：** TUN 会在主机上安装路由与 DNS，需要管理员/root。桌面捕获方式只有 TUN、系统代理与仅本地代理；没有规则集、fake-IP、进程路由或 gVisor 页签。IPv4 TCP/UDP/ICMP 以原始 IP 经最新 Transport 承载；可选 IPv6 `auto` 探测网关本地 IPv6 echo，失败则回滚 IPv6 并安装拦截路由而 IPv4 继续；`require` 会失败并恢复；`off` 安装 IPv6 泄漏拦截但不分配地址。默认 MTU 1380、地址 `10.111.222.1/30`、IPv6 `fd74:7375:6261::1/64`、接口 `tsubasa0`（Linux/Windows）或 `utun`（macOS）。
+**必须了解：** TUN 会在主机上安装路由与 DNS，需要管理员/root。桌面捕获方式为 TUN、系统代理与仅本地代理。IPv4 TCP/UDP/ICMP 以原始 IP 经最新 Transport 承载；可选 IPv6 `auto` 探测网关本地 IPv6 echo，失败则回滚 IPv6 并安装拦截路由而 IPv4 继续；`require` 会失败并恢复；`off` 安装 IPv6 泄漏拦截但不分配地址。默认 MTU 1380、地址 `10.111.222.1/30`、IPv6 `fd74:7375:6261::1/64`、接口 `tsubasa0`（Linux/Windows）或 `utun`（macOS）。
 
 | 症状 | 检查内容 |
 | --- | --- |
@@ -84,6 +84,6 @@ v0.5.0 是**预览版**，**v1.0.0 硬性实测性能门槛未通过**：
 - 自动投递为 **94 对 96**；
 - 干净基线的吞吐与尾延迟测量仍未达到门槛。
 
-因此即使功能测试通过，也不要宣称 v0.5.0 达到 v1.0.0 性能目标。fake-TCP、混淆、Look/CapBack、多路径、CapHops/CapCarry 链、CC/pacing 与自动载体切换都按实验性功能对待。项目尚未在实体硬件上验证 Android/iOS 隧道；iOS ad-hoc 构建在零售设备上仍需要付费团队的签名 Network Extension 授权。带权限的 TUN/路由/DNS 修改、真实服务安装与第三方实时互操作都需要在你的环境中验证；旧的 TSMS/TSLV/私有能力性能与兼容性数据不再适用。
+v0.5.0 尚未达到所有 v1.0.0 性能目标。fake-TCP、混淆、Look/CapBack、多路径、CapHops/CapCarry 链、CC/pacing 与自动载体切换都按实验性功能对待。项目尚未在实体硬件上验证 Android/iOS 隧道；iOS ad-hoc 构建在零售设备上仍需要付费团队的签名 Network Extension 授权。带权限的 TUN/路由/DNS 修改、真实服务安装与第三方实时互操作都需要在你的环境中验证。
 
 升级求助时，请附版本、操作系统/架构、载体/模式/特性、精确 CLI 或界面操作、退出/错误码、遮盖后的状态/控制输出，以及是否有挂起的恢复日志或账本。绝不要在公开渠道发送口令、分享 URI、二维码图片、含凭据的原始配置、密钥材料或抓包。

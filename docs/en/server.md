@@ -62,7 +62,7 @@ tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service]
   [--control ADDRESS] [--cc on|off]
 ```
 
-`--config` is required. The strict v4 file schema and every field are documented in [Configuration](configuration.md#server-configuration-v4). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. A file from an older release does not load; regenerate it with `setup server --force` or edit it into the v4 shape before starting.
+`--config` is required. The strict v4 file schema and every field are documented in [Configuration](configuration.md#server-configuration-v4). Relative or unknown fields, duplicates, wrong types and out-of-range values are rejected. Configuration is strict v4; regenerate the file with `setup server --force` or update it to the v4 schema before starting.
 
 ### Transport and protocol admission
 

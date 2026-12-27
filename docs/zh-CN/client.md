@@ -6,7 +6,7 @@ Tsubasa-Sharp 提供桌面应用、Android、iOS 与命令行四种客户端形�
 
 ## 桌面 GUI
 
-桌面应用覆盖 Windows x64/arm64、Linux x64/arm64 与 macOS arm64，是基于 Avalonia 12.2.2 的自包含构建。应用管理配置档案、捕获设置、会话、日志和更新。新版本只有三种捕获方式：**TUN（Layer 3 VPN）**、**系统代理**、**仅本地代理**；旧文档中的“无/None”、规则清单、DNS 传输、适配器与旧版 netstack 选项已不存在。
+桌面应用覆盖 Windows x64/arm64、Linux x64/arm64 与 macOS arm64，是基于 Avalonia 12.2.2 的自包含构建。应用管理配置档案、捕获设置、会话、日志和更新。新版本只有三种捕获方式：**TUN（Layer 3 VPN）**、**系统代理**、**仅本地代理**。
 
 ### 配置档案
 
@@ -61,7 +61,7 @@ TUN 不修改防火墙规则。IPv6 失败时的拦截路由是为避免旁路�
 
 ## Android
 
-Android 应用通过 `VpnService` 建立系统 VPN：启动时由系统显示并请求用户授权，连接期间显示前台通知。它使用最新 raw-IP Transport 客户端（不再是旧 TSMS 或 gVisor 栈），使用共享客户端核心与当前活动档案。发布资产是 `arm64-v8a` + `x86_64` 通用 APK，旁加载安装，不在 Google Play 发布，也没有应用内更新。Android VPN 运行时未在实体硬件上验证；请先在桌面验证同一服务端与凭据。
+Android 应用通过 `VpnService` 建立系统 VPN：启动时由系统显示并请求用户授权，连接期间显示前台通知。它使用最新 raw-IP Transport 客户端、共享客户端核心与当前活动档案。发布资产是 `arm64-v8a` + `x86_64` 通用 APK，旁加载安装，不在 Google Play 发布，也没有应用内更新。Android VPN 运行时未在实体硬件上验证；请先在桌面验证同一服务端与凭据。
 
 ## iOS 与签名要求
 

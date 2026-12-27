@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/cli.md) · [项目 README](../../README.zh-CN.md)
 
-`tsubasa-sharp` 是每个服务端与桌面发布包中的 NativeAOT 命令行程序。同一个可执行文件提供统一服务端、配置生成、本地代理、中继、raw-IP TUN、配置档案、分享、诊断、更新与部署命令。所有命令都支持 `tsubasa-sharp COMMAND --help`。本页按 v0.5.0 源码列出实际接受的命令与选项；`client` 与 `server` 已移除，调用会得到移除提示并以 2 退出。
+`tsubasa-sharp` 是每个服务端与桌面发布包中的 NativeAOT 命令行程序。同一个可执行文件提供统一服务端、配置生成、本地代理、中继、raw-IP TUN、配置档案、分享、诊断、更新与部署命令。所有命令都支持 `tsubasa-sharp COMMAND --help`。本页按 v0.5.0 源码列出实际接受的命令与选项。
 
 ## 约定
 

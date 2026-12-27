@@ -2,7 +2,7 @@
 
 **English** | [简体中文](../zh-CN/configuration.md) · [Project README](../../README.md)
 
-v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Missing, unknown, duplicate or legacy fields are rejected rather than migrated. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit, so there are no hidden compatibility defaults beyond those documented here.
+v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Missing, unknown or duplicate fields are rejected. Generate a server file with `setup server`; let the GUI or `profile create` create a profile. Every field is explicit, so there are no hidden compatibility defaults beyond those documented here.
 
 ## Server configuration v4
 
@@ -43,8 +43,8 @@ v0.5.0 reads a strict v4 server configuration and current v1 client profiles. Mi
 | Field | Type and rules |
 | --- | --- |
 | `schema` | Exactly `tsubasa-sharp.server.config`. |
-| `version` | Exactly `4`. Versions 1–3 are not accepted. |
-| `mode` | Exactly `server` (strict v4 unified mode). Old `relay` / `vpn` modes are gone. |
+| `version` | Exactly `4`. |
+| `mode` | Exactly `server` (strict v4 unified mode). |
 | `transport` | `udp` (default from setup), `faketcp`, or `auto`. `auto` attaches fake-TCP where available while always keeping UDP. |
 | `streams` | Boolean. `true` offers CapStream/CapDatagram/Cap310 stream relay on the same session admission; `false` leaves only the raw-IP gateway. |
 | `listen` | `{ "host": IP-literal, "port": 1..65535 }`. Wildcards bind both address families. A hostname is rejected here; resolve it before configuring. |
@@ -77,7 +77,7 @@ The gateway validates source ownership, uniqueness of live addresses, destinatio
 
 ### Generated server defaults
 
-`setup server` produces the shape above plus one generated credential mode. Its defaults: name `latest-v1`, transport `udp`, streams `on`, FEC generation 16, FEC repairs 2, HARQ on, reorder on; no obfuscation opt-in is required because the server auto-detects it. `--peer` switches to the named keyring; `--streams off` disables the stream service; `--transport auto` adds fake-TCP opportunistically. Options that do not exist in v0.5.0 include `--preset`, `--pq`, `--obfs` and `--look-site`; a server cannot disable hybrid PQ.
+`setup server` produces the shape above plus one generated credential mode. Its defaults: name `latest-v1`, transport `udp`, streams `on`, FEC generation 16, FEC repairs 2, HARQ on, reorder on; no obfuscation opt-in is required because the server auto-detects it. `--peer` switches to the named keyring; `--streams off` disables the stream service; `--transport auto` adds fake-TCP opportunistically. A server always requires hybrid PQ.
 
 ## Client profile v1
 
@@ -114,7 +114,7 @@ Profiles live in the per-user `TsubasaSharp/profiles` directory as `{id}.profile
 | `carrier` | `auto`, `udp` or `fake-tcp`. Omitted defaults to `auto` when reading; the GUI writes it. |
 | `lookName` | Optional DNS hostname for QUIC Look over UDP or, with explicit fake-TCP, TLS-record Look. Cannot coexist with obfuscation. May be omitted/null. |
 
-Older fields such as `upstreamStreams`, `postQuantum` and legacy presets are not accepted in this v1 document. `obfsPrefix` and `lookName` are not server settings.
+This v1 document accepts only the listed fields. `obfsPrefix` and `lookName` are not server settings.
 
 ### Starting presets
 
@@ -133,7 +133,7 @@ Server `setup` is separate: it always writes FEC 16/2, HARQ/reorder on, and the 
 
 A share URI has the form `tsubasa-sharp://v1/share?host=…&port=…&name=…&fecGeneration=…&fecRepairs=…&harq=…&reorder=…&obfsPrefix=…&carrier=…&lookName=…&env=…&secret=…`. Unknown or duplicate query keys, fragments and invalid values are rejected. `secret` is the connection password embedded in plaintext; share URIs, terminal QRs and QR PNGs are secret material. A secret is 32–1024 bytes without control characters. Treat any saved URI or QR as a credential.
 
-A secret-free export uses schema `tsubasa-sharp.share.export` version 2 with a checksum. The checksum is unkeyed SHA-256: it detects accidental corruption, not tampering or disclosure, and the document is not encrypted. Legacy v1 exports are still accepted for inspection. `profile export`, `share export` and the GUI export never contain the password and cannot be imported as a working connection. Use `share inspect` or `profile import --uri/--file` for full share material.
+A secret-free export uses schema `tsubasa-sharp.share.export` version 2 with a checksum. The checksum is unkeyed SHA-256: it detects accidental corruption, not tampering or disclosure, and the document is not encrypted. `profile export`, `share export` and the GUI export never contain the password and cannot be imported as a working connection. Use `share inspect` or `profile import --uri/--file` for full share material.
 
 ## Desktop capture preferences
 
@@ -153,8 +153,8 @@ The desktop app stores capture settings in the per-user application data directo
 
 - `mode`: `tun` (UI label **TUN (Layer 3 VPN)**, default), `systemProxy` (**System proxy**) or `none` (**Local proxy only**).
 - `proxyProtocol`: `mixed` (default), `http` or `socks5`. TUN ignores it; Windows System proxy accepts Mixed or HTTP; Linux/macOS require Mixed; Local proxy only accepts all three.
-- `mtu`: 1280–1380, default 1380. A legacy stored value of 1400 is migrated to 1380. `paths`: 1–16, default 1.
-- `interfaceName`: TUN adapter name; `wintunDllPath`: optional Windows DLL path. The retired adapter-creation preference is ignored.
+- `mtu`: 1280–1380, default 1380. `paths`: 1–16, default 1.
+- `interfaceName`: TUN adapter name; `wintunDllPath`: optional Windows DLL path.
 
 An existing unreadable, malformed or invalid capture file is fail-closed: the app warns and refuses to start until you save valid preferences. It does not fall back to another capture mode. Related UI state is kept in sibling files `shell-theme.txt`, `shell-language.txt` and the `profiles/` catalog. On Windows an elevated TUN child receives the invoking user's data directory through the approved launch path, so settings and the recovery journal belong to the user who started the app.
 
@@ -165,4 +165,4 @@ An existing unreadable, malformed or invalid capture file is fail-closed: the ap
 - Server default config on Linux: `/etc/tsubasa-sharp/server.json`. The packaged unit keeps this file root-owned mode 0600. `serve` state and `serve.log` default to platform paths and can be overridden with `--state-file`.
 - TUN restore journals and system-proxy ledgers use platform paths. `--journal`, `--data-dir` and `doctor --recovery --data-dir` select/inspect them. Never edit or delete these while state is pending.
 
-The old server keys `mode: relay`, `postQuantum`, `obfsPrefix`, `lookSite`, `lookShapePath`, `vpn` and TUN policy fields are not recognized. Use the current schemas above.
+Only the schemas and fields above are recognized.

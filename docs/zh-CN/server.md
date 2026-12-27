@@ -2,7 +2,7 @@
 
 **简体中文** | [English](../en/server.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置。旧的“中继”与“网关”是两条独立命令/配置的思路已被取代；`relay` 仍作为独立中继命令存在，`serve` 则是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令。
+Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP Layer 3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置；`relay` 是独立中继命令，`serve` 是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令。
 
 ## 运行方式
 
@@ -33,7 +33,7 @@ tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--nam
 
 ### 服务端没有预设
 
-v0.5.0 的 `setup server` **不接受**旧的 `--preset`、`--pq`、`--obfs`、`--look-site` 选项。latest-only 服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-768），没有 `off`；外层形式由 `serve` 按每个共享/命名凭据自动识别。客户端档案的 `recommended` / `upstream-compatible` 只是**客户端**起始设置，与服务端 `serve` 的配置无关。
+v0.5.0 的服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-768）；外层形式由 `serve` 按每个共享/命名凭据自动识别。客户端档案的 `recommended` / `upstream-compatible` 只是**客户端**起始设置，与服务端 `serve` 的配置无关。
 
 ## 启动与配置文件
 

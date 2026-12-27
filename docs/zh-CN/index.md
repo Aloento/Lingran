@@ -8,8 +8,7 @@
 
 - **v0.5.0 是预览版。** v1.0.0 的硬性实测性能门槛尚未通过：与固定上游相比，自动载体与 fake-TCP 仍有约 1.3 倍的 CPU 开销，auto 交付率约为 94 对 96，干净链路的基准吞吐与尾延迟仍有差距。
 - **只有一条协议路径。** 最新 raw-IP Transport 在经认证的会话中承载两种流量：桌面 `tun` 的完整 IPv4/IPv6 原始数据包（Layer 3）与上游流/数据报（TCP 与 `udp:` 目标）。`serve` 在同一监听器和密钥环上同时提供 Layer 3 网关与流中继。
-- **旧实现已移除。** 旧 TSMS/TSLV、CapTsm 与私有复用能力位、可靠 fake-TCP、旧 TUN 流水线、gVisor、`client` 与 `server` 直连命令都不再存在，也没有回退开关。旧的 `--l3-vpn` 开关已由 `tun` 本身（raw-IP Layer 3）替代。
-- **服务端不再有预设。** `setup server` 现在生成严格校验的 `tsubasa-sharp.server.config` v4，默认启用流、FEC 16/2、HARQ 与重排，始终要求混合后量子会话，并自动识别明文、PSK 混淆与 Look 外层。
+- **统一服务端配置。** `setup server` 生成严格校验的 `tsubasa-sharp.server.config` v4，默认启用流、FEC 16/2、HARQ 与重排，始终要求混合后量子会话，并自动识别明文、PSK 混淆与 Look 外层。
 - **完整性与硬件验证分开看。** 回环互操作测试、单元测试和发布构建覆盖了协议与多数数据路径，但提权后的桌面 TUN、真实网络上的 fake-TCP、Windows 服务生命周期、移动端 VPN 与 iOS 扩展运行时没有在所有平台完成实体硬件验证。详见[开发](development.md)与[运维与故障排查](operations.md)。
 
 ## 文档地图

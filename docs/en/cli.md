@@ -157,4 +157,4 @@ tsubasa-sharp share qr      (--uri TEXT | --file PATH) [--png PATH] [--terminal]
 | `TSUBASA_CLI_PATH` | CLI executable path for the macOS desktop app with a custom install prefix |
 | `TSUBASA_DEBUG` | Extra diagnostic output where honoured; never use to expose secrets in logs |
 
-See `tsubasa-sharp <command> --help` for the complete option list on this build. Removed commands, old presets and old private capabilities are not accepted.
+Run `tsubasa-sharp <command> --help` for the complete option list in this build.
