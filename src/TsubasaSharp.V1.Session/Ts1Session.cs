@@ -1,0 +1,670 @@
+using System.Threading.Channels;
+using TsubasaSharp.TS1;
+using TsubasaSharp.TS1.Wire;
+
+namespace TsubasaSharp.V1.Session;
+
+/// <summary>
+/// Serializes every <see cref="FabricSession"/> operation on one actor loop, feeds it packets from an
+/// <see cref="ITs1CarrierConnection"/>, and exposes transport-independent flow handles to callers.
+/// A session is bound to exactly one carrier context. It never migrates or replays state.
+/// </summary>
+public sealed class Ts1Session : IAsyncDisposable
+{
+    private static long s_nextSessionId;
+    private static readonly string[] ProgressCounterNames =
+    [
+        "units_acked", "units_credited", "bytes_credited", "units_delivered", "bytes_delivered",
+        "repaired_units_recovered", "reports_applied", "flows_established", "flows_accepted",
+    ];
+
+    private readonly long _sessionId;
+    private readonly ITs1Clock _clock;
+    private readonly ITs1CarrierConnection _connection;
+    private readonly CarrierAdapter _adapter;
+    private readonly FabricSession _fabric;
+    private readonly Channel<Func<Task>> _inbox;
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly Dictionary<uint, Ts1Flow> _flows = new();
+    private readonly int _tickIntervalMs;
+    private Task? _loopTask;
+    private Task? _timerTask;
+    private Ts1SessionStatus _status = null!;
+    private IReadOnlyDictionary<string, long> _counters =
+        new Dictionary<string, long>(StringComparer.Ordinal);
+    private uint[] _pendingAcceptIds = [];
+    private long _progressSequence;
+    private bool _closedByCarrier;
+    private bool _closedLocally;
+    private Ts1CarrierClosure? _carrierClosure;
+    private int _disposed;
+
+    /// <summary>Binds a client (or independently accepted responder) to one authenticated carrier connection.</summary>
+    public Ts1Session(
+        ITs1CarrierConnection connection,
+        Ts1SessionOptions? options = null,
+        ITs1Clock? clock = null,
+        int tickIntervalMs = 25)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (tickIntervalMs < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(tickIntervalMs));
+        }
+
+        if (!connection.Security.IsProductionReady)
+        {
+            throw new Ts1SessionException(
+                Ts1SessionErrorKind.SecurityPolicy,
+                "The carrier connection does not prove authenticated TLS 1.3 without 0-RTT.");
+        }
+
+        _connection = connection;
+        _clock = clock ?? new StopwatchClock();
+        _tickIntervalMs = tickIntervalMs;
+        _sessionId = Interlocked.Increment(ref s_nextSessionId);
+        _adapter = new CarrierAdapter(this, connection);
+        _inbox = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = false,
+            AllowSynchronousContinuations = false,
+        });
+        _fabric = new FabricSession(_adapter, options, _clock);
+        RefreshFromFabric();
+
+        try
+        {
+            connection.Attach(_adapter);
+            _loopTask = LoopAsync();
+            if (_tickIntervalMs > 0)
+            {
+                _timerTask = TimerLoopAsync(TimeSpan.FromMilliseconds(_tickIntervalMs));
+            }
+        }
+        catch
+        {
+            _lifetime.Cancel();
+            _inbox.Writer.TryComplete();
+            try
+            {
+                connection.Abort();
+            }
+            catch
+            {
+            }
+
+            throw;
+        }
+    }
+
+    public long SessionId => _sessionId;
+    public Ts1CarrierKind CarrierKind => _connection.Kind;
+    public Ts1SessionStatus Status => Volatile.Read(ref _status);
+    public int Mps => _fabric.Mps;
+    public bool IsClosed => Status.IsClosed;
+    public IReadOnlyList<uint> PendingAcceptFlowIds => _pendingAcceptIds;
+    public IReadOnlyDictionary<string, long> GetCountersSnapshot() => _counters;
+    public long GetCounter(string name) => _counters.TryGetValue(name, out long value) ? value : 0;
+
+    /// <summary>Opens a reliable byte flow. The returned handle completes once the peer accepts it.</summary>
+    public Task<Ts1Flow> OpenReliableBytesAsync(
+        byte? priority = null,
+        uint? flowId = null,
+        FlowReceiveParameters? receiveParameters = null,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(() => Wrap(_fabric.OpenReliableBytes(priority, flowId, receiveParameters)), cancellationToken);
+
+    public Task<Ts1Flow> OpenReliableIpPacketsAsync(
+        byte? priority = null,
+        uint? flowId = null,
+        FlowReceiveParameters? receiveParameters = null,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(() => Wrap(_fabric.OpenReliableIpPackets(priority, flowId, receiveParameters)), cancellationToken);
+
+    public Task<Ts1Flow> OpenUnreliableMessagesAsync(
+        byte? priority = null,
+        uint? flowId = null,
+        FlowReceiveParameters? receiveParameters = null,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(() => Wrap(_fabric.OpenUnreliableMessages(priority, flowId, receiveParameters)), cancellationToken);
+
+    public Task<Ts1Flow> AcceptFlowAsync(
+        uint flowId,
+        FlowReceiveParameters? receiveParameters = null,
+        byte? priorityGranted = null,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(() => Wrap(_fabric.AcceptFlow(flowId, receiveParameters, priorityGranted)), cancellationToken);
+
+    public Task RefuseFlowAsync(
+        uint flowId,
+        Ts1ErrorCode reason = Ts1ErrorCode.Refused,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(() => { _fabric.RefuseFlow(flowId, reason); return 0; }, cancellationToken);
+
+    /// <summary>Runs timers, drains outbound work and pumps the bound carrier.</summary>
+    public Task PulseAsync(CancellationToken cancellationToken = default) =>
+        PostAsync(() => 0, cancellationToken);
+
+    /// <summary>Starts the graceful TS1 close (NO_ERROR) and pumps its terminal record.</summary>
+    public Task CloseAsync(CancellationToken cancellationToken = default) => CloseAsync(Ts1ErrorCode.NoError, cancellationToken);
+
+    public Task CloseAsync(Ts1ErrorCode reason, CancellationToken cancellationToken = default) =>
+        PostAsync(() =>
+        {
+            if (!_fabric.IsClosed)
+            {
+                _closedLocally = true;
+                _fabric.Close(reason);
+            }
+
+            return 0;
+        }, cancellationToken);
+
+    internal Task TerminateByPolicyAsync() =>
+        PostAsync(() =>
+        {
+            if (!_fabric.IsClosed)
+            {
+                _closedByCarrier = true;
+                _fabric.OnCarrierClosed(Ts1ErrorCode.CarrierLost);
+            }
+
+            return 0;
+        }, CancellationToken.None);
+
+    internal Task<int> WriteBytesAsync(Ts1Flow flow, ReadOnlyMemory<byte> data, CancellationToken cancellationToken) =>
+        PostAsync(() =>
+        {
+            if (flow.State == FlowPhase.Closed)
+            {
+                throw flow.CreateClosedException();
+            }
+
+            return flow.RequireReliableBytes().Write(data.Span);
+        }, cancellationToken, flow.CreateClosedException);
+
+    internal Task<int> ReadBytesAsync(Ts1Flow flow, Memory<byte> buffer, CancellationToken cancellationToken) =>
+        PostAsync(() => flow.RequireReliableBytes().Read(buffer.Span), cancellationToken, flow.CreateClosedException);
+
+    internal Task<bool> TrySendPacketAsync(Ts1Flow flow, ReadOnlyMemory<byte> packet, CancellationToken cancellationToken) =>
+        PostAsync(() =>
+        {
+            if (flow.State == FlowPhase.Closed)
+            {
+                throw flow.CreateClosedException();
+            }
+
+            return flow.RequireReliableIpPackets().TrySendPacket(packet.Span);
+        }, cancellationToken, flow.CreateClosedException);
+
+    internal Task<byte[]?> ReceivePacketAsync(Ts1Flow flow, CancellationToken cancellationToken) =>
+        PostAsync(() => flow.RequireReliableIpPackets().TryReceivePacket(out byte[]? packet) ? packet : null,
+            cancellationToken, flow.CreateClosedException);
+
+    internal Task<bool> TrySendMessageAsync(Ts1Flow flow, ReadOnlyMemory<byte> message, CancellationToken cancellationToken) =>
+        PostAsync(() =>
+        {
+            if (flow.State == FlowPhase.Closed)
+            {
+                throw flow.CreateClosedException();
+            }
+
+            return flow.RequireUnreliableMessages().TrySendMessage(message.Span);
+        }, cancellationToken, flow.CreateClosedException);
+
+    internal Task<byte[]?> ReceiveMessageAsync(Ts1Flow flow, CancellationToken cancellationToken) =>
+        PostAsync(() => flow.RequireUnreliableMessages().TryReceiveMessage(out byte[]? message) ? message : null,
+            cancellationToken, flow.CreateClosedException);
+
+    internal Task FinishFlowAsync(Ts1Flow flow, CancellationToken cancellationToken) =>
+        PostAsync(() => { flow.Core.Finish(); return 0; }, cancellationToken, flow.CreateClosedException);
+
+    internal Task ResetFlowAsync(Ts1Flow flow, Ts1ErrorCode reason, CancellationToken cancellationToken) =>
+        PostAsync(() => { flow.Core.Reset(reason); return 0; }, cancellationToken, flow.CreateClosedException);
+
+    /// <summary>Hard local teardown. Use CloseAsync first for a graceful TS1 close.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _lifetime.Cancel();
+        _inbox.Writer.TryComplete();
+        try
+        {
+            _connection.Abort();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            await _connection.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+
+        if (_loopTask is not null)
+        {
+            try
+            {
+                await _loopTask.ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        if (_timerTask is not null)
+        {
+            try
+            {
+                await _timerTask.ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        _lifetime.Dispose();
+    }
+
+    private Ts1Flow Wrap(Flow flow)
+    {
+        var wrapped = new Ts1Flow(this, flow);
+        _flows[flow.FlowId] = wrapped;
+        wrapped.Refresh();
+        return wrapped;
+    }
+
+    private Task<T> PostAsync<T>(
+        Func<T> operation,
+        CancellationToken cancellationToken,
+        Func<Ts1SessionException>? closedFailure = null)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<T>(cancellationToken);
+        }
+
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool written = _inbox.Writer.TryWrite(async () =>
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                completion.TrySetCanceled(cancellationToken);
+                return;
+            }
+
+            T value = default!;
+            Exception? error = null;
+            try
+            {
+                value = operation();
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+
+            try
+            {
+                await DriveCoreAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                error ??= ex;
+            }
+
+            if (error is null)
+            {
+                completion.TrySetResult(value);
+            }
+            else if (error is OperationCanceledException canceled)
+            {
+                completion.TrySetCanceled(canceled.CancellationToken);
+            }
+            else
+            {
+                completion.TrySetException(TranslateException(error));
+            }
+        });
+
+        if (!written)
+        {
+            // Once the actor has stopped, a flow handle must keep its flow-level classification.
+            completion.TrySetException(closedFailure?.Invoke() ?? CreateClosedException());
+        }
+
+        return completion.Task.WaitAsync(cancellationToken);
+    }
+
+    private async Task DriveCoreAsync()
+    {
+        try
+        {
+            _fabric.Tick();
+            await _fabric.PumpAsync(_lifetime.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            RefreshFromFabric();
+        }
+    }
+
+    private void RefreshFromFabric()
+    {
+        _pendingAcceptIds = _fabric.PendingAcceptFlowIds.ToArray();
+        foreach (Ts1Flow flow in _flows.Values.ToArray())
+        {
+            flow.Refresh();
+        }
+
+        while (_fabric.TryDequeueClosedFlow(out Ts1FlowClosedInfo closed))
+        {
+            if (_flows.Remove(closed.FlowId, out Ts1Flow? flow))
+            {
+                flow.Refresh();
+            }
+        }
+
+        var counters = _fabric.GetCountersSnapshot();
+        _counters = counters;
+        long progress = 0;
+        foreach (string name in ProgressCounterNames)
+        {
+            if (counters.TryGetValue(name, out long value))
+            {
+                progress += value;
+            }
+        }
+
+        _progressSequence = progress;
+        int allowance = 0;
+        try
+        {
+            allowance = Math.Max(0, _connection.GetTxAllowanceBytes());
+        }
+        catch
+        {
+        }
+
+        _status = new Ts1SessionStatus
+        {
+            SessionId = _sessionId,
+            CarrierKind = _connection.Kind,
+            Mps = _fabric.Mps,
+            IsClosed = _fabric.IsClosed,
+            ClosedByPeer = _fabric.ClosedByPeer,
+            ClosedByCarrier = _closedByCarrier,
+            ClosedLocally = _closedLocally,
+            CloseCode = _fabric.CloseReason,
+            CarrierClosure = _carrierClosure,
+            PendingSendBytes = _fabric.PendingSendBytes,
+            PendingSendUnits = _fabric.PendingSendUnits,
+            HasOutboundBacklog = _fabric.HasOutboundBacklog,
+            PendingAcceptCount = _pendingAcceptIds.Length,
+            TxAllowanceBytes = allowance,
+            ProgressSequence = _progressSequence,
+        };
+    }
+
+    private Ts1SessionException TranslateException(Exception exception)
+    {
+        if (exception is Ts1SessionException typed)
+        {
+            return typed;
+        }
+
+        if (exception is Ts1ProtocolException protocol)
+        {
+            if (protocol.FlowId is uint flowId)
+            {
+                return Ts1SessionException.ForFlowClose(flowId, (ushort)protocol.Code, byPeer: true);
+            }
+
+            return new Ts1SessionException(
+                Ts1SessionException.ClassifyCode((ushort)protocol.Code),
+                protocol.Message,
+                ts1Code: (ushort)protocol.Code,
+                innerException: protocol);
+        }
+
+        if (exception is InvalidOperationException invalid &&
+            invalid.Message.Contains("session is closed", StringComparison.OrdinalIgnoreCase))
+        {
+            return CreateClosedException();
+        }
+
+        if (exception is InvalidOperationException or KeyNotFoundException)
+        {
+            return new Ts1SessionException(
+                Ts1SessionErrorKind.InvalidState, exception.Message, innerException: exception);
+        }
+
+        if (exception is ArgumentException)
+        {
+            return new Ts1SessionException(
+                Ts1SessionErrorKind.InvalidArgument, exception.Message, innerException: exception);
+        }
+
+        return new Ts1SessionException(
+            Ts1SessionErrorKind.GeneralError, exception.Message, innerException: exception);
+    }
+
+    private Ts1SessionException CreateClosedException()
+    {
+        Ts1SessionStatus status = Status;
+        if (status.CloseCode is ushort code)
+        {
+            return Ts1SessionException.ForSessionClose(code, status.ClosedByPeer);
+        }
+
+        return new Ts1SessionException(Ts1SessionErrorKind.Closed, "The TS1 session is closed.");
+    }
+
+    private void OnPacketObserved(ReadOnlyMemory<byte> packet)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        byte[] copy = packet.ToArray();
+        _inbox.Writer.TryWrite(async () =>
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                _fabric.OnPacketReceived(copy);
+            }
+            catch
+            {
+                // OnPacketReceived owns protocol-error handling; an unexpected failure still must not kill the actor.
+                _closedByCarrier = true;
+                if (!_fabric.IsClosed)
+                {
+                    _fabric.OnCarrierClosed(Ts1ErrorCode.ProtocolError);
+                }
+            }
+
+            try
+            {
+                await DriveCoreAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        });
+    }
+
+    private void OnClosedObserved(Ts1CarrierClosure closure)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _inbox.Writer.TryWrite(async () =>
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _carrierClosure is not null)
+            {
+                return;
+            }
+
+            _carrierClosure = closure;
+            if (!_fabric.IsClosed)
+            {
+                _closedByCarrier = true;
+                _fabric.OnCarrierClosed(Ts1ErrorCode.CarrierLost);
+            }
+            else if (!_closedLocally && !_fabric.ClosedByPeer && !IsProtocolClose(_fabric.CloseReason))
+            {
+                // PumpAsync may observe SendPacketAsync returning Closed and close the fabric before this callback.
+                _closedByCarrier = true;
+            }
+
+            try
+            {
+                await DriveCoreAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        });
+    }
+
+    private static bool IsProtocolClose(ushort? code) => code is
+        (ushort)Ts1ErrorCode.UnsupportedVersion or (ushort)Ts1ErrorCode.ProtocolError or
+        (ushort)Ts1ErrorCode.TooManyRecords;
+
+    private async Task LoopAsync()
+    {
+        while (await _inbox.Reader.WaitToReadAsync().ConfigureAwait(false))
+        {
+            while (_inbox.Reader.TryRead(out Func<Task>? work))
+            {
+                try
+                {
+                    await work().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+                {
+                }
+                catch
+                {
+                    // Work items translate their own failures; keep the single-reader actor alive after an unexpected one.
+                }
+            }
+        }
+    }
+
+    private async Task TimerLoopAsync(TimeSpan interval)
+    {
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_lifetime.Token).ConfigureAwait(false))
+            {
+                try
+                {
+                    await PulseAsync(_lifetime.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+                {
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private sealed class CarrierAdapter : ITs1Carrier, ITs1CarrierObserver
+    {
+        private readonly Ts1Session _owner;
+        private readonly ITs1CarrierConnection _connection;
+        private int _closureReported;
+
+        public CarrierAdapter(Ts1Session owner, ITs1CarrierConnection connection)
+        {
+            _owner = owner;
+            _connection = connection;
+        }
+
+        public int Mps => _connection.Mps;
+
+        public int GetTxAllowanceBytes()
+        {
+            try
+            {
+                return Math.Max(0, _connection.GetTxAllowanceBytes());
+            }
+            catch (Exception ex)
+            {
+                ReportClosure(new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, ex.Message));
+                return 0;
+            }
+        }
+
+        public async ValueTask<Ts1CarrierSendResult> SendPacketAsync(
+            ReadOnlyMemory<byte> packet,
+            CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                Ts1CarrierSendResult result = await _connection.SendPacketAsync(packet, cancellationToken).ConfigureAwait(false);
+                if (result == Ts1CarrierSendResult.Closed)
+                {
+                    ReportClosure(new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, "Carrier refused the send."));
+                }
+
+                return result;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                ReportClosure(new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, ex.Message));
+                return Ts1CarrierSendResult.Closed;
+            }
+        }
+
+        /// <summary>The actor must never block inside PumpAsync; allowance is checked before each send.</summary>
+        public ValueTask WaitForTxAllowanceAsync(CancellationToken cancellationToken = default)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return ValueTask.FromCanceled(cancellationToken);
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public void OnPacket(ReadOnlyMemory<byte> packet) => _owner.OnPacketObserved(packet);
+
+        public void OnClosed(Ts1CarrierClosure closure) => ReportClosure(closure);
+
+        private void ReportClosure(Ts1CarrierClosure closure)
+        {
+            if (Interlocked.Exchange(ref _closureReported, 1) == 0)
+            {
+                _owner.OnClosedObserved(closure);
+            }
+        }
+    }
+}

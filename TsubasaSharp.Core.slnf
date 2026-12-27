@@ -17,6 +17,7 @@
       "src/TsubasaSharp.V1.Auth/TsubasaSharp.V1.Auth.csproj",
       "src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj",
       "src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj",
+      "src/TsubasaSharp.V1.Session/TsubasaSharp.V1.Session.csproj",
       "tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj",
       "tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj",
       "tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj",
@@ -29,7 +30,8 @@
       "tests/TsubasaSharp.Acme.Tests/TsubasaSharp.Acme.Tests.csproj",
       "tests/TsubasaSharp.V1.Auth.Tests/TsubasaSharp.V1.Auth.Tests.csproj",
       "tests/TsubasaSharp.V1.Cover.Tests/TsubasaSharp.V1.Cover.Tests.csproj",
-      "tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj"
+      "tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj",
+      "tests/TsubasaSharp.V1.Session.Tests/TsubasaSharp.V1.Session.Tests.csproj"
     ]
   }
 }
