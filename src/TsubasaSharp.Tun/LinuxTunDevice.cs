@@ -15,7 +15,7 @@ namespace TsubasaSharp.Tun;
 /// an eventfd so Dispose never has to wait for poll to time out.
 /// </summary>
 [SupportedOSPlatform("linux")]
-public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
+public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IBlockingTunWriter, IDisposable
 {
     private const int InboxCapacity = 64;
 
@@ -397,6 +397,23 @@ public sealed class LinuxTunDevice : ITunDevice, IBlockingTunReader, IDisposable
         {
             Interlocked.Decrement(ref _directReaders);
         }
+    }
+
+    /// <inheritdoc />
+    public bool TryWritePacketBlocking(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _disposed) != 0) return false;
+        if (packet.IsEmpty)
+        {
+            throw new ArgumentException("A TUN packet must contain one complete IP packet; zero-length writes are not supported.", nameof(packet));
+        }
+        if (packet.Length > LinuxNative.MaxPacketLength)
+        {
+            throw new ArgumentException(
+                $"Packet length {packet.Length} exceeds the maximum IP packet size of {LinuxNative.MaxPacketLength} bytes.", nameof(packet));
+        }
+        return TryWriteOnce(packet);
     }
 
     /// <inheritdoc />

@@ -36,6 +36,13 @@ public interface IBlockingTunReader
     int ReadPacketBlocking(Memory<byte> buffer, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Optional non-blocking write fast path for TUN devices that can hand a packet to the kernel without waiting.</summary>
+public interface IBlockingTunWriter
+{
+    /// <summary>Attempts one immediate write of a complete IP packet; false means the caller must use the waiting write path.</summary>
+    bool TryWritePacketBlocking(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Writes complete IP packets to the TUN side (used for synthesized replies).</summary>
 public interface IPacketWriter
 {

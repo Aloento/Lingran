@@ -45,6 +45,8 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     private ITunDevice? _device;
     private CancellationTokenSource? _runCts;
     private DownloadQueue? _downloadQueue;
+    private IBlockingTunWriter? _downloadWriter;
+    private bool _downloadAllowIpv6;
     private Task? _uploadTask;
     private Task? _downloadTask;
     private Task? _pumpMonitor;
@@ -634,6 +636,8 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     {
         var queue = new DownloadQueue(_options.DownloadQueueCapacity);
         _downloadQueue = queue;
+        _downloadAllowIpv6 = allowIpv6;
+        Volatile.Write(ref _downloadWriter, device as IBlockingTunWriter);
         _runCts = new CancellationTokenSource();
         CancellationToken token = _runCts.Token;
         _transport.DatagramReceived += OnDatagram;
@@ -647,6 +651,21 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     {
         DownloadQueue? queue = Volatile.Read(ref _downloadQueue);
         if (queue is null) return;
+        IBlockingTunWriter? writer = Volatile.Read(ref _downloadWriter);
+        if (writer is not null)
+        {
+            byte[] payload = datagram.Payload;
+            if (payload.Length >= 20)
+            {
+                int version = payload[0] >> 4;
+                if ((version == 4 || (version == 6 && _downloadAllowIpv6)) && queue.TryWriteDirect(datagram, writer))
+                {
+                    Interlocked.Increment(ref _packetsDown);
+                    Interlocked.Add(ref _bytesDown, payload.Length);
+                    return;
+                }
+            }
+        }
         if (!queue.TryAdd(datagram)) Interlocked.Increment(ref _droppedPackets);
     }
 
@@ -700,29 +719,40 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
     {
         try
         {
+            IBlockingTunWriter? direct = device as IBlockingTunWriter;
             while (queue.TryTake(out RawIpDatagram? datagram, cancellationToken))
             {
-                byte[] payload = datagram.Payload;
-                if (payload.Length < 20)
+                try
                 {
-                    Interlocked.Increment(ref _droppedPackets);
-                    continue;
+                    byte[] payload = datagram.Payload;
+                    if (payload.Length < 20)
+                    {
+                        Interlocked.Increment(ref _droppedPackets);
+                        continue;
+                    }
+                    int version = payload[0] >> 4;
+                    if (version == 6 && !allowIpv6)
+                    {
+                        Interlocked.Increment(ref _ipv6BlockedPackets);
+                        continue;
+                    }
+                    if (version is not (4 or 6))
+                    {
+                        Interlocked.Increment(ref _droppedPackets);
+                        continue;
+                    }
+                    if (direct is null || !direct.TryWritePacketBlocking(payload, cancellationToken))
+                    {
+                        ValueTask write = device.WritePacketAsync(payload, cancellationToken);
+                        if (!write.IsCompletedSuccessfully) write.AsTask().GetAwaiter().GetResult();
+                    }
+                    Interlocked.Increment(ref _packetsDown);
+                    Interlocked.Add(ref _bytesDown, payload.Length);
                 }
-                int version = payload[0] >> 4;
-                if (version == 6 && !allowIpv6)
+                finally
                 {
-                    Interlocked.Increment(ref _ipv6BlockedPackets);
-                    continue;
+                    queue.EndWrite();
                 }
-                if (version is not (4 or 6))
-                {
-                    Interlocked.Increment(ref _droppedPackets);
-                    continue;
-                }
-                ValueTask write = device.WritePacketAsync(payload, cancellationToken);
-                if (!write.IsCompletedSuccessfully) write.AsTask().GetAwaiter().GetResult();
-                Interlocked.Increment(ref _packetsDown);
-                Interlocked.Add(ref _bytesDown, payload.Length);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -810,6 +840,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
             _transport.DatagramReceived -= OnDatagram;
             _pumpHandlerAttached = false;
         }
+        Volatile.Write(ref _downloadWriter, null);
         Volatile.Read(ref _downloadQueue)?.Complete();
         CancellationTokenSource? cts = _runCts;
         if (cts is not null)
@@ -862,6 +893,7 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
         private readonly Queue<RawIpDatagram> _items;
         private readonly int _capacity;
         private bool _completed;
+        private int _inFlight;
 
         public DownloadQueue(int capacity)
         {
@@ -897,7 +929,38 @@ public sealed class RawIpTunnelHost : IAsyncDisposable
                 }
 
                 datagram = _items.Dequeue();
+                _inFlight++;
                 return true;
+            }
+        }
+
+        /// <summary>Marks the dequeued datagram as written (or abandoned) so direct writes may resume.</summary>
+        public void EndWrite()
+        {
+            lock (_gate)
+            {
+                _inFlight--;
+                Monitor.Pulse(_gate);
+            }
+        }
+
+        /// <summary>
+        /// Writes immediately on the receive thread only when no datagram is queued or being written,
+        /// so the in-order stream is preserved; returns false to fall back to the bounded queue.
+        /// </summary>
+        public bool TryWriteDirect(RawIpDatagram datagram, IBlockingTunWriter writer)
+        {
+            lock (_gate)
+            {
+                if (_completed || _items.Count > 0 || _inFlight > 0) return false;
+                try
+                {
+                    return writer.TryWritePacketBlocking(datagram.Payload);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
             }
         }
 
