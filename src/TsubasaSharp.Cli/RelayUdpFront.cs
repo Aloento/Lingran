@@ -237,6 +237,29 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     {
         InboundCarrier? carrier = existing;
         bool created = false;
+        // Windows commonly reuses the just-released ephemeral port for the next client.
+        // A fresh sid=0 handshake (bare or unwrapped) from an endpoint that still owns an
+        // established session is a new connection, not a retransmit of that old session's
+        // handshake. Retire the stale carrier so the next wrapper (plain, long or short
+        // obfs) is classified and adopted from a clean state.
+        if (carrier is not null && !carrier.IsLookData && inner.Length >= 4 &&
+            BinaryPrimitives.ReadUInt32BigEndian(inner) == 0 && HasEstablishedSessionAt(remote))
+        {
+            InboundCarrier? stale = null;
+            lock (_gate)
+            {
+                if (_carriers.TryGetValue(remote, out InboundCarrier? current) && ReferenceEquals(current, carrier))
+                {
+                    _carriers.Remove(remote);
+                    stale = carrier;
+                }
+            }
+            if (stale is not null)
+            {
+                stale.Close(new IOException("superseded by a new handshake from the same endpoint"));
+                carrier = null;
+            }
+        }
         if (carrier is null)
         {
             lock (_gate)
@@ -313,6 +336,17 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private void SendLookDatagrams(IPEndPoint remote, IReadOnlyList<byte[]> datagrams)
     {
         foreach (byte[] datagram in datagrams) SendRaw(remote, datagram);
+    }
+
+    private bool HasEstablishedSessionAt(IPEndPoint remote)
+    {
+        try
+        {
+            foreach (ServerSessionInfo session in _server.Sessions)
+                if (session.IsEstablished && remote.Equals(session.RemoteEndPoint)) return true;
+        }
+        catch (ObjectDisposedException) { }
+        return false;
     }
 
     private bool IsEstablishedSession(uint sessionId)
