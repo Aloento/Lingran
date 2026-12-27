@@ -485,4 +485,52 @@ public sealed class StreamConnectionMultipathTests
         Assert.True(path0After.PacingRateBytesPerSecond > 0);
         Assert.True(path1After.PacingRateBytesPerSecond > 0);
     }
+
+    [Fact]
+    public async Task ConnectionWidensToAnUntriedPathOnlyAfterSteadyMainAndBacklog()
+    {
+        TestClock clock = new();
+        (StreamConnection connection, List<(byte Path, byte[] Bytes)> sent, _) =
+            CreateManual(clock, scheduler: null, maxCopies: 0);
+        StreamChannel channel = connection.Open("widen");
+        ValueTask write = channel.WriteAsync(new byte[256 * 1024]);
+        Assert.True(write.IsCompleted);
+        Assert.NotEmpty(sent);
+        Assert.True(sent.All(item => item.Path == 0),
+            $"initial roles: {string.Join(" | ", connection.GetPathStatistics())}; paths={string.Join(",", sent.Select(item => item.Path))}");
+
+        int ackRounds = 0;
+        while (ackRounds < 40 && sent.All(item => item.Path == 0))
+        {
+            clock.Now += 100;
+            ulong largest = connection.LastSentPacketNumber;
+            Report(connection, new TallyFrame(largest, largest + 1, largest + 1, Array.Empty<TallyStripe>()));
+            connection.Tick();
+            ackRounds++;
+        }
+
+        StreamPathStatistics path1 = connection.GetPathStatistics().Single(item => item.PathId == 1);
+        Assert.Contains(sent, item => item.Path == 1);
+        Assert.True(path1.IsTrialPath, $"path1={path1}, rounds={ackRounds}, sent={sent.Count}");
+        Assert.True(path1.IsTrialActive, $"path1={path1}, rounds={ackRounds}, sent={sent.Count}");
+        Assert.False(path1.IsHelpingPath, $"path1={path1}, rounds={ackRounds}, sent={sent.Count}");
+        Assert.Equal((byte)0, connection.CapturePathMemory().MainPathId);
+
+        // Keep delivering equal round trips. Once both routes have enough samples the
+        // paired trial receives equal arrivals each interval and promotes the path to
+        // helper through the unresolved-own-line fallback rather than an arbitrary count.
+        int trialRounds = 0;
+        while (trialRounds < 80 && !connection.GetPathStatistics().Single(item => item.PathId == 1).IsHelpingPath)
+        {
+            clock.Now += 100;
+            ulong largest = connection.LastSentPacketNumber;
+            Report(connection, new TallyFrame(largest, largest + 1, largest + 1, Array.Empty<TallyStripe>()));
+            connection.Tick();
+            trialRounds++;
+        }
+        StreamPathStatistics helper = connection.GetPathStatistics().Single(item => item.PathId == 1);
+        Assert.True(helper.IsHelpingPath, $"helper={helper}, trialRounds={trialRounds}, sent={sent.Count}");
+        Assert.True(helper.IsTrialPath == false);
+        Assert.Equal((byte)0, connection.CapturePathMemory().MainPathId);
+    }
 }

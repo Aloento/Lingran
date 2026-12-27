@@ -288,11 +288,18 @@ public sealed class AdaptivePathPolicy
 
     private double PredictedMilliseconds(LaneState state)
     {
-        double rtt = state.RttMilliseconds > 0 ? state.RttMilliseconds : 20.0;
+        // A route that has never returned a packet has no delivery estimate. Treating
+        // zero as a 20 ms path with the initial cwnd as a measured bandwidth would make
+        // every freshly offered idle route look faster than an active main route and
+        // turn the first WIDEN opportunity into an unintended main-path switch.
+        if (!(state.RttMilliseconds > 0))
+            return state.RateBytesPerSecond > 0 ? 20.0 : double.PositiveInfinity;
+        double rtt = state.RttMilliseconds;
         double rate = state.RateBytesPerSecond;
         if (rate <= 0 && state.CongestionWindowBytes > 0)
             rate = state.CongestionWindowBytes * 1000.0 / Math.Max(1.0, rtt);
-        double serialization = rate > 0 ? 1000.0 * (state.InFlightBytes + 1200.0) / rate : double.PositiveInfinity;
+        if (rate <= 0) return double.PositiveInfinity;
+        double serialization = 1000.0 * (state.InFlightBytes + 1200.0) / rate;
         return rtt + serialization;
     }
 
@@ -736,7 +743,7 @@ public sealed class AdaptivePathPolicy
         {
             if (!state.HasObservation || !state.Available || state.Doubt) continue;
             double cost = PredictedMilliseconds(state);
-            if (cost < bestCost)
+            if (best is null || cost < bestCost)
             {
                 bestCost = cost;
                 best = state;
@@ -748,7 +755,7 @@ public sealed class AdaptivePathPolicy
             {
                 if (!state.HasObservation || !state.Available) continue;
                 double cost = PredictedMilliseconds(state);
-                if (cost < bestCost)
+                if (best is null || cost < bestCost)
                 {
                     bestCost = cost;
                     best = state;
