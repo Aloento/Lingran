@@ -142,6 +142,7 @@ internal sealed class LatestSession : IDisposable
     private static readonly List<byte[]> EmptySink = new(0);
     private List<byte[]>? _sink;
     private bool _sinkActive;
+    private byte[]? _frameScratch;
     private uint _nextSeq;
     private ushort _nextMsgId;
     private uint _fecAnchor;
@@ -764,12 +765,22 @@ internal sealed class LatestSession : IDisposable
         if (chunks.Count == 1 && !chunks[0].Frag)
         {
             PathMtuChunk chunk = chunks[0];
-            byte[] inner = shortForm
-                ? FrameCodec.BuildData(seq, data, shortForm: true)
-                : FrameCodec.BuildData(seq, data, shortForm: false, padTo: chunk.PadTo);
             Counters.Inc(ref _counters.DataFramesSent);
-            if (_fecSender != null) SendDataBearing(inner, now, path);
-            else SendPhase1Frame(inner, now, path);
+            if (_fecSender != null)
+            {
+                byte[] inner = shortForm
+                    ? FrameCodec.BuildData(seq, data, shortForm: true)
+                    : FrameCodec.BuildData(seq, data, shortForm: false, padTo: chunk.PadTo);
+                SendDataBearing(inner, now, path);
+            }
+            else
+            {
+                byte[] scratch = FrameScratch(shortForm ? FrameTypes.ShortDataHeaderSize + data.Length : Math.Max(FrameTypes.DataHeaderSize + data.Length, chunk.PadTo));
+                int frameLength = shortForm
+                    ? FrameCodec.WriteData(scratch, seq, data, shortForm: true)
+                    : FrameCodec.WriteData(scratch, seq, data, shortForm: false, padTo: chunk.PadTo);
+                SendPhase1Frame(scratch.AsSpan(0, frameLength), now, path);
+            }
             return;
         }
         ushort messageId = _nextMsgId++;
@@ -810,9 +821,11 @@ internal sealed class LatestSession : IDisposable
         }
         int sealedCount = sender.NextGeneration - before;
         if (sealedCount > 0) Counters.Add(ref _counters.FecFlushes, sealedCount);
-        byte[] frame = FrameCodec.BuildFecData(generation, index, innerLongFrame, shortForm: _layer.ShortHeaders);
+        bool shortForm = _layer.ShortHeaders;
+        byte[] scratch = FrameScratch((shortForm ? FrameTypes.ShortFecDataHeaderSize : FrameTypes.FecDataHeaderSize) + innerLongFrame.Length);
+        int frameLength = FrameCodec.WriteFecData(scratch, generation, index, innerLongFrame, shortForm);
         Counters.Inc(ref _counters.FecSourcesSent);
-        SendPhase1Frame(frame, now, path);
+        SendPhase1Frame(scratch.AsSpan(0, frameLength), now, path);
         SendRepairs(repairs, now, path);
     }
 
@@ -852,9 +865,10 @@ internal sealed class LatestSession : IDisposable
                 if (plan != null && plan.Count == 1 && !plan[0].Frag &&
                     plan[0].PadTo == FrameTypes.ShortFecRepairHeaderSize + item.Coded.Length)
                 {
-                    byte[] shortFrame = FrameCodec.BuildFecRepair(item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm: true);
+                    byte[] shortScratch = FrameScratch(FrameTypes.ShortFecRepairHeaderSize + item.Coded.Length);
+                    int shortLength = FrameCodec.WriteFecRepair(shortScratch, item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm: true);
                     Counters.Inc(ref _counters.FecRepairsSent);
-                    SendPhase1Frame(shortFrame, now, path);
+                    SendPhase1Frame(shortScratch.AsSpan(0, shortLength), now, path);
                     continue;
                 }
             }
@@ -867,9 +881,10 @@ internal sealed class LatestSession : IDisposable
             }
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
-            byte[] frame = FrameCodec.BuildFecRepair(item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm: false, padTo: padTo);
+            byte[] repairScratch = FrameScratch(Math.Max(FrameTypes.FecRepairHeaderSize + item.Coded.Length, padTo));
+            int frameLength = FrameCodec.WriteFecRepair(repairScratch, item.Generation, item.K, item.Ordinal, item.Seed, item.Coded, shortForm: false, padTo: padTo);
             Counters.Inc(ref _counters.FecRepairsSent);
-            SendPhase1Frame(frame, now, path);
+            SendPhase1Frame(repairScratch.AsSpan(0, frameLength), now, path);
         }
     }
 
@@ -1433,18 +1448,40 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
-    private void SendPhase1Frame(byte[] frame, DateTime now, int path = -1, bool wantsReport = false)
+    private byte[] FrameScratch(int minimum)
+    {
+        byte[]? scratch = _frameScratch;
+        if (scratch == null || scratch.Length < minimum)
+        {
+            scratch = new byte[Math.Max(minimum, _options.MaxWireDatagram + 64)];
+            _frameScratch = scratch;
+        }
+        return scratch;
+    }
+
+    // Transient frames may live in the session scratch buffer: AttachFields and Seal copy them before returning.
+    private void SendPhase1Frame(ReadOnlySpan<byte> frame, DateTime now, int path = -1, bool wantsReport = false)
     {
         if (!_sinkActive) throw new InvalidOperationException("no outgoing sink is active");
         bool autoPath = path < 0;
         if (autoPath && !_paths.AnyEnabled) throw new InvalidOperationException("latest session has no enabled path");
         int chosenPath = autoPath ? _paths.Pick(now) : path;
         if (chosenPath is < 0 or >= PacketLayer.MaxPaths) throw new ArgumentOutOfRangeException(nameof(path));
-        byte[] withFields = AttachFields(frame, now, wantsReport);
+        byte[]? withFields = null;
+        byte firstType;
+        if (!wantsReport && _seenToAck.Count == 0 && !HasUnackedDeclarations())
+        {
+            firstType = frame[0];
+        }
+        else
+        {
+            withFields = AttachFields(frame.ToArray(), now, wantsReport);
+            firstType = withFields[0];
+        }
         ulong number = _layer.NextSendNumber(1, chosenPath);
-        byte[] wire = _layer.Seal(1, withFields, chosenPath);
+        byte[] wire = withFields is null ? _layer.Seal(1, frame, chosenPath) : _layer.Seal(1, withFields, chosenPath);
         _congestion?[chosenPath]?.OnSend(CongestionCounter(chosenPath, number), wire.Length, now,
-            filler: !IsCongestionCarryingFrame(withFields[0] & FrameTypes.TypeBits));
+            filler: !IsCongestionCarryingFrame((byte)(firstType & FrameTypes.TypeBits)));
         if (_congestion == null) _pathMtuLoss?.OnSend(chosenPath, CongestionCounter(chosenPath, number), wire.Length);
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wire.Length);

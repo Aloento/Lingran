@@ -131,23 +131,39 @@ internal static class FrameCodec
     {
         if (data.Length > ushort.MaxValue) throw new ArgumentException("DATA payload too large", nameof(data));
         if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
+        int length = shortForm ? FrameTypes.ShortDataHeaderSize + data.Length : Math.Max(FrameTypes.DataHeaderSize + data.Length, padTo);
+        byte[] frame = new byte[length];
+        WriteData(frame, seq, data, shortForm, padTo);
+        return frame;
+    }
+
+    /// <summary>Writes a DATA frame into a caller-provided buffer and returns its length.</summary>
+    public static int WriteData(Span<byte> destination, uint seq, ReadOnlySpan<byte> data, bool shortForm, int padTo = 0)
+    {
+        if (data.Length > ushort.MaxValue) throw new ArgumentException("DATA payload too large", nameof(data));
+        if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
         if (shortForm)
         {
-            var frame = new byte[FrameTypes.ShortDataHeaderSize + data.Length];
-            frame[0] = FrameTypes.ShortData;
-            frame[1] = (byte)(seq >> 16);
-            frame[2] = (byte)(seq >> 8);
-            frame[3] = (byte)seq;
-            data.CopyTo(frame.AsSpan(FrameTypes.ShortDataHeaderSize));
-            return frame;
+            int length = FrameTypes.ShortDataHeaderSize + data.Length;
+            if (destination.Length < length) throw new ArgumentException("destination is too small for a DATA frame", nameof(destination));
+            destination[0] = FrameTypes.ShortData;
+            destination[1] = (byte)(seq >> 16);
+            destination[2] = (byte)(seq >> 8);
+            destination[3] = (byte)seq;
+            data.CopyTo(destination.Slice(FrameTypes.ShortDataHeaderSize, data.Length));
+            return length;
         }
-        int length = Math.Max(FrameTypes.DataHeaderSize + data.Length, padTo);
-        var longFrame = new byte[length];
-        longFrame[0] = FrameTypes.Data;
-        BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(1), (ushort)data.Length);
-        BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(3), seq);
-        data.CopyTo(longFrame.AsSpan(FrameTypes.DataHeaderSize));
-        return longFrame;
+        {
+            int length = Math.Max(FrameTypes.DataHeaderSize + data.Length, padTo);
+            if (destination.Length < length) throw new ArgumentException("destination is too small for a DATA frame", nameof(destination));
+            destination[0] = FrameTypes.Data;
+            BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(1), (ushort)data.Length);
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(3), seq);
+            data.CopyTo(destination.Slice(FrameTypes.DataHeaderSize, data.Length));
+            int written = FrameTypes.DataHeaderSize + data.Length;
+            if (length > written) destination.Slice(written, length - written).Clear();
+            return length;
+        }
     }
 
     public static byte[] BuildFrag(ushort messageId, uint seq, int offset, int total, ReadOnlySpan<byte> data, int padTo = 0)
@@ -170,49 +186,78 @@ internal static class FrameCodec
 
     public static byte[] BuildFecData(uint generation, int index, ReadOnlySpan<byte> inner, bool shortForm)
     {
+        if (shortForm && (index < 0 || index > 255)) throw new ArgumentOutOfRangeException(nameof(index));
+        byte[] frame = new byte[(shortForm ? FrameTypes.ShortFecDataHeaderSize : FrameTypes.FecDataHeaderSize) + inner.Length];
+        WriteFecData(frame, generation, index, inner, shortForm);
+        return frame;
+    }
+
+    /// <summary>Writes a FEC data frame into a caller-provided buffer and returns its length.</summary>
+    public static int WriteFecData(Span<byte> destination, uint generation, int index, ReadOnlySpan<byte> inner, bool shortForm)
+    {
         if (shortForm)
         {
             if (index < 0 || index > 255) throw new ArgumentOutOfRangeException(nameof(index));
-            var frame = new byte[FrameTypes.ShortFecDataHeaderSize + inner.Length];
-            frame[0] = FrameTypes.ShortFecData;
-            frame[1] = (byte)(generation >> 8);
-            frame[2] = (byte)generation;
-            frame[3] = (byte)index;
-            inner.CopyTo(frame.AsSpan(FrameTypes.ShortFecDataHeaderSize));
-            return frame;
+            int length = FrameTypes.ShortFecDataHeaderSize + inner.Length;
+            if (destination.Length < length) throw new ArgumentException("destination is too small for a FEC data frame", nameof(destination));
+            destination[0] = FrameTypes.ShortFecData;
+            destination[1] = (byte)(generation >> 8);
+            destination[2] = (byte)generation;
+            destination[3] = (byte)index;
+            inner.CopyTo(destination.Slice(FrameTypes.ShortFecDataHeaderSize, inner.Length));
+            return length;
         }
-        var longFrame = new byte[FrameTypes.FecDataHeaderSize + inner.Length];
-        longFrame[0] = FrameTypes.FecData;
-        BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(1), generation);
-        BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(5), (ushort)index);
-        inner.CopyTo(longFrame.AsSpan(FrameTypes.FecDataHeaderSize));
-        return longFrame;
+        {
+            int length = FrameTypes.FecDataHeaderSize + inner.Length;
+            if (destination.Length < length) throw new ArgumentException("destination is too small for a FEC data frame", nameof(destination));
+            destination[0] = FrameTypes.FecData;
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(1), generation);
+            BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(5), (ushort)index);
+            inner.CopyTo(destination.Slice(FrameTypes.FecDataHeaderSize, inner.Length));
+            return length;
+        }
     }
 
     public static byte[] BuildFecRepair(uint generation, ushort k, int repairIndex, uint seed, ReadOnlySpan<byte> coded, bool shortForm, int padTo = 0)
     {
         if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
+        if (shortForm && (repairIndex < 0 || repairIndex > 255)) throw new ArgumentOutOfRangeException(nameof(repairIndex));
+        int length = shortForm ? FrameTypes.ShortFecRepairHeaderSize + coded.Length : Math.Max(FrameTypes.FecRepairHeaderSize + coded.Length, padTo);
+        byte[] frame = new byte[length];
+        WriteFecRepair(frame, generation, k, repairIndex, seed, coded, shortForm, padTo);
+        return frame;
+    }
+
+    /// <summary>Writes a FEC repair frame into a caller-provided buffer and returns its length.</summary>
+    public static int WriteFecRepair(Span<byte> destination, uint generation, ushort k, int repairIndex, uint seed, ReadOnlySpan<byte> coded, bool shortForm, int padTo = 0)
+    {
+        if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
         if (shortForm)
         {
             if (repairIndex < 0 || repairIndex > 255) throw new ArgumentOutOfRangeException(nameof(repairIndex));
-            var frame = new byte[FrameTypes.ShortFecRepairHeaderSize + coded.Length];
-            frame[0] = FrameTypes.ShortFecRepair;
-            frame[1] = (byte)(generation >> 8);
-            frame[2] = (byte)generation;
-            frame[3] = (byte)(k - 1);
-            frame[4] = (byte)repairIndex;
-            coded.CopyTo(frame.AsSpan(FrameTypes.ShortFecRepairHeaderSize));
-            return frame;
+            int length = FrameTypes.ShortFecRepairHeaderSize + coded.Length;
+            if (destination.Length < length) throw new ArgumentException("destination is too small for a FEC repair frame", nameof(destination));
+            destination[0] = FrameTypes.ShortFecRepair;
+            destination[1] = (byte)(generation >> 8);
+            destination[2] = (byte)generation;
+            destination[3] = (byte)(k - 1);
+            destination[4] = (byte)repairIndex;
+            coded.CopyTo(destination.Slice(FrameTypes.ShortFecRepairHeaderSize, coded.Length));
+            return length;
         }
-        int length = Math.Max(FrameTypes.FecRepairHeaderSize + coded.Length, padTo);
-        var longFrame = new byte[length];
-        longFrame[0] = FrameTypes.FecRepair;
-        BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(1), generation);
-        BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(5), k);
-        BinaryPrimitives.WriteUInt16BigEndian(longFrame.AsSpan(7), (ushort)coded.Length);
-        BinaryPrimitives.WriteUInt32BigEndian(longFrame.AsSpan(9), seed);
-        coded.CopyTo(longFrame.AsSpan(FrameTypes.FecRepairHeaderSize));
-        return longFrame;
+        {
+            int length = Math.Max(FrameTypes.FecRepairHeaderSize + coded.Length, padTo);
+            if (destination.Length < length) throw new ArgumentException("destination is too small for a FEC repair frame", nameof(destination));
+            destination[0] = FrameTypes.FecRepair;
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(1), generation);
+            BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(5), k);
+            BinaryPrimitives.WriteUInt16BigEndian(destination.Slice(7), (ushort)coded.Length);
+            BinaryPrimitives.WriteUInt32BigEndian(destination.Slice(9), seed);
+            coded.CopyTo(destination.Slice(FrameTypes.FecRepairHeaderSize, coded.Length));
+            int written = FrameTypes.FecRepairHeaderSize + coded.Length;
+            if (length > written) destination.Slice(written, length - written).Clear();
+            return length;
+        }
     }
 
     public static byte[] BuildNack(ReadOnlySpan<NackEntry> entries)
