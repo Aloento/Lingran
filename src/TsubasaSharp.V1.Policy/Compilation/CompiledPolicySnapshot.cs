@@ -43,6 +43,8 @@ public sealed class CompiledPolicySnapshot
 {
     private readonly ImmutableArray<CompiledPolicyRule> _rules;
     private readonly Dictionary<string, CompiledRoutePolicy> _routePolicies;
+    private readonly ImmutableArray<IpPrefix> _protectedPrefixes;
+    private readonly ImmutableArray<IpPrefix> _privateDefaultDirectPrefixes;
 
     internal CompiledPolicySnapshot(
         string policyId,
@@ -52,7 +54,9 @@ public sealed class CompiledPolicySnapshot
         string fingerprint,
         ImmutableArray<CompiledPolicyRule> rules,
         Dictionary<string, CompiledRoutePolicy> routePolicies,
-        ImmutableArray<PolicyDiagnostic> diagnostics)
+        ImmutableArray<PolicyDiagnostic> diagnostics,
+        ImmutableArray<IpPrefix> protectedPrefixes,
+        ImmutableArray<IpPrefix> privateDefaultDirectPrefixes)
     {
         PolicyId = policyId;
         PolicyName = policyName;
@@ -61,6 +65,8 @@ public sealed class CompiledPolicySnapshot
         Fingerprint = fingerprint;
         _rules = rules;
         _routePolicies = routePolicies;
+        _protectedPrefixes = protectedPrefixes;
+        _privateDefaultDirectPrefixes = privateDefaultDirectPrefixes;
         Diagnostics = diagnostics;
     }
 
@@ -72,8 +78,20 @@ public sealed class CompiledPolicySnapshot
     /// <summary>Deterministic SHA-256 hex digest of canonical compiled policy semantics, including resolved ruleset versions.</summary>
     public string Fingerprint { get; }
 
+    /// <summary>
+    /// Stable printable snapshot revision for an external binding record. It equals the fingerprint so two bindings
+    /// with the same revision always denote the same compiled semantics. Host sequence/generation numbers are separate.
+    /// </summary>
+    public string Revision => Fingerprint;
+
     public ImmutableArray<CompiledPolicyRule> Rules => _rules;
     public int RuleCount => _rules.Length;
+
+    /// <summary>Union of built-in platform-reserved prefixes and extra protected prefixes validated at compile time.</summary>
+    public ImmutableArray<IpPrefix> ProtectedPrefixes => _protectedPrefixes;
+
+    /// <summary>Union of built-in private prefixes and extra private-default prefixes validated at compile time.</summary>
+    public ImmutableArray<IpPrefix> PrivateDefaultDirectPrefixes => _privateDefaultDirectPrefixes;
 
     /// <summary>Warnings and informational diagnostics produced by the successful compilation.</summary>
     public ImmutableArray<PolicyDiagnostic> Diagnostics { get; }
@@ -101,6 +119,32 @@ public sealed class CompiledPolicySnapshot
         routePolicy = null!;
         return false;
     }
+
+    internal bool IsPlatformProtected(System.Net.IPAddress address)
+    {
+        foreach (IpPrefix prefix in _protectedPrefixes)
+        {
+            if (prefix.Contains(address))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal bool IsPrivateDefaultDirect(System.Net.IPAddress address)
+    {
+        foreach (IpPrefix prefix in _privateDefaultDirectPrefixes)
+        {
+            if (prefix.Contains(address))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
 
 /// <summary>Result of compiling one policy document. A failed result never carries a snapshot.</summary>
@@ -123,7 +167,9 @@ internal static class PolicySnapshotFingerprint
         string? sourceVersion,
         ImmutableArray<CompiledPolicyRule> rules,
         Dictionary<string, CompiledExitPool> pools,
-        Dictionary<string, CompiledRoutePolicy> routes)
+        Dictionary<string, CompiledRoutePolicy> routes,
+        ImmutableArray<IpPrefix> protectedPrefixes,
+        ImmutableArray<IpPrefix> privateDefaultDirectPrefixes)
     {
         StringBuilder builder = new();
         AppendString(builder, "tspolicy-v1");
@@ -167,6 +213,18 @@ internal static class PolicySnapshotFingerprint
             AppendString(builder, route.DisplayName);
             AppendString(builder, route.Pool.Id);
             AppendSelector(builder, route.Definition);
+        }
+
+        AppendInt(builder, protectedPrefixes.Length);
+        foreach (IpPrefix prefix in protectedPrefixes)
+        {
+            AppendString(builder, prefix.ToString());
+        }
+
+        AppendInt(builder, privateDefaultDirectPrefixes.Length);
+        foreach (IpPrefix prefix in privateDefaultDirectPrefixes)
+        {
+            AppendString(builder, prefix.ToString());
         }
 
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()));

@@ -12,6 +12,15 @@ public enum PolicyDecisionKind
     FailClosed = 6,
 }
 
+/// <summary>Which layer produced a non-failure decision.</summary>
+public enum PolicyDecisionBasis
+{
+    None = 0,
+    Rule = 1,
+    BuiltinProtection = 2,
+    PrivateDefaultDirect = 3,
+}
+
 public enum PolicyFailureKind
 {
     None = 0,
@@ -30,6 +39,11 @@ public enum PolicyFailureKind
     MatcherFailed,
     MatcherException,
     InternalError,
+    FakeIpUnmapped,
+    FakeIpExpired,
+    FakeIpForeignSession,
+    FakeIpBindingMismatch,
+    ManualConfirmationRequired,
 }
 
 public enum PolicyWarningCode
@@ -39,6 +53,7 @@ public enum PolicyWarningCode
     MissingMeasurementsScoredZero = 3,
     UnknownLatencyOrderedLast = 4,
     StickyAffinityReassigned = 5,
+    ObservationStale = 6,
 }
 
 public sealed record PolicyFailure(
@@ -82,7 +97,8 @@ public sealed record ExitCandidateAssessment(
     string Reason,
     double Weight = 1.0,
     double? LatencyMilliseconds = null,
-    double? SuccessRate = null);
+    double? SuccessRate = null,
+    DateTimeOffset? ObservedAt = null);
 
 public sealed record ExitSelection
 {
@@ -111,11 +127,28 @@ public sealed record PolicyEvaluationContext
 
     /// <summary>Caller-defined flow affinity key, for example a session or connection-group identifier.</summary>
     public string? StickyKey { get; init; }
+
+    /// <summary>Caller-supplied evaluation time. No clock is read by the evaluator.</summary>
+    public DateTimeOffset? EvaluationTime { get; init; }
+
+    /// <summary>
+    /// When both EvaluationTime and MaxObservationAge are supplied, candidate observations without a timestamp or
+    /// outside the age window are downgraded to Unknown for selection. Manual selection still requires confirmation.
+    /// </summary>
+    public TimeSpan? MaxObservationAge { get; init; }
+
+    /// <summary>
+    /// Explicit acknowledgement that the host displayed the unhealthy/unknown manual-node warning to the user.
+    /// Without it, Manual selecting a non-Healthy node fails closed with ManualConfirmationRequired.
+    /// </summary>
+    public bool ManualUnhealthyConfirmed { get; init; }
 }
 
 public sealed record PolicyDecision
 {
     public required PolicyDecisionKind Kind { get; init; }
+    public PolicyDecisionBasis Basis { get; init; } = PolicyDecisionBasis.Rule;
+    public PolicyProtectionKind Protection { get; init; } = PolicyProtectionKind.None;
     public required PolicyMode Mode { get; init; }
     public string SnapshotId { get; init; } = string.Empty;
     public string SnapshotFingerprint { get; init; } = string.Empty;

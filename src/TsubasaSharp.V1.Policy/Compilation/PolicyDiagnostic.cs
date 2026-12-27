@@ -68,6 +68,7 @@ public enum PolicyDiagnosticCode
     NullExitCandidate,
     NullSelector,
     UnexpectedGlobalRoutePolicy,
+    InvalidProtectionPrefix,
 }
 
 public sealed record PolicyDiagnostic(

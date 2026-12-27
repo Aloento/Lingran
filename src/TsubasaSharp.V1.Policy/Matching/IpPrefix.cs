@@ -37,7 +37,20 @@ public sealed class IpPrefix : IEquatable<IpPrefix>
 
         string addressText = s[..slash];
         string prefixText = s[(slash + 1)..];
-        if (!IpAddressNormalizer.TryParse(addressText, out IPAddress address))
+        IPAddress address;
+        if (addressText.Contains(':', StringComparison.Ordinal))
+        {
+            // Keep mapped IPv6 form long enough to validate an IPv6 prefix length, then fold to IPv4 below.
+            if (addressText.Contains('%', StringComparison.Ordinal)
+                || !IPAddress.TryParse(addressText, out IPAddress? parsedV6)
+                || parsedV6.AddressFamily != AddressFamily.InterNetworkV6)
+            {
+                return false;
+            }
+
+            address = parsedV6;
+        }
+        else if (!IpAddressNormalizer.TryParse(addressText, out address))
         {
             return false;
         }
@@ -124,12 +137,14 @@ public sealed class IpPrefix : IEquatable<IpPrefix>
         int remainingBits = prefixLength % 8;
         for (int i = fullBytes; i < bytes.Length; i++)
         {
-            bytes[i] = 0;
-        }
-
-        if (remainingBits != 0)
-        {
-            bytes[fullBytes] &= (byte)(0xFF << (8 - remainingBits));
+            if (i == fullBytes && remainingBits != 0)
+            {
+                bytes[i] &= (byte)(0xFF << (8 - remainingBits));
+            }
+            else
+            {
+                bytes[i] = 0;
+            }
         }
     }
 }

@@ -2,16 +2,23 @@ using System.Collections.Immutable;
 
 namespace TsubasaSharp.V1.Policy;
 
-/// <summary>Domain evidence sources in ascending precedence. Priority is Source * 100.</summary>
+/// <summary>Domain evidence sources. Numeric enum values are not precedence; use <see cref="DomainEvidence.PriorityFor"/>.</summary>
 public enum DomainSource
 {
     None = 0,
     HistoryHint = 1,
     ResolvedL3 = 2,
-    ExplicitRequest = 3,
+    QuicInitialSni = 3,
+    HttpHost = 4,
+    TlsSni = 5,
+    FakeIpAllocation = 6,
+    ExplicitRequest = 7,
 }
 
-/// <summary>One normalized domain observation. Priorities are fixed: explicit request &gt; resolved L3 &gt; history hint.</summary>
+/// <summary>
+/// One normalized domain observation. Priorities are fixed: explicit request &gt; this-flow Fake-IP allocation &gt;
+/// TLS SNI &gt; HTTP Host &gt; configured QUIC Initial SNI &gt; generic resolved-L3 clue &gt; historical hint.
+/// </summary>
 public sealed record DomainEvidence
 {
     private DomainEvidence(DomainSource source, string value, string? detail)
@@ -23,14 +30,38 @@ public sealed record DomainEvidence
 
     public string Value { get; }
     public DomainSource Source { get; }
-    public int Priority => (int)Source * 100;
+    public int Priority => PriorityFor(Source);
     public string? Detail { get; }
+
+    public static int PriorityFor(DomainSource source) => source switch
+    {
+        DomainSource.ExplicitRequest => PolicyFactPriorities.ExplicitRequest,
+        DomainSource.FakeIpAllocation => 260,
+        DomainSource.TlsSni => 240,
+        DomainSource.HttpHost => 230,
+        DomainSource.QuicInitialSni => 220,
+        DomainSource.ResolvedL3 => PolicyFactPriorities.ResolvedL3,
+        DomainSource.HistoryHint => PolicyFactPriorities.DnsHistory,
+        _ => 0,
+    };
 
     public static DomainEvidence ExplicitRequest(string domain, string? detail = null) =>
         Create(DomainSource.ExplicitRequest, domain, detail);
 
     public static DomainEvidence ResolvedL3(string domain, string? detail = null) =>
         Create(DomainSource.ResolvedL3, domain, detail);
+
+    public static DomainEvidence TlsSni(string domain, string? detail = null) =>
+        Create(DomainSource.TlsSni, domain, detail);
+
+    public static DomainEvidence HttpHost(string domain, string? detail = null) =>
+        Create(DomainSource.HttpHost, domain, detail);
+
+    public static DomainEvidence QuicInitialSni(string domain, string? detail = null) =>
+        Create(DomainSource.QuicInitialSni, domain, detail);
+
+    public static DomainEvidence FakeIpAllocation(string domain, string? detail = null) =>
+        Create(DomainSource.FakeIpAllocation, domain, detail);
 
     public static DomainEvidence HistoryHint(string domain, string? detail = null) =>
         Create(DomainSource.HistoryHint, domain, detail);
@@ -66,7 +97,7 @@ public sealed class DomainFact
     /// <summary>The selected normalized domain, or null when no usable evidence exists.</summary>
     public string? Value { get; }
     public DomainSource Source { get; }
-    public int Priority => (int)Source * 100;
+    public int Priority => DomainEvidence.PriorityFor(Source);
     public bool IsKnown => Value is not null;
     public bool IsAmbiguous { get; }
     public ImmutableArray<DomainEvidence> Candidates { get; }

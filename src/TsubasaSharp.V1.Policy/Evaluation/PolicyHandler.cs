@@ -85,6 +85,29 @@ public sealed class PolicyHandler
         }
     }
 
+    /// <summary>
+    /// Atomically publishes one already-compiled snapshot, for example the exact snapshot bound into an external
+    /// node-manifest record. The snapshot's fingerprint and semantics are not recompiled and cannot change here.
+    /// </summary>
+    public PolicyPublishResult PublishSnapshot(CompiledPolicySnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_publishGate)
+        {
+            Held? current = Volatile.Read(ref _current);
+            long nextGeneration = (current?.Generation ?? 0) + 1;
+            Volatile.Write(ref _current, new Held(snapshot, nextGeneration));
+            return new PolicyPublishResult
+            {
+                Succeeded = true,
+                KeptLastGood = false,
+                Generation = nextGeneration,
+                Snapshot = snapshot,
+                Diagnostics = snapshot.Diagnostics,
+            };
+        }
+    }
+
     /// <summary>Evaluates against whichever compiled snapshot is active at the read point. Never falls back to Direct.</summary>
     public PolicyAssignment Evaluate(FlowFacts? facts, PolicyEvaluationContext? context = null)
     {

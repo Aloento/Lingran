@@ -14,7 +14,12 @@ public enum ExitHealth
 /// <summary>One external measurement sample. No real probes are performed by this library.</summary>
 public sealed record ExitObservation
 {
-    public ExitObservation(string exitNodeId, ExitHealth health = ExitHealth.Unknown, TimeSpan? latency = null, double? successRate = null)
+    public ExitObservation(
+        string exitNodeId,
+        ExitHealth health = ExitHealth.Unknown,
+        TimeSpan? latency = null,
+        double? successRate = null,
+        DateTimeOffset? observedAt = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(exitNodeId);
         if (!Enum.IsDefined(health))
@@ -36,12 +41,16 @@ public sealed record ExitObservation
         Health = health;
         Latency = latency;
         SuccessRate = successRate;
+        ObservedAt = observedAt;
     }
 
     public string ExitNodeId { get; }
     public ExitHealth Health { get; init; }
     public TimeSpan? Latency { get; init; }
     public double? SuccessRate { get; init; }
+
+    /// <summary>Caller-supplied sample time. Missing means freshness cannot be established.</summary>
+    public DateTimeOffset? ObservedAt { get; init; }
 }
 
 /// <summary>Immutable, externally produced health and measurement view. Missing nodes are Unknown with no measurements.</summary>

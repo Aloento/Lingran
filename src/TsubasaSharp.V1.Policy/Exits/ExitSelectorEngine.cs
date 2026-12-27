@@ -21,24 +21,78 @@ internal static class ExitSelectorEngine
         }
 
         ExitHealthSnapshot health = context.Health ?? ExitHealthSnapshot.Empty;
+        List<PolicyWarning> freshnessWarnings = [];
+        health = ApplyFreshness(route, health, context, ruleId, freshnessWarnings);
         try
         {
-            return definition switch
+            ExitSelection selection = definition switch
             {
                 AutoSelectorDefinition => SelectAuto(route, health, ruleId),
                 SmartSelectorDefinition smart => SelectSmart(route, health, smart.Weights ?? SmartSelectorWeights.Default, ruleId),
-                ManualSelectorDefinition manual => SelectManual(route, health, manual, ruleId),
+                ManualSelectorDefinition manual => SelectManual(route, health, manual, context, ruleId),
                 FailoverSelectorDefinition => SelectFailover(route, health, ruleId),
                 LoadBalanceSelectorDefinition loadBalance => SelectLoadBalance(route, facts, context, health, loadBalance, ruleId),
                 _ => Fail(route, definition.Kind, [], [], PolicyFailureKind.InvalidSelector,
                     $"Route policy '{route.Id}' has an unsupported selector definition '{definition.GetType().Name}'.", ruleId),
             };
+            if (freshnessWarnings.Count > 0)
+            {
+                ImmutableArray<PolicyWarning> existing = selection.Warnings.IsDefaultOrEmpty ? [] : selection.Warnings;
+                selection = selection with { Warnings = [.. freshnessWarnings, .. existing] };
+            }
+
+            return selection;
         }
         catch (Exception ex)
         {
             return Fail(route, definition.Kind, [], [], PolicyFailureKind.InternalError,
                 $"Exit selector for route policy '{route.Id}' failed unexpectedly: {ex.GetType().Name}: {ex.Message}", ruleId);
         }
+    }
+
+    private static ExitHealthSnapshot ApplyFreshness(
+        CompiledRoutePolicy route,
+        ExitHealthSnapshot supplied,
+        PolicyEvaluationContext context,
+        string ruleId,
+        List<PolicyWarning> warnings)
+    {
+        if (context.EvaluationTime is not { } evaluationTime || context.MaxObservationAge is not { } maxAge)
+        {
+            return supplied;
+        }
+
+        List<ExitObservation> effective = [];
+        bool changed = false;
+        foreach (CompiledExitCandidate candidate in route.Pool.Candidates)
+        {
+            if (!supplied.TryGetObservation(candidate.NodeId, out ExitObservation observation))
+            {
+                continue;
+            }
+
+            bool fresh = maxAge >= TimeSpan.Zero
+                && observation.ObservedAt is { } observedAt
+                && observedAt <= evaluationTime
+                && evaluationTime - observedAt <= maxAge;
+            if (fresh)
+            {
+                effective.Add(observation);
+                continue;
+            }
+
+            changed = true;
+            effective.Add(new ExitObservation(candidate.NodeId, ExitHealth.Unknown, null, null, observation.ObservedAt));
+            string timestamp = observation.ObservedAt?.ToString("O", System.Globalization.CultureInfo.InvariantCulture) ?? "missing";
+            warnings.Add(new PolicyWarning(
+                PolicyWarningCode.ObservationStale,
+                $"Exit node '{candidate.NodeId}' has a stale or untimestamped observation (observedAt={timestamp}); treated as Unknown.",
+                ruleId,
+                route.Id,
+                candidate.NodeId));
+        }
+
+        return changed ? new ExitHealthSnapshot(effective) : supplied;
     }
 
     private static ExitSelection SelectAuto(CompiledRoutePolicy route, ExitHealthSnapshot health, string ruleId)
@@ -132,7 +186,12 @@ internal static class ExitSelectorEngine
         return Selected(route, ExitSelectorKind.Failover, candidates[selectedIndex].NodeId, null, null, assessments.ToImmutable(), []);
     }
 
-    private static ExitSelection SelectManual(CompiledRoutePolicy route, ExitHealthSnapshot health, ManualSelectorDefinition manual, string ruleId)
+    private static ExitSelection SelectManual(
+        CompiledRoutePolicy route,
+        ExitHealthSnapshot health,
+        ManualSelectorDefinition manual,
+        PolicyEvaluationContext context,
+        string ruleId)
     {
         CompiledExitCandidate[] candidates = [.. route.Pool.Candidates];
         ExitObservation[] observations = [.. candidates.Select(c => health.GetOrUnknown(c.NodeId))];
@@ -163,7 +222,20 @@ internal static class ExitSelectorEngine
             assessments.Add(Assess(candidates[i], observation, i == selectedIndex, reason));
         }
 
-        return Selected(route, ExitSelectorKind.Manual, candidates[selectedIndex].NodeId, null, null, assessments.ToImmutable(), warnings);
+        ImmutableArray<ExitCandidateAssessment> manualAssessments = assessments.ToImmutable();
+        if (selectedObservation.Health != ExitHealth.Healthy && !context.ManualUnhealthyConfirmed)
+        {
+            return Fail(
+                route,
+                ExitSelectorKind.Manual,
+                manualAssessments,
+                warnings,
+                PolicyFailureKind.ManualConfirmationRequired,
+                $"Manual selector chose exit node '{candidates[selectedIndex].NodeId}' whose externally supplied health is {selectedObservation.Health}; explicit confirmation is required.",
+                ruleId);
+        }
+
+        return Selected(route, ExitSelectorKind.Manual, candidates[selectedIndex].NodeId, null, null, manualAssessments, warnings);
     }
 
     private static ExitSelection SelectSmart(CompiledRoutePolicy route, ExitHealthSnapshot health, SmartSelectorWeights weights, string ruleId)
@@ -426,7 +498,8 @@ internal static class ExitSelectorEngine
             reason,
             candidate.Weight,
             observation.Latency?.TotalMilliseconds,
-            observation.SuccessRate);
+            observation.SuccessRate,
+            observation.ObservedAt);
 
     private static string HealthReason(ExitHealth health) => $"health:{health.ToString().ToLowerInvariant()}";
 

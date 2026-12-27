@@ -8,6 +8,7 @@ public sealed class FlowFactsBuilder
 {
     private readonly List<DomainEvidence> _domainEvidence = [];
     private readonly List<InterfaceAddressFact> _interfaceAddresses = [];
+    private FlowFact<FakeIpBinding> _fakeIpBinding;
     private FlowFact<IPAddress> _destinationAddress;
     private FlowFact<IPAddress> _sourceAddress;
     private FlowFact<int> _destinationPort;
@@ -29,6 +30,7 @@ public sealed class FlowFactsBuilder
         ArgumentNullException.ThrowIfNull(facts);
         _domainEvidence.AddRange(facts.Domain.Candidates);
         _interfaceAddresses.AddRange(facts.InterfaceAddresses);
+        _fakeIpBinding = facts.FakeIpBinding;
         _destinationAddress = facts.DestinationAddress;
         _sourceAddress = facts.SourceAddress;
         _destinationPort = facts.DestinationPort;
@@ -58,15 +60,45 @@ public sealed class FlowFactsBuilder
     /// Adds resolved-L3 domain evidence (for example TLS SNI, HTTP Host or QUIC SNI on the already-resolved L3 flow).
     /// Evidence with the same detail replaces earlier evidence; different details at the same priority conflict.
     /// </summary>
-    public FlowFactsBuilder AddResolvedL3Domain(string? domain, string? detail = null)
+    public FlowFactsBuilder AddDomainEvidence(DomainEvidence evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        _domainEvidence.RemoveAll(e => e.Source == evidence.Source && string.Equals(e.Detail, evidence.Detail, StringComparison.Ordinal));
+        _domainEvidence.Add(evidence);
+        return this;
+    }
+
+    public FlowFactsBuilder AddResolvedL3Domain(string? domain, string? detail = null) =>
+        AddOptionalDomain(domain, detail, DomainEvidence.ResolvedL3);
+
+    public FlowFactsBuilder AddTlsSniDomain(string? domain, string? detail = null) =>
+        AddOptionalDomain(domain, detail, DomainEvidence.TlsSni);
+
+    public FlowFactsBuilder AddHttpHostDomain(string? domain, string? detail = null) =>
+        AddOptionalDomain(domain, detail, DomainEvidence.HttpHost);
+
+    public FlowFactsBuilder AddQuicInitialSniDomain(string? domain, string? detail = null) =>
+        AddOptionalDomain(domain, detail, DomainEvidence.QuicInitialSni);
+
+    public FlowFactsBuilder AddFakeIpAllocationDomain(string? domain, string? detail = null) =>
+        AddOptionalDomain(domain, detail, DomainEvidence.FakeIpAllocation);
+
+    private FlowFactsBuilder AddOptionalDomain(string? domain, string? detail, Func<string, string?, DomainEvidence> factory)
     {
         if (string.IsNullOrWhiteSpace(domain))
         {
             return this;
         }
 
-        _domainEvidence.RemoveAll(e => e.Source == DomainSource.ResolvedL3 && string.Equals(e.Detail, detail, StringComparison.Ordinal));
-        _domainEvidence.Add(DomainEvidence.ResolvedL3(domain, detail));
+        return AddDomainEvidence(factory(domain, detail));
+    }
+
+    /// <summary>Sets the caller-supplied Fake-IP binding. Null clears it; evaluation never consults a global mapping table.</summary>
+    public FlowFactsBuilder SetFakeIpBinding(FakeIpBinding? binding, FactOrigin? origin = null)
+    {
+        _fakeIpBinding = binding is null
+            ? default
+            : new FlowFact<FakeIpBinding>(binding, ResolveOrigin(origin, FactSource.Configuration));
         return this;
     }
 
@@ -227,7 +259,8 @@ public sealed class FlowFactsBuilder
         _networkType,
         _wifiSsid,
         _interfaceName,
-        [.. _interfaceAddresses]);
+        [.. _interfaceAddresses],
+        _fakeIpBinding);
 
     private static FactOrigin ResolveOrigin(FactOrigin? origin, FactSource defaultSource)
     {

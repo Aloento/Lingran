@@ -59,6 +59,7 @@ public static class PolicyCompiler
 
         Dictionary<string, CompiledExitPool> pools = BuildExitPools(document, limits, bag);
         Dictionary<string, CompiledRoutePolicy> routes = BuildRoutePolicies(document, pools, limits, bag);
+        (ImmutableArray<IpPrefix> protectedPrefixes, ImmutableArray<IpPrefix> privatePrefixes) = ProtectionPrefixCompiler.Compile(options, bag);
 
         ImmutableArray<CompiledPolicyRule> rules;
         if (!Enum.IsDefined(document.Mode))
@@ -83,7 +84,16 @@ public static class PolicyCompiler
             return new PolicyCompilationResult { PolicyId = policyId ?? document.Id, Diagnostics = bag.ToImmutable() };
         }
 
-        string fingerprint = PolicySnapshotFingerprint.Compute(policyId, policyName, document.Mode, sourceVersion, rules, pools, routes);
+        string fingerprint = PolicySnapshotFingerprint.Compute(
+            policyId,
+            policyName,
+            document.Mode,
+            sourceVersion,
+            rules,
+            pools,
+            routes,
+            protectedPrefixes,
+            privatePrefixes);
         ImmutableArray<PolicyDiagnostic> diagnostics = bag.ToImmutable();
         CompiledPolicySnapshot snapshot = new(
             policyId,
@@ -93,7 +103,9 @@ public static class PolicyCompiler
             fingerprint,
             rules,
             routes,
-            diagnostics);
+            diagnostics,
+            protectedPrefixes,
+            privatePrefixes);
         return new PolicyCompilationResult
         {
             PolicyId = policyId,

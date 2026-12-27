@@ -64,4 +64,10 @@ public sealed record PolicyCompileOptions
     public static PolicyCompileOptions Default { get; } = new();
     public PolicyLimits Limits { get; init; } = PolicyLimits.Default;
     public IRuleSetCatalog? RuleSets { get; init; }
+
+    /// <summary>Extra platform-reserved CIDRs supplied by the host (for example validated rule-set private metadata).</summary>
+    public IReadOnlyList<string> AdditionalProtectedPrefixes { get; init; } = [];
+
+    /// <summary>Extra private CIDRs that are Direct by default but remain explicitly routable in RuleBased mode.</summary>
+    public IReadOnlyList<string> AdditionalPrivateDefaultPrefixes { get; init; } = [];
 }

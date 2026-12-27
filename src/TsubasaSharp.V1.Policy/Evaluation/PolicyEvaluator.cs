@@ -42,6 +42,36 @@ public static class PolicyEvaluator
                 RuleId: PolicyCompiler.ExplicitDirectRuleId));
         }
 
+        if (!ProtectionClassifier.TryValidateFakeIp(effectiveFacts, out PolicyFailure? fakeIpFailure))
+        {
+            return FailClosed(
+                snapshot,
+                PolicyDecisionKind.FailClosed,
+                null,
+                [],
+                warnings.ToImmutable(),
+                fakeIpFailure!);
+        }
+
+        if (effectiveFacts.DestinationAddress.TryGet(out System.Net.IPAddress? destinationForFakeIp)
+            && ProtectionClassifier.IsFakeIp(destinationForFakeIp)
+            && effectiveFacts.FakeIpBinding.TryGet(out FakeIpBinding activeBinding)
+            && activeBinding.State == FakeIpBindingState.Active)
+        {
+            effectiveFacts = effectiveFacts.WithDomainEvidence(
+                DomainEvidence.FakeIpAllocation(activeBinding.TargetDomain, activeBinding.SessionId));
+        }
+
+        PolicyProtectionKind protection = ProtectionClassifier.Classify(snapshot, effectiveFacts);
+        if (protection is PolicyProtectionKind.PlatformProtected or PolicyProtectionKind.LocalAddress
+            || (protection == PolicyProtectionKind.PrivateDefaultDirect && snapshot.Mode != PolicyMode.RuleBased))
+        {
+            PolicyDecisionBasis basis = protection == PolicyProtectionKind.PrivateDefaultDirect
+                ? PolicyDecisionBasis.PrivateDefaultDirect
+                : PolicyDecisionBasis.BuiltinProtection;
+            return BuiltinDirect(snapshot, protection, basis, [], warnings.ToImmutable());
+        }
+
         for (int i = 0; i < snapshot.RuleCount; i++)
         {
             if (!snapshot.TryGetRule(i, out CompiledPolicyRule rule))
@@ -121,6 +151,20 @@ public static class PolicyEvaluator
                 }
 
                 case MatcherTraceStatus.True:
+                    if (protection == PolicyProtectionKind.PrivateDefaultDirect
+                        && snapshot.Mode == PolicyMode.RuleBased
+                        && rule.IsTerminalMatchAll)
+                    {
+                        trace.Add(new RuleTrace(rule.Index, rule.Id, RuleTraceOutcome.Matched, "matched:private-default-direct", matcherTrace));
+                        return BuiltinDirect(
+                            snapshot,
+                            protection,
+                            PolicyDecisionBasis.PrivateDefaultDirect,
+                            trace.ToImmutable(),
+                            warnings.ToImmutable(),
+                            rule);
+                    }
+
                     trace.Add(new RuleTrace(rule.Index, rule.Id, RuleTraceOutcome.Matched, MatchedReason, matcherTrace));
                     return ApplyMatchedRule(snapshot, rule, effectiveFacts, context, trace.ToImmutable(), warnings.ToImmutable());
 
@@ -255,6 +299,29 @@ public static class PolicyEvaluator
         }
     }
 
+    private static PolicyDecision BuiltinDirect(
+        CompiledPolicySnapshot snapshot,
+        PolicyProtectionKind protection,
+        PolicyDecisionBasis basis,
+        ImmutableArray<RuleTrace> trace,
+        ImmutableArray<PolicyWarning> warnings,
+        CompiledPolicyRule? terminalRule = null) =>
+        new()
+        {
+            Kind = PolicyDecisionKind.Direct,
+            Basis = basis,
+            Protection = protection,
+            Mode = snapshot.Mode,
+            SnapshotId = snapshot.PolicyId,
+            SnapshotFingerprint = snapshot.Fingerprint,
+            MatchedRuleId = terminalRule?.Id,
+            MatchedRuleIndex = terminalRule?.Index,
+            Action = PolicyActionDefinition.Direct(),
+            Failure = null,
+            Trace = trace,
+            Warnings = warnings,
+        };
+
     private static PolicyDecision Matched(
         CompiledPolicySnapshot snapshot,
         PolicyDecisionKind kind,
@@ -266,6 +333,7 @@ public static class PolicyEvaluator
         new()
         {
             Kind = kind,
+            Basis = PolicyDecisionBasis.Rule,
             Mode = snapshot.Mode,
             SnapshotId = snapshot.PolicyId,
             SnapshotFingerprint = snapshot.Fingerprint,
@@ -288,6 +356,7 @@ public static class PolicyEvaluator
         new()
         {
             Kind = PolicyDecisionKind.FailClosed,
+            Basis = PolicyDecisionBasis.None,
             Mode = snapshot?.Mode ?? PolicyMode.RuleBased,
             SnapshotId = snapshot?.PolicyId ?? string.Empty,
             SnapshotFingerprint = snapshot?.Fingerprint ?? string.Empty,

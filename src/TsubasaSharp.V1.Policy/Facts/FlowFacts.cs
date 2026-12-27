@@ -24,7 +24,8 @@ public sealed class FlowFacts
         FlowFact<NetworkType> networkType,
         FlowFact<string> wifiSsid,
         FlowFact<string> interfaceName,
-        ImmutableArray<InterfaceAddressFact> interfaceAddresses)
+        ImmutableArray<InterfaceAddressFact> interfaceAddresses,
+        FlowFact<FakeIpBinding> fakeIpBinding)
     {
         Domain = domain;
         DestinationAddress = destinationAddress;
@@ -39,6 +40,7 @@ public sealed class FlowFacts
         WifiSsid = wifiSsid;
         InterfaceName = interfaceName;
         InterfaceAddresses = interfaceAddresses;
+        FakeIpBinding = fakeIpBinding;
     }
 
     public DomainFact Domain { get; }
@@ -54,8 +56,30 @@ public sealed class FlowFacts
     public FlowFact<string> WifiSsid { get; }
     public FlowFact<string> InterfaceName { get; }
     public ImmutableArray<InterfaceAddressFact> InterfaceAddresses { get; }
+    public FlowFact<FakeIpBinding> FakeIpBinding { get; }
 
     public FlowFactsBuilder ToBuilder() => new(this);
+
+    /// <summary>Returns a copy with one additional domain observation evaluated under the fixed evidence precedence.</summary>
+    public FlowFacts WithDomainEvidence(DomainEvidence evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        return new FlowFacts(
+            DomainFact.Create(Domain.Candidates.Add(evidence)),
+            DestinationAddress,
+            SourceAddress,
+            DestinationPort,
+            SourcePort,
+            Transport,
+            ApplicationProtocol,
+            ProcessName,
+            PackageName,
+            NetworkType,
+            WifiSsid,
+            InterfaceName,
+            InterfaceAddresses,
+            FakeIpBinding);
+    }
 
     /// <summary>
     /// Target identity used by target-scoped sticky exit selection: the effective domain, otherwise the normalized
