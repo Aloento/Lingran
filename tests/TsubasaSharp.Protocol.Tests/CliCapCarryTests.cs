@@ -198,7 +198,7 @@ public sealed class CliCapCarryTests
         Assert.Equal(5000, proxy.Target!.Port);
         Assert.NotNull(proxy.Via);
         Assert.Equal(OuterPassword, proxy.ViaPassword);
-        Assert.Equal(ObfsPrefixStyle.Random, proxy.Obfs);
+        Assert.Equal(ObfsPrefixStyle.Auto, proxy.Obfs);
 
         Assert.Throws<CommandLineException>(() => CommandLine.Parse(new[] { "relay", "--listen", "127.0.0.1:4444", "--password", InnerPassword,
             "--carry-listen", "127.0.0.1:41002-41000", "--carry-password", OuterPassword }));
