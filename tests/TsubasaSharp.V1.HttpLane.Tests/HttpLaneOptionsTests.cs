@@ -193,7 +193,7 @@ public sealed class HttpLaneOptionsTests
         Assert.Contains("no-store", response.Headers.CacheControl?.ToString(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.False(response.Headers.Contains("WWW-Authenticate"));
-        Assert.Equal("HTTPS is required.", await response.Content.ReadAsStringAsync().WaitAsync(TestTimeout));
+        Assert.Equal("HTTPS with TLS 1.3 is required.", await response.Content.ReadAsStringAsync().WaitAsync(TestTimeout));
         Assert.Equal(0, Volatile.Read(ref startedCount));
         Assert.Equal(0, server.ActiveLaneCount);
     }

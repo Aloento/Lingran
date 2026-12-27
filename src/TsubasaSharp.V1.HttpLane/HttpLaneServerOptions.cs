@@ -16,9 +16,9 @@ public sealed class HttpLaneServerOptions
     public int OutboundQueueCapacity { get; init; } = 32;
 
     /// <summary>
-    /// Requires the request to be HTTPS. Defaults to true. This is a guard against accidentally exposing the handler
-    /// on a plaintext listener; the host must still configure Kestrel with TLS 1.3 and disable/reject 0-RTT.
-    /// The tests set this to false only for isolated loopback h2c functional tests.
+    /// Requires the request to be HTTPS and the negotiated TLS handshake protocol to be TLS 1.3. Defaults to true.
+    /// The host must also configure Kestrel for TLS 1.3 (and disable/reject 0-RTT); this guards the endpoint
+    /// against weakly configured listeners. The tests set this to false only for isolated loopback h2c functional tests.
     /// </summary>
     public bool RequireHttps { get; init; } = true;
 

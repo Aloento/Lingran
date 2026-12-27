@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Security.Authentication;
 using System.Security.Claims;
 using System.Text;
 using System.Threading.Channels;
@@ -69,9 +70,9 @@ public sealed class HttpLaneServer
             return true;
         }
 
-        if (_options.RequireHttps && !context.Request.IsHttps)
+        if (_options.RequireHttps && (!context.Request.IsHttps || context.Features.Get<ITlsHandshakeFeature>()?.Protocol != SslProtocols.Tls13))
         {
-            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "HTTPS is required.", cancellationToken).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "HTTPS with TLS 1.3 is required.", cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -114,6 +115,18 @@ public sealed class HttpLaneServer
             }
 
             counted = true;
+            IHttpMaxRequestBodySizeFeature? bodySize = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (bodySize is { IsReadOnly: false })
+            {
+                // The lane is an open-ended stream. Host-wide request-size limits intended for ordinary
+                // cover requests must not truncate a legitimately long-lived authenticated lane.
+                bodySize.MaxRequestBodySize = null;
+            }
+            else if (bodySize is { MaxRequestBodySize: not null })
+            {
+                throw new InvalidOperationException("The host made the maximum request body size read-only; an unbounded HTTP lane cannot be established.");
+            }
+
             CancellationToken connectionClosed = context.Features.Get<IConnectionLifetimeFeature>()?.ConnectionClosed
                 ?? throw new InvalidOperationException("The server transport does not expose a connection-lifetime feature.");
             connectionClosed.Register(static state =>
