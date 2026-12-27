@@ -83,8 +83,10 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Relay/socks5 provide local proxy servers on the latest authenticated UDP or fake-TCP transport and negotiate");
         writer.WriteLine("public upstream capabilities only: CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN)");
-        writer.WriteLine("and Cap312 0x8000. Cap310 bits 7 and 8 are offered together. Private multiplexing, carry, hops and");
-        writer.WriteLine("come-back bits are not advertised. Streams use the upstream Tsubasa stream layer and are opened as TCP");
+        writer.WriteLine("and Cap312 0x8000. Cap310 bits 7 and 8 are offered together. Ordinary sessions never advertise the private");
+        writer.WriteLine("multiplexing, CapCarry or CapHops bits. A QUIC or TLS-record look session also offers CapBack 0x1000 by default:");
+        writer.WriteLine("after 29 seconds without application activity it rests, and the next stream or UDP flow resumes the same session");
+        writer.WriteLine("with a fresh Back look flow. Plain and obfuscated sessions do not rest. Streams use the upstream Tsubasa stream layer and are opened as TCP");
         writer.WriteLine("connections or, for udp: targets, as datagram streams. socks5 binds one mixed no-auth port by default for");
         writer.WriteLine("SOCKS5 CONNECT and HTTP proxy clients; http binds an HTTP-only no-auth port by default (CONNECT, absolute-form HTTP/1.x, keep-alive, chunked bodies and Upgrade/101 passthrough).");
         writer.WriteLine("--protocol mixed|http|socks5 selects the accepted protocol on either command, relaying through that session.");
@@ -181,7 +183,9 @@ internal static class CommandLine
         writer.WriteLine("");
         writer.WriteLine("Binds --listen for the latest authenticated relay transport (password PSK) and negotiates public");
         writer.WriteLine("upstream capabilities CapPq 0x1, CapStream 0x8, CapDatagram 0x10, Cap310 0x180 (TALLY/AGAIN) and Cap312 0x8000.");
-        writer.WriteLine("No private TSMS, carry, hops or come-back bits are advertised. Each accepted upstream stream is opened as a");
+        writer.WriteLine("No private TSMS, CapCarry or CapHops bits are advertised. QUIC and TLS-record look sessions additionally negotiate");
+        writer.WriteLine("CapBack 0x1000 and rest after 29 seconds without application activity; a fresh Back look flow resumes the same resting");
+        writer.WriteLine("session. Plain and obfuscated sessions never advertise CapBack. Each accepted upstream stream is opened as a");
         writer.WriteLine("TCP connection to host:port or a UDP target for udp:host:port; datagram streams carry the UDP payloads.");
         writer.WriteLine("Domain names are resolved on this relay. No outer FEC or reorder. With --pq off CapPq is not advertised.");
         writer.WriteLine("A UDP relay auto-detects plain upstream packets, the PSK obfuscation prefix and QUIC look per client.");
@@ -225,6 +229,8 @@ internal static class CommandLine
         writer.WriteLine("TLS-record look when --carrier fake-tcp is explicit (auto look stays on UDP). Look replaces");
         writer.WriteLine("obfuscation and cannot be combined with --obfs. A profile with lookName enables look implicitly.");
         writer.WriteLine("Look always negotiates CapPq (hybrid), so --pq off is refused with --look; auto and require work.");
+        writer.WriteLine("Look negotiates CapBack 0x1000 and rests after 29 seconds without open relays or UDP flows. Opening the next");
+        writer.WriteLine("stream or flow uses a fresh Back look handshake to resume the same session, keys, counters and paths.");
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --profile PATH         Strictly load an existing version-1 client profile (Client.Core ProfileStore).");

@@ -37,8 +37,8 @@ public sealed class RelayStreamClientOptions
     /// fake-TCP support auto stays on UDP. Auto look/obfuscated sessions stay on UDP to preserve their
     /// wrappers. <see cref="CarrierSelectionMode.FakeTcp"/> without <see cref="LookName"/> is the plain
     /// fake-TCP carrier; with a name it selects TLS-record look over fake-TCP. Obfuscation cannot be
-    /// combined with fake-TCP. Ordinary relay streams use only public capabilities; auto is not offered
-    /// as CapBack and has no rest/come-back lifecycle.
+    /// combined with fake-TCP. Ordinary relay streams use only public capabilities. Look sessions may
+    /// advertise CapBack when <see cref="LookRests"/> is enabled; plain and obfuscated sessions never rest.
     /// </summary>
     public CarrierSelectionMode Carrier { get; init; } = CarrierSelectionMode.Auto;
 
@@ -78,11 +78,25 @@ public sealed class RelayStreamClientOptions
     /// <summary>
     /// Offer a returning-browser session ticket on look handshakes. For QUIC look the first
     /// flight also carries a random 0-RTT-sized cover datagram behind the hello. Further path
-    /// handshakes always offer a ticket. This only shapes the look: every look session still
-    /// authenticates fresh hybrid keys and no session is resumed or reused. A relay flow that
-    /// rests and comes back needs the CapBack lifecycle, which latest Transport does not implement yet.
+    /// handshakes always offer a ticket. This only shapes the look: every fresh session still
+    /// authenticates fresh hybrid keys. Reuse of a resting session is a separate CapBack lifecycle.
     /// </summary>
     public bool LookReturning { get; init; }
+
+    /// <summary>
+    /// Let an idle look session rest and come back, advertising the look-layer CapBack bit when true.
+    /// Resting requires no open relay stream or UDP flow; after <see cref="LookRestDelay"/> without
+    /// application activity the transport releases its flow carriers. Opening the next stream or flow
+    /// authenticates a fresh Back look flow and resumes the same session id, phase-one keys, counters
+    /// and path measurements. Applies to QUIC look and TLS-record look over fake-TCP. Defaults to true.
+    /// </summary>
+    public bool LookRests { get; init; } = true;
+
+    /// <summary>Application-idle interval before a look session with CapBack is put to rest. Defaults to 29 seconds.</summary>
+    public TimeSpan LookRestDelay { get; init; } = TimeSpan.FromSeconds(29);
+
+    /// <summary>How long the relay retains a resting look session for its next Back flow, from one second to seven days. Defaults to 24 hours.</summary>
+    public TimeSpan LookRestRetention { get; init; } = TimeSpan.FromHours(24);
 
     /// <summary>
     /// Number of ordinary latest transport paths requested, including the primary path. Defaults to 1.

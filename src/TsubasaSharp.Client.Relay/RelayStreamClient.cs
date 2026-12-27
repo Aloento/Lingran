@@ -28,6 +28,13 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private readonly uint _streamToken;
     private readonly IPEndPoint _remoteEndPoint;
     private readonly TimeProvider _timeProvider;
+    private readonly RelayStreamClientOptions? _options;
+    private readonly byte[]? _psk;
+    private readonly ulong _lookNegotiatedCapabilities;
+    private readonly bool _lookRests;
+    private readonly SemaphoreSlim _restGate = new(1, 1);
+    private long _lastActivityTimestamp;
+    private int _activeApplications;
     private readonly CancellationTokenSource _tickCancellation = new();
     private Task? _autoAttachTask;
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -46,12 +53,21 @@ public sealed class RelayStreamClient : IAsyncDisposable
     internal static ulong OfferedCapabilities(RelayStreamClientOptions options, CarrierKind carrier, bool autoSelection = false) =>
         PublicStreamCapabilities;
 
-    internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider)
+    internal static ulong LookOfferedCapabilities(RelayStreamClientOptions options) =>
+        options is { LookRests: true, LookName: not null } ? ProtocolV2.LookImplementedCapabilities : PublicStreamCapabilities;
+
+    internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider,
+        RelayStreamClientOptions? options = null, ReadOnlyMemory<byte> psk = default, ulong lookNegotiatedCapabilities = 0)
     {
         _transport = transport;
         _streamToken = streamToken;
         _remoteEndPoint = remoteEndPoint;
         _timeProvider = timeProvider;
+        _options = options;
+        _psk = psk.IsEmpty ? null : psk.ToArray();
+        _lookNegotiatedCapabilities = lookNegotiatedCapabilities;
+        _lookRests = options is { LookRests: true, LookName: not null } &&
+            (lookNegotiatedCapabilities & ProtocolV2.CapBack) != 0;
         _streams = new StreamConnection(new StreamConnectionOptions
         {
             IsClient = true,
@@ -66,7 +82,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>Latest session identifier assigned by the relay.</summary>
     public uint SessionId { get; private set; }
 
-    /// <summary>Capabilities agreed with the relay. Public latest stream clients negotiate Pq, Stream, Datagram and 312.</summary>
+    /// <summary>Capabilities agreed with the relay. Ordinary sessions negotiate the public Transport mask; a resting-capable look session also includes the look-owned CapBack bit, which is not installed into Transport.</summary>
     public ulong NegotiatedCapabilities { get; private set; }
 
     /// <summary>True when both ends negotiated the mandatory Cap312 short wire.</summary>
@@ -74,6 +90,12 @@ public sealed class RelayStreamClient : IAsyncDisposable
 
     /// <summary>True when both ends negotiated CapDatagram; UDP stream targets require it.</summary>
     public bool SupportsCapDatagram => (NegotiatedCapabilities & ProtocolV2.CapDatagram) == ProtocolV2.CapDatagram;
+
+    /// <summary>True when a look handshake negotiated CapBack and this client enables resting; next application work resumes the same session.</summary>
+    public bool SupportsCapBack => _lookRests && (NegotiatedCapabilities & ProtocolV2.CapBack) == ProtocolV2.CapBack;
+
+    /// <summary>True while the session is asleep with no carriers and can be resumed by opening the next stream or UDP flow.</summary>
+    public bool IsResting => _transport.IsResting;
 
     /// <summary>Path ids currently enabled and not declared dead by the latest transport.</summary>
     public IReadOnlyList<byte> ActivePaths => _transport.GetActivePaths();
@@ -190,13 +212,16 @@ public sealed class RelayStreamClient : IAsyncDisposable
             return await ConnectPlainAutoAsync(server, psk, options, transportOptions, connectTimeout, ct).ConfigureAwait(false);
 
         UdpTransportClient transport;
+        ulong lookNegotiatedCapabilities = 0;
         if (options.LookName is not null)
         {
-            transport = options.Carrier == CarrierSelectionMode.FakeTcp
-                ? await TlsLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
+            LookClientConnection look = options.Carrier == CarrierSelectionMode.FakeTcp
+                ? await TlsLookClientConnector.ConnectAsync(server, psk, transportOptions, LookOfferedCapabilities(options), options.LookName,
                     options.TimeProvider, options.HandshakeTimeout, options.LookReturning, ct).ConfigureAwait(false)
-                : await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, options.LookName,
+                : await QuicLookClientConnector.ConnectAsync(server, psk, transportOptions, LookOfferedCapabilities(options), options.LookName,
                     options.TimeProvider, options.HandshakeTimeout, options.LookReturning, ct).ConfigureAwait(false);
+            transport = look.Transport;
+            lookNegotiatedCapabilities = look.NegotiatedCapabilities;
         }
         else if (obfs is not null)
         {
@@ -221,7 +246,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         {
             transport = new UdpTransportClient(server, transportOptions);
         }
-        var client = new RelayStreamClient(transport, CreateStreamToken(), server, options.TimeProvider);
+        var client = new RelayStreamClient(transport, CreateStreamToken(), server, options.TimeProvider, options, psk, lookNegotiatedCapabilities);
         bool connected = false;
         try
         {
@@ -254,7 +279,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     {
         TimeSpan udpBudget = options.UdpFallbackDelay < connectTimeout ? options.UdpFallbackDelay : connectTimeout;
         var udpTransport = new UdpTransportClient(server, transportOptions);
-        var udpClient = new RelayStreamClient(udpTransport, CreateStreamToken(), server, options.TimeProvider);
+        var udpClient = new RelayStreamClient(udpTransport, CreateStreamToken(), server, options.TimeProvider, options, psk);
         Exception? udpFailure = null;
         using (var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
@@ -296,7 +321,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
             await fake.DisposeAsync().ConfigureAwait(false);
             throw;
         }
-        var fakeClient = new RelayStreamClient(fakeTransport, CreateStreamToken(), server, options.TimeProvider);
+        var fakeClient = new RelayStreamClient(fakeTransport, CreateStreamToken(), server, options.TimeProvider, options, psk);
         bool success = false;
         try
         {
@@ -400,8 +425,9 @@ public sealed class RelayStreamClient : IAsyncDisposable
                 : "Cap310 stream loss-recovery capability";
             throw new InvalidOperationException($"relay did not negotiate the {missing} (negotiated=0x{negotiated:x})");
         }
-        NegotiatedCapabilities = negotiated;
+        NegotiatedCapabilities = _lookNegotiatedCapabilities != 0 ? _lookNegotiatedCapabilities : negotiated;
         SessionId = _transport.SessionId;
+        _lastActivityTimestamp = _timeProvider.GetTimestamp();
         lock (_stateGate)
         {
             _tickTask = Task.Run(TickLoopAsync);
@@ -420,7 +446,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
                 if (options.Carrier == CarrierSelectionMode.FakeTcp)
                 {
                     TlsRecordDatagramCarrier tlsCarrier = await TlsLookClientConnector.ConnectPathAsync(
-                        server, psk, transportOptions, options.LookName, SessionId, path,
+                        server, psk, transportOptions, LookOfferedCapabilities(options), options.LookName, SessionId, path,
                         options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
                     try { await _transport.AttachCarrierAsync(path, tlsCarrier, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false); }
                     catch
@@ -431,7 +457,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
                     continue;
                 }
                 LookDatagramCarrier carrier = await QuicLookClientConnector.ConnectPathAsync(
-                    server, psk, LatestCapabilities.OfferedBy(transportOptions), options.LookName, SessionId, path,
+                    server, psk, LookOfferedCapabilities(options), options.LookName, SessionId, path,
                     options.TimeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
                 try { await _transport.AttachCarrierAsync(path, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false); }
                 catch
@@ -467,6 +493,129 @@ public sealed class RelayStreamClient : IAsyncDisposable
         if ((byte)token == 0) token = (token & 0xffffff00u) | 1u;
         return token;
     }
+
+    private void RegisterApplication()
+    {
+        lock (_stateGate)
+        {
+            _activeApplications++;
+            _lastActivityTimestamp = _timeProvider.GetTimestamp();
+        }
+    }
+
+    private void OnApplicationActivity()
+    {
+        long now = _timeProvider.GetTimestamp();
+        lock (_stateGate) _lastActivityTimestamp = now;
+    }
+
+    private void OnApplicationClosed()
+    {
+        long now = _timeProvider.GetTimestamp();
+        lock (_stateGate)
+        {
+            _activeApplications--;
+            _lastActivityTimestamp = now;
+        }
+    }
+
+    private bool IsRestDue(long now)
+    {
+        if (_options is null || _activeApplications != 0) return false;
+        return _timeProvider.GetElapsedTime(_lastActivityTimestamp, now) >= _options.LookRestDelay;
+    }
+
+    private async Task TryRestAsync()
+    {
+        if (!_lookRests || !_transport.IsEstablished) return;
+        lock (_stateGate) if (!IsRestDue(_timeProvider.GetTimestamp())) return;
+        if (!_restGate.Wait(0)) return;
+        try
+        {
+            lock (_stateGate) if (!IsRestDue(_timeProvider.GetTimestamp()) || !_transport.IsEstablished) return;
+            await _transport.SuspendAsync(_options!.LookRestRetention, _tickCancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_tickCancellation.IsCancellationRequested) { }
+        catch (InvalidOperationException) when (!_transport.IsEstablished && !_transport.IsResting) { }
+        finally { _restGate.Release(); }
+    }
+
+    private async Task EnsureAwakeCoreLockedAsync(CancellationToken ct)
+    {
+        if (_transport.RestStatus.State == TransportRestState.Expired)
+            throw new IOException($"relay look session {SessionId:x8} expired while resting.");
+        if (_transport.IsResting)
+        {
+            try { await ResumeLookSessionLockedAsync(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception ex) when (ex is not IOException)
+            {
+                throw new IOException($"relay look session {SessionId:x8} could not come back: {ex.Message}", ex);
+            }
+        }
+        ThrowIfUnavailable();
+        if (!_transport.IsEstablished)
+            throw new IOException($"relay look session {SessionId:x8} is not established after resume.");
+        OnApplicationActivity();
+    }
+
+    /// <summary>Runs fresh authenticated Back look flows on newly bound carriers and rebinds them to the preserved Transport session.</summary>
+    private async Task ResumeLookSessionLockedAsync(CancellationToken ct)
+    {
+        if (_options is not { LookName: { } serverName } options || _psk is null)
+            throw new InvalidOperationException("this relay session has no rest-resumable look configuration");
+        ulong lookCapabilities = LookOfferedCapabilities(options);
+        bool fakeTcp = options.Carrier == CarrierSelectionMode.FakeTcp;
+        TransportCarrierKind kind = fakeTcp ? TransportCarrierKind.FakeTcp : TransportCarrierKind.Udp;
+        if (fakeTcp)
+        {
+            TlsRecordDatagramCarrier primary = await TlsLookClientConnector.ResumePathAsync(_remoteEndPoint, _psk,
+                CreateResumeTransportOptions(), lookCapabilities, serverName, SessionId, 0, _timeProvider,
+                options.HandshakeTimeout, ct).ConfigureAwait(false);
+            try { await _transport.ResumeCarrierAsync(0, primary, kind, ct).ConfigureAwait(false); }
+            catch { await primary.DisposeAsync().ConfigureAwait(false); throw; }
+            for (byte path = 1; path < options.Paths; path++)
+            {
+                try
+                {
+                    TlsRecordDatagramCarrier carrier = await TlsLookClientConnector.ResumePathAsync(_remoteEndPoint, _psk,
+                        CreateResumeTransportOptions(), lookCapabilities, serverName, SessionId, path, _timeProvider,
+                        options.HandshakeTimeout, ct).ConfigureAwait(false);
+                    try { await _transport.AttachCarrierAsync(path, carrier, kind, ct).ConfigureAwait(false); }
+                    catch { await carrier.DisposeAsync().ConfigureAwait(false); if (ct.IsCancellationRequested) throw; }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch { }
+            }
+            return;
+        }
+        LookDatagramCarrier quicPrimary = await QuicLookClientConnector.ConnectBackAsync(_remoteEndPoint, _psk,
+            lookCapabilities, serverName, SessionId, 0, _timeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+        try { await _transport.ResumeCarrierAsync(0, quicPrimary, kind, ct).ConfigureAwait(false); }
+        catch { await quicPrimary.DisposeAsync().ConfigureAwait(false); throw; }
+        for (byte path = 1; path < options.Paths; path++)
+        {
+            try
+            {
+                LookDatagramCarrier carrier = await QuicLookClientConnector.ConnectBackAsync(_remoteEndPoint, _psk,
+                    lookCapabilities, serverName, SessionId, path, _timeProvider, options.HandshakeTimeout, ct).ConfigureAwait(false);
+                try { await _transport.AttachCarrierAsync(path, carrier, kind, ct).ConfigureAwait(false); }
+                catch { await carrier.DisposeAsync().ConfigureAwait(false); if (ct.IsCancellationRequested) throw; }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch { }
+        }
+    }
+
+    private TransportOptions CreateResumeTransportOptions() => new()
+    {
+        Psk = _psk!.ToArray(),
+        StreamLaneEnabled = true,
+        StreamDatagramEnabled = true,
+        StreamCap310Enabled = true,
+        FecEnabled = false,
+        ReorderEnabled = false,
+    };
 
     private IReadOnlyList<StreamPathEndpoint> GetStreamPaths()
     {
@@ -529,8 +678,12 @@ public sealed class RelayStreamClient : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(_tickCancellation.Token).ConfigureAwait(false))
             {
+                if (_transport.RestStatus.State == TransportRestState.Expired)
+                    throw new TimeoutException($"relay look session {SessionId:x8} expired while resting.");
+                if (_transport.IsResting) continue;
                 if (!_transport.IsEstablished) break;
                 _streams.Tick();
+                await TryRestAsync().ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (_tickCancellation.IsCancellationRequested) { }
@@ -595,20 +748,28 @@ public sealed class RelayStreamClient : IAsyncDisposable
     }
 
     /// <summary>Opens one reliable upstream TCP-target stream. The caller owns and disposes the returned stream.</summary>
-    public ValueTask<Stream> OpenStreamAsync(string host, int port, CancellationToken ct = default)
+    public async ValueTask<Stream> OpenStreamAsync(string host, int port, CancellationToken ct = default)
     {
         ValidateTarget(host, port);
         ThrowIfUnavailable();
         ct.ThrowIfCancellationRequested();
+        await _restGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            StreamChannel channel = _streams.Open(FormatUpstreamAddress(host, port));
-            return new ValueTask<Stream>(new StreamChannelStream(channel));
+            await EnsureAwakeCoreLockedAsync(ct).ConfigureAwait(false);
+            try
+            {
+                StreamChannel channel = _streams.Open(FormatUpstreamAddress(host, port));
+                var tracked = new RelayTrackedStream(new StreamChannelStream(channel), OnApplicationActivity, OnApplicationClosed);
+                RegisterApplication();
+                return tracked;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !IsAlive)
+            {
+                throw CreateUnavailableException(ex);
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && !IsAlive)
-        {
-            throw CreateUnavailableException(ex);
-        }
+        finally { _restGate.Release(); }
     }
 
     /// <summary>The private TSMS/1 mux is retired; reliable relay streams always use OpenStreamAsync.</summary>
@@ -628,22 +789,38 @@ public sealed class RelayStreamClient : IAsyncDisposable
         throw new NotSupportedException("Private Layer 3 relay datagrams are retired; use the latest raw-IP transport instead.");
 
     /// <summary>Opens one UDP target as an upstream datagram-only stream prefixed with udp:.</summary>
-    public ValueTask<RelayUdpFlow> OpenUdpAsync(string host, int port, CancellationToken ct = default)
+    public async ValueTask<RelayUdpFlow> OpenUdpAsync(string host, int port, CancellationToken ct = default)
     {
         ValidateTarget(host, port);
         ThrowIfUnavailable();
         ct.ThrowIfCancellationRequested();
-        if (!SupportsCapDatagram)
-            throw new InvalidOperationException($"relay did not negotiate the CapDatagram UDP stream capability (negotiated=0x{NegotiatedCapabilities:x}, required=0x{ProtocolV2.CapDatagram:x})");
+        await _restGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            StreamChannel channel = _streams.Open("udp:" + FormatUpstreamAddress(host, port));
-            return new ValueTask<RelayUdpFlow>(new RelayUdpFlow(channel, host, port, _streams.MaxDatagramSize, _timeProvider));
+            await EnsureAwakeCoreLockedAsync(ct).ConfigureAwait(false);
+            if (!SupportsCapDatagram)
+                throw new InvalidOperationException($"relay did not negotiate the CapDatagram UDP stream capability (negotiated=0x{NegotiatedCapabilities:x}, required=0x{ProtocolV2.CapDatagram:x})");
+            try
+            {
+                StreamChannel channel = _streams.Open("udp:" + FormatUpstreamAddress(host, port));
+                RegisterApplication();
+                try
+                {
+                    return new RelayUdpFlow(channel, host, port, _streams.MaxDatagramSize, _timeProvider,
+                        OnApplicationActivity, OnApplicationClosed);
+                }
+                catch
+                {
+                    OnApplicationClosed();
+                    throw;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException && !IsAlive)
+            {
+                throw CreateUnavailableException(ex);
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException && !IsAlive)
-        {
-            throw CreateUnavailableException(ex);
-        }
+        finally { _restGate.Release(); }
     }
 
     /// <summary>Closes this client's streams and transport. Idempotent and safe to call concurrently.</summary>
@@ -674,6 +851,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         try { await _transport.Completion.ConfigureAwait(false); } catch { }
         Task? ticks = _tickTask;
         if (ticks is not null) { try { await ticks.ConfigureAwait(false); } catch { } }
+        if (_psk is not null) CryptographicOperations.ZeroMemory(_psk);
         _tickCancellation.Dispose();
         CompleteTerminal(null);
     }
@@ -724,6 +902,10 @@ public sealed class RelayStreamClient : IAsyncDisposable
             throw new ArgumentException("LookName must be a valid DNS host name.", nameof(options));
         if (options.Paths is < 1 or > 16)
             throw new ArgumentOutOfRangeException(nameof(options), "Paths must be between 1 and 16.");
+        if (options.LookRestDelay <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "LookRestDelay must be positive.");
+        if (options.LookRestRetention < TimeSpan.FromSeconds(1) || options.LookRestRetention > TimeSpan.FromDays(7))
+            throw new ArgumentOutOfRangeException(nameof(options), "LookRestRetention must be between one second and seven days.");
         options.UdpOptions?.Validate();
         options.L3Datagrams?.Validate();
     }

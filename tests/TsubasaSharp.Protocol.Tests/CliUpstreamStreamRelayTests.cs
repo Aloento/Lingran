@@ -111,7 +111,7 @@ public sealed class CliUpstreamStreamRelayTests
             await using (Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, ct))
             {
                 await stream.WriteAsync(payload, ct);
-                var upstream = Assert.IsType<StreamChannelStream>(stream);
+                var upstream = Assert.IsType<RelayTrackedStream>(stream);
                 await upstream.CompleteWritesAsync(ct);
                 using var collected = new MemoryStream();
                 byte[] buffer = new byte[8192];

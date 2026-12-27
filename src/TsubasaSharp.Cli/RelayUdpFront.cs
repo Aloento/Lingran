@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using TsubasaSharp.Crypto;
 using TsubasaSharp.Look;
 using TsubasaSharp.Obfs;
 using TsubasaSharp.Transport;
@@ -105,6 +106,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
     private readonly byte[]? _lookPsk;
     private readonly QuicLookDataShaper? _lookServerShaper;
     private readonly ulong _lookOfferedCapabilities;
+    private readonly Action<uint, bool>? _onLookSessionAdopted;
     private readonly object _gate = new();
     private readonly Dictionary<IPEndPoint, InboundCarrier> _carriers = new();
     private readonly CancellationTokenSource _stop = new();
@@ -113,7 +115,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
 
     public RelayUdpFront(IPEndPoint listen, UdpTransportServer server, ObfsCodec obfs,
         ReadOnlyMemory<byte> psk = default, IPEndPoint? lookSite = null, LookFirstFlightShape? lookShape = null,
-        TimeProvider? timeProvider = null, ulong lookOfferedCapabilities = 0)
+        TimeProvider? timeProvider = null, ulong lookOfferedCapabilities = 0, Action<uint, bool>? onLookSessionAdopted = null)
     {
         ArgumentNullException.ThrowIfNull(listen);
         ArgumentNullException.ThrowIfNull(server);
@@ -121,6 +123,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay UDP listen endpoint must be IPv4 or IPv6", nameof(listen));
         _server = server;
+        _onLookSessionAdopted = onLookSessionAdopted;
         _obfs = obfs;
         _socket = new Socket(listen.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
         try
@@ -135,7 +138,7 @@ internal sealed class RelayUdpFront : IAsyncDisposable
                 _lookOfferedCapabilities = lookOfferedCapabilities;
                 _lookServerShaper = new QuicLookDataShaper(_lookPsk, client: false, shortHeaders: true);
                 _look = new QuicLookServerFront(_lookPsk, lookOfferedCapabilities, timeProvider: timeProvider,
-                    flightShape: lookShape, here: IsEstablishedSession);
+                    flightShape: lookShape, here: IsKnownSession);
                 _siteRelay = new QuicLookSiteRelay(lookSite, SendSiteReplyAsync, new QuicLookSiteRelayOptions
                 {
                     TimeProvider = timeProvider ?? TimeProvider.System,
@@ -228,9 +231,9 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         // look front. Accept that carrier before the generic classifier mistakes the short
         // look header for a plain or obfuscated transport packet.
         if (existing is null && _lookServerShaper is not null &&
-            TryTakeLookPathData(datagram, out byte[] pathInner, out byte pathId))
+            TryTakeLookPathData(datagram, out byte[] pathInner, out uint pathSession, out byte pathId))
         {
-            await AcceptLookPathDatagramAsync(remote, pathInner, pathId, ct).ConfigureAwait(false);
+            await AcceptLookPathDatagramAsync(remote, pathInner, pathSession, pathId, ct).ConfigureAwait(false);
             return;
         }
 
@@ -368,32 +371,39 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         return false;
     }
 
-    private bool IsEstablishedSession(uint sessionId)
+    private bool IsKnownSession(uint sessionId)
     {
-        try
-        {
-            foreach (ServerSessionInfo session in _server.Sessions)
-                if (session.SessionId == sessionId && session.IsEstablished) return true;
-        }
-        catch (ObjectDisposedException) { }
-        return false;
+        try { return _server.HasSession(sessionId); }
+        catch (ObjectDisposedException) { return false; }
     }
 
-    private bool TryTakeLookPathData(byte[] datagram, out byte[] inner, out byte path)
+    private bool TryTakeLookPathData(byte[] datagram, out byte[] inner, out uint sessionId, out byte path)
     {
         inner = [];
+        sessionId = 0;
         path = 0;
         QuicLookDataShaper? shaper = _lookServerShaper;
         if (shaper is null || !shaper.TryUnwrap(datagram, out byte[] decoded) || decoded.Length < 8) return false;
-        uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(decoded);
+        uint candidateSession = BinaryPrimitives.ReadUInt32BigEndian(decoded);
         byte candidate = (byte)(decoded[4] & 0x7f);
-        if (candidate is 0 or >= 16 || !IsEstablishedSession(sessionId)) return false;
+        if (candidate >= 16 || !IsEstablishedSession(candidateSession)) return false;
+        // Additional paths are 1..15, but a Back flow may return the session's primary path 0.
+        // A concurrent Back on path 1 can resume the session before path 0's keepalive arrives,
+        // so accept path 0 whenever the session is resting or still has no active primary.
+        if (candidate == 0 && !_server.IsSessionResting(candidateSession) && _server.GetActivePaths(candidateSession).Contains((byte)0)) return false;
         inner = decoded;
+        sessionId = candidateSession;
         path = candidate;
         return true;
     }
 
-    private async Task AcceptLookPathDatagramAsync(IPEndPoint remote, byte[] inner, byte path, CancellationToken ct)
+    private bool IsEstablishedSession(uint sessionId)
+    {
+        try { return _server.IsSessionEstablished(sessionId); }
+        catch (ObjectDisposedException) { return false; }
+    }
+
+    private async Task AcceptLookPathDatagramAsync(IPEndPoint remote, byte[] inner, uint sessionId, byte path, CancellationToken ct)
     {
         InboundCarrier carrier;
         lock (_gate)
@@ -418,10 +428,27 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         bool accepted = false;
         try
         {
-            await _server.AcceptCarrierAsync(carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
+            bool resumed = _server.IsSessionResting(sessionId);
+            if (resumed)
+                await _server.ResumeCarrierAsync(sessionId, path, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
+            else
+                await _server.AcceptCarrierAsync(carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
             accepted = true;
             carrier.Deliver(inner);
-            CliLog.Info("relay", $"look path {path} accepted from {remote}");
+            if (!resumed)
+            {
+                // BeginRest operator-disables every old path. Authentication of a returned
+                // non-primary path only records statistics; its new carrier must explicitly
+                // re-enable the path after the first packet binds it to that carrier.
+                try { _server.EnablePath(sessionId, path); }
+                catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ObjectDisposedException)
+                {
+                    CliLog.Error("relay", $"look path {path} from {remote} could not be enabled: {ex.Message}");
+                }
+            }
+            CliLog.Info("relay", resumed
+                ? $"look Back resumed session={sessionId:x8} path={path} from {remote}"
+                : $"look path {path} accepted from {remote}");
         }
         finally
         {
@@ -452,10 +479,12 @@ internal sealed class RelayUdpFront : IAsyncDisposable
         {
             carrier.SetLookShaper(new QuicLookDataShaper(_lookPsk!, client: false, shortHeaders: true));
             var session = new TransportNegotiatedSession(
-                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & _lookOfferedCapabilities,
+                negotiated.SessionId, isClient: false, negotiated.NegotiatedCapabilities & ProtocolV2.UpstreamImplementedCapabilities,
                 negotiated.ClientToServerKey, negotiated.ServerToClientKey);
             await _server.AdoptSessionAsync(session, _lookPsk!, carrier, TransportCarrierKind.Udp, ct).ConfigureAwait(false);
             adopted = true;
+            try { _onLookSessionAdopted?.Invoke(negotiated.SessionId, (negotiated.NegotiatedCapabilities & ProtocolV2.CapBack) != 0); }
+            catch (Exception ex) { CliLog.Error("relay", $"look session {negotiated.SessionId:x8} rest registration failed: {ex.Message}"); }
         }
         finally
         {

@@ -13,7 +13,7 @@ public static class ProtocolV2
     public const ulong CapHops = 1UL << 6;
     /// <summary>Upstream Cap310: bit 7 (expanded TALLY / AGAIN reports for every stripe) and bit 8 (datagram stripes). Both bits are one suite and must be set together. Implemented by the latest stream runtime and negotiated only when explicitly offered.</summary>
     public const ulong Cap310 = (1UL << 7) | (1UL << 8);
-    /// <summary>Upstream CapBack: flows that come back under the QUIC look. Recognized only; not implemented or advertised.</summary>
+    /// <summary>Upstream CapBack: an idle relay look flow may end and return on a new flow, reusing the resting session's keys, packet counters and path measurements. Implemented only by the relay look handshake lifecycle over latest Transport rest/resume; plain Transport sessions never advertise it.</summary>
     public const ulong CapBack = 1UL << 12;
     /// <summary>Upstream Cap312: short headers on every latest session packet, short frame forms 0x13–0x16, and the related stream-layer behavior. Implemented and required by the latest session, relay stream client and host.</summary>
     public const ulong Cap312 = 1UL << 15;
@@ -25,12 +25,15 @@ public static class ProtocolV2
     public const ulong UpstreamDefinedCapabilities =
         CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312;
 
-    /// <summary>Upstream capability positions this implementation implements end-to-end and may advertise with the latest session. CapCarry, CapHops and CapBack remain recognition-only.</summary>
+    /// <summary>Upstream capability positions implemented end-to-end by the plain latest Transport and offered by ordinary relay sessions. CapBack is only added for look sessions with relay-owned resting, so it is not in this ordinary mask. CapCarry and CapHops remain recognition-only.</summary>
     public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
+
+    /// <summary>Capabilities offered by a relay look session with the client's resting lifecycle enabled. The look handshake negotiates CapBack separately from the Transport mask, which remains <see cref="UpstreamImplementedCapabilities"/>; the installed phase-one keys are reused after a rest.</summary>
+    public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack;
 
     /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here; none may appear in any advertisement.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
-        UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~UpstreamImplementedCapabilities;
+        UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities;
 
     /// <summary>Low 16 bits are the upstream capability space; extensions live only in private bits 32–63.</summary>
     public const ulong UpstreamCapabilitySpaceMask = 0xFFFFUL;

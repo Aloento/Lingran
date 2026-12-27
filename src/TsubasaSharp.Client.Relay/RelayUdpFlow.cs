@@ -34,6 +34,8 @@ public sealed class RelayUdpFlow : IAsyncDisposable
     private readonly Channel<byte[]> _received;
     private readonly TaskCompletionSource _opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TimeProvider _timeProvider;
+    private readonly Action? _activity;
+    private readonly Action? _applicationClosed;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _receiveGate = new(1, 1);
     private Exception? _failure;
@@ -66,7 +68,8 @@ public sealed class RelayUdpFlow : IAsyncDisposable
             TaskScheduler.Default);
     }
 
-    internal RelayUdpFlow(StreamChannel channel, string targetHost, int targetPort, int maxDatagramPayload, TimeProvider timeProvider)
+    internal RelayUdpFlow(StreamChannel channel, string targetHost, int targetPort, int maxDatagramPayload, TimeProvider timeProvider,
+        Action? activity = null, Action? applicationClosed = null)
     {
         ArgumentNullException.ThrowIfNull(channel);
         if (maxDatagramPayload < 0) throw new ArgumentOutOfRangeException(nameof(maxDatagramPayload));
@@ -76,6 +79,8 @@ public sealed class RelayUdpFlow : IAsyncDisposable
         TargetHost = targetHost;
         TargetPort = targetPort;
         _timeProvider = timeProvider;
+        _activity = activity;
+        _applicationClosed = applicationClosed;
         _received = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(64)
         {
             SingleReader = false,
@@ -152,6 +157,7 @@ public sealed class RelayUdpFlow : IAsyncDisposable
             _owner!.SendData(this, payload.Span);
         }
         Interlocked.Increment(ref _sentDatagrams);
+        NotifyActivity();
         return ValueTask.CompletedTask;
     }
 
@@ -286,6 +292,7 @@ public sealed class RelayUdpFlow : IAsyncDisposable
             Interlocked.Decrement(ref _receivedDatagrams);
             Interlocked.Increment(ref _dropped);
         }
+        else NotifyActivity();
     }
 
     internal void OnRemoteClose(RelayDatagramCloseReason reason)
@@ -312,6 +319,12 @@ public sealed class RelayUdpFlow : IAsyncDisposable
             _received.Writer.TryComplete();
             while (_received.Reader.TryRead(out _)) { }
         }
+        try { _applicationClosed?.Invoke(); } catch { }
+    }
+
+    private void NotifyActivity()
+    {
+        try { _activity?.Invoke(); } catch { }
     }
 
     private sealed class TimeoutState

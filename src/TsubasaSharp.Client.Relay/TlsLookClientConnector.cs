@@ -18,12 +18,12 @@ internal static class TlsLookClientConnector
 {
     private static readonly int[] ResendDelaysMilliseconds = [300, 600, 1200, 2400];
 
-    public static async ValueTask<UdpTransportClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
-        TransportOptions transportOptions, string serverName, TimeProvider? timeProvider, TimeSpan handshakeTimeout,
+    public static async ValueTask<LookClientConnection> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        TransportOptions transportOptions, ulong lookOfferedCapabilities, string serverName, TimeProvider? timeProvider, TimeSpan handshakeTimeout,
         bool returning, CancellationToken ct)
     {
         FakeTcpDatagramCarrier carrier = await DialAsync(server, psk, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
-        return await AdoptAsync(carrier, server, psk, transportOptions, serverName, timeProvider, handshakeTimeout, returning, ct).ConfigureAwait(false);
+        return await AdoptLookAsync(carrier, server, psk, transportOptions, lookOfferedCapabilities, serverName, timeProvider, handshakeTimeout, returning, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -33,6 +33,12 @@ internal static class TlsLookClientConnector
     /// </summary>
     public static async Task<UdpTransportClient> AdoptAsync(ITransportDatagramCarrier carrier, IPEndPoint server,
         ReadOnlyMemory<byte> psk, TransportOptions transportOptions, string serverName, TimeProvider? timeProvider,
+        TimeSpan handshakeTimeout, bool returning, CancellationToken ct) =>
+        (await AdoptLookAsync(carrier, server, psk, transportOptions, lookOfferedCapabilities: 0, serverName,
+            timeProvider, handshakeTimeout, returning, ct).ConfigureAwait(false)).Transport;
+
+    internal static async Task<LookClientConnection> AdoptLookAsync(ITransportDatagramCarrier carrier, IPEndPoint server,
+        ReadOnlyMemory<byte> psk, TransportOptions transportOptions, ulong lookOfferedCapabilities, string serverName, TimeProvider? timeProvider,
         TimeSpan handshakeTimeout, bool returning, CancellationToken ct)
     {
         TlsRecordDatagramCarrier? shaped = null;
@@ -41,7 +47,7 @@ internal static class TlsLookClientConnector
         try
         {
             handshake = await RunHandshakeAsync(carrier, psk, serverName,
-                CreateClientOptions(transportOptions, timeProvider, path: null, returning),
+                CreateClientOptions(transportOptions, timeProvider, path: null, returning, lookOfferedCapabilities),
                 timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
             if (handshake.Gone)
                 throw new IOException($"TLS look session for {serverName} reports that it is gone.");
@@ -56,7 +62,7 @@ internal static class TlsLookClientConnector
             shaped = new TlsRecordDatagramCarrier(carrier, new TlsLookRecordShaper(psk.Span, shortHeaders: true));
             var transport = new UdpTransportClient(shaped, server, transportOptions, adopted, TransportCarrierKind.FakeTcp);
             transferred = true;
-            return transport;
+            return new LookClientConnection(transport, negotiated.NegotiatedCapabilities);
         }
         finally
         {
@@ -71,12 +77,22 @@ internal static class TlsLookClientConnector
 
     /// <summary>Dials a fresh fake-TCP carrier and performs an authenticated path-join handshake.</summary>
     public static async Task<TlsRecordDatagramCarrier> ConnectPathAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
-        TransportOptions transportOptions, string serverName, uint sessionId, byte path, TimeProvider? timeProvider,
+        TransportOptions transportOptions, ulong lookOfferedCapabilities, string serverName, uint sessionId, byte path, TimeProvider? timeProvider,
         TimeSpan handshakeTimeout, CancellationToken ct)
     {
         FakeTcpDatagramCarrier carrier = await DialAsync(server, psk, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
         return await AdoptPathAsync(carrier, server, psk, transportOptions, serverName, sessionId, path,
-            timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
+            timeProvider, handshakeTimeout, ct, lookOfferedCapabilities).ConfigureAwait(false);
+    }
+
+    /// <summary>Dials a fresh fake-TCP carrier and authenticates a Back flow for an existing resting look session.</summary>
+    public static async Task<TlsRecordDatagramCarrier> ResumePathAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        TransportOptions transportOptions, ulong lookOfferedCapabilities, string serverName, uint sessionId, byte path,
+        TimeProvider? timeProvider, TimeSpan handshakeTimeout, CancellationToken ct)
+    {
+        FakeTcpDatagramCarrier carrier = await DialAsync(server, psk, timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
+        return await AdoptPathAsync(carrier, server, psk, transportOptions, serverName, sessionId, path,
+            timeProvider, handshakeTimeout, ct, lookOfferedCapabilities, back: true).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -86,7 +102,7 @@ internal static class TlsLookClientConnector
     /// </summary>
     public static async Task<TlsRecordDatagramCarrier> AdoptPathAsync(ITransportDatagramCarrier carrier, IPEndPoint server,
         ReadOnlyMemory<byte> psk, TransportOptions transportOptions, string serverName, uint sessionId, byte path,
-        TimeProvider? timeProvider, TimeSpan handshakeTimeout, CancellationToken ct)
+        TimeProvider? timeProvider, TimeSpan handshakeTimeout, CancellationToken ct, ulong lookOfferedCapabilities = 0, bool back = false)
     {
         TlsRecordDatagramCarrier? shaped = null;
         TlsLookClientHandshake? handshake = null;
@@ -94,12 +110,12 @@ internal static class TlsLookClientConnector
         try
         {
             handshake = await RunHandshakeAsync(carrier, psk, serverName,
-                CreateClientOptions(transportOptions, timeProvider, new TlsLookPathJoin(sessionId, path), returning: true),
+                CreateClientOptions(transportOptions, timeProvider, new TlsLookPathJoin(sessionId, path, back), returning: true, lookOfferedCapabilities),
                 timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
             // A path handshake carries fresh ephemeral material and its own ephemeral session
             // id; it does not return the parent's id. Only a Back reply can mark it Gone.
             if (handshake.Gone)
-                throw new IOException($"TLS look path {path} reports that session {sessionId:x8} is gone.");
+                throw new IOException($"TLS look {(back ? "back" : "path")} for session {sessionId:x8} reports that it is gone.");
             if (handshake.NegotiatedSession is not null)
                 throw new InvalidOperationException("TLS look path handshake unexpectedly produced new-session keys.");
             if (carrier is FakeTcpDatagramCarrier fakeCarrier) fakeCarrier.UsesCap312 = true;
@@ -121,9 +137,9 @@ internal static class TlsLookClientConnector
     }
 
     internal static TlsLookClientOptions CreateClientOptions(TransportOptions transportOptions,
-        TimeProvider? timeProvider, TlsLookPathJoin? path, bool returning) => new()
+        TimeProvider? timeProvider, TlsLookPathJoin? path, bool returning, ulong lookOfferedCapabilities = 0) => new()
     {
-        Capabilities = LatestCapabilities.OfferedBy(transportOptions),
+        Capabilities = lookOfferedCapabilities != 0 ? lookOfferedCapabilities : LatestCapabilities.OfferedBy(transportOptions),
         TimeProvider = timeProvider,
         Path = path,
         // Path joins always offer a returning ticket, without early data.

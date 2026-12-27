@@ -15,6 +15,7 @@ public sealed class CliLookRelayTransportTests
 {
     private const string SamplePassword = "look-relay-extra-transport-password-0123456789";
     private const ulong PublicCapabilities = ProtocolV2.CapPq | ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312;
+    private const ulong LookCapabilities = PublicCapabilities | ProtocolV2.CapBack;
 
     [Fact]
     public async Task QuicLookRelay_UdpTargetEchoesAndKeepsSessionAfterFlowClose()
@@ -34,7 +35,8 @@ public sealed class CliLookRelayTransportTests
         {
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(30), timeout.Token);
             client = await ConnectWithRetryAsync(relayTask, relayEndPoint, psk, look: true, timeout.Token);
-            Assert.Equal(PublicCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
+            Assert.True(client.SupportsCapBack);
 
             await using (RelayUdpFlow flow = await client.OpenUdpAsync("127.0.0.1", echo.Port, timeout.Token))
             {
@@ -91,7 +93,8 @@ public sealed class CliLookRelayTransportTests
                 RelayStreamClient client = await ConnectWithRetryAsync(relayTask, relayEndPoint, psk, look, timeout.Token, codec);
                 try
                 {
-                    Assert.Equal(PublicCapabilities, client.NegotiatedCapabilities);
+                    Assert.Equal(look ? LookCapabilities : PublicCapabilities, client.NegotiatedCapabilities);
+                    Assert.Equal(look, client.SupportsCapBack);
                     byte[] payload = new byte[16_384];
                     new Random(name.GetHashCode(StringComparison.Ordinal)).NextBytes(payload);
                     await using Stream stream = await client.OpenStreamAsync("127.0.0.1", echo.Port, timeout.Token);
@@ -135,7 +138,7 @@ public sealed class CliLookRelayTransportTests
                 Paths = 2,
                 HandshakeTimeout = TimeSpan.FromSeconds(15),
             }, ct: timeout.Token);
-            Assert.Equal(PublicCapabilities, client.NegotiatedCapabilities);
+            Assert.Equal(LookCapabilities, client.NegotiatedCapabilities);
             Assert.Equal(new byte[] { 0, 1 }, client.ActivePaths.Order());
 
             DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
@@ -253,6 +256,10 @@ public sealed class CliLookRelayTransportTests
         Assert.False(path.EarlyData);
         Assert.NotNull(path.Path);
         Assert.True(path.Ticket.Length > 0);
+        using QuicLookClientHandshake back = QuicLookClientConnector.CreatePathHandshake(
+            psk, "www.example.test", LookCapabilities, 0x12345678, 3, TimeProvider.System, back: true);
+        Assert.True(back.Path!.Back);
+        Assert.False(back.Gone);
     }
 
     private static async Task<RelayStreamClient> ConnectWithRetryAsync(

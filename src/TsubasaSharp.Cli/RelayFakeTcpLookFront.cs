@@ -112,7 +112,8 @@ internal static class TlsLookCarrierAcceptor
     private static readonly TimeSpan HandshakeWait = TimeSpan.FromSeconds(10);
 
     public static async Task AcceptAsync(ITransportDatagramCarrier carrier, IPEndPoint remote, UdpTransportServer server,
-        ReadOnlyMemory<byte> psk, TlsLookSegmentAcceptor acceptor, ulong offeredCapabilities, CancellationToken ct)
+        ReadOnlyMemory<byte> psk, TlsLookSegmentAcceptor acceptor, ulong offeredCapabilities, CancellationToken ct,
+        Action<uint, bool>? onSessionAdopted = null)
     {
         var datagrams = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
         {
@@ -152,10 +153,12 @@ internal static class TlsLookCarrierAcceptor
                 try
                 {
                     var session = new TransportNegotiatedSession(negotiated.SessionId, isClient: false,
-                        negotiated.NegotiatedCapabilities & offeredCapabilities,
+                        negotiated.NegotiatedCapabilities & ProtocolV2.UpstreamImplementedCapabilities,
                         negotiated.ClientToServerKey, negotiated.ServerToClientKey);
                     await server.AdoptSessionAsync(session, psk, shaped, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
                     adopted = true;
+                    try { onSessionAdopted?.Invoke(negotiated.SessionId, (negotiated.NegotiatedCapabilities & ProtocolV2.CapBack) != 0); }
+                    catch (Exception ex) { CliLog.Error("relay", $"fake-TCP look session {negotiated.SessionId:x8} rest registration failed: {ex.Message}"); }
                     transferred = true;
                     shaped.Start();
                     foreach (byte[] segment in offer.Out) await carrier.SendAsync(segment, ct).ConfigureAwait(false);
@@ -182,19 +185,36 @@ internal static class TlsLookCarrierAcceptor
                     if (!shaper.TryUnwrap(record, out byte[]? packet) || packet is null || packet.Length < 8) continue;
                     uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(packet);
                     byte path = (byte)(packet[4] & 0x7f);
-                    if (sessionId != pathJoin.SessionId || path != pathJoin.Path || path is 0 or >= 16) continue;
+                    if (sessionId != pathJoin.SessionId || path != pathJoin.Path || path >= 16) continue;
+                    if (path == 0 && !pathJoin.Back) continue;
                     if (!IsEstablished(server, sessionId)) continue;
+                    bool resting = server.IsSessionResting(sessionId);
+                    if (resting && !pathJoin.Back) continue;
                     carrier.DatagramReceived -= received;
                     carrier.Closed -= closed;
                     var shaped = new TlsRecordLookCarrier(carrier, shaper, TransportCarrierKind.FakeTcp, start: false);
                     bool accepted = false;
                     try
                     {
-                        await server.AcceptCarrierAsync(shaped, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
+                        if (resting)
+                            await server.ResumeCarrierAsync(sessionId, pathJoin.Path, shaped, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
+                        else
+                            await server.AcceptCarrierAsync(shaped, TransportCarrierKind.FakeTcp, ct).ConfigureAwait(false);
                         accepted = true;
                         transferred = true;
                         shaped.Inject(packet);
                         shaped.Start();
+                        if (resting) CliLog.Info("relay", $"TLS look Back resumed session={sessionId:x8} path={pathJoin.Path} from {remote}");
+                        else
+                        {
+                            // BeginRest operator-disables every old path. A returned non-primary
+                            // path authenticates on Inject but must be explicitly enabled again.
+                            try { server.EnablePath(sessionId, pathJoin.Path); }
+                            catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ObjectDisposedException)
+                            {
+                                CliLog.Error("relay", $"TLS look path {pathJoin.Path} from {remote} could not be enabled: {ex.Message}");
+                            }
+                        }
                     }
                     finally
                     {
@@ -225,13 +245,8 @@ internal static class TlsLookCarrierAcceptor
 
     private static bool IsEstablished(UdpTransportServer server, uint sessionId)
     {
-        try
-        {
-            foreach (ServerSessionInfo session in server.Sessions)
-                if (session.SessionId == sessionId && session.IsEstablished) return true;
-        }
-        catch (ObjectDisposedException) { }
-        return false;
+        try { return server.IsSessionEstablished(sessionId); }
+        catch (ObjectDisposedException) { return false; }
     }
 }
 
@@ -248,6 +263,7 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
     private readonly byte[] _psk;
     private readonly ulong _offeredCapabilities;
     private readonly TimeProvider _timeProvider;
+    private readonly Action<uint, bool>? _onLookSessionAdopted;
     private readonly FakeTcpSynGate _synGate;
     private readonly TlsLookSegmentAcceptor _segments;
     private readonly CancellationTokenSource _stop = new();
@@ -257,7 +273,7 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
     private int _disposed;
 
     public RelayFakeTcpLookFront(IPEndPoint listen, UdpTransportServer server, ReadOnlyMemory<byte> psk,
-        ulong offeredCapabilities, TimeProvider? timeProvider = null)
+        ulong offeredCapabilities, TimeProvider? timeProvider = null, Action<uint, bool>? onLookSessionAdopted = null)
     {
         ArgumentNullException.ThrowIfNull(listen);
         ArgumentNullException.ThrowIfNull(server);
@@ -270,6 +286,7 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
         _psk = psk.ToArray();
         _offeredCapabilities = offeredCapabilities;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _onLookSessionAdopted = onLookSessionAdopted;
         byte[] sequenceBytes = RandomNumberGenerator.GetBytes(4);
         uint initialSequence = BinaryPrimitives.ReadUInt32BigEndian(sequenceBytes);
         if (initialSequence == 0) initialSequence = 1;
@@ -291,7 +308,7 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
                 PreSharedKeys = [_psk],
                 Capabilities = offeredCapabilities,
                 TimeProvider = _timeProvider,
-                Here = IsEstablished,
+                Here = IsKnownSession,
             };
             _segments = new TlsLookSegmentAcceptor(new TlsLookServer(serverOptions), _timeProvider);
         }
@@ -331,7 +348,7 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
                 {
                     try
                     {
-                        await TlsLookCarrierAcceptor.AcceptAsync(carrier, remote, _server, _psk, _segments, _offeredCapabilities, ct).ConfigureAwait(false);
+                        await TlsLookCarrierAcceptor.AcceptAsync(carrier, remote, _server, _psk, _segments, _offeredCapabilities, ct, _onLookSessionAdopted).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
                     catch (Exception ex) { CliLog.Error("relay", $"fake-TCP TLS look handler from {remote}: {ex.Message}"); }
@@ -353,15 +370,10 @@ internal sealed class RelayFakeTcpLookFront : IAsyncDisposable
         _connections.TryRemove(id, out _);
     }
 
-    private bool IsEstablished(uint sessionId)
+    private bool IsKnownSession(uint sessionId)
     {
-        try
-        {
-            foreach (ServerSessionInfo session in _server.Sessions)
-                if (session.SessionId == sessionId && session.IsEstablished) return true;
-        }
-        catch (ObjectDisposedException) { }
-        return false;
+        try { return _server.HasSession(sessionId); }
+        catch (ObjectDisposedException) { return false; }
     }
 
     public async ValueTask DisposeAsync()

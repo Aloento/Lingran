@@ -132,6 +132,120 @@ public sealed class CliTlsLookTransportTests
     }
 
     /// <summary>Serialized in-memory byte carrier with per-endpoint receive pumps and early-datagram buffering.</summary>
+    [Fact]
+    public async Task TlsLook_BackFlowResumesRestingTransportWithSameSessionAndKeys()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        byte[] psk = PasswordKeyDerivation.DerivePsk(SamplePassword);
+        ulong lookCapabilities = ProtocolV2.LookImplementedCapabilities;
+        var options = new TransportOptions
+        {
+            Psk = psk.ToArray(),
+            UdpListenerEnabled = false,
+            StreamLaneEnabled = true,
+            StreamDatagramEnabled = true,
+            StreamCap310Enabled = true,
+            FecEnabled = false,
+            ReorderEnabled = false,
+            MaxSessions = 8,
+            RequireDeclaredSource = false,
+            // Real fake-TCP carriers report closure when the client releases the flow for rest.
+            RestOnCarrierLoss = true,
+        };
+        await using var server = new UdpTransportServer(options);
+        await server.StartAsync(timeout.Token);
+        var tlsServer = new TlsLookServer(new TlsLookServerOptions
+        {
+            PreSharedKeys = [psk.ToArray()],
+            Capabilities = lookCapabilities,
+            Here = sessionId => server.HasSession(sessionId),
+        });
+        var acceptor = new TlsLookSegmentAcceptor(tlsServer);
+        var serverEndpoint = new IPEndPoint(IPAddress.Loopback, 45100);
+        bool? negotiatedComeBack = null;
+        (MemoryCarrier clientCarrier, MemoryCarrier serverCarrier) = MemoryCarrier.Pair("rest-primary", 45101, 45102);
+        Task accept = Task.Run(() => TlsLookCarrierAcceptor.AcceptAsync(
+            serverCarrier, new IPEndPoint(IPAddress.Loopback, 45102), server, psk, acceptor, lookCapabilities,
+            timeout.Token, (_, comesBack) => negotiatedComeBack = comesBack));
+        LookClientConnection look = await TlsLookClientConnector.AdoptLookAsync(
+            clientCarrier, serverEndpoint, psk, options, lookCapabilities, "www.example.test", null,
+            TimeSpan.FromSeconds(5), returning: true, timeout.Token);
+        UdpTransportClient client = look.Transport;
+        bool success = false;
+        try
+        {
+            await client.StartAsync(timeout.Token);
+            await accept.WaitAsync(timeout.Token);
+            Assert.Equal(lookCapabilities, look.NegotiatedCapabilities);
+            Assert.True(negotiatedComeBack);
+            Assert.Equal(LatestCapabilities.OfferedBy(options), client.NegotiatedCapabilities);
+            ServerSessionInfo primary = Assert.Single(server.Sessions);
+            uint sessionId = primary.SessionId;
+            Assert.Equal(client.SessionId, sessionId);
+            Assert.Equal(0x8199UL, primary.NegotiatedCapabilities);
+
+            const uint token = 0x80000051u;
+            var received = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.StreamPacketReceived += packet =>
+            {
+                if (packet.SessionId == sessionId && packet.Token == token) received.TrySetResult(packet.Payload.ToArray());
+            };
+            byte[] request = [1, 3, 3, 7, 12, 18, 29, 47];
+            await client.SendStreamPacketAsync(token, request, 0, timeout.Token);
+            Assert.Equal(request, await received.Task.WaitAsync(timeout.Token));
+
+            TransportRestStatus clientRest = await client.SuspendAsync(TimeSpan.FromSeconds(30), timeout.Token);
+            Assert.Equal(TransportRestState.Resting, clientRest.State);
+            ServerRestStatus serverRest = await server.RetainSessionAsync(sessionId, TimeSpan.FromSeconds(30), timeout.Token);
+            Assert.Equal(TransportRestState.Resting, serverRest.State);
+            Assert.Equal(sessionId, client.SessionId);
+
+            (MemoryCarrier backClient, MemoryCarrier backServer) = MemoryCarrier.Pair("rest-back", 45111, 45112);
+            Task backAccept = Task.Run(() => TlsLookCarrierAcceptor.AcceptAsync(
+                backServer, new IPEndPoint(IPAddress.Loopback, 45112), server, psk, acceptor, lookCapabilities,
+                timeout.Token));
+            TlsRecordDatagramCarrier shaped = await TlsLookClientConnector.AdoptPathAsync(
+                backClient, serverEndpoint, psk, options, "www.example.test", sessionId, 0, null,
+                TimeSpan.FromSeconds(5), timeout.Token, lookOfferedCapabilities: lookCapabilities, back: true);
+            await client.ResumeCarrierAsync(0, shaped, TransportCarrierKind.FakeTcp, timeout.Token);
+            await backAccept.WaitAsync(timeout.Token);
+            Assert.False(client.IsResting);
+            Assert.False(server.IsSessionResting(sessionId));
+            Assert.Equal(sessionId, client.SessionId);
+            Assert.Equal(LatestCapabilities.OfferedBy(options), client.NegotiatedCapabilities);
+
+            (MemoryCarrier backPathClient, MemoryCarrier backPathServer) = MemoryCarrier.Pair("rest-back-path1", 45121, 45122);
+            Task backPathAccept = Task.Run(() => TlsLookCarrierAcceptor.AcceptAsync(
+                backPathServer, new IPEndPoint(IPAddress.Loopback, 45122), server, psk, acceptor, lookCapabilities,
+                timeout.Token));
+            TlsRecordDatagramCarrier shapedPath = await TlsLookClientConnector.AdoptPathAsync(
+                backPathClient, serverEndpoint, psk, options, "www.example.test", sessionId, 1, null,
+                TimeSpan.FromSeconds(5), timeout.Token, lookOfferedCapabilities: lookCapabilities, back: true);
+            await client.AttachCarrierAsync(1, shapedPath, TransportCarrierKind.FakeTcp, timeout.Token);
+            await backPathAccept.WaitAsync(timeout.Token);
+            Assert.Equal(new byte[] { 0, 1 }, server.GetActivePaths(sessionId).Order());
+
+            received = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clientReceived = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.StreamPacketReceived += packet =>
+            {
+                if (packet.Token == token) clientReceived.TrySetResult(packet.Payload.ToArray());
+            };
+            byte[] afterBack = [89, 55, 34, 21, 13, 8, 5, 3];
+            await client.SendStreamPacketAsync(token, afterBack, 1, timeout.Token);
+            Assert.Equal(afterBack, await received.Task.WaitAsync(timeout.Token));
+            await server.SendStreamPacketAsync(sessionId, token, request, 1, timeout.Token);
+            Assert.Equal(request, await clientReceived.Task.WaitAsync(timeout.Token));
+            success = true;
+        }
+        finally
+        {
+            if (!success) await client.DisposeAsync();
+        }
+        await client.DisposeAsync();
+    }
+
+    /// <summary>Serialized in-memory byte carrier with per-endpoint receive pumps and early-datagram buffering.</summary>
     private sealed class MemoryCarrier : ITransportDatagramCarrier, ITransportCarrierInfo
     {
         private readonly object _gate = new();

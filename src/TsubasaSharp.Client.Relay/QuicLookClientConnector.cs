@@ -6,6 +6,9 @@ using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Client.Relay;
 
+/// <summary>Look-adopted latest Transport and the complete look-layer capabilities negotiated in its handshake.</summary>
+internal sealed record LookClientConnection(UdpTransportClient Transport, ulong NegotiatedCapabilities);
+
 /// <summary>
 /// Runs the QUIC look hybrid handshake on a raw UDP carrier, then hands that carrier to latest
 /// Transport as an adopted session. Look replaces both the plain handshake and the PQ upgrade:
@@ -30,15 +33,15 @@ internal static class QuicLookClientConnector
         return true;
     }
 
-    public static async Task<UdpTransportClient> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
-        TransportOptions transportOptions, string serverName, TimeProvider timeProvider, TimeSpan handshakeTimeout,
+    public static async Task<LookClientConnection> ConnectAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        TransportOptions transportOptions, ulong lookOfferedCapabilities, string serverName, TimeProvider timeProvider, TimeSpan handshakeTimeout,
         bool returning, CancellationToken ct)
     {
         var socket = new RelayUdpSocketCarrier("udp-look", server.Address.AddressFamily, server);
         try
         {
             using var handshake = CreatePrimaryHandshake(psk.Span, serverName,
-                LatestCapabilities.OfferedBy(transportOptions), returning, timeProvider);
+                lookOfferedCapabilities, returning, timeProvider);
             await RunHandshakeAsync(socket, handshake, handshakeTimeout, ct).ConfigureAwait(false);
 
             QuicLookNegotiatedSession negotiated = handshake.NegotiatedSession
@@ -50,7 +53,7 @@ internal static class QuicLookClientConnector
             var shaped = new LookDatagramCarrier(socket, new QuicLookDataShaper(psk.Span, client: true, shortHeaders: true));
             var transport = new UdpTransportClient(shaped, server, transportOptions, adopted);
             socket = null!;
-            return transport;
+            return new LookClientConnection(transport, negotiated.NegotiatedCapabilities);
         }
         catch
         {
@@ -74,18 +77,33 @@ internal static class QuicLookClientConnector
     /// </summary>
     public static async Task<LookDatagramCarrier> ConnectPathAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
         ulong offeredCapabilities, string serverName, uint sessionId, byte path, TimeProvider timeProvider,
+        TimeSpan handshakeTimeout, CancellationToken ct) =>
+        await ConnectPathCoreAsync(server, psk, offeredCapabilities, serverName, sessionId, path, timeProvider,
+            handshakeTimeout, back: false, ct).ConfigureAwait(false);
+
+    /// <summary>Authenticates a fresh flow to an existing resting look session and returns its flow shaper for Transport.ResumeCarrierAsync.</summary>
+    public static async Task<LookDatagramCarrier> ConnectBackAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        ulong offeredCapabilities, string serverName, uint sessionId, byte path, TimeProvider timeProvider,
         TimeSpan handshakeTimeout, CancellationToken ct)
+    {
+        return await ConnectPathCoreAsync(server, psk, offeredCapabilities, serverName, sessionId, path, timeProvider,
+            handshakeTimeout, back: true, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<LookDatagramCarrier> ConnectPathCoreAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
+        ulong offeredCapabilities, string serverName, uint sessionId, byte path, TimeProvider timeProvider,
+        TimeSpan handshakeTimeout, bool back, CancellationToken ct)
     {
         var socket = new RelayUdpSocketCarrier("udp-look-path", server.Address.AddressFamily, server);
         try
         {
             using var handshake = CreatePathHandshake(psk.Span, serverName, offeredCapabilities,
-                sessionId, path, timeProvider);
+                sessionId, path, timeProvider, back);
             await RunHandshakeAsync(socket, handshake, handshakeTimeout, ct).ConfigureAwait(false);
             // A path handshake carries fresh hybrid material and its own ephemeral session id;
             // it does not return the parent session's id. Only a Back reply can report Gone.
             if (handshake.Gone)
-                throw new IOException($"QUIC look path {path} reports that session {sessionId:x8} is gone.");
+                throw new IOException($"QUIC look {(back ? "back" : "path")} for session {sessionId:x8} reports that it is gone.");
             var shaped = new LookDatagramCarrier(socket, handshake.Shaper());
             socket = null!;
             return shaped;
@@ -98,12 +116,12 @@ internal static class QuicLookClientConnector
     }
 
     internal static QuicLookClientHandshake CreatePathHandshake(ReadOnlySpan<byte> psk, string serverName,
-        ulong offeredCapabilities, uint sessionId, byte path, TimeProvider timeProvider)
+        ulong offeredCapabilities, uint sessionId, byte path, TimeProvider timeProvider, bool back = false)
     {
         // Path joins always offer a returning ticket, but never send early application data.
         return new QuicLookClientHandshake(psk, serverName, offeredCapabilities,
             QuicLookClientHandshake.DefaultDatagramSize, random: null, timeProvider: timeProvider,
-            ticket: QuicLookTickets.CreateTicket(serverName), path: new QuicLookPathJoin(sessionId, path),
+            ticket: QuicLookTickets.CreateTicket(serverName), path: new QuicLookPathJoin(sessionId, path, back),
             shortHeaders: true);
     }
 

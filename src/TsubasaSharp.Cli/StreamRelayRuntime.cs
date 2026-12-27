@@ -24,7 +24,10 @@ namespace TsubasaSharp.Cli;
 /// Local mixed SOCKS5 + HTTP proxy over a v2 session carrying upstream Tsubasa reliable
 /// streams (<see cref="ProtocolV2.CapStream"/>) and datagram streams (<see cref="ProtocolV2.CapDatagram"/>).
 /// Ordinary relay and proxy sessions negotiate only public latest capabilities: CapPq, Cap312,
-/// CapStream and CapDatagram. Every payload is protected by the latest transport session.
+/// CapStream, CapDatagram and Cap310. Look sessions can additionally negotiate CapBack at the
+/// look layer and rest: Transport keeps its public mask and the look handshake resumes its
+/// existing session keys and counters through a fresh Back flow. Every payload is protected by
+/// the latest transport session.
 /// </summary>
 internal static class StreamRelayRuntime
 {
@@ -337,12 +340,11 @@ internal static class StreamRelayRuntime
                 try
                 {
                     await using Stream stream = await open(HealthProbeHost, HealthProbePort, timeout.Token).ConfigureAwait(false);
-                    if (stream is StreamChannelStream upstream)
-                    {
-                        // Upstream OPEN is optimistic: the relay's rejection arrives asynchronously as RESET.
-                        byte[] probe = new byte[1];
-                        _ = await upstream.ReadAsync(probe, timeout.Token).ConfigureAwait(false);
-                    }
+                    // Upstream OPEN is optimistic: the relay's rejection or loss of the session
+                    // arrives asynchronously as RESET or as silence. Always await the probe read
+                    // through the tracked client-facing stream wrapper.
+                    byte[] probe = new byte[1];
+                    _ = await stream.ReadAsync(probe, timeout.Token).ConfigureAwait(false);
                     reachable = true;
                 }
                 catch (StreamOpenRejectedException)
@@ -441,6 +443,7 @@ internal sealed class RelayStreamConnection : ISocks5Connection
     public ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct) => _stream.WriteAsync(buffer, ct);
     public ValueTask CompleteWritesAsync(CancellationToken ct)
     {
+        if (_stream is RelayTrackedStream tracked) return tracked.CompleteWritesAsync(ct);
         if (_stream is StreamChannelStream upstream) return upstream.CompleteWritesAsync(ct);
         if (_stream is MuxStream mux) return mux.CompleteWritesAsync(ct);
         throw new NotSupportedException("the stream does not support half-close");

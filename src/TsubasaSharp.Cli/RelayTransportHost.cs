@@ -32,6 +32,9 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         public readonly Dictionary<uint, StreamState> Streams = new();
         public bool LoggedEstablished;
         public ulong Capabilities;
+        public bool LookComesBack;
+        public bool LookRestPending;
+        public long LastRelayActivity;
         public SessionState(uint id, CancellationToken hostToken)
         {
             Id = id;
@@ -68,12 +71,15 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     private readonly Dictionary<uint, SessionState> _sessions = new();
     private readonly PeerTaskTracker _tasks;
     private readonly Action<uint>? _onSessionClosed;
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _lookRestSilence;
     private readonly Task _tickTask;
     private int _disposed;
 
     public RelayTransportHost(IPEndPoint listen, ReadOnlyMemory<byte> psk, int maxPeers, PeerTaskTracker? tasks,
         Action<uint>? onSessionClosed, ObfsCodec? obfs = null, IPEndPoint? lookSite = null,
-        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null, CarrierSelectionMode carrier = CarrierSelectionMode.Udp)
+        LookFirstFlightShape? lookShape = null, TimeProvider? timeProvider = null, CarrierSelectionMode carrier = CarrierSelectionMode.Udp,
+        TimeSpan? lookRestSilence = null)
     {
         if (listen.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
             throw new ArgumentException("relay listen endpoint must be IPv4 or IPv6", nameof(listen));
@@ -81,6 +87,10 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         if (psk.Length != 32) throw new ArgumentException("PSK must be exactly 32 bytes", nameof(psk));
         _tasks = tasks ?? new PeerTaskTracker();
         _onSessionClosed = onSessionClosed;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _lookRestSilence = lookRestSilence ?? TimeSpan.FromMilliseconds(30812.5);
+        if (_lookRestSilence <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(lookRestSilence));
+        bool fakeTcpLook = carrier == CarrierSelectionMode.FakeTcp && lookSite is not null;
         var options = new TransportOptions
         {
             Psk = psk.ToArray(),
@@ -91,18 +101,22 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             ReorderEnabled = false,
             MaxSessions = maxPeers,
             RequireDeclaredSource = false,
+            // A fake-TCP look carrier reports its close. The Transport only suspends on that loss;
+            // UDP has no close signal, so this host retires idle look sessions explicitly below.
+            RestOnCarrierLoss = fakeTcpLook,
         };
         _server = new UdpTransportServer(options);
         try
         {
             ObfsCodec ingressObfs = obfs ?? (_ownedObfs = new ObfsCodec(psk.Span));
+            ulong lookOffered = lookSite is not null ? ProtocolV2.LookImplementedCapabilities : LatestCapabilities.OfferedBy(options);
             _front = new RelayUdpFront(listen, _server, ingressObfs, psk, lookSite, lookShape, timeProvider,
-                LatestCapabilities.OfferedBy(options));
+                lookOffered, OnLookSessionAdopted);
             if (carrier == CarrierSelectionMode.FakeTcp && lookSite is not null)
             {
                 _fakeTcpLook = new RelayFakeTcpLookFront(
                     new IPEndPoint(_front.LocalEndPoint.Address, _front.LocalEndPoint.Port), _server, psk,
-                    LatestCapabilities.OfferedBy(options), timeProvider);
+                    lookOffered, _timeProvider, OnLookSessionAdopted);
             }
             else if (carrier is CarrierSelectionMode.Auto or CarrierSelectionMode.FakeTcp)
             {
@@ -142,6 +156,9 @@ internal sealed class RelayTransportHost : IAsyncDisposable
     public int ActiveSessions => _server.ActiveSessionCount;
     internal IReadOnlyList<byte> GetActivePaths(uint sessionId) => _server.GetActivePaths(sessionId);
     internal IReadOnlyList<TransportPathStatistics> GetPathStatistics(uint sessionId) => _server.GetPathStatistics(sessionId);
+    internal bool IsSessionResting(uint sessionId) => _server.IsSessionResting(sessionId);
+    internal ServerRestStatus? GetRestStatus(uint sessionId) => _server.GetRestStatus(sessionId);
+    internal TimeSpan LookRestSilence => _lookRestSilence;
 
     public async Task StartAsync(CancellationToken ct = default)
     {
@@ -214,9 +231,35 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         catch (Exception ex) { CliLog.Error("relay", $"session {ended.SessionId:x8} closed callback failed: {ex.Message}"); }
     }
 
+    /// <summary>Marks a look session whose handshake negotiated the relay-owned CapBack rest lifecycle.</summary>
+    private void OnLookSessionAdopted(uint sessionId, bool comesBack)
+    {
+        long now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            SessionState session = GetOrCreateSessionLocked(sessionId);
+            session.LookComesBack = comesBack;
+            session.LastRelayActivity = now;
+        }
+    }
+
+    private void TouchRelayActivity(uint sessionId)
+    {
+        long now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            if (_sessions.TryGetValue(sessionId, out SessionState? session))
+            {
+                session.LastRelayActivity = now;
+                session.LookRestPending = false;
+            }
+        }
+    }
+
     private void OnStreamPacket(ServerStreamPacket packet)
     {
         StreamState? stream;
+        TouchRelayActivity(packet.SessionId);
         lock (_gate)
         {
             if (_sessions.TryGetValue(packet.SessionId, out SessionState? session) == false)
@@ -281,6 +324,7 @@ internal sealed class RelayTransportHost : IAsyncDisposable
 
     private void SendStream(uint sessionId, uint token, ReadOnlyMemory<byte> packet, byte path)
     {
+        TouchRelayActivity(sessionId);
         try
         {
             Task send = _server.SendStreamPacketAsync(sessionId, token, packet, path);
@@ -320,6 +364,36 @@ internal sealed class RelayTransportHost : IAsyncDisposable
                 {
                     try { if (!connection.IsClosed) connection.Tick(); }
                     catch (Exception ex) { CliLog.Error("relay", $"stream tick failed: {ex.Message}"); }
+                }
+                List<uint> restCandidates = new();
+                long now = _timeProvider.GetTimestamp();
+                lock (_gate)
+                {
+                    foreach (SessionState session in _sessions.Values)
+                    {
+                        if (!session.LookComesBack || session.LookRestPending || !session.LoggedEstablished || session.LastRelayActivity == 0) continue;
+                        if (_timeProvider.GetElapsedTime(session.LastRelayActivity, now) < _lookRestSilence) continue;
+                        session.LookRestPending = true;
+                        restCandidates.Add(session.Id);
+                    }
+                }
+                foreach (uint sessionId in restCandidates)
+                {
+                    try
+                    {
+                        ServerRestStatus status = await _server.RetainSessionAsync(sessionId, cancellationToken: _stop.Token).ConfigureAwait(false);
+                        CliLog.Info("relay", $"look session {sessionId:x8} resting until {status.UntilUtc:o}");
+                    }
+                    catch (OperationCanceledException) when (_stop.IsCancellationRequested) { break; }
+                    catch (InvalidOperationException)
+                    {
+                        lock (_gate) if (_sessions.TryGetValue(sessionId, out SessionState? session)) session.LookRestPending = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        lock (_gate) if (_sessions.TryGetValue(sessionId, out SessionState? session)) session.LookRestPending = false;
+                        CliLog.Error("relay", $"look session {sessionId:x8} could not rest: {ex.Message}");
+                    }
                 }
             }
         }
