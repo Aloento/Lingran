@@ -33,6 +33,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
     private readonly byte[]? _psk;
     private readonly ulong _lookNegotiatedCapabilities;
     private readonly bool _lookRests;
+    private readonly RelayCarriedTransport? _carriedTransport;
     private readonly RelayHopTracker _hopTracker = new();
     private readonly RelayHopSampler _hopSampler = new();
     private readonly SemaphoreSlim _hopQueryGate = new(1, 1);
@@ -63,7 +64,8 @@ public sealed class RelayStreamClient : IAsyncDisposable
         (options.EnableHopMetrics ? ProtocolV2.CapHops : 0);
 
     internal RelayStreamClient(UdpTransportClient transport, uint streamToken, IPEndPoint remoteEndPoint, TimeProvider timeProvider,
-        RelayStreamClientOptions? options = null, ReadOnlyMemory<byte> psk = default, ulong lookNegotiatedCapabilities = 0)
+        RelayStreamClientOptions? options = null, ReadOnlyMemory<byte> psk = default, ulong lookNegotiatedCapabilities = 0,
+        RelayCarriedTransport? carriedTransport = null)
     {
         _transport = transport;
         _streamToken = streamToken;
@@ -72,6 +74,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
         _options = options;
         _psk = psk.IsEmpty ? null : psk.ToArray();
         _lookNegotiatedCapabilities = lookNegotiatedCapabilities;
+        _carriedTransport = carriedTransport;
         _lookRests = options is { LookRests: true, LookName: not null } &&
             (lookNegotiatedCapabilities & ProtocolV2.CapBack) != 0;
         _streams = new StreamConnection(new StreamConnectionOptions
@@ -99,6 +102,12 @@ public sealed class RelayStreamClient : IAsyncDisposable
     /// <summary>True when both ends negotiated CapDatagram; UDP stream targets require it.</summary>
     public bool SupportsCapStream => (NegotiatedCapabilities & ProtocolV2.CapStream) == ProtocolV2.CapStream;
     public bool SupportsCapDatagram => (NegotiatedCapabilities & ProtocolV2.CapDatagram) == ProtocolV2.CapDatagram;
+
+    /// <summary>True when this proxy session rides inside a CapCarry outer hop that negotiated the capability with its first relay. Ordinary direct sessions are false.</summary>
+    public bool SupportsCapCarry => _carriedTransport is not null && (_carriedTransport.OuterNegotiatedCapabilities & ProtocolV2.CapCarry) != 0;
+
+    /// <summary>Capabilities negotiated by the explicit CapCarry outer hop to the first relay; zero for an ordinary direct session.</summary>
+    public ulong OuterNegotiatedCapabilities => _carriedTransport?.OuterNegotiatedCapabilities ?? 0;
 
     /// <summary>True when this client explicitly requested relay hop reports and the upstream responder announced latest CapHops. Upstream treats CapHops as responder-announced, so it need not appear in the intersection of offered bits.</summary>
     public bool SupportsCapHops => _options?.EnableHopMetrics == true && _transport.SupportsCapHops;
@@ -290,6 +299,43 @@ public sealed class RelayStreamClient : IAsyncDisposable
         finally
         {
             if (!connected) await client.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Connects a local proxy session through an explicit CapCarry chain. The outer latest session to
+    /// <paramref name="via"/> uses <paramref name="viaPsk"/> and offers CapCarry (plain or obfuscated
+    /// UDP outer hop with the supplied path count); the inner public Stream/Datagram/Cap310 session rides
+    /// in channel 1 under <paramref name="psk"/> and is served by the final relay's carry listener.
+    /// </summary>
+    public static async ValueTask<RelayStreamClient> ConnectCarriedAsync(IPEndPoint via, ReadOnlyMemory<byte> viaPsk,
+        ReadOnlyMemory<byte> psk, ObfsCodec? obfs = null, RelayStreamClientOptions? options = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(via);
+        if (via.Address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+            throw new ArgumentException("via endpoint must be IPv4 or IPv6", nameof(via));
+        if (via.Port is < 1 or > 65535) throw new ArgumentException("via endpoint port must be between 1 and 65535", nameof(via));
+        if (viaPsk.Length != 32) throw new ArgumentException("via PSK must be exactly 32 bytes", nameof(viaPsk));
+        if (psk.Length != 32) throw new ArgumentException("PSK must be exactly 32 bytes", nameof(psk));
+        options ??= new RelayStreamClientOptions();
+        ValidateOptions(options);
+        if (options.PostQuantum == PostQuantumPolicy.Disabled)
+            throw new NotSupportedException("Latest carried relay sessions require CapPq; PostQuantumPolicy.Disabled is not supported.");
+        ct.ThrowIfCancellationRequested();
+        RelayCarriedTransport carried = await RelayCarriedTransport.ConnectAsync(via, viaPsk, psk, obfs, options, ct).ConfigureAwait(false);
+        RelayStreamClient? client = null;
+        try
+        {
+            client = new RelayStreamClient(carried.Inner, CreateStreamToken(), via, options.TimeProvider, options, psk,
+                carriedTransport: carried);
+            await client.StartAsync(ct).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            if (client is not null) await client.DisposeAsync().ConfigureAwait(false);
+            else await carried.DisposeAsync().ConfigureAwait(false);
+            throw;
         }
     }
 
@@ -948,6 +994,10 @@ public sealed class RelayStreamClient : IAsyncDisposable
         try { _streams.Close(); } catch { }
         try { await _transport.DisposeAsync().ConfigureAwait(false); } catch { }
         try { await _transport.Completion.ConfigureAwait(false); } catch { }
+        if (_carriedTransport is not null)
+        {
+            try { await _carriedTransport.DisposeAsync().ConfigureAwait(false); } catch { }
+        }
         Task? ticks = _tickTask;
         if (ticks is not null) { try { await ticks.ConfigureAwait(false); } catch { } }
         if (_psk is not null) CryptographicOperations.ZeroMemory(_psk);

@@ -16,7 +16,7 @@ internal sealed class CommandLineException : Exception
     public CommandLineException(string message) : base(message) { }
 }
 
-internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false);
+internal sealed record RunOptions(string Command, IPEndPoint Listen, IPEndPoint? Target, string Password, int FecRepairs = 0, int FecGeneration = 16, bool Harq = false, ObfsPrefixStyle? Obfs = null, ReorderConfig? Reorder = null, bool AdaptiveFec = false, bool Control = false, string? ProfileWarning = null, CarrierSelectionMode Carrier = CarrierSelectionMode.Auto, bool SystemProxy = false, string? SystemProxyDataDirectory = null, int Paths = 1, int? Carry = null, PostQuantumPolicy PostQuantum = PostQuantumPolicy.Opportunistic, string? Look = null, string? LookName = null, IPEndPoint? LookSite = null, LookFirstFlightShape? LookShape = null, ProxyProtocolMode Protocol = ProxyProtocolMode.Mixed, string? ProxyUsername = null, string? ProxyPassphrase = null, IPEndPoint? NextHop = null, string? UpstreamPassword = null, bool EnableHopMetrics = false, IReadOnlyList<IPEndPoint>? CarryListens = null, IPEndPoint? Via = null, string? ViaPassword = null, string? CarryPassword = null);
 
 internal static class CommandLine
 {
@@ -325,6 +325,10 @@ internal static class CommandLine
         IPEndPoint? nextHop = null;
         string? upstreamPassword = null;
         bool enableHopMetrics = false;
+        IPEndPoint? via = null;
+        string? viaPassword = null;
+        string? carryListen = null;
+        string? carryPassword = null;
 
         static int ParseInteger(string text, string option, int min, int max)
         {
@@ -497,6 +501,26 @@ internal static class CommandLine
                     break;
                 case "--hops":
                     throw new CommandLineException("--hops is only supported by socks5 and http clients (relay --next is automatically a middle)");
+                case "--via" when isLocalProxy:
+                    via = ParseEndpoint(TakeValue(), "--via");
+                    break;
+                case "--via":
+                    throw new CommandLineException("--via is only supported by socks5 and http clients");
+                case "--via-password" when isLocalProxy:
+                    viaPassword = TakeValue();
+                    break;
+                case "--via-password":
+                    throw new CommandLineException("--via-password is only supported by socks5 and http clients with --via");
+                case "--carry-listen" when command == "relay":
+                    carryListen = TakeValue();
+                    break;
+                case "--carry-listen":
+                    throw new CommandLineException("--carry-listen is only supported by the relay command");
+                case "--carry-password" when command == "relay":
+                    carryPassword = TakeValue();
+                    break;
+                case "--carry-password":
+                    throw new CommandLineException("--carry-password is only supported by the relay command with --carry-listen");
                 case "--carry" when isTunnel:
                     if (!isClient) throw new CommandLineException("--carry is only supported by the client");
                     carry = ParseInteger(TakeValue(), "--carry", 0, ProtocolConstants.MaxPaths);
@@ -541,13 +565,13 @@ internal static class CommandLine
 
         if (listen == null && profile != null) listen = command == "http" ? "127.0.0.1:8080" : "127.0.0.1:1080";
         if (string.IsNullOrEmpty(listen)) throw new CommandLineException("missing required option --listen HOST:PORT");
-        if (needsTarget && string.IsNullOrEmpty(target) && profile != null)
+        if (needsTarget && string.IsNullOrEmpty(target) && via == null && profile != null)
         {
             target = profile.ServerHost.Contains(':', StringComparison.Ordinal)
                 ? $"[{profile.ServerHost}]:{profile.ServerPort}"
                 : $"{profile.ServerHost}:{profile.ServerPort}";
         }
-        if (needsTarget && string.IsNullOrEmpty(target))
+        if (needsTarget && string.IsNullOrEmpty(target) && via == null)
             throw new CommandLineException(isClient ? "missing required option --server HOST:PORT" : command == "server" ? "missing required option --upstream HOST:PORT" : "missing required option --server HOST:PORT");
         if (password == null)
         {
@@ -616,6 +640,26 @@ internal static class CommandLine
 
         if (upstreamPassword is not null && nextHop is null)
             throw new CommandLineException("--up-password: requires --next");
+        if (via is not null)
+        {
+            if (target is not null) throw new CommandLineException("--via replaces --server and cannot be combined with it");
+            if (viaPassword is null) viaPassword = environment("TSUBASA_VIA_PASSWORD");
+            if (string.IsNullOrEmpty(viaPassword)) throw new CommandLineException("--via requires --via-password PW or TSUBASA_VIA_PASSWORD");
+            if (enableHopMetrics) throw new CommandLineException("--hops is not supported with --via: carried inner sessions do not carry hop reports yet");
+            if (look is not null) throw new CommandLineException("--look is not supported with --via yet: outer carried hops currently support plain or --obfs UDP");
+        }
+        else if (viaPassword is not null) throw new CommandLineException("--via-password requires --via HOST:PORT");
+        IReadOnlyList<IPEndPoint>? carryListens = null;
+        if (carryListen is not null)
+        {
+            if (nextHop is not null) throw new CommandLineException("--carry-listen cannot be combined with --next middle mode; run a separate final carry listener");
+            if (look is not null) throw new CommandLineException("--carry-listen supports plain and obfuscated UDP outer hops only; --look is not wired on carried listeners");
+            if (carryPassword is null) carryPassword = environment("TSUBASA_CARRY_PASSWORD");
+            if (string.IsNullOrEmpty(carryPassword)) throw new CommandLineException("--carry-listen requires --carry-password PW or TSUBASA_CARRY_PASSWORD");
+            carryListens = ParseCarryListen(carryListen);
+            if (carryPassword == password) throw new CommandLineException("--carry-password must differ from the server's ordinary --password");
+        }
+        else if (carryPassword is not null) throw new CommandLineException("--carry-password requires --carry-listen HOST:FIRST-LAST");
         if (look is null && (lookName is not null || lookSite is not null || lookShapePath is not null))
             throw new CommandLineException("--look-name, --look-site and --look-shape require --look quic");
         if (lookName is not null && !ClientProfile.IsValidLookName(lookName))
@@ -658,7 +702,7 @@ internal static class CommandLine
         return new RunOptions(
             command,
             ParseEndpoint(listen, "--listen", allowPortZero: isLocalProxy),
-            needsTarget ? ParseEndpoint(target!, command == "server" ? "--upstream" : "--server") : null,
+            needsTarget ? (via ?? ParseEndpoint(target!, command == "server" ? "--upstream" : "--server")) : null,
             password,
             fecRepairs,
             fecGeneration,
@@ -683,7 +727,11 @@ internal static class CommandLine
             proxyPassphrase,
             nextHop,
             upstreamPassword,
-            enableHopMetrics);
+            enableHopMetrics,
+            carryListens,
+            via,
+            viaPassword,
+            carryPassword);
     }
 
     private static PostQuantumPolicy ParsePostQuantum(string text) => text.ToLowerInvariant() switch
@@ -744,5 +792,43 @@ internal static class CommandLine
         {
             throw new CommandLineException($"{optionName}: cannot resolve host '{host}': {ex.Message}");
         }
+    }
+
+    /// <summary>Parses HOST:FIRST-LAST (or HOST:PORT) into concrete IPv4/IPv6 UDP endpoints, matching upstream --carry-listen.</summary>
+    internal static IReadOnlyList<IPEndPoint> ParseCarryListen(string value)
+    {
+        string host;
+        string portsText;
+        if (value.StartsWith('[', StringComparison.Ordinal))
+        {
+            int close = value.IndexOf(']', StringComparison.Ordinal);
+            if (close <= 1 || close + 1 >= value.Length || value[close + 1] != ':')
+                throw new CommandLineException($"--carry-listen: expected HOST:FIRST-LAST, got '{value}'");
+            host = value.Substring(1, close - 1);
+            portsText = value[(close + 2)..];
+        }
+        else
+        {
+            int colon = value.LastIndexOf(':');
+            if (colon <= 0 || colon == value.Length - 1)
+                throw new CommandLineException($"--carry-listen: expected HOST:FIRST-LAST, got '{value}'");
+            host = value[..colon];
+            portsText = value[(colon + 1)..];
+            if (host.Contains(':', StringComparison.Ordinal))
+                throw new CommandLineException("--carry-listen: bracket IPv6 hosts, e.g. [::1]:40000-40031");
+        }
+        int dash = portsText.IndexOf('-');
+        string firstText = dash < 0 ? portsText : portsText[..dash];
+        string lastText = dash < 0 ? portsText : portsText[(dash + 1)..];
+        if (!ushort.TryParse(firstText, NumberStyles.None, CultureInfo.InvariantCulture, out ushort first) || first == 0 ||
+            !ushort.TryParse(lastText, NumberStyles.None, CultureInfo.InvariantCulture, out ushort last) || last < first)
+            throw new CommandLineException($"--carry-listen: expected port range FIRST-LAST with 1 <= FIRST <= LAST <= 65535, got '{value}'");
+        int count = last - first + 1;
+        if (count > 1024) throw new CommandLineException("--carry-listen: at most 1024 ports may be configured");
+        string formattedHost = host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host;
+        IPEndPoint anchor = ParseEndpoint($"{formattedHost}:{first}", "--carry-listen");
+        var endpoints = new List<IPEndPoint>(count);
+        for (int port = first; port <= last; port++) endpoints.Add(new IPEndPoint(anchor.Address, port));
+        return endpoints;
     }
 }

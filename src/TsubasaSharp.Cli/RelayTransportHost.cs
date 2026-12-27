@@ -41,6 +41,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         public long LastRelayActivity;
         public Task<RelayStreamClient>? MiddleUpstreamTask;
         public RelayStreamClient? MiddleClient;
+        public Task<RelayCarriedLink>? MiddleCarryTask;
+        public RelayCarriedLink? MiddleCarryLink;
         public SessionState(uint id, CancellationToken hostToken)
         {
             Id = id;
@@ -117,6 +119,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             MaxSessions = maxPeers,
             RequireDeclaredSource = false,
             CapHopsEnabled = _middle is not null,
+            CapCarryEnabled = _middle is not null,
+            CarryStreamClassifier = _middle is null ? null : (_, _) => true,
             // A fake-TCP look carrier reports its close. The Transport only suspends on that loss;
             // UDP has no close signal, so this host retires idle look sessions explicitly below.
             RestOnCarrierLoss = fakeTcpLook,
@@ -167,6 +171,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         {
             _server.FieldsReceived += OnFieldsReceived;
             _server.DatagramReceived += OnServerDatagram;
+            _server.CarryStreamPacketReceived += OnServerCarryStream;
+            _server.PayloadReceived += OnServerPayload;
         }
         _tickTask = Task.Run(TickLoopAsync);
     }
@@ -275,6 +281,12 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             Task cleanup = DisposeMiddleSessionAsync(session, session.MiddleClient, session.MiddleUpstreamTask);
             _tasks.Add(cleanup);
             _ = ObserveLoopAsync(cleanup, $"middle session {session.Id:x8} cleanup");
+        }
+        if (session.MiddleCarryLink is not null || session.MiddleCarryTask is not null)
+        {
+            Task cleanupCarry = DisposeMiddleCarryAsync(session, session.MiddleCarryLink, session.MiddleCarryTask);
+            _tasks.Add(cleanupCarry);
+            _ = ObserveLoopAsync(cleanupCarry, $"middle session {session.Id:x8} carry cleanup");
         }
         CliLog.Info("relay", $"session {ended.SessionId:x8} closed: {ended.Reason}");
         try { _onSessionClosed?.Invoke(ended.SessionId); }
@@ -398,6 +410,126 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         lock (_gate) _sessions.TryGetValue(packet.SessionId, out session);
         if (session is null) return;
         _ = ForwardMiddleRawAsync(session, packet.Datagram.Payload);
+    }
+
+    private Task<RelayCarriedLink> GetMiddleCarryTask(SessionState session)
+    {
+        lock (_gate) return session.MiddleCarryTask ??= ConnectMiddleCarryAsync(session);
+    }
+
+    private async Task<RelayCarriedLink> ConnectMiddleCarryAsync(SessionState session)
+    {
+        if (_middle is null) throw new InvalidOperationException("this relay is not a middle");
+        RelayCarriedLink link = await RelayCarriedLink.ConnectAsync(_middle.NextHop, _middle.Psk, null, _timeProvider,
+            TimeSpan.FromSeconds(15), CarrierSelectionMode.Udp, 1, session.Stop.Token).ConfigureAwait(false);
+        bool keep = false;
+        try
+        {
+            link.ChannelReceived += packet => { _ = ForwardMiddleCarriedFromHopAsync(session, link, packet); };
+            lock (_gate)
+            {
+                keep = !session.Stop.IsCancellationRequested && _sessions.TryGetValue(session.Id, out SessionState? current) && ReferenceEquals(current, session);
+                if (keep) session.MiddleCarryLink = link;
+            }
+            if (!keep) throw new OperationCanceledException(session.Stop.Token);
+            CliLog.Info("relay", $"middle session {session.Id:x8} carry hop ready next={_middle.NextHop} caps=0x{link.NegotiatedCapabilities:x} carry={link.SupportsCapCarry}");
+            return link;
+        }
+        catch
+        {
+            await link.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task DisposeMiddleCarryAsync(SessionState session, RelayCarriedLink? link, Task<RelayCarriedLink>? pending)
+    {
+        if (link is null && pending is not null)
+        {
+            try { link = await pending.ConfigureAwait(false); } catch { }
+        }
+        if (link is null) return;
+        try { await link.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex) { CliLog.Error("relay", $"middle session {session.Id:x8} carry hop cleanup: {ex.Message}"); }
+    }
+
+    private void OnServerCarryStream(ServerCarryStreamPacket packet)
+    {
+        if (_middle is null || Volatile.Read(ref _disposed) != 0) return;
+        SessionState? session;
+        lock (_gate) _sessions.TryGetValue(packet.SessionId, out session);
+        if (session is null) return;
+        _ = ForwardMiddleCarriedToHopAsync(session, packet.PathId, packet.Channel, packet.Payload);
+    }
+
+    private void OnServerPayload(ServerPayload packet)
+    {
+        if (_middle is null || Volatile.Read(ref _disposed) != 0) return;
+        SessionState? session;
+        lock (_gate) _sessions.TryGetValue(packet.SessionId, out session);
+        if (session is null) return;
+        _ = ForwardMiddlePayloadToHopAsync(session, packet.PathId, packet.Payload);
+    }
+
+    private async Task ForwardMiddleCarriedToHopAsync(SessionState session, byte path, uint channel, byte[] payload)
+    {
+        try
+        {
+            RelayCarriedLink link = await GetMiddleCarryTask(session).WaitAsync(session.Stop.Token).ConfigureAwait(false);
+            await link.SendAsync(channel, payload, path, bare: true, session.Stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (session.Stop.IsCancellationRequested) { }
+        catch (Exception ex) { CliLog.Error("relay", $"middle session {session.Id:x8} carried channel forward failed: {ex.Message}"); }
+    }
+
+    private async Task ForwardMiddlePayloadToHopAsync(SessionState session, byte path, byte[] payload)
+    {
+        try
+        {
+            RelayCarriedLink link = await GetMiddleCarryTask(session).WaitAsync(session.Stop.Token).ConfigureAwait(false);
+            await link.SendPayloadAsync(payload, path, session.Stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (session.Stop.IsCancellationRequested) { }
+        catch (Exception ex) { CliLog.Error("relay", $"middle session {session.Id:x8} payload forward failed: {ex.Message}"); }
+    }
+
+    private byte ResolveServerPath(uint sessionId, byte preferred)
+    {
+        IReadOnlyList<byte> active = _server.GetActivePaths(sessionId);
+        if (active.Count == 0) throw new IOException("downstream session has no active paths");
+        bool hasPrimary = false;
+        foreach (byte path in active)
+        {
+            if (path == preferred) return preferred;
+            if (path == 0) hasPrimary = true;
+        }
+        if (preferred == 0 || (preferred < 16 && hasPrimary)) return 0;
+        return active[0];
+    }
+
+    private async Task ForwardMiddleCarriedFromHopAsync(SessionState session, RelayCarriedLink link, CarriedChannelPacket packet)
+    {
+        if (session.Stop.IsCancellationRequested || Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            byte path = ResolveServerPath(session.Id, packet.PathId);
+            if (packet.Bare && _server.SupportsCapCarry(session.Id))
+            {
+                Task send = _server.SendCarryStreamPacketAsync(session.Id, packet.Channel, packet.Payload, path, session.Stop.Token);
+                if (!send.IsCompletedSuccessfully) await send.ConfigureAwait(false);
+                return;
+            }
+            byte[] framed = new byte[2 + packet.Payload.Length];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(framed.AsSpan(0, 2), (ushort)packet.Channel);
+            packet.Payload.AsSpan().CopyTo(framed.AsSpan(2));
+            Task reply = _server.SendPayloadAsync(session.Id, framed, path, session.Stop.Token);
+            if (!reply.IsCompletedSuccessfully) await reply.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (session.Stop.IsCancellationRequested) { }
+        catch (ObjectDisposedException) when (session.Stop.IsCancellationRequested) { }
+        catch (Exception ex) { CliLog.Error("relay", $"middle session {session.Id:x8} carried channel back failed: {ex.Message}"); }
     }
 
     private void OnMiddleUpstreamDatagram(SessionState session, RelayStreamClient upstream, RawIpDatagram datagram)
@@ -841,7 +973,10 @@ internal sealed class RelayTransportHost : IAsyncDisposable
             }
         }
         foreach (SessionState session in sessions)
+        {
             await DisposeMiddleSessionAsync(session, session.MiddleClient, session.MiddleUpstreamTask).ConfigureAwait(false);
+            await DisposeMiddleCarryAsync(session, session.MiddleCarryLink, session.MiddleCarryTask).ConfigureAwait(false);
+        }
         _server.SessionOpened -= OnSessionOpened;
         _server.SessionUpdated -= OnSessionUpdated;
         _server.SessionClosed -= OnSessionClosed;
@@ -850,6 +985,8 @@ internal sealed class RelayTransportHost : IAsyncDisposable
         {
             _server.FieldsReceived -= OnFieldsReceived;
             _server.DatagramReceived -= OnServerDatagram;
+            _server.CarryStreamPacketReceived -= OnServerCarryStream;
+            _server.PayloadReceived -= OnServerPayload;
         }
         if (_front is not null)
         {
