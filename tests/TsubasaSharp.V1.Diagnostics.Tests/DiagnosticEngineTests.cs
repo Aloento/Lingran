@@ -438,6 +438,29 @@ public sealed class DiagnosticEngineTests
     }
 
     [Fact]
+    public async Task ProbeThrownCancellationBeforeTimeout_IsClassifiedAsProbeFailure()
+    {
+        var registry = DiagnosticRegistry.CreateDefault();
+        registry.RegisterProbe(CheckId, new DelegateProbe((_, _) =>
+            Task.FromException<DiagnosticProbeResult>(new OperationCanceledException("synthetic cancellation"))));
+        var engine = new DiagnosticEngine(registry);
+
+        var report = await engine.RunAsync(new DiagnosticRunRequest
+        {
+            CheckIds = [CheckId],
+            Context = TestData.Context,
+            Options = new DiagnosticRunOptions { PerCheckTimeout = TimeSpan.FromSeconds(10) },
+        }).WaitAsync(TimeSpan.FromSeconds(5));
+
+        var result = Assert.Single(report.Results);
+        Assert.Equal(DiagnosticRunStatus.Completed, report.Status);
+        Assert.Equal(MeasurementState.Unavailable, result.State);
+        Assert.Equal(EvidenceConclusion.Indeterminate, result.Conclusion);
+        Assert.Contains(result.Limitations, l => l.Key == "diagnostic.probe-failed" && l.Detail == "OperationCanceledException");
+        Assert.DoesNotContain(result.Limitations, l => l.Key == "diagnostic.timed-out");
+    }
+
+    [Fact]
     public async Task Cancellation_ReturnsCancelledReportAndCancelsStartedProbe()
     {
         var registry = DiagnosticRegistry.CreateDefault();

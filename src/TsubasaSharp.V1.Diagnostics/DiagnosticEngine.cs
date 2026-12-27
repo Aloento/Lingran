@@ -195,9 +195,13 @@ public sealed class DiagnosticEngine
                 Interlocked.Exchange(ref cancellationSeen[0], 1);
                 return Failure(work.Definition, context, startedAt, _timeProvider.GetUtcNow(), "diagnostic.cancelled");
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (timeoutSource.IsCancellationRequested)
             {
                 return Failure(work.Definition, context, startedAt, _timeProvider.GetUtcNow(), "diagnostic.timed-out");
+            }
+            catch (OperationCanceledException ex)
+            {
+                return Failure(work.Definition, context, startedAt, _timeProvider.GetUtcNow(), "diagnostic.probe-failed", ex.GetType().Name);
             }
             catch (Exception ex)
             {
