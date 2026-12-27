@@ -48,6 +48,20 @@ class CapabilityMaskTests(unittest.TestCase):
     def test_check_mask_accepts_all_public_bits(self):
         self.assertEqual(parsing.check_mask(0x91F9, 0), [])  # 0,3,4,5,6,7,8,12,15
 
+    def test_v313_public_bits_are_allowed_but_not_required(self):
+        new_bits = (parsing.CAP_TWO_KEYS | parsing.CAP_ALONG | parsing.CAP_WAITS
+                    | parsing.CAP_DATAGRAM_PACKET | parsing.CAP_ANY_CUT | parsing.CAP_PROBED)
+        self.assertEqual(new_bits, 0x3F0000)
+        self.assertEqual(parsing.describe_mask(new_bits),
+                         "CapTwoKeys|CapAlong|CapWaits|CapDatagramPacket|CapAnyCut|CapProbed")
+        self.assertEqual(parsing.check_mask(0x8199 | new_bits, parsing.STREAMS_REQUIRED_CAPS), [])
+        self.assertEqual(parsing.check_mask(0x8199, parsing.STREAMS_REQUIRED_CAPS), [])
+        self.assertEqual(parsing.ECHO_REQUIRED_CAPS, 0x8001)
+        self.assertEqual(parsing.STREAMS_REQUIRED_CAPS, 0x8199)
+        self.assertEqual(parsing.check_mask(0x8199 | new_bits, 0), [])
+        reserved = parsing.check_mask(0x8199 | (1 << 22), 0)
+        self.assertEqual(reserved, ["reserved or legacy capability bit 22 advertised"])
+
 
 class CapsLogParsingTests(unittest.TestCase):
     def test_parse_negotiated_single(self):

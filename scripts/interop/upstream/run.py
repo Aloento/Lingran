@@ -4,7 +4,7 @@
 What this is
 ------------
 A reproducible scenario runner that starts the *real, pinned* upstream Go
-binaries (AFK-in-RL/tsubasa @0fcb1e03..., yamabiko @f1d997df...) next to the
+binaries (AFK-in-RL/tsubasa @14fe23b6..., yamabiko @f1d997df...) next to the
 Tsubasa-Sharp CLI built from this checkout, and records PASS/FAIL/SKIP with
 evidence from both logs.
 
@@ -73,7 +73,7 @@ import drivers  # noqa: E402
 import parsing  # noqa: E402
 
 REPO_ROOT = HERE.parents[2]
-PINNED_TSUBASA = "0fcb1e03fa8871aedeba6797a397129bd3f711ff"
+PINNED_TSUBASA = "14fe23b6c97e052e3ea99b532b4bebc17daf7b01"
 PINNED_YAMABIKO = "f1d997df287856a0b1fd35ba2fb879c212d7e290"
 IS_WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
@@ -779,10 +779,10 @@ def _driver_problems(h: "Harness", text: str, udp_mode: bool) -> tuple[list[str]
 
 # --------------------------------------------------------------------------- latest CLI config builders
 # Pure functions (unit-tested) that build the documents the latest CLI consumes:
-#   serve --config FILE   -> tsubasa-sharp.server.config v2 (mode gateway)
+#   serve --config FILE   -> tsubasa-sharp.server.config v4 (mode server)
 #   tun --profile FILE    -> tsubasa-sharp.client-profile v1
 
-GATEWAY_READY_MARKER = "running protocol=latest-l3 transport=udp"
+GATEWAY_READY_MARKER = "running protocol=latest-server transport=udp streams=False"
 
 
 def gateway_config(
@@ -797,13 +797,15 @@ def gateway_config(
     client_to_client: bool = False,
     max_sessions: int = 16,
     max_declared_prefixes_per_client: int = 4,
+    streams: bool = False,
 ) -> dict[str, Any]:
-    """Build a strict tsubasa-sharp.server.config v2 gateway document."""
+    """Build a strict tsubasa-sharp.server.config v4 server/gateway document."""
     return {
         "schema": "tsubasa-sharp.server.config",
-        "version": 2,
-        "mode": "gateway",
+        "version": 4,
+        "mode": "server",
         "transport": "udp",
+        "streams": bool(streams),
         "listen": {"host": listen_host, "port": int(listen_port)},
         "advertise": {"host": listen_host, "port": int(listen_port)},
         "name": "interop-gateway",
@@ -812,6 +814,7 @@ def gateway_config(
         "fecRepairs": 0,
         "harq": False,
         "reorder": False,
+        "peers": [],
         "gateway": {
             "allowedNetworks": list(allowed_networks if allowed_networks is not None else ["0.0.0.0/0", "::/0"]),
             "clientNetworks": list(client_networks),
@@ -913,7 +916,7 @@ def _wait_running_state(path: Path, timeout: float) -> dict[str, Any] | None:
 def _gateway_log_problems(log: str) -> list[str]:
     problems: list[str] = []
     if GATEWAY_READY_MARKER not in log:
-        problems.append("our VPN gateway log lacks its latest-l3 readiness line (" + GATEWAY_READY_MARKER + ")")
+        problems.append("our VPN gateway log lacks its latest-server readiness line (" + GATEWAY_READY_MARKER + ")")
     problems.extend(_legacy_problems("our VPN gateway log", log))
     return problems
 
@@ -1206,7 +1209,7 @@ def _await_gateway_ready(h: "Harness", proc: Proc, state_path: Path) -> tuple[li
     problems: list[str] = []
     details: list[str] = []
     if not h.wait_for_log(proc, GATEWAY_READY_MARKER, 20.0):
-        problems.append("our VPN gateway did not log its latest-l3 readiness line within 20s")
+        problems.append("our VPN gateway did not log its latest-server readiness line within 20s")
         return problems, details
     state = _wait_running_state(state_path, 5.0)
     if state is None:

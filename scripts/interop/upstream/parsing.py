@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-# Public upstream capability bits (pinned tsubasa @0fcb1e0, crypto/crypto.go).
+# Public upstream capability bits (pinned tsubasa v313.05 @14fe23b6, crypto/crypto.go).
 CAP_BITS: dict[str, int] = {
     "CapPq": 0,
     "CapStream": 3,
@@ -19,6 +19,12 @@ CAP_BITS: dict[str, int] = {
     "Cap310Lo": 8,
     "CapBack": 12,
     "Cap312": 15,
+    "CapTwoKeys": 16,
+    "CapAlong": 17,
+    "CapWaits": 18,
+    "CapDatagramPacket": 19,
+    "CapAnyCut": 20,
+    "CapProbed": 21,
 }
 BIT_NAMES: dict[int, str] = {
     0: "CapPq",
@@ -30,6 +36,12 @@ BIT_NAMES: dict[int, str] = {
     8: "Cap310.8",
     12: "CapBack",
     15: "Cap312",
+    16: "CapTwoKeys",
+    17: "CapAlong",
+    18: "CapWaits",
+    19: "CapDatagramPacket",
+    20: "CapAnyCut",
+    21: "CapProbed",
 }
 PUBLIC_BITS = frozenset(BIT_NAMES)
 PRIVATE_BIT_MIN = 32
@@ -41,6 +53,12 @@ CAP_DATAGRAM = 1 << CAP_BITS["CapDatagram"]
 CAP_310 = (1 << CAP_BITS["Cap310Hi"]) | (1 << CAP_BITS["Cap310Lo"])
 CAP_BACK = 1 << CAP_BITS["CapBack"]
 CAP_312 = 1 << CAP_BITS["Cap312"]
+CAP_TWO_KEYS = 1 << CAP_BITS["CapTwoKeys"]
+CAP_ALONG = 1 << CAP_BITS["CapAlong"]
+CAP_WAITS = 1 << CAP_BITS["CapWaits"]
+CAP_DATAGRAM_PACKET = 1 << CAP_BITS["CapDatagramPacket"]
+CAP_ANY_CUT = 1 << CAP_BITS["CapAnyCut"]
+CAP_PROBED = 1 << CAP_BITS["CapProbed"]
 
 ECHO_REQUIRED_CAPS = CAP_PQ | CAP_312
 STREAMS_REQUIRED_CAPS = CAP_PQ | CAP_STREAM | CAP_DATAGRAM | CAP_310 | CAP_312
@@ -187,11 +205,17 @@ __all__ = [
     "BIT_NAMES",
     "CAP_310",
     "CAP_312",
+    "CAP_ALONG",
+    "CAP_ANY_CUT",
     "CAP_BACK",
     "CAP_BITS",
     "CAP_DATAGRAM",
+    "CAP_DATAGRAM_PACKET",
     "CAP_PQ",
+    "CAP_PROBED",
     "CAP_STREAM",
+    "CAP_TWO_KEYS",
+    "CAP_WAITS",
     "CapsReport",
     "ECHO_REQUIRED_CAPS",
     "PRIVATE_BIT_MIN",

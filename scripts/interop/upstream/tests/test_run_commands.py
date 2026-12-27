@@ -22,7 +22,7 @@ from run import Harness, HarnessError, Netns, Scenario, TcpEcho, UdpEcho  # noqa
 
 class RegistryTests(unittest.TestCase):
     def test_pins_are_exact(self):
-        self.assertEqual(run.PINNED_TSUBASA, "0fcb1e03fa8871aedeba6797a397129bd3f711ff")
+        self.assertEqual(run.PINNED_TSUBASA, "14fe23b6c97e052e3ea99b532b4bebc17daf7b01")
         self.assertEqual(run.PINNED_YAMABIKO, "f1d997df287856a0b1fd35ba2fb879c212d7e290")
 
     def test_scenario_table_is_well_formed(self):
@@ -570,12 +570,14 @@ class NetnsNameTests(unittest.TestCase):
 
 
 class GatewayConfigAndProfileTests(unittest.TestCase):
-    def test_gateway_config_is_the_strict_v2_document(self):
+    def test_gateway_config_is_the_strict_v4_server_document(self):
         doc = run.gateway_config('127.0.0.1', 15300, 'p' * 32, client_networks=['10.9.0.0/24'], local_addresses=['10.9.0.1'])
         self.assertEqual(doc['schema'], 'tsubasa-sharp.server.config')
-        self.assertEqual(doc['version'], 2)
-        self.assertEqual(doc['mode'], 'gateway')
+        self.assertEqual(doc['version'], 4)
+        self.assertEqual(doc['mode'], 'server')
         self.assertEqual(doc['transport'], 'udp')
+        self.assertIs(doc['streams'], False)
+        self.assertEqual(doc['peers'], [])
         self.assertEqual(doc['listen'], {'host': '127.0.0.1', 'port': 15300})
         self.assertEqual(doc['advertise'], {'host': '127.0.0.1', 'port': 15300})
         self.assertEqual(doc['password'], 'p' * 32)
@@ -590,17 +592,18 @@ class GatewayConfigAndProfileTests(unittest.TestCase):
         self.assertIs(gw['clientToClient'], False)
         self.assertEqual(gw['maxSessions'], 16)
         self.assertEqual(gw['maxDeclaredPrefixesPerClient'], 4)
-        self.assertEqual(set(doc), {'schema', 'version', 'mode', 'transport', 'listen', 'advertise', 'name', 'password', 'fecGeneration', 'fecRepairs', 'harq', 'reorder', 'gateway'})
+        self.assertEqual(set(doc), {'schema', 'version', 'mode', 'transport', 'streams', 'listen', 'advertise', 'name', 'password', 'fecGeneration', 'fecRepairs', 'harq', 'reorder', 'peers', 'gateway'})
 
     def test_gateway_config_overrides_are_propagated(self):
         doc = run.gateway_config('0.0.0.0', '15301', 'pw', client_networks=['10.9.0.0/24', '10.10.0.0/24'],
                                  local_addresses=['10.9.0.1'], enable_ipv6=True, client_to_client=True,
-                                 max_sessions=8, allowed_networks=['10.9.0.0/24'])
+                                 max_sessions=8, allowed_networks=['10.9.0.0/24'], streams=True)
         gw = doc['gateway']
         self.assertEqual(gw['maxSessions'], 8)
         self.assertIs(gw['clientToClient'], True)
         self.assertIs(gw['enableIpv6'], True)
         self.assertEqual(gw['allowedNetworks'], ['10.9.0.0/24'])
+        self.assertIs(doc['streams'], True)
         self.assertEqual(doc['listen']['port'], 15301)
         self.assertEqual(doc['advertise']['host'], '0.0.0.0')
 
@@ -685,9 +688,12 @@ class RawIPDriverEvidenceTests(unittest.TestCase):
         self.assertTrue(any('tunnel up' in p for p in problems), problems)
 
     def test_gateway_log_evidence(self):
+        self.assertEqual(run.GATEWAY_READY_MARKER, 'running protocol=latest-server transport=udp streams=False')
         good = 'tsubasa-sharp serve: ' + run.GATEWAY_READY_MARKER + ' listen=127.0.0.1:15300 state=s.json\n'
         self.assertEqual(run._gateway_log_problems(good), [])
         self.assertTrue(any(run.GATEWAY_READY_MARKER in p for p in run._gateway_log_problems('tsubasa-sharp serve: ready')))
+        streams_on = good.replace('streams=False', 'streams=True')
+        self.assertTrue(any('latest-server readiness line' in p for p in run._gateway_log_problems(streams_on)))
         legacy = run._gateway_log_problems(good + 'negotiated TSMS/1\n')
         self.assertTrue(any('tsms' in p for p in legacy), legacy)
 
