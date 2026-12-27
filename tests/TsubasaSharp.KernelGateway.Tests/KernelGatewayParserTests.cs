@@ -136,4 +136,26 @@ public sealed class KernelGatewayParserTests
         Assert.Throws<ArgumentException>(() => KernelGatewayParsers.NftTableOwned(owned, ""));
         Assert.ThrowsAny<JsonException>(() => KernelGatewayParsers.ParseNftTableNames("{"));
     }
+
+    [Fact]
+    public void NftParser_AcceptsOnlyEmptyAutoCreatedFilterForwardTable()
+    {
+        const string empty = """
+        {"nftables":[{"metainfo":{}},{"table":{"family":"ip","name":"filter","handle":1}},
+         {"chain":{"family":"ip","table":"filter","name":"FORWARD","handle":1,"type":"filter","hook":"forward","prio":0,"policy":"accept"}}]}
+        """;
+        Assert.True(KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(empty, "ip"));
+        Assert.False(KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(empty, "ip6"));
+        const string withRule = """
+        {"nftables":[{"table":{"family":"ip","name":"filter"}},
+         {"chain":{"family":"ip","table":"filter","name":"FORWARD","type":"filter","hook":"forward","policy":"accept"}},
+         {"rule":{"family":"ip","table":"filter","chain":"FORWARD","expr":[{"accept":null}]}}]}
+        """;
+        Assert.False(KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(withRule, "ip"));
+        Assert.False(KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(empty.Replace("accept", "drop"), "ip"));
+        Assert.False(KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(empty.Replace("FORWARD", "INPUT"), "ip"));
+        Assert.False(KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(empty.Replace("\"ip\",\"name\":\"filter\"", "\"ip\",\"name\":\"nat\""), "ip"));
+        Assert.ThrowsAny<JsonException>(() => KernelGatewayParsers.IsOnlyEmptyFilterForwardTable("not-json", "ip"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(empty, "inet"));
+    }
 }

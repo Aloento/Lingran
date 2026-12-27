@@ -64,6 +64,7 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
     private readonly TaskCompletionSource<Exception> _runtimeFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private KernelGatewayJournalLock? _lock;
     private KernelGatewayJournal? _journal;
+    private IReadOnlyList<AddressFamily> _createdFilterTables = [];
     private ITunDevice? _tun;
     private CancellationTokenSource? _loopCts;
     private Task? _readLoop;
@@ -164,6 +165,7 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
                 Rules = plan.Rules,
                 Routes = plan.Routes,
                 FirewallRules = plan.FirewallRules,
+                CreatedFilterTables = _createdFilterTables,
             };
             _journalStore.Write(journal);
             _journal = journal;
@@ -247,6 +249,16 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
         string tableName = NftTableName;
         if (tables.Contains(tableName, StringComparer.Ordinal))
             throw new KernelGatewayException($"Preflight refused: nftables table inet {tableName} already exists (it may belong to another process).");
+        // Remember whether iptables-nft will auto-create the built-in ip/ip6 filter table, so cleanup
+        // can remove that otherwise-empty table without touching pre-existing host firewall state.
+        var createdFilterTables = new List<AddressFamily>();
+        foreach (AddressFamily family in ManagedFamilies())
+        {
+            string nftFamily = family == AddressFamily.InterNetwork ? "ip" : "ip6";
+            IReadOnlyList<string> familyTables = await ListNftTablesAsync(cancellationToken, nftFamily).ConfigureAwait(false);
+            if (!familyTables.Contains("filter", StringComparer.Ordinal)) createdFilterTables.Add(family);
+        }
+        _createdFilterTables = createdFilterTables;
         IReadOnlyList<IPAddress> hostAddresses = await ReadHostAddressesAsync(cancellationToken).ConfigureAwait(false);
         foreach (IPAddress local in _networks.LocalAddresses)
             if (hostAddresses.Any(address => address.Equals(local)))
@@ -307,11 +319,11 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
         => (result.StdErr + "\n" + result.StdOut).Contains("FIB table does not exist", StringComparison.OrdinalIgnoreCase)
         || (result.StdErr + "\n" + result.StdOut).Contains("No such file or directory", StringComparison.OrdinalIgnoreCase);
 
-    private async Task<IReadOnlyList<string>> ListNftTablesAsync(CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<string>> ListNftTablesAsync(CancellationToken cancellationToken, string family = "inet")
     {
         KernelCommandResult result = await _commands.RunAsync(_nftCommand, ["-j", "list", "tables"], null, cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0) throw new KernelGatewayException($"nft list tables failed (exit {result.ExitCode}): {Describe(result)}");
-        try { return KernelGatewayParsers.ParseNftTableNames(result.StdOut, "inet"); }
+        try { return KernelGatewayParsers.ParseNftTableNames(result.StdOut, family); }
         catch (System.Text.Json.JsonException ex) { throw new KernelGatewayException($"nft list tables returned invalid JSON: {ex.Message}"); }
         catch (FormatException ex) { throw new KernelGatewayException($"nft list tables returned unexpected JSON: {ex.Message}"); }
     }
@@ -412,6 +424,8 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
         int firewallRulesRemoved = 0;
         try { firewallRulesRemoved = await RemoveFirewallRulesAsync(journal, errors, cancellationToken).ConfigureAwait(false); }
         catch (Exception ex) { errors.Add($"filter-FORWARD allow rules: {ex.Message}"); }
+        try { await RemoveCreatedFilterTablesAsync(journal, errors, cancellationToken).ConfigureAwait(false); }
+        catch (Exception ex) { errors.Add($"empty filter tables: {ex.Message}"); }
         foreach (AddressFamily family in journal.Rules.Select(rule => rule.Family).Distinct())
         {
             try { rulesRemoved += await RemoveRuleFamilyAsync(family, journal, errors, cancellationToken).ConfigureAwait(false); }
@@ -477,6 +491,31 @@ public sealed class KernelGatewayRuntime : IKernelGatewayRuntime
         return removed;
     }
 
+    private async Task RemoveCreatedFilterTablesAsync(KernelGatewayJournal journal, List<string> errors, CancellationToken cancellationToken)
+    {
+        foreach (AddressFamily family in journal.CreatedFilterTables ?? [])
+        {
+            string nftFamily = family == AddressFamily.InterNetwork ? "ip" : "ip6";
+            string scope = $"nft table {nftFamily} filter";
+            KernelCommandResult list;
+            try { list = await _commands.RunAsync(_nftCommand, ["-j", "list", "table", nftFamily, "filter"], null, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) { errors.Add($"could not inspect {scope}: {ex.Message}"); continue; }
+            if (list.ExitCode != 0) continue; // Never created (or already removed).
+            bool onlyEmptyForward;
+            try { onlyEmptyForward = KernelGatewayParsers.IsOnlyEmptyFilterForwardTable(list.StdOut, nftFamily); }
+            catch (Exception ex) { errors.Add($"could not parse {scope}: {ex.Message}"); continue; }
+            // Another process added chains, rules or objects to the table: leave it alone.
+            if (!onlyEmptyForward) continue;
+            KernelCommandResult delete;
+            try { delete = await _commands.RunAsync(_nftCommand, ["delete", "table", nftFamily, "filter"], null, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) { errors.Add($"could not delete {scope}: {ex.Message}"); continue; }
+            if (delete.ExitCode != 0) { errors.Add($"deleting {scope} failed (exit {delete.ExitCode}): {Describe(delete)}"); continue; }
+            IReadOnlyList<string> remaining;
+            try { remaining = await ListNftTablesAsync(cancellationToken, nftFamily).ConfigureAwait(false); }
+            catch (Exception ex) { errors.Add($"could not verify removal of {scope}: {ex.Message}"); continue; }
+            if (remaining.Contains("filter", StringComparer.Ordinal)) errors.Add($"{scope} is still present after cleanup");
+        }
+    }
     private async Task<bool> FirewallRulePresentAsync(KernelGatewayFirewallRuleSpec rule, string ownershipMarker, CancellationToken cancellationToken)
     {
         string executable = KernelGatewayPlanner.GetFirewallExecutable(rule.Family);

@@ -156,6 +156,44 @@ public static class KernelGatewayParsers
         return result;
     }
 
+    /// <summary>
+    /// True only when nft JSON describes exactly the empty filter table auto-created by iptables-nft:
+    /// the table plus its single empty built-in FORWARD chain. Any other chain, rule, set or table means we must not remove it.
+    /// </summary>
+    public static bool IsOnlyEmptyFilterForwardTable(string json, string family)
+    {
+        if (family is not ("ip" or "ip6")) throw new ArgumentOutOfRangeException(nameof(family));
+        using JsonDocument document = JsonDocument.Parse(json);
+        JsonElement items = RequireNftablesArray(document.RootElement);
+        bool sawTable = false;
+        bool sawForward = false;
+        foreach (JsonElement item in items.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) return false;
+            if (item.TryGetProperty("metainfo", out _)) continue;
+            if (item.TryGetProperty("table", out JsonElement table) && table.ValueKind == JsonValueKind.Object)
+            {
+                if (sawTable || table.TryGetProperty("family", out JsonElement tf) && tf.ValueKind == JsonValueKind.String && tf.GetString() != family ||
+                    !table.TryGetProperty("name", out JsonElement tn) || tn.ValueKind != JsonValueKind.String || tn.GetString() != "filter") return false;
+                sawTable = true;
+                continue;
+            }
+            if (item.TryGetProperty("chain", out JsonElement chain) && chain.ValueKind == JsonValueKind.Object)
+            {
+                if (sawForward || !chain.TryGetProperty("family", out JsonElement cf) || cf.ValueKind != JsonValueKind.String || cf.GetString() != family ||
+                    !chain.TryGetProperty("table", out JsonElement ct) || ct.ValueKind != JsonValueKind.String || ct.GetString() != "filter" ||
+                    !chain.TryGetProperty("name", out JsonElement cn) || cn.ValueKind != JsonValueKind.String || cn.GetString() != "FORWARD" ||
+                    !chain.TryGetProperty("type", out JsonElement ctype) || ctype.ValueKind != JsonValueKind.String || ctype.GetString() != "filter" ||
+                    !chain.TryGetProperty("hook", out JsonElement hook) || hook.ValueKind != JsonValueKind.String || hook.GetString() != "forward" ||
+                    !chain.TryGetProperty("policy", out JsonElement policy) || policy.ValueKind != JsonValueKind.String || policy.GetString() != "accept") return false;
+                sawForward = true;
+                continue;
+            }
+            // Any rule, set, map, counter, flowtable or unknown object belongs to someone else.
+            return false;
+        }
+        return sawTable && sawForward;
+    }
     public static bool NftTableOwned(string json, string ownershipMarker)
     {
         ArgumentException.ThrowIfNullOrEmpty(ownershipMarker);

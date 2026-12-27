@@ -28,6 +28,8 @@ public sealed record KernelGatewayJournal
     public required IReadOnlyList<KernelGatewayRuleSpec> Rules { get; init; }
     public required IReadOnlyList<KernelGatewayRouteSpec> Routes { get; init; }
     public required IReadOnlyList<KernelGatewayFirewallRuleSpec> FirewallRules { get; init; }
+    /// <summary>Filter tables absent before iptables-nft first inserted our FORWARD rule; safe to delete only while still empty.</summary>
+    public IReadOnlyList<AddressFamily> CreatedFilterTables { get; init; } = [];
 }
 
 /// <summary>Strict manual JSON codec (AOT-safe, rejects duplicates, unknown fields, and inconsistent records).</summary>
@@ -96,6 +98,10 @@ public static class KernelGatewayJournalCodec
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
+            writer.WritePropertyName("createdFilterTables");
+            writer.WriteStartArray();
+            foreach (AddressFamily family in journal.CreatedFilterTables) writer.WriteStringValue(FamilyText(family));
+            writer.WriteEndArray();
             writer.WriteEndObject();
         }
         return Encoding.UTF8.GetString(stream.ToArray());
@@ -111,8 +117,9 @@ public static class KernelGatewayJournalCodec
             MaxDepth = 32,
         });
         JsonElement root = document.RootElement;
-        Dictionary<string, JsonElement> values = ReadObject(root, "journal", "schema", "version", "transactionId", "createdAtUtc",
-            "interfaceName", "nftTableName", "ownershipMarker", "routeTable", "rulePriority", "udpFullCone", "sysctls", "rules", "routes", "firewallRules");
+        Dictionary<string, JsonElement> values = ReadObjectWithOptional(root, "journal",
+            ["schema", "version", "transactionId", "createdAtUtc", "interfaceName", "nftTableName", "ownershipMarker", "routeTable", "rulePriority", "udpFullCone", "sysctls", "rules", "routes", "firewallRules"],
+            ["createdFilterTables"]);
         string schema = String(values, "schema", "journal.schema");
         if (!string.Equals(schema, KernelGatewayJournal.SchemaName, StringComparison.Ordinal))
             throw new FormatException($"journal.schema must be '{KernelGatewayJournal.SchemaName}'.");
@@ -156,6 +163,16 @@ public static class KernelGatewayJournalCodec
                 String(item, "interfaceName", "journal.firewallRules[].interfaceName"),
                 String(item, "direction", "journal.firewallRules[].direction")));
         }
+        var createdFilterTables = new List<AddressFamily>();
+        if (values.TryGetValue("createdFilterTables", out JsonElement createdFilterTablesElement))
+        {
+            if (createdFilterTablesElement.ValueKind != JsonValueKind.Array) throw new FormatException("journal.createdFilterTables must be an array.");
+            foreach (JsonElement element in createdFilterTablesElement.EnumerateArray())
+            {
+                if (element.ValueKind != JsonValueKind.String) throw new FormatException("journal.createdFilterTables entries must be strings.");
+                createdFilterTables.Add(ParseFamily(element.GetString()!, "journal.createdFilterTables[]"));
+            }
+        }
         var journal = new KernelGatewayJournal
         {
             TransactionId = String(values, "transactionId", "journal.transactionId"),
@@ -170,6 +187,7 @@ public static class KernelGatewayJournalCodec
             Rules = rules,
             Routes = routes,
             FirewallRules = firewallRules,
+            CreatedFilterTables = createdFilterTables,
         };
         Validate(journal);
         return journal;
@@ -240,6 +258,12 @@ public static class KernelGatewayJournalCodec
             if (!firewallKeys.Add(FamilyText(rule.Family) + ":" + rule.Direction))
                 throw new FormatException("journal.firewallRules contains a duplicate family/direction pair.");
         }
+        if (journal.CreatedFilterTables is null || journal.CreatedFilterTables.Count > 2)
+            throw new FormatException("journal.createdFilterTables must contain at most two families.");
+        var createdFamilies = new HashSet<AddressFamily>();
+        foreach (AddressFamily family in journal.CreatedFilterTables)
+            if (family is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6) || !createdFamilies.Add(family))
+                throw new FormatException("journal.createdFilterTables must contain unique IPv4/IPv6 families.");
     }
 
     private static void ValidateDestination(AddressFamily family, string destination, string field)
@@ -264,6 +288,12 @@ public static class KernelGatewayJournalCodec
     };
 
     private static Dictionary<string, JsonElement> ReadObject(JsonElement element, string scope, params string[] properties)
+        => ReadObjectCore(element, scope, properties, []);
+
+    private static Dictionary<string, JsonElement> ReadObjectWithOptional(JsonElement element, string scope, string[] required, string[] optional)
+        => ReadObjectCore(element, scope, required, optional);
+
+    private static Dictionary<string, JsonElement> ReadObjectCore(JsonElement element, string scope, string[] required, string[] optional)
     {
         if (element.ValueKind != JsonValueKind.Object) throw new FormatException($"{scope} must be an object.");
         var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -271,14 +301,12 @@ public static class KernelGatewayJournalCodec
         {
             if (!result.TryAdd(property.Name, property.Value)) throw new FormatException($"{scope} contains duplicate property '{property.Name}'.");
         }
-        foreach (string property in properties)
+        foreach (string property in required)
             if (!result.ContainsKey(property)) throw new FormatException($"{scope} is missing property '{property}'.");
-        if (result.Count != properties.Length)
-        {
-            foreach (string key in result.Keys)
-                if (!properties.Contains(key, StringComparer.Ordinal)) throw new FormatException($"{scope} contains unknown property '{key}'.");
-            throw new FormatException($"{scope} contains an unknown property.");
-        }
+        var allowed = new HashSet<string>(required, StringComparer.Ordinal);
+        allowed.UnionWith(optional);
+        foreach (string key in result.Keys)
+            if (!allowed.Contains(key)) throw new FormatException($"{scope} contains unknown property '{key}'.");
         return result;
     }
 

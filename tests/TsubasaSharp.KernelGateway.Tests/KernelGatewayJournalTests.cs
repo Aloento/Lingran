@@ -24,7 +24,10 @@ public sealed class KernelGatewayJournalTests
     [Fact]
     public void Journal_RoundTripsPlanWithFullConeAndFirewallRules()
     {
-        KernelGatewayJournal original = KernelGatewayPlannerTests.Journal(new KernelGatewaySettings { UdpFullCone = true });
+        KernelGatewayJournal original = KernelGatewayPlannerTests.Journal(new KernelGatewaySettings { UdpFullCone = true }) with
+        {
+            CreatedFilterTables = [AddressFamily.InterNetwork, AddressFamily.InterNetworkV6],
+        };
         string json = KernelGatewayJournalCodec.Serialize(original);
         KernelGatewayJournal loaded = KernelGatewayJournalCodec.Deserialize(json);
 
@@ -40,7 +43,11 @@ public sealed class KernelGatewayJournalTests
         Assert.Equal(original.Rules, loaded.Rules);
         Assert.Equal(original.Routes, loaded.Routes);
         Assert.Equal(original.FirewallRules, loaded.FirewallRules);
+        Assert.Equal(original.CreatedFilterTables, loaded.CreatedFilterTables);
         Assert.Equal(json, KernelGatewayJournalCodec.Serialize(loaded));
+        Assert.Contains(@"""createdFilterTables""", json);
+        string legacy = Mutate(json, root => root.Remove("createdFilterTables"));
+        Assert.Empty(KernelGatewayJournalCodec.Deserialize(legacy).CreatedFilterTables);
         Assert.Contains(@"""schema"": ""tsubasa-sharp.kernel-gateway.journal""", json);
         Assert.Contains(@"""version"": 1", json);
         Assert.Contains(@"""createdAtUtc"": ""2026-12-27T12:34:56", json);
@@ -91,6 +98,10 @@ public sealed class KernelGatewayJournalTests
         AssertInvalid(root => root["firewallRules"]![0]!["interfaceName"] = "other0");
         AssertInvalid(root => root["firewallRules"]![0]!["family"] = "ipv5");
         AssertInvalid(root => root["firewallRules"]!.AsArray().Add(JsonNode.Parse(root["firewallRules"]![0]!.ToJsonString())));
+        AssertInvalid(root => root["createdFilterTables"] = "ipv4");
+        AssertInvalid(root => root["createdFilterTables"] = new JsonArray("ipv5"));
+        AssertInvalid(root => root["createdFilterTables"] = new JsonArray("ipv4", "ipv4"));
+        AssertInvalid(root => root["createdFilterTables"] = new JsonArray("ipv4", "ipv6", "ipv4"));
     }
 
     [Fact]
