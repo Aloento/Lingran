@@ -247,12 +247,20 @@ public sealed class DnsDiagnosticService : IDnsDiagnosticService
         if (requiresControl)
         {
             candidateEvidence = valid.Where(static observation => !observation.IsTrustedControl).ToArray();
+            DiagnosticObservation[] controls = valid.Where(static observation => observation.IsTrustedControl).ToArray();
             if (_options.RequireTrustedControlForDnsChecks
-                && !valid.Any(static observation => observation.IsTrustedControl && observation.BypassObserved == false))
+                && !controls.Any(static observation => observation.BypassObserved == false))
             {
                 return new DiagnosticFinding(
                     kind, DiagnosticVerdict.Inconclusive,
                     "No successful trusted-control observation that refutes the bypass hypothesis is available for this DNS check.",
+                    evidenceIds);
+            }
+            if (controls.Any(static observation => observation.BypassObserved == true))
+            {
+                return new DiagnosticFinding(
+                    kind, DiagnosticVerdict.Inconclusive,
+                    "A trusted-control observation supports the bypass hypothesis, so the control baseline is not valid.",
                     evidenceIds);
             }
         }
