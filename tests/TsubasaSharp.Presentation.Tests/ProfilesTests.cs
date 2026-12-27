@@ -375,28 +375,6 @@ public sealed class ProfilesTests
     }
 
     [Fact]
-    public async Task Edit_LegacyUpstreamStreamsFlag_IsIgnoredAndClearedOnSave()
-    {
-        using var f = new Fixture();
-        ClientProfile legacy = ClientPresets.Create(ClientPreset.Recommended, "legacy-stream.example", 443, name: "Legacy Stream") with { UpstreamStreams = true };
-        await SeedAsync(f, ("legacy-stream", legacy));
-        await f.Vm.LoadAsync();
-        ProfileItemViewModel item = f.Vm.Profiles.Single(p => p.Id == "legacy-stream");
-        Assert.True(item.Profile.UpstreamStreams);
-
-        f.Vm.BeginEditSelected();
-
-        Assert.False(f.Vm.IsAdvancedEditorOpen);
-        Assert.False(f.Vm.EditorUsesAdvancedOptions);
-        await f.Vm.SaveEditorAsync();
-
-        Assert.False(f.Vm.IsEditorOpen);
-        ClientProfile saved = await f.Catalog.ReadAsync("legacy-stream");
-        Assert.False(saved.UpstreamStreams);
-        Assert.Equal(ClientPresets.Create(ClientPreset.Recommended, "legacy-stream.example", 443, name: "Legacy Stream"), saved);
-    }
-
-    [Fact]
     public async Task Create_DuplicateId_IsRejectedWithoutOverwriting()
     {
         using var f = new Fixture();
@@ -1001,7 +979,6 @@ public sealed class ProfilesTests
         ProfileItemViewModel item = Assert.Single(f.Vm.Profiles);
         ClientProfile saved = await f.Catalog.ReadAsync("office");
         Assert.Equal("OFFICE_PASSWORD", saved.PasswordEnvironmentVariable);
-        Assert.False(saved.UpstreamStreams);
         Assert.Equal("edge.example.com", saved.LookName);
         Assert.Equal("OFFICE_PASSWORD", item.PasswordEnvironmentVariable);
 
@@ -1060,7 +1037,6 @@ public sealed class ProfilesTests
         Assert.False(f.Vm.HasLookNameError);
         ClientProfile saved = await f.Catalog.ReadAsync("look");
         Assert.Null(saved.LookName);
-        Assert.False(saved.UpstreamStreams);
     }
 
     [Fact]
@@ -1077,7 +1053,6 @@ public sealed class ProfilesTests
                 FecRepairs = 4,
                 Harq = true,
                 Reorder = true,
-                UpstreamStreams = true,
                 LookName = "edge.example.com",
             }));
         await f.Vm.LoadAsync();
@@ -1258,7 +1233,6 @@ public sealed class ProfilesTests
             name: "My Office",
             passwordEnvironmentVariable: "OFFICE_PASSWORD");
         Assert.Equal(expected, saved);
-        Assert.False(saved.UpstreamStreams);
         Assert.Equal(ObfsPrefix.Off, saved.ObfsPrefix);
         Assert.Null(saved.LookName);
     }
@@ -1316,7 +1290,6 @@ public sealed class ProfilesTests
             passwordEnvironmentVariable: "LOOK_PASSWORD",
             lookName: "edge.example.com");
         Assert.Equal(expected, saved);
-        Assert.False(saved.UpstreamStreams);
         Assert.Equal(ObfsPrefix.Off, saved.ObfsPrefix);
         Assert.Equal("edge.example.com", saved.LookName);
         Assert.Equal(CarrierSelectionMode.Auto, saved.Carrier);

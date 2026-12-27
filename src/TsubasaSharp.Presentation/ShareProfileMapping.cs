@@ -26,7 +26,6 @@ public static class ShareProfileMapping
             Reorder = profile.Reorder,
             ObfsPrefix = profile.ObfsPrefix,
             Carrier = profile.Carrier,
-            UpstreamStreams = false,
             LookName = profile.LookName,
             PasswordEnvironmentVariable = profile.PasswordEnvironmentVariable,
             Password = password,

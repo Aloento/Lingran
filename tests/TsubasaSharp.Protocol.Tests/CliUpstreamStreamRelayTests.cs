@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json.Nodes;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Cli;
 using TsubasaSharp.Client.Core;
@@ -48,18 +47,9 @@ public sealed class CliUpstreamStreamRelayTests
                 Harq = false,
                 Reorder = false,
                 ObfsPrefix = ObfsPrefix.Off,
-                UpstreamStreams = true,
             });
             string? Environment(string name) => name == environmentName ? SamplePassword : null;
             RunOptions options = CommandLine.Parse(new[] { "socks5", "--profile", profilePath }, Environment);
-            Assert.True(new ProfileStore(profilePath).Load().UpstreamStreams);
-
-            // Legacy profile flags are inert: both explicit true and omitted fields select public upstream streams.
-            JsonObject document = JsonNode.Parse(File.ReadAllText(profilePath))!.AsObject();
-            JsonObject legacyJson = document["profile"]!.AsObject();
-            Assert.True(legacyJson.Remove("upstreamStreams"));
-            File.WriteAllText(profilePath, document.ToJsonString());
-            Assert.Equal("socks5", CommandLine.Parse(new[] { "socks5", "--profile", profilePath }, Environment).Command);
 
             int relayPort = GetFreeTcpPort();
             int proxyPort = GetFreeTcpPort();

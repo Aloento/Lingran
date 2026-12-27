@@ -76,11 +76,10 @@ public static class ShareExport
         "name", "host", "port", "fecGeneration", "fecRepairs", "harq", "reorder", "obfsPrefix", "carrier", "passwordEnvironmentVariable",
     ];
 
-    // Optional extensions to schema version 2. Older readers still see the original ten required
-    // fields, while current readers preserve these when present. Legacy version 1 stays strict.
+    // Optional extension to schema version 2. Legacy version 1 stays strict.
     private static readonly string[] OptionalProfileProperties =
     [
-        "upstreamStreams", "lookName",
+        "lookName",
     ];
 
     /// <summary>
@@ -136,7 +135,6 @@ public static class ShareExport
             "Reorder: " + (normalized.Reorder ? "true" : "false"),
             "ObfsPrefix: " + ShareRules.ToText(normalized.ObfsPrefix),
             "Carrier: " + ShareRules.CarrierToText(normalized.Carrier),
-            "UpstreamStreams: " + (normalized.UpstreamStreams ? "true" : "false"),
             "LookName: " + (normalized.LookName ?? "none"),
             "Password environment variable: " + normalized.PasswordEnvironmentVariable,
             "Password: <redacted>",
@@ -331,13 +329,6 @@ public static class ShareExport
                 return false;
             }
 
-            bool upstreamStreams = false;
-            if (profileValues.TryGetValue("upstreamStreams", out JsonElement upstreamElement))
-            {
-                if (upstreamElement.ValueKind == JsonValueKind.True) upstreamStreams = true;
-                else if (upstreamElement.ValueKind != JsonValueKind.False) return false;
-            }
-
             string? lookName = null;
             if (profileValues.TryGetValue("lookName", out JsonElement lookElement))
             {
@@ -380,7 +371,6 @@ public static class ShareExport
                 Reorder = reorder,
                 ObfsPrefix = obfsPrefix,
                 Carrier = carrier,
-                UpstreamStreams = upstreamStreams,
                 LookName = lookName,
                 PasswordEnvironmentVariable = environmentVariable,
             };
@@ -403,7 +393,6 @@ public static class ShareExport
                 exported.ObfsPrefix,
                 exported.Carrier,
                 exported.PasswordEnvironmentVariable,
-                exported.UpstreamStreams,
                 exported.LookName);
             error = ShareExportError.None;
             return true;
@@ -539,8 +528,6 @@ public static class ShareExport
             writer.WriteString("passwordEnvironmentVariable", profile.PasswordEnvironmentVariable);
             if (includeOptionalFields)
             {
-                if (profile.UpstreamStreams)
-                    writer.WriteBoolean("upstreamStreams", true);
                 if (profile.LookName is not null)
                     writer.WriteString("lookName", profile.LookName);
             }
@@ -561,7 +548,6 @@ public static class ShareExport
         public required bool Reorder { get; init; }
         public required ObfsPrefix ObfsPrefix { get; init; }
         public required CarrierSelectionMode Carrier { get; init; }
-        public bool UpstreamStreams { get; init; }
         public string? LookName { get; init; }
         public required string PasswordEnvironmentVariable { get; init; }
 
@@ -576,7 +562,6 @@ public static class ShareExport
             Reorder = profile.Reorder,
             ObfsPrefix = profile.ObfsPrefix,
             Carrier = profile.Carrier,
-            UpstreamStreams = profile.UpstreamStreams,
             LookName = profile.LookName,
             PasswordEnvironmentVariable = profile.PasswordEnvironmentVariable,
         };
@@ -598,5 +583,4 @@ public sealed record ShareExportProfile(
     ObfsPrefix ObfsPrefix,
     CarrierSelectionMode Carrier,
     string PasswordEnvironmentVariable,
-    bool UpstreamStreams = false,
     string? LookName = null);

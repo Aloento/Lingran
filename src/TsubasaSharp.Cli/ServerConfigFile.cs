@@ -99,7 +99,6 @@ internal sealed record ServerConfigFile
         Reorder = Reorder,
         ObfsPrefix = ObfsPrefix.Off,
         Carrier = CarrierMode,
-        UpstreamStreams = false,
         LookName = null,
         Password = Password ?? throw new InvalidOperationException("server config has no shared password; use ToShareProfile(peer) for a named peer"),
     };
@@ -116,7 +115,6 @@ internal sealed record ServerConfigFile
         Reorder = Reorder,
         ObfsPrefix = ObfsPrefix.Off,
         Carrier = CarrierMode,
-        UpstreamStreams = false,
         LookName = null,
         Password = peer.Password,
     };

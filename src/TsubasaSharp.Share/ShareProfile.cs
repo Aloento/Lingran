@@ -73,9 +73,6 @@ public sealed class ShareProfile : IEquatable<ShareProfile>
     /// <summary>Carrier policy (auto, udp, or fake-tcp). Absent JSON and URI values mean <see cref="CarrierSelectionMode.Auto"/>.</summary>
     public CarrierSelectionMode Carrier { get; init; } = CarrierSelectionMode.Auto;
 
-    /// <summary>Use the upstream Tsubasa reliable stream layer instead of the TSMS/1 multiplexer. Optional and false by default.</summary>
-    public bool UpstreamStreams { get; init; }
-
     /// <summary>Optional QUIC look server name (SNI). Absent means the ordinary relay handshake.</summary>
     public string? LookName { get; init; }
 
@@ -114,7 +111,6 @@ public sealed class ShareProfile : IEquatable<ShareProfile>
             Reorder = Reorder,
             ObfsPrefix = ObfsPrefix,
             Carrier = Carrier,
-            UpstreamStreams = UpstreamStreams,
             LookName = LookName,
             PasswordEnvironmentVariable = PasswordEnvironmentVariable,
             Password = Password,
@@ -143,7 +139,6 @@ public sealed class ShareProfile : IEquatable<ShareProfile>
             Reorder = Reorder,
             ObfsPrefix = ObfsPrefix,
             Carrier = Carrier,
-            UpstreamStreams = UpstreamStreams,
             LookName = LookName,
         };
         profile.Validate();
@@ -173,7 +168,6 @@ public sealed class ShareProfile : IEquatable<ShareProfile>
             && Reorder == other.Reorder
             && ObfsPrefix == other.ObfsPrefix
             && Carrier == other.Carrier
-            && UpstreamStreams == other.UpstreamStreams
             && string.Equals(LookName, other.LookName, StringComparison.Ordinal)
             && string.Equals(PasswordEnvironmentVariable, other.PasswordEnvironmentVariable, StringComparison.Ordinal)
             && string.Equals(Password, other.Password, StringComparison.Ordinal);
@@ -195,7 +189,6 @@ public sealed class ShareProfile : IEquatable<ShareProfile>
         hash.Add(Reorder);
         hash.Add((int)ObfsPrefix);
         hash.Add((int)Carrier);
-        hash.Add(UpstreamStreams);
         hash.Add(LookName, StringComparer.Ordinal);
         hash.Add(PasswordEnvironmentVariable, StringComparer.Ordinal);
         hash.Add(Password, StringComparer.Ordinal);

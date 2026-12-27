@@ -65,8 +65,6 @@ public enum ShareUriError
     PasswordTooLong,
     /// <summary>The lookName is not a valid QUIC look DNS name or is combined with an incompatible setting.</summary>
     InvalidLookName,
-    /// <summary>The upstreamStreams value is not exactly true or false.</summary>
-    InvalidUpstreamStreams,
 }
 
 /// <summary>
@@ -131,7 +129,6 @@ public sealed class ShareUriException : FormatException
             ShareUriError.PasswordTooShort => "Share field 'secret' must be at least 32 UTF-8 bytes.",
             ShareUriError.PasswordTooLong => "Share field 'secret' must be at most 1024 UTF-8 bytes.",
             ShareUriError.InvalidLookName => "Share field 'lookName' must be a valid QUIC look DNS name, used only with obfsPrefix off and a non-fake-TCP carrier.",
-            ShareUriError.InvalidUpstreamStreams => "Share field 'upstreamStreams' must be true or false.",
             _ => "Share input is invalid.",
         };
 

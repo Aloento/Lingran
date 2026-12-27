@@ -50,7 +50,6 @@ public sealed class IosTunnelConfigurationTests
         Assert.Equal(original.Reorder, parsed.Reorder);
         Assert.Equal(original.ObfsPrefix, parsed.ObfsPrefix);
         Assert.Equal(original.Carrier, parsed.Carrier);
-        Assert.Equal(original.UpstreamStreams, parsed.UpstreamStreams);
         Assert.Equal(original.LookName, parsed.LookName);
         Assert.Equal(original.TunAddr, parsed.TunAddr);
         Assert.Equal(original.Ipv6Enabled, parsed.Ipv6Enabled);
@@ -97,55 +96,36 @@ public sealed class IosTunnelConfigurationTests
         {
             ObfsPrefix = ObfsPrefix.Off,
             Carrier = CarrierSelectionMode.Udp,
-            UpstreamStreams = false,
             LookName = "www.example.test",
         };
 
         IosTunnelConfiguration configuration = CreateConfiguration(profile, "carrier-profile");
 
         Assert.Equal((int)CarrierSelectionMode.Udp, configuration.Carrier);
-        Assert.False(configuration.UpstreamStreams);
         Assert.Equal("www.example.test", configuration.LookName);
         Assert.True(IosTunnelConfiguration.TryParse(configuration.ToJson(), out IosTunnelConfiguration? parsed, out string? error), error);
         Assert.NotNull(parsed);
         Assert.Equal(configuration.Carrier, parsed.Carrier);
-        Assert.Equal(configuration.UpstreamStreams, parsed.UpstreamStreams);
         Assert.Equal(configuration.LookName, parsed.LookName);
 
         ClientProfile restored = IosTunnelSessionMapping.CreateDisplayProfile(parsed);
         Assert.Equal(CarrierSelectionMode.Udp, restored.Carrier);
-        Assert.False(restored.UpstreamStreams);
         Assert.Equal("www.example.test", restored.LookName);
     }
 
     [Fact]
-    public void CreateConfiguration_UpstreamStreamsFailsValidationForRawIpTransport()
-    {
-        ClientProfile profile = CreateProfile() with { UpstreamStreams = true };
-
-        IosTunnelConfiguration configuration = CreateConfiguration(profile);
-
-        Assert.False(configuration.Validate(out string? error));
-        Assert.Contains("upstream proxy streams", error);
-        Assert.False(IosTunnelConfiguration.TryParse(configuration.ToJson(), out _, out _));
-    }
-
-    [Fact]
-    public void TryParse_LegacyConfigurationDefaultsToAutoCarrierWithoutStreamsOrLook()
+    public void TryParse_MissingOptionalFieldsDefaultsToAutoCarrierWithoutLook()
     {
         JsonObject value = CreateJsonObject();
         value.Remove("carrier");
-        value.Remove("upstreamStreams");
         value.Remove("lookName");
 
         Assert.True(IosTunnelConfiguration.TryParse(Serialize(value), out IosTunnelConfiguration? parsed, out string? error), error);
         Assert.NotNull(parsed);
         Assert.Equal((int)CarrierSelectionMode.Auto, parsed.Carrier);
-        Assert.False(parsed.UpstreamStreams);
         Assert.Null(parsed.LookName);
         ClientProfile restored = IosTunnelSessionMapping.CreateDisplayProfile(parsed);
         Assert.Equal(CarrierSelectionMode.Auto, restored.Carrier);
-        Assert.False(restored.UpstreamStreams);
         Assert.Null(restored.LookName);
     }
 
@@ -157,7 +137,6 @@ public sealed class IosTunnelConfigurationTests
             ("carrier out of range", json => json["carrier"] = 3),
             ("carrier wrong type", json => json["carrier"] = "2"),
             ("carrier fake-tcp unsupported", json => json["carrier"] = 1),
-            ("streams wrong type", json => json["upstreamStreams"] = "true"),
             ("look wrong type", json => { json["obfsPrefix"] = 0; json["lookName"] = 5; }),
             ("look empty", json => { json["obfsPrefix"] = 0; json["lookName"] = ""; }),
             ("look ip literal", json => { json["obfsPrefix"] = 0; json["lookName"] = "127.0.0.1"; }),

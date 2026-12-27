@@ -17,7 +17,6 @@ public sealed class SharePresetTests
         Assert.Equal(0, share.FecRepairs);
         Assert.False(share.Harq);
         Assert.False(share.Reorder);
-        Assert.False(share.UpstreamStreams);
         Assert.Null(share.LookName);
         Assert.Equal(ShareProfile.DefaultPasswordEnvironmentVariable, share.PasswordEnvironmentVariable);
 

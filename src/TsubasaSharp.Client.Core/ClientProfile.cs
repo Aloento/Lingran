@@ -83,12 +83,6 @@ public sealed record ClientProfile
     public CarrierSelectionMode Carrier { get; init; } = CarrierSelectionMode.Auto;
 
     /// <summary>
-    /// Use the upstream Tsubasa reliable stream protocol (capability <c>0x08</c>) for relay stream
-    /// sessions instead of TsubasaSharp TSMS/1 (private capability <see cref="TsubasaSharp.Crypto.ProtocolV2.CapTsm"/>). Omitted JSON values default to false.
-    /// </summary>
-    public bool UpstreamStreams { get; init; }
-
-    /// <summary>
     /// When present, the client uses the QUIC look handshake over UDP and names the site the relay
     /// fronts (the SNI of the synthetic ClientHello). Omitted or null keeps the v2 handshake.
     /// A profile with a look name may not also set an obfuscation prefix or the fake-TCP carrier.

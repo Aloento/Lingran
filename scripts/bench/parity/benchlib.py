@@ -305,7 +305,6 @@ def our_tun_client_profile(setting: str) -> str:
             "reorder": knobs["reorder"],
             "obfsPrefix": "off",
             "carrier": "udp",
-            "upstreamStreams": False,
         },
     })
 

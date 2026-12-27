@@ -158,51 +158,6 @@ public sealed class ShareUiTests : IDisposable
     }
 
     [Fact]
-    public async Task ImportText_LegacyUpstreamStreamsFlag_IsDroppedBeforeSaving()
-    {
-        using var f = new ImportFixture();
-        string uri = ShareUriCodec.Encode(new ShareProfile
-        {
-            Name = "legacy-shared-node",
-            ServerHost = "share.example.com",
-            ServerPort = 443,
-            FecGeneration = 16,
-            FecRepairs = 8,
-            Harq = false,
-            Reorder = false,
-            ObfsPrefix = ObfsPrefix.Tls,
-            UpstreamStreams = true,
-            PasswordEnvironmentVariable = "TSUBASA_PASSWORD",
-            Password = FixtureValue,
-        });
-
-        f.Vm.Open();
-        f.Vm.ShareTextInput = uri;
-        await f.Vm.ImportTextAsync();
-
-        Assert.False(f.Vm.HasError);
-        Assert.True(f.Vm.HasSuccess);
-        ClientProfile saved = await f.Catalog.ReadAsync("legacy-shared-node");
-        Assert.False(saved.UpstreamStreams);
-        Assert.False(f.Vm.HasPendingOverwrite);
-        string json = await File.ReadAllTextAsync(f.ProfilePath("legacy-shared-node"));
-        Assert.DoesNotContain(FixtureValue, json);
-        Assert.Equal(FixtureValue, f.Passwords.Get("legacy-shared-node"));
-    }
-
-    [Fact]
-    public void ShareProfileMapping_RetiredUpstreamStreamsFlag_IsNeverExported()
-    {
-        ClientProfile legacy = TestData.Profile(name: "legacy-export", obfs: ObfsPrefix.Tls) with { UpstreamStreams = true };
-        ShareProfile share = ShareProfileMapping.FromClientProfile(legacy, FixtureValue);
-        Assert.False(share.UpstreamStreams);
-        Assert.Equal(legacy.FecGeneration, share.FecGeneration);
-        Assert.Equal(legacy.FecRepairs, share.FecRepairs);
-        Assert.Equal(legacy.Carrier, share.Carrier);
-        Assert.Equal(FixtureValue, share.Password);
-    }
-
-    [Fact]
     public async Task ImportText_EmptyOrTooLong_IsReportedLocally_AndKeepsThePanelOpen()
     {
         using var f = new ImportFixture();

@@ -440,7 +440,7 @@ def check_sources(checker: Checker) -> None:
                   "AppGroupTunnelStatusKey", "ConfigurationSchemaVersion = 2"):
         checker.check(token in constants, "IosTunnelConstants is missing " + token)
     configuration = checker.text(CONFIGURATION)
-    for token in ("tunAddr", "ipv6Enabled", "mtu", "TunnelInterfacePlanner.Create", "Carrier == 1", "UpstreamStreams"):
+    for token in ("tunAddr", "ipv6Enabled", "mtu", "TunnelInterfacePlanner.Create", "Carrier == 1"):
         checker.check(token in configuration, "IosTunnelConfiguration is missing " + token)
     checker.check("DnsServers" not in configuration,
                   "iOS tunnel configuration must not carry the retired proxy DNS pipeline")

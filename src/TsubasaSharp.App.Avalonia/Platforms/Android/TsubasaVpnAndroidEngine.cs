@@ -60,8 +60,8 @@ public sealed class TsubasaVpnAndroidEngineFactory : ITsubasaVpnEngineFactory
             throw new TsubasaVpnConfigurationException("The active client profile is invalid (" + ex.Field + ").");
         }
 
-        // Auto and Udp both map to the neutral UDP transport. FakeTcp and UpstreamStreams are rejected
-        // by ValidateProfile before a profile-tuned runtime factory can be requested.
+        // Auto and Udp both map to the neutral UDP transport. FakeTcp is rejected by ValidateProfile
+        // before a profile-tuned runtime factory can be requested.
         IRawIpTunnelClientFactory tunnelFactory = TsubasaVpnAndroidHost.ResolveTunnelClientFactory(context, profile)
             ?? throw new TsubasaVpnEngineUnavailableException(
                 "The native raw-IP tunnel runtime is not registered on Android. Install a client runtime factory before starting the VPN.");

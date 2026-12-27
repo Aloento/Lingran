@@ -505,11 +505,6 @@ internal sealed class IosSessionService : IClientSessionService, IAsyncDisposabl
             if (!IsCurrent(operation))
                 return;
 
-            if (profile.UpstreamStreams)
-            {
-                FailStart(operation, profile, IosTunnelFailure.UnsupportedUpstreamStreams);
-                return;
-            }
             if (profile.Carrier == CarrierSelectionMode.FakeTcp)
             {
                 FailStart(operation, profile, IosTunnelFailure.UnsupportedCarrier);

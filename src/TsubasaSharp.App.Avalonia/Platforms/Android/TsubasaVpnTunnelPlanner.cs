@@ -58,8 +58,6 @@ internal static class TsubasaVpnTunnelPlanner
         profile.Validate();
         if (profile.Carrier == CarrierSelectionMode.FakeTcp)
             throw new TsubasaVpnConfigurationException("The Android raw-IP tunnel does not support the fake-TCP carrier. Select Auto or UDP in the profile.");
-        if (profile.UpstreamStreams)
-            throw new TsubasaVpnConfigurationException("The Android raw-IP tunnel does not support upstream proxy streams. Disable upstream streams in the profile and try again.");
     }
 
     /// <summary>Returns false for locally blocked IPv6 and anything that is not an IPv4 or IPv6 packet.</summary>

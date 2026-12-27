@@ -7,9 +7,9 @@ namespace TsubasaSharp.Share;
 
 /// <summary>
 /// Encoder/decoder for the versioned Tsubasa-Sharp share URI:
-/// <c>tsubasa-sharp://v1/share?host=...&amp;port=...&amp;name=...&amp;fecGeneration=...&amp;fecRepairs=...&amp;harq=...&amp;reorder=...&amp;obfsPrefix=...&amp;carrier=...&amp;upstreamStreams=...&amp;lookName=...&amp;env=...&amp;secret=...</c>.
+/// <c>tsubasa-sharp://v1/share?host=...&amp;port=...&amp;name=...&amp;fecGeneration=...&amp;fecRepairs=...&amp;harq=...&amp;reorder=...&amp;obfsPrefix=...&amp;carrier=...&amp;lookName=...&amp;env=...&amp;secret=...</c>.
 /// Values use strict UTF-8 percent-encoding with only RFC 3986 unreserved characters left literal ('+' is
-/// never treated as a space). All fields except the optional <c>env</c>, <c>carrier</c>, <c>upstreamStreams</c> and <c>lookName</c> are required; duplicate and unknown
+/// never treated as a space). All fields except the optional <c>env</c>, <c>carrier</c> and <c>lookName</c> are required; duplicate and unknown
 /// parameters, fragments, other paths or versions, and any control/format characters are rejected.
 /// The URI embeds the password; see <see cref="SecretWarning"/> and <see cref="EncodeDocument"/>.
 /// </summary>
@@ -43,7 +43,7 @@ public static class ShareUriCodec
 
     private static readonly string[] KnownParameters =
     [
-        "host", "port", "name", "fecGeneration", "fecRepairs", "harq", "reorder", "obfsPrefix", "carrier", "upstreamStreams", "lookName", "env", "secret",
+        "host", "port", "name", "fecGeneration", "fecRepairs", "harq", "reorder", "obfsPrefix", "carrier", "lookName", "env", "secret",
     ];
 
     /// <summary>
@@ -226,12 +226,6 @@ public static class ShareUriCodec
             throw new ShareUriException(ShareUriError.InvalidCarrier, "carrier");
         }
 
-        bool upstreamStreams = false;
-        if (values.TryGetValue("upstreamStreams", out string? upstreamStreamsText) && !TryParseBool(upstreamStreamsText, out upstreamStreams))
-        {
-            throw new ShareUriException(ShareUriError.InvalidUpstreamStreams, "upstreamStreams");
-        }
-
         string? lookName = null;
         if (values.TryGetValue("lookName", out string? lookNameText))
         {
@@ -282,7 +276,6 @@ public static class ShareUriCodec
             Reorder = reorder,
             ObfsPrefix = obfsPrefix,
             Carrier = carrier,
-            UpstreamStreams = upstreamStreams,
             LookName = lookName,
             PasswordEnvironmentVariable = environmentVariable,
             Password = password,
@@ -320,8 +313,6 @@ public static class ShareUriCodec
         builder.Append("&obfsPrefix=").Append(ShareRules.ToText(profile.ObfsPrefix));
         if (profile.Carrier != CarrierSelectionMode.Auto)
             builder.Append("&carrier=").Append(ShareRules.CarrierToText(profile.Carrier));
-        if (profile.UpstreamStreams)
-            builder.Append("&upstreamStreams=true");
         if (profile.LookName is not null)
             builder.Append("&lookName=").Append(PercentEncode(profile.LookName));
         builder.Append("&env=").Append(PercentEncode(profile.PasswordEnvironmentVariable));

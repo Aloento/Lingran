@@ -81,14 +81,12 @@ public sealed class TsubasaVpnLayer3AdapterTests
     }
 
     [Fact]
-    public void Profile_RejectsUnsupportedCarriersAndUpstreamStreams()
+    public void Profile_RejectsFakeTcpCarrier()
     {
         TsubasaVpnTunnelPlanner.ValidateProfile(ClientProfile.Basic with { Carrier = CarrierSelectionMode.Udp });
         TsubasaVpnTunnelPlanner.ValidateProfile(ClientProfile.Basic with { Carrier = CarrierSelectionMode.Auto });
         Assert.Throws<TsubasaVpnConfigurationException>(() => TsubasaVpnTunnelPlanner.ValidateProfile(
             ClientProfile.Basic with { Carrier = CarrierSelectionMode.FakeTcp }));
-        Assert.Throws<TsubasaVpnConfigurationException>(() => TsubasaVpnTunnelPlanner.ValidateProfile(
-            ClientProfile.Basic with { UpstreamStreams = true }));
     }
 
     [Fact]

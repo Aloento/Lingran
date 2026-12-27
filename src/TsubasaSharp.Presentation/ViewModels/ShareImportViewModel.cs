@@ -311,9 +311,6 @@ public sealed class ShareImportViewModel : ObservableObject, IDisposable
         {
             id = ProfilesViewModel.Slugify(share.Name);
             profile = share.ToClientProfile();
-            // The upstream-stream switch was retired from the client contract. Older share links may still
-            // carry it; drop it on import so the imported catalog entry matches profiles saved by the editor.
-            profile = profile with { UpstreamStreams = false };
             profile.Validate();
         }
         catch (Exception)

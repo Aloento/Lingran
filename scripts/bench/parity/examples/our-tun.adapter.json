@@ -65,7 +65,7 @@
     },
     {
       "path": "our-tun-base.json",
-      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-base\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 0,\n    \"harq\": false,\n    \"reorder\": false,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\",\n    \"upstreamStreams\": false\n  }\n}\n"
+      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-base\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 0,\n    \"harq\": false,\n    \"reorder\": false,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\"\n  }\n}\n"
     },
     {
       "path": "our-server-adaptive.json",
@@ -73,7 +73,7 @@
     },
     {
       "path": "our-tun-adaptive.json",
-      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-adaptive\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 1,\n    \"harq\": true,\n    \"reorder\": true,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\",\n    \"upstreamStreams\": false\n  }\n}\n"
+      "content": "{\n  \"schema\": \"tsubasa-sharp.client-profile\",\n  \"version\": 1,\n  \"profile\": {\n    \"name\": \"parity-our-tun-adaptive\",\n    \"serverHost\": \"{server_ip}\",\n    \"serverPort\": {wire_port},\n    \"passwordEnvironmentVariable\": \"TSUBASA_PARITY_PASSWORD\",\n    \"fecGeneration\": 16,\n    \"fecRepairs\": 1,\n    \"harq\": true,\n    \"reorder\": true,\n    \"obfsPrefix\": \"off\",\n    \"carrier\": \"udp\"\n  }\n}\n"
     }
   ],
   "requires_root": true,

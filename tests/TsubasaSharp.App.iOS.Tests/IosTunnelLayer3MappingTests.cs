@@ -84,8 +84,6 @@ public sealed class IosTunnelLayer3MappingTests
         Assert.False(v4Only.Ipv6Enabled);
         Assert.True(v4Only.Ipv6BlockedLocally);
 
-        IosTunnelConfiguration noStreams = configuration with { UpstreamStreams = true };
-        Assert.False(noStreams.Validate(out _));
         IosTunnelConfiguration fakeTcp = configuration with { Carrier = 1 };
         Assert.False(fakeTcp.Validate(out _));
     }

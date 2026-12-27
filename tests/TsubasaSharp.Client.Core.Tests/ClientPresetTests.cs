@@ -22,7 +22,6 @@ public sealed class ClientPresetTests : IDisposable
         Assert.False(profile.Harq);
         Assert.False(profile.Reorder);
         Assert.Null(profile.LookName);
-        Assert.False(profile.UpstreamStreams);
         Assert.Equal(ClientPreset.Recommended, ClientPresets.DefaultPreset);
         Assert.Equal("recommended", ClientPresets.ToId(ClientPreset.Recommended));
 

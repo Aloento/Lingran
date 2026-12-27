@@ -31,9 +31,6 @@ internal sealed record IosTunnelConfiguration
     /// <summary>Numeric client <c>CarrierSelectionMode</c> value: 0 = udp, 1 = fake-tcp (unsupported on iOS), 2 = auto.</summary>
     internal int Carrier { get; init; } = 2;
 
-    /// <summary>Upstream proxy streams are a proxy-only option and unsupported by the raw-IP tunnel.</summary>
-    internal bool UpstreamStreams { get; init; }
-
     /// <summary>Optional QUIC look site name. Absent values default to no QUIC look handshake.</summary>
     internal string? LookName { get; init; }
 
@@ -63,7 +60,6 @@ internal sealed record IosTunnelConfiguration
             writer.WriteBoolean("reorder", Reorder);
             writer.WriteNumber("obfsPrefix", ObfsPrefix);
             writer.WriteNumber("carrier", Carrier);
-            writer.WriteBoolean("upstreamStreams", UpstreamStreams);
             writer.WriteString("lookName", LookName);
             writer.WriteString("tunAddr", TunAddr);
             writer.WriteBoolean("ipv6Enabled", Ipv6Enabled);
@@ -125,13 +121,6 @@ internal sealed record IosTunnelConfiguration
                 return false;
             }
 
-            bool upstreamStreams = false;
-            if (root.TryGetProperty("upstreamStreams", out _) && !TryGetBoolean(root, "upstreamStreams", out upstreamStreams))
-            {
-                error = "The tunnel configuration has an invalid upstream streams setting.";
-                return false;
-            }
-
             string? lookName = null;
             if (root.TryGetProperty("lookName", out JsonElement lookNameElement) && lookNameElement.ValueKind != JsonValueKind.Null)
             {
@@ -157,7 +146,6 @@ internal sealed record IosTunnelConfiguration
                 Reorder = reorder,
                 ObfsPrefix = obfsPrefix,
                 Carrier = carrier,
-                UpstreamStreams = upstreamStreams,
                 LookName = lookName,
                 TunAddr = tunAddr,
                 Ipv6Enabled = ipv6Enabled,
@@ -244,12 +232,6 @@ internal sealed record IosTunnelConfiguration
         if (Carrier == 1)
         {
             error = "The iOS raw-IP tunnel does not support the fake-TCP carrier; use udp or auto.";
-            return false;
-        }
-
-        if (UpstreamStreams)
-        {
-            error = "The iOS raw-IP tunnel does not support upstream proxy streams; disable the option.";
             return false;
         }
 

@@ -927,9 +927,6 @@ public sealed class ProfilesViewModel : ObservableObject, IActiveProfileSource, 
             Reorder = _editorReorder,
             ObfsPrefix = _selectedObfs?.Value ?? ObfsPrefix.Off,
             Carrier = _selectedCarrier?.Value ?? CarrierSelectionMode.Auto,
-            // The retired upstream-stream switch is not a supported client contract anymore: the latest
-            // transport stream layer is always used and the CLI ignores this legacy profile field.
-            UpstreamStreams = false,
             LookName = hasLookName ? lookName : null,
         };
 

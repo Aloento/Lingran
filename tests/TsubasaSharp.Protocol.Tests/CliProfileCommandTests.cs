@@ -614,7 +614,6 @@ public sealed class CliProfileCommandTests
         Assert.False(profile.GetProperty("reorder").GetBoolean());
         Assert.Equal("tls", profile.GetProperty("obfsPrefix").GetString());
         Assert.Equal("auto", profile.GetProperty("carrier").GetString());
-        Assert.False(profile.GetProperty("upstreamStreams").GetBoolean());
         Assert.Equal(JsonValueKind.Null, profile.GetProperty("lookName").ValueKind);
         Assert.True(profile.GetProperty("active").GetBoolean());
         Assert.DoesNotContain("\"password\":", created.Stdout, StringComparison.Ordinal);

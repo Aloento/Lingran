@@ -169,7 +169,6 @@ public sealed partial class CliServerProductTests
         Assert.True(share.Reorder);
         Assert.Equal(CarrierSelectionMode.Udp, share.Carrier);
         Assert.Equal(ObfsPrefix.Off, share.ObfsPrefix);
-        Assert.False(share.UpstreamStreams);
         Assert.Null(share.LookName);
     }
 

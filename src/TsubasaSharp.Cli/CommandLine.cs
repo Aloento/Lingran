@@ -90,7 +90,6 @@ internal static class CommandLine
         writer.WriteLine("--protocol mixed|http|socks5 selects the accepted protocol on either command, relaying through that session.");
         writer.WriteLine("Target host names are resolved by the relay, never by the local proxy client. socks5 and http read carrier and lookName from a profile;");
         writer.WriteLine("tun reads server, password environment reference and FEC/HARQ/reorder settings from a profile and ignores carrier, obfs and look fields.");
-        writer.WriteLine("The legacy profile upstreamStreams field has no effect: relay streams are always latest upstream streams.");
         writer.WriteLine("");
         writer.WriteLine("Options:");
         writer.WriteLine("  --listen HOST:PORT     Local UDP address to bind (both commands).");
@@ -98,7 +97,6 @@ internal static class CommandLine
         writer.WriteLine("  --upstream HOST:PORT   Target UDP address for decrypted datagrams (server only).");
         writer.WriteLine("  --password PW          Password; if omitted, TSUBASA_PASSWORD is used.");
         writer.WriteLine("  --profile PATH         (socks5 and http) Load a version-1 client profile; supplies server, obfs prefix, password environment variable, carrier and lookName.");
-        writer.WriteLine("                         The legacy upstreamStreams field is ignored by the latest-only relay transport.");
         writer.WriteLine("  --protocol MODE        socks5 and http: mixed (default for socks5), http (default for http) or socks5. Selects the protocol accepted on --listen.");
         writer.WriteLine("  --control              (socks5 and http) Emit newline-delimited JSON ready/stats/health/stopped events on stdout; logs stay on stderr.");
         writer.WriteLine("  --system-proxy         (socks5 mixed and http) Apply this machine's manual system proxy to the bound listener once the listener and relay session are up; restore the original settings when the session exits.");

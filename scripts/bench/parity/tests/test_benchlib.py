@@ -103,7 +103,7 @@ class AdapterTests(unittest.TestCase):
             profile = profile_doc["profile"]
             self.assertEqual((profile["serverHost"], profile["serverPort"]), ("10.250.2.2", 41000))
             self.assertEqual(profile["passwordEnvironmentVariable"], "TSUBASA_PARITY_PASSWORD")
-            self.assertEqual((profile["obfsPrefix"], profile["carrier"], profile["upstreamStreams"]), ("off", "udp", False))
+            self.assertEqual((profile["obfsPrefix"], profile["carrier"]), ("off", "udp"))
             if setting == "base":
                 expected = (16, 0, False, False)
             else:

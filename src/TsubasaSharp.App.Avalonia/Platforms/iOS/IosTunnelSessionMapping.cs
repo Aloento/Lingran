@@ -29,7 +29,6 @@ internal enum IosTunnelFailure
     VpnConfigurationReadWriteFailed = 9,
     TunnelStopUnconfirmed = 10,
     UnsupportedCarrier = 11,
-    UnsupportedUpstreamStreams = 12,
 }
 
 /// <summary>
@@ -129,7 +128,6 @@ internal static class IosTunnelSessionMapping
         IosTunnelFailure.VpnConfigurationReadWriteFailed => "iOS could not save the VPN configuration. Check the Network Extension entitlement and try again.",
         IosTunnelFailure.TunnelStopUnconfirmed => "iOS did not confirm that the tunnel stopped. The VPN may still be active. Try stopping again.",
         IosTunnelFailure.UnsupportedCarrier => "The iOS raw-IP tunnel does not support the fake-TCP carrier. Use UDP or Auto.",
-        IosTunnelFailure.UnsupportedUpstreamStreams => "The iOS raw-IP tunnel does not support upstream proxy streams. Disable the option and try again.",
         _ => "iOS could not start the tunnel. Check the VPN configuration and try again.",
     };
 
@@ -170,7 +168,6 @@ internal static class IosTunnelSessionMapping
             Reorder = profile.Reorder,
             ObfsPrefix = (int)profile.ObfsPrefix,
             Carrier = (int)profile.Carrier,
-            UpstreamStreams = profile.UpstreamStreams,
             LookName = profile.LookName,
             TunAddr = IosTunnelConstants.DefaultTunAddr,
             Ipv6Enabled = true,
@@ -194,7 +191,6 @@ internal static class IosTunnelSessionMapping
             Reorder = configuration.Reorder,
             ObfsPrefix = (ObfsPrefix)configuration.ObfsPrefix,
             Carrier = (CarrierSelectionMode)configuration.Carrier,
-            UpstreamStreams = configuration.UpstreamStreams,
             LookName = configuration.LookName,
         };
     }
