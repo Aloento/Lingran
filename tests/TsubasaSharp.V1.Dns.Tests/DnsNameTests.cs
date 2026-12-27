@@ -5,28 +5,28 @@ public sealed class DnsNameTests
     [Fact]
     public void Parse_PreservesCase_ButEqualityHashAndSuffixAreCaseInsensitive()
     {
-        DnsName name = DnsName.Parse("WWW.Example.COM");
-        DnsName lower = DnsName.Parse("www.example.com.");
-        Assert.Equal("WWW.Example.COM", name.ToString());
-        Assert.Equal("www.example.com", name.ToCanonicalString());
-        Assert.Equal("www.example.com", lower.ToString());
+        DnsName name = DnsName.Parse("WWW.Example.TEST");
+        DnsName lower = DnsName.Parse("www.example.test.");
+        Assert.Equal("WWW.Example.TEST", name.ToString());
+        Assert.Equal("www.example.test", name.ToCanonicalString());
+        Assert.Equal("www.example.test", lower.ToString());
         Assert.Equal(name, lower);
         Assert.Equal(name.GetHashCode(), lower.GetHashCode());
-        Assert.True(name.IsSubdomainOf(DnsName.Parse("example.com")));
-        Assert.True(name.IsSubdomainOf(DnsName.Parse("COM")));
+        Assert.True(name.IsSubdomainOf(DnsName.Parse("example.test")));
+        Assert.True(name.IsSubdomainOf(DnsName.Parse("TEST")));
         Assert.True(name.IsSubdomainOf(DnsName.Root));
-        Assert.False(name.IsSubdomainOf(DnsName.Parse("ample.com")));
-        Assert.True(name.IsSubdomainOf(DnsName.Parse("www.example.com")));
-        Assert.Equal("Example.COM", name.Parent.ToString());
+        Assert.False(name.IsSubdomainOf(DnsName.Parse("ample.test")));
+        Assert.True(name.IsSubdomainOf(DnsName.Parse("www.example.test")));
+        Assert.Equal("Example.TEST", name.Parent.ToString());
     }
 
     [Fact]
     public void Labels_MustNotSplitAcrossSuffixBoundaries()
     {
-        DnsName a = DnsName.Parse("notexample.com");
-        Assert.False(a.IsSubdomainOf(DnsName.Parse("example.com")));
-        Assert.Equal(DnsName.Parse("COM"), DnsName.Parse("com"));
-        Assert.NotEqual(DnsName.Parse("a.example.com"), DnsName.Parse("b.example.com"));
+        DnsName a = DnsName.Parse("notexample.test");
+        Assert.False(a.IsSubdomainOf(DnsName.Parse("example.test")));
+        Assert.Equal(DnsName.Parse("TEST"), DnsName.Parse("test"));
+        Assert.NotEqual(DnsName.Parse("a.example.test"), DnsName.Parse("b.example.test"));
     }
 
     [Fact]
