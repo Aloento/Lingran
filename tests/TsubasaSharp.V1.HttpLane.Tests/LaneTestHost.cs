@@ -28,7 +28,8 @@ internal sealed class LaneTestHost : IAsyncDisposable
     public LaneTestHost(
         HttpLaneServer server,
         Func<HttpContext, Task>? fallback = null,
-        Action<IServiceCollection>? configureServices = null)
+        Action<IServiceCollection>? configureServices = null,
+        Action<KestrelServerOptions>? configureKestrel = null)
     {
         Server = server;
         var builder = WebApplication.CreateSlimBuilder();
@@ -37,6 +38,7 @@ internal sealed class LaneTestHost : IAsyncDisposable
         {
             options.Listen(IPAddress.Loopback, 0, listen => listen.Protocols = HttpProtocols.Http2);
             options.AddServerHeader = false;
+            configureKestrel?.Invoke(options);
         });
         builder.Services.AddOpaqueBearerToken();
         builder.Services.AddAuthorization();

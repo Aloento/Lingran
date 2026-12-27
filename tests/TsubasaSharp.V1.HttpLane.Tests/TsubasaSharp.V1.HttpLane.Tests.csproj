@@ -13,6 +13,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/TsubasaSharp.V1.HttpLane/TsubasaSharp.V1.HttpLane.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
