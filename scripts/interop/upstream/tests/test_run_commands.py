@@ -325,6 +325,91 @@ class DriverOutputParsingTests(unittest.TestCase):
         self.assertEqual(run._upstream_path_summary(text), (3, 2, "0* 0.0% 1ms | 1* 0.0% 2ms | 2 measuring"))
         self.assertIsNone(run._upstream_path_summary("session 4 up for 127.0.0.1:1"))
 
+    def test_upstream_path_evidence_wakes_once_after_throttled_short_snapshot(self):
+        class Proc:
+            def __init__(self):
+                self.value = "session 4 paths (* carries traffic): 0* measuring | 1 measuring\n"
+
+            def text(self):
+                return self.value
+
+        proc = Proc()
+        wakes = []
+
+        def wake():
+            wakes.append(1)
+            proc.value += "session 4 paths (* carries traffic): 0* 0.0% 3ms | 1 measuring | 2 measuring\n"
+
+        problems, detail = run._wait_for_upstream_path_evidence(proc, 3, timeout=1.0, wake=wake, throttle=0.0)
+        self.assertEqual(problems, [])
+        self.assertEqual(detail, "upstream_paths=3 active=1")
+        self.assertEqual(wakes, [1])
+
+    def test_upstream_path_evidence_does_not_wake_when_first_snapshot_is_complete(self):
+        class Proc:
+            def text(self):
+                return "session 4 paths (* carries traffic): 0* 0.0% 3ms | 1 measuring | 2 measuring\n"
+
+        wakes = []
+        problems, detail = run._wait_for_upstream_path_evidence(
+            Proc(), 3, timeout=0.2, wake=lambda: wakes.append(1), throttle=0.0
+        )
+        self.assertEqual(problems, [])
+        self.assertEqual(detail, "upstream_paths=3 active=1")
+        self.assertEqual(wakes, [])
+
+    def test_upstream_path_evidence_still_requires_all_paths_after_wake(self):
+        class Proc:
+            def text(self):
+                return "session 4 paths (* carries traffic): 0* measuring | 1 measuring\n"
+
+        wakes = []
+        problems, detail = run._wait_for_upstream_path_evidence(
+            Proc(), 3, timeout=0.2, wake=lambda: wakes.append(1), throttle=0.0
+        )
+        self.assertEqual(detail, "")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("total=2 active=1, want total=3", problems[0])
+        self.assertIn("0* measuring | 1 measuring", problems[0])
+        self.assertEqual(wakes, [1])
+
+    def test_upstream_path_evidence_reports_snapshot_without_active_path(self):
+        class Proc:
+            def text(self):
+                return "session 4 paths (* carries traffic): 0 measuring | 1 measuring | 2 measuring\n"
+
+        problems, _ = run._wait_for_upstream_path_evidence(
+            Proc(), 3, timeout=0.2, wake=lambda: None, throttle=0.0
+        )
+        self.assertEqual(len(problems), 1)
+        self.assertIn("total=3 active=0, want total=3", problems[0])
+
+    def test_upstream_path_evidence_without_wake_or_snapshot_keeps_failing(self):
+        class Proc:
+            def __init__(self, value):
+                self.value = value
+
+            def text(self):
+                return self.value
+
+        problems, _ = run._wait_for_upstream_path_evidence(
+            Proc("session 4 up for 127.0.0.1:1\n"), 3, timeout=0.1
+        )
+        self.assertEqual(problems, ["upstream relay log lacks 'paths (* carries traffic):' evidence"])
+        problems, _ = run._wait_for_upstream_path_evidence(
+            Proc("session 4 paths (* carries traffic): 0* measuring | 1 measuring\n"), 3, timeout=0.1
+        )
+        self.assertIn("total=2 active=1, want total=3", problems[0])
+
+        def broken_wake():
+            raise TimeoutError("echo timed out")
+
+        problems, _ = run._wait_for_upstream_path_evidence(
+            Proc("session 4 paths (* carries traffic): 0* measuring | 1 measuring\n"),
+            3, timeout=0.1, wake=broken_wake, throttle=0.0,
+        )
+        self.assertEqual(problems, ["multipath path-evidence wake exchange failed: TimeoutError: echo timed out"])
+
 
 class LoopbackHelperTests(unittest.TestCase):
     def test_free_port_is_usable(self):

@@ -845,21 +845,61 @@ def _upstream_path_summary(text: str) -> tuple[int, int, str] | None:
     return found
 
 
-def _wait_for_upstream_path_evidence(proc: Proc, want: int, timeout: float = 12.0) -> tuple[list[str], str]:
-    """Wait for upstream's throttled 'paths (* carries traffic)' line and check it."""
-    deadline = time.time() + timeout
-    best: tuple[int, int, str] | None = None
-    while True:
-        best = _upstream_path_summary(proc.text())
-        if best is not None and best[0] == want and best[1] > 0:
-            return [], f"upstream_paths={best[0]} active={best[1]}"
-        if time.time() >= deadline:
-            break
-        time.sleep(0.25)
-    if best is None:
+UPSTREAM_PATH_LOG_SECONDS = 10.0
+
+
+def _wait_for_upstream_path_evidence(
+    proc: Proc,
+    want: int,
+    timeout: float = 12.0,
+    *,
+    wake: Callable[[], None] | None = None,
+    throttle: float = UPSTREAM_PATH_LOG_SECONDS + 0.5,
+) -> tuple[list[str], str]:
+    """Wait for upstream's throttled 'paths (* carries traffic)' line and check it.
+
+    The upstream relay logs a path snapshot only when its multipath loop wakes, and at
+    most once per its 10-second path-log interval. The first wake comes from the first
+    authenticated packet on a new path, which can be processed before the last extra
+    path's datagram; the first snapshot can therefore list fewer paths (for example
+    "0* measuring | 1 measuring" for a 3-path session). Once the session is idle the
+    relay may never wake again to log its next snapshot.
+
+    When such an incomplete snapshot is present, wait past that interval and call
+    wake() once to put a little traffic on the same session. That wakes the relay so
+    its next snapshot lists every path it has really opened. Passing still requires
+    upstream itself to report exactly want open paths with traffic on at least one.
+    """
+    def poll(seconds: float, stop_on_incomplete: bool) -> tuple[tuple[int, int, str] | None, bool]:
+        deadline = time.monotonic() + seconds
+        while True:
+            snapshot = _upstream_path_summary(proc.text())
+            if snapshot is not None and snapshot[0] == want and snapshot[1] > 0:
+                return snapshot, True
+            if stop_on_incomplete and snapshot is not None and wake is not None:
+                return snapshot, False
+            if time.monotonic() >= deadline:
+                return snapshot, False
+            time.sleep(0.25)
+
+    snapshot, confirmed = poll(timeout, stop_on_incomplete=True)
+    if confirmed:
+        return [], f"upstream_paths={snapshot[0]} active={snapshot[1]}"  # type: ignore[index]
+    if snapshot is not None and wake is not None:
+        # The snapshot was emitted no later than now, so this wait is safely past the
+        # relay's throttle before the traffic pulse asks it to log another one.
+        time.sleep(throttle)
+        try:
+            wake()
+        except Exception as exc:  # noqa: BLE001
+            return [f"multipath path-evidence wake exchange failed: {type(exc).__name__}: {exc}"], ""
+        snapshot, confirmed = poll(timeout, stop_on_incomplete=False)
+        if confirmed:
+            return [], f"upstream_paths={snapshot[0]} active={snapshot[1]}"  # type: ignore[index]
+    if snapshot is None:
         return ["upstream relay log lacks 'paths (* carries traffic):' evidence"], ""
     return [
-        f"upstream relay path evidence has total={best[0]} active={best[1]}, want total={want} active>=1: {best[2]}"
+        f"upstream relay path evidence has total={snapshot[0]} active={snapshot[1]}, want total={want} active>=1: {snapshot[2]}"
     ], ""
 
 
@@ -1310,7 +1350,21 @@ def run_streams_our_client_to_upstream_server(h: "Harness", sc: Scenario) -> Non
                                 f"SOCKS5 {'UDP ASSOCIATE' if udp_mode else 'CONNECT'} exchange via our client failed: {exchange_error}"
                             )
                         if exchange_error is None and paths > 1:
-                            path_problems, path_detail = _wait_for_upstream_path_evidence(relay, paths)
+                            if udp_mode:
+                                def wake_path_evidence() -> None:
+                                    socks5_udp_echo_exchange(
+                                        "127.0.0.1", socks_port, "127.0.0.1", echo.port,
+                                        [datagram_payload(0, h.datagram_bytes)], timeout=12.0,
+                                    )
+                            else:
+                                def wake_path_evidence() -> None:
+                                    socks5_tcp_echo_exchange(
+                                        "127.0.0.1", socks_port, "127.0.0.1", echo.port,
+                                        b"multipath-path-evidence", timeout=30.0,
+                                    )
+                            path_problems, path_detail = _wait_for_upstream_path_evidence(
+                                relay, paths, wake=wake_path_evidence,
+                            )
                             problems.extend(path_problems)
                             if path_detail:
                                 detail_parts.append(path_detail)
