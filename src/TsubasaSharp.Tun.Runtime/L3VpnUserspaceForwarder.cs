@@ -211,15 +211,23 @@ public sealed class L3VpnUserspaceForwarder : IL3VpnPacketForwarder, IAsyncDispo
     public long IcmpDroppedPackets => Interlocked.Read(ref _icmpDropped);
     public long ReassemblyDroppedPackets => Interlocked.Read(ref _reassemblyDropped);
 
-    public async ValueTask ForwardAsync(ReadOnlyMemory<byte> packet, IL3VpnReturnPath returnPath, CancellationToken cancellationToken = default)
+    public ValueTask ForwardAsync(ReadOnlyMemory<byte> packet, IL3VpnReturnPath returnPath, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(returnPath);
-        if (Volatile.Read(ref _disposed) != 0) return;
+        if (Volatile.Read(ref _disposed) != 0) return ValueTask.CompletedTask;
         if (!L3VpnPacketCodec.TryParse(packet.Span, out L3VpnPacket parsed, out _))
         {
             Interlocked.Increment(ref _malformed);
-            return;
+            return ValueTask.CompletedTask;
         }
+        return ForwardParsedAsync(packet, parsed, returnPath, cancellationToken);
+    }
+
+    /// <summary>Forwards a packet whose IP header the caller already parsed and validated.</summary>
+    public async ValueTask ForwardParsedAsync(ReadOnlyMemory<byte> packet, L3VpnPacket parsed, IL3VpnReturnPath returnPath, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(returnPath);
+        if (Volatile.Read(ref _disposed) != 0) return;
         bool allowed = false;
         foreach (L3VpnCidr cidr in _allowed)
         {

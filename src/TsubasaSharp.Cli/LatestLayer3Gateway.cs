@@ -502,7 +502,7 @@ internal sealed class LatestLayer3Gateway : IAsyncDisposable
         Interlocked.Increment(ref _forwarded);
         try
         {
-            await _forwarder.ForwardAsync(forwarded, returnPath, cancellationToken).ConfigureAwait(false);
+            await _forwarder.ForwardParsedAsync(forwarded, parsed, returnPath, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
