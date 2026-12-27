@@ -17,6 +17,7 @@ internal sealed record SourceReleasePin(
     string LicenseSha256,
     string NoticeSha256,
     string ReleaseMetadataFileName,
+    long ReleaseMetadataLength,
     string ReleaseMetadataSha256)
 {
     public const string PinnedReleaseLabel = "v20261227";
@@ -26,7 +27,10 @@ internal sealed record SourceReleasePin(
     public const string PinnedManifestGeneratedAt = "2026-12-27T06:55:40.484Z";
     public const string PinnedLicenseSha256 = "f3a23f4aaa81b5dacee51088ed3fbe79d7b5d79087ccf650b17571054883b076";
     public const string PinnedNoticeSha256 = "2daccaa06fb9e34ba8f52af6bb3ac70cd02d52ef857388da80c39de50fd0a35b";
+    // Provenance of the originally captured release API response, not a build input.
+    // GitHub's release API includes mutable fields (for example download counts).
     public const string PinnedReleaseMetadataFile = "release-v20261227.json";
+    public const long PinnedReleaseMetadataLength = 147933;
     public const string PinnedReleaseMetadataSha256 = "2c5381afb7a2a04431fa3af6ceff47675f337ac3dc4cb69a3a0329a3b70f3664";
 
     public static SourceReleasePin Production { get; } = new(
@@ -57,6 +61,7 @@ internal sealed record SourceReleasePin(
         PinnedLicenseSha256,
         PinnedNoticeSha256,
         PinnedReleaseMetadataFile,
+        PinnedReleaseMetadataLength,
         PinnedReleaseMetadataSha256);
 }
 
@@ -72,6 +77,5 @@ internal sealed record V5BundleResult(
     IReadOnlyList<V5SetBuildResult> Sets,
     byte[] LicenseBytes,
     byte[] NoticeBytes,
-    byte[] ReleaseMetadataBytes,
     byte[] ManifestBytes,
     string ManifestSha256);

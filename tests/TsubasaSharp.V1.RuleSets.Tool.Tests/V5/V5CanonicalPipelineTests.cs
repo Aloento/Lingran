@@ -168,7 +168,7 @@ public sealed class V5CanonicalPipelineTests
         Assert.False(File.Exists(Path.Combine(outputDirectory, V5TestFixture.ReleaseMetadataFileName)));
         Assert.Equal(first.LicenseBytes, second.LicenseBytes);
         Assert.Equal(first.NoticeBytes, second.NoticeBytes);
-        Assert.Equal(first.ReleaseMetadataBytes, second.ReleaseMetadataBytes);
+        Assert.Equal(first.ManifestSha256, second.ManifestSha256);
         Assert.Equal(first.Sets.Select(set => set.OutputSha256), second.Sets.Select(set => set.OutputSha256));
     }
 
@@ -195,9 +195,7 @@ public sealed class V5CanonicalPipelineTests
     [InlineData("LICENSE", "license", true)]
     [InlineData("NOTICE.md", "notice", false)]
     [InlineData("NOTICE.md", "notice", true)]
-    [InlineData(V5TestFixture.ReleaseMetadataFileName, "release metadata", false)]
-    [InlineData(V5TestFixture.ReleaseMetadataFileName, "release metadata", true)]
-    public void Build_RejectsMissingOrAlteredLegalAndReleaseMetadata(string fileName, string description, bool missing)
+    public void Build_RejectsMissingOrAlteredLegalFiles(string fileName, string description, bool missing)
     {
         using var temporary = new TemporaryDirectory();
         var sourceDirectory = temporary.Combine("source");
@@ -209,6 +207,27 @@ public sealed class V5CanonicalPipelineTests
         var exception = Assert.Throws<RuleFormatException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin));
         Assert.Contains(missing ? "required source " + description + " file not found" : "source " + description + " SHA-256 mismatch", exception.Message);
         Assert.False(Directory.Exists(temporary.Combine("output")));
+    }
+
+    [Fact]
+    public void Build_DoesNotDependOnVolatileReleaseApiMetadata()
+    {
+        using var temporary = new TemporaryDirectory();
+        var sourceDirectory = temporary.Combine("source");
+        var pin = V5TestFixture.Create(sourceDirectory);
+        var baseline = V5CanonicalPipeline.Build(sourceDirectory, pin);
+        var metadataPath = Path.Combine(sourceDirectory, V5TestFixture.ReleaseMetadataFileName);
+
+        // GitHub's release API includes mutable fields such as download counts. Neither a
+        // refreshed response nor its absence may invalidate an otherwise pinned source bundle.
+        File.WriteAllText(metadataPath, "{\"synthetic\":true,\"download_count\":1}\n");
+        var refreshed = V5CanonicalPipeline.Build(sourceDirectory, pin);
+        Assert.Equal(baseline.ManifestBytes, refreshed.ManifestBytes);
+        Assert.Equal(baseline.Sets.Select(set => set.OutputSha256), refreshed.Sets.Select(set => set.OutputSha256));
+        File.Delete(metadataPath);
+        var withoutMetadata = V5CanonicalPipeline.Build(sourceDirectory, pin);
+        Assert.Equal(baseline.ManifestBytes, withoutMetadata.ManifestBytes);
+        Assert.Equal(baseline.Sets.Select(set => set.OutputSha256), withoutMetadata.Sets.Select(set => set.OutputSha256));
     }
 
     [Fact]
@@ -230,8 +249,8 @@ public sealed class V5CanonicalPipelineTests
         Assert.Contains("source license SHA-256 mismatch", wrongLicensePin.Message);
         var wrongNoticePin = Assert.Throws<RuleFormatException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin with { NoticeSha256 = new string('e', 64) }));
         Assert.Contains("source notice SHA-256 mismatch", wrongNoticePin.Message);
-        var wrongMetadataPin = Assert.Throws<RuleFormatException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin with { ReleaseMetadataSha256 = new string('d', 64) }));
-        Assert.Contains("source release metadata SHA-256 mismatch", wrongMetadataPin.Message);
+        Assert.Throws<ArgumentException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin with { ReleaseMetadataSha256 = "not-a-sha256" }));
+        Assert.Throws<ArgumentException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin with { ReleaseMetadataLength = 0 }));
         Assert.Throws<ArgumentException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin with { ReleaseUrl = "http://example.invalid/release" }));
         Assert.Throws<ArgumentException>(() => V5CanonicalPipeline.Build(sourceDirectory, pin with { ReleaseMetadataFileName = "../outside.json" }));
     }

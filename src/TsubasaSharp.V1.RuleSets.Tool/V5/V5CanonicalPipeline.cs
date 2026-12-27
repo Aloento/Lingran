@@ -46,11 +46,6 @@ internal static class V5CanonicalPipeline
 
         var licenseBytes = ReadRequiredLegalFile(bundle.SourceDirectory, "LICENSE", pin.LicenseSha256, "license");
         var noticeBytes = ReadRequiredLegalFile(bundle.SourceDirectory, "NOTICE.md", pin.NoticeSha256, "notice");
-        var releaseMetadataBytes = ReadRequiredLegalFile(
-            bundle.SourceDirectory,
-            pin.ReleaseMetadataFileName,
-            pin.ReleaseMetadataSha256,
-            "release metadata");
 
         var sets = new List<V5SetBuildResult>(bundle.Sets.Count);
         foreach (var set in bundle.Sets)
@@ -66,7 +61,6 @@ internal static class V5CanonicalPipeline
             sets,
             licenseBytes,
             noticeBytes,
-            releaseMetadataBytes,
             [],
             string.Empty);
         var manifestBytes = V5ManifestJson.Write(provisional);
@@ -107,6 +101,7 @@ internal static class V5CanonicalPipeline
 
         if (string.IsNullOrWhiteSpace(pin.ReleaseUrl) || !Uri.TryCreate(pin.ReleaseUrl, UriKind.Absolute, out var releaseUri) ||
             releaseUri.Scheme != Uri.UriSchemeHttps || pin.SetIds.Length == 0 || pin.TotalRules <= 0 ||
+            pin.ReleaseMetadataLength <= 0 ||
             string.IsNullOrWhiteSpace(pin.ReleaseMetadataFileName) || pin.ReleaseMetadataFileName.Contains('/') ||
             pin.ReleaseMetadataFileName.Contains('\\'))
         {

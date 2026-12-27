@@ -33,6 +33,7 @@ internal static class V5TestFixture
             TestBundleFixture.Sha256Hex(license),
             TestBundleFixture.Sha256Hex(notice),
             ReleaseMetadataFileName,
+            metadata.LongLength,
             TestBundleFixture.Sha256Hex(metadata));
     }
 }

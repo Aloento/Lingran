@@ -40,7 +40,7 @@ internal static class V5ManifestJson
             writer.WriteString("generatedAt", bundle.Pin.ManifestGeneratedAt);
             WriteBinding(writer, "license", "LICENSE", bundle.Pin.LicenseSha256, bundle.LicenseBytes.LongLength);
             WriteBinding(writer, "notice", "NOTICE.md", bundle.Pin.NoticeSha256, bundle.NoticeBytes.LongLength);
-            WriteBinding(writer, "releaseMetadata", bundle.Pin.ReleaseMetadataFileName, bundle.Pin.ReleaseMetadataSha256, bundle.ReleaseMetadataBytes.LongLength);
+            WriteBinding(writer, "releaseMetadata", bundle.Pin.ReleaseMetadataFileName, bundle.Pin.ReleaseMetadataSha256, bundle.Pin.ReleaseMetadataLength);
             writer.WriteEndObject();
 
             writer.WriteStartObject("attribution");
