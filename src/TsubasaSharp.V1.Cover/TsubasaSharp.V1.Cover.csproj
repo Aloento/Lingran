@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.Cover</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.Cover</AssemblyName>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.Cover.Tests" />
+  </ItemGroup>
+</Project>
