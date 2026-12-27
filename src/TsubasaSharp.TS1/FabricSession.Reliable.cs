@@ -155,11 +155,32 @@ public sealed partial class FabricSession
 
     private void GenerateBlockRepairs(Flow flow, ulong blockStart, int k)
     {
-        int repairCount = _options.ProactiveRepairSymbolsPerBlock;
-        if (repairCount <= 0 || k <= 0 || !flow._hasPeerRx)
+        if (_options.ProactiveRepairSymbolsPerBlock <= 0 || k <= 0 || !flow._hasPeerRx)
         {
             return;
         }
+
+        // Proactive repairs are optional redundancy, not reliable source data. Bound how
+        // much optional work can sit behind a stalled carrier so a large configured
+        // redundancy factor cannot turn into an unbounded per-flow queue.
+        const int maxQueuedProactiveRepairs = 8;
+        int queuedRepairs = 0;
+        foreach (Ts1Record queued in flow._dataQueue)
+        {
+            if (queued is RepairReliableRecord)
+            {
+                queuedRepairs++;
+            }
+        }
+
+        int availableRepairSlots = maxQueuedProactiveRepairs - queuedRepairs;
+        if (availableRepairSlots <= 0)
+        {
+            Count("repairs_deferred");
+            return;
+        }
+
+        int repairCount = Math.Min(_options.ProactiveRepairSymbolsPerBlock, availableRepairSlots);
 
         if (!flow._repairGeneratedBlocks.Add(blockStart))
         {
