@@ -172,6 +172,12 @@ public sealed class MockAcmeServer : HttpMessageHandler
 
     public X509Certificate2Collection CreateTrustRoots() => [_rootCertificate];
 
+    // Optional external artifact sources used by end-to-end tests of challenge registries and DNS providers.
+    // When set, the mock CA validates against the delegate instead of FakeChallengeStores.
+    public Func<string, string?>? ExternalHttp01Response { get; set; }
+    public Func<string, string, bool>? ExternalDnsTxtLookup { get; set; }
+    public Func<string, byte[]?>? ExternalTlsAlpnCertificate { get; set; }
+
     // Knobs used by tests to drive retry/polling/failure scenarios.
     public int PendingValidationPolls { get; set; }
     public int PendingRetryAfterSeconds { get; set; } = 1;
@@ -182,6 +188,9 @@ public sealed class MockAcmeServer : HttpMessageHandler
     public int RateLimitRetryAfterSeconds { get; set; } = 7;
     public int ServiceUnavailableNewOrderResponses { get; set; }
     public int FinalizeFailuresRemaining { get; set; }
+
+    /// <summary>Clock used for issued certificates, authorization expiry and timestamps; defaults to the system clock.</summary>
+    public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
 
     // Counters for assertions.
     public int RequestsTotal { get; private set; }
@@ -549,7 +558,7 @@ public sealed class MockAcmeServer : HttpMessageHandler
             try
             {
                 CertificateRequest request = CertificateRequest.LoadSigningRequest(csrDer, HashAlgorithmName.SHA256, CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
-                DateTimeOffset now = DateTimeOffset.UtcNow;
+                DateTimeOffset now = TimeProvider.GetUtcNow();
                 X509SignatureGenerator generator = X509SignatureGenerator.CreateForECDsa(_intermediateKey);
                 leaf = request.Create(_intermediateCertificate.SubjectName, generator, now.AddMinutes(-5), now.AddDays(90), NewSerial());
             }
@@ -648,7 +657,7 @@ public sealed class MockAcmeServer : HttpMessageHandler
             Thumbprint = thumbprint,
             PublicKey = verifyKey,
             Contacts = contacts,
-            CreatedAt = DateTimeOffset.UtcNow,
+            CreatedAt = TimeProvider.GetUtcNow(),
         };
         _accountsByUrl[account.Url] = account;
         _accountUrlByThumbprint[thumbprint] = account.Url;
@@ -711,7 +720,7 @@ public sealed class MockAcmeServer : HttpMessageHandler
             Id = ++_nextOrderId,
             AccountId = account.Id,
             Identifiers = requested,
-            Expires = DateTimeOffset.UtcNow.AddDays(7),
+            Expires = TimeProvider.GetUtcNow().AddDays(7),
         };
 
         foreach (AcmeIdentifier identifier in requested)
@@ -773,7 +782,7 @@ public sealed class MockAcmeServer : HttpMessageHandler
         if (ValidateArtifact(authz, challenge, keyAuthorization))
         {
             challenge.Status = "valid";
-            challenge.ValidatedAt = DateTimeOffset.UtcNow;
+            challenge.ValidatedAt = TimeProvider.GetUtcNow();
             authz.Status = "valid";
             authz.Error = null;
             if (order.AuthorizationIds.All(id => _authorizations[id].Status == "valid") && order.Status == "pending")
@@ -809,11 +818,23 @@ public sealed class MockAcmeServer : HttpMessageHandler
         switch (challenge.Type)
         {
             case AcmeChallengeType.Http01:
+                if (ExternalHttp01Response is not null)
+                {
+                    return string.Equals(ExternalHttp01Response(challenge.Token), keyAuthorization, StringComparison.Ordinal);
+                }
+
                 return string.Equals(_stores.GetHttp01(challenge.Token), keyAuthorization, StringComparison.Ordinal);
             case AcmeChallengeType.Dns01:
+                if (ExternalDnsTxtLookup is not null)
+                {
+                    return ExternalDnsTxtLookup("_acme-challenge." + authz.Identifier, AcmeKeyAuthorization.CreateTxtValue(keyAuthorization));
+                }
+
                 return _stores.HasDnsTxt("_acme-challenge." + authz.Identifier, AcmeKeyAuthorization.CreateTxtValue(keyAuthorization));
             case AcmeChallengeType.TlsAlpn01:
-                byte[]? der = _stores.GetTlsAlpn(authz.Identifier);
+                byte[]? der = ExternalTlsAlpnCertificate is not null
+                    ? ExternalTlsAlpnCertificate(authz.Identifier)
+                    : _stores.GetTlsAlpn(authz.Identifier);
                 if (der is null)
                 {
                     return false;

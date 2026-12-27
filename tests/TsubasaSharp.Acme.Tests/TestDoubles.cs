@@ -305,6 +305,7 @@ internal sealed class AcmeHarness : IDisposable
 
         Server = new MockAcmeServer();
         Clock = new FixedTimeProvider(DateTimeOffset.UtcNow);
+        Server.TimeProvider = Clock;
         AccountKey = AcmeAccountKey.Generate();
         Http = new HttpClient(Server, disposeHandler: false);
         Waiter = new RecordingWaiter();

@@ -347,6 +347,9 @@ public static class CertificateBundleValidator
             chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
             chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
             chain.ChainPolicy.DisableCertificateDownloads = true;
+            // Validate the chain at the injected time rather than the machine clock so that renewal
+            // workflows tested with a moving clock (and hosts with an injected TimeProvider) agree.
+            chain.ChainPolicy.VerificationTime = now.UtcDateTime;
             if (trustedRoots is not null)
             {
                 chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;

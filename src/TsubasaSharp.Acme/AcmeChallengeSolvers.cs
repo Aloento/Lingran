@@ -25,6 +25,22 @@ public interface IAcmeChallengeSolver
     ValueTask<IAcmeChallengeProvisioning> ProvisionAsync(AcmeChallengeProvisioningContext context, CancellationToken cancellationToken);
 }
 
+/// <summary>A manual confirmation step that can be persisted and resumed later or in another process.</summary>
+public sealed record AcmeDeferredChallenge(ManualDnsTxtRequest Request, ManualDnsTxtCleanup Cleanup, string Description);
+
+/// <summary>
+/// A solver that can pause without keeping a call stack alive (for example manual TXT entry).
+/// Prepare describes the artifact an operator must create; NotifyCleanupAsync is called after the
+/// authorization validates, or when a pending order is discarded, to tell the operator the artifact
+/// can be removed. Neither Prepare nor NotifyCleanupAsync should block waiting for a human.
+/// </summary>
+public interface IAcmeDeferredChallengeSolver : IAcmeChallengeSolver
+{
+    AcmeDeferredChallenge Prepare(AcmeChallengeProvisioningContext context);
+
+    ValueTask NotifyCleanupAsync(AcmeDeferredChallenge challenge, CancellationToken cancellationToken = default);
+}
+
 public sealed class AcmeManualChallengeDeclinedException : Exception
 {
     public AcmeManualChallengeDeclinedException(string message)
@@ -66,7 +82,7 @@ public interface IManualDnsPrompt
 /// DNS-01 solver that pauses for the operator to add the TXT record, resumes validation after
 /// confirmation, and asks the operator to remove the record after the authorization completes.
 /// </summary>
-public sealed class ManualDns01ChallengeSolver : IAcmeChallengeSolver
+public sealed class ManualDns01ChallengeSolver : IAcmeDeferredChallengeSolver
 {
     private readonly IManualDnsPrompt _prompt;
 
@@ -78,7 +94,7 @@ public sealed class ManualDns01ChallengeSolver : IAcmeChallengeSolver
 
     public bool CanSolve(AcmeChallengeType challengeType, bool wildcard) => challengeType == AcmeChallengeType.Dns01;
 
-    public async ValueTask<IAcmeChallengeProvisioning> ProvisionAsync(AcmeChallengeProvisioningContext context, CancellationToken cancellationToken)
+    public AcmeDeferredChallenge Prepare(AcmeChallengeProvisioningContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         Dns01ChallengeRecord record = Dns01ChallengeRecord.Create(context.BaseDomain, context.KeyAuthorization);
@@ -91,13 +107,26 @@ public sealed class ManualDns01ChallengeSolver : IAcmeChallengeSolver
             record.RecordName,
             record.RecordValue,
             context.Authorization.Expires);
-        bool proceed = await _prompt.WaitForTxtRecordAsync(request, cancellationToken).ConfigureAwait(false);
+        ManualDnsTxtCleanup cleanup = new(context.BaseDomain, context.IsWildcard, record.RecordName, record.RecordValue);
+        return new AcmeDeferredChallenge(request, cleanup, $"Manual TXT {record.RecordName}");
+    }
+
+    public async ValueTask<IAcmeChallengeProvisioning> ProvisionAsync(AcmeChallengeProvisioningContext context, CancellationToken cancellationToken)
+    {
+        AcmeDeferredChallenge deferred = Prepare(context);
+        bool proceed = await _prompt.WaitForTxtRecordAsync(deferred.Request, cancellationToken).ConfigureAwait(false);
         if (!proceed)
         {
             throw new AcmeManualChallengeDeclinedException($"Manual DNS-01 challenge for {context.BaseDomain} was declined before validation.");
         }
 
-        return new Provisioning(_prompt, new ManualDnsTxtCleanup(context.BaseDomain, context.IsWildcard, record.RecordName, record.RecordValue));
+        return new Provisioning(_prompt, deferred.Cleanup);
+    }
+
+    public ValueTask NotifyCleanupAsync(AcmeDeferredChallenge challenge, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(challenge);
+        return _prompt.TxtRecordCanBeRemovedAsync(challenge.Cleanup, cancellationToken);
     }
 
     private sealed class Provisioning : IAcmeChallengeProvisioning

@@ -256,6 +256,14 @@ public sealed class AcmeCertificateManager
                     {
                         return Fail(AcmeOperationStage.Challenge, "manual_challenge_declined", ex.Message, retryable: false);
                     }
+                    catch (DnsProviderConfigurationException ex)
+                    {
+                        return Fail(AcmeOperationStage.Challenge, "challenge_provisioning_not_configured", $"{challenge.Type.ToWire()} provisioning for {baseDomain} is not configured: {ex.Message}", retryable: false);
+                    }
+                    catch (DnsProviderException ex)
+                    {
+                        return Fail(AcmeOperationStage.Challenge, "challenge_provisioning_failed", $"{challenge.Type.ToWire()} provisioning for {baseDomain} failed: {ex.Message}", retryable: ex.Retryable, retryAfter: ex.RetryAfter);
+                    }
                     catch (Exception ex) when (ex is not OutOfMemoryException)
                     {
                         return Fail(AcmeOperationStage.Challenge, "challenge_provisioning_failed", $"{challenge.Type.ToWire()} provisioning for {baseDomain} failed: {ex.Message}", retryable: true);
@@ -440,7 +448,7 @@ public sealed class AcmeCertificateManager
         }
     }
 
-    private static AcmeChallenge? SelectChallenge(AcmeAuthorization authorization, IReadOnlyList<AcmeChallengeType> allowedChallengeTypes, bool isWildcard)
+    internal static AcmeChallenge? SelectChallenge(AcmeAuthorization authorization, IReadOnlyList<AcmeChallengeType> allowedChallengeTypes, bool isWildcard)
     {
         foreach (AcmeChallengeType allowed in allowedChallengeTypes)
         {
@@ -460,7 +468,7 @@ public sealed class AcmeCertificateManager
         return null;
     }
 
-    private static AcmeProblem? FindChallengeProblem(AcmeAuthorization authorization, string? challengeUrl)
+    internal static AcmeProblem? FindChallengeProblem(AcmeAuthorization authorization, string? challengeUrl)
     {
         AcmeChallenge? challenge = challengeUrl is null
             ? authorization.Challenges.FirstOrDefault(static candidate => candidate.Error is not null)
