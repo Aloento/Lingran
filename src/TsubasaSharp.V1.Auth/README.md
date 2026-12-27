@@ -55,13 +55,55 @@ string secret = issued.RevealSecret(); // deliver to the client once; never pers
 `BearerTokenService`, and the `Bearer` authentication scheme as the default scheme. Existing registrations for
 the store, `TimeProvider`, `BearerTokenService` or `BearerTokenServiceOptions` are preserved. Register a custom
 `BearerTokenServiceOptions` singleton before calling it to change lifetime defaults; register a custom
-`IBearerTokenStore` before it for durable persistence. If the host already configures authentication, register
-the service and store itself and call `AddOpaqueBearerToken()` on its `AuthenticationBuilder`; that overload
-does not change the default scheme.
+`IBearerTokenStore` (such as `JsonFileBearerTokenStore`, below) before it for durable persistence. If the host
+already configures authentication, register the service and store itself and call `AddOpaqueBearerToken()` on
+its `AuthenticationBuilder`; that overload does not change the default scheme.
 
 The handler adds claims: `ClaimTypes.NameIdentifier` (device id), `ClaimTypes.Name` (label),
 `bearer_token_id`, `bearer_device_id` and `bearer_device_label`. `BearerTokenAuthenticationOptions.Realm`
 optionally adds `realm="..."` to the challenge (printable ASCII, no quotes or backslashes, at most 128 characters).
+
+## Durable single-host store
+
+`JsonFileBearerTokenStore` is the bundled durable `IBearerTokenStore` for one host using a local filesystem.
+Give it a dedicated directory that is not served to clients and that you back up with the host's credential data:
+
+```csharp
+using TsubasaSharp.V1.Auth;
+
+string storeDirectory = Path.Combine(builder.Environment.ContentRootPath, "data", "bearer-tokens");
+builder.Services.AddSingleton<IBearerTokenStore>(_ => new JsonFileBearerTokenStore(storeDirectory));
+builder.Services.AddOpaqueBearerToken();
+```
+
+The directory is created if missing and tightened to owner-only access (mode 0700 on Unix; on Windows a
+protected ACL for the current user, built-in Administrators and LocalSystem). An existing snapshot is tightened
+to 0600 or an equivalent protected ACL at construction. Do not share the directory with unrelated files or put
+it under a client-served static path.
+
+- Files: `bearer-tokens.json` (schema version 1, digest-only records) and `bearer-tokens.lock` (empty lock file).
+  The snapshot is created on the first successful mutation.
+- Every operation takes an in-process gate and an exclusive OS file lock (`FileShare.None` plus a byte-range lock
+  where supported), then reloads the snapshot from disk. Committed changes made by other store instances or
+  processes on the same host are therefore visible immediately; there is no in-memory cache.
+- Mutations validate the snapshot, write a uniquely named temporary file in the same directory, flush it to disk
+  with `Flush(flushToDisk: true)`, then rename it over `bearer-tokens.json`. A failure before the rename leaves
+  the previous snapshot intact and deletes the temporary file. Directory-entry durability is not separately
+  fsynced; filesystem, storage-device and backup guarantees remain the host's responsibility.
+- Malformed JSON, unknown fields, unsupported schema versions, duplicate token ids or digests, multiple active
+  tokens for one device and other invariant violations throw `BearerTokenStoreCorruptException` on every
+  operation. The store never clears, repairs or overwrites a corrupt snapshot. Treat this as an operational
+  failure: alert, then restore a known-good backup or repair the file explicitly. Never fall back to an empty
+  store.
+- `JsonFileBearerTokenStoreOptions.LockTimeout` (default 10 seconds) bounds waiting for the exclusive lock.
+  Timeout throws `TimeoutException` without changing the snapshot.
+- Scope limits: one host, local filesystem, trusted parent directory. Multi-host active/active access, shared or
+  network filesystems and cross-platform file locking are not supported. Windows and Linux take `FileStream.Lock`
+  in addition to `FileShare.None`; macOS skips `FileStream.Lock` (unsupported there) and relies on the advisory
+  `FileShare.None` lock. This store is not a database: throughput is bounded by serialized file I/O and a full
+  snapshot rewrite per mutation.
+- The snapshot contains token digests and device metadata, never plaintext tokens. Protect backups accordingly.
+  Permissions and ACLs do not protect against an attacker who already runs as the host user or an administrator.
 
 ## Transport requirements (host responsibility)
 
@@ -81,7 +123,8 @@ safe for concurrent callers, and must make `TryIssueAsync`, `TryRevokeAsync`, `T
 success. `TryRotateAsync` must verify that the current token is active, not expired at the rotation instant,
 belongs to the same device as the replacement, and that the replacement has a new token id and an unused digest.
 `InMemoryBearerTokenStore` is thread-safe but process-local and not durable; it is intended for tests and
-single-process prototypes. `BearerTokenDigest` has a JSON converter and serializes as 64 hexadecimal characters.
+single-process prototypes. `JsonFileBearerTokenStore` is the bundled durable single-host implementation
+described above. `BearerTokenDigest` has a JSON converter and serializes as 64 hexadecimal characters.
 
 ## Defaults and limits
 
@@ -96,9 +139,10 @@ single-process prototypes. `BearerTokenDigest` has a JSON converter and serializ
 ## Non-goals and current gaps
 
 No TLS/ACME/certificate handling, no rate limiter, no audit log or metrics, no OAuth 2.0/OIDC/DPoP/mTLS, no
-token import/export UI, and no production durable store are included. A durable store, server-secret storage and
-host-level 0-RTT configuration remain integration work. Bearer credentials are intentionally not encrypted at
-rest beyond the standard SHA-256 digest required by the design.
+token import/export UI, no multi-host or network-filesystem store, and no automatic backup or rotation
+scheduling are included. Server-secret storage and host-level 0-RTT configuration remain integration work.
+Bearer credentials are intentionally not encrypted at rest beyond the standard SHA-256 digest required by the
+design.
 
 ## Tests
 
@@ -109,5 +153,9 @@ dotnet test tests/TsubasaSharp.V1.Auth.Tests/TsubasaSharp.V1.Auth.Tests.csproj
 ```
 
 The suite covers token format and randomness smoke checks, digest-only records, expiry boundaries, rotation,
-revocation, concurrent issue/rotate/revoke, in-memory and JSON round-trip persistence contracts, corrupt-record
-fail-closed behavior, and end-to-end Kestrel requests over loopback with real HTTP 401/200/403 responses.
+revocation, concurrent issue/rotate/revoke, in-memory and JSON round-trip persistence contracts, and end-to-end
+Kestrel requests over loopback with real HTTP 401/200/403 responses. For `JsonFileBearerTokenStore` it also
+covers restart and cross-instance visibility, concurrent issue/rotate/revoke across store instances, lock
+timeout, corrupt and invariant-violating snapshots failing closed, injected and real commit failures preserving
+the previous snapshot, and owner-only directory and file permissions. Store tests use isolated directories under
+the system temporary directory and remove them on cleanup.
