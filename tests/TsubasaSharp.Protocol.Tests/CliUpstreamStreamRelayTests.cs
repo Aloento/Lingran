@@ -6,7 +6,6 @@ using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Relay;
 using TsubasaSharp.Crypto;
 using TsubasaSharp.Protocol;
-using TsubasaSharp.Tun.Runtime;
 using TsubasaSharp.UpstreamStreams;
 
 namespace TsubasaSharp.Protocol.Tests;
@@ -135,15 +134,6 @@ public sealed class CliUpstreamStreamRelayTests
                 await second.ReadExactlyAsync(answered, ct);
                 Assert.Equal(small, answered);
             }
-
-            // The runtime's TCP connector path opens upstream streams through the same session adapter.
-            await using var connector = new RelayProxyTcpConnector(new RelayStreamClientSession(client));
-            await using Stream viaConnector = await connector.OpenTcpAsync("127.0.0.1", echo.Port, ct);
-            byte[] connectorPayload = "tun runtime upstream connector"u8.ToArray();
-            await viaConnector.WriteAsync(connectorPayload, ct);
-            byte[] connectorAnswer = new byte[connectorPayload.Length];
-            await viaConnector.ReadExactlyAsync(connectorAnswer, ct);
-            Assert.Equal(connectorPayload, connectorAnswer);
         }
         finally
         {

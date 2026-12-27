@@ -3,6 +3,18 @@ using System.Net.Sockets;
 
 namespace TsubasaSharp.Tun.Runtime;
 
+/// <summary>Opens a TCP stream toward a target host through a proxy path. Never dials directly.</summary>
+/// <remarks>
+/// <paramref name="host"/> is the original domain when fake-IP reverse lookup restored one, otherwise
+/// the literal destination IP text. Implementations must transmit it to the proxy and must not resolve
+/// it locally. The runtime never substitutes a direct connection when this call fails or no connector
+/// is configured. Ownership of a returned stream passes to the TCP terminator.
+/// </remarks>
+public interface IProxyTcpConnector
+{
+    ValueTask<Stream> OpenTcpAsync(string host, int port, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Opens a direct TCP stream to an already chosen destination address.</summary>
 /// <remarks>
 /// Implementations must not resolve a host name and must not fall back to a proxy. The runtime

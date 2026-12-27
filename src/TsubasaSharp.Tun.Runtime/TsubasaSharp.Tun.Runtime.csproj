@@ -12,7 +12,6 @@
     <ProjectReference Include="../TsubasaSharp.Routing/TsubasaSharp.Routing.csproj" />
     <ProjectReference Include="../TsubasaSharp.Dns/TsubasaSharp.Dns.csproj" />
     <ProjectReference Include="../TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj" />
-    <ProjectReference Include="../TsubasaSharp.Client.Relay/TsubasaSharp.Client.Relay.csproj" />
     <ProjectReference Include="../TsubasaSharp.L3Vpn/TsubasaSharp.L3Vpn.csproj" />
   </ItemGroup>
   <ItemGroup>

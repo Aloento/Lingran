@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using TsubasaSharp.Dns;
 
 namespace TsubasaSharp.Tun.Runtime.Tests;
 
@@ -135,98 +134,6 @@ internal sealed class LoopbackUdpEchoServer : IAsyncDisposable
             try
             {
                 await _client.SendAsync(received.Buffer, received.RemoteEndPoint, _cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { break; }
-            catch (ObjectDisposedException) when (_cts.IsCancellationRequested) { break; }
-            catch (SocketException) when (_cts.IsCancellationRequested) { break; }
-        }
-    }
-
-    public ValueTask DisposeAsync()
-    {
-        lock (_disposeGate)
-            _disposeTask ??= DisposeCoreAsync();
-        return new ValueTask(_disposeTask);
-    }
-
-    private async Task DisposeCoreAsync()
-    {
-        await _cts.CancelAsync().ConfigureAwait(false);
-        _client.Dispose();
-        try
-        {
-            await _loop.ConfigureAwait(false);
-        }
-        catch (Exception)
-        {
-        }
-        _cts.Dispose();
-    }
-}
-
-/// <summary>Offline UDP DNS server on loopback that answers from a test delegate.</summary>
-internal sealed class LoopbackDnsServer : IAsyncDisposable
-{
-    private readonly UdpClient _client = new(new IPEndPoint(IPAddress.Loopback, 0));
-    private readonly Func<DnsMessage, DnsMessage?> _handler;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Task _loop;
-    private readonly ConcurrentQueue<string> _askedNames = new();
-    private readonly object _disposeGate = new();
-    private Task? _disposeTask;
-    private int _queries;
-
-    public LoopbackDnsServer(Func<DnsMessage, DnsMessage?> handler)
-    {
-        _handler = handler;
-        Port = ((IPEndPoint)_client.Client.LocalEndPoint!).Port;
-        _loop = LoopAsync();
-    }
-
-    public int Port { get; }
-    public int Queries => Volatile.Read(ref _queries);
-    public string[] AskedNames => _askedNames.ToArray();
-
-    private async Task LoopAsync()
-    {
-        while (!_cts.IsCancellationRequested)
-        {
-            UdpReceiveResult received;
-            try
-            {
-                received = await _client.ReceiveAsync(_cts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { break; }
-            catch (ObjectDisposedException) when (_cts.IsCancellationRequested) { break; }
-            catch (SocketException) when (_cts.IsCancellationRequested) { break; }
-
-            DnsMessage query;
-            try
-            {
-                query = DnsCodec.Parse(received.Buffer);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-            if (query.Questions.Count > 0)
-                _askedNames.Enqueue(query.Questions[0].Name);
-            Interlocked.Increment(ref _queries);
-            DnsMessage? response;
-            try
-            {
-                response = _handler(query);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-            if (response is null)
-                continue;
-            byte[] bytes = DnsCodec.Serialize(response);
-            try
-            {
-                await _client.SendAsync(bytes, received.RemoteEndPoint, _cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (_cts.IsCancellationRequested) { break; }
             catch (ObjectDisposedException) when (_cts.IsCancellationRequested) { break; }
