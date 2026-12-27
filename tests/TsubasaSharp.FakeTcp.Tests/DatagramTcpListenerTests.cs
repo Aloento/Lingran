@@ -729,4 +729,24 @@ public sealed class DatagramTcpListenerTests
         Assert.False(h.Listener.IsPeerEstablished(c.LocalIPEndPoint));
         Assert.Equal(2, h.Listener.PeerCount);
     }
+
+    [Fact]
+    public void ReceiveSink_DrainsQueuedDatagramsInOrder_AndReceivesLaterDatagramsDirectly()
+    {
+        using Harness h = new();
+        DatagramTcpEndpoint peer = h.OpenPeer(41100);
+        h.SendFrom(peer, "one"u8);
+        h.SendFrom(peer, "two"u8);
+        List<byte[]> received = new();
+        h.Listener.SetReceiveSink(d => received.Add(d.Payload.ToArray()));
+        Assert.Equal(2, received.Count);
+        Assert.Equal("one", System.Text.Encoding.UTF8.GetString(received[0]));
+        Assert.Equal("two", System.Text.Encoding.UTF8.GetString(received[1]));
+        h.SendFrom(peer, "three"u8);
+        Assert.Equal(3, received.Count);
+        Assert.Equal("three", System.Text.Encoding.UTF8.GetString(received[2]));
+        Assert.False(h.Listener.TryReceive(out _));
+        Assert.Throws<InvalidOperationException>(() => h.Listener.SetReceiveSink(_ => { }));
+    }
+
 }

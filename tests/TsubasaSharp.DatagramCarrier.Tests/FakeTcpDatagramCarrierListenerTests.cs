@@ -8,6 +8,41 @@ namespace TsubasaSharp.DatagramCarrier.Tests;
 
 public sealed class FakeTcpDatagramCarrierListenerTests
 {
+
+    private sealed class SinkListenerWire : IFakeTcpListenerWire
+    {
+        private readonly TestListenerWire _inner = new();
+        private Action<DatagramTcpDatagram>? _sink;
+
+        public AddressFamily AddressFamily => _inner.AddressFamily;
+        public IPEndPoint LocalEndPoint => _inner.LocalEndPoint;
+        public int Port => _inner.Port;
+        public int PeerCount => _inner.PeerCount;
+        public ValueTask<DatagramTcpDatagram?> ReceiveAsync(CancellationToken cancellationToken) => _inner.ReceiveAsync(cancellationToken);
+        public bool Send(IPEndPoint remote, ReadOnlyMemory<byte> datagram) => _inner.Send(remote, datagram);
+        public bool SetUsesCap312(IPEndPoint remote, bool value) => _inner.SetUsesCap312(remote, value);
+        public bool ClosePeer(IPEndPoint remote) => _inner.ClosePeer(remote);
+        public bool IsPeerEstablished(IPEndPoint remote) => _inner.IsPeerEstablished(remote);
+        public void Close() => _inner.Close();
+
+        public bool TryInstallDatagramSink(Action<DatagramTcpDatagram> sink, Action<Exception?> closed)
+        {
+            _sink = sink;
+            return true;
+        }
+
+        public void Push(IPEndPoint remote, ReadOnlySpan<byte> payload, bool push = true)
+        {
+            DatagramTcpDatagram datagram = remote.AddressFamily == AddressFamily.InterNetworkV6
+                ? new DatagramTcpDatagram(new Ipv6EndPoint(Ipv6Address.FromIPAddress(remote.Address), (ushort)remote.Port), payload.ToArray(), push)
+                : new DatagramTcpDatagram(new Ipv4EndPoint(Ipv4Address.FromIPAddress(remote.Address), (ushort)remote.Port), payload.ToArray(), push);
+            if (_sink is null)
+                _inner.Push(remote, payload, push);
+            else
+                _sink(datagram);
+        }
+    }
+
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
     private static readonly IPEndPoint RemoteA = new(IPAddress.Loopback, 51001);
     private static readonly IPEndPoint RemoteB = new(IPAddress.Loopback, 51002);
@@ -307,4 +342,22 @@ public sealed class FakeTcpDatagramCarrierListenerTests
         Assert.False(carrier.IsOpen);
         await carrier.DisposeAsync();
     }
+
+    [Fact]
+    public async Task DirectSinkWire_DeliversWithoutListenerPump_AndAcceptsFlow()
+    {
+        SinkListenerWire wire = new();
+        FakeTcpDatagramCarrierListener listener = FakeTcpDatagramCarrierListener.CreateForTest(wire);
+        wire.Push(RemoteA, new byte[] { 1, 1 });
+        FakeTcpDatagramCarrier carrier = await listener.AcceptAsync().AsTask().WaitAsync(Timeout);
+        ChannelReader<byte[]> reader = Subscribe(carrier);
+        Assert.Equal(new byte[] { 1, 1 }, await ReadAsync(reader));
+        wire.Push(RemoteA, new byte[] { 2, 2 });
+        Assert.Equal(new byte[] { 2, 2 }, await ReadAsync(reader));
+        Assert.False(listener.PumpCompletion.IsCompleted);
+        await carrier.DisposeAsync();
+        await listener.DisposeAsync();
+        Assert.True(listener.PumpCompletion.IsCompleted);
+    }
+
 }

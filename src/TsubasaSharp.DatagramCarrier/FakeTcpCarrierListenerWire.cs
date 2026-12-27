@@ -22,6 +22,12 @@ internal interface IFakeTcpListenerWire
     bool ClosePeer(IPEndPoint remote);
     bool IsPeerEstablished(IPEndPoint remote);
     void Close();
+
+    /// <summary>
+    /// Installs a direct datagram sink when the wire supports it. Returns false so the
+    /// adapter keeps its receive pump for wires that only expose ReceiveBlocking.
+    /// </summary>
+    bool TryInstallDatagramSink(Action<DatagramTcpDatagram> sink, Action<Exception?> closed) => false;
 }
 
 /// <summary>Adapts the real DatagramTcpListener to the listener wire boundary.</summary>
@@ -59,6 +65,12 @@ internal sealed class DatagramTcpListenerWire : IFakeTcpListenerWire
     public bool ClosePeer(IPEndPoint remote) => _listener.ClosePeer(remote);
 
     public bool IsPeerEstablished(IPEndPoint remote) => _listener.IsPeerEstablished(remote);
+
+    public bool TryInstallDatagramSink(Action<DatagramTcpDatagram> sink, Action<Exception?> closed)
+    {
+        _listener.SetReceiveSink(sink, closed);
+        return true;
+    }
 
     public void Close() => _listener.Dispose();
 }

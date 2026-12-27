@@ -35,7 +35,8 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly int _flowQueueCapacity;
     private readonly bool _initialUsesCap312;
-    private readonly Thread _pumpThread;
+    private readonly Thread? _pumpThread;
+    private bool _directSink;
     private readonly TaskCompletionSource _pumpDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _open = true;
     private Exception? _closingError;
@@ -48,12 +49,16 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         _wire = wire;
         _flowQueueCapacity = flowQueueCapacity;
         _initialUsesCap312 = usesCap312;
-        _pumpThread = new Thread(PumpLoop)
+        _directSink = wire.TryInstallDatagramSink(OnSinkDatagram, OnSinkClosed);
+        if (!_directSink)
         {
-            IsBackground = true,
-            Name = "tsubasa-faketcp-listener",
-        };
-        _pumpThread.Start();
+            _pumpThread = new Thread(PumpLoop)
+            {
+                IsBackground = true,
+                Name = "tsubasa-faketcp-listener",
+            };
+            _pumpThread.Start();
+        }
     }
 
     /// <summary>
@@ -223,36 +228,15 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
                     RequestClose(null);
                     break;
                 }
-                IPEndPoint remote = datagram.RemoteIPEndPoint;
-                Flow? flow = null;
-                bool createdFlow = false;
-                lock (_gate)
+                try
                 {
-                    if (!_open) break;
-                    _flows.TryGetValue(remote, out flow);
+                    Dispatch(datagram);
                 }
-                if (flow is null)
+                catch (Exception ex)
                 {
-                    if (!_wire.IsPeerEstablished(remote))
-                    {
-                        Interlocked.Increment(ref _droppedDatagrams);
-                        continue;
-                    }
-                    lock (_gate)
-                    {
-                        if (!_open) break;
-                        if (!_flows.TryGetValue(remote, out flow))
-                        {
-                            flow = new Flow(this, remote, _flowQueueCapacity);
-                            _flows.Add(remote, flow);
-                            createdFlow = true;
-                        }
-                    }
+                    if (IsOpen) RequestClose(ex);
+                    break;
                 }
-                if (!flow.TryEnqueue(datagram.Payload))
-                    Interlocked.Increment(ref _droppedDatagrams);
-                if (createdFlow)
-                    flow.TryPublish(_accepted.Writer);
             }
         }
         finally
@@ -262,13 +246,67 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         }
     }
 
+    private void OnSinkDatagram(DatagramTcpDatagram datagram)
+    {
+        try
+        {
+            Dispatch(datagram);
+        }
+        catch (Exception ex)
+        {
+            if (IsOpen) RequestClose(ex);
+        }
+    }
+
+    private void OnSinkClosed(Exception? error)
+    {
+        if (IsOpen)
+            RequestClose(error ?? new IOException("fake-TCP listener transport closed"));
+    }
+
+    private void Dispatch(DatagramTcpDatagram datagram)
+    {
+        IPEndPoint remote = datagram.RemoteIPEndPoint;
+        Flow? flow = null;
+        bool createdFlow = false;
+        lock (_gate)
+        {
+            if (!_open) return;
+            _flows.TryGetValue(remote, out flow);
+        }
+        if (flow is null)
+        {
+            if (!_wire.IsPeerEstablished(remote))
+            {
+                Interlocked.Increment(ref _droppedDatagrams);
+                return;
+            }
+            lock (_gate)
+            {
+                if (!_open) return;
+                if (!_flows.TryGetValue(remote, out flow))
+                {
+                    flow = new Flow(this, remote, _flowQueueCapacity);
+                    _flows.Add(remote, flow);
+                    createdFlow = true;
+                }
+            }
+        }
+        if (!flow.TryEnqueue(datagram.Payload))
+            Interlocked.Increment(ref _droppedDatagrams);
+        if (createdFlow)
+            flow.TryPublish(_accepted.Writer);
+    }
+
     private void RequestClose(Exception? error)
     {
+        bool stopInline;
         lock (_gate)
         {
             if (!_open) return;
             _open = false;
             _closingError = error;
+            stopInline = _directSink || _pumpThread is null;
         }
         try
         {
@@ -283,6 +321,11 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         }
         catch (Exception)
         {
+        }
+        if (stopInline)
+        {
+            Finish();
+            _pumpDone.TrySetResult();
         }
     }
 

@@ -72,6 +72,7 @@ public sealed class DatagramTcpListener : IDisposable
 {
     private readonly object _gate = new();
     private readonly object _receiveGate = new();
+    private readonly object _dispatchGate = new();
     private readonly Dictionary<TcpFlowEndPoint, Peer> _peers = new();
     private readonly Dictionary<TcpFlowEndPoint, long> _strangers = new();
     private readonly Queue<DatagramTcpDatagram> _received;
@@ -90,6 +91,8 @@ public sealed class DatagramTcpListener : IDisposable
     private readonly Action<IPEndPoint>? _peerClosed;
 
     private TaskCompletionSource<bool> _signal = NewSignal();
+    private Action<DatagramTcpDatagram>? _receiveSink;
+    private Action<Exception?>? _sinkClosed;
     private long _lastSweepTimestamp;
     private uint _nextInitialSequenceNumber;
     private bool _receiveClosed;
@@ -492,6 +495,50 @@ public sealed class DatagramTcpListener : IDisposable
     }
 
     /// <summary>
+    /// Installs a synchronous sink that receives each payload on the raw receive thread
+    /// instead of the bounded receive queue. Call once before traffic starts. Datagrams
+    /// already queued are drained to the sink in arrival order under the ordering gate,
+    /// so ownership moves without loss or reordering. The optional closed callback runs
+    /// when the raw transport fails; explicit disposal is observed through Dispose.
+    /// </summary>
+    public void SetReceiveSink(Action<DatagramTcpDatagram> sink, Action<Exception?>? closed = null)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(DatagramTcpListener));
+        lock (_dispatchGate)
+        {
+            List<DatagramTcpDatagram>? backlog = null;
+            lock (_receiveGate)
+            {
+                if (_receiveSink is not null)
+                    throw new InvalidOperationException("a receive sink is already installed on this listener");
+                if (_receiveClosed)
+                    throw new ObjectDisposedException(nameof(DatagramTcpListener), "fake-TCP listener is closed");
+                _receiveSink = sink;
+                _sinkClosed = closed;
+                while (_received.TryDequeue(out DatagramTcpDatagram? datagram))
+                    (backlog ??= new List<DatagramTcpDatagram>(_received.Count + 1)).Add(datagram);
+            }
+            if (backlog is null)
+                return;
+            foreach (DatagramTcpDatagram datagram in backlog)
+            {
+                try
+                {
+                    sink(datagram);
+                }
+                catch (Exception ex)
+                {
+                    try { closed?.Invoke(ex); }
+                    catch (Exception) { }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Closes one peer: removes its state and sends it an RST+ACK best effort. Returns
     /// false when the remote IPv4 endpoint is unknown.
     /// </summary>
@@ -688,28 +735,57 @@ public sealed class DatagramTcpListener : IDisposable
 
     internal void OnTransportClosed()
     {
+        Action<Exception?>? closed;
         lock (_receiveGate)
         {
             _receiveClosed = true;
+            closed = _sinkClosed;
             SignalLocked();
         }
+        if (closed is null)
+            return;
+        Exception error = _rawSocket?.ReceiveError ?? _rawSocket6?.ReceiveError
+            ?? new IOException("fake-TCP listener transport closed");
+        try { closed(error); }
+        catch (Exception) { }
     }
 
     private void Enqueue(TcpFlowEndPoint remote, byte[] payload, bool push)
     {
-        lock (_receiveGate)
+        DatagramTcpDatagram datagram = new(remote.Address, remote.Port, payload, push);
+        lock (_dispatchGate)
         {
-            if (_receiveClosed)
-                return;
-            if (_received.Count >= _receiveQueueCapacity)
+            Action<DatagramTcpDatagram>? sink;
+            lock (_receiveGate)
             {
-                Interlocked.Increment(ref _receiveDrops);
-                return;
+                if (_receiveClosed)
+                    return;
+                sink = _receiveSink;
+                if (sink is null)
+                {
+                    if (_received.Count >= _receiveQueueCapacity)
+                    {
+                        Interlocked.Increment(ref _receiveDrops);
+                        return;
+                    }
+                    _received.Enqueue(datagram);
+                    Interlocked.Increment(ref _datagramsReceived);
+                    Interlocked.Add(ref _bytesReceived, payload.Length);
+                    SignalLocked();
+                    return;
+                }
             }
-            _received.Enqueue(new DatagramTcpDatagram(remote.Address, remote.Port, payload, push));
             Interlocked.Increment(ref _datagramsReceived);
             Interlocked.Add(ref _bytesReceived, payload.Length);
-            SignalLocked();
+            try
+            {
+                sink(datagram);
+            }
+            catch (Exception ex)
+            {
+                try { _sinkClosed?.Invoke(ex); }
+                catch (Exception) { }
+            }
         }
     }
 
