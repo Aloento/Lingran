@@ -447,4 +447,5 @@ internal sealed class IosTunnelSession : IAsyncDisposable
         if (psk is not null)
             CryptographicOperations.ZeroMemory(psk);
     }
+    // Temporary client-scoped CI routing probe; never merged into main.
 }
