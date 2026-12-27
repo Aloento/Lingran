@@ -298,7 +298,7 @@ internal static class ServeSettingsCatalog
     private static JsonNode Strings(IReadOnlyList<string> values)
     {
         var array = new JsonArray();
-        foreach (string item in values) array.Add(JsonValue.Create(item));
+        foreach (string item in values) array.Add((JsonNode?)JsonValue.Create(item));
         return array;
     }
 }

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TsubasaSharp.Carrier;
 using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Core.Tunneling;
@@ -29,9 +30,14 @@ internal sealed record ProfileOptions(
 /// Local multi-profile management over the same <see cref="ClientProfileCatalog"/> used by the GUI.
 /// Profile files hold only a password environment-variable reference; secrets are never persisted or printed.
 /// </summary>
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(TuningOptions))]
+internal sealed partial class CliProfileJsonContext : JsonSerializerContext
+{
+}
+
 internal static class ProfileCommand
 {
-    private static readonly JsonSerializerOptions TuningJsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public const string ErrorSchema = "tsubasa-sharp.profile.error";
     public const int SchemaVersion = 1;
@@ -539,7 +545,7 @@ internal static class ProfileCommand
             if (profile.Reconnect is { } reconnect)
                 stdout.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Reconnect: enabled={(reconnect.Enabled ? "true" : "false")}, initialDelayMs={reconnect.InitialDelayMs}, maxDelayMs={reconnect.MaxDelayMs}, maxAttempts={reconnect.MaxAttempts}, attemptTimeoutMs={reconnect.AttemptTimeoutMs}, healthCheckIntervalMs={reconnect.HealthCheckIntervalMs}"));
             if (profile.Tuning is not null)
-                stdout.WriteLine("Tuning: " + JsonSerializer.Serialize(profile.Tuning, TuningJsonOptions));
+                stdout.WriteLine("Tuning: " + JsonSerializer.Serialize(profile.Tuning, CliProfileJsonContext.Default.TuningOptions));
             stdout.WriteLine("Password environment variable: " + profile.PasswordEnvironmentVariable);
             stdout.WriteLine("Password: <redacted>");
         }
@@ -576,7 +582,7 @@ internal static class ProfileCommand
         if (profile.Tuning is not null)
         {
             writer.WritePropertyName("tuning");
-            JsonSerializer.Serialize(writer, profile.Tuning, TuningJsonOptions);
+            JsonSerializer.Serialize(writer, profile.Tuning, CliProfileJsonContext.Default.TuningOptions);
         }
         if (profile.Routes is not null)
         {
