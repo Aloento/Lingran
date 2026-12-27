@@ -18,7 +18,8 @@ internal static class FieldTags
 }
 
 internal readonly record struct FieldItem(byte Tag, byte[] Value);
-internal readonly record struct FieldReport(byte Path, ulong Counter, ulong Packets, ulong Bytes, ulong ReceivedAtMicros, uint HoldMicros);
+internal readonly record struct FieldReport(byte Path, ulong Counter, ulong Packets, ulong Bytes, ulong ReceivedAtMicros, uint HoldMicros,
+    bool HasCame = false, ulong Came = 0, ulong CameOlder = 0);
 
 /// <summary>
 /// Session fields of generation 310: type, one-byte length, value, appended behind
@@ -34,6 +35,7 @@ internal static class FieldCodec
     public const byte FecFlagKeep = 0x04;
     public const byte FecFlagWide = 0x08;
     public const int ReportLength = 37;
+    public const int ReportCameLength = 53;
 
     public static void Append(List<byte> buffer, byte tag, ReadOnlySpan<byte> value)
     {
@@ -182,13 +184,28 @@ internal static class FieldCodec
         return value;
     }
 
-    public static bool TryParseReport(ReadOnlySpan<byte> value, out FieldReport report)
+    /// <summary>CapAlong report with the latest 128 received packet counters, newest in the low bit of <paramref name="came"/>.</summary>
+    public static byte[] BuildReportWithCame(byte path, ulong counter, ulong packets, ulong bytes, ulong receivedAtMicroseconds, uint holdMicroseconds,
+        ulong came, ulong cameOlder)
+    {
+        var value = new byte[ReportCameLength];
+        BuildReport(path, counter, packets, bytes, receivedAtMicroseconds, holdMicroseconds).CopyTo(value, 0);
+        BinaryPrimitives.WriteUInt64BigEndian(value.AsSpan(ReportLength), came);
+        BinaryPrimitives.WriteUInt64BigEndian(value.AsSpan(ReportLength + 8), cameOlder);
+        return value;
+    }
+
+    public static bool TryParseReport(ReadOnlySpan<byte> value, out FieldReport report, bool cameAllowed = true)
     {
         report = default;
-        if (value.Length != ReportLength || value[0] >= PacketLayer.MaxPaths) return false;
+        if ((value.Length != ReportLength && value.Length != ReportCameLength) || value[0] >= PacketLayer.MaxPaths) return false;
+        if (value.Length == ReportCameLength && !cameAllowed) return false;
         report = new FieldReport(value[0], BinaryPrimitives.ReadUInt64BigEndian(value[1..]),
             BinaryPrimitives.ReadUInt64BigEndian(value[9..]), BinaryPrimitives.ReadUInt64BigEndian(value[17..]),
-            BinaryPrimitives.ReadUInt64BigEndian(value[25..]), BinaryPrimitives.ReadUInt32BigEndian(value[33..]));
+            BinaryPrimitives.ReadUInt64BigEndian(value[25..]), BinaryPrimitives.ReadUInt32BigEndian(value[33..]),
+            value.Length == ReportCameLength,
+            value.Length == ReportCameLength ? BinaryPrimitives.ReadUInt64BigEndian(value[37..]) : 0,
+            value.Length == ReportCameLength ? BinaryPrimitives.ReadUInt64BigEndian(value[45..]) : 0);
         return true;
     }
 

@@ -23,6 +23,8 @@ public static class LatestCapabilities
     /// <summary>With CapStream: upstream Cap310 is the pair of bits 7 and 8.</summary>
     public const ulong Cap310 = (1UL << 7) | (1UL << 8);
     public const ulong Cap312 = 1UL << 15;
+    /// <summary>Repairs among packets (SOURCE/REPAIR, came reports and bounded NACKs); offered only with FEC enabled.</summary>
+    public const ulong CapAlong = 1UL << 17;
     /// <summary>v313 CapWaits: with CapStream, a silent initiator's session is kept for a day (day after last heard) instead of two minutes, and KEEPALIVE 2|anew ends a session gracefully.</summary>
     public const ulong CapWaits = 1UL << 18;
     /// <summary>
@@ -35,13 +37,14 @@ public static class LatestCapabilities
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
-    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapWaits | CapMesh;
+    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapAlong | CapWaits | CapMesh;
 
     /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
     public static ulong OfferedBy(TransportOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ulong offered = Offered;
+        if (options.FecEnabled) offered |= CapAlong;
         if (options.CapHopsEnabled) offered |= CapHops;
         if (options.CapCarryEnabled) offered |= CapCarry;
         if (options.MeshEnabled) offered |= CapMesh;
@@ -126,6 +129,8 @@ internal sealed class LatestSession : IDisposable
     private readonly FecSender? _fecSender;
     private readonly FecReceiver? _fecReceiver;
     private readonly AdaptiveFecController? _adaptiveFec;
+    private readonly AlongFecSender? _alongSender;
+    private readonly AlongFecReceiver? _alongReceiver;
     private readonly ReorderQueue? _reorder;
     private readonly CongestionEstimator[]? _congestion;
     private readonly CongestionDatagramPacer? _congestionPacer;
@@ -292,9 +297,17 @@ internal sealed class LatestSession : IDisposable
                 _layer.SetInitialKeys(initial.ClientToServer, initial.ServerToClient);
             }
         }
-        _fecSender = options.FecEnabled ? new FecSender(options.FecGeneration, options.FecRepairs, options.FecFlushInterval, options.HarqEnabled) : null;
-        _fecReceiver = options.FecEnabled ? new FecReceiver(options.HarqEnabled) : null;
-        if (options.FecEnabled) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions
+        bool along = options.FecEnabled && (shared & LatestCapabilities.CapAlong) != 0;
+        if (along)
+        {
+            _alongSender = new AlongFecSender();
+            _alongReceiver = new AlongFecReceiver();
+        }
+        // The generation-based FEC and its tuning options remain for peers that have
+        // not negotiated CapAlong. A new peer uses only the numbered, in-place code.
+        _fecSender = options.FecEnabled && !along ? new FecSender(options.FecGeneration, options.FecRepairs, options.FecFlushInterval, options.HarqEnabled) : null;
+        _fecReceiver = options.FecEnabled && !along ? new FecReceiver(options.HarqEnabled) : null;
+        if (options.FecEnabled && !along) _adaptiveFec = new AdaptiveFecController(new AdaptiveFecOptions
         {
             MinRedundancy = options.FecMinRepairs,
             ResidualTarget = options.FecResidualTarget,
@@ -326,6 +339,7 @@ internal sealed class LatestSession : IDisposable
     public bool SupportsStreamDatagrams => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.CapDatagram) != 0;
     public bool SupportsCap310 => SupportsStream && (NegotiatedCapabilities & LatestCapabilities.Cap310) == LatestCapabilities.Cap310;
     public bool SupportsCapCarry => (NegotiatedCapabilities & LatestCapabilities.CapCarry) != 0;
+    public bool SupportsAlong => (NegotiatedCapabilities & LatestCapabilities.CapAlong) != 0;
     /// <summary>Whether raw WantHops/Hops fields may be sent and received: a responder announces CapHops, and an initiator may ask a responder that announced it without announcing it itself.</summary>
     public bool SupportsCapHops => _supportsCapHops;
     /// <summary>Whether both ends negotiated the opt-in local CapMesh bit for section 10 control frames and declarations.</summary>
@@ -906,7 +920,7 @@ internal sealed class LatestSession : IDisposable
         bool shortHeaders = _layer.ShortHeaders;
         IReadOnlyList<PathMtuChunk> chunks;
         bool shortForm = false;
-        if (shortHeaders)
+        if (shortHeaders && _alongSender == null)
         {
             chunks = plan.Plan(data.Length);
             if (chunks.Count != 1 || chunks[0].Frag || chunks[0].PadTo == FrameTypes.ShortDataHeaderSize + data.Length)
@@ -929,7 +943,7 @@ internal sealed class LatestSession : IDisposable
         {
             PathMtuChunk chunk = chunks[0];
             Counters.Inc(ref _counters.DataFramesSent);
-            if (_fecSender != null)
+            if (_fecSender != null || _alongSender != null)
             {
                 byte[] inner = shortForm
                     ? FrameCodec.BuildData(seq, data, shortForm: true)
@@ -960,13 +974,22 @@ internal sealed class LatestSession : IDisposable
             int padTo = chunk.PadTo + Math.Max(0, pending - pendingNow);
             byte[] inner = FrameCodec.BuildFrag(messageId, seq, chunk.Off, total, data.Slice(chunk.Off, chunk.Len), padTo: padTo);
             Counters.Inc(ref _counters.FragFramesSent);
-            if (_fecSender != null) SendDataBearing(inner, now, path);
+            if (_fecSender != null || _alongSender != null) SendDataBearing(inner, now, path);
             else SendPhase1Frame(inner, now, path);
         }
     }
 
     private void SendDataBearing(byte[] innerLongFrame, DateTime now, int path = -1)
     {
+        AlongFecSender? along = _alongSender;
+        if (along != null)
+        {
+            List<AlongRepairItem> alongRepairs = along.AddSource(innerLongFrame, now, out uint sourceNumber);
+            Counters.Inc(ref _counters.FecSourcesSent);
+            SendPhase1Frame(FrameCodec.BuildSource(sourceNumber, innerLongFrame), now, path);
+            SendAlongRepairs(alongRepairs, now, path);
+            return;
+        }
         FecSender? sender = _fecSender;
         if (sender == null)
         {
@@ -1051,6 +1074,31 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
+    /// <summary>Sends CapAlong REPAIR frames after their numbered sources, outside the path's forbidden size window.</summary>
+    private void SendAlongRepairs(List<AlongRepairItem> items, DateTime now, int path = -1)
+    {
+        foreach (AlongRepairItem item in items)
+        {
+            int outer = _layer.CurrentOverhead + PendingFieldsSize();
+            int rawMax = _pathMtuShaper.MaxWire;
+            PathMtuWindow window = _pathMtuShaper.Window;
+            int padTo = 0;
+            try
+            {
+                var parameters = new PathMtuSizingParams(outer, FrameTypes.RepairHeaderSize,
+                    FrameTypes.RepairHeaderSize, rawMax, window, PathMtuPolicy.PadUp);
+                IReadOnlyList<PathMtuChunk> plan = parameters.Plan(item.Coded.Length);
+                if (plan.Count == 1 && !plan[0].Frag) padTo = plan[0].PadTo;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            byte[] frame = FrameCodec.BuildRepair(item.Last, item.How, item.Coded, padTo);
+            if (frame.Length > rawMax - outer) continue;
+            Counters.Inc(ref _counters.FecRepairsSent);
+            SendPhase1Frame(frame, now, path);
+        }
+    }
+
     /// <summary>Runs timers: PQ retransmission, FEC flush, HARQ NACKs, reorder release, declarations, keepalive, idle.</summary>
     public List<byte[]> Tick(DateTime now)
     {
@@ -1119,6 +1167,18 @@ internal sealed class LatestSession : IDisposable
             {
                 FecDeclarationUpdate? update = _adaptiveFec.Tick(now, _fecReceiver.InboundStats);
                 if (update is FecDeclarationUpdate decision) DeclareFec(decision);
+            }
+            if (_alongSender != null) _alongSender.Tick(now);
+            if (_alongReceiver != null)
+            {
+                List<AlongNackEntry> alongNacks = _alongReceiver.Tick(now, _rtt);
+                for (int i = 0; i < alongNacks.Count; i += 32)
+                {
+                    int count = Math.Min(32, alongNacks.Count - i);
+                    byte[] frame = FrameCodec.BuildAlongNack(CollectionsMarshal.AsSpan(alongNacks.GetRange(i, count)));
+                    Counters.Add(ref _counters.NacksSent, count);
+                    SendPhase1Frame(frame, now);
+                }
             }
             if (_reorder != null) _reorder.Release(now - _epoch, EmitAfterReorder);
             _pathMtuNow = now;
@@ -1464,7 +1524,7 @@ internal sealed class LatestSession : IDisposable
     private static bool IsCongestionCarryingFrame(int type) => type is
         FrameTypes.Data or FrameTypes.Frag or FrameTypes.FecData or FrameTypes.FecRepair or
         FrameTypes.Stream or FrameTypes.ShortStream or FrameTypes.ShortData or
-        FrameTypes.ShortFecData or FrameTypes.ShortFecRepair;
+        FrameTypes.ShortFecData or FrameTypes.ShortFecRepair or FrameTypes.Source or FrameTypes.Repair;
 
     private void EnqueueCongestion(byte[] payload, int path, DateTime now)
     {
@@ -1571,9 +1631,11 @@ internal sealed class LatestSession : IDisposable
         bool shortHeaders = _layer.ShortHeaders;
         int outer = _layer.CurrentOverhead;
         int effectiveMax = PathMtuWire.MaxWireForFamily(_options.MaxWireDatagram, _pathMtuIpv6);
+        bool along = _alongSender != null;
         bool fec = _fecSender != null;
-        int fecHeader = fec ? (shortHeaders ? FrameTypes.ShortFecDataHeaderSize : FrameTypes.FecDataHeaderSize) : 0;
-        int reserve = fec
+        int fecHeader = along ? FrameTypes.SourceHeaderSize
+            : fec ? (shortHeaders ? FrameTypes.ShortFecDataHeaderSize : FrameTypes.FecDataHeaderSize) : 0;
+        int reserve = along ? FrameTypes.RepairHeaderSize - FrameTypes.SourceHeaderSize + 2 : fec
             ? (shortHeaders
                 ? FrameTypes.ShortFecRepairHeaderSize - FrameTypes.ShortFecDataHeaderSize + 2
                 : FrameTypes.FecRepairHeaderSize - FrameTypes.FecDataHeaderSize + 2)
@@ -1582,7 +1644,7 @@ internal sealed class LatestSession : IDisposable
             ? new PathMtuWindow(low, high) : default;
         var configured = new PathMtuSizingParams(
             outer + fecHeader,
-            shortHeaders ? FrameTypes.ShortDataHeaderSize : FrameTypes.DataHeaderSize,
+            shortHeaders && !along ? FrameTypes.ShortDataHeaderSize : FrameTypes.DataHeaderSize,
             FrameTypes.FragHeaderSize,
             effectiveMax,
             configuredWindow,
@@ -1772,6 +1834,8 @@ internal sealed class LatestSession : IDisposable
         Counters.Inc(ref _counters.DatagramsSent);
         Counters.Add(ref _counters.BytesSent, wireLength);
         _paths.NoteSent((byte)chosenPath, number, wireLength, now, rotate: autoPath);
+        if (_alongSender != null && (firstType & FrameTypes.TypeBits) is FrameTypes.Source or FrameTypes.Repair)
+            _alongSender.NoteFrameSent((byte)chosenPath, number);
         if (syncEmit != null) syncEmit(chosenPath, scratch.AsMemory(0, wireLength));
         else AddWire(wire!);
         _lastSendAt = now;
@@ -1848,7 +1912,7 @@ internal sealed class LatestSession : IDisposable
             return flagged;
         }
         int fieldLimit = _pathMtuShaper.EffectiveMaxWire;
-        if ((frame[0] & FrameTypes.TypeBits) is FrameTypes.FecRepair or FrameTypes.ShortFecRepair)
+        if ((frame[0] & FrameTypes.TypeBits) is FrameTypes.FecRepair or FrameTypes.ShortFecRepair or FrameTypes.Repair)
             fieldLimit += _pathMtuShaper.FecReserve;
         if (frame.Length + fields.Count + 2 > fieldLimit)
         {
@@ -1871,10 +1935,10 @@ internal sealed class LatestSession : IDisposable
     private void InitializeDeclarations()
     {
         if (_declarations.Count > 0) return;
-        AddDeclaration(FieldTags.Every, FieldCodec.BuildEvery(_options.CongestionControlEnabled
+        AddDeclaration(FieldTags.Every, FieldCodec.BuildEvery(_options.CongestionControlEnabled || _alongSender != null
             ? CongestionReportEveryMicros
             : SessionPaths.ReportEveryMicros));
-        if (_options.FecEnabled) AddDeclaration(FieldTags.Fec, FieldCodec.BuildFecValue(_options.FecRepairs, _options.HarqEnabled));
+        if (_options.FecEnabled && _alongSender == null) AddDeclaration(FieldTags.Fec, FieldCodec.BuildFecValue(_options.FecRepairs, _options.HarqEnabled));
         if (_isClient)
         {
             var v4 = new List<InnerPrefix>();
@@ -1977,12 +2041,13 @@ internal sealed class LatestSession : IDisposable
             if (_isClient) _pathMtuCalibrator?.OnProbe(probe.Value);
             return;
         }
-        if (!FrameCodec.TryParse(body, wantsReport: wantsReport, shortAllowed: _layer.ShortHeaders, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame) || frame == null)
+        if (!FrameCodec.TryParse(body, wantsReport: wantsReport, shortAllowed: _layer.ShortHeaders, dataAnchor: _peerSent, fecAnchor: _fecAnchor, out ParsedFrame? frame, alongAllowed: SupportsAlong) || frame == null)
         {
             Counters.Inc(ref _counters.MalformedFrames);
             return;
         }
         if (frame.WantsReport) _paths.MarkWant(path);
+        if (SupportsAlong && frame.Kind is FrameKind.Source or FrameKind.Repair) _paths[path].AlongCamePending = true;
         if (frame.Kind != FrameKind.None && _paths.IsPeriodicReportDue(path, now, _peerEveryMicros)) _paths.MarkWant(path);
         if (fields.Length > 0) ProcessFields(fields, now, path);
         if (_closed) return;
@@ -2011,12 +2076,30 @@ internal sealed class LatestSession : IDisposable
                 NoteFecAnchor(frame.FecGeneration);
                 _fecReceiver?.HandleRepair(frame.FecGeneration, frame.FecK, frame.FecE, frame.FecSeed, frame.Coded, now, inner => RouteInner(inner, now, path));
                 break;
+            case FrameKind.Source:
+                Counters.Inc(ref _counters.FecSourcesReceived);
+                if (_alongReceiver != null)
+                {
+                    uint sourceNumber = _alongReceiver.ResolveSourceNumber(frame.SourceNumber);
+                    _alongReceiver.HandleSource(sourceNumber, frame.Data, now, inner => RouteInner(inner, now, path));
+                }
+                break;
+            case FrameKind.Repair:
+                Counters.Inc(ref _counters.FecRepairsReceived);
+                _alongReceiver?.HandleRepair(frame.RepairLast, frame.RepairHow, frame.Coded, now, inner => RouteInner(inner, now, path));
+                break;
             case FrameKind.Stream:
                 HandleStreamFrame(frame, path);
                 break;
             case FrameKind.Nack:
                 Counters.Inc(ref _counters.NacksReceived);
-                if (_fecSender != null && _options.HarqEnabled)
+                if (_alongSender != null)
+                {
+                    List<AlongRepairItem> repairs = _alongSender.AnswerNack(frame.AlongNacks, now);
+                    Counters.Add(ref _counters.HarqRepairsSent, repairs.Count);
+                    SendAlongRepairs(repairs, now);
+                }
+                else if (_fecSender != null && _options.HarqEnabled)
                 {
                     List<FecRepairItem> repairs = _fecSender.AnswerNack(frame.Nacks, now);
                     Counters.Add(ref _counters.HarqRepairsSent, repairs.Count);
@@ -2142,8 +2225,11 @@ internal sealed class LatestSession : IDisposable
         SessionPathState state = _paths[path];
         long receivedAt = Math.Max(0, (state.RecvHighAt - _epoch).Ticks / 10);
         long held = Math.Clamp((now - state.RecvHighAt).Ticks / 10, 0, uint.MaxValue);
-        byte[] value = FieldCodec.BuildReport(path, state.RecvHighCounter, (ulong)state.RecvPackets, (ulong)state.RecvBytes,
-            (ulong)receivedAt, (uint)held);
+        byte[] value = SupportsAlong && state.AlongCamePending
+            ? FieldCodec.BuildReportWithCame(path, state.RecvHighCounter, (ulong)state.RecvPackets, (ulong)state.RecvBytes,
+                (ulong)receivedAt, (uint)held, state.RecvCame, state.RecvCameOlder)
+            : FieldCodec.BuildReport(path, state.RecvHighCounter, (ulong)state.RecvPackets, (ulong)state.RecvBytes,
+                (ulong)receivedAt, (uint)held);
         var fields = new List<byte>(FieldCodec.ReportLength + 2);
         FieldCodec.Append(fields, FieldTags.Report, value);
         byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fields.ToArray());
@@ -2220,6 +2306,7 @@ internal sealed class LatestSession : IDisposable
         }
         List<TransportField>? relayFields = null;
         List<TransportField>? meshFields = null;
+        List<AlongRepairItem>? alongRepairs = null;
         foreach (FieldItem item in items)
         {
             if (item.Tag == FieldTags.Seen)
@@ -2241,10 +2328,15 @@ internal sealed class LatestSession : IDisposable
             }
             if (item.Tag == FieldTags.Report)
             {
-                if (FieldCodec.TryParseReport(item.Value, out FieldReport report))
+                if (FieldCodec.TryParseReport(item.Value, out FieldReport report, cameAllowed: SupportsAlong))
                 {
                     bool wasDead = _paths[report.Path].Dead;
                     _paths.NoteReportReceived(report, now);
+                    if (_alongSender != null)
+                    {
+                        List<AlongRepairItem> more = _alongSender.ObserveReport(report, now);
+                        if (more.Count > 0) (alongRepairs ??= new List<AlongRepairItem>()).AddRange(more);
+                    }
                     var ack = new CongestionAck(report.Counter, report.Counter & PacketLayer.NumberMask, report.Packets,
                         report.Bytes, report.ReceivedAtMicros, report.HoldMicros);
                     if (_congestion != null)
@@ -2322,6 +2414,7 @@ internal sealed class LatestSession : IDisposable
         }
         if (relayFields != null) _readyFields.Add(new TransportFields(path, relayFields.ToArray()));
         if (meshFields != null) _readyMeshFields.Add(new TransportFields(path, meshFields.ToArray()));
+        if (alongRepairs != null) SendAlongRepairs(alongRepairs, now);
         _ = now;
     }
 

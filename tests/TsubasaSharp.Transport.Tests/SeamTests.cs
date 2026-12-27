@@ -57,7 +57,7 @@ public sealed class SeamTests
         var all = defaults with
         {
             StreamLaneEnabled = true, StreamDatagramEnabled = true, StreamCap310Enabled = true,
-            CapHopsEnabled = true, CapCarryEnabled = true, MeshEnabled = true,
+            CapHopsEnabled = true, CapCarryEnabled = true, MeshEnabled = true, FecEnabled = true,
         };
         all.Validate();
         Assert.Equal(LatestCapabilities.Supported, LatestCapabilities.OfferedBy(all));

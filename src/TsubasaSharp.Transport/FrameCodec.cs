@@ -23,6 +23,10 @@ internal static class FrameTypes
     public const byte ShortData = 0x14;
     public const byte ShortFecData = 0x15;
     public const byte ShortFecRepair = 0x16;
+    /// <summary>CapAlong source: a numbered DATA or FRAG frame, with symbols shared across packets.</summary>
+    public const byte Source = 0x17;
+    /// <summary>CapAlong repair: a combination of the symbols of a window ending at last.</summary>
+    public const byte Repair = 0x18;
 
     public const byte FlagFields = 0x80;
     public const byte FlagWant = 0x40;
@@ -35,6 +39,8 @@ internal static class FrameTypes
     public const int ShortFecDataHeaderSize = 4;
     public const int FecRepairHeaderSize = 13;
     public const int ShortFecRepairHeaderSize = 5;
+    public const int SourceHeaderSize = 4;
+    public const int RepairHeaderSize = 5;
     public const int KemHeaderSize = 9;
     public const int NackHeaderSize = 2;
     public const int NackEntrySize = 7;
@@ -51,12 +57,17 @@ internal enum FrameKind
     Keepalive,
     FecData,
     FecRepair,
+    Source,
+    Repair,
     Nack,
     Kem,
     Stream,
 }
 
 internal readonly record struct NackEntry(uint Generation, ushort Have, byte Try);
+
+/// <summary>CapAlong NACK: request id, last SOURCE number's low 16 bits, span back and missing count.</summary>
+internal readonly record struct AlongNackEntry(ushort Generation, ushort End, ushort Have, byte Try);
 
 internal sealed class ParsedFrame
 {
@@ -76,6 +87,9 @@ internal sealed class ParsedFrame
     public ushort FecE;
     public uint FecSeed;
     public byte[] Coded = [];
+    public uint SourceNumber;
+    public ushort RepairLast;
+    public ushort RepairHow;
     public byte KemKind;
     public byte KemN;
     public byte KemIdx;
@@ -86,6 +100,7 @@ internal sealed class ParsedFrame
     public bool SessionOver;
     /// <summary>With SessionOver, true when the server begins anew and the client should ask the same server again.</summary>
     public bool PeerBeginsAnew;
+    public AlongNackEntry[] AlongNacks = [];
 }
 
 /// <summary>
@@ -285,6 +300,48 @@ internal static class FrameCodec
         return frame;
     }
 
+    public static byte[] BuildAlongNack(ReadOnlySpan<AlongNackEntry> entries)
+    {
+        if (entries.Length > 255) throw new ArgumentException("at most 255 NACK entries per frame", nameof(entries));
+        var frame = new byte[FrameTypes.NackHeaderSize + FrameTypes.NackEntrySize * entries.Length];
+        frame[0] = FrameTypes.Nack;
+        frame[1] = (byte)entries.Length;
+        int p = FrameTypes.NackHeaderSize;
+        foreach (AlongNackEntry e in entries)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(p), e.Generation);
+            BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(p + 2), e.End);
+            BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(p + 4), e.Have);
+            frame[p + 6] = e.Try;
+            p += FrameTypes.NackEntrySize;
+        }
+        return frame;
+    }
+
+    public static byte[] BuildSource(uint number, ReadOnlySpan<byte> inner)
+    {
+        if (number > 0xFFFFFFu) throw new ArgumentOutOfRangeException(nameof(number));
+        var frame = new byte[FrameTypes.SourceHeaderSize + inner.Length];
+        frame[0] = FrameTypes.Source;
+        frame[1] = (byte)(number >> 16);
+        frame[2] = (byte)(number >> 8);
+        frame[3] = (byte)number;
+        inner.CopyTo(frame.AsSpan(FrameTypes.SourceHeaderSize));
+        return frame;
+    }
+
+    public static byte[] BuildRepair(ushort last, ushort how, ReadOnlySpan<byte> coded, int padTo = 0)
+    {
+        if (padTo < 0 || padTo > PathMtuWire.MaxUdpPayload) throw new ArgumentOutOfRangeException(nameof(padTo));
+        int length = Math.Max(FrameTypes.RepairHeaderSize + coded.Length, padTo);
+        var frame = new byte[length];
+        frame[0] = FrameTypes.Repair;
+        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(1), last);
+        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(3), how);
+        coded.CopyTo(frame.AsSpan(FrameTypes.RepairHeaderSize));
+        return frame;
+    }
+
     public static byte[] BuildKeepalive() => new[] { FrameTypes.Keepalive };
 
     /// <summary>KEEPALIVE body 2|anew, saying the session is over; anew=1 asks the client for the same server again (5.6).</summary>
@@ -332,7 +389,7 @@ internal static class FrameCodec
     }
 
     /// <summary>Parses one frame body (fields already removed). Unknown types become FrameKind.Unknown.</summary>
-    public static bool TryParse(ReadOnlySpan<byte> body, bool wantsReport, bool shortAllowed, uint dataAnchor, uint fecAnchor, out ParsedFrame? frame)
+    public static bool TryParse(ReadOnlySpan<byte> body, bool wantsReport, bool shortAllowed, uint dataAnchor, uint fecAnchor, out ParsedFrame? frame, bool alongAllowed = false)
     {
         frame = null;
         if (body.Length == 0) return false;
@@ -402,6 +459,25 @@ internal static class FrameCodec
                 result.Coded = body.Slice(FrameTypes.FecRepairHeaderSize, e).ToArray();
                 break;
             }
+            case FrameTypes.Source:
+            {
+                if (!alongAllowed) { result.Kind = FrameKind.Unknown; break; }
+                if (body.Length < FrameTypes.SourceHeaderSize) return false;
+                result.Kind = FrameKind.Source;
+                result.SourceNumber = ((uint)body[1] << 16) | ((uint)body[2] << 8) | body[3];
+                result.Data = body[FrameTypes.SourceHeaderSize..].ToArray();
+                break;
+            }
+            case FrameTypes.Repair:
+            {
+                if (!alongAllowed) { result.Kind = FrameKind.Unknown; break; }
+                if (body.Length < FrameTypes.RepairHeaderSize) return false;
+                result.Kind = FrameKind.Repair;
+                result.RepairLast = BinaryPrimitives.ReadUInt16BigEndian(body[1..]);
+                result.RepairHow = BinaryPrimitives.ReadUInt16BigEndian(body[3..]);
+                result.Coded = body[FrameTypes.RepairHeaderSize..].ToArray();
+                break;
+            }
             case FrameTypes.Kem:
             {
                 if (body.Length < FrameTypes.KemHeaderSize) return false;
@@ -420,6 +496,21 @@ internal static class FrameCodec
                 if (body.Length < FrameTypes.NackHeaderSize) return false;
                 int count = body[1];
                 if (FrameTypes.NackHeaderSize + count * FrameTypes.NackEntrySize > body.Length) return false;
+                if (alongAllowed)
+                {
+                    result.Kind = FrameKind.Nack;
+                    var along = new AlongNackEntry[count];
+                    int at = FrameTypes.NackHeaderSize;
+                    for (int i = 0; i < count; i++)
+                    {
+                        along[i] = new AlongNackEntry(BinaryPrimitives.ReadUInt16BigEndian(body[at..]),
+                            BinaryPrimitives.ReadUInt16BigEndian(body[(at + 2)..]),
+                            BinaryPrimitives.ReadUInt16BigEndian(body[(at + 4)..]), body[at + 6]);
+                        at += FrameTypes.NackEntrySize;
+                    }
+                    result.AlongNacks = along;
+                    break;
+                }
                 var entries = new NackEntry[count];
                 int p = FrameTypes.NackHeaderSize;
                 for (int i = 0; i < count; i++)

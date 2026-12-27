@@ -43,6 +43,11 @@ internal sealed class SessionPathState
     public bool ProbeOutstanding;
     public long SentPackets, SentBytes, RecvPackets, RecvBytes, PeerPackets, PeerBytes;
     public ulong RecvHighCounter;
+    /// <summary>Arrivals of the last 128 authenticated packet counters: bit 0 is RecvHighCounter, then older ones.</summary>
+    public ulong RecvCame, RecvCameOlder;
+    public bool HasRecvCounter;
+    /// <summary>A SOURCE or REPAIR was authenticated on this path since the last report sent for it.</summary>
+    public bool AlongCamePending;
     public int UnansweredProbes;
     public DateTime LastSendAt, LastReceiveAt, RecvHighAt, LastProbeAt, ProbeAt, LastReportAt;
     public DateTime RecvToldAt = DateTime.MinValue;
@@ -61,6 +66,37 @@ internal sealed class SessionPathState
         SentBytes += wireLength;
         RecentSends.Enqueue(new PathSendSample(number, now));
         while (RecentSends.Count > 512) RecentSends.Dequeue();
+    }
+
+    public void NoteArrival(ulong counter)
+    {
+        if (!HasRecvCounter)
+        {
+            HasRecvCounter = true;
+            RecvHighCounter = counter;
+            RecvCame = 1;
+            RecvCameOlder = 0;
+            return;
+        }
+        if (counter > RecvHighCounter)
+        {
+            ulong shift = counter - RecvHighCounter;
+            if (shift >= 128) { RecvCame = 0; RecvCameOlder = 0; }
+            else if (shift >= 64) { RecvCameOlder = RecvCame << (int)(shift - 64); RecvCame = 0; }
+            else if (shift > 0)
+            {
+                RecvCameOlder = (RecvCameOlder << (int)shift) | (RecvCame >> (64 - (int)shift));
+                RecvCame <<= (int)shift;
+            }
+            RecvCame |= 1;
+            RecvHighCounter = counter;
+        }
+        else
+        {
+            ulong back = RecvHighCounter - counter;
+            if (back < 64) RecvCame |= 1UL << (int)back;
+            else if (back < 128) RecvCameOlder |= 1UL << (int)(back - 64);
+        }
     }
 
     public DateTime? FindSentAt(ulong number)
@@ -199,8 +235,9 @@ internal sealed class SessionPaths
         NoteAuthenticated(path, now);
         state.LastReceiveAt = now;
         state.RecvPackets++;
-        state.RecvHighCounter = counter;
-        state.RecvHighAt = now;
+        bool newer = !state.HasRecvCounter || counter > state.RecvHighCounter;
+        state.NoteArrival(counter);
+        if (newer) state.RecvHighAt = now;
         state.RecvBytes += wireLength;
     }
 
@@ -235,6 +272,7 @@ internal sealed class SessionPaths
         state.RecvToldAt = now;
         state.RecvToldPackets = state.RecvPackets;
         state.RecvToldBytes = state.RecvBytes;
+        state.AlongCamePending = false;
     }
 
     public void NoteReportReceived(FieldReport report, DateTime now)
