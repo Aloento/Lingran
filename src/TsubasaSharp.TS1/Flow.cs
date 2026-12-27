@@ -64,6 +64,12 @@ public abstract class Flow
     public ulong PeerFinalUnits => _peerFinalUnits;
     public ulong PeerFinalBytes => _peerFinalBytes;
 
+    /// <summary>Reliable transmit bytes still buffered for acknowledgement/credit (never payload contents).</summary>
+    public long PendingSendBytes => _txBufferedBytes;
+
+    /// <summary>Reliable units awaiting acknowledgement or credit.</summary>
+    public int PendingSendUnits => _txUnits.Count;
+
     /// <summary>Whether new application data may be accepted for sending right now.</summary>
     public bool CanSendNew => _state == FlowPhase.Established && !_localFinSent && (_isOpener || _peerReady);
 

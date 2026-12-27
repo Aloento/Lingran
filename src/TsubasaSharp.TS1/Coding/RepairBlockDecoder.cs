@@ -30,7 +30,7 @@ public sealed class RepairBlockDecoder
             Rhs = rhs;
         }
 
-        public byte[] Coeff { get; }
+        public byte[] Coeff { get; set; }
 
         public byte[] Rhs { get; }
     }
@@ -400,9 +400,35 @@ public sealed class RepairBlockDecoder
         if (droppedMismatch)
         {
             ResetBasis(required);
+            return true;
         }
 
-        return droppedMismatch;
+        if (_solved)
+        {
+            return false;
+        }
+
+        // Pre-FINISH tail equations were stored using the provisional full block width.
+        // Once the final size fixes the tail width, shrink the rows and solve the now-complete block.
+        if (_basis.Length != _blockK)
+        {
+            for (int i = 0; i < _basis.Length; i++)
+            {
+                if (_basis[i] is { } row)
+                {
+                    row.Coeff = row.Coeff[.._blockK];
+                }
+            }
+
+            Array.Resize(ref _basis, _blockK);
+        }
+
+        if (_rank == _blockK && _blockK > 0)
+        {
+            Solve();
+        }
+
+        return false;
     }
 
     private void ResetBasis(int dimension)
