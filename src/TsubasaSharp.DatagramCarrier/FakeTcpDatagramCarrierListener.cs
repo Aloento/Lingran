@@ -430,6 +430,7 @@ public sealed class FakeTcpDatagramCarrierListener : IAsyncDisposable
         public AddressFamily AddressFamily => RemoteEndPoint.AddressFamily;
         public IPEndPoint LocalEndPoint => _owner.LocalEndPoint;
         public IPEndPoint RemoteEndPoint { get; }
+        public int RemoteMaximumSegmentSize => _owner._wire.RemoteMaximumSegmentSize(_remoteAddress, _remotePort);
         internal TcpAddress RemoteAddress => _remoteAddress;
         internal ushort RemotePort => _remotePort;
 

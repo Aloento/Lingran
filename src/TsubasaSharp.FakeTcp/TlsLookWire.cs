@@ -449,11 +449,23 @@ internal static class TlsLookWire
     public static byte[] BuildServerHelloRecord(byte[] message) => BuildRecord(ContentTypeHandshake, 0x0303, message);
 
     public static List<byte[]> CutSegments(byte[] stream)
+        => CutSegments(stream, SegmentLength);
+
+    /// <summary>
+    /// Cuts a TLS stream into TCP payloads no longer than the peer's maximum segment
+    /// size. Unlike <see cref="CutSegments(byte[])"/>, this lets a CapAnyCut peer reassemble
+    /// records and the ServerHello across segment boundaries instead of seeing one fixed
+    /// 1400-byte view of the flight.
+    /// </summary>
+    public static List<byte[]> CutSegments(byte[] stream, int maximumSegmentSize)
     {
+        if (stream is null) throw new ArgumentNullException(nameof(stream));
+        if (maximumSegmentSize <= 0 || maximumSegmentSize > RecordMaxCipher)
+            throw new ArgumentOutOfRangeException(nameof(maximumSegmentSize), "TCP segment size is outside the TLS record bound");
         List<byte[]> segments = new();
-        for (int offset = 0; offset < stream.Length; offset += SegmentLength)
+        for (int offset = 0; offset < stream.Length; offset += maximumSegmentSize)
         {
-            int length = Math.Min(SegmentLength, stream.Length - offset);
+            int length = Math.Min(maximumSegmentSize, stream.Length - offset);
             segments.Add(stream.AsSpan(offset, length).ToArray());
         }
         return segments;

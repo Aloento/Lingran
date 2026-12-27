@@ -61,7 +61,7 @@ public sealed class RelayStreamClient : IAsyncDisposable
 
     internal static ulong LookOfferedCapabilities(RelayStreamClientOptions options) =>
         (options is { LookRests: true, LookName: not null } ? ProtocolV2.LookImplementedCapabilities : PublicStreamCapabilities) |
-        (options.LookName is not null ? ProtocolV2.CapTwoKeys : 0UL) |
+        (options.LookName is not null ? ProtocolV2.CapTwoKeys | ProtocolV2.CapAnyCut : 0UL) |
         ProtocolV2.CapDatagramPacket |
         (options.EnableHopMetrics ? ProtocolV2.CapHops : 0);
 

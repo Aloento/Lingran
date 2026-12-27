@@ -46,8 +46,12 @@ internal static class TlsLookClientConnector
         bool transferred = false;
         try
         {
+            // The answer may be cut into any MSS-sized segments. TCP presents an ordered
+            // byte stream to TLS; enable that before any reply segment can arrive.
+            if (carrier is ITransportCarrierOrderedReassembly ordered) ordered.ReassembleIncoming = true;
             handshake = await RunHandshakeAsync(carrier, psk, serverName,
-                CreateClientOptions(transportOptions, timeProvider, path: null, returning, lookOfferedCapabilities),
+                CreateClientOptions(transportOptions, timeProvider, path: null, returning, lookOfferedCapabilities,
+                    MaximumSegmentSize(carrier)),
                 timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
             if (handshake.Gone)
                 throw new IOException($"TLS look session for {serverName} reports that it is gone.");
@@ -109,8 +113,10 @@ internal static class TlsLookClientConnector
         bool transferred = false;
         try
         {
+            if (carrier is ITransportCarrierOrderedReassembly ordered) ordered.ReassembleIncoming = true;
             handshake = await RunHandshakeAsync(carrier, psk, serverName,
-                CreateClientOptions(transportOptions, timeProvider, new TlsLookPathJoin(sessionId, path, back), returning: true, lookOfferedCapabilities),
+                CreateClientOptions(transportOptions, timeProvider, new TlsLookPathJoin(sessionId, path, back), returning: true, lookOfferedCapabilities,
+                    MaximumSegmentSize(carrier)),
                 timeProvider, handshakeTimeout, ct).ConfigureAwait(false);
             // A path handshake carries fresh ephemeral material and its own ephemeral session
             // id; it does not return the parent's id. Only a Back reply can mark it Gone.
@@ -137,14 +143,19 @@ internal static class TlsLookClientConnector
     }
 
     internal static TlsLookClientOptions CreateClientOptions(TransportOptions transportOptions,
-        TimeProvider? timeProvider, TlsLookPathJoin? path, bool returning, ulong lookOfferedCapabilities = 0) => new()
+        TimeProvider? timeProvider, TlsLookPathJoin? path, bool returning, ulong lookOfferedCapabilities = 0,
+        int maximumSegmentSize = TlsLookClientOptions.DefaultMaximumSegmentSize) => new()
     {
         Capabilities = lookOfferedCapabilities != 0 ? lookOfferedCapabilities : LatestCapabilities.OfferedBy(transportOptions),
         TimeProvider = timeProvider,
         Path = path,
         // Path joins always offer a returning ticket, without early data.
         Returns = path is not null || returning,
+        MaximumSegmentSize = Math.Clamp(maximumSegmentSize, 64, TlsLookClientOptions.MaximumSegmentSizeLimit),
     };
+
+    private static int MaximumSegmentSize(ITransportDatagramCarrier carrier) =>
+        carrier is ITransportCarrierSegmentSize sized ? sized.RemoteMaximumSegmentSize : TlsLookClientOptions.DefaultMaximumSegmentSize;
 
     private static async Task<FakeTcpDatagramCarrier> DialAsync(IPEndPoint server, ReadOnlyMemory<byte> psk,
         TimeProvider? timeProvider, TimeSpan handshakeTimeout, CancellationToken ct)

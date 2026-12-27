@@ -1,10 +1,11 @@
 using System.Net;
+using TsubasaSharp.FakeTcp;
 using TsubasaSharp.Transport;
 
 namespace TsubasaSharp.Cli;
 
 /// <summary>Replays a freshly accepted carrier from its first received datagram so a front can classify it before Transport owns it, then hands later datagrams straight to the subscriber on the carrier's thread.</summary>
-internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
+internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ITransportCarrierSegmentSize, ITransportCarrierOrderedReassembly, ISynchronousDatagramCarrier
 {
     private readonly ITransportDatagramCarrier _inner;
     private readonly TaskCompletionSource<ReadOnlyMemory<byte>> _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -33,6 +34,15 @@ internal sealed class ReplayDatagramCarrier : ITransportDatagramCarrier, ITransp
     public IPEndPoint LocalEndPoint => _inner is ITransportCarrierInfo info ? info.LocalEndPoint : new IPEndPoint(IPAddress.Any, 0);
     public IPEndPoint? RemoteEndPoint => _inner is ITransportCarrierInfo info ? info.RemoteEndPoint : null;
     public TransportCarrierKind Kind => _inner is ITransportCarrierInfo info ? info.Kind : TransportCarrierKind.Other;
+    public int RemoteMaximumSegmentSize => _inner is ITransportCarrierSegmentSize sized ? sized.RemoteMaximumSegmentSize : TlsLookClientOptions.DefaultMaximumSegmentSize;
+    public bool ReassembleIncoming
+    {
+        get => _inner is ITransportCarrierOrderedReassembly ordered && ordered.ReassembleIncoming;
+        set
+        {
+            if (_inner is ITransportCarrierOrderedReassembly ordered) ordered.ReassembleIncoming = value;
+        }
+    }
 
     public event Action<ReadOnlyMemory<byte>>? DatagramReceived
     {

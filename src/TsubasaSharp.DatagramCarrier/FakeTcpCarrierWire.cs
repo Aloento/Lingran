@@ -10,6 +10,8 @@ internal interface IFakeTcpCarrierWire
     AddressFamily AddressFamily { get; }
     IPEndPoint LocalEndPoint { get; }
     IPEndPoint RemoteEndPoint { get; }
+    int RemoteMaximumSegmentSize => TlsLookWire.SegmentLength;
+    bool ReassembleIncoming { get => false; set { } }
     bool IsOpen { get; }
     ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken);
     ValueTask<byte[]?> ReceiveAsync(CancellationToken cancellationToken);
@@ -57,6 +59,12 @@ internal sealed class DatagramTcpConnectionWire : IFakeTcpCarrierWire, IInlineFa
     public IPEndPoint LocalEndPoint => _connection.LocalIPEndPoint;
     public IPEndPoint RemoteEndPoint => _connection.RemoteIPEndPoint;
     public bool IsOpen => !_connection.IsClosed;
+    public int RemoteMaximumSegmentSize => _connection.RemoteMaximumSegmentSize;
+    public bool ReassembleIncoming
+    {
+        get => _connection.ReassembleIncoming;
+        set => _connection.ReassembleIncoming = value;
+    }
 
     public ValueTask SendAsync(ReadOnlyMemory<byte> datagram, CancellationToken cancellationToken)
     {

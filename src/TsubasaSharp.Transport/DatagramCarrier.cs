@@ -21,6 +21,20 @@ public interface ITransportCarrierInfo
     TransportCarrierKind Kind { get; }
 }
 
+/// <summary>Optional peer TCP metadata for a carrier that carries TCP-header Look handshakes.</summary>
+public interface ITransportCarrierSegmentSize
+{
+    /// <summary>The remote peer's advertised maximum TCP segment payload size.</summary>
+    int RemoteMaximumSegmentSize { get; }
+}
+
+/// <summary>Optional TCP-header Look carrier that can release inbound segments by sequence number.</summary>
+public interface ITransportCarrierOrderedReassembly
+{
+    /// <summary>Enable ordered reassembly of inbound TCP payload segments before subscription.</summary>
+    bool ReassembleIncoming { get; set; }
+}
+
 /// <summary>
 /// A datagram carrier carries opaque latest-v2 session wire datagrams to one remote flow.
 /// It is a byte pipe only: session, handshake, path ids, replay and policy stay in Transport.

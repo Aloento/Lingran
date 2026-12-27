@@ -99,8 +99,8 @@ public sealed class CliLookRestLifecycleTests
             LookRestDelay = TimeSpan.FromMilliseconds(100),
             HandshakeTimeout = TimeSpan.FromSeconds(15),
         }, ct: timeout.Token);
-        // CapTwoKeys is independent of CapBack and is negotiated by later Look contacts even without resting.
-        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities & ~ProtocolV2.CapTwoKeys);
+        // CapTwoKeys and CapAnyCut are independent of CapBack and are negotiated even without resting.
+        Assert.Equal(ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket, client.NegotiatedCapabilities & ~(ProtocolV2.CapTwoKeys | ProtocolV2.CapAnyCut));
         Assert.Equal(0UL, client.NegotiatedCapabilities & ProtocolV2.CapBack);
         Assert.False(client.SupportsCapBack);
         await RoundTripTcpAsync(client, echo.TcpPort, 0x44, timeout.Token);

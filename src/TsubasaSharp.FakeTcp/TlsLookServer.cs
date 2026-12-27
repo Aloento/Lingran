@@ -92,12 +92,15 @@ public sealed class TlsLookServer
     /// Answered may carry a NoCommonVersion error in the authenticated reply or a
     /// session for its key. Refused means a configured key gets no reply.
     /// </summary>
-    public TlsLookServerResult AcceptClientHello(ReadOnlySpan<byte> clientHelloRecord)
+    /// <param name="maximumSegmentSize">The peer's TCP maximum segment size, normally taken from its SYN. It bounds the reply cuts for a CapAnyCut client.</param>
+    public TlsLookServerResult AcceptClientHello(ReadOnlySpan<byte> clientHelloRecord, int maximumSegmentSize = TlsLookWire.SegmentLength)
     {
-        lock (_gate) return AcceptClientHelloLocked(clientHelloRecord);
+        if (maximumSegmentSize <= 0 || maximumSegmentSize > TlsLookWire.RecordMaxCipher)
+            throw new ArgumentOutOfRangeException(nameof(maximumSegmentSize));
+        lock (_gate) return AcceptClientHelloLocked(clientHelloRecord, maximumSegmentSize);
     }
 
-    private TlsLookServerResult AcceptClientHelloLocked(ReadOnlySpan<byte> record)
+    private TlsLookServerResult AcceptClientHelloLocked(ReadOnlySpan<byte> record, int maximumSegmentSize)
     {
         if (!TlsLookWire.TryCutRecord(record, out byte recordType, out ReadOnlySpan<byte> body, out ReadOnlySpan<byte> trailing) ||
             recordType != TlsLookWire.ContentTypeHandshake || trailing.Length != 0)
@@ -201,7 +204,7 @@ public sealed class TlsLookServer
                     0, [_minVersion, _maxVersion], null, replySealedLength);
                 if (_refuseKey?.Invoke(keyIndex) == true) return Refused(keyIndex);
                 List<byte[]> refusalSegments = BuildFlight(hello.SessionId, suite, randomCipher, randomServer, returns,
-                    sizes, replyRecordIndex, nonce0, sealed0, helloLength);
+                    sizes, replyRecordIndex, nonce0, sealed0, helloLength, peerCapabilities, maximumSegmentSize);
                 TlsLookServerAnswer answer = new(refusalSegments, null, keyIndex, null, serverName, TlsLookHandshakeError.NoCommonVersion);
                 return new(TlsLookServerVerdict.Answered, answer, TlsLookHandshakeError.NoCommonVersion, keyIndex);
             }
@@ -243,7 +246,7 @@ public sealed class TlsLookServer
             try
             {
                 segments = BuildFlight(hello.SessionId, suite, kem.Ciphertext, ephServer, returns,
-                    sizes, replyRecordIndex, replyNonce, replySealed, helloLength);
+                    sizes, replyRecordIndex, replyNonce, replySealed, helloLength, peerCapabilities, maximumSegmentSize);
             }
             catch
             {
@@ -297,7 +300,8 @@ public sealed class TlsLookServer
 
     private static List<byte[]> BuildFlight(
         byte[] clientSessionId, ushort suite, byte[] kemCipher, byte[] ephServer, bool returns,
-        IReadOnlyList<int> sizes, int replyRecordIndex, byte[] replyNonce, byte[] replySealed, int expectedHelloLength)
+        IReadOnlyList<int> sizes, int replyRecordIndex, byte[] replyNonce, byte[] replySealed, int expectedHelloLength,
+        ulong peerCapabilities, int maximumSegmentSize)
     {
         byte[] keyExchange = TlsLookWire.Concat(kemCipher, ephServer);
         byte[] serverHello = TlsLookWire.BuildServerHelloMessage(RandomBytes(32), clientSessionId, suite, keyExchange, returns);
@@ -320,7 +324,20 @@ public sealed class TlsLookServer
             }
             records.Add(TlsLookWire.BuildRecord(TlsLookWire.ContentTypeApplicationData, 0x0303, recordBody));
         }
-        return TlsLookWire.CutSegments(TlsLookWire.Concat(records.ToArray()));
+        byte[] stream = TlsLookWire.Concat(records.ToArray());
+        if ((peerCapabilities & ProtocolV2.CapAnyCut) != 0)
+            return TlsLookWire.CutSegments(stream, Math.Min(maximumSegmentSize, TlsLookWire.RecordMaxCipher));
+        // Initiators older than CapAnyCut cannot put the ServerHello and the start of
+        // the authenticating application record together when TCP cuts them into
+        // small pieces. Give such a peer one self-contained first 1400 bytes; the
+        // CapAnyCut negotiation is what lets smaller MSS cuts reach both records.
+        if (maximumSegmentSize >= TlsLookWire.SegmentLength) return TlsLookWire.CutSegments(stream);
+        List<byte[]> legacy = new();
+        int first = Math.Min(TlsLookWire.SegmentLength, stream.Length);
+        legacy.Add(stream.AsSpan(0, first).ToArray());
+        if (first < stream.Length)
+            legacy.AddRange(TlsLookWire.CutSegments(stream.AsSpan(first).ToArray(), maximumSegmentSize));
+        return legacy;
     }
 
     private static byte[] RandomBytes(int length)

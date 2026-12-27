@@ -309,6 +309,27 @@ public sealed class DatagramTcpListener : IDisposable
             return _peers.ContainsKey(peer);
     }
 
+    /// <summary>The peer's advertised TCP maximum segment size for an established flow, or the legacy 1400-byte Look fallback when the flow is gone.</summary>
+    public int GetPeerMaximumSegmentSize(IPEndPoint peer)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        TcpAddress address = peer.AddressFamily switch
+        {
+            AddressFamily.InterNetwork => TcpAddress.From(Ipv4Address.FromIPAddress(peer.Address)),
+            AddressFamily.InterNetworkV6 => TcpAddress.From(Ipv6Address.FromIPAddress(peer.Address)),
+            _ => throw new ArgumentException("the peer endpoint must be IPv4 or IPv6", nameof(peer)),
+        };
+        return GetPeerMaximumSegmentSize(new TcpFlowEndPoint(address, (ushort)peer.Port));
+    }
+
+    internal int GetPeerMaximumSegmentSize(TcpFlowEndPoint peer)
+    {
+        lock (_gate)
+            return _peers.TryGetValue(peer, out Peer? found)
+                ? found.Endpoint.RemoteMaximumSegmentSize
+                : TlsLookWire.SegmentLength;
+    }
+
     public int QueuedDatagrams
     {
         get

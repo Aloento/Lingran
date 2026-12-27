@@ -28,7 +28,7 @@ public static class ProtocolV2
     public const ulong CapWaits = 1UL << 18;
     /// <summary>Upstream CapDatagramPacket (bit 19, v313.05 §5.13): stream datagrams travel as ordinary DATA/FRAG packets and need CapDatagram (bit 4). Offered only when latest stream datagrams are enabled.</summary>
     public const ulong CapDatagramPacket = 1UL << 19;
-    /// <summary>Upstream CapAnyCut (bit 20, v313.05 §9): a TCP-header look answer is read in any segmentation. Recognized only; not advertised yet.</summary>
+    /// <summary>Upstream CapAnyCut (bit 20, v313.05 §9): a TCP-header TLS Look initiator reads an answer cut at the peer's MSS and out of order, and a responder may use that cut and larger segments for it. Implemented by the TCP-header Look handshake; the bit has no effect on QUIC Look.</summary>
     public const ulong CapAnyCut = 1UL << 20;
     /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Implemented by latest Transport: 53-byte reports and unsolicited eight-size PROBE rounds on round 0xffffffff.</summary>
     public const ulong CapProbed = 1UL << 21;
@@ -51,8 +51,8 @@ public static class ProtocolV2
     /// <summary>Relay-middle profile (--next): ordinary capabilities plus CapHops and CapCarry. Upstream CapHops is responder-only; CapCarry forwards authenticated channels/opaque payloads without terminating the carried inner session. Plain exits, look sessions and baseline sessions never use this mask unless an explicit role enables the relevant bits.</summary>
     public const ulong MiddleImplementedCapabilities = UpstreamImplementedCapabilities | CapHops | CapCarry;
 
-    /// <summary>Capabilities implemented by the Look handshake. CapTwoKeys is available to every Look handshake (first contact negotiates the old key-share style); CapBack is only negotiated when the relay client also enables resting, and the Transport mask remains <see cref="UpstreamImplementedCapabilities"/>.</summary>
-    public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack | CapTwoKeys;
+    /// <summary>Capabilities implemented by the Look handshake. CapTwoKeys is available to every Look handshake (first contact negotiates the old key-share style); CapAnyCut is implemented by the TCP-header TLS Look and harmless on QUIC; CapBack is only negotiated when the relay client also enables resting, and the Transport mask remains <see cref="UpstreamImplementedCapabilities"/>.</summary>
+    public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack | CapTwoKeys | CapAnyCut;
 
     /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented by any profile here (apart from the opt-ins CapAlong and CapDatagramPacket); no bit here may be advertised until its behavior is implemented.</summary>
     public const ulong UnimplementedUpstreamCapabilities =

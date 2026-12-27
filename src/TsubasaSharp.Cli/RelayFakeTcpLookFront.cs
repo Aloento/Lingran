@@ -126,6 +126,7 @@ internal static class TlsLookCarrierAcceptor
         Action<uint, bool>? onSessionAdopted = null)
     {
         ArgumentNullException.ThrowIfNull(psks);
+        if (carrier is ITransportCarrierOrderedReassembly ordered) ordered.ReassembleIncoming = true;
         var datagrams = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
         {
             SingleReader = true,
@@ -140,6 +141,9 @@ internal static class TlsLookCarrierAcceptor
         try
         {
             TlsLookSegmentOffer offer;
+            int maximumSegmentSize = carrier is ITransportCarrierSegmentSize sized
+                ? Math.Clamp(sized.RemoteMaximumSegmentSize, 64, TlsLookClientOptions.MaximumSegmentSizeLimit)
+                : TlsLookClientOptions.DefaultMaximumSegmentSize;
             using (var handshakeWait = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 handshakeWait.CancelAfter(HandshakeWait);
@@ -149,7 +153,7 @@ internal static class TlsLookCarrierAcceptor
                     try { segment = await datagrams.Reader.ReadAsync(handshakeWait.Token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return; }
                     catch (ChannelClosedException) { return; }
-                    offer = acceptor.Offer(remote, segment);
+                    offer = acceptor.Offer(remote, segment, maximumSegmentSize);
                     if (offer.Verdict is TlsLookSegmentVerdict.Answered) break;
                     if (offer.Verdict is TlsLookSegmentVerdict.Refused) return;
                 }

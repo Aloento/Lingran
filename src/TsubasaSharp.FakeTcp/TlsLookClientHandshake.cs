@@ -31,6 +31,7 @@ public sealed class TlsLookClientHandshake
     private readonly byte[][] _hello;
     private readonly HashSet<ushort> _clientExtensions;
     private readonly HashSet<ushort> _offeredGroups;
+    private readonly List<byte> _replyStream = new();
     private Session? _session;
     private ushort? _suite;
     private bool _gone;
@@ -46,6 +47,8 @@ public sealed class TlsLookClientHandshake
             throw new ArgumentOutOfRangeException(nameof(options), "invalid protocol version range");
         if (_options.EchPayloadLength is not (144 or 176 or 208 or 240))
             throw new ArgumentOutOfRangeException(nameof(options), "ECH payload length must be 144, 176, 208 or 240");
+        if (_options.MaximumSegmentSize is < 64 or > TlsLookClientOptions.MaximumSegmentSizeLimit)
+            throw new ArgumentOutOfRangeException(nameof(options), "maximum TCP segment size must be between 64 and 2800 bytes");
 
         _timeProvider = _options.TimeProvider ?? TimeProvider.System;
         _serverName = serverName;
@@ -70,11 +73,14 @@ public sealed class TlsLookClientHandshake
         _clientExtensions = new();
         _offeredGroups = new();
         byte[] record = BuildHelloRecord(serverNameBytes);
-        _hello = TlsLookWire.CutSegments(record).ToArray();
+        // A peer that has already been authenticated as CapTwoKeys takes system TCP
+        // segment sizes. First contact keeps the legacy 1400-byte cut so servers that
+        // do not know the newer capability still see the shape they expect.
+        _hello = TlsLookWire.CutSegments(record, _usesTwoKeys ? _options.MaximumSegmentSize : TlsLookWire.SegmentLength).ToArray();
         if (_hello.Length == 0) throw new InvalidOperationException("client hello produced no segments");
     }
 
-    /// <summary>The ClientHello record cut at 1400 bytes per TCP segment; copies are returned.</summary>
+    /// <summary>The ClientHello record cut into TCP payloads; copies are returned.</summary>
     public IReadOnlyList<byte[]> Hello => Array.ConvertAll(_hello, static segment => segment.ToArray());
 
     public bool IsCompleted => _session is not null;
@@ -95,29 +101,74 @@ public sealed class TlsLookClientHandshake
     {
         if (_session is not null) return new(TlsLookClientVerdict.Failed, null, TlsLookHandshakeError.InvalidState);
         if (_failed) return new(TlsLookClientVerdict.Failed, null, _lastError);
-        if (!TlsLookWire.TryCutRecord(segment, out byte type, out ReadOnlySpan<byte> body, out ReadOnlySpan<byte> rest) ||
-            type != TlsLookWire.ContentTypeHandshake)
-            return Ignore(TlsLookHandshakeError.None);
-        if (!TlsLookWire.TryParseServerHello(body, out TlsLookServerHello? hello) || hello is null)
+        if (segment.IsEmpty) return Ignore(TlsLookHandshakeError.None);
+        // TCP may cut the reply at any boundary up to its MSS. Gather the byte stream
+        // before parsing records; never assume one fake-TCP payload is one complete
+        // record, or that the ServerHello and the authenticating record share a
+        // segment. A CapAnyCut peer may need several segments before the first
+        // application record within the first 1400 bytes is complete.
+        if (_replyStream.Count + segment.Length > 128 * 1024) return Ignore(TlsLookHandshakeError.NotOurs);
+        // A new current ServerHello record starts a fresh reply. This lets a stray
+        // datagram that preceded the real reply be discarded without treating it as a
+        // TCP prefix; arbitrary follow-up segments of a valid stream are still
+        // appended because that stream already starts with a handshake record.
+        bool newServerHello = segment.Length >= TlsLookWire.RecordHeaderLength &&
+            segment[0] == TlsLookWire.ContentTypeHandshake && segment[1] == 3 &&
+            BinaryPrimitives.ReadUInt16BigEndian(segment.Slice(3, 2)) != 0;
+        if (newServerHello && (_replyStream.Count == 0 || _replyStream[0] != TlsLookWire.ContentTypeHandshake || _replyStream[1] != 3))
+            _replyStream.Clear();
+        _replyStream.AddRange(segment.ToArray());
+        byte[] received = _replyStream.ToArray();
+        ReadOnlySpan<byte> stream = received;
+        if (stream.Length < TlsLookWire.RecordHeaderLength) return Ignore(TlsLookHandshakeError.None);
+        if (stream[0] != TlsLookWire.ContentTypeHandshake || stream[1] != 3) return Ignore(TlsLookHandshakeError.None);
+        int serverHelloLength = BinaryPrimitives.ReadUInt16BigEndian(stream.Slice(3, 2));
+        if (serverHelloLength == 0) return Ignore(TlsLookHandshakeError.None);
+        int serverHelloEnd = TlsLookWire.RecordHeaderLength + serverHelloLength;
+        if (stream.Length < serverHelloEnd) return Ignore(TlsLookHandshakeError.None);
+        if (!TlsLookWire.TryParseServerHello(stream.Slice(TlsLookWire.RecordHeaderLength, serverHelloLength), out TlsLookServerHello? hello) || hello is null)
             return Ignore(TlsLookHandshakeError.NotOurs);
         if (!CheckServerHello(hello)) return Ignore(TlsLookHandshakeError.NotOurs);
         if (!TryGetHybridShare(hello, out byte[] serverShare)) return Ignore(TlsLookHandshakeError.NotOurs);
         byte[] kemCipher = serverShare[..TlsLookWire.HybridKemCipherSize];
         byte[] ephServer = serverShare[TlsLookWire.HybridKemCipherSize..];
-        while (rest.Length > TlsLookWire.RecordHeaderLength)
+        int offset = serverHelloEnd;
+        while (offset < stream.Length)
         {
-            byte recordType = rest[0];
-            if (rest[1] != 3) return Ignore(TlsLookHandshakeError.NotOurs);
-            int recordLength = BinaryPrimitives.ReadUInt16BigEndian(rest.Slice(3, 2));
+            if (stream.Length - offset < TlsLookWire.RecordHeaderLength) return Ignore(TlsLookHandshakeError.None);
+            byte recordType = stream[offset];
+            if (stream[offset + 1] != 3) return Ignore(TlsLookHandshakeError.NotOurs);
+            int recordLength = BinaryPrimitives.ReadUInt16BigEndian(stream.Slice(offset + 3, 2));
             if (recordLength == 0) return Ignore(TlsLookHandshakeError.NotOurs);
-            int bodyLength = Math.Min(rest.Length - TlsLookWire.RecordHeaderLength, recordLength);
-            ReadOnlySpan<byte> appBody = rest.Slice(TlsLookWire.RecordHeaderLength, bodyLength);
-            rest = rest[(TlsLookWire.RecordHeaderLength + bodyLength)..];
-            if (recordType != TlsLookWire.ContentTypeApplicationData || bodyLength < TlsLookWire.ReplyMin) continue;
-            TlsLookHandshakeError error = FinishReply(hello, ephServer, kemCipher, appBody);
+            int bodyStart = offset + TlsLookWire.RecordHeaderLength;
+            int recordEnd = bodyStart + recordLength;
+            if (recordType != TlsLookWire.ContentTypeApplicationData || recordLength < TlsLookWire.ReplyMin)
+            {
+                if (stream.Length < recordEnd) return Ignore(TlsLookHandshakeError.None);
+                offset = recordEnd;
+                continue;
+            }
+            // Only the reply prefix through the first 1400 bytes of the flight is
+            // authenticated; bytes after that cap inside a larger record are random.
+            int replyPrefix = Math.Min(recordLength, TlsLookWire.SegmentLength - bodyStart);
+            if (replyPrefix < TlsLookWire.ReplyMin)
+            {
+                if (stream.Length < recordEnd) return Ignore(TlsLookHandshakeError.None);
+                offset = recordEnd;
+                continue;
+            }
+            if (stream.Length < bodyStart + replyPrefix) return Ignore(TlsLookHandshakeError.None);
+            TlsLookHandshakeError error = FinishReply(hello, ephServer, kemCipher, stream.Slice(bodyStart, replyPrefix));
             if (error == TlsLookHandshakeError.None)
                 return new(TlsLookClientVerdict.Completed, _session, TlsLookHandshakeError.None);
-            if (error is TlsLookHandshakeError.AuthFailed or TlsLookHandshakeError.ShortPacket) continue;
+            if (error is TlsLookHandshakeError.AuthFailed or TlsLookHandshakeError.ShortPacket)
+            {
+                // The candidate reply at the front of the first usable
+                // application record is forged or corrupt. Drop this attempt so a
+                // subsequent clean ServerHello can start a new one.
+                _replyStream.Clear();
+                return Ignore(TlsLookHandshakeError.None);
+            }
             _failed = true;
             _lastError = error;
             return new(TlsLookClientVerdict.Failed, null, error);

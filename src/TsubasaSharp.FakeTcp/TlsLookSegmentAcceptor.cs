@@ -3,15 +3,17 @@ using System.Net;
 namespace TsubasaSharp.FakeTcp;
 
 /// <summary>
-/// Gathers the two TCP-style segments of a TLS ClientHello per remote endpoint,
+/// Gathers the TCP payload segments of a TLS ClientHello per remote endpoint,
 /// answers through a TlsLookServer, and caches that answer for duplicate hello
-/// segments. It never sends a reply for data, a second flight, a forgery or a
-/// refused key, and forgets gathered/answered flights after ten seconds.
+/// segments. The hello may be split into any number of in-order pieces up to the
+/// peer's MSS; the record length, not a two-segment assumption, completes it. It
+/// never sends a reply for data, a second flight, a forgery or a refused key,
+/// and forgets gathered/answered flights after ten seconds.
 /// </summary>
 public sealed class TlsLookSegmentAcceptor
 {
     private const int MaxFlights = 1024;
-    private const int MaxOtherSegments = 2;
+    private const int MaxOtherSegments = 128;
     private static readonly TimeSpan Remember = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ResendGap = TimeSpan.FromMilliseconds(100);
 
@@ -44,9 +46,12 @@ public sealed class TlsLookSegmentAcceptor
     }
 
     /// <summary>Offers a segment that is not established-session data. Thread-safe.</summary>
-    public TlsLookSegmentOffer Offer(IPEndPoint from, ReadOnlySpan<byte> segment)
+    public TlsLookSegmentOffer Offer(IPEndPoint from, ReadOnlySpan<byte> segment,
+        int maximumSegmentSize = TlsLookWire.SegmentLength)
     {
         ArgumentNullException.ThrowIfNull(from);
+        if (maximumSegmentSize <= 0 || maximumSegmentSize > TlsLookWire.RecordMaxCipher)
+            throw new ArgumentOutOfRangeException(nameof(maximumSegmentSize));
         DateTimeOffset now = _timeProvider.GetUtcNow();
         lock (_gate)
         {
@@ -93,19 +98,26 @@ public sealed class TlsLookSegmentAcceptor
             if (wanted == 0) record = flight.Head;
             else if (wanted > 0)
             {
-                foreach (byte[] other in flight.Others)
+                int have = 0;
+                foreach (byte[] other in flight.Others) have += other.Length;
+                if (have >= wanted)
                 {
-                    if (other.Length != wanted) continue;
-                    record = new byte[flight.Head.Length + other.Length];
+                    record = new byte[flight.Head.Length + wanted];
                     flight.Head.CopyTo(record, 0);
-                    other.CopyTo(record, flight.Head.Length);
-                    break;
+                    int at = flight.Head.Length;
+                    foreach (byte[] other in flight.Others)
+                    {
+                        int take = Math.Min(other.Length, record.Length - at);
+                        if (take <= 0) break;
+                        other.AsSpan(0, take).CopyTo(record.AsSpan(at));
+                        at += take;
+                    }
                 }
             }
             if (record is null) return Wait();
             flight.Head = null;
             flight.Others.Clear();
-            TlsLookServerResult result = _server.AcceptClientHello(record);
+            TlsLookServerResult result = _server.AcceptClientHello(record, maximumSegmentSize);
             switch (result.Verdict)
             {
                 case TlsLookServerVerdict.Refused:

@@ -59,6 +59,7 @@ public sealed class DatagramTcpEndpoint
     private DatagramTcpState _state;
     private uint _sendSequence;
     private uint _receiveSequence;
+    private uint _peerReceiveStartSequence;
     private Offer _peerOffer;
     private uint _window;
     private uint _unread;
@@ -227,6 +228,26 @@ public sealed class DatagramTcpEndpoint
         }
     }
 
+    /// <summary>The first byte sequence number after the peer's SYN, for ordered stream reassembly.</summary>
+    public uint RemoteReceiveStartSequence
+    {
+        get
+        {
+            lock (_gate)
+                return _peerReceiveStartSequence;
+        }
+    }
+
+    /// <summary>
+    /// Maximum TCP payload size the peer offered in its SYN/SYN-ACK MSS option. The
+    /// unreliable carrier itself does not split a datagram; TCP-header Look uses this
+    /// value to cut its TLS flight into segments the peer can take.
+    /// </summary>
+    public int RemoteMaximumSegmentSize
+    {
+        get { lock (_gate) return _peerOffer.Mss; }
+    }
+
     /// <summary>
     /// The dialer's SYN packet. While not yet established this may be called again to
     /// retransmit the SYN (the server never returns a packet); after Established or
@@ -369,6 +390,7 @@ public sealed class DatagramTcpEndpoint
             // A SYN (or a retransmitted SYN): (re)send the SYN-ACK.
             _peerOffer = ParseOffer(segment.Options);
             _receiveSequence = unchecked(segment.SequenceNumber + 1);
+            _peerReceiveStartSequence = _receiveSequence;
             _sendSequence = _initialSequenceNumber;
             _state = DatagramTcpState.SynRcvd;
             reply = BuildSegment(TcpFlags.Syn | TcpFlags.Ack, ReadOnlySpan<byte>.Empty);
@@ -382,6 +404,7 @@ public sealed class DatagramTcpEndpoint
             // SYN-ACK: complete the handshake with the third ACK.
             _peerOffer = ParseOffer(segment.Options);
             _receiveSequence = unchecked(segment.SequenceNumber + 1);
+            _peerReceiveStartSequence = _receiveSequence;
             _sendSequence = unchecked(_initialSequenceNumber + 1);
             _state = DatagramTcpState.Established;
             reply = BuildSegment(TcpFlags.Ack, ReadOnlySpan<byte>.Empty);
@@ -550,7 +573,7 @@ public sealed class DatagramTcpEndpoint
 
     private static Offer ParseOffer(ReadOnlySpan<byte> options)
     {
-        Offer offer = new() { Scale = -1 };
+        Offer offer = new() { Scale = -1, Mss = TlsLookWire.SegmentLength };
         int i = 0;
         while (i < options.Length)
         {
@@ -569,6 +592,10 @@ public sealed class DatagramTcpEndpoint
                 break;
             switch (kind)
             {
+                case 2 when length == 4:
+                    int mss = (options[i + 2] << 8) | options[i + 3];
+                    if (mss > 0) offer.Mss = mss;
+                    break;
                 case 3 when length == 3:
                     offer.Scale = Math.Min((int)options[i + 2], 14);
                     break;
@@ -640,6 +667,7 @@ public sealed class DatagramTcpEndpoint
     private struct Offer
     {
         public int Scale;
+        public int Mss;
         public bool Sack;
         public bool Timestamp;
     }

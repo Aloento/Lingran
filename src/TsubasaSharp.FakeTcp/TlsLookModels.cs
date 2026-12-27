@@ -34,6 +34,10 @@ public sealed record TlsLookPathJoin(uint SessionId, byte Path, bool Back = fals
 /// <summary>Client-side parameters for the TLS 1.3 shaped hybrid handshake.</summary>
 public sealed record TlsLookClientOptions
 {
+    /// <summary>Legacy fixed TCP cut used for a first contact and for ordinary TLS Look replies.</summary>
+    public const int DefaultMaximumSegmentSize = 1400;
+    /// <summary>The largest ClientHello record accepted by the TCP-header Look.</summary>
+    public const int MaximumSegmentSizeLimit = 2800;
     /// <summary>PQ, base stream, Cap312 short-header protocol and the Look CapTwoKeys hello style.</summary>
     public const ulong DefaultCapabilities =
         ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.Cap312 | ProtocolV2.CapTwoKeys;
@@ -48,6 +52,13 @@ public sealed record TlsLookClientOptions
     public bool Returns { get; init; }
     /// <summary>Total ECH payload length, including the 12-byte nonce. Upstream accepts 144, 176, 208 or 240.</summary>
     public int EchPayloadLength { get; init; } = 176;
+    /// <summary>
+    /// Maximum TCP payload size used for a new-style ClientHello (known CapTwoKeys peer)
+    /// and for replies when this client announces CapAnyCut. The connector supplies the
+    /// remote MSS seen during the fake-TCP handshake; the default is the legacy 1400-byte
+    /// Look segment size. Values from 64 through 2800 are accepted.
+    /// </summary>
+    public int MaximumSegmentSize { get; init; } = DefaultMaximumSegmentSize;
     public TimeProvider? TimeProvider { get; init; }
 }
 

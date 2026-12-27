@@ -31,6 +31,7 @@ internal interface IFakeTcpListenerWire
         ClosePeer(new IPEndPoint(remote.ToIPAddress(), port));
     bool IsPeerEstablished(TcpAddress remote, ushort port) =>
         IsPeerEstablished(new IPEndPoint(remote.ToIPAddress(), port));
+    int RemoteMaximumSegmentSize(TcpAddress remote, ushort port) => TlsLookWire.SegmentLength;
 
     /// <summary>
     /// Installs a direct datagram sink when the wire supports it. Returns false so the
@@ -74,6 +75,8 @@ internal sealed class DatagramTcpListenerWire : IFakeTcpListenerWire
     public bool ClosePeer(IPEndPoint remote) => _listener.ClosePeer(remote);
 
     public bool IsPeerEstablished(IPEndPoint remote) => _listener.IsPeerEstablished(remote);
+    public int RemoteMaximumSegmentSize(TcpAddress remote, ushort port) =>
+        _listener.GetPeerMaximumSegmentSize(new TcpFlowEndPoint(remote, port));
     public bool Send(TcpAddress remote, ushort port, ReadOnlyMemory<byte> datagram) =>
         _listener.SendTo(new TcpFlowEndPoint(remote, port), datagram.Span, lastInRun: true);
     public bool SetUsesCap312(TcpAddress remote, ushort port, bool value) =>

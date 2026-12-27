@@ -69,7 +69,11 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _handshakeRetryInterval;
     private readonly Queue<DatagramTcpFrame> _received;
+    private readonly List<OrderedPayload> _orderedPayloads = new();
     private readonly int _receiveQueueCapacity;
+    private bool _reassembleIncoming;
+    private bool _orderedStreamInitialized;
+    private uint _orderedNextSequence;
 
     private TaskCompletionSource<bool>? _signal;
     private Action? _inlineDatagramQueued;
@@ -218,6 +222,36 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
         get => _endpoint.UsesCap312;
         set => _endpoint.UsesCap312 = value;
     }
+
+    /// <summary>
+    /// Opt-in TCP-stream delivery for a Look carrier: inbound payloads are released in
+    /// sequence order, with duplicate and overlapping bytes removed. Defaults to false,
+    /// preserving the unreliable fake-TCP behavior that delivers each datagram as arrived.
+    /// Set before any payload arrives; disabling does not restore already buffered gaps.
+    /// </summary>
+    public bool ReassembleIncoming
+    {
+        get
+        {
+            lock (_gate) return _reassembleIncoming;
+        }
+        set
+        {
+            lock (_gate)
+            {
+                if (_reassembleIncoming == value) return;
+                if (value && !_orderedStreamInitialized)
+                {
+                    _orderedNextSequence = _endpoint.RemoteReceiveStartSequence;
+                    _orderedStreamInitialized = true;
+                }
+                _reassembleIncoming = value;
+            }
+        }
+    }
+
+    /// <summary>The peer's advertised TCP maximum segment size, available after the SYN exchange.</summary>
+    public int RemoteMaximumSegmentSize => _endpoint.RemoteMaximumSegmentSize;
 
     /// <summary>The next sequence number this end will emit.</summary>
     public uint SendSequence => _endpoint.SendSequence;
@@ -689,7 +723,7 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
         if (reply is not null)
             SendPacketBestEffort(reply, remote);
         if (datagram is not null)
-            EnqueueReceived(datagram, (segment.Flags & TcpFlags.Psh) != 0);
+            EnqueueReceived(datagram, (segment.Flags & TcpFlags.Psh) != 0, segment.SequenceNumber);
         if (after == before)
             return;
         if (after == DatagramTcpState.Closed)
@@ -713,27 +747,83 @@ public sealed class DatagramTcpConnection : IDisposable, IAsyncDisposable
         NotifyInline();
     }
 
-    private void EnqueueReceived(byte[] datagram, bool push)
+    private void EnqueueReceived(byte[] datagram, bool push, uint sequenceNumber)
     {
         bool queued = false;
         lock (_gate)
         {
             if (_receiveClosed || Volatile.Read(ref _disposed) != 0)
                 return;
-            if (_received.Count >= _receiveQueueCapacity)
+            if (!_reassembleIncoming)
             {
-                Interlocked.Increment(ref _receiveDrops);
-                return;
+                queued = TryEnqueueFrameLocked(datagram, push);
             }
-            _received.Enqueue(new DatagramTcpFrame(datagram, push));
-            Interlocked.Increment(ref _datagramsReceived);
-            Interlocked.Add(ref _bytesReceived, datagram.Length);
-            SignalLocked();
-            queued = true;
+            else
+            {
+                queued = EnqueueOrderedLocked(datagram, sequenceNumber, push);
+            }
+            if (queued) SignalLocked();
         }
         if (queued)
             NotifyInline();
     }
+
+    private bool TryEnqueueFrameLocked(byte[] datagram, bool push)
+    {
+        if (_received.Count >= _receiveQueueCapacity)
+        {
+            Interlocked.Increment(ref _receiveDrops);
+            return false;
+        }
+        _received.Enqueue(new DatagramTcpFrame(datagram, push));
+        Interlocked.Increment(ref _datagramsReceived);
+        Interlocked.Add(ref _bytesReceived, datagram.Length);
+        return true;
+    }
+
+    private bool EnqueueOrderedLocked(byte[] datagram, uint sequenceNumber, bool push)
+    {
+        if (_orderedPayloads.Count >= _receiveQueueCapacity)
+        {
+            Interlocked.Increment(ref _receiveDrops);
+            return false;
+        }
+        _orderedPayloads.Add(new OrderedPayload(sequenceNumber, datagram, push));
+        bool queued = false;
+        while (true)
+        {
+            // Forget payloads fully covered by bytes already released. This also removes
+            // duplicates that arrived while the payload was waiting behind a gap.
+            _orderedPayloads.RemoveAll(item =>
+            {
+                uint behind = unchecked(_orderedNextSequence - item.SequenceNumber);
+                return unchecked((int)behind) >= 0 && behind >= (uint)item.Payload.Length;
+            });
+            int found = -1;
+            int offset = 0;
+            for (int i = 0; i < _orderedPayloads.Count; i++)
+            {
+                OrderedPayload item = _orderedPayloads[i];
+                int relative = unchecked((int)(item.SequenceNumber - _orderedNextSequence));
+                if (relative > 0) continue;
+                offset = unchecked(-relative);
+                if (offset >= 0 && offset < item.Payload.Length)
+                {
+                    found = i;
+                    break;
+                }
+            }
+            if (found < 0) break;
+            OrderedPayload ready = _orderedPayloads[found];
+            _orderedPayloads.RemoveAt(found);
+            byte[] payload = offset == 0 ? ready.Payload : ready.Payload[offset..];
+            _orderedNextSequence = unchecked(ready.SequenceNumber + (uint)ready.Payload.Length);
+            if (TryEnqueueFrameLocked(payload, ready.Push)) queued = true;
+        }
+        return queued;
+    }
+
+    private readonly record struct OrderedPayload(uint SequenceNumber, byte[] Payload, bool Push);
 
     internal void OnTransportClosed()
     {

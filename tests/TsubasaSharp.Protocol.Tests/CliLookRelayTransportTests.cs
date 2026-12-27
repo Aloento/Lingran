@@ -15,7 +15,9 @@ public sealed class CliLookRelayTransportTests
 {
     private const string SamplePassword = "look-relay-extra-transport-password-0123456789";
     private const ulong PublicCapabilities = ProtocolV2.UpstreamImplementedCapabilities | ProtocolV2.CapDatagramPacket;
-    private const ulong LookCapabilities = PublicCapabilities | ProtocolV2.CapBack;
+    // CapTwoKeys is negotiated only on a repeat contact and is masked from the comparison;
+    // CapAnyCut is announced on every Look hello.
+    private const ulong LookCapabilities = PublicCapabilities | ProtocolV2.CapBack | ProtocolV2.CapAnyCut;
 
     [Fact]
     public async Task QuicLookRelay_UdpTargetEchoesAndKeepsSessionAfterFlowClose()

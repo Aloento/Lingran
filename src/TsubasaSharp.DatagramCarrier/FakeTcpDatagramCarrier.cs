@@ -24,7 +24,7 @@ public sealed record FakeTcpDatagramCarrierOptions
 /// each received payload as one serialized datagram event. It does not perform session
 /// cryptography, path selection, retransmission, ordering or reliable stream delivery.
 /// </summary>
-public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ISynchronousDatagramCarrier
+public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITransportCarrierInfo, ITransportCarrierSegmentSize, ITransportCarrierOrderedReassembly, ISynchronousDatagramCarrier
 {
     private readonly IFakeTcpCarrierWire _wire;
     private readonly object _gate = new();
@@ -92,6 +92,14 @@ public sealed class FakeTcpDatagramCarrier : ITransportDatagramCarrier, ITranspo
     public AddressFamily AddressFamily => _wire.AddressFamily;
     public IPEndPoint LocalEndPoint => _wire.LocalEndPoint;
     public IPEndPoint RemoteEndPoint => _wire.RemoteEndPoint;
+    /// <summary>The remote TCP peer's advertised MSS, used to size Look handshake cuts.</summary>
+    public int RemoteMaximumSegmentSize => _wire.RemoteMaximumSegmentSize;
+    /// <inheritdoc />
+    public bool ReassembleIncoming
+    {
+        get => _wire.ReassembleIncoming;
+        set => _wire.ReassembleIncoming = value;
+    }
     TransportCarrierKind ITransportCarrierInfo.Kind => TransportCarrierKind.FakeTcp;
 
     /// <summary>Whether Cap312 push-run suppression is enabled for this carrier.</summary>

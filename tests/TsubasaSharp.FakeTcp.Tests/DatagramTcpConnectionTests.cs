@@ -1,4 +1,7 @@
+using System.Security.Cryptography;
+using TsubasaSharp.Crypto;
 using TsubasaSharp.FakeTcp;
+using TsubasaSharp.Protocol;
 using Xunit;
 
 namespace TsubasaSharp.FakeTcp.Tests;
@@ -320,6 +323,78 @@ public sealed class DatagramTcpConnectionTests
         Assert.Equal(e, only);
         Assert.False(link.Connection.TryReceive(out _));
         Assert.Equal(unchecked(highest + 18), link.Connection.ReceiveSequence); // e spans highest+9..highest+18
+    }
+
+    [Fact]
+    public void ReassembleIncoming_ReleasesOutOfOrderAndDuplicateServerSegmentsInSequence()
+    {
+        InMemoryLink link = new();
+        link.Handshake();
+        link.Connection.ReassembleIncoming = true;
+        byte[] a = TestHelpers.Pattern(11, 1);
+        byte[] b = TestHelpers.Pattern(13, 2);
+        byte[] c = TestHelpers.Pattern(17, 3);
+        Assert.True(link.Server.TrySend(a, out byte[]? aPacket));
+        Assert.True(link.Server.TrySend(b, out byte[]? bPacket));
+        Assert.True(link.Server.TrySend(c, out byte[]? cPacket));
+
+        link.DeliverFromServer(cPacket!);
+        link.DeliverFromServer(bPacket!);
+        Assert.False(link.Connection.TryReceive(out _));
+        link.DeliverFromServer(aPacket!);
+        Assert.True(link.Connection.TryReceive(out byte[]? first));
+        Assert.True(link.Connection.TryReceive(out byte[]? second));
+        Assert.True(link.Connection.TryReceive(out byte[]? third));
+        Assert.Equal(a, first);
+        Assert.Equal(b, second);
+        Assert.Equal(c, third);
+        Assert.False(link.Connection.TryReceive(out _));
+        link.DeliverFromServer(aPacket!);
+        Assert.False(link.Connection.TryReceive(out _));
+        Assert.Equal(3, link.Connection.Statistics.DatagramsReceived);
+        Assert.Equal(a.Length + b.Length + c.Length, link.Connection.Statistics.BytesReceived);
+        link.Connection.Close();
+    }
+
+    [Fact]
+    public void ReassembleIncoming_CompletesAnyCutTlsLookReplyDeliveredBackwards()
+    {
+        byte[] psk = RandomNumberGenerator.GetBytes(32);
+        string name = "backwards-look-" + Guid.NewGuid().ToString("N") + ".test";
+        ManualTimeProvider time = new();
+        ulong offered = TlsLookClientOptions.DefaultCapabilities | ProtocolV2.CapAnyCut;
+        LookServerTraits.Remember(psk, name, offered);
+        TlsLookClientHandshake client = new(psk, name, new TlsLookClientOptions
+        { TimeProvider = time, Capabilities = offered, MaximumSegmentSize = 180 });
+        TlsLookServer server = new(new TlsLookServerOptions { PreSharedKeys = [psk], TimeProvider = time, Capabilities = offered });
+        TlsLookServerResult accepted = server.AcceptClientHello(client.Hello.SelectMany(static s => s).ToArray(), 180);
+        Assert.Equal(TlsLookServerVerdict.Answered, accepted.Verdict);
+        TlsLookServerAnswer answer = Assert.IsType<TlsLookServerAnswer>(accepted.Answer);
+
+        InMemoryLink link = new();
+        link.Handshake();
+        link.Connection.ReassembleIncoming = true;
+        var packets = new List<byte[]>();
+        foreach (byte[] segment in answer.Segments)
+        {
+            Assert.True(link.Server.TrySend(segment, out byte[]? packet));
+            packets.Add(packet!);
+        }
+        for (int i = packets.Count - 1; i >= 0; i--) link.DeliverFromServer(packets[i]);
+
+        TlsLookClientResult result = default;
+        foreach (byte[] expected in answer.Segments)
+        {
+            Assert.True(link.Connection.TryReceive(out byte[]? received));
+            Assert.Equal(expected, received);
+            result = client.Receive(received!);
+            if (result.Verdict == TlsLookClientVerdict.Completed) break;
+        }
+        Assert.Equal(TlsLookClientVerdict.Completed, result.Verdict);
+        Assert.NotEqual(0UL, client.NegotiatedSession!.NegotiatedCapabilities & ProtocolV2.CapAnyCut);
+        answer.Session!.Dispose();
+        client.Session!.Dispose();
+        link.Connection.Close();
     }
 
     [Fact]
