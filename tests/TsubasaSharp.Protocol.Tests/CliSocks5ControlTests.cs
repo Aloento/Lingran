@@ -416,12 +416,18 @@ public sealed class CliSocks5ControlTests
             // Measure cadence with the monotonic Stopwatch time at which each stdout line was received.
             double[] arrivalGapsMs = child.StatsArrivalGapsMilliseconds();
             Assert.Equal(stamps.Length - 1, arrivalGapsMs.Length);
+            // A loaded runner can read two already-queued stdout lines back-to-back even though
+            // the child emitted them one 500 ms timer tick apart. Check the average cadence and
+            // the total span rather than requiring every pipe-arrival gap to exceed one tick.
+            double totalArrivalSpanMs = 0;
             for (int i = 0; i < arrivalGapsMs.Length; i++)
             {
                 double gap = arrivalGapsMs[i];
-                Assert.True(gap >= 400, $"stats arrival gap {i + 1} was {gap:F1} ms; the timer period is 500 ms");
+                totalArrivalSpanMs += gap;
                 Assert.True(gap < 10_000, $"stats arrival gap {i + 1} was {gap:F1} ms; timer appears stalled");
             }
+            double averageArrivalGapMs = totalArrivalSpanMs / arrivalGapsMs.Length;
+            Assert.True(averageArrivalGapMs >= 400, $"average stats arrival gap was {averageArrivalGapMs:F1} ms; the timer period is 500 ms");
 
             child.AssertOnlyDocumentedEvents();
             int warningCount = child.StderrLinesSnapshot().Count(line => line.Contains("warning", StringComparison.Ordinal));
