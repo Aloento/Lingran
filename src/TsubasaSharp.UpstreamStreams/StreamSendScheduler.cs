@@ -135,7 +135,7 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
         int required = Math.Max(1, demand.RequiredWireBytes);
         bool anyRoles = false;
         for (int i = 0; i < paths.Count; i++)
-            if (paths[i].IsMainPath || paths[i].IsHelpingPath || paths[i].IsTrialPath) { anyRoles = true; break; }
+            if (paths[i].IsMainPath || paths[i].IsHelpingPath || paths[i].IsTrialActive) { anyRoles = true; break; }
         List<(StreamSendDecision Decision, double Cost, int Rank, int Order)> candidates = new();
         for (int i = 0; i < paths.Count; i++)
         {
@@ -214,6 +214,21 @@ public sealed class PriorityLatencyScheduler : IStreamSendScheduler
                 // Without a spawned trial, a merely eligible secondary route still does not
                 // displace an incumbent just by cost; it can only take overflow.
                 atRank = mainBulk;
+            }
+            else
+            {
+                // The incumbent cannot take this bulk turn itself. Only a route that has
+                // already earned a role may take its overflow; an untried route has to
+                // wait for WIDEN to create a bounded trial. A short waited-for reply is
+                // different: it is useful on whichever path reaches the peer first.
+                if (demand.PreferQuickestBulk)
+                    return atRank.OrderBy(item => item.Cost).ThenBy(item => item.Order).First().Decision;
+                atRank = atRank
+                    .Where(item => paths[item.Order].IsHelpingPath
+                        || (paths[item.Order].IsTrialPath && paths[item.Order].IsTrialActive))
+                    .ToList();
+                if (atRank.Count == 0)
+                    return new StreamSendDecision(StreamSendClass.None, -1, false, 0);
             }
         }
         return atRank.OrderBy(item => item.Cost).ThenBy(item => item.Order).First().Decision;

@@ -199,4 +199,32 @@ public sealed class StreamSendSchedulerTests
         Assert.Equal(StreamSendClass.Repair, repair.Class);
         Assert.True(repair.BypassCongestionWindow);
     }
+
+    [Fact]
+    public void BlockedMainDoesNotLeakBulkOverflowToAnUntriedPath()
+    {
+        var scheduler = new PriorityLatencyScheduler();
+        StreamPathView full = Path(id: 0, cwnd: 10_000, inflight: 10_000, rate: 100_000, tokens: 5_000, rtt: 100)
+            with { IsMainPath = true };
+        StreamPathView candidate = Path(id: 1, rate: 500_000, tokens: 5_000, rtt: 10)
+            with { IsTrialPath = true };
+        StreamSendDemand ordinary = new(false, false, true, 1200, 29);
+
+        // A merely eligible route must not turn a blocked main window into an
+        // implicit WIDEN decision.
+        Assert.Equal(StreamSendClass.None, scheduler.Choose(ordinary, new[] { full, candidate }).Class);
+
+        // Once a bounded trial is active, or the route is an established helper,
+        // it may carry overflow from the blocked incumbent.
+        StreamSendDecision active = scheduler.Choose(ordinary, new[] { full, candidate with { IsTrialActive = true, IsTrialMeasuring = true } });
+        Assert.Equal(StreamSendClass.Bulk, active.Class);
+        Assert.Equal(1, active.PathId);
+        StreamSendDecision helper = scheduler.Choose(ordinary, new[] { full, candidate with { IsHelpingPath = true, IsTrialPath = false } });
+        Assert.Equal(1, helper.PathId);
+
+        // A short waited-for reply is allowed to pick any usable route even before
+        // it has earned a role or a trial.
+        StreamSendDecision prompt = scheduler.Choose(ordinary with { PreferQuickestBulk = true }, new[] { full, candidate });
+        Assert.Equal(1, prompt.PathId);
+    }
 }

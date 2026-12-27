@@ -312,9 +312,11 @@ public sealed class AdaptivePathPolicyTests
         Assert.Equal(0, ordinary.PathId);
 
         StreamPathView fullMain = View(0, cwnd: 1_000, inflight: 1_000, main: true);
-        StreamSendDecision overflow = scheduler.Choose(bulk, new[] { fullMain, fasterTrial });
+        StreamPathView activeTrial = fasterTrial with { IsTrialActive = true, IsTrialMeasuring = true };
+        StreamSendDecision overflow = scheduler.Choose(bulk, new[] { fullMain, activeTrial });
         Assert.Equal(StreamSendClass.Bulk, overflow.Class);
         Assert.Equal(1, overflow.PathId);
+        Assert.Equal(StreamSendClass.None, scheduler.Choose(bulk, new[] { fullMain, fasterTrial }).Class);
 
         StreamSendDemand urgent = new(true, false, true, 1_200, 200);
         StreamSendDecision express = scheduler.Choose(urgent, new[] { main, fasterTrial });
