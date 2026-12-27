@@ -24,7 +24,7 @@ public static class ProtocolV2
     public const ulong CapTwoKeys = 1UL << 16;
     /// <summary>Upstream CapAlong (bit 17, v313.05 §5.12): FEC repairs among packets (SOURCE 0x17, REPAIR 0x18, came report bits). Recognized only; not advertised yet.</summary>
     public const ulong CapAlong = 1UL << 17;
-    /// <summary>Upstream CapWaits (bit 18, v313.05 §5.6): an idle session is kept for a silent initiator (a day with bit 3, otherwise two minutes). Recognized only; not advertised yet.</summary>
+    /// <summary>Upstream CapWaits (bit 18, v313.05 §5.6): an idle session is kept for a silent initiator (a day with bit 3, otherwise two minutes). Implemented for stream sessions; offered only when CapStream is also offered.</summary>
     public const ulong CapWaits = 1UL << 18;
     /// <summary>Upstream CapDatagramPacket (bit 19, v313.05 §5.13): stream datagrams travel as ordinary DATA/FRAG packets and need CapDatagram (bit 4). Recognized only; not advertised yet.</summary>
     public const ulong CapDatagramPacket = 1UL << 19;
@@ -32,7 +32,7 @@ public static class ProtocolV2
     public const ulong CapAnyCut = 1UL << 20;
     /// <summary>Upstream CapProbed (bit 21, v313.05 §5.4): report fields carry which PROBE packets came, used for PMTU discovery. Recognized only; not advertised yet.</summary>
     public const ulong CapProbed = 1UL << 21;
-    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). None of these is implemented or advertised by the current profiles.</summary>
+    /// <summary>Every upstream public capability added in v313.05 (bits 16–21). Only CapWaits is implemented by the plain stream profile; the remaining five stay recognized but unadvertised.</summary>
     public const ulong UpstreamV313Capabilities = CapTwoKeys | CapAlong | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed;
 
     /// <summary>Upstream bits that were given up and must never be reused: 1, 2 (v1 streams) and 9, 10, 11, 13, 14 (pre-release forms of 312).</summary>
@@ -43,7 +43,7 @@ public static class ProtocolV2
         CapPq | GivenUpCapabilities | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | CapBack | Cap312 | UpstreamV313Capabilities;
 
     /// <summary>Ordinary public profile implemented end-to-end by latest Transport and offered by plain relay, socks5/http and ordinary exit sessions, and negotiated by the inner session of a carried proxy. CapBack is only added for look sessions with relay-owned resting; CapHops and CapCarry are opt-in profiles below.</summary>
-    public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312;
+    public const ulong UpstreamImplementedCapabilities = CapPq | CapStream | CapDatagram | Cap310 | Cap312 | CapWaits;
 
     /// <summary>Outer session of an explicit CapCarry chain hop (client --via or relay --carry-listen): Phase1 keys plus the raw classed-channel seam only; no stream lanes. The inner proxied session still negotiates <see cref="UpstreamImplementedCapabilities"/>.</summary>
     public const ulong CarryOuterCapabilities = CapPq | CapCarry | Cap312;
@@ -54,7 +54,7 @@ public static class ProtocolV2
     /// <summary>Capabilities offered by a relay look session with the client's resting lifecycle enabled. The look handshake negotiates CapBack separately from the Transport mask, which remains <see cref="UpstreamImplementedCapabilities"/>; the installed phase-one keys are reused after a rest.</summary>
     public const ulong LookImplementedCapabilities = UpstreamImplementedCapabilities | CapBack;
 
-    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here (currently the six v313.05 bits); no bit here may be advertised until its behavior is implemented.</summary>
+    /// <summary>Upstream-defined, non-given-up capability bits recognized but not implemented here (the v313.05 bits other than CapWaits); no bit here may be advertised until its behavior is implemented.</summary>
     public const ulong UnimplementedUpstreamCapabilities =
         UpstreamDefinedCapabilities & ~GivenUpCapabilities & ~LookImplementedCapabilities & ~MiddleImplementedCapabilities;
 

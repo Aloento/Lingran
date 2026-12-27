@@ -182,7 +182,7 @@ public sealed class CliTlsLookTransportTests
             ServerSessionInfo primary = Assert.Single(server.Sessions);
             uint sessionId = primary.SessionId;
             Assert.Equal(client.SessionId, sessionId);
-            Assert.Equal(0x8199UL, primary.NegotiatedCapabilities);
+            Assert.Equal(0x48199UL, primary.NegotiatedCapabilities);
 
             const uint token = 0x80000051u;
             var received = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);

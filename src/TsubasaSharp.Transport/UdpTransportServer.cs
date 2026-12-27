@@ -290,6 +290,32 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Number of admitted sessions silently waiting for a sleeping initiator (CapWaits).</summary>
+    public int WaitingSessionCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                int count = 0;
+                foreach (SessionEntry entry in _sessions.Values) if (entry.Session.IsWaitingForPeer) count++;
+                return count;
+            }
+        }
+    }
+
+    /// <summary>True when the session exists and is silently waiting for its peer (CapWaits); the same session and streams wake on an authenticated packet.</summary>
+    public bool IsSessionWaiting(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) && entry.Session.IsWaitingForPeer;
+    }
+
+    /// <summary>End of the CapWaits silent wait for one session, or null when unknown or not waiting.</summary>
+    public DateTime? GetWaitUntilUtc(uint sessionId)
+    {
+        lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? entry.Session.WaitUntilUtc : null;
+    }
+
     /// <summary>True while a session is known, active or resting; false after expiry/removal. This is the Here predicate for a look Back handshake.</summary>
     public bool HasSession(uint sessionId)
     {
@@ -306,6 +332,29 @@ public sealed class UdpTransportServer : IAsyncDisposable
     public ServerRestStatus? GetRestStatus(uint sessionId)
     {
         lock (_gate) return _sessions.TryGetValue(sessionId, out SessionEntry? entry) ? CaptureRestStatus(entry) : null;
+    }
+
+    /// <summary>
+    /// Ends one session gracefully with KEEPALIVE 2|anew (PROTOCOL.md 5.6) on every active path.
+    /// beginAnew asks a CapWaits client to reconnect to this same server; the caller still decides
+    /// how to reconnect. Returns true when the session existed and closed. Sessions stay closed.
+    /// </summary>
+    public Task<bool> EndSessionAsync(uint sessionId, bool beginAnew = false, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        List<SessionEnded>? ended = null;
+        List<CarrierLink>? retiredLinks = null;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) return Task.FromResult(false);
+            List<byte[]> wires = entry.Session.EndSessionWithNotice(beginAnew, DateTime.UtcNow);
+            SendToLocked(wires, entry);
+            AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
+        }
+        RaiseEvents(null, null, null, ended);
+        RetireCarriers(retiredLinks);
+        return Task.FromResult(ended != null && ended.Count != 0);
     }
 
     public IReadOnlyList<ServerSessionInfo> Sessions
@@ -745,6 +794,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            if (entry.Session.IsWaitingForPeer) return Task.CompletedTask;
             DateTime now = DateTime.UtcNow;
             List<byte[]> retained = entry.Session.SendRawIp(rawIp.Span, now, entry.InlineEmitter!);
             if (retained.Count != 0) SendToLocked(retained, entry);
@@ -764,6 +814,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            if (entry.Session.IsWaitingForPeer) return Task.CompletedTask;
             List<byte[]> wires = entry.Session.SendPayload(payload.ToArray(), path, DateTime.UtcNow);
             SendToLocked(wires, entry);
         }
@@ -783,6 +834,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            if (entry.Session.IsWaitingForPeer) return Task.CompletedTask;
             List<byte[]> wires = entry.Session.SendStreamPacket(token, streamPacket.ToArray(), path, DateTime.UtcNow);
             SendStreamToLocked(wires, entry);
         }
@@ -798,6 +850,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            if (entry.Session.IsWaitingForPeer) return Task.CompletedTask;
             List<byte[]> wires = entry.Session.SendCarryStreamPacket(channel, streamPacket.ToArray(), path, DateTime.UtcNow);
             SendStreamToLocked(wires, entry);
         }
@@ -813,6 +866,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            if (entry.Session.IsWaitingForPeer) return Task.CompletedTask;
             List<byte[]> wires = entry.Session.SendFields(fields, path, DateTime.UtcNow);
             SendToLocked(wires, entry);
         }
@@ -919,6 +973,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
+            EnforceWaitingCapacityLocked(now, ref ended, ref retiredLinks);
         }
         RaiseRestStateChanges(restChanges);
         RaiseEvents(null, updated, deliveries, ended);
@@ -950,7 +1005,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             uint prefix = BinaryPrimitives.ReadUInt32BigEndian(datagram);
             if (prefix == 0)
             {
-                HandleInitLocked(datagram.ToArray(), remote, carrier: null, now, ref opened);
+                HandleInitLocked(datagram.ToArray(), remote, carrier: null, now, ref opened, ref ended, ref retiredLinks);
             }
             else
             {
@@ -987,7 +1042,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         RetireCarriers(retiredLinks);
     }
 
-    private void HandleInitLocked(byte[] datagram, IPEndPoint? remote, CarrierLink? carrier, DateTime now, ref List<ServerSessionInfo>? opened)
+    private void HandleInitLocked(byte[] datagram, IPEndPoint? remote, CarrierLink? carrier, DateTime now, ref List<ServerSessionInfo>? opened,
+        ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
     {
         if (datagram.Length < HandshakeCodec.MinDatagram) return;
         IPEndPoint replyRemote = remote ?? (carrier?.Carrier is ITransportCarrierInfo info && info.RemoteEndPoint is IPEndPoint carrierRemote
@@ -1073,7 +1129,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 Counters.Inc(ref _serverCounters.SessionsRejected);
                 return;
             }
-            HandlePieceInitLocked(hello, key, remote, credential, fingerprint, now, nowSeconds, ref opened);
+            HandlePieceInitLocked(hello, key, remote, credential, fingerprint, now, nowSeconds, ref opened, ref ended, ref retiredLinks);
             return;
         }
         if (_pieceHandshakes.ContainsKey(key))
@@ -1104,6 +1160,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             Counters.Inc(ref _serverCounters.SessionsRejected);
             return;
         }
+        EvictWaitingForHandshakeLocked(now, ref ended, ref retiredLinks);
         if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
         {
             byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
@@ -1156,7 +1213,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     }
 
     private void HandlePieceInitLocked(HandshakeInitMessage hello, string key, IPEndPoint remote, TransportPeer credential,
-        byte[] fingerprint, DateTime now, long nowSeconds, ref List<ServerSessionInfo>? opened)
+        byte[] fingerprint, DateTime now, long nowSeconds, ref List<ServerSessionInfo>? opened, ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
     {
         HandshakePiece piece = hello.Piece!;
         if (!HandshakePieces.MatchesShape(piece, ProtocolV2.MlKem768EncapsulationKeySize))
@@ -1166,6 +1223,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         }
         if (!_pieceHandshakes.TryGetValue(key, out PieceHandshake? state))
         {
+            EvictWaitingForHandshakeLocked(now, ref ended, ref retiredLinks);
             if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
             {
                 byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
@@ -1219,7 +1277,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 return;
             }
             if (result != HandshakePieceResult.Complete) return;
-            CompletePieceHandshakeLocked(state, key, now, nowSeconds, remote, ref opened);
+            CompletePieceHandshakeLocked(state, key, now, nowSeconds, remote, ref opened, ref ended, ref retiredLinks);
             return;
         }
         // After completion each new key piece (a new which) earns one further ciphertext piece
@@ -1240,8 +1298,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
     }
 
     private void CompletePieceHandshakeLocked(PieceHandshake state, string key, DateTime now, long nowSeconds, IPEndPoint remote,
-        ref List<ServerSessionInfo>? opened)
+        ref List<ServerSessionInfo>? opened, ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
     {
+        EvictWaitingForHandshakeLocked(now, ref ended, ref retiredLinks);
         if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
         {
             _pieceHandshakes.Remove(key);
@@ -1366,7 +1425,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             uint prefix = BinaryPrimitives.ReadUInt32BigEndian(datagram);
             if (prefix == 0)
             {
-                HandleInitLocked(wire.ToArray(), remote: null, link, now, ref opened);
+                HandleInitLocked(wire.ToArray(), remote: null, link, now, ref opened, ref ended, ref retiredLinks);
             }
             else
             {
@@ -1477,6 +1536,61 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private static ServerRestStatus CaptureRestStatus(SessionEntry entry)
         => new(entry.SessionId, entry.Credential.Name, entry.Session.RestState, entry.Session.RestSinceUtc, entry.Session.RestUntilUtc);
+
+    private int EffectiveMaxWaitingSessions()
+    {
+        if (_options.MaxWaitingSessions > 0) return _options.MaxWaitingSessions;
+        long memory = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        if (memory <= 0) memory = 512L * 1024 * 1024;
+        long budget = Math.Max(256L * 1024, memory / 8);
+        return (int)Math.Clamp(budget / (256L * 1024), 1, int.MaxValue);
+    }
+
+    private SessionEntry? OldestWaitingSessionLocked()
+    {
+        SessionEntry? oldest = null;
+        foreach (SessionEntry other in _sessions.Values)
+        {
+            if (!other.Session.IsWaitingForPeer) continue;
+            if (oldest == null || other.Session.LastHeardUtc < oldest.Session.LastHeardUtc) oldest = other;
+        }
+        return oldest;
+    }
+
+    /// <summary>Keeps the number of CapWaits sleepers within MaxWaitingSessions (or the automatic memory budget), evicting the longest-silent first. Must run under _gate.</summary>
+    private int EnforceWaitingCapacityLocked(DateTime now, ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
+    {
+        int max = EffectiveMaxWaitingSessions();
+        int evicted = 0;
+        while (true)
+        {
+            int waiting = 0;
+            foreach (SessionEntry other in _sessions.Values) if (other.Session.IsWaitingForPeer) waiting++;
+            if (waiting <= max) break;
+            SessionEntry? oldest = OldestWaitingSessionLocked();
+            if (oldest == null) break;
+            oldest.Session.Close("wait retention capacity exceeded");
+            AddRetiredLinks(RemoveIfClosedLocked(oldest, ref ended), ref retiredLinks);
+            evicted++;
+        }
+        return evicted;
+    }
+
+    /// <summary>Makes room for a freshly admitted session by evicting waiting (not active) sessions, longest-silent first. Must run under _gate.</summary>
+    private int EvictWaitingForHandshakeLocked(DateTime now, ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
+    {
+        if (_options.MaxSessions <= 0) return 0;
+        int evicted = 0;
+        while (_sessions.Count >= _options.MaxSessions)
+        {
+            SessionEntry? oldest = OldestWaitingSessionLocked();
+            if (oldest == null) break;
+            oldest.Session.Close("waiting session evicted for new session");
+            AddRetiredLinks(RemoveIfClosedLocked(oldest, ref ended), ref retiredLinks);
+            evicted++;
+        }
+        return evicted;
+    }
 
     /// <summary>
     /// Puts an established entry to rest, detaches every carrier and endpoint and enforces

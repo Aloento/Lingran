@@ -78,6 +78,10 @@ internal sealed class ParsedFrame
     public uint KemSeed;
     public byte[] KemData = [];
     public NackEntry[] Nacks = [];
+    /// <summary>KEEPALIVE body 2|anew: this peer is letting the session go (PROTOCOL.md 5.6).</summary>
+    public bool SessionOver;
+    /// <summary>With SessionOver, true when the server begins anew and the client should ask the same server again.</summary>
+    public bool PeerBeginsAnew;
 }
 
 /// <summary>
@@ -279,6 +283,12 @@ internal static class FrameCodec
 
     public static byte[] BuildKeepalive() => new[] { FrameTypes.Keepalive };
 
+    /// <summary>KEEPALIVE body 2|anew, saying the session is over; anew=1 asks the client for the same server again (5.6).</summary>
+    public static byte[] BuildKeepaliveSessionOver(bool anew = false) => new[]
+    {
+        FrameTypes.Keepalive, (byte)2, (byte)(anew ? 1 : 0),
+    };
+
     public static byte[] BuildNone() => new[] { FrameTypes.None };
 
     /// <summary>Builds an outer latest STREAM frame carrying one opaque upstream stream-layer packet.</summary>
@@ -331,6 +341,15 @@ internal static class FrameCodec
                 break;
             case FrameTypes.Keepalive:
                 result.Kind = FrameKind.Keepalive;
+                // 5.6: empty, zeros, or 2 u8|anew u8 are the only forms outside the 5.8 proof.
+                // An end that does not know the new body treats the frame as an ordinary keepalive;
+                // callers gate SessionOver on CapWaits having been negotiated.
+                if (body.Length >= 2 && body[1] == 2)
+                {
+                    if (body.Length < 3) return false;
+                    result.SessionOver = true;
+                    result.PeerBeginsAnew = body[2] != 0;
+                }
                 break;
             case FrameTypes.Data:
             {

@@ -6,6 +6,9 @@ using TsubasaSharp.Crypto;
 
 namespace TsubasaSharp.Transport;
 
+/// <summary>A CapWaits peer ended the session with KEEPALIVE 2|anew; PeerBeginsAnew asks the caller to reconnect to the same server.</summary>
+public sealed record TransportSessionOverNotice(uint SessionId, bool PeerBeginsAnew);
+
 /// <summary>
 /// Real latest-only raw-IP session client. The primary path can be ordinary UDP or any explicit
 /// carrier (for example fake-TCP); AddCarrierAsync/AddUdpPathAsync add further path endpoints to the same latest session.
@@ -73,6 +76,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private long _handshakeInitiations;
     private long _handshakeRetransmits;
     private long _handshakesCompleted;
+    private bool _sessionOverRaised;
     private int _started;
     private int _nextPath = 1;
     private bool _disposed;
@@ -209,6 +213,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public event Action<byte, Exception?>? PathClosed;
     /// <summary>Raised on Resting, Resumed and Expired transitions of the latest session (never a new session).</summary>
     public event Action<TransportRestStatus>? RestStateChanged;
+    /// <summary>Raised once when the peer ends the session with KEEPALIVE 2|anew after CapWaits (and CapStream) was negotiated.</summary>
+    public event Action<TransportSessionOverNotice>? SessionOver;
 
     /// <summary>Current rest lifecycle; SessionId is zero before StartAsync and keys/counters stay unchanged across Resting/Resumed.</summary>
     public TransportRestStatus RestStatus
@@ -259,6 +265,42 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public bool SupportsStreamDatagrams
     {
         get { lock (_gate) return _session?.SupportsStreamDatagrams == true; }
+    }
+
+    /// <summary>True when the live session negotiated CapWaits together with CapStream (bit 3).</summary>
+    public bool SupportsCapWaits
+    {
+        get { lock (_gate) return _session?.WaitsForSilentPeer == true; }
+    }
+
+    /// <summary>True while the client keeps the session and its open streams silently for the sleeping server side.</summary>
+    public bool IsWaitingForPeer
+    {
+        get { lock (_gate) return _session?.IsWaitingForPeer == true; }
+    }
+
+    /// <summary>End of the current silent wait (WaitsRetention after the last packet from the peer), or null when active.</summary>
+    public DateTime? WaitUntilUtc
+    {
+        get { lock (_gate) return _session?.WaitUntilUtc; }
+    }
+
+    /// <summary>True after a silent wait expired and the session closed; the server would need a fresh handshake and the open streams are reset.</summary>
+    public bool WaitsExpired
+    {
+        get { lock (_gate) return _session?.WaitsExpired == true; }
+    }
+
+    /// <summary>True when the peer ended this session with KEEPALIVE 2|anew (the Completion task then faults with the reason).</summary>
+    public bool SessionOverReceived
+    {
+        get { lock (_gate) return _session?.SessionOverReceived == true; }
+    }
+
+    /// <summary>When SessionOverReceived is true, the peer's anew byte: true means ask the same server again.</summary>
+    public bool PeerBeginsAnew
+    {
+        get { lock (_gate) return _session?.PeerBeginsAnew == true; }
     }
 
     public bool SupportsCap310
@@ -935,6 +977,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<TransportCarryStreamPacket>? carries = null;
         List<TransportFields>? fields = null;
         bool becameEstablished = false;
+        TransportSessionOverNotice? sessionOver = null;
         lock (_gate)
         {
             if (_disposed || _failure != null) return;
@@ -952,6 +995,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 LatestSession session = _session;
                 DispatchWiresLocked(session.HandleDatagram(datagram, now));
                 CheckSessionFaultLocked(session);
+                sessionOver = TakeSessionOverNoticeLocked(session);
                 if (session.ReadyCount > 0) ready = session.TakeReady();
                 if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
                 if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
@@ -971,6 +1015,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         RaiseStreams(streams);
         RaiseCarryStreams(carries);
         RaiseFields(fields);
+        if (sessionOver != null) RaiseSessionOver(sessionOver);
     }
 
     private void OnCarrierClosed(ClientCarrierPath entry, Exception? error)
@@ -1226,6 +1271,20 @@ public sealed class UdpTransportClient : IAsyncDisposable
         if (session.FaultReason != null && _failure == null) FailLocked("session failed: " + session.FaultReason);
     }
 
+    private TransportSessionOverNotice? TakeSessionOverNoticeLocked(LatestSession session)
+    {
+        if (_sessionOverRaised || !session.SessionOverReceived) return null;
+        _sessionOverRaised = true;
+        return new TransportSessionOverNotice(session.SessionId, session.PeerBeginsAnew);
+    }
+
+    private void RaiseSessionOver(TransportSessionOverNotice notice)
+    {
+        Action<TransportSessionOverNotice>? handler = SessionOver;
+        if (handler == null) return;
+        try { handler(notice); } catch { }
+    }
+
     private void HandleHandshakeResponseLocked(byte[] datagram, DateTime now, int answerPort = 0)
     {
         // Responses are sealed under the ephC they answer; any outstanding attempt may finish the handshake.
@@ -1295,6 +1354,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             ipv6Path: _server.Address.AddressFamily == AddressFamily.InterNetworkV6,
             hybridKemSharedSecret: kemShared, hybridEncapsulationKey: encapsulationKey, hybridCiphertext: ciphertext);
         _session = session;
+        _sessionOverRaised = false;
         _outstandingHandshakes.Clear();
         DispatchWiresLocked(session.Begin(now));
         if (session.IsEstablished)
@@ -1313,6 +1373,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<TransportFields>? fields = null;
         bool becameEstablished = false;
         TransportRestStatus? expiredRest = null;
+        TransportSessionOverNotice? sessionOver = null;
         Action<TransportRestStatus>? restHandler = null;
         lock (_gate)
         {
@@ -1334,7 +1395,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 return;
             }
             LatestSession session = _session;
-            if (_autoWire != null && !session.IsResting) UpdateAutoWireLocked(session, now);
+            if (_autoWire != null && !session.IsResting && !session.IsWaitingForPeer) UpdateAutoWireLocked(session, now);
             List<byte[]> ticked = session.Tick(now);
             if (session.RestState == TransportRestState.Expired && _restState != TransportRestState.Expired)
             {
@@ -1345,6 +1406,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             }
             DispatchWiresLocked(ticked);
             CheckSessionFaultLocked(session);
+            sessionOver = TakeSessionOverNoticeLocked(session);
             if (session.ReadyCount > 0) ready = session.TakeReady();
             if (session.ReadyPayloadCount > 0) payloads = session.TakeReadyPayloads();
             if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
@@ -1359,6 +1421,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
         }
         if (becameEstablished) _established.TrySetResult();
         if (expiredRest != null) RaiseRestState(restHandler, expiredRest);
+        if (sessionOver != null) RaiseSessionOver(sessionOver);
         RaiseReady(ready);
         RaisePayloads(payloads);
         RaiseStreams(streams);

@@ -130,7 +130,7 @@ public sealed class SeamTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await client.StartAsync(cts.Token);
 
-        ulong offered = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapHops | LatestCapabilities.CapCarry;
+        ulong offered = LatestCapabilities.Offered | LatestCapabilities.CapStream | LatestCapabilities.CapWaits | LatestCapabilities.CapHops | LatestCapabilities.CapCarry;
         Assert.Equal(offered, client.NegotiatedCapabilities);
         Assert.Equal(offered, server.GetNegotiatedCapabilities(client.SessionId));
         Assert.True(client.SupportsCapHops);

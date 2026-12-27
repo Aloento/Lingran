@@ -23,11 +23,13 @@ public static class LatestCapabilities
     /// <summary>With CapStream: upstream Cap310 is the pair of bits 7 and 8.</summary>
     public const ulong Cap310 = (1UL << 7) | (1UL << 8);
     public const ulong Cap312 = 1UL << 15;
+    /// <summary>v313 CapWaits: with CapStream, a silent initiator's session is kept for a day (day after last heard) instead of two minutes, and KEEPALIVE 2|anew ends a session gracefully.</summary>
+    public const ulong CapWaits = 1UL << 18;
     /// <summary>Baseline latest capabilities offered by a raw-IP-only session.</summary>
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
-    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312;
+    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapWaits;
 
     /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
     public static ulong OfferedBy(TransportOptions options)
@@ -41,6 +43,7 @@ public static class LatestCapabilities
             offered |= CapStream;
             if (options.StreamDatagramEnabled) offered |= CapDatagram;
             if (options.StreamCap310Enabled) offered |= Cap310;
+            if (options.CapWaitsEnabled) offered |= CapWaits;
         }
         return offered;
     }
@@ -169,6 +172,12 @@ internal sealed class LatestSession : IDisposable
     private long _reportedFecRecovered;
     private bool _closed;
     private bool _restExpired;
+    private bool _waitingForPeer;
+    private bool _waitsExpired;
+    private DateTime? _waitUntilUtc;
+    private DateTime _waitSinceUtc;
+    private bool _sessionOverReceived;
+    private bool _peerBeginsAnew;
     private bool _disposed;
     private readonly bool _adoptedEstablished;
     private readonly bool _hybridEstablished;
@@ -321,6 +330,24 @@ internal sealed class LatestSession : IDisposable
     public bool RestExpired => _restExpired;
     public DateTime? RestSinceUtc { get; private set; }
     public DateTime? RestUntilUtc { get; private set; }
+    /// <summary>CapWaits is negotiated for this session (still meaningful only together with CapStream).</summary>
+    public bool SupportsCapWaits => (NegotiatedCapabilities & LatestCapabilities.CapWaits) != 0;
+    /// <summary>Both CapWaits and CapStream are negotiated, so silence enters the day-long wait instead of the old idle fault.</summary>
+    public bool WaitsForSilentPeer => SupportsCapWaits && SupportsStream;
+    /// <summary>True while an idle session is kept silently for the sleeping peer (no sends, authenticated packets resume it).</summary>
+    public bool IsWaitingForPeer => _waitingForPeer;
+    /// <summary>When the silent wait started (the idle timeout elapsed), or default when active.</summary>
+    public DateTime WaitSinceUtc => _waitSinceUtc;
+    /// <summary>End of the silent wait, one WaitsRetention after the peer was last heard; null when active.</summary>
+    public DateTime? WaitUntilUtc => _waitUntilUtc;
+    /// <summary>True once the silent wait ended the session because the peer stayed away too long.</summary>
+    public bool WaitsExpired => _waitsExpired;
+    /// <summary>Last authenticated packet from the peer; the silent wait is measured from here.</summary>
+    public DateTime LastHeardUtc => _lastReceiveAt;
+    /// <summary>Peer sent KEEPALIVE 2|anew after CapWaits was negotiated; no more packets are sent on this session.</summary>
+    public bool SessionOverReceived => _sessionOverReceived;
+    /// <summary>Peer's session-over byte was 1: ask the same server again rather than another.</summary>
+    public bool PeerBeginsAnew => _peerBeginsAnew;
     /// <summary>The authenticated path of the most recent datagram, or null when it was rejected or not opened.</summary>
     public byte? LastOpenedPath { get; private set; }
     public TransportOptions Options => _options;
@@ -492,6 +519,7 @@ internal sealed class LatestSession : IDisposable
         _sinkActive = true;
         try
         {
+            ExpireWaitIfDue(now);
             if (_closed || IsResting) return EmptySink;
             if (IsEstablished)
             {
@@ -536,6 +564,13 @@ internal sealed class LatestSession : IDisposable
     private void CompleteOpen(ReadOnlySpan<byte> plaintext, int phase, ulong counter, byte path, int wireLength, DateTime now)
     {
         LastOpenedPath = path;
+        if (_waitingForPeer)
+        {
+            // An authenticated packet from the peer wakes the same session: keys, sequence numbers,
+            // paths and every stream opened on it carry on without a handshake.
+            _waitingForPeer = false;
+            _waitUntilUtc = null;
+        }
         _lastReceiveAt = now;
         Counters.Inc(ref _counters.DatagramsReceived);
         Counters.Add(ref _counters.BytesReceived, wireLength);
@@ -964,6 +999,9 @@ internal sealed class LatestSession : IDisposable
                 }
                 return sink;
             }
+            ExpireWaitIfDue(now);
+            if (_closed) return sink;
+            if (_waitingForPeer) return sink;
             if (!IsEstablished)
             {
                 if (now - _pqStartedAt > TimeSpan.FromSeconds(8))
@@ -977,6 +1015,12 @@ internal sealed class LatestSession : IDisposable
                     if (frames != null) SendKemFrames(frames);
                     _pqNextTickAt = now + PqWait();
                 }
+                return sink;
+            }
+            if (now - _lastReceiveAt > _options.SessionIdleTimeout)
+            {
+                if (WaitsForSilentPeer) BeginWaitingForPeer(now);
+                else Fault("session idle timeout");
                 return sink;
             }
             PumpCongestionQueue(now);
@@ -1019,7 +1063,6 @@ internal sealed class LatestSession : IDisposable
                 Counters.Inc(ref _counters.KeepalivesSent);
                 SendPhase1Frame(FrameCodec.BuildKeepalive(), now);
             }
-            if (now - _lastReceiveAt > _options.SessionIdleTimeout) Fault("session idle timeout");
             return sink;
         }
         finally
@@ -1184,6 +1227,59 @@ internal sealed class LatestSession : IDisposable
         _closed = true;
         _faultReason = reason;
         ClearCongestionQueue();
+    }
+
+    /// <summary>Enters the CapWaits silent wait after SessionIdleTimeout without a peer packet, retaining the session until WaitsRetention after the last authenticated packet.</summary>
+    private void BeginWaitingForPeer(DateTime now)
+    {
+        _waitingForPeer = true;
+        _waitSinceUtc = now;
+        _waitUntilUtc = _lastReceiveAt + _options.WaitsRetention;
+        ClearCongestionQueue();
+        if (now >= _waitUntilUtc.Value) ExpireWaitIfDue(now);
+    }
+
+    private void ExpireWaitIfDue(DateTime now)
+    {
+        if (!_waitingForPeer || _waitUntilUtc is not DateTime until || now < until) return;
+        _waitingForPeer = false;
+        _waitsExpired = true;
+        _closed = true;
+        _faultReason = "session wait retention expired";
+        ClearCongestionQueue();
+    }
+
+    /// <summary>
+    /// Sends KEEPALIVE 2|anew on every active path and closes this session without further sends
+    /// (PROTOCOL.md 5.6). The caller delivers the returned wires before releasing the session.
+    /// </summary>
+    internal List<byte[]> EndSessionWithNotice(bool beginAnew, DateTime now)
+    {
+        var sink = new List<byte[]>();
+        _sink = sink;
+        _sinkActive = true;
+        try
+        {
+            if (_closed || IsResting || !IsEstablished) return sink;
+            _waitingForPeer = false;
+            _waitUntilUtc = null;
+            byte[] frame = FrameCodec.BuildKeepaliveSessionOver(beginAnew);
+            foreach (byte path in GetActivePaths())
+            {
+                Counters.Inc(ref _counters.KeepalivesSent);
+                SendPhase1Frame(frame, now, path);
+            }
+            _closed = true;
+            _faultReason = beginAnew ? "session ended by server; begins anew" : "session ended by peer; choose another";
+            ClearCongestionQueue();
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            _sinkActive = false;
+            SyncDeferredCounters();
+        }
     }
 
     /// <summary>Enters rest without touching keys, counters, replay windows or path measurements. No wire message is sent.</summary>
@@ -1533,6 +1629,13 @@ internal sealed class LatestSession : IDisposable
     // Transient frames may live in the session scratch buffer: AttachFields and Seal copy them before returning.
     private void SendPhase1Frame(ReadOnlySpan<byte> frame, DateTime now, int path = -1, bool wantsReport = false)
     {
+        if (_waitingForPeer)
+        {
+            // Application-driven traffic wakes a wait; timers never reach here while waiting
+            // because Tick returns before keepalives, probes and retransmissions.
+            _waitingForPeer = false;
+            _waitUntilUtc = null;
+        }
         SessionWireEmitter? syncEmit = _syncEmit;
         if (!_sinkActive && syncEmit == null) throw new InvalidOperationException("no outgoing sink is active");
         bool autoPath = path < 0;
@@ -1833,7 +1936,21 @@ internal sealed class LatestSession : IDisposable
                 }
                 break;
             case FrameKind.None:
+                break;
             case FrameKind.Keepalive:
+                if (frame.SessionOver && SupportsCapWaits)
+                {
+                    _sessionOverReceived = true;
+                    _peerBeginsAnew = frame.PeerBeginsAnew;
+                    _closed = true;
+                    _faultReason = frame.PeerBeginsAnew
+                        ? "peer ended the session; ask the same server again"
+                        : "peer ended the session; choose another server";
+                    _waitingForPeer = false;
+                    _waitUntilUtc = null;
+                    ClearCongestionQueue();
+                }
+                break;
             case FrameKind.Kem:
             default:
                 break;

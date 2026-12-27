@@ -69,6 +69,23 @@ public sealed record TransportOptions
     public TimeSpan KeepaliveInterval { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan SessionIdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
+    /// <summary>
+    /// Offer v313 CapWaits on a CapStream session (PROTOCOL.md 5.6): once both ends negotiate CapWaits
+    /// and CapStream, an idle session enters a silent wait instead of timing out at SessionIdleTimeout,
+    /// keeping its streams for WaitsRetention after the peer was last heard. The waiting end sends
+    /// nothing and resumes the same session when an authenticated packet arrives. Off makes this end
+    /// ignore CapWaits and retain the old two-minute idle fault.
+    /// </summary>
+    public bool CapWaitsEnabled { get; init; } = true;
+    /// <summary>CapWaits: how long an idle session is kept after the peer was last heard. Upstream uses one day; the value is configurable for short local tests.</summary>
+    public TimeSpan WaitsRetention { get; init; } = TimeSpan.FromDays(1);
+    /// <summary>
+    /// Server: bound on sessions waiting silently for a sleeping initiator. Zero derives a soft cap from
+    /// an eighth of the runtime's available memory at about 256 KiB per session; positive values pin
+    /// the count. The longest silent sessions are given up first, and a waiter may be evicted to make
+    /// room for a new handshake when MaxSessions is full.
+    /// </summary>
+    public int MaxWaitingSessions { get; init; }
 
     /// <summary>
     /// Opportunistic in-pieces one-RTT handshake (PROTOCOL.md 3.7): on a plain UDP primary carrier the
@@ -153,6 +170,9 @@ public sealed record TransportOptions
         if (KeepaliveInterval < TimeSpan.FromMilliseconds(10)) throw new ArgumentOutOfRangeException(nameof(KeepaliveInterval));
         if (ConnectTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(ConnectTimeout));
         if (SessionIdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(SessionIdleTimeout));
+        if (WaitsRetention < TimeSpan.FromMilliseconds(100) || WaitsRetention > TimeSpan.FromDays(7)) throw new ArgumentOutOfRangeException(nameof(WaitsRetention));
+        if (WaitsRetention < SessionIdleTimeout) throw new ArgumentOutOfRangeException(nameof(WaitsRetention), "WaitsRetention must not be shorter than SessionIdleTimeout");
+        if (MaxWaitingSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxWaitingSessions));
         if (HandshakeInPiecesPorts < 1 || HandshakeInPiecesPorts > 4) throw new ArgumentOutOfRangeException(nameof(HandshakeInPiecesPorts));
         if (MaxSessions < 0) throw new ArgumentOutOfRangeException(nameof(MaxSessions));
         TransportRestPolicy.ValidateRetention(RestRetention);

@@ -22,8 +22,8 @@ public sealed class RelayLatestOnlyTests
         ulong required = RelayStreamClient.RequiredCapabilities(options, carrier);
         ulong offered = RelayStreamClient.OfferedCapabilities(options, carrier, autoSelection: true);
         Assert.Equal(ProtocolV2.CapStream | ProtocolV2.CapDatagram | ProtocolV2.Cap310 | ProtocolV2.Cap312, required);
-        Assert.Equal(ProtocolV2.CapPq | required, offered);
-        Assert.Equal(0x8199UL, offered);
+        Assert.Equal(ProtocolV2.CapPq | required | ProtocolV2.CapWaits, offered);
+        Assert.Equal(0x48199UL, offered);
         Assert.Equal(0UL, offered & ProtocolV2.PrivateCapabilitiesMask);
         Assert.Equal(0UL, offered & (ProtocolV2.CapCarry | ProtocolV2.CapHops | ProtocolV2.CapBack));
         Assert.Equal(0UL, offered & ProtocolV2.UnimplementedUpstreamCapabilities);
