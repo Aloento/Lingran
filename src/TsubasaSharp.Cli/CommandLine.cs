@@ -202,7 +202,7 @@ internal static class CommandLine
         writer.WriteLine("With --obfs, the link to the relay is wrapped in the PSK obfuscation layer.");
         writer.WriteLine("With --via HOST:PORT and --via-password PW (or TSUBASA_VIA_PASSWORD), --server is replaced: the local proxy first joins an");
         writer.WriteLine("explicit CapCarry outer session to the chain's first relay using the via password and plain or --obfs UDP (--paths applies");
-        writer.WriteLine("to that outer hop and --carrier auto/udp is supported). The inner proxy session under --password rides in channel 1 and");
+        writer.WriteLine("to that outer hop and --carrier auto/udp is supported). The inner proxy session under --password, rides in channel 1 and");
         writer.WriteLine("negotiates 0x8199 at the final relay started with --carry-listen. --look, --hops and fake-TCP outer hops are not wired with");
         writer.WriteLine("--via yet. The chain password and server password must differ.");
         writer.WriteLine("With --look quic and --look-name NAME the session uses the look handshake: QUIC look over UDP, or");
@@ -670,7 +670,7 @@ internal static class CommandLine
             if (enableHopMetrics) throw new CommandLineException("--hops is not supported with --via: carried inner sessions do not carry hop reports yet");
             if (look is not null) throw new CommandLineException("--look is not supported with --via yet: outer carried hops currently support plain or --obfs UDP");
         }
-        else if (viaPassword is not null) throw new CommandLineException("--via-password requires --via HOST:PORT");
+        else if (viaPassword is not null) throw new CommandLineException("--via-password: requires --via HOST:PORT");
         IReadOnlyList<IPEndPoint>? carryListens = null;
         if (carryListen is not null)
         {
@@ -679,9 +679,9 @@ internal static class CommandLine
             if (carryPassword is null) carryPassword = environment("TSUBASA_CARRY_PASSWORD");
             if (string.IsNullOrEmpty(carryPassword)) throw new CommandLineException("--carry-listen requires --carry-password PW or TSUBASA_CARRY_PASSWORD");
             carryListens = ParseCarryListen(carryListen);
-            if (carryPassword == password) throw new CommandLineException("--carry-password must differ from the server's ordinary --password");
+            if (carryPassword == password) throw new CommandLineException("--carry-password: must differ from the server's ordinary --password");
         }
-        else if (carryPassword is not null) throw new CommandLineException("--carry-password requires --carry-listen HOST:FIRST-LAST");
+        else if (carryPassword is not null) throw new CommandLineException("--carry-password: requires --carry-listen HOST:FIRST-LAST");
         if (look is null && (lookName is not null || lookSite is not null || lookShapePath is not null))
             throw new CommandLineException("--look-name, --look-site and --look-shape require --look quic");
         if (lookName is not null && !ClientProfile.IsValidLookName(lookName))
