@@ -209,6 +209,10 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public event Action<TransportCarryStreamPacket>? CarryStreamPacketReceived;
     /// <summary>Raised with authenticated raw WantHops/Hops relay fields when CapHops was negotiated, in arrival order.</summary>
     public event Action<TransportFields>? FieldsReceived;
+    /// <summary>Authenticated MAP (0x11) or VIA (0x12) frames delivered when both ends negotiated the opt-in CapMesh bit.</summary>
+    public event Action<TransportMeshFrame>? MeshFrameReceived;
+    /// <summary>Newer held (0x18) and seen-from (0x19) declaration fields delivered when both ends negotiated the opt-in CapMesh bit.</summary>
+    public event Action<TransportFields>? MeshFieldsReceived;
     /// <summary>Raised when a path carrier closes (null is a graceful local close); remaining paths keep the session.</summary>
     public event Action<byte, Exception?>? PathClosed;
     /// <summary>Raised on Resting, Resumed and Expired transitions of the latest session (never a new session).</summary>
@@ -316,6 +320,12 @@ public sealed class UdpTransportClient : IAsyncDisposable
     public bool SupportsCapCarry
     {
         get { lock (_gate) return _session?.SupportsCapCarry == true; }
+    }
+
+    /// <summary>Whether both ends negotiated the opt-in local CapMesh bit for section 10 control frames and declarations.</summary>
+    public bool SupportsMesh
+    {
+        get { lock (_gate) return _session?.SupportsMesh == true; }
     }
 
     /// <summary>Path ids whose local carrier is enabled and which peer reports/probes have not marked dead.</summary>
@@ -682,6 +692,42 @@ public sealed class UdpTransportClient : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>Sends one complete MAP or VIA control frame on the forced active path. Requires negotiated CapMesh.</summary>
+    public Task SendMeshFrameAsync(ReadOnlyMemory<byte> frame, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendMeshFrame(frame.ToArray(), path, DateTime.UtcNow);
+            CheckSessionFaultLocked(_session);
+            DispatchWiresLocked(wires);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Sends mesh-only Held/SeenFrom declarations. Requires negotiated CapMesh.</summary>
+    public Task SendMeshFieldsAsync(IReadOnlyList<TransportField> fields, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_failure != null) throw new InvalidOperationException("client failed: " + _failure.Message, _failure);
+            if (_session == null) throw new InvalidOperationException("client is not started");
+            if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
+            if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = _session.SendMeshFields(fields, path, DateTime.UtcNow);
+            CheckSessionFaultLocked(_session);
+            DispatchWiresLocked(wires);
+        }
+        return Task.CompletedTask;
+    }
+
     /// <summary>
     /// Adds an independent UDP socket bound to an ephemeral local port as the next latest session path.
     /// The peer learns the path from the authenticated session packet header and replies to this endpoint.
@@ -976,6 +1022,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<TransportStreamPacket>? streams = null;
         List<TransportCarryStreamPacket>? carries = null;
         List<TransportFields>? fields = null;
+        List<TransportFields>? meshFields = null;
+        List<TransportMeshFrame>? meshFrames = null;
         bool becameEstablished = false;
         TransportSessionOverNotice? sessionOver = null;
         lock (_gate)
@@ -1001,6 +1049,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
                 if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
                 if (session.ReadyCarryStreamCount > 0) carries = session.TakeReadyCarryStreams();
                 if (session.ReadyFieldsCount > 0) fields = session.TakeReadyFields();
+            if (session.ReadyMeshFieldsCount > 0) meshFields = session.TakeReadyMeshFields();
+            if (session.ReadyMeshFramesCount > 0) meshFrames = session.TakeReadyMeshFrames();
                 AddAutoDelivered(ready, payloads, streams);
                 if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
                 {
@@ -1016,6 +1066,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         RaiseCarryStreams(carries);
         RaiseFields(fields);
         if (sessionOver != null) RaiseSessionOver(sessionOver);
+        RaiseMeshFields(meshFields);
+        RaiseMeshFrames(meshFrames);
     }
 
     private void OnCarrierClosed(ClientCarrierPath entry, Exception? error)
@@ -1371,6 +1423,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         List<TransportStreamPacket>? streams = null;
         List<TransportCarryStreamPacket>? carries = null;
         List<TransportFields>? fields = null;
+        List<TransportFields>? meshFields = null;
+        List<TransportMeshFrame>? meshFrames = null;
         bool becameEstablished = false;
         TransportRestStatus? expiredRest = null;
         TransportSessionOverNotice? sessionOver = null;
@@ -1412,6 +1466,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (session.ReadyStreamCount > 0) streams = session.TakeReadyStreamPackets();
             if (session.ReadyCarryStreamCount > 0) carries = session.TakeReadyCarryStreams();
             if (session.ReadyFieldsCount > 0) fields = session.TakeReadyFields();
+            if (session.ReadyMeshFieldsCount > 0) meshFields = session.TakeReadyMeshFields();
+            if (session.ReadyMeshFramesCount > 0) meshFrames = session.TakeReadyMeshFrames();
             AddAutoDelivered(ready, payloads, streams);
             if (session.IsEstablished && Interlocked.Read(ref _handshakesCompleted) == 0)
             {
@@ -1427,6 +1483,8 @@ public sealed class UdpTransportClient : IAsyncDisposable
         RaiseStreams(streams);
         RaiseCarryStreams(carries);
         RaiseFields(fields);
+        RaiseMeshFields(meshFields);
+        RaiseMeshFrames(meshFrames);
     }
 
     private void OnTickFault(Exception ex)
@@ -1574,6 +1632,30 @@ public sealed class UdpTransportClient : IAsyncDisposable
         foreach (TransportFields message in fields)
         {
             try { handler(message); }
+            catch { /* a consumer callback must not kill the receive loop */ }
+        }
+    }
+
+    private void RaiseMeshFields(List<TransportFields>? fields)
+    {
+        if (fields == null || fields.Count == 0) return;
+        Action<TransportFields>? handler = MeshFieldsReceived;
+        if (handler == null) return;
+        foreach (TransportFields message in fields)
+        {
+            try { handler(message); }
+            catch { /* a consumer callback must not kill the receive loop */ }
+        }
+    }
+
+    private void RaiseMeshFrames(List<TransportMeshFrame>? frames)
+    {
+        if (frames == null || frames.Count == 0) return;
+        Action<TransportMeshFrame>? handler = MeshFrameReceived;
+        if (handler == null) return;
+        foreach (TransportMeshFrame frame in frames)
+        {
+            try { handler(frame); }
             catch { /* a consumer callback must not kill the receive loop */ }
         }
     }

@@ -25,11 +25,17 @@ public static class LatestCapabilities
     public const ulong Cap312 = 1UL << 15;
     /// <summary>v313 CapWaits: with CapStream, a silent initiator's session is kept for a day (day after last heard) instead of two minutes, and KEEPALIVE 2|anew ends a session gracefully.</summary>
     public const ulong CapWaits = 1UL << 18;
+    /// <summary>
+    /// TsubasaSharp private local CapMesh bit (37): opt-in mesh MAP/VIA frames and held/seen-from fields.
+    /// Upstream v313.05 publishes no capability bit for section 10 mesh sessions, so this never travels
+    /// unless TransportOptions.MeshEnabled is set; both endpoints must offer it to negotiate.
+    /// </summary>
+    public const ulong CapMesh = 1UL << 37;
     /// <summary>Baseline latest capabilities offered by a raw-IP-only session.</summary>
     public const ulong Offered = CapPq | Cap312;
     public const ulong Required = CapPq | Cap312;
     /// <summary>All latest capabilities this transport knows how to carry.</summary>
-    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapWaits;
+    public const ulong Supported = CapPq | CapStream | CapDatagram | CapCarry | CapHops | Cap310 | Cap312 | CapWaits | CapMesh;
 
     /// <summary>Capability bits advertised by a latest session configured with these transport options.</summary>
     public static ulong OfferedBy(TransportOptions options)
@@ -38,6 +44,7 @@ public static class LatestCapabilities
         ulong offered = Offered;
         if (options.CapHopsEnabled) offered |= CapHops;
         if (options.CapCarryEnabled) offered |= CapCarry;
+        if (options.MeshEnabled) offered |= CapMesh;
         if (options.StreamLaneEnabled)
         {
             offered |= CapStream;
@@ -132,6 +139,8 @@ internal sealed class LatestSession : IDisposable
     private readonly List<TransportStreamPacket> _readyStreams = new();
     private readonly List<TransportCarryStreamPacket> _readyCarryStreams = new();
     private readonly List<TransportFields> _readyFields = new();
+    private readonly List<TransportFields> _readyMeshFields = new();
+    private readonly List<TransportMeshFrame> _readyMeshFrames = new();
     private readonly Func<uint, uint, bool>? _carryStreamClassifier;
     private readonly StreamTokens _said = new();
     private readonly StreamTokens _heard = new();
@@ -319,6 +328,8 @@ internal sealed class LatestSession : IDisposable
     public bool SupportsCapCarry => (NegotiatedCapabilities & LatestCapabilities.CapCarry) != 0;
     /// <summary>Whether raw WantHops/Hops fields may be sent and received: a responder announces CapHops, and an initiator may ask a responder that announced it without announcing it itself.</summary>
     public bool SupportsCapHops => _supportsCapHops;
+    /// <summary>Whether both ends negotiated the opt-in local CapMesh bit for section 10 control frames and declarations.</summary>
+    public bool SupportsMesh => (NegotiatedCapabilities & LatestCapabilities.CapMesh) != 0;
     public bool IsClient => _isClient;
     public bool IsEstablished => _adoptedEstablished || _hybridEstablished || _pq.Done;
     public bool IsClosed => _closed;
@@ -767,6 +778,67 @@ internal sealed class LatestSession : IDisposable
         }
     }
 
+    /// <summary>Sends one complete MAP or VIA control frame on the forced active path. Requires negotiated CapMesh.</summary>
+    public List<byte[]> SendMeshFrame(byte[] frame, byte path, DateTime now)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        var sink = new List<byte[]>();
+        _sink = sink;
+        _sinkActive = true;
+        try
+        {
+            EnsureEstablishedForSend();
+            if (!SupportsMesh) throw new NotSupportedException("CapMesh was not negotiated by both endpoints");
+            if (frame.Length == 0 || (frame[0] & 0xC0) != 0 || (frame[0] != FrameTypes.Map && frame[0] != FrameTypes.Via))
+                throw new ArgumentException("a mesh control frame starts with bare MAP (0x11) or VIA (0x12)", nameof(frame));
+            EnsureActivePath(path);
+            int max = _pathMtuShaper.EffectiveMaxWire - _layer.CurrentOverhead - PendingFieldsSize();
+            if (frame.Length > max)
+                throw new ArgumentException("mesh control frame of " + frame.Length + " bytes does not fit one latest datagram (maximum " + Math.Max(0, max) + ")", nameof(frame));
+            SendPhase1Frame(frame, now, path);
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            _sinkActive = false;
+            SyncDeferredCounters();
+        }
+    }
+
+    /// <summary>Sends mesh-only Held/SeenFrom declarations in an authenticated field trailer. Requires negotiated CapMesh.</summary>
+    public List<byte[]> SendMeshFields(IReadOnlyList<TransportField> fields, byte path, DateTime now)
+    {
+        byte[] fieldBytes = MeshFieldCodec.Encode(fields);
+        var sink = new List<byte[]>();
+        _sink = sink;
+        _sinkActive = true;
+        try
+        {
+            EnsureEstablishedForSend();
+            if (!SupportsMesh) throw new NotSupportedException("CapMesh was not negotiated by both endpoints");
+            EnsureActivePath(path);
+            byte[] joined = FrameCodec.JoinFields(FrameCodec.BuildNone(), fieldBytes);
+            ulong number = _layer.NextSendNumber(1, path);
+            byte[] wire = _layer.Seal(1, joined, path);
+            _congestion?[path]?.OnSend(CongestionCounter(path, number), wire.Length, now, filler: true);
+            if (_congestion == null) _pathMtuLoss?.OnSend(path, CongestionCounter(path, number), wire.Length);
+            Counters.Inc(ref _counters.DatagramsSent);
+            Counters.Add(ref _counters.BytesSent, wire.Length);
+            _paths.NoteSent((byte)path, number, wire.Length, now, rotate: false);
+            AddWire(wire);
+            _lastSendAt = now;
+            _lastFieldsSent = now;
+            return sink;
+        }
+        finally
+        {
+            _sink = null;
+            _sinkActive = false;
+            SyncDeferredCounters();
+        }
+    }
+
     /// <summary>Sends one opaque upstream stream-layer packet as an outer STREAM frame on the forced active path. Bypasses outer FEC and app reorder like upstream.</summary>
     public List<byte[]> SendStreamPacket(uint token, byte[] packet, byte path, DateTime now)
     {
@@ -1086,6 +1158,10 @@ internal sealed class LatestSession : IDisposable
 
     public int ReadyFieldsCount => _readyFields.Count;
 
+    public int ReadyMeshFieldsCount => _readyMeshFields.Count;
+
+    public int ReadyMeshFramesCount => _readyMeshFrames.Count;
+
     /// <summary>In-order raw-IP datagrams ready for the owner's drain loop; valid only while the session is not re-entered.</summary>
     internal List<RawIpDatagram> ReadyDatagrams => _ready;
 
@@ -1126,6 +1202,20 @@ internal sealed class LatestSession : IDisposable
     {
         var result = new List<TransportFields>(_readyFields);
         _readyFields.Clear();
+        return result;
+    }
+
+    public List<TransportFields> TakeReadyMeshFields()
+    {
+        var result = new List<TransportFields>(_readyMeshFields);
+        _readyMeshFields.Clear();
+        return result;
+    }
+
+    public List<TransportMeshFrame> TakeReadyMeshFrames()
+    {
+        var result = new List<TransportMeshFrame>(_readyMeshFrames);
+        _readyMeshFrames.Clear();
         return result;
     }
 
@@ -1363,6 +1453,8 @@ internal sealed class LatestSession : IDisposable
         _readyStreams.Clear();
         _readyCarryStreams.Clear();
         _readyFields.Clear();
+        _readyMeshFields.Clear();
+        _readyMeshFrames.Clear();
         _fragments.Clear();
     }
 
@@ -1952,6 +2044,27 @@ internal sealed class LatestSession : IDisposable
                 }
                 break;
             case FrameKind.Kem:
+                break;
+            case FrameKind.Unknown:
+                if (SupportsMesh && frame.RawType is FrameTypes.Map or FrameTypes.Via)
+                {
+                    byte[] meshFrame = body.ToArray();
+                    meshFrame[0] = frame.RawType;
+                    if (frame.RawType == FrameTypes.Via && body.Length >= 3)
+                    {
+                        int datagramLength = BinaryPrimitives.ReadUInt16BigEndian(body.Slice(1, 2));
+                        int total = 12 + datagramLength;
+                        if (datagramLength > 0 && total <= meshFrame.Length)
+                        {
+                            bool zeroPadding = true;
+                            for (int i = total; i < meshFrame.Length; i++)
+                                if (meshFrame[i] != 0) { zeroPadding = false; break; }
+                            if (zeroPadding) Array.Resize(ref meshFrame, total);
+                        }
+                    }
+                    _readyMeshFrames.Add(new TransportMeshFrame(path, (byte)frame.RawType, meshFrame));
+                }
+                break;
             default:
                 break;
         }
@@ -2106,6 +2219,7 @@ internal sealed class LatestSession : IDisposable
             return;
         }
         List<TransportField>? relayFields = null;
+        List<TransportField>? meshFields = null;
         foreach (FieldItem item in items)
         {
             if (item.Tag == FieldTags.Seen)
@@ -2199,10 +2313,15 @@ internal sealed class LatestSession : IDisposable
                         _paths.SetAlone((carry[0] & 0x80) != 0);
                     else if (!_isClient) Counters.Inc(ref _counters.MalformedFrames);
                     break;
+                case 0x18:
+                case 0x19:
+                    if (SupportsMesh) (meshFields ??= new List<TransportField>()).Add(new TransportField(item.Tag, item.Value));
+                    break;
             }
             _appliedVersions[item.Tag] = declarationVersion;
         }
         if (relayFields != null) _readyFields.Add(new TransportFields(path, relayFields.ToArray()));
+        if (meshFields != null) _readyMeshFields.Add(new TransportFields(path, meshFields.ToArray()));
         _ = now;
     }
 

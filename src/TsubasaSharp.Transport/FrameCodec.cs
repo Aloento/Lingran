@@ -14,6 +14,10 @@ internal static class FrameTypes
     public const byte Kem = 0x0E;
     /// <summary>Latest upstream outer STREAM frame: type | length u16 | token u32 | stream-layer packet.</summary>
     public const byte Stream = 0x0F;
+    /// <summary>Section 10 MAP frame: the mesh exchange messages; ignored unless CapMesh was negotiated.</summary>
+    public const byte Map = 0x11;
+    /// <summary>Section 10 VIA frame: an opaque datagram for another node, ignored unless CapMesh was negotiated.</summary>
+    public const byte Via = 0x12;
     /// <summary>Cap312 short STREAM frame: type | token low byte | stream-layer packet.</summary>
     public const byte ShortStream = 0x13;
     public const byte ShortData = 0x14;

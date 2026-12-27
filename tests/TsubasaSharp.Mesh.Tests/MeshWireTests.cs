@@ -172,25 +172,27 @@ public class MeshWireTests
             new MeshSeenAck(0x19, 0x0102),
             new MeshSeenAck(0x01, 0xFFFF),
         });
-        Assert.Equal("020A0318000119010201FFFF", Hex(seen.EncodeField()));
+        Assert.Equal("020918000119010201FFFF", Hex(seen.EncodeField()));
         MeshSeenDeclaration decoded = MeshSeenDeclaration.DecodeField(seen.EncodeField());
         Assert.Equal(3, decoded.Count);
         Assert.Equal(new MeshSeenAck(0x19, 0x0102), decoded.Acks[1]);
         Assert.Equal(seen.EncodeValue(), decoded.EncodeValue());
-        Assert.Equal("020100", Hex(MeshSeenDeclaration.Empty.EncodeField()));
+        Assert.Equal("0200", Hex(MeshSeenDeclaration.Empty.EncodeField()));
 
         var max = new List<MeshSeenAck>();
         for (int i = 0; i < MeshWireConstants.MaxSeenAcks; i++) max.Add(new MeshSeenAck((byte)i, (ushort)(i + 1)));
         var maxSeen = new MeshSeenDeclaration(max);
         byte[] maxField = maxSeen.EncodeField();
-        Assert.Equal(1 + 3 * MeshWireConstants.MaxSeenAcks, maxField[1]);
-        Assert.Equal(253, maxField[1]);
+        Assert.Equal(3 * MeshWireConstants.MaxSeenAcks, maxField[1]);
+        Assert.Equal(255, maxField[1]);
         Assert.Equal(MeshWireConstants.MaxSeenAcks, MeshSeenDeclaration.DecodeField(maxField).Count);
         max.Add(new MeshSeenAck(200, 1));
         Assert.Throws<ArgumentException>(() => new MeshSeenDeclaration(max));
         Assert.Throws<ArgumentException>(() => new MeshSeenDeclaration(new[] { new MeshSeenAck(0x18, 1), new MeshSeenAck(0x18, 2) }));
-        Assert.False(MeshSeenDeclaration.TryDecodeValue(Bytes(2, 0x18, 0, 1, 0x18, 0, 2), out _));
-        Assert.False(MeshSeenDeclaration.TryDecodeValue(Bytes(1, 0x18, 0), out _));
+        Assert.False(MeshSeenDeclaration.TryDecodeValue(Bytes(0x18, 0, 1, 0x18, 0, 2), out _));
+        Assert.False(MeshSeenDeclaration.TryDecodeValue(Bytes(0x18, 0), out _));
+        Assert.False(MeshSeenDeclaration.TryDecodeValue(Bytes(1, 0, 0x18, 0, 1), out _));
+        Assert.False(MeshSeenDeclaration.TryDecodeField(Bytes(0x02, 2, 0x18, 0, 1), out _));
         Assert.False(MeshSeenDeclaration.TryDecodeValue(Bytes(0, 0), out _));
         Assert.False(MeshSeenDeclaration.TryDecodeField(Bytes(0x19, 1, 0), out _));
     }

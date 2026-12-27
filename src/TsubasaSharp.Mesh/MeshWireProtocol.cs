@@ -35,7 +35,7 @@ public static class MeshWireConstants
     /// <summary>Bytes in a held declaration value: version u16, digest[8], half u32.</summary>
     public const int HeldValueBytes = 2 + 8 + 4;
     /// <summary>Largest number of acknowledgements in one seen field: (255 - count byte) / 3.</summary>
-    public const int MaxSeenAcks = (MaxFieldValueBytes - 1) / 3;
+    public const int MaxSeenAcks = MaxFieldValueBytes / 3;
     /// <summary>Largest VIA datagram: 65535 - type(1) - length(2) - node(8) - how(1).</summary>
     public const int MaxViaDatagramBytes = MaxFrameBytes - 12;
     /// <summary>Largest single message in a MAP frame: 65535 - type(1) - length(2).</summary>
@@ -422,7 +422,7 @@ public sealed class MeshSeenFromDeclaration
 /// <summary>One acknowledgement in a seen field: declaration tag and the version taken.</summary>
 public readonly record struct MeshSeenAck(byte Tag, ushort Version);
 
-/// <summary>The seen field (tag 0x02): count u8, then count x (tag u8 | version u16).</summary>
+/// <summary>The seen field (tag 0x02): n x (tag u8 | version u16), with no count prefix (PROTOCOL.md 5.2).</summary>
 public sealed class MeshSeenDeclaration
 {
     private readonly MeshSeenAck[] _acks;
@@ -437,7 +437,7 @@ public sealed class MeshSeenDeclaration
             if (!tags.Add(ack.Tag)) throw new ArgumentException("a seen field names each declaration tag at most once", nameof(acks));
             list.Add(ack);
         }
-        if (list.Count > MeshWireConstants.MaxSeenAcks) throw new ArgumentException("a seen field holds at most 84 acknowledgements", nameof(acks));
+        if (list.Count > MeshWireConstants.MaxSeenAcks) throw new ArgumentException("a seen field holds at most 85 acknowledgements", nameof(acks));
         _acks = list.ToArray();
     }
 
@@ -447,9 +447,8 @@ public sealed class MeshSeenDeclaration
 
     public byte[] EncodeValue()
     {
-        var output = new byte[1 + 3 * _acks.Length];
-        output[0] = (byte)_acks.Length;
-        int position = 1;
+        var output = new byte[3 * _acks.Length];
+        int position = 0;
         foreach (MeshSeenAck ack in _acks)
         {
             output[position] = ack.Tag;
@@ -470,12 +469,12 @@ public sealed class MeshSeenDeclaration
     public static bool TryDecodeValue(ReadOnlySpan<byte> value, out MeshSeenDeclaration? result)
     {
         result = null;
-        if (value.Length < 1) return false;
-        int count = value[0];
-        if (count > MeshWireConstants.MaxSeenAcks || value.Length != 1 + 3 * count) return false;
+        if (value.Length % 3 != 0) return false;
+        int count = value.Length / 3;
+        if (count > MeshWireConstants.MaxSeenAcks) return false;
         var acks = new MeshSeenAck[count];
         var tags = new HashSet<byte>();
-        int position = 1;
+        int position = 0;
         for (int i = 0; i < count; i++)
         {
             byte tag = value[position];

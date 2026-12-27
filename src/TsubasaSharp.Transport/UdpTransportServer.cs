@@ -251,6 +251,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
     public event Action<ServerCarryStreamPacket>? CarryStreamPacketReceived;
     /// <summary>Raised with authenticated raw WantHops/Hops relay fields when CapHops was negotiated, in arrival order.</summary>
     public event Action<ServerFields>? FieldsReceived;
+    /// <summary>Raised with authenticated MAP (0x11) and VIA (0x12) control frames when both ends negotiated the opt-in CapMesh bit.</summary>
+    public event Action<ServerMeshFrame>? MeshFrameReceived;
+    /// <summary>Raised with newer held (0x18) and seen-from (0x19) declaration fields when both ends negotiated the opt-in CapMesh bit.</summary>
+    public event Action<ServerFields>? MeshFieldsReceived;
     /// <summary>Raised on a background thread when a handshake creates an admitted session (initially before its PQ exchange finishes).</summary>
     public event Action<ServerSessionInfo>? SessionOpened;
     /// <summary>Raised when a session's established state or declared inner prefixes change.</summary>
@@ -873,6 +877,36 @@ public sealed class UdpTransportServer : IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>Sends one complete MAP or VIA control frame on the forced active path. Requires negotiated CapMesh.</summary>
+    public Task SendMeshFrameAsync(uint sessionId, ReadOnlyMemory<byte> frame, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = entry.Session.SendMeshFrame(frame.ToArray(), path, DateTime.UtcNow);
+            SendToLocked(wires, entry);
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Sends mesh-only Held/SeenFrom declarations for a session that negotiated CapMesh.</summary>
+    public Task SendMeshFieldsAsync(uint sessionId, IReadOnlyList<TransportField> fields, byte path = 0, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
+            if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
+            List<byte[]> wires = entry.Session.SendMeshFields(fields, path, DateTime.UtcNow);
+            SendToLocked(wires, entry);
+        }
+        return Task.CompletedTask;
+    }
+
     /// <summary>Finds the session that declared the given inner host address, if any.</summary>
     public uint? FindSessionByInnerAddress(IPAddress innerAddress)
     {
@@ -950,6 +984,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         List<ServerStreamPacket>? streams = null;
         List<ServerCarryStreamPacket>? carries = null;
         List<ServerFields>? fields = null;
+        List<ServerMeshFrame>? meshFrames = null;
+        List<ServerFields>? meshFields = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
         List<CarrierLink>? retiredLinks = null;
@@ -969,7 +1005,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                     restChanges.Add(CaptureRestStatus(entry));
                 }
                 DrainReadyLocked(entry, now, ref deliveries);
-                DrainLanesLocked(entry, ref payloads, ref streams, ref carries, ref fields);
+                DrainLanesLocked(entry, ref payloads, ref streams, ref carries, ref fields, ref meshFrames, ref meshFields);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
@@ -981,6 +1017,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         Raise(StreamPacketReceived, streams);
         Raise(CarryStreamPacketReceived, carries);
         Raise(FieldsReceived, fields);
+        Raise(MeshFrameReceived, meshFrames);
+        Raise(MeshFieldsReceived, meshFields);
         RetireCarriers(retiredLinks);
     }
 
@@ -993,6 +1031,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         List<ServerStreamPacket>? streams = null;
         List<ServerCarryStreamPacket>? carries = null;
         List<ServerFields>? fields = null;
+        List<ServerMeshFrame>? meshFrames = null;
+        List<ServerFields>? meshFields = null;
         List<ServerSessionInfo>? opened = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
@@ -1029,7 +1069,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 }
                 SendToLocked(replies, entry);
                 DrainReadyLocked(entry, now, ref deliveries);
-                DrainLanesLocked(entry, ref payloads, ref streams, ref carries, ref fields);
+                DrainLanesLocked(entry, ref payloads, ref streams, ref carries, ref fields, ref meshFrames, ref meshFields);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
@@ -1039,6 +1079,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         Raise(StreamPacketReceived, streams);
         Raise(CarryStreamPacketReceived, carries);
         Raise(FieldsReceived, fields);
+        Raise(MeshFrameReceived, meshFrames);
+        Raise(MeshFieldsReceived, meshFields);
         RetireCarriers(retiredLinks);
     }
 
@@ -1413,6 +1455,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         List<ServerStreamPacket>? streams = null;
         List<ServerCarryStreamPacket>? carries = null;
         List<ServerFields>? fields = null;
+        List<ServerMeshFrame>? meshFrames = null;
+        List<ServerFields>? meshFields = null;
         List<ServerSessionInfo>? opened = null;
         List<ServerSessionInfo>? updated = null;
         List<SessionEnded>? ended = null;
@@ -1437,7 +1481,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                     BindCarrierPathLocked(entry, link, receivedPath);
                 SendToLocked(replies, entry);
                 DrainReadyLocked(entry, now, ref deliveries);
-                DrainLanesLocked(entry, ref payloads, ref streams, ref carries, ref fields);
+                DrainLanesLocked(entry, ref payloads, ref streams, ref carries, ref fields, ref meshFrames, ref meshFields);
                 CaptureUpdateLocked(entry, ref updated);
                 AddRetiredLinks(RemoveIfClosedLocked(entry, ref ended), ref retiredLinks);
             }
@@ -1447,6 +1491,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         Raise(StreamPacketReceived, streams);
         Raise(CarryStreamPacketReceived, carries);
         Raise(FieldsReceived, fields);
+        Raise(MeshFrameReceived, meshFrames);
+        Raise(MeshFieldsReceived, meshFields);
         RetireCarriers(retiredLinks);
     }
 
@@ -1725,7 +1771,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
     }
 
     private void DrainLanesLocked(SessionEntry entry, ref List<ServerPayload>? payloads, ref List<ServerStreamPacket>? streams,
-        ref List<ServerCarryStreamPacket>? carries, ref List<ServerFields>? fields)
+        ref List<ServerCarryStreamPacket>? carries, ref List<ServerFields>? fields,
+        ref List<ServerMeshFrame>? meshFrames, ref List<ServerFields>? meshFields)
     {
         if (entry.Session.ReadyPayloadCount > 0)
         {
@@ -1760,6 +1807,24 @@ public sealed class UdpTransportServer : IAsyncDisposable
             {
                 fields ??= new List<ServerFields>();
                 fields.Add(new ServerFields(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
+                    message.PathId, message.Fields));
+            }
+        }
+        if (entry.Session.ReadyMeshFramesCount > 0)
+        {
+            foreach (TransportMeshFrame message in entry.Session.TakeReadyMeshFrames())
+            {
+                meshFrames ??= new List<ServerMeshFrame>();
+                meshFrames.Add(new ServerMeshFrame(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
+                    message.PathId, message.RawType, message.Frame));
+            }
+        }
+        if (entry.Session.ReadyMeshFieldsCount > 0)
+        {
+            foreach (TransportFields message in entry.Session.TakeReadyMeshFields())
+            {
+                meshFields ??= new List<ServerFields>();
+                meshFields.Add(new ServerFields(entry.SessionId, entry.RemoteEndPoint, entry.Credential.Name,
                     message.PathId, message.Fields));
             }
         }

@@ -4,9 +4,10 @@ using System.Net.Sockets;
 namespace TsubasaSharp.Transport;
 
 /// <summary>
-/// Latest-only transport configuration. The engine speaks only the pinned upstream v2 protocol:
+/// Latest-only transport configuration. The engine speaks the pinned upstream v2 protocol:
 /// CapPq (ML-KEM-768 exchange) and Cap312 (short headers and frames) are negotiated when both
-/// ends offer them, and no legacy or private capability is ever offered.
+/// ends offer them. One explicit private local opt-in, MeshEnabled / CapMesh (bit 37), carries
+/// section 10 mesh control frames; no legacy capability is ever offered.
 /// </summary>
 public sealed record TransportOptions
 {
@@ -134,6 +135,12 @@ public sealed record TransportOptions
     public bool CapHopsEnabled { get; init; }
     /// <summary>Advertise and accept latest CapCarry. The caller owns carried-session lifecycle; Transport only carries raw classed STREAM packets.</summary>
     public bool CapCarryEnabled { get; init; }
+    /// <summary>
+    /// Opt-in local CapMesh capability (private bit 37): carry authenticated MAP (0x11) and VIA (0x12)
+    /// frames and held/seen-from declaration fields on this session. Applied per session as the
+    /// intersection of both endpoints' offers; the default keeps non-mesh peers byte-for-byte unchanged.
+    /// </summary>
+    public bool MeshEnabled { get; init; }
     /// <summary>
     /// Optional demultiplexer consulted for an incoming STREAM token when CapCarry was negotiated:
     /// true sends it to CarryStreamPacketReceived as a raw relay channel, false keeps the existing
