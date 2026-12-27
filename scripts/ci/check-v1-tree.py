@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+IGNORED_DIRS = {".git", "tmp", "bin", "obj", "node_modules"}
 
 # Project names removed by the v1 cleanup. A later TS1 module must choose a new
 # name and update this guard deliberately rather than restoring an old project.
@@ -30,6 +32,16 @@ def fail(message: str) -> int:
     return 1
 
 
+def iter_files(root: Path, suffix: str):
+    # Worktrees used during development live under the ignored tmp/ directory;
+    # the guard is for tracked project trees, not those nested checkouts.
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [name for name in dirnames if name not in IGNORED_DIRS]
+        for filename in filenames:
+            if filename.endswith(suffix):
+                yield Path(dirpath) / filename
+
+
 def main() -> int:
     slnx = ROOT / "TsubasaSharp.slnx"
     slnf = ROOT / "TsubasaSharp.Core.slnf"
@@ -42,11 +54,10 @@ def main() -> int:
     if not solution_projects:
         return fail("solution has no projects")
     for relative in REMOVED_DIRECTORIES:
-        if (ROOT / relative).exists():
+        legacy_dir = ROOT / relative
+        if next(iter_files(legacy_dir, ".cs"), None) or next(iter_files(legacy_dir, ".csproj"), None):
             return fail(f"removed legacy module is present: {relative}")
-    for project in ROOT.rglob("*.csproj"):
-        if any(part in ("bin", "obj") for part in project.parts):
-            continue
+    for project in iter_files(ROOT, ".csproj"):
         text = project.read_text(encoding="utf-8", errors="replace")
         for name in REMOVED_PROJECTS:
             if f"TsubasaSharp.{name}" in text:
@@ -59,9 +70,7 @@ def main() -> int:
             if f"TsubasaSharp.{name}" in path.read_text(encoding="utf-8"):
                 return fail(f"removed legacy project reference in {relative}: TsubasaSharp.{name}")
         project_dir = path.parent
-        for source in list(project_dir.rglob("*.cs")) + list(project_dir.rglob("*.csproj")):
-            if any(part in ("bin", "obj") for part in source.parts):
-                continue
+        for source in list(iter_files(project_dir, ".cs")) + list(iter_files(project_dir, ".csproj")):
             text = source.read_text(encoding="utf-8", errors="replace")
             for name in REMOVED_PROJECTS:
                 if f"TsubasaSharp.{name}" in text:

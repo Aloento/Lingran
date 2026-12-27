@@ -515,6 +515,26 @@
       "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.Obfs.Tests/Vectors/*.json",
       "reason": "Synthetic known-answer test vectors for legacy obfs fixtures; never used outside tests"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/TsubasaSharp.V1.Cover/PublicAddressPolicy.cs",
+      "reason": "IPv6 byte-literal constants for IANA special-use ranges are misdetected as dotted IPv4 by the textual scanner; reviewed as non-network identifiers"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/TsubasaSharp.V1.Cover/Certificates/CertificateInspection.cs",
+      "reason": "ASN.1 object identifier constant is misdetected as a public IPv4 address; not a network endpoint"
+    },
+    {
+      "rule": "secret.assignment",
+      "path": "src/TsubasaSharp.V1.Auth/BearerTokenDefaults.cs",
+      "reason": "Claim type identifier literal ends in _id and contains token; it is not a credential"
+    },
+    {
+      "rule": "secret.auth",
+      "path": "src/TsubasaSharp.V1.Auth/README.md",
+      "reason": "Documentation names the standard authentication header scheme without a credential"
     }
   ]
 }
