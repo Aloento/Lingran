@@ -83,3 +83,26 @@ jobs:
         env:
           TSUBASA_AEAD_REQUIRE_NATIVE: "1"
         run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
+
+  h3-edge:
+    name: HTTP/3 sidecar checks
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: src/TsubasaSharp.V1.Edge.H3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Go (module version)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/TsubasaSharp.V1.Edge.H3/go.mod
+          cache-dependency-path: src/TsubasaSharp.V1.Edge.H3/go.sum
+
+      - name: Format, vet and test sidecar
+        run: bash ./check.sh
