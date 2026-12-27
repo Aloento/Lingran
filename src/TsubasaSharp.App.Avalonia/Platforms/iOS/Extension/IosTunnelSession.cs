@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using Foundation;
 using NetworkExtension;
+using TsubasaSharp.Client.Core;
 using TsubasaSharp.Client.Core.Tunneling;
 
 namespace TsubasaSharp.App.Avalonia.Platforms.iOS.Extension;

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using Foundation;
 using NetworkExtension;
 using ObjCRuntime;
+using TsubasaSharp.Client.Core.Tunneling;
 using TsubasaSharp.Client.Transport;
 
 namespace TsubasaSharp.App.Avalonia.Platforms.iOS.Extension;
