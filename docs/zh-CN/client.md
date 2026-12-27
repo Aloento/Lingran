@@ -2,116 +2,101 @@
 
 **简体中文** | [English](../en/client.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 提供桌面 GUI、Android、iOS 与命令行四种客户端形态。它们共享 v2 会话、TSMS/1 流与配置档案格式，但平台入口、可用捕获方式和权限要求不同。本页说明每种客户端如何使用，以及各平台的真实边界；精确参数见 [CLI 参考](cli.md)。
+Tsubasa-Sharp 提供桌面应用、Android、iOS 与命令行四种客户端形态。它们共享同一套最新加密会话与配置档案格式；桌面 TUN 使用 raw-IP Layer 3 Transport，普通代理使用同一 Transport 的上游流层。平台入口、捕获方式和权限要求不同，本页说明实际行为与边界；完整参数见 [CLI 参考](cli.md)，字段规则见[配置](configuration.md)。
 
 ## 桌面 GUI
 
-桌面应用覆盖 Windows x64/arm64、Linux x64/arm64 与 macOS arm64，是自包含的 Avalonia 应用。
-
-<p align="center"><img src="../../assets/screenshots/profiles-zh.png" alt="配置档案页面" width="900" /></p>
-<p align="center">配置档案列表与活动档案</p>
-
-<p align="center"><img src="../../assets/screenshots/profiles-new-zh.png" alt="新建配置档案" width="900" /></p>
-<p align="center">新建配置档案：初始方案与常用字段</p>
-
-<p align="center"><img src="../../assets/screenshots/settings-zh.png" alt="设置页面" width="900" /></p>
-<p align="center">设置：捕获方式与高级 TUN 选项</p>
+桌面应用覆盖 Windows x64/arm64、Linux x64/arm64 与 macOS arm64，是基于 Avalonia 12.2.2 的自包含构建。应用管理配置档案、捕获设置、会话、日志和更新。新版本只有三种捕获方式：**TUN（Layer 3 VPN）**、**系统代理**、**仅本地代理**；旧文档中的“无/None”、规则清单、DNS 传输、适配器与旧版 netstack 选项已不存在。
 
 ### 配置档案
 
-应用与 `tsubasa-sharp profile` 共用同一套配置档案目录（默认位于当前用户的 `TsubasaSharp/profiles` 下）。配置档案保存名称、服务器地址与端口、密码**环境变量名**、FEC 生成与修复数、HARQ、重排、混淆前缀、载体（`carrier`）、是否使用上游流（`upstreamStreams`）与 `lookName`。文件里没有明文密码：应用从你指定的环境变量读取密码。
-
-- **配置档案页面**负责新建、编辑、导入分享 URI/二维码、删除配置档案，并切换活动档案。`carrier`、`upstreamStreams` 与 `lookName` 在这里设置，不在设置页。活动档案带有**活动**标记，不再重复显示“设为活动”。
-- 新建档案从**初始方案**的**推荐**（默认）开始：名称 `recommended-v1`、地址 `127.0.0.1:443`、载体 `auto`、`obfsPrefix=tls`、FEC 16/0、HARQ 与重排关闭、无 Look 主机名。**初始方案**选择器（推荐 / 兼容上游版本）只对新档案显示；切到兼容上游版本会关闭混淆、清除 Look 主机名并恢复上游基线，编辑既有档案时选择器隐藏，不会静默覆盖已保存的字段。名称、服务器地址、端口和口令始终直接显示；“显示高级连接选项”后还有档案 ID、密码环境变量名、FEC、混淆、HARQ/重排、载体、`upstreamStreams` 与 `lookName`。已有非默认连接选项或出现校验错误时，高级区域会自动展开。
-- 在推荐初始方案下填写合法 `lookName` 会自动把 TLS 混淆设为 `off`；Look 要求混淆为 `off`、载体为 UDP（`udp` 或 `auto`），且不能与 fake-TCP 组合。使用它时连接先走 QUIC 风格外观握手，该路径具备混合后量子保护。
-- `upstreamStreams=true` 为 `socks5` 与普通 TUN 选择 `CapStream` 上游风格流层（包含 REPAIR 流级 FEC、pacing、拥塞控制、流控与 DATAGRAM）而不是 `CapTsm`/TSMS/1；默认中继同时提供两种流。真实二进制回环互操作已实测两个方向的 CapStream（本仓库 `UpstreamStreams` 测试入口到上游 `relay.NewServer`，以及上游 `relay.Client` 到本仓库 CLI 中继），上游中继需启用 `Streams:true`，客户端请求 `CapStream`，UDP 即可；详见[协议](protocol.md)。`tun --l3-vpn` 要求 TSMS/1，会在创建隧道前拒绝启用 `upstreamStreams` 的配置档案。
-- 导入的分享与已有档案 ID 相同时，界面把**另存为新档案（保留两者）**作为主要操作：保留原档案，为新副本分配带后缀的新 ID 和独立口令；**替换**是标为危险的操作，会更新现有档案及其本次运行口令。
-- `profile use` 只切换活动指针，不启动、停止或重启会话。桌面应用的“启动”按钮会在当前活动档案上建立会话。
-
-导入与导出只处理分享信息，不会把密码写入配置档案或秘密无关的导出结果；需要含密码的分享 URI 时请显式使用 `profile export --share-uri` 并保护输出。详见[配置](configuration.md)。
+- 新建档案的**起始方案**可选**推荐**（默认）或**兼容上游版本**。推荐：载体 `auto`、FEC 16/0、关闭 HARQ 与重排、`obfsPrefix=tls`；若填写合法 Look 主机名则自动关闭混淆（且不能与 fake-TCP 组合）。兼容上游版本：`obfsPrefix=off`、无 Look 主机名、载体 `auto`、FEC 16/0、关闭 HARQ 与重排。
+- 起始方案选择器**只在新档案**上出现。编辑既有档案时不显示它，也不会静默改写已保存的值。
+- 可以从分享 URI 或二维码导入。若 ID 已存在，可选择**另存为副本（保留两者）**：副本获得新的 ID 后缀（如 `-2`）、显示名与自己的口令，原档案不变；**替换**是单独的危险操作。当前活动档案显示 Active 标记。
+- CLI 的 `profile` 子命令与 GUI 使用同一配置档案目录（默认当前用户的 `TsubasaSharp/profiles`）。CLI 只保存口令环境变量名；GUI 的口令只保存在**本次运行的内存**中，不写入配置档案、设置或日志。导入分享 URI 不会把明文口令写入档案文件。
+- 分享 URI、终端二维码与 `--qr-png` 生成的图片包含明文口令；导出默认只给出不含机密的描述，显式要求分享 URI 时才会读取口令环境变量并输出秘密。详见[配置](configuration.md#客户端配置档案)与 [CLI 参考](cli.md#profile)。
 
 ### 捕获方式
 
-在**设置**页选择捕获方式，捕获相关选项都保存在这里。全新安装默认选择 **TUN**（在支持的平台可用）。TUN 的接口、MTU、DNS、规则与适配器选项收在**显示高级 TUN 选项**后，并按平台能力显示；已保存的高级首选项无效时该区域会自动展开并显示警告。
+在**设置**中选择**捕获方式**；更改前必须先停止当前会话。
 
+**TUN（Layer 3 VPN）**
 
-| 方式 | 行为 |
-| --- | --- |
-| **TUN**（默认） | 启动管理员权限的 `tsubasa-sharp tun` 子进程，创建系统隧道接口，把 IPv4（开启 IPv6 后还有 IPv6）流量交给内置的进程内托管 netstack 数据面 |
-| **系统代理** | 修改操作系统的代理设置指向本地代理入口，只有遵守系统代理设置的应用会使用它；会话退出或失败时恢复原设置 |
-| **无** | 不修改系统路由或系统代理设置；只维持中继会话与状态显示，不提供本地透明代理 |
+- Windows、Linux 与 macOS 受支持桌面的新安装默认方式。它创建系统 TUN 适配器，把完整的 IPv4/IPv6 TCP、UDP、ICMP 原始数据包通过最新 raw-IP Transport 送往服务端 L3 网关；没有内置用户态 TCP 栈，不是本地代理。
+- 需要管理员权限（Windows/macOS）或 root（Linux）。Windows 使用 Wintun 库，Linux 需要 `iproute2` 和 `resolvectl`/`resolvconf`，macOS 使用 utun。
+- IPv6 默认在安装地址/路由/DNS 后探测网关的本地 ICMPv6 echo；只有探测成功才启用。失败时回滚 IPv6 并安装本地拦截路由，IPv4 继续工作，状态为 `ipv6=false`/`ipv6Status=blocked`。
+- 高级选项只有**接口名**、**MTU**（1380 默认；界面范围 1280–1380）、**UDP 路径数**（1–16，默认 1）与 **Windows `wintun.dll` 路径**，保存后在下次 TUN 启动时生效。捕获方式设置保存到 `capture.json`；载体会读取当前档案的 `carrier`，`auto` 在支持 raw fake-TCP 的平台可测量式回退，否则使用 UDP。
+- 启动失败时保留错误，不会自动改成别的捕获方式；先解决权限/库/路由器问题，或手动切换为系统代理或仅本地代理。
 
-设置页还提供：IPv6 开关（默认关闭）、规则文件路径与规则清单路径、上游 DNS 服务器列表、DNS 传输方式（UDP、TCP、DoH、DoT）、DoH URL、DoT 主机与端口（默认 853）、DNS bootstrap 地址、TLS 服务器名称、中继 IP、MTU（默认 1400）、接口名、系统 DNS 覆盖、Linux DNS 后端、恢复日志路径、Windows 的 Wintun 适配器创建选项与 DLL 路径。输入的校验失败（例如地址列表非法或 URL 不是 HTTPS）会在启动前报错。首选项保存在应用数据目录下的 `capture.json`，其中没有凭据；文件完全不存在时使用该平台的默认捕获设置；现有文件为空、过大、不可读、格式错误、是目录或含非法值时会被报告为无效：设置页显示警告，启动或重启直接失败，不会回退到明文 UDP、系统代理或其他默认捕获。保存有效选项或重新选择捕获模式会重写有效文件并清除警告。捕获模式的切换是串行的：启动期间切换模式、在启动被无效首选项阻止期间更新首选项，或就绪超时后重试，都不会留下孤立的后台进程或重叠的 TUN 子进程；重试会等待上一个 TUN 子进程退出并清理。
+**系统代理**
 
-TUN 子进程使用与 GUI 相同的捕获设置。GUI 会把 `--ipv6`、规则与 DNS 选项等传给 `tun`。GUI **不提供** `--l3-vpn`、`--pq`、`--run-seconds` 或明文密码参数；TUN 数据面始终是内置的进程内托管 netstack。配置档案不保存 `--pq`，连接时按服务端要求与会话默认策略协商。原始 IP 三层 VPN 仅通过 CLI 使用。TUN 子进程同样不接受通过 `--password` 覆盖密码。应用不提供切断系统网络的“断开开关（kill switch）”。
+- 不需要 TUN 或管理员权限。应用在 `127.0.0.1` 启动本地代理并修改操作系统的**手动**代理设置，停止或退出时通过恢复账本还原。只有遵守系统代理设置的应用会被接管；它不覆盖所有流量，也不等于防火墙或 kill switch。
+- Windows 的系统代理后端只配置 HTTP/HTTPS 角色，因此监听器可以是**混合（HTTP + SOCKS5）**或**仅 HTTP**；Linux 与 macOS 的系统后端还配置 SOCKS，必须使用**混合**。**仅 SOCKS5 永远不能用于系统代理**，也从不支持仅 HTTP 的平台（Linux/macOS）选择它。
+- 本地监听器自身不做认证；HTTP 角色不认证，SOCKS5 角色也没有内置认证。它只绑定回环地址，请不要转发或暴露。
 
-GUI 还会传入 `--control` 与 `--stop-on-stdin-eof`。停止捕获时应用关闭 TUN 子进程的 stdin 请求清理；只有 TUN 子进程以退出码 0 结束时才显示已停止并宣称路由与 DNS 已恢复。非零或未知退出码，或者停止超时，会显示“错误”并明确说明恢复未获确认，不再宣称已清理；若恢复日志仍保留，必须先按运维流程恢复，才能假设流量已绕开隧道。
+**仅本地代理**
 
-### TUN 的运行方式与权限
+- 仅在 `127.0.0.1` 的随机端口启动普通本地代理，不修改系统代理、路由或创建 VPN。仪表盘会显示本次实际端点。
+- 协议可选**混合（HTTP + SOCKS5，默认）**、**仅 HTTP**、**仅 SOCKS5**。本地监听器不认证，只应在回环使用。
 
-`tun` 创建隧道接口、配置路由与 DNS，然后启动数据面。桌面 GUI 缺少提升权限时不会静默降级：
+### 更新
 
-- **Windows**：通过 UAC `runas` 启动提升的 TUN 子进程。隧道接口由 Wintun 提供，`wintun.dll` 随发布包放在可执行文件旁，也可以设置 DLL 路径。默认创建自己的 Wintun 适配器并在退出时移除；关闭“创建适配器”后会附着到已有适配器。直接访问目标需要 Windows 的套接字保护（`IP_UNICAST_IF`/`IPV6_UNICAST_IF` 与上游绑定）。
-- **Linux**：优先通过 `pkexec` 提权并保留经过清理的环境变量；`pkexec` 不可用时提示在终端用 `sudo` 启动应用。需要 root 或 `CAP_NET_ADMIN`、`iproute2` 以及 `resolvectl`（或改用 `resolvconf` 后端）。规则中的直连或 `MATCH,DIRECT` 需要 `CAP_NET_RAW` 以使用 `SO_BINDTODEVICE` 保护上游套接字；没有该能力时会在启动 TUN 前拒绝相应规则。
-- **macOS**：需要 root 或系统网络权限。应用通过 utun 控制套接字创建接口，用 `ifconfig`、`route` 与 `networksetup` 接管接口、路由与所有启用的网络服务的 DNS，并在退出时恢复。默认接口名是 `utun`，由内核选择 `utunN`；也可以指定显式规范的 `utunN`（`utun0` 到 `utun65534`，不能有前导零），`auto` 也可接受。读取 macOS 首选项时会把旧版默认值 `tsubasa0` 迁移为 `utun`；其他非法接口名会在保存或启动校验时于提权前被拒绝。
-- **提权后的数据目录**：提升权限的子进程通过环境变量与交接信息继续使用发起用户的数据目录，避免以 root 或管理员身份运行时读写另一个用户的配置档案、恢复日志与更新暂存。
+**设置**中的更新只在点击时检查 ECDSA 签名的更新 feed（或环境变量 `TSUBASA_UPDATE_FEED` 指定的 feed）。验证并暂存归档后显示暂存路径与打开文件夹操作，仍须由你手动安装；不会自动下载、自动安装或自动运行。默认信任锚只固定演示签名密钥 `tsubasa-demo-2026`，正式发布会用不同的签名密钥，请核对发布页的 `SIGNING.txt`。Windows 可执行文件未做 Authenticode 签名，macOS 应用为 ad-hoc 未公证。
 
-进入 TUN 前，应用记录恢复日志（原路由、DNS 与平台状态），在正常退出、异常退出或再次启动时恢复或续做恢复。只有 TUN 子进程干净退出（退出码 0）时界面才报告已停止并恢复；其他退出或超时会明确显示恢复未获确认。具体恢复流程见[运维与故障排查](operations.md)。
+## TUN 的运行方式与权限
 
-### DNS 与规则
+`tun` 是前台命令：打开系统 TUN 设备、配置 IPv4 与 IPv6 地址、路由和 DNS，再通过最新 raw-IP Transport 原样收发 TCP/UDP/ICMP 包；按 Ctrl+C 或退出时恢复接口/路由/DNS，并保留恢复日志（journal）以便下次启动时处理未完成的清理。适用场景：让操作系统上的任意应用（包括 ICMP）经服务端 L3 网关访问 `allowedNetworks`。
 
-- 默认上游 DNS 是 `1.1.1.1` 与 `9.9.9.9`，以明文 UDP 查询。可以改用 TCP（端口 53）、DoH（`--doh-url https://...`）或 DoT（`--dot-host HOST`，端口默认 853）。DoH/DoT 始终校验证书与主机名，不回退明文；`--dns-bootstrap` 可固定用于拨号的 IPv4 地址，`--dns-server-name` 可覆盖 TLS/HTTP 服务器名称。DNS 拨号地址会加入系统绕过路由，不经过隧道；`--dns` 不能与 DoH/DoT 参数同时使用。
-- 代理流量的 DNS 走 fake-IP，由中继解析域名；规则中的 `MATCH,DIRECT` 会让解析器改用真实 IP 的直连解析。系统 DNS 默认指向隧道内的接收地址，`--system-dns` 可以覆盖，但必须是隧道子网内可用的地址。
-- 开启 IPv6 且不使用 fake-IP 时，CLI 会同时为直连与代理两个 DNS 层解析真实的 A/AAAA 记录；此时非末尾的 `PROXY` 域名规则会被拒绝（真实 IP 连接无法再映射回域名），非末尾的 `REJECT` 只在 DNS 应答阶段生效，不能拦截之后直接发往原始 IP 的连接。
-- 规则文件接受 `GROUP`、`DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、仅含这三类域名条目的 `GEOSITE` 与 `RULE-SET`，以及域名规则的 `PROXY`/`REJECT`；结尾 `MATCH` 可指向代理组、`REJECT` 或 `DIRECT`。不存在默认规则文件时，所有流量走内置的中继代理组。完整语法、限制与规则清单见[配置](configuration.md)。
+| 平台 | 接口与依赖 | 说明 |
+| --- | --- | --- |
+| Windows | 默认接口名 `tsubasa0`；Wintun（发布包或 `--wintun-dll`） | 需要管理员权限；`tun` 总是自行创建和删除适配器。 |
+| Linux | 默认 `tsubasa0`；`iproute2`、`resolvectl` 或 `resolvconf` | 需要 root 或 `CAP_NET_ADMIN`；用 `--linux-dns-backend` 选择 DNS 后端。 |
+| macOS | 默认 `utun`（系统分配）；`ifconfig`、`route`、`networksetup` | 需要 root 或相应网络授权。 |
+
+命令行可配置（GUI 只暴露其中的一部分，见上）：`--address`（默认 `10.111.222.1/30`）、`--ipv6-address`（默认 `fd74:7375:6261::1/64`）、`--ipv6 auto|off|require`、`--mtu`（默认 1380；`auto`/`require` 时 1280–1380，仅 `--ipv6 off` 时才允许 576–1379）、`--interface`、`--journal PATH`、`--wintun-dll PATH`、`--linux-dns-backend resolvectl|resolvconf`。地址/MTU/接口/DNS 设置只属于本地 TUN，不是服务端 gateway 的配置。
+
+`--ipv6` 行为：`auto`（默认）安装 IPv6 后探测网关本地 ICMPv6 echo，失败则回滚 IPv6 并安装防泄漏路由，IPv4 继续；`require` 在 IPv6 不可用时启动失败并恢复；`off` 安装 IPv6 拦截路由并报告禁用。只给出 IPv6 服务端端点而本机 IPv6 不可用时，`tun` 会失败并恢复。
+
+TUN 不修改防火墙规则。IPv6 失败时的拦截路由是为避免旁路，不是通用 kill switch；停止会话后系统恢复由 journal 记录的状态。
 
 ## Android
 
-Android 应用把隧道实现为 `VpnService`：
-
-- 从应用启动连接时，Android 会显示 VPN 连接授权对话框；授权后服务在前台运行并显示通知，连接的是应用当前的活动配置档案。断开连接会移除隧道。数据面引擎严格按配置档案 ID 从目录解析密码，不会回退到另一个同显示名称的档案；切换选择或配置档案后，旧的密码提示失效，避免把口令输入给错误档案。
-- 默认同时接管 IPv4 与 IPv6：IPv4 使用默认路由 `0.0.0.0/0`，IPv6 使用 `::/1` 与 `8000::/1` 两条路由。默认的上游 DNS 是 `1.1.1.1`、`9.9.9.9`、`2606:4700:4700::1111` 与 `2620:fe::fe`；设置保存于应用的本机偏好中。
-- 默认规则与桌面 TUN 相同：全部流量走本机的中继代理组。数据面使用**内置托管 TCP 栈**，全部在进程内运行。
-- Android 只使用 UDP 或自动中的 UDP 路径，不支持 fake-TCP；配置档案若固定为 fake-TCP 会在连接前被拒绝。需要中继出站的套接字通过 Android 的套接字保护绕过本机 VPN，避免回环；保护失败会报错而不是直连。
-- Android 客户端没有系统代理捕获模式、桌面设置页或更新器。应用停止或系统回收服务时隧道销毁并释放资源。
+Android 应用通过 `VpnService` 建立系统 VPN：启动时由系统显示并请求用户授权，连接期间显示前台通知。它使用最新 raw-IP Transport 客户端（不再是旧 TSMS 或 gVisor 栈），使用共享客户端核心与当前活动档案。发布资产是 `arm64-v8a` + `x86_64` 通用 APK，旁加载安装，不在 Google Play 发布，也没有应用内更新。Android VPN 运行时未在实体硬件上验证；请先在桌面验证同一服务端与凭据。
 
 ## iOS 与签名要求
 
-iOS 应用是一个容器应用加一个 Network Extension 数据包隧道扩展。扩展进程读取非机密的配置与配置 ID，从共享 App Group 钥匙串读取密码，建立到中继的会话，并在扩展内部运行与桌面相同的 `TunDataPlane`：
+iOS 应用包含 Network Extension 数据包隧道扩展，并同样使用最新 raw-IP Transport 客户端在网络扩展进程内运行数据面。发布的 `-selfsigned.ipa` 默认是 ad-hoc 自签名：它可能可以安装并查看界面，但**不能在零售设备上激活 Network Extension**；需要时发布流程可产出 `-applesigned.ipa`。
 
-- 设置 IPv4 与 IPv6 两条默认路由（IPv6 使用唯一本地地址与默认路由），一次接管两种地址族。内置规则是全部流量走中继代理组，不支持自定义规则文件。
-- 不使用 fake-IP：代理策略的 DNS 问题通过中继的 TCP 连接发给配置的解析器，再以真实 IP 打开 TCP/UDP 流。中继地址可以是 IPv4 或 IPv6 字面量；主机名会在安装隧道设置前解析到可用地址。
-- 扩展不是独立命令行进程，使用进程内的托管 TCP 栈。系统的 VPN 状态由 `NETunnelProviderManager`/`NETunnelProviderSession` 驱动；应用重新回到前台时通过单一串行入口接管已经在运行的隧道，不会因重复启动而重复接管。删除配置档案会从共享 App Groups 钥匙串删除对应密码。
-- **签名是实际使用的前提**：启动数据包隧道扩展要求应用与扩展两个目标都带有 Apple 授予的 `Network Extension`（`packet-tunnel-provider`）能力以及 App Groups，并用包含这些能力的配置描述文件签名。自行签名（ad-hoc）或自签名的 IPA **无法启动扩展**，即使代码路径完整；此时只能安装并查看界面。仓库发布的 IPA 默认是自签名产物，需要用自己的 Apple 开发者团队重新签名构建后才能连接。密钥派生与签名相关的发布说明见[安全与隐私](security.md)与[开发](development.md)。
+要自己启用扩展，需要付费的 Apple Developer 团队、自己的供应描述文件，以及同时覆盖应用与扩展的 Network Extensions 与 App Groups 授权；App ID 基准是 `io.github.aloento.tsubasharp` 与 `io.github.aloento.tsubasharp.PacketTunnel`。免费团队不能使用 Network Extensions。应用与扩展必须使用匹配的身份和授权重新签名。iOS 扩展运行时未在实体硬件上验证。详见[开发](development.md#打包与发布)中的签名秘密。
 
-## CLI 隧道
+两个移动应用都不通过应用商店分发。
 
-命令行提供五种入口，详细参数与 JSON 模式见 [CLI 参考](cli.md)：
+## 命令行客户端
 
-| 入口 | 用途 |
-| --- | --- |
-| `client` / `server` | 点对点直连 UDP 隧道，中转一个固定上游地址；不包含 TSMS/1 流、DNS 或 TUN。支持 `--paths`（1..16，本产品多 UDP 套接字发送）、`--fec`、`--harq`、`--reorder` 与自适应 FEC |
-| `relay` | 在本地监听并终结 Tsubasa 客户端会话的代理服务，提供上游流或 TSMS/1 流入口；与中继服务端共享同一套 v2 会话与会话协商代码 |
-| `socks5` | 无需特权即可使用的本地混合 SOCKS5/HTTP 代理，默认监听 `127.0.0.1:1080`，可从 `--profile PATH` 或命令行直接提供配置 |
-| `tun` | 创建系统隧道接口，支持 Windows/Linux/macOS；始终使用内置的进程内托管 netstack；支持规则、DNS、IPv6 与原始 IP 三层 VPN 模式 |
-| `profile` | 管理共享配置档案目录：创建、列出、查看、设为活动、删除、导入与导出，不启动流量 |
+`tsubasa-sharp` 是每个服务端与桌面发布包中的 NativeAOT 可执行文件。GUI 与 CLI 共享配置档案目录与“活动档案”指针；但 `socks5 --profile` 与 `tun --profile` 接受的是**配置档案 JSON 文件的路径**，不读取活动指针。`profile use ID` 只改指针，不启动或重启任何客户端。
 
-### 配置档案参数与活动指针
+```sh
+export TSUBASA_PASSWORD='replace-with-your-password'
+tsubasa-sharp profile import --uri 'tsubasa-sharp://v1/share?...' --id office
+tsubasa-sharp profile use office
+tsubasa-sharp socks5 --profile /path/to/TsubasaSharp/profiles/office.profile.json --listen 127.0.0.1:1080
+sudo tsubasa-sharp tun --profile /path/to/TsubasaSharp/profiles/office.profile.json
+```
 
-`socks5 --profile PATH`、`tun --profile PATH` 以及桌面应用接受的是配置档案文件或共享目录中的文件，不是配置档案 ID。`profile use ID` 只写活动指针供桌面与移动界面使用；命令行入口不会因为活动指针改变而改用另一个配置档案。`profile create` 按预设新建档案，必须提供 `--server HOST:PORT`，可选 `--preset recommended|upstream-compatible|basic`、`--name`、`--look-name`、`--carrier auto|udp|fake-tcp`、`--env`、`--id`、`--overwrite` 与 `--json`；它只保存密码环境变量名，不读取或保存密码。当前没有活动档案时，新创建或导入的档案会成为活动档案。`profile import` 接受分享 URI 或 UTF-8 文件，`--id` 可指定配置档案 ID（没有 `--name` 选项），已存在相同 ID 的配置档案时需 `--overwrite`。
+`profile import` 从含秘密的分享 URI/文件导入档案，但不保存或打印口令；请自行设置该档案记录的 `passwordEnvironmentVariable`（默认 `TSUBASA_PASSWORD`）。`profile create --server HOST:PORT --preset recommended|upstream-compatible|basic` 可按预先生成新档案。`socks5` 默认监听混合 SOCKS5/HTTP，`http` 默认只提供 HTTP；两者都默认不认证，请只绑定回环。
 
-### 载体选择
+### 载体的选择
 
-`socks5` 与 `relay` 可用 `--carrier auto|udp|fake-tcp` 覆盖；`tun` 使用配置档案的 `carrier`；`client` 与 `server` 只支持 UDP。
+- 中继、代理与 TUN 都通过最新 Transport 连接服务端；对端的共享口令或命名凭据决定使用哪条密钥。
+- `--carrier udp|fake-tcp|auto`：`udp` 只走 UDP；`fake-tcp` 使用不可靠 fake-TCP 载体（Linux 原始套接字或 Windows x64 WinDivert；依赖平台与权限）；`auto` 在 UDP 基础上，于支持 raw fake-TCP 的平台添加测量式 fake-TCP 切换/回退。`--look quic` 或 `--obfs` 的 auto 会话留在 UDP；对 `relay`，显式 `--carrier fake-tcp --look quic` 变为 fake-TCP 上的 TLS 记录 Look。
+- `--obfs [--obfs-prefix none|random|tls]` 启用仅 UDP 的外层 PSK 混淆；`--look quic --look-name NAME` 用 Look 替代混淆，两者不能组合。Look 会话可协商 CapBack：29 秒无应用活动后休息，新流恢复同一会话。
+- 上游链式选项：`relay --next` 作为中间节点（CapHops + CapCarry），`relay --carry-listen HOST:FIRST-LAST --carry-password PW` 提供独立 CapCarry 端口，客户端用 `--via HOST:PORT --via-password PW`；这些只支持 plain/obfs UDP 外层，`--via` 不能与 `--server` 同用，且外层与内层口令必须不同。详见 [CLI 参考](cli.md)。
+- 普通会话只提供公开能力位：CapPq、CapStream、CapDatagram、Cap310、Cap312（`0x8199`）；`tun` 的 raw-IP 会话与 L3 网关走同一套 Transport。
 
-- **auto（默认）**：客户端先探测本机是否能使用 fake-TCP。若可用且中继是 IPv4，先尝试 UDP 2 秒；失败则尝试 fake-TCP 最多 5 秒；仍失败或超时再回到 UDP，使用剩余的最长 30 秒握手时间。若 fake-TCP 不可用（平台不支持、缺少权限或驱动、或中继为 IPv6），则全程使用 UDP。自动模式不会仅因 fake-TCP 不可用而失败。
-- **udp**：只使用 UDP。
-- **fake-tcp**：要求本机支持 fake-TCP，且中继是 IPv4 地址；不支持时失败，不回退。Linux x64/arm64 使用原始套接字与针对端口的 RST 抑制规则；Windows x64 使用 WinDivert；macOS、Windows arm64 与其他平台不支持。会话建立后不会在载体之间迁移。
+### 配置档案参数
 
-使用 `--look quic --look-name NAME`（或配置档案的 `lookName`）时，连接先经过 QUIC 风格外观握手，该阶段总是 UDP；外观与混淆、fake-TCP 的组合限制见[协议](protocol.md)。
+档案字段：`id`、`name`、`serverHost`、`serverPort`、`passwordEnvironmentVariable`、`fecGeneration`、`fecRepairs`、`harq`、`reorder`、`obfsPrefix`、`carrier`、`lookName`、活动标记。客户端档案不保存后量子策略；最新会话始终要求 CapPq。`--password`（或环境变量）只在运行时读取，不写入文件。
 
-## 平台限制速查
+### 平台限制速查
 
-- 桌面 GUI 的 TUN 始终使用内置的进程内托管 netstack；原始 IP 三层 VPN（`--l3-vpn`）、显式 `--pq` 与 `--run-seconds` 仅 CLI 提供。原始 IP 三层 VPN 使用同一套进程内托管 netstack，并拒绝 `upstreamStreams=true` 的配置档案。
-- Android 不支持 fake-TCP、系统代理捕获或自定义规则文件；iOS 不支持 fake-TCP、系统代理或自定义规则文件，并且扩展启动依赖 Apple 签名授权。
-- 任何平台都不提供内核级断网开关；系统代理捕获只影响遵守系统代理设置的应用；不提供真实 QUIC/TLS 回退。与上游 Tsubasa 的互操作范围以[协议](protocol.md)的实测矩阵为准：基础 v2 与 CapStream 已有干净回环实测，Look/QUIC、fake-TCP、TUN 与其他扩展仍未实测。
+见[文档首页](index.md#平台与功能矩阵)。平台限制速查：TUN 在三个桌面平台受支持；fake-TCP 只在 Linux x64/arm64 与 Windows x64；Android/iOS 尚未在实体硬件验证；没有应用商店发布或自动更新。

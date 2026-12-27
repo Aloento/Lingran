@@ -2,81 +2,74 @@
 
 **简体中文** | [English](../en/index.md) · [项目 README](../../README.zh-CN.md)
 
-本页是 Tsubasa-Sharp 最终用户与开发者文档的入口，说明产品由哪些组件组成、各平台支持哪些功能，以及它与上游 tsubasa 的兼容边界。
+本页是 Tsubasa-Sharp 最终用户与开发者文档的入口，说明 v0.5.0 由哪些组件组成、各平台支持什么，以及已验证与未验证的边界。精确的命令行选项见 [CLI 参考](cli.md)，配置字段见[配置](configuration.md)，协议细节见[协议](protocol.md)。
 
-## Tsubasa-Sharp 是什么
+## 版本范围：v0.5.0 与 latest-only
 
-Tsubasa-Sharp 是用 C# 15 / .NET 11 编写的跨平台隧道服务端与客户端，桌面与移动界面使用 Avalonia 12.2.2。它提供两种互补的本地入口：
-
-- **本地 TUN**：在系统上创建隧道网络接口，把 IP 流量交给本地数据面。桌面、Android 与 iOS 使用这一入口；普通 TUN 始终使用内置的进程内托管 netstack 终结 TCP，流经中继的 TCP 连接使用 TSMS/1 多路复用协议，经中继的 UDP 使用带能力协商的中继数据报扩展。
-- **本地代理**：`socks5` 提供混合 SOCKS5/HTTP 端口，`relay` 提供接受 Tsubasa 客户端连接的本地代理入口；它们面向不理解 TUN 或系统代理设置的应用。
-
-服务端是一个中继：它终结经过认证加密的 v2 会话（UDP 或 fake-TCP 载体），解析目标名称，再把连接转发到目标。客户端与中继之间的基础会话使用 X25519 密钥交换、Argon2id 派生的预共享密钥（PSK）、AES-256-GCM 与 TLV 握手；双方协商支持时，还会在握手后执行 ML-KEM-768 交换并切换到后量子阶段密钥。
+- **v0.5.0 是预览版。** v1.0.0 的硬性实测性能门槛尚未通过：与固定上游相比，自动载体与 fake-TCP 仍有约 1.3 倍的 CPU 开销，auto 交付率约为 94 对 96，干净链路的基准吞吐与尾延迟仍有差距。
+- **只有一条协议路径。** 最新 raw-IP Transport 在经认证的会话中承载两种流量：桌面 `tun` 的完整 IPv4/IPv6 原始数据包（L3）与上游流/数据报（TCP 与 `udp:` 目标）。`serve` 在同一监听器和密钥环上同时提供 L3 网关与流中继。
+- **旧实现已移除。** 旧 TSMS/TSLV、CapTsm 与私有复用能力位、可靠 fake-TCP、旧 TUN 流水线、gVisor、`client` 与 `server` 直连命令都不再存在，也没有回退开关。旧的 `--l3-vpn` 开关已由 `tun` 本身（raw-IP L3）替代。
+- **服务端不再有预设。** `setup server` 现在生成严格校验的 `tsubasa-sharp.server.config` v4，默认启用流、FEC 16/2、HARQ 与重排，始终要求混合后量子会话，并自动识别明文、PSK 混淆与 Look 外层。
+- **完整性与硬件验证分开看。** 回环互操作测试、单元测试和发布构建覆盖了协议与多数数据路径，但提权后的桌面 TUN、真实网络上的 fake-TCP、Windows 服务生命周期、移动端 VPN 与 iOS 扩展运行时没有在所有平台完成实体硬件验证。详见[开发](development.md)与[运维与故障排查](operations.md)。
 
 ## 文档地图
 
 | 页面 | 内容 |
 | --- | --- |
-| [快速开始](getting-started.md) | 一键安装服务端与桌面应用、固定版本、连接客户端、验证连通性，以及首次使用 TUN 的注意事项 |
-| [服务端](server.md) | 运行方式、推荐与兼容预设、`server.json`、载体、Windows 服务、Linux systemd 与 macOS CLI、状态文件 |
-| [客户端](client.md) | 桌面 GUI、Android、iOS、CLI 入口、捕获方式与 TUN 提权 |
-| [CLI 参考](cli.md) | 每个命令的参数、JSON 输出模式与退出码 |
-| [配置](configuration.md) | 预设方案、服务端配置、分享 URI、配置档案、捕获首选项、规则、DNS 与恢复日志 |
-| [协议](protocol.md) | 握手、能力协商、后量子升级、数据帧、FEC、TSMS/1、载体、look 与上游兼容性矩阵 |
-| [安全与隐私](security.md) | 威胁模型、密码学、机密处理、特权操作、签名与漏洞报告 |
-| [开发](development.md) | 仓库布局、构建与测试、上游互操作实测、发布与更新源 |
-| [运维与故障排查](operations.md) | 服务状态、恢复日志、诊断命令、常见故障与限制 |
+| [快速开始](getting-started.md) | 安装、启动服务端、首次连接、验证连通性 |
+| [服务端](server.md) | `setup server`、`serve`、统一网关、控制 API、服务安装与状态 |
+| [客户端](client.md) | 桌面 GUI 与三种捕获方式、Android 与 iOS、CLI 客户端 |
+| [CLI 参考](cli.md) | 全部命令、选项、控制输出、JSON 与退出码 |
+| [配置](configuration.md) | 服务端 v4 配置、分享 URI、客户端配置档案、桌面首选项、恢复账本与更新信任 |
+| [协议](protocol.md) | 公开能力位、Transport、raw-IP L3、流与数据报、Look/obfs、上游互操作 |
+| [安全与隐私](security.md) | 信任模型、密码学、机密、权限、签名与漏洞报告 |
+| [开发](development.md) | 工具链、构建、测试、互操作/性能脚本、CI 与发布 |
+| [运维与故障排查](operations.md) | 诊断、服务、TUN 恢复、系统代理恢复、更新与常见故障 |
 
 ## 组件
 
-| 组件 | 作用 |
+| 组件 | 职责 |
 | --- | --- |
-| `src/TsubasaSharp.App.Avalonia` | Avalonia 桌面应用（Windows、Linux、macOS），以及 Android `VpnService` 与 iOS Network Extension 宿主 |
-| `src/TsubasaSharp.Cli` | `tsubasa-sharp` 命令行：服务端、中继、代理、TUN、配置档案、服务状态、发布与更新 |
-| `src/TsubasaSharp.Share`、`src/TsubasaSharp.Qr` | 分享 URI 的编码与校验、二维码生成 |
-| `src/TsubasaSharp.Client.Net`、`src/TsubasaSharp.Protocol`、`src/TsubasaSharp.Crypto` | v2 会话、握手、密码学与重传/FEC/重排机制 |
-| `src/TsubasaSharp.Client.Relay`、`src/TsubasaSharp.Streams`、`src/TsubasaSharp.TcpStack` | 中继客户端、TSMS/1 多路复用与内置托管 TCP 栈 |
-| `src/TsubasaSharp.Obfs` | PSK 密钥派生的外层混淆（TLS 记录外观，不是 TLS 加密，无认证标签） |
-| `src/TsubasaSharp.Tun`、`src/TsubasaSharp.Tun.Runtime`、`src/TsubasaSharp.TunnelHost` | 各平台 TUN 设备、数据面、路由/DNS 接管与恢复日志 |
-| `src/TsubasaSharp.FakeTcp` | 用户态 TCP 状态机与 Linux 原始套接字 / Windows WinDivert 载体 |
-| `native` | Wintun、WinDivert、AWS-LC 等各平台原生依赖与随包文件 |
+| `tsubasa-sharp` CLI | 发布包中的 NativeAOT 可执行文件；提供 `serve`、`setup server`、`relay`、`socks5`、`http`、`tun`、`profile`、`share`、`status`、`doctor`、`update`、`upgrade`/`rollback`/`rollout`、`system-proxy`、`version`。 |
+| 统一服务端 `serve` | 读取 v4 配置，在一个监听器上同时运行 raw-IP L3 网关和上游流中继（`streams=true` 时）；使用共享口令与/或命名对端密钥环。 |
+| raw-IP L3 网关 | 转发允许网络内的 IPv4/IPv6 TCP 与 UDP，终止本地 TCP/UDP NAT 与 DNS，应答网关本地的 ICMP echo，并向客户端声明的源前缀回包。 |
+| `tun` | 打开系统 TUN 适配器，原样收发 IPv4/IPv6 TCP/UDP/ICMP 包；可选 IPv6 探测、MTU、路径、FEC/HARQ/重排、混淆或 Look；不是本地代理，也没有用户态 TCP 栈。 |
+| 普通代理 `socks5` / `http` / `relay` | 通过最新 Transport 的上游流层提供本地 SOCKS5（含 UDP ASSOCIATE）与 HTTP 代理、中继或中继链；支持 `--system-proxy` 恢复账本。 |
+| 桌面应用 | Windows、Linux、macOS 上的 Avalonia 界面；捕获方式为 TUN（Layer 3 VPN）、系统代理、仅本地代理；管理配置档案、日志与手动暂存的更新。 |
+| Android / iOS | 使用最新 raw-IP Transport 客户端的移动 VPN 应用；Android 用 `VpnService`，iOS 用 Network Extension 数据包隧道扩展。 |
+| 互操作与性能工具 | `scripts/interop/upstream` 与 `scripts/bench/parity` 对照固定上游运行回环场景；不随应用分发。 |
 
 ## 平台与功能矩阵
 
-| 能力 | Windows / Linux / macOS 桌面 | Android | iOS | 命令行 |
-| --- | --- | --- | --- | --- |
-| 系统级 TUN | GUI 默认 TUN，使用内置的进程内托管 netstack | `VpnService`，内置托管栈 | Network Extension，内置托管栈（需要 Apple 授权与描述文件） | `tun`，使用内置的进程内托管 netstack |
-| IPv6 流量 | GUI 设置项默认关闭；CLI `--ipv6` 开启；默认路由为 IPv4，开启后同时接管 IPv6 | 默认开启（IPv4 与 IPv6 默认路由） | 默认接管 IPv4 与 IPv6 | `--ipv6` 开启；`--l3-vpn` 可指定 IPv6 地址 |
-| 系统代理捕获 | GUI 的“系统代理”模式；CLI `socks5 --system-proxy` 或 `system-proxy` 命令 | 不支持 | 不支持 | 支持 |
-| 本地 SOCKS5/HTTP 代理 | 支持 `socks5` | 不支持 | 不支持 | 支持 |
-| fake-TCP 载体 | Linux x64/arm64 原始套接字；Windows x64 使用 WinDivert；macOS 不支持 | 不支持 | 不支持 | 支持（同左）；`tun` 仅按配置档案的载体字段 |
-| 后量子升级 `--pq` | 支持；直接命令默认 `auto`，推荐服务端预设写 `require`，可选别的 `--pq` 值 | 遵循配置档案；不提供单独开关 | 遵循配置档案 | `client`/`server`/`relay`/`socks5`/`tun` 均支持 |
-| 原始 IP 三层 VPN（`--l3-vpn`） | 仅 CLI，使用内置的进程内托管 netstack，且需要服务端 `vpn` 网关配置 | 不支持 | 不支持 | 支持 |
-| 更新下载 | 桌面“设置”检查官方更新源并暂存已验证的压缩包；CLI `update check/download` | 无应用内更新器 | 无应用内更新器 | 支持检查与暂存，不自动安装 |
-| 配置档案 | GUI 配置档案页与 CLI `profile` 共用同一目录 | 使用活动配置档案 | 使用活动配置档案，密码存入共享钥匙串 | `profile create/list/show/use/delete/import/export` |
+| 平台 | 发布构建 | 说明 |
+| --- | --- | --- |
+| Windows | x64、arm64 桌面与服务端 CLI | TUN 用 Wintun；fake-TCP 只在 x64 上可用，使用 WinDivert 且需管理员；Windows 服务安装器。 |
+| Linux | x64、arm64 桌面与服务端 CLI | TUN 需 root/`CAP_NET_ADMIN`、`iproute2` 与 `resolvectl`/`resolvconf`；fake-TCP 用原始套接字与限定范围 RST 抑制；systemd 安装器。 |
+| macOS | arm64 桌面与服务端 CLI | 桌面 TUN 使用 utun 并需提权；fake-TCP 不可用；服务端脚本只安装当前用户 CLI 与起始配置，不注册 launchd。 |
+| Android | 通用 APK（`arm64-v8a` + `x86_64`） | `VpnService`；旁加载，不在应用商店；未做实体设备验证。 |
+| iOS | arm64 自签名 IPA，可选 Apple 签名构建 | 自签名包不能启用 Network Extension；需付费 Apple Developer 团队重签；未做实体设备验证。 |
 
-## 兼容性边界
+桌面应用只在这三个平台发布；服务端 CLI 在全部五个桌面/服务器构建中提供。移动应用没有应用内更新，也没有应用商店发布渠道。
 
-Tsubasa-Sharp 不是上游 tsubasa 或 yamabiko 的完整替代品。**兼容性按层划分**：固定上游 tsubasa 的真实二进制已在干净回环上双向验证基础 v2 UDP 数据报会话（含 ML-KEM-768 交换）与 CapStream over UDP（含 131072 字节 TCP 回显）；yamabiko 仅有参考提交，互操作 harness 未构建或运行它。TSMS/1 流、中继 UDP 扩展、Look、Layer 3 TSLV、本地 TUN 与多路径等不在此次通过项内，不应假定互通；详见[协议](protocol.md)兼容性矩阵。即使基础会话也有默认值差异：推荐服务端预设启用 TLS 混淆并要求后量子，兼容预设关闭混淆并使用 `postQuantum=auto`；Tsubasa-Sharp 默认关闭 HARQ 与重排，上游默认开启；未匹配的设置不会自动协商为兼容设置。
+## 兼容性与验证边界
 
-- **TUN 是本地捕获，不是上游 VPN 网关协议。** 普通 TUN 经 TSMS/1 或 CapStream 转发 TCP，经认证的中继 UDP 扩展转发 UDP，并按策略处理 DNS；Layer 3 VPN 则在配置了 `serve` 网关时以 TSLV/1 承载原始 IPv4/IPv6 包。移动应用使用内置托管栈。
-- **载体有明确限制。** 已建立的会话不会在载体之间迁移，中继不提供普通 TCP/TLS 回退。fake-TCP 有平台与权限要求：Linux x64/arm64 使用原始套接字，Windows x64 使用 WinDivert，其他平台明确拒绝。
-- **出口仍可检查流量。** 中继终结隧道，能看到目标地址；除非应用自己使用端到端加密，也能看到应用数据。回环上的本地代理监听器没有认证。见[安全与隐私](security.md)。
-- **部分平台路径的实机验证有限。** 自动化测试覆盖协议状态机、注入进程执行器的宿主逻辑、CLI 与打包；仓库不宣称已在真实提权会话中端到端验证 TUN 路由、真实网络上的 fake-TCP、实体 Android VPN、iOS 扩展执行或 Layer 3 网关运行。基础 v2 与 CapStream 已有固定上游 tsubasa 的干净回环实测，但未测丢包或高延迟网络下的时序等价；Look 只与捕获外观做过合成对比，未与上游二进制实测。Android 的 IPv6 默认开启并有单元覆盖但未在设备验证；iOS 扩展同样需要在设备上验证。
-
-逐项对照、能力位与协议细节见[协议](protocol.md)页的兼容性矩阵；压缩包内的第三方说明见 [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md)。上游 tsubasa 与 yamabiko 采用 PolyForm Noncommercial 许可证，本仓库只在测试与基准测试中把它们作为参考资料。
+- **固定上游引用。** 互操作与性能脚本固定引用 tsubasa `0fcb1e03` 与 yamabiko `f1d997d`（v312.25 generation）。它们是参考实现，本产品不包含其代码。
+- **互操作脚本覆盖的内容。** 公开能力位 `0x8199`（CapPq、CapStream、CapDatagram、Cap310、Cap312）用于上游流（`relay`）与 raw-IP 网关（`serve`）场景；中继做中间节点时提供 `0x81f9`（加 CapHops 与 CapCarry），Look 会话另可协商 CapBack `0x1000`。普通流客户端对只提供 CapPq、不支持流的旧上游必须失败，这是负向测试。
+- **脚本不算硬件验证。** 互操作测试只在回环/本机进行；跳过（SKIP）不算通过；没有丢包、高延迟或吞吐结论；不验证 WinDivert/WinTun 捕获。真实 TUN 场景需要 Linux root 网络命名空间，fake-TCP IPv6 需要额外权限。
+- **协议是 latest-only。** 服务端按每个共享或命名凭据识别随机 5 字节前缀或 TLS 记录形状的 PSK 混淆、QUIC Look，以及 fake-TCP 上的 TLS 记录 Look；UDP 监听器可同时接受这些形式。会话始终使用 ML-KEM-768 与 X25519 混合密钥建立，没有 `off`。
+- **Look 与混淆不是 TLS 服务。** QUIC Look 仅模仿握手与报文形状，不回退到真实 QUIC 站点；外层 PSK 混淆与 TLS 记录 Look 都不是到站点的 TLS。它们不能替代独立的端到端加密，也不承诺审查规避。
+- **性能门槛未过。** 当前实测的自动载体与 fake-TCP 仍有约 1.3 倍 CPU 开销，auto 交付率约 94 对 96，干净链路吞吐与尾延迟落后。不要据“功能已合并”推断生产就绪；请按自己的网络与平台评估。
+- **已知未在实体硬件上验证的路径。** 提权的桌面 TUN 路由/授权、物理网络上的 fake-TCP、Android VPN、iOS 扩展运行时与 Windows 服务生命周期主要依赖单元、模拟或部分集成覆盖。
 
 ## 术语
 
 | 术语 | 含义 |
 | --- | --- |
-| v2 会话 | 客户端与中继之间的基础加密会话：UDP 数据报或 fake-TCP 载体承载的 TLV 握手与数据帧 |
-| PSK | 预共享密钥，由密码经 Argon2id 派生；会话双方必须使用相同密码 |
-| 载体 | 承载 v2 会话的传输方式：UDP 或 fake-TCP |
-| TSMS/1 | 本产品在多路复用会话中承载多条逻辑流（每条逻辑流对应一个本地 TCP 连接或预留的探测流）的协议 |
-| 中继数据报扩展 | 能力协商后经中继转发 UDP 的扩展数据报通道；对端不支持时按失败处理，不回退直连 |
-| 托管 netstack | 内置在 .NET 进程中的 TCP 栈；普通 TUN、原始 IP 三层 VPN 与移动端数据面的唯一实现 |
-| 配置档案 | 保存服务器、端口、密码环境变量名与协议选项的 JSON 文件；不保存明文密码 |
-| 分享 URI | `tsubasa-sharp://v1/share?...` 形式的配置分享链接，包含明文密码 |
-| Look | `--look quic` 生成的 QUIC 风格握手外观与 `lookSite` 设置；详见协议页 |
-| 恢复日志（journal） | TUN 启动前记录的原路由、DNS、适配器与代理状态，用于退出或崩溃后恢复 |
+| Transport | 最新加密会话/载体层；UDP 或不可靠 fake-TCP（DatagramTcp）承载，带认证与加密。 |
+| L3 网关 | `serve` 中处理 raw IPv4/IPv6 包、NAT、DNS 与 ICMP echo 的网关组件。 |
+| 命名对端 | `setup server --peer NAME:CIDR` 创建的独立口令与源前缀受限的客户端凭据。 |
+| Look | 以 QUIC 形状（UDP）或 TLS 记录形状（fake-TCP）呈现的握手/外层；由同一密钥环认证，可协商 CapBack。 |
+| CapBack | `0x1000`，Look 会话在 29 秒无应用活动后休息（rest），新的 Back 流恢复同一会话的能力。 |
+| CapCarry / CapHops | `0x20` / `0x40`，只在显式中继链场景使用；普通出口与内层会话仍只提供 `0x8199`。 |
+
+返回[快速开始](getting-started.md)开始安装。

@@ -2,138 +2,94 @@
 
 **简体中文** | [English](../en/server.md) · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 的服务端是一个中继：它在 UDP 或 fake-TCP 上终结经过认证加密的 v2 会话，解析客户端请求的目标名称，把 TCP 流与受支持的 UDP 流量转发到目标。服务端还携带可选的 `vpn` 网关配置，用于 `tsubasa-sharp tun --l3-vpn` 的原始 IP 三层隧道。服务端不创建 TUN 设备，不修改本机路由或 DNS，也不提供网络质量报告。本页说明运行方式、配置与服务安装；字段的逐项规则见[配置](configuration.md)。
+Tsubasa-Sharp 的服务端是**统一服务端**：`serve` 在一个监听器、一套密钥环和一次认证会话上，同时提供 raw-IP L3 网关与上游流中继。`setup server` 生成它使用的严格 v4 配置。旧的“中继”与“网关”是两条独立命令/配置的思路已被取代；`relay` 仍作为独立中继命令存在，`serve` 则是发布用的统一服务端。服务端不创建 TUN 设备，不修改主机路由、DNS 或防火墙，也不执行任意本机命令。
 
 ## 运行方式
 
 | 方式 | 适用平台 | 说明 |
 | --- | --- | --- |
-| `tsubasa-sharp serve --config FILE` | Windows、Linux、macOS | 前台控制台模式，不需要管理员权限；不安装或启动任何服务 |
-| Windows 服务 | Windows x64/arm64 | 由 `install-server-en.ps1`（或本地化的 `install-server-zh-CN.ps1`）一键包装脚本，或解包后的 `install-server.ps1` 注册；服务名 `TsubasaSharpServer`，服务管理器启动 `serve --windows-service` |
-| systemd 单元 | Linux x64/arm64 | 由 `install-server-en.sh`（或本地化的 `install-server-zh-CN.sh`）一键包装脚本，或解包后的 `install.sh` 安装，并通过 `rollout bootstrap` 启动与健康检查 |
-| 当前用户 CLI | macOS arm64 | `install-server.zsh` 把 `tsubasa-sharp`、配置与指向 CLI 的入口安装到当前用户目录，并打印前台 `serve` 命令；不注册 launchd 守护进程。也可直接 `setup server` 后自行托管 `serve` |
+| `setup server` + 前台 `serve` | 全部服务端构建 | 先写配置并打印秘密分享材料，再在前台或终端运行；便于验证。 |
+| Windows 服务 | Windows x64/arm64 | 服务端安装器注册自动启动的 Windows 服务；服务进程运行 `serve --windows-service --config PATH`。 |
+| systemd 单元 | Linux x64/arm64 | 服务端安装器准备加固的 systemd 单元；单元带 `CAP_NET_BIND_SERVICE`、`CAP_NET_RAW`、`CAP_NET_ADMIN` 与 `AF_NETLINK` 等能力。 |
+| 当前用户 CLI | macOS arm64 | macOS 安装脚本安装 CLI 与起始配置，打印前台 `serve` 命令；不注册 launchd。 |
 
-Windows 服务与 systemd 单元在后台运行真正的 v2 + TSMS/1 中继；它们不是仅做转发的占位进程。控制台模式下按 Ctrl+C 会优雅停止中继。
+前台 `serve` 以控制台身份运行无需管理员权限；需要 fake-TCP 载体时，Linux 需要原始套接字能力、Windows x64 需要管理员运行 WinDivert。安装系统服务需要管理员/root。
 
 ## 生成配置
 
-`setup server` 生成严格校验的 v1 服务端配置，并输出分享信息。默认使用推荐预设：
-
-```sh
-tsubasa-sharp setup server --port 443 --host vpn.example.com
+```text
+tsubasa-sharp setup server --port PORT [--host HOST] [--listen HOST:PORT] [--name NAME]
+    [--transport udp|faketcp|auto] [--streams on|off]
+    [--peer NAME:CIDR[,CIDR...]] [--config PATH] [--uri-file PATH] [--qr-png PATH]
+    [--force] [--json]
 ```
 
-- `--port PORT`（必填）是新建配置的 UDP 监听端口，也是分享 URI 中的端口。`--listen` 默认是 `*:PORT`（IPv4 与 IPv6 双栈）；`--host` 默认选择首个可用的非回环 IPv4 地址，否则选择 IPv6 地址，仍不可用时回退 `127.0.0.1`。`--host` 必须是合法的分享主机名或 IP 字面量。
-- `--preset recommended|upstream-compatible|basic` 默认是 `recommended`：名称 `recommended-v1`、载体 `auto`、`obfsPrefix=tls`（TLS 记录外层混淆）、FEC 生成数/修复数 `16/0`、`harq=false`、`reorder=false`、`postQuantum=require`。`upstream-compatible`（别名 `basic`）是明确回到旧版基线的选项：名称 `basic-v1`、`obfsPrefix=off`、无 Look、载体 `auto`、FEC 16/0、关闭 HARQ/重排、`postQuantum=auto`。显式 `--transport` 或 `--pq` 覆盖预设值。
-- `--look-site HOST:PORT` 只在推荐预设下可用：`HOST` 必须是合法 DNS 主机名（不能是 IP 地址），端点经 DNS 解析并优先取 IPv4；会保存 Look 主机名与端点，同时强制 `obfsPrefix=off` 并要求 UDP 兼容载体（`transport=auto` 对 Look 走 UDP）。它与 `--transport fake-tcp`、`upstream-compatible` 或 `--pq off` 组合会被拒绝。该端点只解析、不探测，也没有回退。
-- `--config PATH` 指定写入位置。Linux 默认是 `/etc/tsubasa-sharp/server.json`；Windows 与 macOS 默认位于当前用户的配置目录。
-- `--name NAME` 覆盖默认档案名；`--transport` 默认 `auto`，可取 `udp`、`fake-tcp`、`auto`。FEC、HARQ 与重排字段在两种预设中保持 16/0 与关闭的基线，因为中继流模式忽略它们；它们仅对直连 UDP 会话生效。
-- 命令生成 32 字节的随机密码并写入配置。**文本模式**在终端打印警告、分享 URI 与终端二维码；`--uri-file PATH` 把 URI 写入仅属主可读的文件并抑制终端上的 URI 与二维码；`--qr-png PATH` 把二维码写入仅属主可读的 PNG 文件，终端上仍会给出 URI，除非同时使用 `--uri-file`。`--config`、`--uri-file`、`--qr-png` 必须是不同路径。分享 URI 超过 2331 个 UTF-8 字节时会在写文件前报错 `E_SETUP_QR_TOO_LARGE`。
-- `--json` 输出**不含机密**的结果：`shareUri` 为 `null`，`containsSecret` 为 `false`，不打印二维码；结构化结果会告知配置与二维码文件路径、文件是否包含机密，以及警告和后续步骤。
-- 目标文件已存在时拒绝覆盖，除非传入 `--force`。Linux 上配置文件与机密文件以 `0600` 写入。
+- `--host` 是写入分享 URI 的对外主机名或地址。省略时选择可用的非回环 IPv4；只得到回环地址时仍使用 `127.0.0.1` 并警告。`--listen` 接受 IP 字面量、`*`（默认，双栈）或 `localhost`；`--port` 必填。
+- 默认值：名称 `latest-v1`、`transport=udp`、`streams on`、FEC 生成数/修复数 `16/2`、`harq=true`、`reorder=true`、没有外层混淆（由 `serve` 自动识别）。网关默认监听/转发 IPv4 与 IPv6 TCP/UDP、终止 DNS、应答本地 ICMP echo，`maxSessions=64`、`maxDeclaredPrefixesPerClient=8`、`clientToClient=false`、`enableIpv6=true`。
+- 每个共享配置生成一个随机口令。`--peer NAME:CIDR[,CIDR...]` 可重复，生成**命名对端**：每个对端有独立随机口令，且只允许声明的客户端地址前缀。名字必须是 1–64 个 ASCII 字母、数字、`_` 或 `-`，且唯一；前缀必须是对端的 `/32` 或 `/128` 主机地址，位于 `gateway.clientNetworks` 内且互不重叠。使用命名对端时不会写共享口令，每个对端各得一份 URI/二维码。
+- 文本模式打印含明文口令的分享 URI 与终端二维码。`--uri-file PATH` 只把秘密 URI 写入仅属主可读的文件（并抑制终端 URI/二维码）；`--qr-png PATH` 写秘密 PNG；多个命名对端时这两个路径都必须包含 `{name}` 占位符。配置文件、URI 文件与二维码文件不能是同一个路径。URI 超过 2331 个 UTF-8 字节会在写入前失败。
+- `--json` 永不包含秘密：`shareUri=null`、`containsSecret=false`、`configContainsSecret=true`、`terminalQr=false`，每个 peer 只有名称、允许前缀与文件路径等非秘密字段（`shareUri=null`、`uriFile`、`qrPng`、`qrPngContainsSecret`）。它适合自动化；要取得 URI 请用文本模式或 `--uri-file`。
+- `--force` 才会覆盖已存在的配置/输出文件。写入是原子且仅属主可读的（在平台支持时）。`setup server` 不安装也不启动服务，不修改防火墙。
 
-`setup server` 不修改防火墙，不安装或启动服务，不探测 `lookSite`。已有显式配置不受预设变更影响。推荐服务端要求混合后量子会话；旧版本对端或未启用 TLS 混淆的对端应使用 `--preset upstream-compatible`（别名 `basic`；关闭混淆、`postQuantum=auto`）。显式 `--pq` 仍可覆盖预设值；`setup server` 没有单独的混淆选项。分享 URI 与二维码包含明文密码，只能通过安全渠道交给客户端用户。Look/QUIC 未经过上游互操作实测，见下文边界。
+### 服务端没有预设
 
-## server.json
+v0.5.0 的 `setup server` **不接受**旧的 `--preset`、`--pq`、`--obfs`、`--look-site` 选项。latest-only 服务端始终要求混合后量子会话（CapPq，X25519 + ML-KEM-768），没有 `off`；外层形式由 `serve` 按每个共享/命名凭据自动识别。客户端档案的 `recommended` / `upstream-compatible` 只是**客户端**起始设置，与服务端 `serve` 的配置无关。
 
-`serve`、`setup server` 与安装脚本使用同一个严格模式的服务端配置文件（JSON，最大 64 KiB）。未知成员、重复成员、缺失的必填字段、越界数值都会被拒绝，错误信息不会回显配置内容。以下是对应推荐预设的中继配置；`password` 留空，请在部署时填入至少 32 字节的密码（`setup server` 会生成随机密码）：
+## 启动与配置文件
 
-```json
-{
-  "schema": "tsubasa-sharp.server.config",
-  "version": 1,
-  "mode": "relay",
-  "transport": "auto",
-  "listen": { "host": "*", "port": 443 },
-  "advertise": { "host": "vpn.example.com", "port": 443 },
-  "name": "recommended-v1",
-  "password": "",
-  "fecGeneration": 16,
-  "fecRepairs": 0,
-  "harq": false,
-  "reorder": false,
-  "obfsPrefix": "tls",
-  "postQuantum": "require"
-}
+```text
+tsubasa-sharp serve --config PATH [--state-file PATH] [--windows-service] [--control ADDRESS] [--cc on|off]
 ```
 
-| 字段 | 规则 |
+`serve` 读取严格校验的 `tsubasa-sharp.server.config` **version 4**，`mode="server"`。未知、重复、缺失或超范围的字段会被拒绝，错误不会回显配置内容。核心字段：
+
+- `transport`：`udp`、`faketcp` 或 `auto`；`auto` 在同一数值端口同时启用 UDP 与 fake-TCP。`streams`（必填布尔）：是否在 L3 网关之外提供上游流中继。
+- `listen`、`advertise`、`name`、`password`（共享口令，可为 null）、`peers`（每项 `name`、`password`、`allowedClientPrefixes`）。
+- `fecGeneration`（1..256）、`fecRepairs`（≤64）、`harq`（要求正修复数）、`reorder`。这些是 Transport 外层设置。
+- `gateway`：`allowedNetworks`（允许的目的网段）、`clientNetworks`（客户端可声明源地址的范围）、`localAddresses`（网关应答 ICMP echo 的地址）、`dnsUpstream`（1..8 个单播解析器）、`maxPacketBytes`、`maxSessions`（0 不限）、`maxDeclaredPrefixesPerClient`（1..8）、`enableIpv6`、`clientToClient`。
+
+文件位置与完整校验规则见[配置](configuration.md#服务端配置)。严格配置可以用 `setup server` 生成后手工编辑；有既有配置时避免直接丢给 `setup server` 覆盖。
+
+### 监听器识别什么
+
+- **UDP 监听器**自动识别：明文最新报文、按共享或命名凭据派生的 PSK 外层混淆（随机 5 字节前缀或 TLS 记录形状）、QUIC Look 握手（包括命名密钥选择）。
+- **fake-TCP 监听器**自动识别：明文签名的 Transport 载体，以及每个共享/命名密钥的 TLS 记录 Look。混淆只支持 UDP。
+- 所有会话仍要求 CapPq；未通过认证或形状不匹配的报文不会建立会话。Look 会话还会协商 CapBack `0x1000`：29 秒无应用活动后休息，新的 Back 流恢复同一会话。
+
+`streams=true` 时，同一监听器也接受上游流：可靠 TCP 流，以及以 `udp:` 为目标的数据报流。目标域名只在服务端解析，客户端不解析目标。`streams=false` 时只提供 raw-IP L3 网关。
+
+### L3 网关
+
+网关接收客户端通过 raw-IP Transport 发来的完整 IPv4/IPv6 数据包：转发 `allowedNetworks` 内的 TCP 与 UDP，终止本地 TCP/UDP NAT，使用 `dnsUpstream` 终止本地 DNS，应答 `localAddresses` 的 ICMP echo，并向已认证客户端声明的源前缀回包。`enableIpv6=false` 拒绝 IPv6；`clientToClient=true` 才允许客户端之间的数据包转发（默认 false）。`--address`/`--ipv6-address` 等是客户端 TUN 侧的地址设置，不是网关的 `clientNetworks`。
+
+### 实验性拥塞控制
+
+`--cc on|off` 是实验性的上游风格每会话/每路径拥塞控制与整形器，**默认关闭**。它不在 v4 配置文件中，只作为启动参数，修改后需要重启；要与客户端同时开启。不要把它视为已经通过 v1.0 性能门槛的功能。
+
+## 控制 API 与状态
+
+`--control ADDRESS` 接受仅回环的 HTTP 地址（如 `127.0.0.1:9090`）或 `unix:PATH`；实际绑定地址写入状态目录旁的 `serve.log`。它不会包含口令或派生密钥。可用端点：
+
+| 方法与路径 | 内容 |
 | --- | --- |
-| `schema`、`version`、`mode` | 必须分别为 `tsubasa-sharp.server.config`、`1`、`relay` |
-| `listen` | `{host, port}`；`host` 为 IP 字面量、`*` 或 `localhost`；端口 1..65535 |
-| `advertise` | `{host, port}`；`host` 为可写入分享 URI 的 IPv4/IPv6 地址或主机名 |
-| `name` | 分享档案名称 |
-| `password` | 32..1024 字节的预共享密码 |
-| `transport` | 可选，`udp`、`fake-tcp`、`auto`；省略时为 `auto` |
-| `fecGeneration`、`fecRepairs`、`harq`、`reorder` | 中继模式下必须分别为 `16`、`0`、`false`、`false`，否则 `serve` 报 `E_SERVE_PROFILE_UNSUPPORTED`。中继承载的是 TSMS/1 多路复用流，不对外层会话应用 FEC、HARQ 或重排 |
-| `obfsPrefix` | `off`、`tls`、`random`；外层混淆参数，客户端必须匹配。`setup server` 的推荐预设写入 `tls`，`upstream-compatible`/`basic` 写入 `off` |
-| `postQuantum` | 可选，`off`、`auto`、`require`；通读原始配置或 `serve` 时省略值为 `auto`。`require` 要求对端完成 ML-KEM-768 升级；`setup server` 的推荐预设显式写入 `require`，`upstream-compatible`/`basic` 写入 `auto`，除非显式传入 `--pq` |
-| `lookSite` | 可选，`HOST:PORT`。要求 `obfsPrefix` 为 `off` 且 `transport` 为 `udp` 或 `auto`；解析得到的地址用于 QUIC 外观握手的目的地。`setup server --look-site` 只在推荐预设下写入，不探测对端 |
-| `lookShapePath` | 可选，外观形状 JSON 文件；要求已配置 `lookSite` |
-| `vpn` | 可选，三层 VPN 网关对象；所有字段必填且一起校验 |
+| `GET /v1/users` | 每个客户端的活动会话与 raw-IP 字节计数。 |
+| `GET /v1/flows` | 网关流表。当前网关不登记上游流中继的逐流记录。 |
+| `GET /v1/status` | 网关计数、运行时长与实测遥测。 |
+| `POST /v1/reload` | 重新读取配置。口令/对端变更立即生效：未变化客户端保留会话与计数，变化或被移除者失去会话；其他设置需重启。 |
 
-`vpn` 对象包含：`forwarder`（必须为 `"userspace"`）、`clientNetworks`、`allowedNetworks`、`localAddresses`、`mtu`、`maxPacketBytes`、`maxSessions`、`enableIcmpEcho`。地址与网段数组成员最多 256 项、必须唯一且非空。`clientNetworks` 指定分配给隧道客户端的网段，`allowedNetworks` 是允许转发到的目标网段，`localAddresses` 是网关自身拥有的地址（含可回显 ICMP 的地址，由 `enableIcmpEcho` 控制）。这个网关只配合 `tun --l3-vpn` 使用，普通 TSMS/1 中继与代理流不受它影响；未配置 `vpn` 时 `--l3-vpn` 客户端无法建立三层会话。
+控制监听绑定失败会以 `E_SERVE_CONTROL_FAILED` 终止服务端。`--state-file PATH` 指定状态文件（平台默认由 `status` 使用同一路径）并写 schema 为 `tsubasa-sharp.service-state` v1 的心跳：所有监听器绑定成功后才写 `running`，含 PID、进程启动时间与 `health=unknown`，每 5 秒刷新；退出或失败时替换为 `stopped`。状态写入失败会停止网关。诊断日志 `serve.log` 与状态文件放在一起，不记录口令或分享 URI。
 
-完整字段规则、预设表、分享 URI 与配置文件的自动生成细节见[配置](configuration.md)。
-
-## 传输载体
-
-- **UDP**（`transport: udp`）：始终可用。中继监听一个 UDP 端口并处理 v2 握手与 TSMS/1 流。
-- **fake-TCP**（`transport: fake-tcp`）：在支持平台上必须成功启用，否则 `serve` 失败。中继需要原始 IPv4/TCP 套接字，因此只能使用 IPv4 监听地址。
-- **自动**（`transport: auto`）：当监听地址是 IPv4，且当前主机具备 fake-TCP 能力（Linux x64/arm64 原始套接字，或 Windows x64 且 WinDivert 可用）时，在同一端口同时监听 UDP 与 fake-TCP；条件不满足或探测失败时记录原因并只保留 UDP。自动模式不会因为 fake-TCP 不可用而整体启动失败。
-
-fake-TCP 在 Linux 上需要 `CAP_NET_RAW` 与 `CAP_NET_ADMIN`（或 root）以及 `iptables` 或 `nftables`：中继为所用端口插入仅针对该端口的 TCP RST 抑制规则，退出时只删除自己的规则。在 Windows x64 上需要管理员权限以及 `WinDivert.dll` 与已签名的 `WinDivert64.sys` 驱动，发布包把它们放在可执行文件旁；Windows arm64、macOS 及其他平台不支持 fake-TCP。仅支持 fake-TCP 的对端以 `transport: fake-tcp` 运行时，在不支持的平台上会得到 `E_TRANSPORT_UNSUPPORTED`；端口绑定失败为 `E_TRANSPORT_BIND_FAILED`。
-
-载体只承载加密后的 v2 会话，不会把协议变成普通的 TCP 或 TLS 服务；库不提供通用 TCP、TLS 或 HTTP Upgrade 回退。载体细节与客户端选择逻辑见[协议](protocol.md)与[客户端](client.md)。
+`tsubasa-sharp status [--json] [--state-file PATH]` 只读取状态文件：`running` 是新鲜的心跳，`unknown` 是过期、PID 不匹配或不可用的记录，不等于连通性检查。
 
 ## 安装为服务
 
-### Windows 服务
+发布包中的安装器校验 `SHA256SUMS` 后注册服务。Windows：在已提升权限的 PowerShell 运行 `install-server-en.ps1`（或下载后运行 `install-server-zh-CN.ps1`），注册自动启动的 Windows 服务；服务以 `serve --windows-service --config PATH` 在 SCM 下运行。Linux：`install-server-en.sh` / `install-server-zh-CN.sh` 准备 systemd 单元，默认以服务配置运行并保持 hardening。macOS：`install-server.zsh` 只安装当前用户 CLI 与起始配置并打印前台 `serve` 命令，不创建守护进程，也没有管理员级系统服务安装。
 
-可直接用上方 README 中的 `install-server-en.ps1` 命令（已提升权限的 PowerShell），或使用本地化包装器 `install-server-zh-CN.ps1`。包装脚本从最新稳定版发布解析归档、先校验 `SHA256SUMS`，再调用归档内经过校验的 `install-server.ps1`。Windows 的 `-zh-CN` 包装器含 BOM，应作为下载后的文件运行；直接 `irm | iex` 时请使用英文包装器。
-
-压缩包内的 `install-server.ps1` 在提升权限的 PowerShell 中运行：
-
-- 校验 `SHA256SUMS`，把文件复制到 `InstallDir\current`（`InstallDir` 默认 `%ProgramData%\Tsubasa-Sharp\server`），在缺少 `server.json` 时调用 `setup server` 创建，然后注册自动启动的 Windows 服务。服务运行在 **LocalSystem** 下，由服务控制管理器（SCM）直接启动 `tsubasa-sharp.exe serve --windows-service --config ... --state-file ...`；这是真正的 Windows 服务，不依赖用户登录。
-- 安装器默认启动服务并打印后续步骤；`-NoStart` 只注册不启动，`-NoService` 只解包文件。可用 `-Port`、`-Listen`、`-HostName` 等参数影响新生成的配置。更新安装会保留已有 `server.json`。
-- 卸载使用同目录的 `uninstall-server.ps1`，加 `-PurgeConfig` 才一并删除配置。服务运行时以 `serve.log` 记录日志，状态文件位于安装目录的 `state\status.json`。
-
-### Linux systemd
-
-用上方一键命令 `curl -fsSL https://github.com/Aloento/Tsubasa-Sharp/releases/latest/download/install-server-en.sh | sudo bash`，或使用中文包装器 `install-server-zh-CN.sh`。包装器解析最新稳定版归档、先校验 `SHA256SUMS`，再通过 `sudo bash` 运行归档内经过校验的 `install.sh`，随后完成初始的 `rollout bootstrap`。解包后的归档内还提供 `install.sh`、`uninstall.sh` 与 systemd 单元：
-
-- 直接运行 `install.sh` 只准备文件与配置，不启用、不启动服务，也不执行 rollout。它校验归档的 `SHA256SUMS`，在 `/usr/local/lib/tsubasa-sharp/releases/<VERSION>` 安装 `tsubasa-sharp`，把 `current` 链接指向它，并在 `/usr/local/bin/tsubasa-sharp` 建立入口。`--skip-verify` 会跳过该二进制的 SHA-256 校验。
-- 一键包装脚本还会调用 `rollout bootstrap --version <VERSION> --release-dir <path>`：写入 rollout 状态、以原子方式更新 `current`，启动 `tsubasa-sharp.service` 并做健康检查。之后可以用 `systemctl status tsubasa-sharp` 与日志查看运行情况。
-- 服务单元的 `ExecStart` 固定指向 `/usr/local/lib/tsubasa-sharp/current/tsubasa-sharp`，不写死版本目录。升级与回滚由带签名的 rollout 命令原子地切换指针，不直接覆盖正在运行的版本。
-- 单元保留 `CAP_NET_BIND_SERVICE`（绑定低于 1024 的端口）、`CAP_NET_RAW` 与 `CAP_NET_ADMIN`（fake-TCP），地址族允许 IPv4、IPv6 与 `AF_NETLINK`（供 iptables/nft 设置作用域受限的 RST 抑制规则），并设置 `NoNewPrivileges`、`ProtectSystem=strict`。由于 `/etc/tsubasa-sharp/server.json` 通常为 root 所有且模式为 `0600`，服务以默认的 root 身份运行；它是受限的中继服务，不是通用的 root 权限服务。只有 `/run/tsubasa-sharp` 是产品可写路径，日志进入 systemd journal。
-
-### macOS
-
-macOS arm64 的 `install-server.zsh` 为当前用户安装 NativeAOT 的 `tsubasa-sharp`：默认 prefix 为 `~/.local`，配置位于 `~/Library/Application Support/TsubasaSharp/server.json`（缺少时以推荐预设创建，不覆盖已有文件），状态也保存在当前用户目录；脚本建立 `~/.local/bin/tsubasa-sharp-server` 入口并打印前台 `serve --config ... --state-file ...` 命令。它不安装 launchd 守护进程，也不需要 `sudo`；默认端口为 8443。也可以用 `setup server` 生成配置，再以 `serve --config PATH` 在前台或自选的进程管理器下运行。macOS 不提供 fake-TCP 载体，请使用 UDP 或自动载体（自动模式在此退化为 UDP）。
-
-服务安装器的完整选项与卸载步骤见各归档内的 `README.txt`、`INSTALL.txt` 与[运维与故障排查](operations.md)。
-
-## 状态与日志
-
-`serve` 维护状态文件，供 `tsubasa-sharp status` 与桌面/运维工具读取：
-
-- 状态模式为 `tsubasa-sharp.service-state`，版本 1。只有中继监听器成功绑定后才把状态写为 `running`；此后约每 5 秒刷新一次心跳。`running` 记录包含 `pid`、`processStartTimeUtc`、`listen` 以及 `health: "unknown"`；`serve` 不主动探测远端健康。
-- 状态写入失败会让中继停止：无法持久记录运行状态时不继续提供服务。
-- `serve.log` 写在状态文件所在目录。日志与状态不包含密码或分享 URI。
-- 中继退出时把状态写为停止；如果进程崩溃留下旧状态，`status` 会用进程与启动时间证据报告 `unknown` 或 `stopped`，不会把过期心跳当作运行中。详见 [CLI 参考](cli.md)。
-
-`--windows-service` 由 SCM 调用：中继把服务报告为“启动待定”直到监听就绪，接受停止与关机请求，退出时报告 `STOPPED` 与服务退出码。不要直接在终端用这个开关启动服务。
-
-## 机密与分享信息
-
-- `server.json` 包含明文 PSK 密码；限制文件权限，不要把真实配置提交到版本库或粘贴到日志。
-- `setup server --json`、`share inspect` 与 `share export` 只输出不含机密的描述：`containsSecret=false`，不读取或输出密码。
-- `share qr` 的终端二维码与 `--png` 图片包含密码，生成的 PNG 是机密文件；`share qr --json` 只输出不含二维码内容、URI 或密码的元数据（`containsSecret=true` 仅表示操作处理了机密，`jsonContainsSecret=false`、`terminalQr=false`）。
-- 客户端分享 URI 中的密码就是服务端配置的密码；修改服务端密码后，客户端需要更新分享信息或环境变量中的密码。
+安装后修改配置、重新加载（仅口令/对端可热重载）或重启服务前，先确认新的 v4 JSON 仍然严格合法。服务状态文件可被 `status` 读取；`--control` 的重载不是任意配置热更新。
 
 ## 调优与边界
 
-- **后量子**：原始配置省略 `postQuantum` 时为 `auto`，客户端与服务端都支持 `CapPq` 时在基础握手后执行 ML-KEM-768 交换并切换到后量子阶段密钥；`require` 在没有完成升级时失败，`off` 不声明升级；`auto` 也接受没有 `CapPq` 的对端并留在基础会话。`setup server --preset recommended` 显式写入 `require`，`upstream-compatible`/`basic` 写入 `auto`。与上游基础 v2 UDP 的 ML-KEM 交换已在双向回环场景实测。
-- **Look 外观**：`lookSite` 与 `--look quic` 只在 UDP 上做 QUIC 风格握手外观；与 `obfsPrefix` 非 `off` 或 fake-TCP 不兼容，`postQuantum=off` 时不能使用。形状文件的 `afterMs` 会被校验但不会作为发送延迟生效；默认外观是两个 1250 字节的数据报（带 ACK 与 ServerHello 的 Initial，随后是 Handshake）。它不提供真实 QUIC/TLS 服务器行为，也没有回退。Look/QUIC 仍是合成 Chrome 风格 ClientHello 对上游捕获形状的测试，尚未通过固定上游 harness 实测。
-- **性能与完整性**：中继不对外层流应用 FEC、HARQ 或重排；这些机制属于直接 `client`/`server` 的 UDP 隧道。`serve` 不配置多路径：中继、普通 TUN、`socks5` 与移动端使用单一路径，直接 UDP 客户端的多路径能力见[协议](protocol.md)。已建立的会话不会在载体之间迁移。
-- **与上游的关系**：本服务端的配置格式与命令行与上游 tsubasa 不兼容，但固定上游互操作 harness 已在干净回环上实测四条路径并全部通过：基础 v2 UDP + ML-KEM 双向（上游客户端到我们 CLI 服务端，以及我们客户端到上游服务端；均经 FRAG 回显 2048 字节），以及 CapStream 双向（我们的 `UpstreamStreams` harness 到上游 relay，上游 relay 客户端到我们的 CLI relay；UDP 足够，TCP 回显 131072 字节，反向协商能力 `0x9` 包含 PQ）。这些结果不覆盖有损或高延迟网络的时序一致性，也不代表所有能力可互操作；Look/QUIC、fake-TCP、TUN、中继 UDP 扩展 `0x100`、TSMS/1、多路径与 yamabiko 仍未实测。逐项矩阵与 harness 设置见[协议](protocol.md)与[开发](development.md)。
+- FEC/HARQ/重排属于 Transport 外层，随配置或客户端档案设置；`harq=true` 要求 `fecRepairs>0`，修复数大于 64 会被拒绝。
+- fake-TCP 依赖平台原始套接字/WinDivert 能力；不支持的绑定会失败（`E_SERVE_LISTEN_FAILED`）。它不会回退为 UDP 监听。
+- 服务端不提供防火墙、TUN、DNS 服务器配置、系统服务安装自动化之外的系统改动，也不执行客户端请求的命令或代理任意非 TCP/UDP 协议；L3 网关只处理 IPv4/IPv6 TCP/UDP 与本地 ICMP echo。
+- **v0.5.0 是预览版**：v1.0.0 的硬性实测性能门槛未通过（自动载体/fake-TCP CPU 约 1.3 倍、auto 交付率约 94 对 96、干净链路吞吐与尾延迟仍有差距）。Windows 服务生命周期等平台路径没有全部在实体硬件上验证；请先阅读[运维与故障排查](operations.md)与[协议](protocol.md)。
