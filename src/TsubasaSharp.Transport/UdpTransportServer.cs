@@ -819,7 +819,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private void OnServerDatagram(ReadOnlySpan<byte> datagram, EndPoint remote)
     {
         if (_disposed) return;
-        HandleIncoming(datagram.ToArray(), (IPEndPoint)remote);
+        HandleIncoming(datagram, (IPEndPoint)remote);
     }
 
     private void TickOnce()
@@ -863,7 +863,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
 
     private static void OnLoopFault(Exception ex) { _ = ex; }
 
-    private void HandleIncoming(byte[] datagram, IPEndPoint remote)
+    private void HandleIncoming(ReadOnlySpan<byte> datagram, IPEndPoint remote)
     {
         List<ServerDatagram>? deliveries = null;
         List<ServerPayload>? payloads = null;
@@ -882,7 +882,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             uint prefix = BinaryPrimitives.ReadUInt32BigEndian(datagram);
             if (prefix == 0)
             {
-                HandleInitLocked(datagram, remote, carrier: null, now, ref opened);
+                HandleInitLocked(datagram.ToArray(), remote, carrier: null, now, ref opened);
             }
             else
             {
@@ -1273,7 +1273,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
     private void DrainReadyLocked(SessionEntry entry, DateTime now, ref List<ServerDatagram>? deliveries)
     {
         if (entry.Session.ReadyCount == 0) return;
-        List<RawIpDatagram> ready = entry.Session.TakeReady();
+        List<RawIpDatagram> ready = entry.Session.ReadyDatagrams;
         foreach (RawIpDatagram datagram in ready)
         {
             if (_options.ClientToClient)
@@ -1305,6 +1305,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             deliveries ??= new List<ServerDatagram>();
             deliveries.Add(new ServerDatagram(entry.SessionId, entry.RemoteEndPoint, datagram, entry.Credential.Name));
         }
+        ready.Clear();
     }
 
     private void DrainLanesLocked(SessionEntry entry, ref List<ServerPayload>? payloads, ref List<ServerStreamPacket>? streams,

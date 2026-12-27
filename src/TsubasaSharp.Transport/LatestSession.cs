@@ -370,6 +370,12 @@ internal sealed class LatestSession : IDisposable
     public List<byte[]> HandleDatagram(byte[] wire, DateTime now)
     {
         ArgumentNullException.ThrowIfNull(wire);
+        return HandleDatagram(wire.AsSpan(), now);
+    }
+
+    /// <summary>Opens one received datagram directly from a borrowed view; the view is not retained past the call.</summary>
+    public List<byte[]> HandleDatagram(ReadOnlySpan<byte> wire, DateTime now)
+    {
         _sink = null;
         _sinkActive = true;
         try
@@ -819,6 +825,11 @@ internal sealed class LatestSession : IDisposable
     public int ReadyCarryStreamCount => _readyCarryStreams.Count;
 
     public int ReadyFieldsCount => _readyFields.Count;
+
+    /// <summary>In-order raw-IP datagrams ready for the owner's drain loop; valid only while the session is not re-entered.</summary>
+    internal List<RawIpDatagram> ReadyDatagrams => _ready;
+
+    internal void ClearReadyDatagrams() => _ready.Clear();
 
     /// <summary>Removes and returns the in-order, validated raw-IP datagrams ready for the app/gateway.</summary>
     public List<RawIpDatagram> TakeReady()

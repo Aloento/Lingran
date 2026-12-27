@@ -821,7 +821,6 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void OnCarrierDatagram(ClientCarrierPath source, ReadOnlyMemory<byte> wire)
     {
         byte expectedPath = source.PathId;
-        byte[] datagram = wire.ToArray();
         List<RawIpDatagram>? ready = null;
         List<TransportPayload>? payloads = null;
         List<TransportStreamPacket>? streams = null;
@@ -836,10 +835,11 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null)
             {
                 if (expectedPath != 0) return;
-                HandleHandshakeResponseLocked(datagram, now);
+                HandleHandshakeResponseLocked(wire.ToArray(), now);
             }
             else
             {
+                ReadOnlySpan<byte> datagram = wire.Span;
                 if (PacketLayer.PathOf(datagram) != expectedPath) return;
                 LatestSession session = _session;
                 DispatchWiresLocked(session.HandleDatagram(datagram, now));
