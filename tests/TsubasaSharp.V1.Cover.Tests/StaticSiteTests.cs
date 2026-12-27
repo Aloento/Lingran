@@ -222,6 +222,7 @@ public sealed class StaticSiteTests
         temp.WriteText("site/db.sqlite", "SECRET_SQLITE_VALUE");
         temp.WriteText("site/backup.txt~", "SECRET_BACKUP_VALUE");
         temp.WriteText("site/docs/.hidden.txt", "SECRET_DOTFILE_VALUE");
+        temp.WriteText("site/docs/.hidden-dir/secret.txt", "SECRET_DOTDIR_VALUE");
         temp.WriteText("site/docs/visible.txt", "visible text");
         var handler = new StaticSiteHandler(new StaticSiteOptions { RootDirectory = siteRoot });
 
@@ -230,6 +231,7 @@ public sealed class StaticSiteTests
             "/.env", "/.git/config", "/web.config", "/WEB.CONFIG", "/tls.pem", "/CERT.PEM", "/site.key",
             "/cert.pfx", "/app.yaml", "/app.csproj", "/deploy.ps1", "/notes.cs", "/secrets.env", "/db.sqlite",
             "/backup.txt~", "/docs/.hidden.txt", "/docs/.hidden", "/docs/visible.txt~",
+            "/docs/.hidden-dir/", "/docs/.hidden-dir/secret.txt",
         ];
         foreach (var target in blockedTargets)
         {
@@ -242,6 +244,11 @@ public sealed class StaticSiteTests
 
         Assert.Equal("visible text", HttpContextFactory.ReadBody(await SendAsync(handler, "GET", "/docs/visible.txt")));
         Assert.Equal(200, (await SendAsync(handler, "GET", "/docs/index.html")).Response.StatusCode);
+
+        // Windows Hidden attributes are a separate hiding mechanism from Unix dot-prefixed names.
+        // Linux does not support FileAttributes.Hidden, so those assertions run only where the
+        // attribute exists; the dotfile and dot-directory checks above run on every platform.
+        if (!OperatingSystem.IsWindows()) return;
 
         var hiddenFile = temp.PathOf("site/docs/visible.txt");
         File.SetAttributes(hiddenFile, File.GetAttributes(hiddenFile) | FileAttributes.Hidden);

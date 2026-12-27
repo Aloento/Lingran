@@ -29,6 +29,7 @@ internal sealed class TestDirectory : IDisposable
         var path = PathOf(relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        RestrictToOwner(path);
         return path;
     }
 
@@ -37,7 +38,17 @@ internal sealed class TestDirectory : IDisposable
         var path = PathOf(relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, content);
+        RestrictToOwner(path);
         return path;
+    }
+
+    // Test fixtures can contain synthetic private keys and PFX bundles. On Unix the default
+    // file mode is typically 0644, which the certificate loader rightly rejects. Reproduce the
+    // owner-only permissions a real operator must apply, on every platform's test run.
+    private static void RestrictToOwner(string path)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     public void Dispose()

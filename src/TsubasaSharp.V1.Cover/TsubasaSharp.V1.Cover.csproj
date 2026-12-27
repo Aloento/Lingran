@@ -8,4 +8,8 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.V1.Cover.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Pinned locally with VersionOverride so this library can adopt YARP without editing the shared central package file. -->
+    <PackageReference Include="Yarp.ReverseProxy" VersionOverride="2.3.0" />
+  </ItemGroup>
 </Project>

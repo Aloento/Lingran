@@ -14,16 +14,16 @@ internal delegate ValueTask<Stream> MirrorStreamConnector(IPAddress address, int
 /// </summary>
 public sealed class MirrorSiteOptions
 {
-    /// <summary>Absolute public HTTP or HTTPS origin (default port 80 or 443 only, no userinfo, no query or fragment).</summary>
+    /// <summary>Absolute public HTTP or HTTPS origin on any port from 1 to 65535 (no userinfo, no query or fragment).</summary>
     public Uri? Upstream { get; init; }
 
     /// <summary>Local URL path prefix. Defaults to "/", which mirrors the whole site.</summary>
     public string PathPrefix { get; init; } = "/";
 
-    /// <summary>Maximum number of upstream redirects to follow. Redirect targets are revalidated as public targets.</summary>
+    /// <summary>Maximum number of upstream redirects to follow. Redirect targets must stay on the configured scheme, host and port and are revalidated as public targets.</summary>
     public int MaxRedirects { get; init; } = 3;
 
-    /// <summary>When true (default), redirects from the upstream are followed after revalidating each target as public. When false, any redirect is rejected with 502.</summary>
+    /// <summary>When true (default), same-origin redirects from the upstream are followed after revalidating each target. When false, any redirect is rejected with 502.</summary>
     public bool FollowRedirects { get; init; } = true;
 
     /// <summary>Upper bound for a relayed response body. Responses declaring a larger Content-Length are rejected before streaming.</summary>
@@ -37,6 +37,9 @@ public sealed class MirrorSiteOptions
 
     /// <summary>Maximum time to resolve and connect to an upstream address.</summary>
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Upper bound for the complete mirrored request, including all redirects and a streamed response. Defaults to five minutes.</summary>
+    public TimeSpan TotalRequestTimeout { get; init; } = TimeSpan.FromMinutes(5);
 
     /// <summary>Maximum number of concurrent mirrored requests served by one handler instance.</summary>
     public int MaxConcurrentRequests { get; init; } = 64;
