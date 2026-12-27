@@ -2,7 +2,7 @@ using System.Threading.Channels;
 
 namespace TsubasaSharp.Transport;
 
-/// <summary>Which question a calibration run is working on.</summary>
+/// <summary>What a calibration pass is investigating right now.</summary>
 internal enum PathMtuPhase
 {
     Idle = 0,
@@ -16,67 +16,69 @@ internal enum PathMtuPhase
 }
 
 /// <summary>
-/// Tuning for <see cref="PathMtuCalibrator"/>. Zero or negative values select the
-/// defaults; out-of-range values are clamped. Sizes are wire (UDP payload)
-/// bytes. <see cref="Watched"/>, when set, says somebody watches for sizes that do
-/// not arrive and calls <see cref="PathMtuCalibrator.Look"/>; without it runs are made
-/// unasked every <see cref="Interval"/> give or take 20 percent.
+/// Knobs for <see cref="PathMtuCalibrator"/>. Sizes are UDP payload bytes. Non-positive
+/// values mean "use the default" and oversized values are clamped by
+/// <see cref="Normalize"/>. A caller that supplies <see cref="Watched"/> owns the
+/// decision when to re-check and signals it through <see cref="PathMtuCalibrator.Look"/>;
+/// otherwise a pass repeats at a randomly spread <see cref="Interval"/>.
 /// </summary>
 internal sealed record PathMtuCalibrationSettings
 {
     internal static IReadOnlyList<int> DefaultSizes { get; } =
-        new int[] { 64, 128, 256, 320, 384, 448, 512, 576, 704, 896, 1152, 1400 };
+        new int[] { 80, 144, 224, 288, 352, 416, 480, 544, 640, 768, 960, 1152, 1344, 1424 };
 
-    /// <summary>Coarse sweep sizes; each run perturbs each by up to a quarter of the gap to its neighbour.</summary>
+    /// <summary>Anchor sizes for the first sweep. Every pass applies a small random wobble to each anchor.</summary>
     internal IReadOnlyList<int>? Sizes { get; init; }
-    /// <summary>Probes per size in one request; one arrival means the size passes.</summary>
-    internal int Repeat { get; init; } = 3;
-    /// <summary>How long one PROBEREQ waits for its probes before the counts are taken.</summary>
-    internal TimeSpan RoundTimeout { get; init; } = TimeSpan.FromMilliseconds(600);
-    /// <summary>Gap between full re-calibrations when nobody watches for vanishing lengths.</summary>
-    internal TimeSpan Interval { get; init; } = TimeSpan.FromMinutes(5);
-    /// <summary>Smallest wire size the coarse sweep and the bisection probe.</summary>
-    internal int MinWire { get; init; } = 48;
-    /// <summary>Largest wire size the path may carry; the MTU ceiling.</summary>
+    /// <summary>Copies requested per size per round. Any one reply proves the size arrives.</summary>
+    internal int Repeat { get; init; } = 4;
+    /// <summary>Collection window for one PROBEREQ before its replies are scored.</summary>
+    internal TimeSpan RoundTimeout { get; init; } = TimeSpan.FromMilliseconds(500);
+    /// <summary>Mean delay between unforced full passes; each pass gets a small random spread.</summary>
+    internal TimeSpan Interval { get; init; } = TimeSpan.FromMinutes(4);
+    /// <summary>Lowest wire size the sweep and bisection may ask about.</summary>
+    internal int MinWire { get; init; } = 56;
+    /// <summary>Highest wire size the path can carry; also the probe ceiling.</summary>
     internal int MaxWire { get; init; } = PathMtuWire.DefaultMaxWire;
-    /// <summary>Also probe for the largest non-fragmenting wire size (path MTU discovery).</summary>
+    /// <summary>Measure the largest non-fragmenting wire size in addition to the drop window.</summary>
     internal bool DiscoverMtu { get; init; }
-    /// <summary>True when the caller reports vanishing lengths and will call Look.</summary>
+    /// <summary>When set, returns true while size losses are being observed and should lead to Look calls.</summary>
     internal Func<bool>? Watched { get; init; }
-    /// <summary>Deterministic size jitter, probe order and interval jitter; null uses a fresh Random.</summary>
+    /// <summary>Optional deterministic randomness for wobble, request order and interval spread.</summary>
     internal Random? Random { get; init; }
 
-    internal static PathMtuCalibrationSettings Normalize(PathMtuCalibrationSettings? raw)
+    internal static PathMtuCalibrationSettings Normalize(PathMtuCalibrationSettings? value)
     {
-        PathMtuCalibrationSettings s = raw ?? new PathMtuCalibrationSettings();
-        IReadOnlyList<int> source = s.Sizes is { Count: > 0 } ? s.Sizes : DefaultSizes;
-        int repeat = s.Repeat <= 0 ? 3 : Math.Min(s.Repeat, byte.MaxValue);
-        TimeSpan roundTimeout = s.RoundTimeout <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(600) : s.RoundTimeout;
-        TimeSpan interval = s.Interval <= TimeSpan.Zero ? TimeSpan.FromMinutes(5) : s.Interval;
-        long maxIntervalTicks = TimeSpan.FromDays(3650).Ticks;
-        if (interval.Ticks > maxIntervalTicks) interval = TimeSpan.FromTicks(maxIntervalTicks);
-        if (roundTimeout > interval) roundTimeout = interval;
-        int minWire = s.MinWire <= 0 ? 48 : Math.Min(s.MinWire, ushort.MaxValue);
-        int maxWire = s.MaxWire <= 0 ? PathMtuWire.DefaultMaxWire : Math.Min(s.MaxWire, ushort.MaxValue);
+        PathMtuCalibrationSettings raw = value ?? new PathMtuCalibrationSettings();
+        IReadOnlyList<int> anchors = raw.Sizes is { Count: > 0 } ? raw.Sizes : DefaultSizes;
+        int repeat = raw.Repeat <= 0 ? 4 : Math.Min(raw.Repeat, byte.MaxValue);
+        TimeSpan timeout = raw.RoundTimeout <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(500) : raw.RoundTimeout;
+        TimeSpan interval = raw.Interval <= TimeSpan.Zero ? TimeSpan.FromMinutes(4) : raw.Interval;
+        TimeSpan longest = TimeSpan.FromDays(3650);
+        if (interval > longest) interval = longest;
+        if (timeout > interval) timeout = interval;
+        int minWire = raw.MinWire <= 0 ? 56 : Math.Min(raw.MinWire, ushort.MaxValue);
+        int maxWire = raw.MaxWire <= 0 ? PathMtuWire.DefaultMaxWire : Math.Min(raw.MaxWire, ushort.MaxValue);
         if (maxWire < minWire) maxWire = minWire;
 
-        var clean = new List<int>(source.Count);
-        foreach (int rawSize in source)
+        var clamped = new int[anchors.Count];
+        int count = 0;
+        foreach (int candidate in anchors)
         {
-            if (rawSize <= 0) continue;
-            clean.Add(rawSize < minWire ? minWire : rawSize > maxWire ? maxWire : rawSize);
+            if (candidate <= 0) continue;
+            clamped[count++] = Math.Clamp(candidate, minWire, maxWire);
         }
-        if (clean.Count == 0) clean.Add(minWire);
-        clean.Sort();
-        var dedup = new List<int>(clean.Count);
-        foreach (int size in clean)
-            if (dedup.Count == 0 || dedup[^1] != size) dedup.Add(size);
-
-        return s with
+        if (count == 0) clamped[count++] = minWire;
+        Array.Sort(clamped, 0, count);
+        int unique = 0;
+        for (int i = 0; i < count; i++)
         {
-            Sizes = dedup,
+            if (unique == 0 || clamped[unique - 1] != clamped[i]) clamped[unique++] = clamped[i];
+        }
+        return raw with
+        {
+            Sizes = unique == clamped.Length ? clamped : clamped[..unique],
             Repeat = repeat,
-            RoundTimeout = roundTimeout,
+            RoundTimeout = timeout,
             Interval = interval,
             MinWire = minWire,
             MaxWire = maxWire,
@@ -84,108 +86,120 @@ internal sealed record PathMtuCalibrationSettings
     }
 }
 
-/// <summary>A completed calibration: the wire drop window (possibly inactive) and usable MTU.</summary>
+/// <summary>A completed pass: the inclusive drop window (empty when inactive) and usable wire ceiling.</summary>
 internal readonly record struct PathMtuCalibrationResult(PathMtuWindow Window, int MaxWire, bool Found);
 
 /// <summary>
-/// Drives the PROBEREQ/PROBE drop-window calibration: a coarse sweep, confirmation of
-/// every coarse failure beside a known-passing canary, then a byte-accurate binary
-/// search of both window edges and, when enabled, of the usable path MTU. Every
-/// question is a PROBEREQ sent through <c>sendRequest</c>; arriving PROBE frames are
-/// fed to <see cref="OnProbe"/>. When <see cref="Tick"/> is driven directly the object
-/// is fully deterministic and needs no timers; <see cref="RunAsync"/> drives the same
-/// state machine with periodic and retry scheduling.
+/// Finds the wire sizes a path silently discards and, when asked, the largest size it
+/// still carries. One pass sweeps the configured anchors with a small random wobble,
+/// confirms every suspected drop next to a size already known to arrive, narrows both
+/// window edges by bisection, and finally probes the path MTU above the window. Each
+/// question is one PROBEREQ emitted through the send callback; replies enter through
+/// <see cref="OnProbe"/>. Driving <see cref="Tick"/> from a caller-supplied clock makes
+/// the whole process deterministic; <see cref="RunAsync"/> runs the same machine from
+/// the real clock.
 /// </summary>
 internal sealed class PathMtuCalibrator
 {
-    private const int AskAttempts = 8;
-    private const int AskRounds = 24;
-    private const int MaxAsk = 16;
-    private const double DropDoubt = 1e-6;
-    private const int CoarseJitter = 16;
-    private const double IntervalSpread = 0.2;
-    private static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan DefaultClockOrigin = TimeSpan.Zero;
-    private static readonly long ClockStart = System.Diagnostics.Stopwatch.GetTimestamp();
+    private const int SweepRetries = 6;
+    private const int ProofWitnesses = 8;
+    private const int ProofRoundLimit = 32;
+    private const int SilentStreakLimit = 10;
+    private const int SweepWobble = 8;
+    private const double IntervalJitter = 0.15;
+    private static readonly TimeSpan Cooldown = TimeSpan.FromSeconds(12);
+    private static readonly long ClockOrigin = System.Diagnostics.Stopwatch.GetTimestamp();
 
-    private enum Question { None, CoarseRound, DroppedAsk }
+    private delegate void TrialCallback(bool dropped, int size, TimeSpan now);
 
-    private enum DropPurpose { None, ConfirmCoarse, LowerEdge, UpperEdge, MtuCeiling, MtuFloor, MtuSearch }
+    private sealed class Ask
+    {
+        internal Ask(uint generation, bool sweep, TimeSpan deadline, Dictionary<int, int> requested)
+        {
+            Generation = generation;
+            Sweep = sweep;
+            Deadline = deadline;
+            Requested = requested;
+        }
 
-    private readonly object _gate = new();
-    private readonly PathMtuCalibrationSettings _s;
-    private readonly Action<uint, PathMtuProbeSpec[]> _send;
-    private readonly Action<PathMtuCalibrationResult>? _onResult;
-    private readonly Func<TimeSpan> _clock;
-    private readonly Random _rng;
-    private readonly Channel<byte> _wake = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
+        internal uint Generation { get; }
+        internal bool Sweep { get; }
+        internal TimeSpan Deadline { get; }
+        internal Dictionary<int, int> Requested { get; }
+        internal Dictionary<int, int> Received { get; } = new();
+    }
+
+    private readonly object _mutex = new();
+    private readonly PathMtuCalibrationSettings _settings;
+    private readonly Action<uint, PathMtuProbeSpec[]> _sendRequest;
+    private readonly Action<PathMtuCalibrationResult>? _publish;
+    private readonly Func<TimeSpan> _now;
+    private readonly Random _random;
+    private readonly Channel<byte> _signal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
     {
         SingleReader = true,
         SingleWriter = false,
         FullMode = BoundedChannelFullMode.DropWrite,
     });
 
-    // Scheduling.
-    private bool _initialized;
-    private bool _lookQueued;
-    private bool _running;
-    private TimeSpan _readyAt = TimeSpan.MinValue;
-    private TimeSpan? _againAt;
-    private TimeSpan _retry = RetryAfter;
-    private TimeSpan _rest = RetryAfter;
-    private int _runActive;
+    // Driver and scheduling state.
+    private bool _started;
+    private bool _runRequested;
+    private bool _runInProgress;
+    private TimeSpan _lookNotBefore = TimeSpan.MinValue;
+    private TimeSpan? _scheduledAt;
+    private TimeSpan _quietPeriod = Cooldown;
+    private TimeSpan _failureDelay = Cooldown;
+    private int _driverActive;
 
-    // Published state.
+    // Last published pass.
     private PathMtuPhase _phase = PathMtuPhase.Idle;
-    private PathMtuWindow _window;
-    private int _maxWire;
-    private bool _found;
-    private long _completedRuns;
-    private Exception? _lastSendFailure;
+    private PathMtuWindow _publishedWindow;
+    private int _publishedMaxWire;
+    private bool _publishedFound;
+    private long _publishedRuns;
+    private Exception? _sendFailure;
 
-    // Current question.
-    private uint _gen;
-    private bool _waiting;
-    private TimeSpan _deadline;
-    private Question _question;
-    private Dictionary<int, int>? _counts;
-    private Dictionary<int, int>? _requested;
+    // In-flight question.
+    private Ask? _ask;
+    private uint _nextGeneration;
 
-    // Run state.
-    private int _canary;
-    private int[] _coarseSizes = Array.Empty<int>();
-    private bool[] _passed = Array.Empty<bool>();
-    private bool _anyPass;
-    private int _coarseAttempts;
-    private int _confirmIndex;
-    private int _hiIdx;
-    private int _loPass;
-    private int _hiDrop;
-    private int _upLoDrop;
-    private int _upHiPass;
-    private int _winLo;
-    private int _winHi;
+    // Sweep and classification for the active pass.
+    private int[] _sweep = Array.Empty<int>();
+    private bool[] _sweepHits = Array.Empty<bool>();
+    private int _sweepTries;
+    private int _confirmAt;
+    private readonly HashSet<int> _goodSizes = new();
+
+    // Bounds for the active pass.
+    private bool _hasUpperBracket;
+    private int _lowPass;
+    private int _lowMiss;
+    private int _highMiss;
+    private int _highPass;
+    private int _windowLow;
+    private int _windowHigh;
     private int _mtuCeiling;
-    private int _mtuLo;
-    private int _mtuHi;
-    private int _dropSize;
-    private int _dropCount;
-    private int _dropLost;
-    private int _dropCanarySent;
-    private int _dropCanaryGot;
-    private int _dropEmpty;
-    private int _dropRounds;
-    private DropPurpose _dropPurpose;
+    private int _mtuLow;
+    private int _mtuHigh;
 
-    // Work produced while holding _gate and dispatched after releasing it.
-    private List<(uint Generation, PathMtuProbeSpec[] Specs)>? _outSends;
-    private List<PathMtuCalibrationResult>? _outResults;
+    // In-flight paired trial.
+    private int _trialSize;
+    private int _trialReference;
+    private int _trialWitnesses;
+    private int _trialSilent;
+    private int _trialRounds;
+    private TrialCallback? _trialDone;
+
+    // Work collected under the lock and dispatched after it is released.
+    private List<(uint Generation, PathMtuProbeSpec[] Specs)>? _sends;
+    private List<PathMtuCalibrationResult>? _results;
 
     /// <summary>
     /// Builds a calibrator. <paramref name="sendRequest"/> must emit one PROBEREQ with the
     /// given generation and specs; exceptions it throws are remembered and the round is
-    /// still waited out. <paramref name="onResult"/> receives every completed run; state
-    /// is only published when a run answers every question. <paramref name="clock"/> is
+    /// still waited out. <paramref name="onResult"/> receives every completed pass; state
+    /// is only published when a pass answers every question. <paramref name="clock"/> is
     /// the time source for <see cref="RunAsync"/> (monotonic by default).
     /// </summary>
     internal PathMtuCalibrator(
@@ -195,50 +209,50 @@ internal sealed class PathMtuCalibrator
         Func<TimeSpan>? clock = null)
     {
         ArgumentNullException.ThrowIfNull(sendRequest);
-        _s = PathMtuCalibrationSettings.Normalize(settings);
-        _send = sendRequest;
-        _onResult = onResult;
-        _clock = clock ?? DefaultClock;
-        _rng = _s.Random ?? new Random();
-        _maxWire = _s.MaxWire;
+        _settings = PathMtuCalibrationSettings.Normalize(settings);
+        _sendRequest = sendRequest;
+        _publish = onResult;
+        _now = clock ?? MonotonicNow;
+        _random = _settings.Random ?? new Random();
+        _publishedMaxWire = _settings.MaxWire;
     }
 
     /// <summary>The normalized settings in effect.</summary>
-    internal PathMtuCalibrationSettings Settings => _s;
+    internal PathMtuCalibrationSettings Settings => _settings;
 
-    /// <summary>The window from the last completed run (possibly inactive).</summary>
-    internal PathMtuWindow Window { get { lock (_gate) return _window; } }
+    /// <summary>The window from the last completed pass (possibly inactive).</summary>
+    internal PathMtuWindow Window { get { lock (_mutex) return _publishedWindow; } }
 
-    /// <summary>The largest usable wire size from the last completed run.</summary>
-    internal int MaxWire { get { lock (_gate) return _maxWire; } }
+    /// <summary>The largest usable wire size from the last completed pass.</summary>
+    internal int MaxWire { get { lock (_mutex) return _publishedMaxWire; } }
 
-    /// <summary>True when the last run found a window or a path MTU below the configured ceiling.</summary>
-    internal bool Found { get { lock (_gate) return _found; } }
+    /// <summary>True when the last pass found a window or a path MTU below the configured ceiling.</summary>
+    internal bool Found { get { lock (_mutex) return _publishedFound; } }
 
-    /// <summary>Number of completed (fully answered) runs.</summary>
-    internal long CompletedRuns { get { lock (_gate) return _completedRuns; } }
+    /// <summary>Number of completed (fully answered) passes.</summary>
+    internal long CompletedRuns { get { lock (_mutex) return _publishedRuns; } }
 
-    /// <summary>Which question the current run is on; Idle between runs.</summary>
-    internal PathMtuPhase Phase { get { lock (_gate) return _phase; } }
+    /// <summary>Which question the current pass is on; Idle between passes.</summary>
+    internal PathMtuPhase Phase { get { lock (_mutex) return _phase; } }
 
     /// <summary>The generation of the question currently waiting for probes (0 when none).</summary>
-    internal uint CurrentGeneration { get { lock (_gate) return _waiting ? _gen : 0; } }
+    internal uint CurrentGeneration { get { lock (_mutex) return _ask?.Generation ?? 0; } }
 
     /// <summary>The last exception thrown by the send callback, if any.</summary>
-    internal Exception? LastSendFailure { get { lock (_gate) return _lastSendFailure; } }
+    internal Exception? LastSendFailure { get { lock (_mutex) return _sendFailure; } }
 
     /// <summary>When Tick next has work to do; null means Tick waits only for Look.</summary>
-    internal TimeSpan? NextDue { get { lock (_gate) return ComputeNextDue(); } }
+    internal TimeSpan? NextDue { get { lock (_mutex) return EarliestDue(); } }
 
     /// <summary>
-    /// Has a run made as soon as one may be again: datagrams of some size do not arrive.
-    /// Calls coalesce; a Look said while a run is in progress is answered by that run.
+    /// Notes that a size is vanishing and asks for a pass as soon as the cooldown allows.
+    /// Repeated calls coalesce; a Look raised during a pass is answered by that pass.
     /// A PROBE of generation 0 is a Look from the peer.
     /// </summary>
     internal void Look()
     {
-        lock (_gate) _lookQueued = true;
-        _wake.Writer.TryWrite(0);
+        lock (_mutex) _runRequested = true;
+        _signal.Writer.TryWrite(0);
     }
 
     /// <summary>Records an arriving PROBE: generation 0 is a Look; others count for the pending question.</summary>
@@ -246,12 +260,13 @@ internal sealed class PathMtuCalibrator
     {
         if (generation == 0) { Look(); return; }
         if (size <= 0 || size > ushort.MaxValue) return;
-        lock (_gate)
+        lock (_mutex)
         {
-            if (!_waiting || generation != _gen || _counts is null || _requested is null) return;
-            if (!_requested.TryGetValue(size, out int requested)) return;
-            int got = _counts.GetValueOrDefault(size);
-            if (got < requested) _counts[size] = got + 1;
+            Ask? ask = _ask;
+            if (ask is null || ask.Generation != generation) return;
+            if (!ask.Requested.TryGetValue(size, out int limit)) return;
+            int seen = ask.Received.GetValueOrDefault(size);
+            if (seen < limit) ask.Received[size] = seen + 1;
         }
     }
 
@@ -259,65 +274,62 @@ internal sealed class PathMtuCalibrator
     internal void OnProbe(PathMtuProbeFrame probe) => OnProbe(probe.Generation, probe.Size);
 
     /// <summary>
-    /// Advances the state machine to <paramref name="now"/>: completes a question whose
-    /// round timeout is due, starts the next question, and starts a run when Look or the
-    /// schedule makes one due. Produces no work before a due time; clock is supplied by
-    /// the caller so the whole calibration can be driven by a fake clock.
+    /// Advances the state machine to <paramref name="now"/>: scores a question whose
+    /// collection window has closed, opens the next question, and begins a pass when a
+    /// Look or the schedule makes one due. Produces no work before a due time; the clock
+    /// is supplied by the caller so a whole calibration can be driven by a fake clock.
     /// </summary>
     internal void Tick(TimeSpan now)
     {
-        List<(uint Generation, PathMtuProbeSpec[] Specs)>? sends = null;
-        List<PathMtuCalibrationResult>? results = null;
-        lock (_gate)
+        List<(uint Generation, PathMtuProbeSpec[] Specs)>? sends;
+        List<PathMtuCalibrationResult>? results;
+        lock (_mutex)
         {
-            if (!_initialized)
+            if (!_started)
             {
-                _initialized = true;
-                if (!Watched()) _lookQueued = true;
+                _started = true;
+                if (!Watching()) _runRequested = true;
             }
 
-            for (int guard = 0; guard < 4096; guard++)
+            for (int step = 0; step < 8192; step++)
             {
-                if (_waiting)
+                if (_ask is { } ask)
                 {
-                    if (now < _deadline) break;
-                    CompleteRequest(now);
+                    if (now < ask.Deadline) break;
+                    FinishAsk(ask, now);
                     continue;
                 }
-                if (!_running)
+                if (_runInProgress) break;
+                if (_scheduledAt is { } scheduled && now >= scheduled)
                 {
-                    if (_againAt is { } again && now >= again)
-                    {
-                        StartRun(now);
-                        continue;
-                    }
-                    if (_lookQueued && now >= _readyAt)
-                    {
-                        _lookQueued = false;
-                        StartRun(now);
-                        continue;
-                    }
+                    StartPass(now);
+                    continue;
+                }
+                if (_runRequested && now >= _lookNotBefore)
+                {
+                    StartPass(now);
+                    continue;
                 }
                 break;
             }
 
-            sends = _outSends;
-            _outSends = null;
-            results = _outResults;
-            _outResults = null;
+            sends = _sends;
+            _sends = null;
+            results = _results;
+            _results = null;
         }
 
         if (sends is not null)
         {
             foreach ((uint generation, PathMtuProbeSpec[] specs) in sends)
             {
-                try { _send(generation, specs); }
-                catch (Exception ex) { lock (_gate) _lastSendFailure = ex; }
+                try { _sendRequest(generation, specs); }
+                catch (Exception ex) { lock (_mutex) _sendFailure = ex; }
             }
         }
         if (results is not null)
         {
-            foreach (PathMtuCalibrationResult result in results) _onResult?.Invoke(result);
+            foreach (PathMtuCalibrationResult result in results) _publish?.Invoke(result);
         }
     }
 
@@ -328,470 +340,462 @@ internal sealed class PathMtuCalibrator
     /// </summary>
     internal async Task RunAsync(CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _runActive, 1) != 0)
-            throw new InvalidOperationException("the calibrator is already running");
+        if (Interlocked.Exchange(ref _driverActive, 1) != 0)
+            throw new InvalidOperationException("this calibrator is already being driven");
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                Tick(_clock());
+                Tick(_now());
                 cancellationToken.ThrowIfCancellationRequested();
                 TimeSpan? due = NextDue;
                 if (due is null)
                 {
-                    await _wake.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    await _signal.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
                     continue;
                 }
-                TimeSpan now = _clock();
-                TimeSpan remaining = due.Value > now ? due.Value - now : TimeSpan.Zero;
-                if (remaining <= TimeSpan.Zero) continue;
+                TimeSpan now = _now();
+                TimeSpan wait = due.Value > now ? due.Value - now : TimeSpan.Zero;
+                if (wait <= TimeSpan.Zero) continue;
 
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                Task delay = Task.Delay(remaining, linked.Token);
-                Task wake = WaitForWakeAsync(linked.Token);
-                await Task.WhenAny(delay, wake).ConfigureAwait(false);
-                linked.Cancel();
-                await IgnoreCancellationAsync(delay).ConfigureAwait(false);
-                await IgnoreCancellationAsync(wake).ConfigureAwait(false);
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                Task timer = Task.Delay(wait, stop.Token);
+                Task signal = AwaitSignalAsync(stop.Token);
+                await Task.WhenAny(timer, signal).ConfigureAwait(false);
+                stop.Cancel();
+                await SwallowCancellationAsync(timer).ConfigureAwait(false);
+                await SwallowCancellationAsync(signal).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
             }
         }
         finally
         {
-            Interlocked.Exchange(ref _runActive, 0);
+            Interlocked.Exchange(ref _driverActive, 0);
         }
     }
 
-    private async Task WaitForWakeAsync(CancellationToken cancellationToken)
+    private async Task AwaitSignalAsync(CancellationToken cancellationToken)
     {
-        await _wake.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
-        while (_wake.Reader.TryRead(out _)) { }
+        await _signal.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false);
+        while (_signal.Reader.TryRead(out _)) { }
     }
 
-    private static async Task IgnoreCancellationAsync(Task task)
+    private static async Task SwallowCancellationAsync(Task task)
     {
         try { await task.ConfigureAwait(false); }
         catch (OperationCanceledException) { }
     }
 
-    private static TimeSpan DefaultClock() =>
-        System.Diagnostics.Stopwatch.GetElapsedTime(ClockStart);
+    private static TimeSpan MonotonicNow() => System.Diagnostics.Stopwatch.GetElapsedTime(ClockOrigin);
 
-    private bool Watched() => _s.Watched is { } watched && watched();
+    private bool Watching() => _settings.Watched is { } watched && watched();
 
-    private TimeSpan? ComputeNextDue()
+    private TimeSpan? EarliestDue()
     {
-        if (_waiting) return _deadline;
-        TimeSpan? due = _againAt;
-        if (_lookQueued && (due is null || _readyAt < due.Value)) due = _readyAt;
-        return due;
+        if (_ask is { } ask) return ask.Deadline;
+        TimeSpan? earliest = _scheduledAt;
+        if (_runRequested && (earliest is null || _lookNotBefore < earliest.Value)) earliest = _lookNotBefore;
+        return earliest;
     }
 
-    private static TimeSpan AddClamped(TimeSpan a, TimeSpan b)
+    private static TimeSpan AddSat(TimeSpan left, TimeSpan right)
     {
-        if (b > TimeSpan.Zero && a > TimeSpan.MaxValue - b) return TimeSpan.MaxValue;
-        if (b < TimeSpan.Zero && a < TimeSpan.MinValue - b) return TimeSpan.MinValue;
-        return a + b;
+        if (right > TimeSpan.Zero && left > TimeSpan.MaxValue - right) return TimeSpan.MaxValue;
+        if (right < TimeSpan.Zero && left < TimeSpan.MinValue - right) return TimeSpan.MinValue;
+        return left + right;
     }
 
     private TimeSpan NextInterval()
     {
-        double spread = 1 - IntervalSpread + 2 * IntervalSpread * _rng.NextDouble();
-        double ticks = _s.Interval.Ticks * spread;
+        double spread = 1.0 - IntervalJitter + 2.0 * IntervalJitter * _random.NextDouble();
+        double ticks = _settings.Interval.Ticks * spread;
         if (ticks < 1) ticks = 1;
         if (ticks > TimeSpan.MaxValue.Ticks) ticks = TimeSpan.MaxValue.Ticks;
         return TimeSpan.FromTicks((long)ticks);
     }
 
-    // ---- scheduling ----
+    // ---- pass lifecycle ----
 
-    private void StartRun(TimeSpan now)
+    private void StartPass(TimeSpan now)
     {
-        _running = true;
-        _lookQueued = false;
-        _againAt = null;
+        _runInProgress = true;
+        _runRequested = false;
+        _scheduledAt = null;
         _phase = PathMtuPhase.Coarse;
-        _canary = 0;
-        _coarseSizes = Coarse();
-        _passed = new bool[_coarseSizes.Length];
-        _anyPass = false;
-        _coarseAttempts = 0;
-        _confirmIndex = 0;
-        _hiIdx = -1;
-        _winLo = 0;
-        _winHi = 0;
-        SendCoarseRound(now);
+        _goodSizes.Clear();
+        _sweep = BuildSweep();
+        _sweepHits = new bool[_sweep.Length];
+        _sweepTries = 0;
+        _confirmAt = 0;
+        _hasUpperBracket = false;
+        _windowLow = 0;
+        _windowHigh = 0;
+        _trialDone = null;
+        _trialRounds = 0;
+        SendSweep(now);
     }
 
-    private void CompleteRun(PathMtuWindow window, int maxWire, TimeSpan now)
+    private int[] BuildSweep()
     {
-        _found = window.IsActive || maxWire < _s.MaxWire;
-        _window = window;
-        _maxWire = maxWire;
-        _completedRuns++;
-        _running = false;
-        _waiting = false;
-        _question = Question.None;
-        _counts = null;
-        _requested = null;
-        _phase = PathMtuPhase.Idle;
-        _lookQueued = false;
-        _retry = RetryAfter;
-        if (_found) _rest = RetryAfter;
-        _readyAt = AddClamped(now, _rest);
-        if (!_found)
-            _rest = _rest < _s.Interval - _rest ? _rest + _rest : _s.Interval;
-        _againAt = _found || !Watched() ? AddClamped(now, NextInterval()) : null;
-        (_outResults ??= new List<PathMtuCalibrationResult>()).Add(new PathMtuCalibrationResult(window, maxWire, _found));
-    }
-
-    private void FailRun(TimeSpan now)
-    {
-        _running = false;
-        _waiting = false;
-        _question = Question.None;
-        _counts = null;
-        _requested = null;
-        _phase = PathMtuPhase.Idle;
-        _lookQueued = false;
-        TimeSpan interval = NextInterval();
-        TimeSpan delay = _retry < interval ? _retry : interval;
-        _againAt = AddClamped(now, delay);
-        long cap = Math.Max(_s.Interval.Ticks, RetryAfter.Ticks);
-        if (cap > long.MaxValue / 4) cap = long.MaxValue / 4;
-        cap *= 2;
-        _retry = _retry.Ticks >= cap / 2 ? TimeSpan.FromTicks(cap) : TimeSpan.FromTicks(_retry.Ticks * 2);
-    }
-
-    // ---- one run ----
-
-    private int[] Coarse()
-    {
-        int[] baseSizes = new int[_s.Sizes!.Count];
-        for (int i = 0; i < baseSizes.Length; i++) baseSizes[i] = _s.Sizes[i];
-        var outSizes = new int[baseSizes.Length];
-        for (int i = 0; i < baseSizes.Length; i++)
+        int count = _settings.Sizes!.Count;
+        var sizes = new int[count];
+        for (int i = 0; i < count; i++)
         {
-            int size = baseSizes[i];
-            int gap = CoarseJitter * 4;
-            if (i > 0) gap = Math.Min(gap, size - baseSizes[i - 1]);
-            if (i + 1 < baseSizes.Length) gap = Math.Min(gap, baseSizes[i + 1] - size);
-            int jitter = gap / 4;
-            if (jitter > 0) size += _rng.Next(2 * jitter + 1) - jitter;
-            outSizes[i] = Math.Clamp(size, _s.MinWire, _s.MaxWire);
+            int wobble = _random.Next(-SweepWobble, SweepWobble + 1);
+            sizes[i] = Math.Clamp(_settings.Sizes[i] + wobble, _settings.MinWire, _settings.MaxWire);
         }
-        Array.Sort(outSizes);
-        int unique = 0;
-        for (int i = 0; i < outSizes.Length; i++)
-            if (unique == 0 || outSizes[unique - 1] != outSizes[i]) outSizes[unique++] = outSizes[i];
-        return unique == outSizes.Length ? outSizes : outSizes[..unique];
+        Array.Sort(sizes);
+        int kept = 0;
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            if (kept == 0 || sizes[kept - 1] != sizes[i]) sizes[kept++] = sizes[i];
+        }
+        return kept == sizes.Length ? sizes : sizes[..kept];
     }
 
-    private void SendCoarseRound(TimeSpan now)
+    private void SendSweep(TimeSpan now)
     {
-        var specs = new PathMtuProbeSpec[_coarseSizes.Length];
+        var specs = new PathMtuProbeSpec[_sweep.Length];
         for (int i = 0; i < specs.Length; i++)
-            specs[i] = new PathMtuProbeSpec((ushort)_coarseSizes[i], (byte)_s.Repeat);
-        StartRequest(specs, Question.CoarseRound, now);
+            specs[i] = new PathMtuProbeSpec((ushort)_sweep[i], (byte)_settings.Repeat);
+        OpenAsk(specs, sweep: true, now);
     }
 
-    private void StartRequest(PathMtuProbeSpec[] specs, Question question, TimeSpan now)
+    private void OpenAsk(PathMtuProbeSpec[] specs, bool sweep, TimeSpan now)
     {
         for (int i = specs.Length - 1; i > 0; i--)
         {
-            int j = _rng.Next(i + 1);
+            int j = _random.Next(i + 1);
             (specs[i], specs[j]) = (specs[j], specs[i]);
         }
-        unchecked
-        {
-            _gen++;
-            if (_gen == 0) _gen = 1; // generation 0 is reserved for a Look notice
-        }
-        _counts = new Dictionary<int, int>(specs.Length);
-        _requested = new Dictionary<int, int>(specs.Length);
+        _nextGeneration = unchecked(_nextGeneration + 1);
+        if (_nextGeneration == 0) _nextGeneration = 1; // generation 0 marks Look notices
+
+        var requested = new Dictionary<int, int>(specs.Length);
         foreach (PathMtuProbeSpec spec in specs)
-            _requested[spec.Size] = _requested.GetValueOrDefault(spec.Size) + spec.Count;
-        _waiting = true;
-        _question = question;
-        _deadline = AddClamped(now, _s.RoundTimeout);
-        (_outSends ??= new List<(uint, PathMtuProbeSpec[])>()).Add((_gen, specs));
+            requested[spec.Size] = requested.GetValueOrDefault(spec.Size) + spec.Count;
+        _ask = new Ask(_nextGeneration, sweep, AddSat(now, _settings.RoundTimeout), requested);
+        (_sends ??= new List<(uint, PathMtuProbeSpec[])>()).Add((_nextGeneration, specs));
     }
 
-    private void CompleteRequest(TimeSpan now)
+    private void FinishAsk(Ask ask, TimeSpan now)
     {
-        Dictionary<int, int> counts = _counts ?? new Dictionary<int, int>();
-        Question question = _question;
-        _waiting = false;
-        _question = Question.None;
-        _counts = null;
-        _requested = null;
-        switch (question)
-        {
-            case Question.CoarseRound: ProcessCoarse(counts, now); break;
-            case Question.DroppedAsk: ProcessDroppedAsk(counts, now); break;
-        }
+        _ask = null;
+        if (ask.Sweep) HandleSweep(ask, now);
+        else HandleTrial(ask, now);
     }
 
-    private void ProcessCoarse(Dictionary<int, int> counts, TimeSpan now)
+    // ---- sweep and confirmation ----
+
+    private void HandleSweep(Ask ask, TimeSpan now)
     {
-        for (int i = 0; i < _coarseSizes.Length; i++)
+        bool anyHit = false;
+        for (int i = 0; i < _sweep.Length; i++)
         {
-            if (counts.GetValueOrDefault(_coarseSizes[i]) > 0)
-            {
-                _passed[i] = true;
-                _anyPass = true;
-            }
+            if (ask.Received.GetValueOrDefault(_sweep[i]) <= 0) continue;
+            _sweepHits[i] = true;
+            _goodSizes.Add(_sweep[i]);
+            anyHit = true;
         }
-        if (!_anyPass)
+        if (!anyHit)
         {
-            _coarseAttempts++;
-            if (_coarseAttempts < AskAttempts) SendCoarseRound(now);
-            else FailRun(now);
+            _sweepTries++;
+            if (_sweepTries < SweepRetries) { SendSweep(now); return; }
+            AbortPass(now);
             return;
         }
-        _canary = 0;
-        for (int i = 0; i < _coarseSizes.Length; i++)
-        {
-            if (_passed[i]) { _canary = _coarseSizes[i]; break; }
-        }
-        _confirmIndex = 0;
+        _confirmAt = 0;
         _phase = PathMtuPhase.Confirm;
-        AdvanceConfirm(now);
+        AdvanceConfirmations(now);
     }
 
-    private void AdvanceConfirm(TimeSpan now)
+    private void AdvanceConfirmations(TimeSpan now)
     {
-        while (_confirmIndex < _coarseSizes.Length && _passed[_confirmIndex]) _confirmIndex++;
-        if (_confirmIndex >= _coarseSizes.Length)
-        {
-            BeginDetect(now);
-            return;
-        }
-        BeginDropped(_coarseSizes[_confirmIndex], DropPurpose.ConfirmCoarse, now);
+        while (_confirmAt < _sweep.Length && _sweepHits[_confirmAt]) _confirmAt++;
+        if (_confirmAt >= _sweep.Length) { StartEdgeSearch(now); return; }
+        BeginTrial(_sweep[_confirmAt], OnConfirmation, now);
     }
 
-    private void BeginDetect(TimeSpan now)
+    private void OnConfirmation(bool dropped, int size, TimeSpan now)
     {
-        int n = _coarseSizes.Length;
-        int loIdx = -1;
-        for (int i = 0; i + 1 < n; i++)
+        _sweepHits[_confirmAt] = !dropped;
+        if (!dropped) _goodSizes.Add(size);
+        _confirmAt++;
+        AdvanceConfirmations(now);
+    }
+
+    // ---- window edges ----
+
+    private void StartEdgeSearch(TimeSpan now)
+    {
+        int firstDrop = -1;
+        for (int i = 0; i + 1 < _sweep.Length; i++)
         {
-            if (_passed[i] && !_passed[i + 1]) { loIdx = i; break; }
+            if (_sweepHits[i] && !_sweepHits[i + 1]) { firstDrop = i; break; }
         }
-        if (loIdx < 0)
+        if (firstDrop < 0)
         {
-            _winLo = 0;
-            _winHi = 0;
-            AfterWindow(now);
+            _windowLow = 0;
+            _windowHigh = 0;
+            BeginMtuStage(now);
             return;
         }
-        int hiIdx = -1;
-        for (int j = loIdx + 1; j + 1 < n; j++)
+
+        _lowPass = Math.Max(_sweep[firstDrop], _settings.MinWire);
+        _lowMiss = _sweep[firstDrop + 1];
+        _hasUpperBracket = false;
+        for (int j = firstDrop + 1; j + 1 < _sweep.Length; j++)
         {
-            if (!_passed[j] && _passed[j + 1]) { hiIdx = j; break; }
+            if (!_sweepHits[j] && _sweepHits[j + 1])
+            {
+                _highMiss = _sweep[j];
+                _highPass = _sweep[j + 1];
+                _hasUpperBracket = true;
+                break;
+            }
         }
-        _hiIdx = hiIdx;
-        _loPass = Math.Max(_coarseSizes[loIdx], _s.MinWire);
-        _hiDrop = _coarseSizes[loIdx + 1];
+
         _phase = PathMtuPhase.LowerEdge;
-        if (_hiDrop - _loPass > 1)
-            BeginDropped(_loPass + (_hiDrop - _loPass) / 2, DropPurpose.LowerEdge, now);
+        if (_lowMiss - _lowPass > 1)
+            BeginTrial(_lowPass + (_lowMiss - _lowPass) / 2, OnLowerEdge, now);
         else
         {
-            _winLo = _hiDrop;
-            BeginUpper(now);
+            _windowLow = _lowMiss;
+            BeginUpperStage(now);
         }
     }
 
-    private void BeginUpper(TimeSpan now)
+    private void OnLowerEdge(bool dropped, int size, TimeSpan now)
     {
-        if (_hiIdx >= 0)
-        {
-            _upLoDrop = _coarseSizes[_hiIdx];
-            _upHiPass = _coarseSizes[_hiIdx + 1];
-            _phase = PathMtuPhase.UpperEdge;
-            if (_upHiPass - _upLoDrop > 1)
-                BeginDropped(_upLoDrop + (_upHiPass - _upLoDrop) / 2, DropPurpose.UpperEdge, now);
-            else
-            {
-                _winHi = _upLoDrop;
-                AfterWindow(now);
-            }
-        }
+        if (dropped) _lowMiss = size; else _lowPass = size;
+        if (_lowMiss - _lowPass > 1)
+            BeginTrial(_lowPass + (_lowMiss - _lowPass) / 2, OnLowerEdge, now);
         else
         {
-            _winHi = _s.MaxWire;
-            AfterWindow(now);
+            _windowLow = _lowMiss;
+            BeginUpperStage(now);
         }
     }
 
-    private void AfterWindow(TimeSpan now)
+    private void BeginUpperStage(TimeSpan now)
     {
-        if (_winHi < _winLo) _winHi = _winLo;
-        if (_s.DiscoverMtu)
+        if (!_hasUpperBracket)
         {
-            _mtuCeiling = _s.MaxWire;
-            _phase = PathMtuPhase.MtuCeiling;
-            BeginDropped(_s.MaxWire, DropPurpose.MtuCeiling, now);
+            _windowHigh = _settings.MaxWire;
+            BeginMtuStage(now);
             return;
         }
-        CompleteRun(new PathMtuWindow(_winLo, _winHi), _s.MaxWire, now);
-    }
-
-    private void BeginDropped(int size, DropPurpose purpose, TimeSpan now)
-    {
-        _dropSize = size;
-        _dropCount = _s.Repeat;
-        _dropLost = 0;
-        _dropCanarySent = 0;
-        _dropCanaryGot = 0;
-        _dropEmpty = 0;
-        _dropRounds = 0;
-        _dropPurpose = purpose;
-        _phase = purpose switch
-        {
-            DropPurpose.ConfirmCoarse => PathMtuPhase.Confirm,
-            DropPurpose.LowerEdge => PathMtuPhase.LowerEdge,
-            DropPurpose.UpperEdge => PathMtuPhase.UpperEdge,
-            DropPurpose.MtuCeiling => PathMtuPhase.MtuCeiling,
-            DropPurpose.MtuFloor => PathMtuPhase.MtuFloor,
-            DropPurpose.MtuSearch => PathMtuPhase.MtuSearch,
-            _ => _phase,
-        };
-        SendDroppedAsk(now);
-    }
-
-    private void SendDroppedAsk(TimeSpan now)
-    {
-        _dropRounds++;
-        var specs = new PathMtuProbeSpec[(_canary != 0 && _dropSize != _canary) ? 2 : 1];
-        specs[0] = new PathMtuProbeSpec((ushort)_dropSize, (byte)_dropCount);
-        if (specs.Length == 2) specs[1] = new PathMtuProbeSpec((ushort)_canary, (byte)_dropCount);
-        StartRequest(specs, Question.DroppedAsk, now);
-    }
-
-    private void ProcessDroppedAsk(Dictionary<int, int> counts, TimeSpan now)
-    {
-        if (counts.GetValueOrDefault(_dropSize) > 0)
-        {
-            FinishDropped(false, true, now);
-            return;
-        }
-        bool canaryCame = _canary != 0 && _dropSize != _canary && counts.GetValueOrDefault(_canary) > 0;
-        if (canaryCame)
-        {
-            _dropEmpty = 0;
-            _dropLost += _dropCount;
-            _dropCanarySent += _dropCount;
-            _dropCanaryGot += Math.Min(counts.GetValueOrDefault(_canary), _dropCount);
-            double loss = (double)(_dropCanarySent - _dropCanaryGot + 1) / (_dropCanarySent + 2);
-            double needDouble = Math.Ceiling(Math.Log(DropDoubt) / Math.Log(loss));
-            int need = needDouble >= int.MaxValue ? int.MaxValue : (int)needDouble;
-            if (_dropLost >= need)
-            {
-                FinishDropped(true, true, now);
-                return;
-            }
-            _dropCount = Math.Min(Math.Max(need - _dropLost, _s.Repeat), MaxAsk);
-        }
+        _phase = PathMtuPhase.UpperEdge;
+        if (_highPass - _highMiss > 1)
+            BeginTrial(_highMiss + (_highPass - _highMiss) / 2, OnUpperEdge, now);
         else
         {
-            _dropEmpty++;
-        }
-        if (_dropEmpty >= AskAttempts || _dropRounds >= AskRounds)
-        {
-            FinishDropped(false, false, now);
-            return;
-        }
-        SendDroppedAsk(now);
-    }
-
-    private void FinishDropped(bool dropped, bool ok, TimeSpan now)
-    {
-        if (!ok)
-        {
-            FailRun(now);
-            return;
-        }
-        switch (_dropPurpose)
-        {
-            case DropPurpose.ConfirmCoarse:
-                _passed[_confirmIndex] = !dropped;
-                _confirmIndex++;
-                _phase = PathMtuPhase.Confirm;
-                AdvanceConfirm(now);
-                break;
-
-            case DropPurpose.LowerEdge:
-                if (dropped) _hiDrop = _dropSize; else _loPass = _dropSize;
-                if (_hiDrop - _loPass > 1)
-                    BeginDropped(_loPass + (_hiDrop - _loPass) / 2, DropPurpose.LowerEdge, now);
-                else
-                {
-                    _winLo = _hiDrop;
-                    BeginUpper(now);
-                }
-                break;
-
-            case DropPurpose.UpperEdge:
-                if (dropped) _upLoDrop = _dropSize; else _upHiPass = _dropSize;
-                if (_upHiPass - _upLoDrop > 1)
-                    BeginDropped(_upLoDrop + (_upHiPass - _upLoDrop) / 2, DropPurpose.UpperEdge, now);
-                else
-                {
-                    _winHi = _upLoDrop;
-                    AfterWindow(now);
-                }
-                break;
-
-            case DropPurpose.MtuCeiling:
-                if (!dropped)
-                {
-                    CompleteRun(new PathMtuWindow(_winLo, _winHi), _mtuCeiling, now);
-                    break;
-                }
-                {
-                    int floor = _s.MinWire;
-                    if (_winHi >= _winLo && _winHi > 0 && _winHi + 1 > floor) floor = _winHi + 1;
-                    if (floor >= _mtuCeiling)
-                    {
-                        CompleteRun(new PathMtuWindow(_winLo, _winHi), _mtuCeiling, now);
-                        break;
-                    }
-                    BeginDropped(floor, DropPurpose.MtuFloor, now);
-                }
-                break;
-
-            case DropPurpose.MtuFloor:
-                if (dropped)
-                {
-                    CompleteRun(new PathMtuWindow(_winLo, _winHi), _mtuCeiling, now);
-                    break;
-                }
-                _mtuLo = _dropSize;
-                _mtuHi = _mtuCeiling;
-                BeginMtuSearch(now);
-                break;
-
-            case DropPurpose.MtuSearch:
-                if (dropped) _mtuHi = _dropSize; else _mtuLo = _dropSize;
-                if (_mtuHi - _mtuLo > 1)
-                    BeginDropped(_mtuLo + (_mtuHi - _mtuLo) / 2, DropPurpose.MtuSearch, now);
-                else
-                    CompleteRun(new PathMtuWindow(_winLo, _winHi), _mtuLo, now);
-                break;
+            _windowHigh = _highMiss;
+            BeginMtuStage(now);
         }
     }
 
-    private void BeginMtuSearch(TimeSpan now)
+    private void OnUpperEdge(bool dropped, int size, TimeSpan now)
     {
-        if (_mtuHi - _mtuLo > 1)
+        if (dropped) _highMiss = size; else _highPass = size;
+        if (_highPass - _highMiss > 1)
+            BeginTrial(_highMiss + (_highPass - _highMiss) / 2, OnUpperEdge, now);
+        else
+        {
+            _windowHigh = _highMiss;
+            BeginMtuStage(now);
+        }
+    }
+
+    // ---- path MTU ----
+
+    private void BeginMtuStage(TimeSpan now)
+    {
+        if (_windowHigh < _windowLow) _windowHigh = _windowLow;
+        if (!_settings.DiscoverMtu)
+        {
+            CompletePass(_windowLow, _windowHigh, _settings.MaxWire, now);
+            return;
+        }
+        _mtuCeiling = _settings.MaxWire;
+        _phase = PathMtuPhase.MtuCeiling;
+        BeginTrial(_mtuCeiling, OnMtuCeiling, now);
+    }
+
+    private void OnMtuCeiling(bool dropped, int size, TimeSpan now)
+    {
+        if (!dropped)
+        {
+            CompletePass(_windowLow, _windowHigh, _mtuCeiling, now);
+            return;
+        }
+        int floor = _settings.MinWire;
+        if (_windowHigh >= _windowLow && _windowHigh > 0 && _windowHigh + 1 > floor) floor = _windowHigh + 1;
+        if (floor >= _mtuCeiling)
+        {
+            CompletePass(_windowLow, _windowHigh, _mtuCeiling, now);
+            return;
+        }
+        _mtuHigh = _mtuCeiling;
+        _phase = PathMtuPhase.MtuFloor;
+        BeginTrial(floor, OnMtuFloor, now);
+    }
+
+    private void OnMtuFloor(bool dropped, int size, TimeSpan now)
+    {
+        if (dropped)
+        {
+            CompletePass(_windowLow, _windowHigh, _mtuCeiling, now);
+            return;
+        }
+        _mtuLow = size;
+        SearchMtu(now);
+    }
+
+    private void SearchMtu(TimeSpan now)
+    {
+        if (_mtuHigh - _mtuLow > 1)
         {
             _phase = PathMtuPhase.MtuSearch;
-            BeginDropped(_mtuLo + (_mtuHi - _mtuLo) / 2, DropPurpose.MtuSearch, now);
+            BeginTrial(_mtuLow + (_mtuHigh - _mtuLow) / 2, OnMtuSearch, now);
         }
         else
         {
-            CompleteRun(new PathMtuWindow(_winLo, _winHi), _mtuLo, now);
+            CompletePass(_windowLow, _windowHigh, _mtuLow, now);
         }
+    }
+
+    private void OnMtuSearch(bool dropped, int size, TimeSpan now)
+    {
+        if (dropped) _mtuHigh = size; else _mtuLow = size;
+        SearchMtu(now);
+    }
+
+    // ---- paired trials ----
+
+    private void BeginTrial(int target, TrialCallback done, TimeSpan now)
+    {
+        if (_goodSizes.Contains(target))
+        {
+            done(false, target, now);
+            return;
+        }
+        int reference = 0;
+        foreach (int candidate in _goodSizes)
+        {
+            if (candidate != target && (reference == 0 || candidate < reference)) reference = candidate;
+        }
+        if (reference == 0)
+        {
+            AbortPass(now);
+            return;
+        }
+
+        _trialSize = target;
+        _trialReference = reference;
+        _trialWitnesses = 0;
+        _trialSilent = 0;
+        _trialRounds = 0;
+        _trialDone = done;
+        SendTrial(now);
+    }
+
+    private void SendTrial(TimeSpan now)
+    {
+        _trialRounds++;
+        byte burst = (byte)_settings.Repeat;
+        var specs = new[]
+        {
+            new PathMtuProbeSpec((ushort)_trialSize, burst),
+            new PathMtuProbeSpec((ushort)_trialReference, burst),
+        };
+        OpenAsk(specs, sweep: false, now);
+    }
+
+    private void HandleTrial(Ask ask, TimeSpan now)
+    {
+        if (ask.Received.GetValueOrDefault(_trialSize) > 0)
+        {
+            _goodSizes.Add(_trialSize);
+            ConcludeTrial(false, now);
+            return;
+        }
+        if (ask.Received.GetValueOrDefault(_trialReference) > 0)
+        {
+            _trialSilent = 0;
+            _trialWitnesses++;
+            if (_trialWitnesses >= ProofWitnesses)
+            {
+                ConcludeTrial(true, now);
+                return;
+            }
+        }
+        else
+        {
+            _trialSilent++;
+            if (_trialSilent >= SilentStreakLimit)
+            {
+                AbortPass(now);
+                return;
+            }
+        }
+        if (_trialRounds >= ProofRoundLimit)
+        {
+            AbortPass(now);
+            return;
+        }
+        SendTrial(now);
+    }
+
+    private void ConcludeTrial(bool dropped, TimeSpan now)
+    {
+        TrialCallback? done = _trialDone;
+        int size = _trialSize;
+        _trialDone = null;
+        done?.Invoke(dropped, size, now);
+    }
+
+    // ---- completion and scheduling ----
+
+    private void CompletePass(int windowLow, int windowHigh, int maxWire, TimeSpan now)
+    {
+        var window = new PathMtuWindow(windowLow, windowHigh);
+        bool found = window.IsActive || maxWire < _settings.MaxWire;
+        _publishedWindow = window;
+        _publishedMaxWire = maxWire;
+        _publishedFound = found;
+        _publishedRuns++;
+        _runInProgress = false;
+        _phase = PathMtuPhase.Idle;
+        _ask = null;
+        _trialDone = null;
+        _runRequested = false;
+        _failureDelay = Cooldown;
+        _lookNotBefore = AddSat(now, _quietPeriod);
+        if (_quietPeriod < _settings.Interval - _quietPeriod)
+            _quietPeriod = AddSat(_quietPeriod, _quietPeriod);
+        else
+            _quietPeriod = _settings.Interval;
+        _scheduledAt = found || !Watching() ? AddSat(now, NextInterval()) : null;
+        (_results ??= new List<PathMtuCalibrationResult>()).Add(new PathMtuCalibrationResult(window, maxWire, found));
+    }
+
+    private void AbortPass(TimeSpan now)
+    {
+        _runInProgress = false;
+        _phase = PathMtuPhase.Idle;
+        _ask = null;
+        _trialDone = null;
+        _runRequested = false;
+        TimeSpan interval = NextInterval();
+        TimeSpan wait = _failureDelay < interval ? _failureDelay : interval;
+        _scheduledAt = AddSat(now, wait);
+        _lookNotBefore = AddSat(now, wait);
+        long capTicks = Math.Max(_settings.Interval.Ticks, Cooldown.Ticks);
+        if (capTicks > long.MaxValue / 4) capTicks = long.MaxValue / 4;
+        capTicks *= 2;
+        _failureDelay = _failureDelay.Ticks >= capTicks / 2
+            ? TimeSpan.FromTicks(capTicks)
+            : TimeSpan.FromTicks(_failureDelay.Ticks * 2);
     }
 }

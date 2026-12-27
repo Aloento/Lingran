@@ -252,7 +252,7 @@ public class PathMtuTests
         Assert.Equal(1, rig.Cal.CompletedRuns);
         Assert.Single(rig.Requests);
         Assert.Equal(0u, rig.Cal.CurrentGeneration);
-        Assert.Equal(completedAt + TimeSpan.FromSeconds(15), rig.Cal.NextDue);
+        Assert.Equal(completedAt + TimeSpan.FromSeconds(12), rig.Cal.NextDue);
 
         rig.Clock.Now = rig.Cal.NextDue!.Value;
         Assert.True(rig.Drive());
@@ -297,13 +297,13 @@ public class PathMtuTests
         Assert.Equal(new PathMtuWindow(312, 532), rig.Cal.Window);
         Assert.True(rig.Cal.Found);
         Assert.Equal(PathMtuPhase.Idle, rig.Cal.Phase);
-        Assert.Equal(requestsBefore + 8, rig.Requests.Count); // eight coarse attempts
-        Assert.Equal(rig.Clock.Now + TimeSpan.FromSeconds(15), rig.Cal.NextDue);
+        Assert.Equal(requestsBefore + 6, rig.Requests.Count); // six sweep attempts
+        Assert.Equal(rig.Clock.Now + TimeSpan.FromSeconds(12), rig.Cal.NextDue);
 
         rig.Clock.Now = rig.Cal.NextDue!.Value;
         Assert.False(rig.Drive());
-        Assert.Equal(requestsBefore + 16, rig.Requests.Count);
-        Assert.Equal(rig.Clock.Now + TimeSpan.FromSeconds(30), rig.Cal.NextDue);
+        Assert.Equal(requestsBefore + 12, rig.Requests.Count);
+        Assert.Equal(rig.Clock.Now + TimeSpan.FromSeconds(24), rig.Cal.NextDue);
         Assert.Equal(1, rig.Cal.CompletedRuns);
         Assert.Equal(new PathMtuWindow(312, 532), rig.Cal.Window);
     }
@@ -380,10 +380,10 @@ public class PathMtuTests
                 MaxWire = 0,
             },
             (_, _) => { });
-        Assert.Equal(3, clamped.Settings.Repeat);
-        Assert.Equal(TimeSpan.FromMilliseconds(600), clamped.Settings.RoundTimeout);
-        Assert.Equal(TimeSpan.FromMinutes(5), clamped.Settings.Interval);
-        Assert.Equal(48, clamped.Settings.MinWire);
+        Assert.Equal(4, clamped.Settings.Repeat);
+        Assert.Equal(TimeSpan.FromMilliseconds(500), clamped.Settings.RoundTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(4), clamped.Settings.Interval);
+        Assert.Equal(56, clamped.Settings.MinWire);
         Assert.Equal(1452, clamped.Settings.MaxWire);
         Assert.Equal(new[] { 1452 }, clamped.Settings.Sizes!.ToArray());
 
@@ -535,6 +535,41 @@ public class PathMtuTests
         Assert.Equal(new PathMtuWindow(292, 512), result.Window);
         Assert.Equal(1380, result.MaxWire);
         Assert.True(result.Found);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(19)]
+    [InlineData(58)]
+    public void HeavyLoss_ConfirmationStillFindsTheWindowExactly(int seed)
+    {
+        var path = new FakePath { Loss = 0.6, Rng = new Random(seed + 200) };
+        var rig = new Rig(Seeded(seed, new PathMtuCalibrationSettings { DiscoverMtu = true }), path);
+        Assert.True(rig.Drive());
+
+        PathMtuCalibrationResult result = Assert.Single(rig.Results);
+        Assert.Equal(new PathMtuWindow(312, 532), result.Window);
+        Assert.Equal(1452, result.MaxWire);
+        Assert.True(result.Found);
+        Assert.Equal(1, rig.Cal.CompletedRuns);
+    }
+
+    [Fact]
+    public void SingleConfiguredSize_UsesTheReferenceSafelyDuringMtuDiscovery()
+    {
+        // One anchor leaves a single known-good size. Once the MTU floor lands on that
+        // size, the paired test must not try to use it as its own reference.
+        var path = new FakePath { Window = new PathMtuWindow(312, 532), Mtu = 900 };
+        var rig = new Rig(
+            Seeded(27, new PathMtuCalibrationSettings { Sizes = new[] { 56 }, DiscoverMtu = true }),
+            path);
+        Assert.True(rig.Drive());
+
+        PathMtuCalibrationResult result = Assert.Single(rig.Results);
+        Assert.False(result.Window.IsActive);
+        Assert.Equal(900, result.MaxWire);
+        Assert.True(result.Found);
+        Assert.Contains(rig.Requests, r => r.Specs.Any(s => s.Size == 900));
     }
 }
 public class PathMtuWireTests
