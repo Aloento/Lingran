@@ -70,6 +70,8 @@
       "tests/TsubasaSharp.SelfUpdate.Tests/TsubasaSharp.SelfUpdate.Tests.csproj",
       "src/TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj",
       "tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj",
+      "src/TsubasaSharp.Mesh/TsubasaSharp.Mesh.csproj",
+      "tests/TsubasaSharp.Mesh.Tests/TsubasaSharp.Mesh.Tests.csproj",
       "tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj",
       "tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj"
     ]

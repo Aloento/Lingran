@@ -68,6 +68,8 @@
   <Project Path="tests/TsubasaSharp.SelfUpdate.Tests/TsubasaSharp.SelfUpdate.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Telemetry/TsubasaSharp.Telemetry.csproj" />
   <Project Path="tests/TsubasaSharp.Telemetry.Tests/TsubasaSharp.Telemetry.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.Mesh/TsubasaSharp.Mesh.csproj" />
+  <Project Path="tests/TsubasaSharp.Mesh.Tests/TsubasaSharp.Mesh.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Android.Rules.Tests/TsubasaSharp.Android.Rules.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.App.iOS.Tests/TsubasaSharp.App.iOS.Tests.csproj" />
 </Solution>
