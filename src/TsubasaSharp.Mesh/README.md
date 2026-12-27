@@ -79,11 +79,26 @@ layouts below are ours, carry a leading version byte `1`, and are isolated behin
 4. **Equal `(number, check)` with different message bytes** is undefined upstream. v1 breaks the tie deterministically by SHA-256 of the whole message, then by message bytes, in both the reducer and the map.
 5. **Map holds one message per key.** The invitation-special answer rule can send our earlier invitation-signed entry when a peer's list has a later one, but `MeshMap.AddCertificate` itself still keeps only the highest `(number, check)`; obtaining the lowest-serial join certificate for the reducer is only possible when the raw certificate set (not a collapsed map) is supplied. The reducer's invitation selection is implemented over the full certificate set.
 6. **Kept certificates for inactive invitations.** The reducer keeps the holding (bit-14) certificate of expired, consumed and revoked invitations, and the holding certificate of a removed (Gone) member, so peers can observe the removal/expiry instead of resurrecting the old state; join certificates of inactive invitations are dropped. Only members and active invitations can produce new membership.
-7. **Map answers do not verify signatures.** `MeshMap` is a storage/sync helper; signatures and membership are checked by the reducer. `MeshShareLine.ParseLine` does verify the grant signature and binds the secret to the guest ID.
+7. **Map answers do not verify signatures.** `MeshMap` is a storage/sync helper; signatures and membership are checked by the reducer. `MeshShareLine.ParseLine` does verify the grant signature and binds the secret to the guest ID. `MeshExchangeState` only decides what to send; the caller still validates every received message (signature and semantic rules) before adding it to the local map and feeding it to `MeshReducer`.
 8. **Revocation scope for shares.** `ApplyRevocation` accepts a signature-valid revocation by any node for the ledger's owner, but entries are keyed by both grant ID and grantor node ID, so only the grant's own grantor can revoke that grant. A grant may name relays not verified by the ledger; establishing those relays is dataplane work.
 9. **Shared secrets in managed memory.** `Dispose()` zeroes the seed buffers held by key objects and the file store zeroes raw `byte[]` buffers. Strings (base64url tokens, file paths, log messages) and GC copies cannot be zeroed in .NET; use `MeshOwnerToken`/`MeshInvitation`/`MeshShareLine` only where that is acceptable, and never log their raw values (use `MeshLogRedaction`).
 10. **Unix permission paths are not exercised on a Windows test host.** This branch was built and tested on Windows (`net11.0`); the Unix 0700/0600 branches compile but should be run on Linux/macOS CI before relying on them there.
-11. **Not implemented in this pass:** hole punching/NAT traversal, DHT, session transport and dataplane, peer digest exchange loop/sync sessions, control API, UI, CLI, automatic closure of open data-plane connections on revocation, chunking of held lists beyond 255 entries, invitation expiry timers/clock handling (callers pass `nowSeconds`).
+11. **Not implemented in this pass:** hole punching/NAT traversal, DHT, session transport and dataplane, live network wiring of the MAP/VIA frames and held/seen fields, control API/UI, automatic closure of open data-plane connections on revocation, chunking of held lists beyond 255 entries, invitation expiry timers/clock handling (callers pass `nowSeconds`).
+
+## Deployment wire primitives and exchange state (PROTOCOL.md section 5 / 10)
+
+These codecs live in `TsubasaSharp.Mesh` and are not yet wired into `TsubasaSharp.Protocol`'s
+`TunnelFrameCodec`. The existing protocol frame parser has no typed MAP/VIA/held/seen fields;
+integrating them into live tunnels remains transport work.
+
+* **MAP (frame type `0x11`)** — `MeshMapFrameCodec`: frame bytes are `0x11` followed by zero or more `(length u16 | message[length])` items. `length == 0` terminates the message list; trailing bytes must be zero (the end of a frame may be zero padding). Messages are non-empty signed certificate/record bytes. Maximum frame is 65535 bytes, each message at most 65532 bytes, and an empty MAP frame (`11 00 00`) is valid.
+* **VIA (frame type `0x12`)** — `MeshViaFrameCodec`: `0x12 | length u16 | node[8] | how u8 | datagram[length]`. `length` counts only the datagram bytes (1..65523). `how` bit 0 marks the datagram for the end that made the session; bit 1 marks it as forwarded (a forwarded datagram must not be forwarded again; `MeshViaFrame.ForwardedBy` sets bit 1 while keeping bit 0 and rejects a frame that is already forwarded). Bits above `0x03` are rejected. A non-zero node ID is required.
+* **Field TLV** — `MeshFieldCodec`: `tag u8 | length u8 | value[length]`, max value 255 bytes; fields are encoded as a sequence, with the enclosing frame's field trailer (u16 total length after zero padding) applied by the existing §5 plaintext layer, not by this codec.
+* **Field `0x02` seen** — `MeshSeenDeclaration`: value is `count u8 | count * (tag u8 | version u16)`; tags are unique, at most 84 entries (1 + 3*84 = 253 bytes; 85 would exceed the 255-byte TLV value limit).
+* **Field `0x18` held** — `MeshHeldDeclaration`: 14-byte value `version u16 | digest[8] | half u32` (the big-endian 32-bit value whose top 8 bytes are the digest).
+* **Field `0x19` seen from** — `MeshSeenFromDeclaration`: `version u16 | addressLength u8 + 4-or-16-byte address | port u16` (9 or 21-byte value).
+* **Declaration versions** — `MeshDeclarationVersions.IsNewer(candidate, known)` compares the signed 16-bit serial difference (`(short)(candidate - known) > 0`); `Next` wraps modulo 65536. Versions exactly half the space apart compare as not newer.
+* **Exchange state** — `MeshExchangeState` implements the §10 digest-driven protocol as a transport-free helper. On a peer `held` declaration: equal digest records a baseline snapshot and returns `DigestsAgree`; without an earlier equal baseline it returns a kind-3 `MeshList` (`List`); with a baseline it returns only locally changed entries (`Changes`, certificates ordered by `OrderSignerFirst`, then records). On a peer list answer it asks `MeshMap.AnswerList` and returns missing/newer entries, or nothing. Applying received messages, validation and the retry loop stay with the caller (see `MeshExchangeTests` for the full list → answer → digest-agreement flow).
 
 ## Tests and build
 
@@ -92,7 +107,7 @@ dotnet build TsubasaSharp.Core.slnf -c Release
 dotnet test tests/TsubasaSharp.Mesh.Tests/TsubasaSharp.Mesh.Tests.csproj -c Release
 ```
 
-44 tests exist (all passing in Release on Windows, net11.0):
+59 tests exist (all passing in Release on Windows, net11.0):
 
 | File | Coverage |
 | --- | --- |
@@ -102,6 +117,8 @@ dotnet test tests/TsubasaSharp.Mesh.Tests/TsubasaSharp.Mesh.Tests.csproj -c Rele
 | `InvitationTests.cs` | Join rights/rank/expiry/revocation/consumption; lowest join selection and cross-invitation competition; forged/equal-rank/rights-ignored join certificates; helper API (`CreateInvitationCertificate`, `CreateOwnerInvitationCertificate`, `CreateJoinCertificate`). |
 | `ShareLedgerTests.cs` | Share target validation and lifetimes; grant round-trips and tamper; add/describe isolation per guest; pending/active/expired/consumed states; one-use redemption and failure precedence; revocation before/after grant and after consumption; share line secret/guest binding, signature check and redaction. |
 | `MapTests.cs` | Highest-version-per-key map; raw messages; merge/clone independence; 255-entry limit; reducer-result round-trip; `AnswerList` missing/higher/equal cases and the invitation-special later answer; `OrderSignerFirst` (chains, cycles, self-sign); version comparison. |
+| `MeshWireTests.cs` | Hand-built known-answer bytes for MAP, VIA, held/seen/seen-from field TLVs, multi-field TLV ordering, limits (empty MAP, zero terminator/padding, max frame, max VIA datagram, max 84 seen acks, 255-byte TLV cap), forwarding rules, signed-16 version wrap comparator, and deterministic mutated-input rejection/round-trip fuzz. |
+| `MeshExchangeTests.cs` | Digest agreement baseline, diverged list request/answer flow, post-agreement delta returning only changes with signer-before-signed order, no-op when nothing changed, baseline reset, unsorted/null list guards. |
 | `FileStoreTests.cs` | Owner/node/map save-load round-trips; owner-only permissions (Unix mode or Windows protected DACL); atomic replacement with no temp files; bounded/malformed/trailing container rejection; duplicate-entry collapse. |
 | `RedactionTests.cs` | Token redaction; `Describe` outputs never contain invitation secrets, signatures or full token payloads. |
 | `FuzzTests.cs` | Deterministic random/mutated/truncated inputs for all wire decoders, map container and revocation; no unexpected exception types; decoded forms round-trip; random reducer inputs skipped/handled deterministically; mutated invitation/share lines only parse validly with signature checks. |
