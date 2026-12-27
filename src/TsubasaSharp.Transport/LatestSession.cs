@@ -406,6 +406,12 @@ internal sealed class LatestSession : IDisposable
     public List<byte[]> SendRawIp(byte[] rawIp, DateTime now)
     {
         ArgumentNullException.ThrowIfNull(rawIp);
+        return SendRawIp(rawIp.AsSpan(), now);
+    }
+
+    /// <summary>Sends one opaque raw IPv4/IPv6 datagram directly from a caller-owned span without an intermediate copy.</summary>
+    public List<byte[]> SendRawIp(ReadOnlySpan<byte> rawIp, DateTime now)
+    {
         var sink = new List<byte[]>();
         _sink = sink;
         _sinkActive = true;
@@ -505,7 +511,7 @@ internal sealed class LatestSession : IDisposable
         if (!IsActivePath(path)) throw new InvalidOperationException("latest session path " + path + " is not active");
     }
 
-    private void SendAppCore(byte[] data, DateTime now, int path)
+    private void SendAppCore(ReadOnlySpan<byte> data, DateTime now, int path)
     {
         int pending = PendingFieldsSize();
         int outer = _layer.CurrentOverhead;
@@ -542,7 +548,7 @@ internal sealed class LatestSession : IDisposable
         while (offset < total)
         {
             int length = Math.Min(fragBudget, total - offset);
-            byte[] inner = FrameCodec.BuildFrag(messageId, seq, offset, total, data.AsSpan(offset, length));
+            byte[] inner = FrameCodec.BuildFrag(messageId, seq, offset, total, data.Slice(offset, length));
             Counters.Inc(ref _counters.FragFramesSent);
             if (fec) SendDataBearing(inner, now, path);
             else SendPhase1Frame(inner, now, path);

@@ -466,7 +466,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null) throw new InvalidOperationException("client is not started");
             if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
-            List<byte[]> wires = _session.SendRawIp(rawIp.ToArray(), DateTime.UtcNow);
+            List<byte[]> wires = _session.SendRawIp(rawIp.Span, DateTime.UtcNow);
             _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)rawIp.Length);
             CheckSessionFaultLocked(_session);
             DispatchWiresLocked(wires);

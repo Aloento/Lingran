@@ -653,7 +653,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
-            List<byte[]> wires = entry.Session.SendRawIp(rawIp.ToArray(), DateTime.UtcNow);
+            List<byte[]> wires = entry.Session.SendRawIp(rawIp.Span, DateTime.UtcNow);
             SendToLocked(wires, entry);
         }
         return Task.CompletedTask;
