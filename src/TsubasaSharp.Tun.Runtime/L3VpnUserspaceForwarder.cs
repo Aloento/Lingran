@@ -345,8 +345,15 @@ public sealed class L3VpnUserspaceForwarder : IL3VpnPacketForwarder, IAsyncDispo
 
     private bool IsBlockedDestination(IPAddress destination)
     {
-        foreach (L3VpnCidr cidr in _clientNetworks)
-            if (cidr.Contains(destination)) return true;
+        // Gateway-local addresses deliberately live inside the declared client overlay (for example
+        // 10.111.222.2 is both the DNS sink and inside the default clientNetworks prefix). They are
+        // owned by the gateway, not by a client, so the overlay block must not shadow the local
+        // DNS/ICMP handling below. AlwaysBlocked safety rules still apply to them afterwards.
+        if (!_localAddresses.Contains(destination))
+        {
+            foreach (L3VpnCidr cidr in _clientNetworks)
+                if (cidr.Contains(destination)) return true;
+        }
         // Broad allowlists such as 0.0.0.0/0 or ::/0 (the gateway defaults) must never expose
         // server-local, link-local or overlay destinations. An explicitly narrow allowlist entry
         // for the destination network is treated as administrator intent and is honoured.
