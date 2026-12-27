@@ -40,4 +40,6 @@
   <Project Path="tests/TsubasaSharp.V1.RuleSets.Tests/TsubasaSharp.V1.RuleSets.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.RuleSets.Tool.Tests/TsubasaSharp.V1.RuleSets.Tool.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Acme.Hosting/TsubasaSharp.Acme.Hosting.csproj" />
+  <Project Path="src/TsubasaSharp.V1.Identity/TsubasaSharp.V1.Identity.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.Identity.Tests/TsubasaSharp.V1.Identity.Tests.csproj" />
 </Solution>
