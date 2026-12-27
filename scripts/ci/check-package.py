@@ -201,7 +201,7 @@ REQUIRED_LITERALS = {
         "journalctl",
         "systemctl status",
         "systemctl enable tsubasa-sharp.service",
-        "setup server --port 443",
+        "setup server --host <public-host-or-ip> --port 443 --name my-server",
         "sudo tsubasa-sharp rollout bootstrap --version <VERSION> --release-dir /usr/local/lib/tsubasa-sharp/releases/<VERSION>",
         "rollout bootstrap",
         "--release-dir",
