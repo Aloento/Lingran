@@ -308,6 +308,16 @@ public sealed partial class FabricSession
             ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "Unit length disagrees with a previously declared repair length.");
         }
 
+        if ((ulong)flow._rxBufferedBytes + (ulong)data.Length > flow._localRx.WindowBytes)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Retained receive units exceed rx_window_bytes.");
+        }
+
+        if (_sessionRxBufferedBytes + data.Length > _options.SessionReceiveBufferBytes)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
+        }
+
         flow._rxKnownLens[seq] = data.Length;
         ValidateByteWindow(flow, seq);
         ValidateDataUnitForFlow(flow, data);
@@ -327,6 +337,7 @@ public sealed partial class FabricSession
         if (fromRepair)
         {
             Count("repaired_units_recovered");
+            Count("repairs_decoded_units");
         }
     }
 
@@ -338,13 +349,6 @@ public sealed partial class FabricSession
             return;
         }
 
-        if (flow.Kind == FlowKind.UnreliableMessages)
-        {
-            Count("flow_record_type_mismatch");
-            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
-            return;
-        }
-
         if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
         {
             ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
@@ -353,6 +357,13 @@ public sealed partial class FabricSession
 
         if (flow._state != FlowPhase.Established)
         {
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
             return;
         }
 
@@ -438,13 +449,6 @@ public sealed partial class FabricSession
             return;
         }
 
-        if (flow.Kind == FlowKind.UnreliableMessages)
-        {
-            Count("flow_record_type_mismatch");
-            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
-            return;
-        }
-
         if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
         {
             ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
@@ -453,6 +457,13 @@ public sealed partial class FabricSession
 
         if (flow._state != FlowPhase.Established)
         {
+            return;
+        }
+
+        if (flow.Kind == FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
             return;
         }
 
@@ -490,6 +501,13 @@ public sealed partial class FabricSession
             return;
         }
 
+        if (!flow._isOpener)
+        {
+            // A geometry-valid, in-window opener equation proves receipt of ACCEPT even if later
+            // validation or the repair memory budget causes the equation to be discarded.
+            flow._peerReady = true;
+        }
+
         if (flow._peerFinReceived)
         {
             if (blockStart >= flow._peerFinalUnits || blockEnd > flow._peerFinalUnits)
@@ -519,7 +537,8 @@ public sealed partial class FabricSession
             }
         }
 
-        if (flow._rxRepairBytes + repair.PadLen > _options.FlowRepairBufferBytes)
+        if (flow._rxRepairBytes + repair.PadLen > _options.FlowRepairBufferBytes
+            || _sessionRxRepairBytes + repair.PadLen > _options.SessionReceiveBufferBytes)
         {
             Count("repairs_dropped_limit");
             return;
@@ -560,6 +579,12 @@ public sealed partial class FabricSession
             }
 
             ValidateByteWindow(flow, blockEnd - 1);
+            // GrowPad may retain more bytes than one equation's payload (the largest L seen so far).
+            // Charge every ingested equation that can reach the decoder to keep that growth bounded.
+            flow._rxRepairBytes += repair.PadLen;
+            _sessionRxRepairBytes += repair.PadLen;
+            flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
+            flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
         }
 
         switch (status)
@@ -567,9 +592,6 @@ public sealed partial class FabricSession
             case RepairIngestStatus.Added:
                 Count("repairs_applied");
                 Count("repair_equations_stored");
-                flow._rxRepairBytes += repair.PadLen;
-                flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
-                flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
                 break;
             case RepairIngestStatus.Duplicate:
                 Count("repairs_dropped_dependent");
@@ -615,13 +637,23 @@ public sealed partial class FabricSession
         AdvanceAck(flow);
         flow._lastActivityMs = now;
         RequestReport(flow);
-        if (flow._peerFinReceived && flow._rxAckUnit == flow._peerFinalUnits
-            && ((ulong)flow._rxReceivedCount != flow._peerFinalUnits || (ulong)flow._rxReceivedBytesSum != flow._peerFinalBytes))
+        ValidateReceivedTotals(flow);
+        CheckReliableClose(flow, now);
+    }
+
+    private static void ValidateReceivedTotals(Flow flow)
+    {
+        if (flow.Kind == FlowKind.UnreliableMessages || !flow._peerFinReceived)
+        {
+            return;
+        }
+
+        if ((ulong)flow._rxReceivedBytesSum > flow._peerFinalBytes
+            || ((ulong)flow._rxReceivedCount == flow._peerFinalUnits
+                && (ulong)flow._rxReceivedBytesSum != flow._peerFinalBytes))
         {
             ThrowFlowError(flow, Ts1ErrorCode.FinalSizeError, "All units are present but their total length disagrees with FLOW_FINISH final_bytes.");
         }
-
-        CheckReliableClose(flow, now);
     }
 
     // ---------------------------------------------------------------------
@@ -788,9 +820,24 @@ public sealed partial class FabricSession
         for (int i = 0; i < report.Ranges.Length; i++)
         {
             UnitRange range = report.Ranges[i];
-            if (range.StartUnit >= range.EndUnit || range.StartUnit <= report.AckUnit || range.EndUnit > flow._txHighestCoveredPlusOne)
+            if (range.StartUnit >= range.EndUnit || range.StartUnit <= report.AckUnit)
             {
                 ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT SACK range lies outside confirmable units.");
+            }
+
+            // A gap in receipt does not make later, actually covered units unconfirmable. Units
+            // below the contiguous high-water are covered; beyond it only the sent-unit set is.
+            for (ulong unitSeq = range.StartUnit; unitSeq < range.EndUnit; unitSeq++)
+            {
+                if (unitSeq < flow._txHighestCoveredPlusOne)
+                {
+                    continue;
+                }
+
+                if (!flow._txCovered.Contains(unitSeq))
+                {
+                    ThrowFlowError(flow, Ts1ErrorCode.ReportError, "REPORT SACK range contains a unit not covered by a sent DATA or REPAIR record.");
+                }
             }
         }
     }
@@ -801,6 +848,15 @@ public sealed partial class FabricSession
         {
             if (flow._txUnits.Remove(s, out SendUnit? freed))
             {
+                // A unit may become credited and acknowledged in the same REPORT. It is
+                // removed here before the ack sweep, but credit_unit <= ack_unit proves it
+                // is acknowledged; count it once so units_acked is cumulative.
+                if (!freed.Acked)
+                {
+                    freed.Acked = true;
+                    Count("units_acked");
+                }
+
                 flow._txCreditBaseBytes += (ulong)freed.Length;
                 flow._txBufferedBytes -= freed.Length;
                 _sessionTxBufferedBytes -= freed.Length;
@@ -985,6 +1041,12 @@ public sealed partial class FabricSession
                 if (flow._rxRepairBytes < 0)
                 {
                     flow._rxRepairBytes = 0;
+                }
+
+                _sessionRxRepairBytes -= bytes;
+                if (_sessionRxRepairBytes < 0)
+                {
+                    _sessionRxRepairBytes = 0;
                 }
             }
         }

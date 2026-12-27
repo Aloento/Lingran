@@ -167,6 +167,7 @@ public sealed partial class FabricSession
                 flow._controlQueue.Enqueue(new FlowFinishRecord(flow.FlowId, flow._finalUnits, flow._finalBytes));
                 flow._finishNextMs = Backoff(now, _options.FinishInitialRtoMs, flow._finishRetries, _options.MaxSrtoMs);
                 Count("finish_retransmits_queued");
+                Count("finish_retransmits");
             }
         }
     }
