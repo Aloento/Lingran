@@ -33,6 +33,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public SessionWireEmitter? InlineEmitter { get; set; }
         public Dictionary<byte, IPEndPoint> PathRemotes { get; } = new();
         public Dictionary<byte, CarrierLink> PathCarriers { get; } = new();
+        /// <summary>Carriers that delivered in-pieces handshake datagrams and have not (yet) been bound to a session path.</summary>
+        public HashSet<CarrierLink> HandshakeCarriers { get; } = new();
         public HashSet<byte> FakeTcpPaths { get; } = new();
         public bool LastEstablished { get; set; }
         public InnerPrefix[] LastReportedPrefixes { get; set; } = [];
@@ -70,6 +72,8 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public uint SessionId { get; set; }
         public HashSet<byte>? AnsweredWhich { get; set; }
         public int ResponsesSent { get; set; }
+        /// <summary>Every ingress link that delivered an accepted piece for this handshake, for session-owned cleanup.</summary>
+        public HashSet<CarrierLink> Carriers { get; } = new();
     }
 
     /// <summary>One accepted external carrier, serialized outbound and bound to at most one session path.</summary>
@@ -1113,6 +1117,12 @@ public sealed class UdpTransportServer : IAsyncDisposable
         if (datagram.Length < HandshakeCodec.MinDatagram) return;
         IPEndPoint replyRemote = remote ?? (carrier?.Carrier is ITransportCarrierInfo info && info.RemoteEndPoint is IPEndPoint carrierRemote
             ? carrierRemote : UnspecifiedRemote);
+        // A relay UDP ingress presents one carrier per client source endpoint. In-pieces
+        // handshakes carried by those links still share one source address across all of the
+        // client's ports, exactly as on a bare UDP socket. Only UDP carriers that expose a
+        // real remote endpoint take this path; other carrier handshakes keep their old flow.
+        IPEndPoint? pieceRemote = remote ?? RemoteOfCarrier(carrier);
+        bool pieceOverCarrier = carrier is { Kind: TransportCarrierKind.Udp } && pieceRemote != null;
         HandshakeInitMessage? hello = null;
         TransportPeer? credential = null;
         bool authFailed = false;
@@ -1178,10 +1188,16 @@ public sealed class UdpTransportServer : IAsyncDisposable
         bool supportsLatest = hello.MinVersion <= LatestCapabilities.Version && hello.MaxVersion >= LatestCapabilities.Version;
         bool offersRequired = (hello.Capabilities & LatestCapabilities.Required) == LatestCapabilities.Required;
         // §3.7 in-pieces handshake: field 5 in an init carries part of the ML-KEM encapsulation
-        // key. Plain UDP only. Without it, or with the option off, this server behaves as a
-        // responder that knows nothing of pieces: it answers the first init and §6 follows.
-        if (hello.Piece != null && remote != null && carrier == null && _options.HandshakeInPiecesEnabled)
+        // key. Without it, with the option off, or on a carrier with no addressable UDP remote,
+        // this server behaves as a responder that knows nothing of pieces: it answers the first
+        // init and §6 follows.
+        if (hello.Piece != null && _options.HandshakeInPiecesEnabled && (remote != null || pieceOverCarrier))
         {
+            if (carrier is { BoundSessionId: not null })
+            {
+                Counters.Inc(ref _serverCounters.ReplayRejected);
+                return;
+            }
             if (Math.Abs(nowSeconds - hello.TimestampSeconds) > SkewSeconds)
             {
                 Counters.Inc(ref _serverCounters.SessionsRejected);
@@ -1190,11 +1206,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (!supportsLatest || !offersRequired)
             {
                 byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
-                SendReplyLocked(new List<byte[]> { refusal }, replyRemote, null);
+                SendReplyLocked(new List<byte[]> { refusal }, pieceRemote!, carrier);
                 Counters.Inc(ref _serverCounters.SessionsRejected);
                 return;
             }
-            HandlePieceInitLocked(hello, key, remote, credential, fingerprint, now, nowSeconds, ref opened, ref ended, ref retiredLinks);
+            HandlePieceInitLocked(hello, key, pieceRemote!, carrier, credential, fingerprint, now, nowSeconds, ref opened, ref ended, ref retiredLinks);
             return;
         }
         if (_pieceHandshakes.ContainsKey(key))
@@ -1277,7 +1293,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         opened.Add(CaptureInfo(entry));
     }
 
-    private void HandlePieceInitLocked(HandshakeInitMessage hello, string key, IPEndPoint remote, TransportPeer credential,
+    private void HandlePieceInitLocked(HandshakeInitMessage hello, string key, IPEndPoint remote, CarrierLink? carrier, TransportPeer credential,
         byte[] fingerprint, DateTime now, long nowSeconds, ref List<ServerSessionInfo>? opened, ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
     {
         HandshakePiece piece = hello.Piece!;
@@ -1292,7 +1308,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (_options.MaxSessions > 0 && _sessions.Count >= _options.MaxSessions)
             {
                 byte[] refusal = HandshakeCodec.BuildRefusal(credential.PskSpan, hello.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
-                SendReplyLocked(new List<byte[]> { refusal }, remote, null);
+                SendReplyLocked(new List<byte[]> { refusal }, remote, carrier);
                 Counters.Inc(ref _serverCounters.CapacityRejected);
                 Counters.Inc(ref _serverCounters.SessionsRejected);
                 return;
@@ -1317,6 +1333,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 return;
             }
             // Nothing is answered before n independent pieces of the key have arrived.
+            if (carrier != null) state.Carriers.Add(carrier);
             _pieceHandshakes[key] = state;
             return;
         }
@@ -1333,6 +1350,12 @@ public sealed class UdpTransportServer : IAsyncDisposable
             return;
         }
         state.LastAt = now;
+        if (carrier != null)
+        {
+            if (!state.Complete) state.Carriers.Add(carrier);
+            else if (_sessions.TryGetValue(state.SessionId, out SessionEntry? session) && !carrier.Closed)
+                session.HandshakeCarriers.Add(carrier);
+        }
         if (!state.Complete)
         {
             HandshakePieceResult result = state.Key.TryAdd(piece);
@@ -1342,7 +1365,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 return;
             }
             if (result != HandshakePieceResult.Complete) return;
-            CompletePieceHandshakeLocked(state, key, now, nowSeconds, remote, ref opened, ref ended, ref retiredLinks);
+            CompletePieceHandshakeLocked(state, key, now, nowSeconds, remote, carrier, ref opened, ref ended, ref retiredLinks);
             return;
         }
         // After completion each new key piece (a new which) earns one further ciphertext piece
@@ -1359,10 +1382,10 @@ public sealed class UdpTransportServer : IAsyncDisposable
             HandshakePieces.EncodeField((byte)sources, piece.Which, ciphertextSource));
         state.AnsweredWhich.Add(piece.Which);
         state.ResponsesSent++;
-        SendReplyLocked(new List<byte[]> { response }, remote, null);
+        SendReplyLocked(new List<byte[]> { response }, remote, carrier);
     }
 
-    private void CompletePieceHandshakeLocked(PieceHandshake state, string key, DateTime now, long nowSeconds, IPEndPoint remote,
+    private void CompletePieceHandshakeLocked(PieceHandshake state, string key, DateTime now, long nowSeconds, IPEndPoint remote, CarrierLink? carrier,
         ref List<ServerSessionInfo>? opened, ref List<SessionEnded>? ended, ref List<CarrierLink>? retiredLinks)
     {
         EvictWaitingForHandshakeLocked(now, ref ended, ref retiredLinks);
@@ -1370,7 +1393,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         {
             _pieceHandshakes.Remove(key);
             byte[] refusal = HandshakeCodec.BuildRefusal(state.Credential.PskSpan, state.Ephemeral, nowSeconds, LatestCapabilities.Version, LatestCapabilities.Version, LatestCapabilities.OfferedBy(_options));
-            SendReplyLocked(new List<byte[]> { refusal }, remote, null);
+            SendReplyLocked(new List<byte[]> { refusal }, remote, carrier);
             Counters.Inc(ref _serverCounters.CapacityRejected);
             Counters.Inc(ref _serverCounters.SessionsRejected);
             return;
@@ -1411,6 +1434,11 @@ public sealed class UdpTransportServer : IAsyncDisposable
         entry.InlineEmitter = (path, wire) => SendInlineWireLocked(entry, path, wire);
         _sessions[sessionId] = entry;
         entry.PathRemotes[0] = remote;
+        // Path 0 binds on the client's first authenticated session packet as on any carrier
+        // handshake. Until then every ingress link that contributed a piece belongs to this
+        // session; unbound ones must be retired with it rather than lingering in the front.
+        foreach (CarrierLink link in state.Carriers)
+            if (!link.Closed) entry.HandshakeCarriers.Add(link);
         byte sources = (byte)state.Key.Sources;
         byte[][] ciphertextSources = HandshakePieces.Split(ciphertext, sources);
         ulong offered = LatestCapabilities.OfferedBy(_options);
@@ -1431,7 +1459,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         state.LastAt = now;
         Counters.Inc(ref _serverCounters.HandshakesCompleted);
         Counters.Inc(ref _serverCounters.SessionsAccepted);
-        SendReplyLocked(responses, remote, null);
+        SendReplyLocked(responses, remote, carrier);
         opened ??= new List<ServerSessionInfo>();
         opened.Add(CaptureInfo(entry));
     }
@@ -1533,6 +1561,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         link.BoundSessionId = entry.SessionId;
         link.BoundPath = path;
         link.PendingHandshakes?.Remove(entry.SessionId);
+        entry.HandshakeCarriers.Remove(link);
         entry.PathCarriers[path] = link;
         entry.PathRemotes.Remove(path);
         if (link.Kind == TransportCarrierKind.FakeTcp) entry.FakeTcpPaths.Add(path);
@@ -1540,6 +1569,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
         ApplyApartLocked(entry);
         return true;
     }
+
+    private static IPEndPoint? RemoteOfCarrier(CarrierLink? carrier)
+        => carrier?.Carrier is ITransportCarrierInfo info && info.RemoteEndPoint is IPEndPoint remote ? remote : null;
 
     private static void ApplyApartLocked(SessionEntry entry)
     {
@@ -1873,6 +1905,16 @@ public sealed class UdpTransportServer : IAsyncDisposable
             carriers.Add(link);
         }
         entry.PathCarriers.Clear();
+        foreach (CarrierLink link in entry.HandshakeCarriers)
+        {
+            if (link.Closed) continue;
+            link.Closed = true;
+            link.Complete();
+            _carriers.Remove(link);
+            carriers ??= new List<CarrierLink>();
+            carriers.Add(link);
+        }
+        entry.HandshakeCarriers.Clear();
         return carriers?.ToArray();
     }
 
