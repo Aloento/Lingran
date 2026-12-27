@@ -28,6 +28,11 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Protocol.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Tier-0 datapath code stays uninstrumented so the runtime does not spend CPU collecting
+         dynamic PGO profiles and recompiling datagram hot paths while a tunnel is live. -->
+    <RuntimeHostConfigurationOption Include="System.Runtime.TieredPGO" Value="false" />
+  </ItemGroup>
   <!--
     Wintun shipping for Windows builds. The official prebuilt payload is a single
     architecture-specific wintun.dll. Copy the DLL for the target RuntimeIdentifier next to the
