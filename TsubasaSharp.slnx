@@ -29,4 +29,6 @@
   <Project Path="tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj" />
   <Project Path="src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
   <Project Path="tests/TsubasaSharp.KernelGateway.Tests/TsubasaSharp.KernelGateway.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.Gateway/TsubasaSharp.V1.Gateway.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.Gateway.Tests/TsubasaSharp.V1.Gateway.Tests.csproj" />
 </Solution>
