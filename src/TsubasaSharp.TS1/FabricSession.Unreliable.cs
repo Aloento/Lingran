@@ -122,13 +122,6 @@ public sealed partial class FabricSession
             return;
         }
 
-        if (flow.Kind != FlowKind.UnreliableMessages)
-        {
-            Count("flow_record_type_mismatch");
-            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
-            return;
-        }
-
         if (flow._state is FlowPhase.OpenSent or FlowPhase.AcceptPending)
         {
             ResetFlow(flow, (ushort)Ts1ErrorCode.StreamStateError, byPeer: false, sendReset: true);
@@ -137,6 +130,13 @@ public sealed partial class FabricSession
 
         if (flow._state != FlowPhase.Established)
         {
+            return;
+        }
+
+        if (flow.Kind != FlowKind.UnreliableMessages)
+        {
+            Count("flow_record_type_mismatch");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.FrameError, byPeer: false, sendReset: true);
             return;
         }
 
