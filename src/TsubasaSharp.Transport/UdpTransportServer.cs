@@ -30,6 +30,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
         public required LatestSession Session { get; init; }
         public required TransportPeer Credential { get; init; }
         public required DateTime OpenedAt { get; init; }
+        public SessionWireEmitter? InlineEmitter { get; set; }
         public Dictionary<byte, IPEndPoint> PathRemotes { get; } = new();
         public Dictionary<byte, CarrierLink> PathCarriers { get; } = new();
         public HashSet<byte> FakeTcpPaths { get; } = new();
@@ -82,6 +83,13 @@ public sealed class UdpTransportServer : IAsyncDisposable
             if (Carrier is UdpSocketDatagramCarrier udp) { udp.TrySend(wire); return; }
             if (Carrier is ISynchronousDatagramCarrier synchronous && synchronous.TrySend(wire)) return;
             Enqueue(wire);
+        }
+        /// <summary>Sends a borrowed wire inline when the carrier consumes it synchronously, otherwise copies it for the send loop.</summary>
+        public void SendInline(ReadOnlyMemory<byte> wire)
+        {
+            if (Carrier is UdpSocketDatagramCarrier udp) { udp.TrySend(wire); return; }
+            if (Carrier is ISynchronousDatagramCarrier synchronous && synchronous.TrySend(wire)) return;
+            Enqueue(wire.ToArray());
         }
         public void Complete() => _outbound.Writer.TryComplete();
 
@@ -661,6 +669,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
                 LastEstablished = true,
                 LastReportedPrefixes = Array.Empty<InnerPrefix>(),
             };
+            entry.InlineEmitter = (path, wire) => SendInlineWireLocked(entry, path, wire);
             _sessions[entry.SessionId] = entry;
             if (!BindCarrierPathLocked(entry, link, 0))
             {
@@ -691,8 +700,9 @@ public sealed class UdpTransportServer : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_sessions.TryGetValue(sessionId, out SessionEntry? entry)) throw new KeyNotFoundException("unknown session " + sessionId);
             if (!entry.Session.IsEstablished) throw new InvalidOperationException("session is not established");
-            List<byte[]> wires = entry.Session.SendRawIp(rawIp.Span, DateTime.UtcNow);
-            SendToLocked(wires, entry);
+            DateTime now = DateTime.UtcNow;
+            List<byte[]> retained = entry.Session.SendRawIp(rawIp.Span, now, entry.InlineEmitter!);
+            if (retained.Count != 0) SendToLocked(retained, entry);
         }
         return Task.CompletedTask;
     }
@@ -1051,6 +1061,7 @@ public sealed class UdpTransportServer : IAsyncDisposable
             Credential = credential,
             OpenedAt = now,
         };
+        entry.InlineEmitter = (path, wire) => SendInlineWireLocked(entry, path, wire);
         _sessions[sessionId] = entry;
         if (remote != null) entry.PathRemotes[0] = remote;
         if (carrier != null && !BindCarrierPathLocked(entry, carrier, 0))
@@ -1419,6 +1430,21 @@ public sealed class UdpTransportServer : IAsyncDisposable
             catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
             catch (ObjectDisposedException) { }
         }
+    }
+
+    /// <summary>Sends one already-sealed wire synchronously on the plain UDP path; the buffer is only borrowed for this call.</summary>
+    private void SendInlineWireLocked(SessionEntry entry, int path, ReadOnlyMemory<byte> wire)
+    {
+        if (entry.PathCarriers.TryGetValue((byte)path, out CarrierLink? carrier))
+        {
+            carrier.SendInline(wire);
+            return;
+        }
+        if (_socket == null) return;
+        if (!entry.PathRemotes.TryGetValue((byte)path, out IPEndPoint? remote)) remote = entry.RemoteEndPoint;
+        try { _socket.SendTo(wire.Span, SocketFlags.None, remote); }
+        catch (SocketException) { /* the peer is gone; its session will idle out or be closed by fault */ }
+        catch (ObjectDisposedException) { }
     }
 
     private void SendReplyLocked(List<byte[]> wires, IPEndPoint remote, CarrierLink? carrier)

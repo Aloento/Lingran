@@ -151,15 +151,26 @@ internal sealed class PacketLayer : IDisposable
     public byte[] Seal(int phase, ReadOnlySpan<byte> plaintext, int path = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
+        var wire = new byte[headerSize + plaintext.Length + TagSize];
+        SealInto(phase, plaintext, wire, path);
+        return wire;
+    }
+
+    /// <summary>Seals plaintext into a caller-owned wire buffer and returns the wire length, incrementing the packet number only when the buffer fits.</summary>
+    public int SealInto(int phase, ReadOnlySpan<byte> plaintext, Span<byte> wire, int path = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         int index = AssertIndex(phase, path);
         Aes256GcmKey key = phase == 0 ? _send0! : _send1!;
         if (key is null) throw new InvalidOperationException("keys for phase " + phase + " are not installed");
         ulong number = _sendNumbers[index];
         if (number > NumberMask) throw new InvalidOperationException("packet number space exhausted");
+        int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
+        int wireLength = headerSize + plaintext.Length + TagSize;
+        if (wire.Length < wireLength) throw new ArgumentException("wire buffer is smaller than the sealed datagram", nameof(wire));
         _sendNumbers[index] = number + 1;
         ulong counter = ((ulong)(uint)phase << 63) | ((ulong)(uint)path << PathShift) | number;
-        int headerSize = _short ? ShortHeaderSize : FullHeaderSize;
-        var wire = new byte[headerSize + plaintext.Length + TagSize];
         BinaryPrimitives.WriteUInt32BigEndian(wire, _sessionId);
         if (_short)
         {
@@ -170,12 +181,12 @@ internal sealed class PacketLayer : IDisposable
         }
         else
         {
-            BinaryPrimitives.WriteUInt64BigEndian(wire.AsSpan(4), counter);
+            BinaryPrimitives.WriteUInt64BigEndian(wire[4..], counter);
         }
         Span<byte> nonce = stackalloc byte[12];
         WriteNonce(counter, nonce);
-        key.Seal(nonce, plaintext, wire.AsSpan(headerSize, plaintext.Length), wire.AsSpan(headerSize + plaintext.Length, TagSize), wire.AsSpan(0, headerSize));
-        return wire;
+        key.Seal(nonce, plaintext, wire.Slice(headerSize, plaintext.Length), wire.Slice(headerSize + plaintext.Length, TagSize), wire[..headerSize]);
+        return wireLength;
     }
 
     /// <summary>Authenticates a datagram and admits its counter into the replay window only after successful AEAD open.</summary>

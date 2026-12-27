@@ -58,6 +58,7 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private readonly TaskCompletionSource _established = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Dictionary<byte, ClientCarrierPath> _carrierPaths = new();
+    private SessionWireEmitter? _udpInlineEmitter;
     private readonly Dictionary<byte, TransportCarrierKind> _carrierKinds = new();
     private ClientCarrierPath? _primaryPath;
     private byte[]? _clientPrivate;
@@ -514,10 +515,15 @@ public sealed class UdpTransportClient : IAsyncDisposable
             if (_session == null) throw new InvalidOperationException("client is not started");
             if (_session.IsResting) throw new InvalidOperationException("session is resting; resume a carrier before sending");
             if (!_session.IsEstablished) throw new InvalidOperationException("session is not established");
-            List<byte[]> wires = _session.SendRawIp(rawIp.Span, DateTime.UtcNow);
+            bool inlineUdp = _carrierPaths.Count != 0;
+            foreach (ClientCarrierPath candidate in _carrierPaths.Values)
+                if (candidate.Carrier is not UdpSocketDatagramCarrier) { inlineUdp = false; break; }
+            List<byte[]> wires = inlineUdp
+                ? _session.SendRawIp(rawIp.Span, DateTime.UtcNow, _udpInlineEmitter ??= EmitInlineWire)
+                : _session.SendRawIp(rawIp.Span, DateTime.UtcNow);
             _autoDeliveredBytes = unchecked(_autoDeliveredBytes + (ulong)rawIp.Length);
             CheckSessionFaultLocked(_session);
-            DispatchWiresLocked(wires);
+            if (wires.Count != 0) DispatchWiresLocked(wires);
         }
         return Task.CompletedTask;
     }
@@ -928,6 +934,13 @@ public sealed class UdpTransportClient : IAsyncDisposable
     private void DispatchWiresLocked(List<byte[]> wires)
     {
         foreach (byte[] wire in wires) DispatchWireLocked(wire);
+    }
+
+    /// <summary>Sends one sealed wire directly on its UDP carrier; the buffer is only borrowed for the call.</summary>
+    private void EmitInlineWire(int path, ReadOnlyMemory<byte> wire)
+    {
+        if (_carrierPaths.TryGetValue((byte)path, out ClientCarrierPath? entry) && entry.Carrier is UdpSocketDatagramCarrier udp)
+            udp.TrySend(wire.Span);
     }
 
     private void DispatchWireLocked(byte[] wire)

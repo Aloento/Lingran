@@ -86,14 +86,17 @@ internal sealed class UdpSocketDatagramCarrier : ITransportDatagramCarrier, ITra
     /// channel hand-off or thread-pool wake. A socket failure retires the carrier on the thread pool
     /// and the caller keeps its lock.
     /// </summary>
-    internal bool TrySend(ReadOnlyMemory<byte> wire)
+    internal bool TrySend(ReadOnlyMemory<byte> wire) => TrySend(wire.Span);
+
+    /// <summary>Sends one wire datagram synchronously from a borrowed buffer; nothing is retained after the call.</summary>
+    internal bool TrySend(ReadOnlySpan<byte> wire)
     {
         if (Volatile.Read(ref _closed) != 0) return false;
         IPEndPoint? remote = _remote;
         if (remote == null) return false;
         try
         {
-            _socket.SendTo(wire.Span, SocketFlags.None, remote);
+            _socket.SendTo(wire, SocketFlags.None, remote);
             return true;
         }
         catch (ObjectDisposedException) { return false; }

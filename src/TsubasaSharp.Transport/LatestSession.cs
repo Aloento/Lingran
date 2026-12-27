@@ -86,6 +86,9 @@ internal static class RawIp
 /// raw IPv4/IPv6 app datagrams as DATA/FRAG frames. No legacy or private machinery exists here.
 /// Not thread-safe: the owning client/server serializes all calls.
 /// </summary>
+/// <summary>Consumes one sealed wire datagram synchronously; the memory is only valid for the duration of the call.</summary>
+internal delegate void SessionWireEmitter(int path, ReadOnlyMemory<byte> wire);
+
 internal sealed class LatestSession : IDisposable
 {
     private sealed class Declaration
@@ -143,6 +146,8 @@ internal sealed class LatestSession : IDisposable
     private List<byte[]>? _sink;
     private bool _sinkActive;
     private byte[]? _frameScratch;
+    private byte[]? _wireScratch;
+    private SessionWireEmitter? _syncEmit;
     private uint _nextSeq;
     private ushort _nextMsgId;
     private uint _fecAnchor;
@@ -534,10 +539,22 @@ internal sealed class LatestSession : IDisposable
 
     /// <summary>Sends one opaque raw IPv4/IPv6 datagram directly from a caller-owned span without an intermediate copy.</summary>
     public List<byte[]> SendRawIp(ReadOnlySpan<byte> rawIp, DateTime now)
+        => SendRawIpCore(rawIp, now, emit: null);
+
+    /// <summary>Sends one raw datagram and hands each sealed wire to <paramref name="emit"/> before returning, without retaining wire arrays.</summary>
+    internal List<byte[]> SendRawIp(ReadOnlySpan<byte> rawIp, DateTime now, SessionWireEmitter emit)
+    {
+        ArgumentNullException.ThrowIfNull(emit);
+        return SendRawIpCore(rawIp, now, emit);
+    }
+
+    private List<byte[]> SendRawIpCore(ReadOnlySpan<byte> rawIp, DateTime now, SessionWireEmitter? emit)
     {
         var sink = new List<byte[]>();
-        _sink = sink;
-        _sinkActive = true;
+        bool inline = emit is not null && _congestionQueue == null;
+        _sink = inline ? null : sink;
+        _sinkActive = !inline;
+        _syncEmit = inline ? emit : null;
         try
         {
             if (_closed) throw new InvalidOperationException("session is closed" + (_faultReason != null ? ": " + _faultReason : ""));
@@ -558,6 +575,7 @@ internal sealed class LatestSession : IDisposable
         {
             _sink = null;
             _sinkActive = false;
+            _syncEmit = null;
             SyncDeferredCounters();
         }
     }
@@ -1471,7 +1489,8 @@ internal sealed class LatestSession : IDisposable
     // Transient frames may live in the session scratch buffer: AttachFields and Seal copy them before returning.
     private void SendPhase1Frame(ReadOnlySpan<byte> frame, DateTime now, int path = -1, bool wantsReport = false)
     {
-        if (!_sinkActive) throw new InvalidOperationException("no outgoing sink is active");
+        SessionWireEmitter? syncEmit = _syncEmit;
+        if (!_sinkActive && syncEmit == null) throw new InvalidOperationException("no outgoing sink is active");
         bool autoPath = path < 0;
         if (autoPath && !_paths.AnyEnabled) throw new InvalidOperationException("latest session has no enabled path");
         int chosenPath = autoPath ? _paths.Pick(now) : path;
@@ -1488,14 +1507,34 @@ internal sealed class LatestSession : IDisposable
             firstType = withFields[0];
         }
         ulong number = _layer.NextSendNumber(1, chosenPath);
-        byte[] wire = withFields is null ? _layer.Seal(1, frame, chosenPath) : _layer.Seal(1, withFields, chosenPath);
-        _congestion?[chosenPath]?.OnSend(CongestionCounter(chosenPath, number), wire.Length, now,
+        ReadOnlySpan<byte> plaintext = withFields is null ? frame : withFields;
+        byte[]? wire = null;
+        byte[]? scratch = null;
+        int wireLength;
+        if (syncEmit != null)
+        {
+            int needed = plaintext.Length + _layer.CurrentOverhead;
+            scratch = _wireScratch;
+            if (scratch == null || scratch.Length < needed)
+            {
+                scratch = new byte[Math.Max(needed, _options.MaxWireDatagram + 64)];
+                _wireScratch = scratch;
+            }
+            wireLength = _layer.SealInto(1, plaintext, scratch, chosenPath);
+        }
+        else
+        {
+            wire = _layer.Seal(1, plaintext, chosenPath);
+            wireLength = wire.Length;
+        }
+        _congestion?[chosenPath]?.OnSend(CongestionCounter(chosenPath, number), wireLength, now,
             filler: !IsCongestionCarryingFrame((byte)(firstType & FrameTypes.TypeBits)));
-        if (_congestion == null) _pathMtuLoss?.OnSend(chosenPath, CongestionCounter(chosenPath, number), wire.Length);
+        if (_congestion == null) _pathMtuLoss?.OnSend(chosenPath, CongestionCounter(chosenPath, number), wireLength);
         Counters.Inc(ref _counters.DatagramsSent);
-        Counters.Add(ref _counters.BytesSent, wire.Length);
-        _paths.NoteSent((byte)chosenPath, number, wire.Length, now, rotate: autoPath);
-        AddWire(wire);
+        Counters.Add(ref _counters.BytesSent, wireLength);
+        _paths.NoteSent((byte)chosenPath, number, wireLength, now, rotate: autoPath);
+        if (syncEmit != null) syncEmit(chosenPath, scratch.AsMemory(0, wireLength));
+        else AddWire(wire!);
         _lastSendAt = now;
     }
 
