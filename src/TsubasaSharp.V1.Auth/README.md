@@ -28,6 +28,9 @@ reference the legacy protocol or transport projects and defines no wire protocol
   1-128 non-control characters, and lifetimes are bounded by configuration.
 - **No token logging**: the library writes no logs containing credentials, headers, digests or failure reasons;
   challenge bodies and headers never echo credentials or failure details.
+- **Store failures fail closed**: if the token store throws while authenticating, the handler logs only the
+  exception type at Error level and returns the same generic 401 as any invalid credential. Exception messages,
+  tokens, digests and failure reasons are not logged or returned. Request cancellation is rethrown.
 
 ## Host integration
 
@@ -62,6 +65,17 @@ its `AuthenticationBuilder`; that overload does not change the default scheme.
 The handler adds claims: `ClaimTypes.NameIdentifier` (device id), `ClaimTypes.Name` (label),
 `bearer_token_id`, `bearer_device_id` and `bearer_device_label`. `BearerTokenAuthenticationOptions.Realm`
 optionally adds `realm="..."` to the challenge (printable ASCII, no quotes or backslashes, at most 128 characters).
+
+Register the transport guard in front of a pipeline dedicated to authenticated routes:
+
+```csharp
+app.UseOpaqueBearerTokenTransportGuard(); // empty 403 unless HTTPS + TLS 1.3; empty 425 on Early-Data
+app.UseAuthentication();
+app.UseAuthorization();
+```
+
+The guard is an application-layer check, not a TLS or QUIC configuration switch. See the transport section
+below before relying on it. Its checks run before authentication and apply to every request that reaches it.
 
 ## Durable single-host store
 
@@ -105,14 +119,97 @@ it under a client-served static path.
 - The snapshot contains token digests and device metadata, never plaintext tokens. Protect backups accordingly.
   Permissions and ACLs do not protect against an attacker who already runs as the host user or an administrator.
 
+## Cover preprocessor front door
+
+`BearerTokenFrontDoor` adapts the standard ASP.NET Core `Bearer` scheme to host dispatch loops that do not use
+endpoint routing, including the Cover server's `CoverRequestPreprocessor` hook (`CoverServerOptions.Preprocessor`).
+It owns only the exact paths and methods registered in its immutable route table. Unregistered paths return
+`false` without changing the response, so Cover and other anonymous routes are unaffected.
+
+```csharp
+using TsubasaSharp.V1.Auth;
+using TsubasaSharp.V1.Cover;
+
+BearerTokenFrontDoor frontDoor = BearerTokenFrontDoor.Create(app.Services, routes =>
+{
+    routes.AddGet("/api/session", static context =>
+        context.Response.WriteAsync("protected"));
+});
+
+CoverServerOptions coverOptions = new() { Preprocessor = frontDoor.HandleAsync };
+```
+
+For a registered exact path, `HandleAsync` first applies the transport policy (TLS 1.3 without `Early-Data`),
+then authenticates the single bearer header and invokes the route handler. Every credential failure produces
+the same empty 401 challenge; authentication happens before the method check, so unauthenticated probes cannot
+distinguish methods. An authenticated request with an unregistered method receives an empty, no-store 405 with
+`Allow`. Paths are capped at 1024 characters, methods must be uppercase ASCII tokens, and duplicate
+path-and-method entries are rejected at construction. The front door can be used directly as a middleware
+dispatcher or assigned to `CoverServerOptions.Preprocessor`; it requires the bearer authentication scheme in DI.
+The front-door transport checks do not cover paths handled by the host's own Cover logic; apply the host's
+transport policy to any other sensitive routes.
+
+## Local administration API
+
+`BearerTokenLocalAdminApi` (middleware helper: `UseOpaqueBearerTokenLocalAdmin`) is an optional management
+surface for issuing, listing, rotating, revoking and device-revoking tokens. It uses an administrative key that
+is independent of every data-plane bearer token. Supply a canonical 43-character Base64url key representing
+256 random bits (`BearerTokenAdminKey.FromBase64Url`), generated once with a CSPRNG and held by the host at
+runtime from an OS secret store or protected environment; the library never generates, persists or returns
+the key. Never commit it, reuse a data-plane token as it, or expose it to clients. The key is kept as a digest
+and checked with `CryptographicOperations.FixedTimeEquals`; its string form is redacted.
+
+Place the middleware on a separate listener bound to loopback only, before authentication and endpoints, and
+never on the public Cover/data listener or behind a reverse proxy:
+
+```csharp
+app.UseOpaqueBearerTokenLocalAdmin(adminKey); // adminKey comes from protected host configuration
+```
+
+Only the real TCP peer address (`Connection.RemoteIpAddress`) is considered; forwarded headers are ignored.
+Non-loopback callers receive an empty 404 before key verification for every path under `/v1/admin`. Every
+missing, malformed or wrong administrative key receives an identical empty, no-store 401 with
+`WWW-Authenticate: Bearer`. A local reverse proxy could make remote callers appear loopback, so do not put
+this API behind one. Routes:
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /v1/admin/tokens` | List token metadata; never returns digests or secrets. |
+| `POST /v1/admin/tokens` | Issue from `{"label":"...","lifetimeSeconds":N}`; `lifetimeSeconds` is optional. Returns 201 with `token` (shown once) and `descriptor`. |
+| `POST /v1/admin/tokens/{tokenId}/rotate` | Rotate with an empty body, `{}` or `{"lifetimeSeconds":N}`. Returns 200 with the new `token` and `descriptor`. |
+| `DELETE /v1/admin/tokens/{tokenId}` | Revoke one token; returns `{"revoked":0}` or `{"revoked":1}`. |
+| `POST /v1/admin/devices/{deviceId}/revoke` | Revoke every unrevoked token for the device; returns `{"revoked":N}`. |
+
+Request bodies are limited to 4096 bytes (413 if larger, including unknown-length bodies) and non-empty bodies
+must be `application/json` (415 otherwise). JSON is strict: duplicate properties, unknown properties, trailing
+commas, comments, excessive depth or wrong value types are rejected with 400 `invalid_request`. Rotation of an
+unknown, expired, revoked or already-rotated token returns 404 `not_found`; losing a concurrent rotation race
+returns 409 `conflict`. Errors use the body `{"error":"code"}`. All admin responses carry `Cache-Control: no-store`;
+JSON responses also carry `X-Content-Type-Options: nosniff`. Route and method errors are returned only after
+successful key verification. An unexpected store failure returns 500 `server_error` and logs only the exception
+type, never the exception message, administrative key or token. The returned `token` in issue/rotate responses
+is the only time the secret is available; the API never logs it. There is no built-in rate limiting; the loopback
+boundary and independent key are the protection for this local administration surface.
+
 ## Transport requirements (host responsibility)
 
 This library provides authentication only, not transport security. The host MUST terminate TLS 1.3 on every
 listener that serves authenticated routes, and MUST disable or reject TLS 1.3 / QUIC 0-RTT early data for
-token-bearing requests, session establishment, and configuration or credential changes. The handler cannot
-detect or disable early data in Kestrel or an alternative HTTP/3 stack. If the selected stack cannot disable
-or reject 0-RTT, it MUST NOT carry these routes. Bearer tokens are replayable by anyone who steals them; this
-basic mode is not a proof of possession. mTLS or DPoP, if required, belong in separate standard layers.
+token-bearing requests, session establishment, and configuration or credential changes. Bearer tokens are
+replayable by anyone who steals them; this basic mode is not a proof of possession. mTLS or DPoP, if required,
+belong in separate standard layers.
+
+For Kestrel over TLS, configure the HTTPS listener to allow only TLS 1.3, for example by setting
+`HttpsConnectionAdapterOptions.SslProtocols = SslProtocols.Tls13` in the listener's `UseHttps` callback.
+`UseOpaqueBearerTokenTransportGuard()` and the front door additionally reject any request carrying the
+`Early-Data` header with an empty 425 and require the negotiated `ITlsHandshakeFeature.Protocol` to be TLS 1.3
+(otherwise an empty 403), before authentication or route work. This application-layer guard is defense in
+depth: it cannot detect or disable 0-RTT that a server stack has accepted without sending an `Early-Data`
+indication, and it does not change Kestrel or QUIC configuration. No supported public switch for disabling
+0-RTT was identified in the inspected .NET 11 Kestrel/QUIC option types. The host and QUIC stack owner must
+verify that 0-RTT is disabled for HTTP/3 and for any other transport used by these routes, using a stack that
+provides such control; if it cannot, those routes MUST NOT be served over that transport. HTTP/3 and QUIC
+behavior are not verified by this library's tests.
 
 ## Persistence contract
 
@@ -140,9 +237,12 @@ described above. `BearerTokenDigest` has a JSON converter and serializes as 64 h
 
 No TLS/ACME/certificate handling, no rate limiter, no audit log or metrics, no OAuth 2.0/OIDC/DPoP/mTLS, no
 token import/export UI, no multi-host or network-filesystem store, and no automatic backup or rotation
-scheduling are included. Server-secret storage and host-level 0-RTT configuration remain integration work.
-Bearer credentials are intentionally not encrypted at rest beyond the standard SHA-256 digest required by the
-design.
+scheduling are included. Server-secret storage, listener configuration and host-level 0-RTT configuration
+remain integration work. The local admin API is optional and has no rate limiter; it must remain loopback-only
+and independently keyed. Transport guard behavior is verified with an application-layer TLS 1.3 feature double
+and with real TLS 1.2 rejection; a native TLS 1.3 handshake could not be exercised on the Windows 10 test host
+that lacks Schannel TLS 1.3 support. Bearer credentials are intentionally not encrypted at rest beyond the
+standard SHA-256 digest required by the design.
 
 ## Tests
 
@@ -159,3 +259,9 @@ covers restart and cross-instance visibility, concurrent issue/rotate/revoke acr
 timeout, corrupt and invariant-violating snapshots failing closed, injected and real commit failures preserving
 the previous snapshot, and owner-only directory and file permissions. Store tests use isolated directories under
 the system temporary directory and remove them on cleanup.
+
+Additional v2 coverage includes fail-closed store errors with type-only logging, transport-guard rejections
+(real TLS 1.2 rejection, synthetic TLS 1.3 feature acceptance, `Early-Data` 425), the Cover
+`CoverRequestPreprocessor` contract and front-door routing/method/concurrency behavior, and the local admin
+API's independent key, loopback enforcement, uniform 401 challenges, lifecycle, strict bounded JSON, store
+failure handling, log redaction and concurrent atomic issuance/rotation/revocation.

@@ -32,7 +32,7 @@ internal sealed class AuthTestHost : IAsyncDisposable
 
     public BearerTokenService Tokens => _app.Services.GetRequiredService<BearerTokenService>();
 
-    public static async Task<AuthTestHost> CreateAsync(string? realm = null)
+    public static async Task<AuthTestHost> CreateAsync(string? realm = null, IBearerTokenStore? store = null)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -46,6 +46,11 @@ internal sealed class AuthTestHost : IAsyncDisposable
         builder.Logging.SetMinimumLevel(LogLevel.Trace);
         ManualTimeProvider time = new(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         builder.Services.AddSingleton<TimeProvider>(time);
+        if (store is not null)
+        {
+            builder.Services.AddSingleton(store);
+        }
+
         builder.Services.AddOpaqueBearerToken(options => options.Realm = realm);
         builder.Services.AddAuthorization();
 
