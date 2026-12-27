@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net.Sockets;
 
 namespace TsubasaSharp.Client.Net;
@@ -498,30 +499,38 @@ public sealed class UdpNat : IAsyncDisposable
                 return;
             }
 
-            byte[] reply;
+            byte[] reply = ArrayPool<byte>.Shared.Rent(
+                (version == IpVersion.IPv4 ? IpPacketCodec.MinIPv4HeaderLength : IpPacketCodec.MinIPv6HeaderLength)
+                + UdpCodec.HeaderLength + datagram.Payload.Length);
+            int replyLength;
             try
             {
-                reply = IpPacketWriter.BuildUdp(version, flow.DestinationAddress, flow.DestinationPort, flow.SourceAddress, flow.SourcePort, datagram.Payload.Span, _options.ReplyHopLimit);
+                replyLength = IpPacketWriter.WriteUdp(reply, version, flow.DestinationAddress, flow.DestinationPort, flow.SourceAddress, flow.SourcePort, datagram.Payload.Span, _options.ReplyHopLimit);
             }
             catch (Exception)
             {
+                ArrayPool<byte>.Shared.Return(reply);
                 Interlocked.Increment(ref _repliesDropped);
                 return;
             }
 
             try
             {
-                await _output.WritePacketAsync(reply, cancellationToken).ConfigureAwait(false);
+                ValueTask pending = _output.WritePacketAsync(reply.AsMemory(0, replyLength), cancellationToken);
+                if (!pending.IsCompletedSuccessfully) await pending.ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                ArrayPool<byte>.Shared.Return(reply);
                 throw;
             }
             catch (Exception)
             {
+                ArrayPool<byte>.Shared.Return(reply);
                 Interlocked.Increment(ref _outputErrors);
                 return;
             }
+            ArrayPool<byte>.Shared.Return(reply);
 
             lock (_gate)
             {

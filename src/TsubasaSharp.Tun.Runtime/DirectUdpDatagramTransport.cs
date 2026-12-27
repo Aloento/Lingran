@@ -207,7 +207,7 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, ISynchronou
         return true;
     }
 
-    private void DeliverReply(UpstreamDatagram datagram)
+    private void DeliverReply(Session session, byte[] buffer, int received)
     {
         Action<UpstreamDatagram>? sink;
         lock (_sinkGate)
@@ -215,12 +215,14 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, ISynchronou
             sink = _replySink;
             if (sink is null)
             {
-                if (!_received.Writer.TryWrite(datagram) && Volatile.Read(ref _disposed) == 0)
+                var queued = new UpstreamDatagram(session.LocalPort, session.Remote, buffer.AsMemory(0, received).ToArray());
+                if (!_received.Writer.TryWrite(queued) && Volatile.Read(ref _disposed) == 0)
                     Interlocked.Increment(ref _receiveDropped);
                 return;
             }
         }
-        sink(datagram);
+        // The attached sink consumes the payload during this call; the receive buffer is reused afterwards.
+        sink(new UpstreamDatagram(session.LocalPort, session.Remote, buffer.AsMemory(0, received)));
     }
 
     public async ValueTask<UpstreamDatagram?> ReceiveAsync(CancellationToken cancellationToken = default)
@@ -350,10 +352,7 @@ public sealed class DirectUdpDatagramTransport : IDatagramTransport, ISynchronou
                     break;
                 Interlocked.Increment(ref _receiveDatagrams);
                 Interlocked.Add(ref _receiveBytes, received);
-                DeliverReply(new UpstreamDatagram(
-                    session.LocalPort,
-                    session.Remote,
-                    buffer.AsMemory(0, received).ToArray()));
+                DeliverReply(session, buffer, received);
             }
         }
         catch (Exception)

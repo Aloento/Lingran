@@ -149,7 +149,8 @@ public interface ISynchronousDatagramReplySink
     /// <summary>
     /// Installs <paramref name="sink"/> for every reply received from now on and delivers replies
     /// that were already queued. Returns false when the transport cannot switch; ReceiveAsync stays
-    /// the delivery path in that case.
+    /// the delivery path in that case. The transport may lend its receive buffer to the sink, so a
+    /// sink must consume <see cref="UpstreamDatagram.Payload"/> before its callback returns.
     /// </summary>
     bool TryAttachReplySink(Action<UpstreamDatagram> sink);
 }
