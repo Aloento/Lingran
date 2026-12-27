@@ -105,9 +105,9 @@ public sealed partial class FabricSession
             if (now >= flow._openNextMs && flow._openRetries < _options.OpenMaxRetransmits)
             {
                 flow._openRetries++;
-                if (flow._openRecord is { } open)
+                if (flow._openRecord is { } open && !flow._controlQueue.Any(r => r is FlowOpenRecord))
                 {
-                    flow._controlQueue.Enqueue(open);
+                    QueueFlowControl(flow, open);
                 }
 
                 flow._openNextMs = Backoff(now, _options.OpenInitialRtoMs, flow._openRetries, _options.MaxSrtoMs);
@@ -122,9 +122,11 @@ public sealed partial class FabricSession
                 flow._acceptTimerActive = false;
                 var refuse = new FlowRefuseRecord(flow.FlowId, Ts1ErrorCodes.ToRefuseReason(Ts1ErrorCode.Busy));
                 flow._refuseRecord = refuse;
-                _sessionControlQueue.Enqueue(refuse);
-                Count("flows_refused");
-                Count("accept_timeouts");
+                if (QueueSessionControl(refuse))
+                {
+                    Count("flows_refused");
+                    Count("accept_timeouts");
+                }
                 CloseFlowCore(flow, (ushort)Ts1ErrorCode.Busy, byPeer: false, normal: false, tombstone: true, now);
                 return;
             }
@@ -142,10 +144,10 @@ public sealed partial class FabricSession
                 ResetFlow(flow, (ushort)Ts1ErrorCode.Timeout, byPeer: false, sendReset: true);
                 return;
             }
-            else if (now >= flow._acceptNextMs && flow._acceptRetries < _options.AcceptMaxRetransmits && flow._acceptRecord is { } accept)
+            else if (now >= flow._acceptNextMs && flow._acceptRetries < _options.AcceptMaxRetransmits && flow._acceptRecord is { } accept && !flow._controlQueue.Any(r => r is FlowAcceptRecord))
             {
                 flow._acceptRetries++;
-                flow._controlQueue.Enqueue(accept);
+                QueueFlowControl(flow, accept);
                 flow._acceptNextMs = Backoff(now, _options.AcceptInitialRtoMs, flow._acceptRetries, _options.MaxSrtoMs);
                 Count("accept_retransmits_queued");
             }
@@ -161,10 +163,10 @@ public sealed partial class FabricSession
                 return;
             }
 
-            if (now >= flow._finishNextMs && flow._finishRetries < _options.FinishMaxRetransmits)
+            if (now >= flow._finishNextMs && flow._finishRetries < _options.FinishMaxRetransmits && !flow._controlQueue.Any(r => r is FlowFinishRecord))
             {
                 flow._finishRetries++;
-                flow._controlQueue.Enqueue(new FlowFinishRecord(flow.FlowId, flow._finalUnits, flow._finalBytes));
+                QueueFlowControl(flow, new FlowFinishRecord(flow.FlowId, flow._finalUnits, flow._finalBytes));
                 flow._finishNextMs = Backoff(now, _options.FinishInitialRtoMs, flow._finishRetries, _options.MaxSrtoMs);
                 Count("finish_retransmits_queued");
                 Count("finish_retransmits");
@@ -248,7 +250,7 @@ public sealed partial class FabricSession
         uint id = _nextPingId++;
         _outstandingPingId = id;
         _pingQueued = true;
-        _sessionControlQueue.Enqueue(new PingRecord(id));
+        QueueSessionControl(new PingRecord(id));
     }
 
     private void TickSessionTimers(long now)

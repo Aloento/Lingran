@@ -197,6 +197,11 @@ public sealed partial class FabricSession
             throw new ArgumentOutOfRangeException(nameof(o), "Session table limits are out of range.");
         }
 
+        if (o.MaxPendingControlRecords < 1 || o.MaxPendingFlowControlRecords < 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(o), "Control queue limits must be positive.");
+        }
+
         if (o.SessionSendBufferBytes < 1 || o.FlowSendBufferBytes < 1 || o.FlowSendBufferUnits < 1
             || o.SessionReceiveBufferBytes < 1 || o.FlowRepairBufferBytes < 1 || o.MaxUnreliableTxQueueBytes < 1
             || o.MaxUnreliableRxQueueBytes < 1 || o.MaxUnreliableAssemblyBytesPerFlow < 1
@@ -340,7 +345,7 @@ public sealed partial class FabricSession
         flow._lastReportMs = now;
         flow._openRecord = new FlowOpenRecord(id, (byte)kind, priority, localRx);
         flow._openBody = PacketCodec.GetBodyBytes(flow._openRecord);
-        flow._controlQueue.Enqueue(flow._openRecord);
+        QueueFlowControl(flow, flow._openRecord);
         flow._openDeadlineMs = now + _options.OpenTimeoutMs;
         flow._openNextMs = now + _options.OpenInitialRtoMs;
         flow._openTimerActive = true;
@@ -405,7 +410,7 @@ public sealed partial class FabricSession
         flow._peersAcceptAcked = false;
         flow._acceptRecord = new FlowAcceptRecord(flowId, granted, localRx);
         flow._acceptBody = PacketCodec.GetBodyBytes(flow._acceptRecord);
-        flow._controlQueue.Enqueue(flow._acceptRecord);
+        QueueFlowControl(flow, flow._acceptRecord);
         flow._state = FlowPhase.Established;
         flow._txRightBytes = flow._peerRx.WindowBytes;
         flow._txRightUnits = flow._peerRx.WindowUnits;
@@ -431,7 +436,7 @@ public sealed partial class FabricSession
         var record = new FlowRefuseRecord(flowId, reasonByte);
         flow._refuseRecord = record;
         _pendingAcceptIds.Remove(flowId);
-        _sessionControlQueue.Enqueue(record);
+        QueueSessionControl(record);
         Count("flows_refused");
         CloseFlowCore(flow, (ushort)Ts1ErrorCodes.FromRefuseReason(reasonByte), byPeer: false, normal: false, tombstone: true, now);
     }
@@ -440,7 +445,7 @@ public sealed partial class FabricSession
     {
         byte reasonByte = Ts1ErrorCodes.ToRefuseReason(code);
         var record = new FlowRefuseRecord(flowId, reasonByte);
-        _sessionControlQueue.Enqueue(record);
+        QueueSessionControl(record);
         Count("flows_refused");
     }
 
@@ -876,9 +881,11 @@ public sealed partial class FabricSession
         {
             var reset = new FlowResetRecord(flow.FlowId, code);
             flow._resetSentRecord = reset;
-            _sessionControlQueue.Enqueue(reset);
-            Count("flows_reset_sent");
-            Count("flow_resets_sent");
+            if (QueueSessionControl(reset))
+            {
+                Count("flows_reset_sent");
+                Count("flow_resets_sent");
+            }
         }
 
         CloseFlowCore(flow, code, byPeer, normal: false, tombstone: true, now);
@@ -924,7 +931,7 @@ public sealed partial class FabricSession
         Count("flows_finish_requested");
         if (flow._dataQueue.Count == 0)
         {
-            flow._controlQueue.Enqueue(flow._finishRecord);
+            QueueFlowControl(flow, flow._finishRecord);
             if (flow.Kind == FlowKind.UnreliableMessages)
             {
                 TryCloseUnreliable(flow, now);
@@ -951,7 +958,7 @@ public sealed partial class FabricSession
         flow._finishDeferred = false;
         if (flow._finishRecord is { } finish)
         {
-            flow._controlQueue.Enqueue(finish);
+            QueueFlowControl(flow, finish);
         }
 
         if (flow.Kind == FlowKind.UnreliableMessages)
@@ -1237,7 +1244,7 @@ public sealed partial class FabricSession
             case PingRecord ping:
                 if (!_closed)
                 {
-                    _sessionControlQueue.Enqueue(new PongRecord(ping.PingId));
+                    QueueSessionControl(new PongRecord(ping.PingId));
                     Count("ping_received");
                 }
 
@@ -1299,7 +1306,10 @@ public sealed partial class FabricSession
             }
             else if (existing._state == FlowPhase.Established && existing._acceptRecord is { } accept)
             {
-                existing._controlQueue.Enqueue(accept);
+                if (!existing._controlQueue.Any(r => r is FlowAcceptRecord))
+                {
+                    QueueFlowControl(existing, accept);
+                }
                 Count("duplicate_opens_ignored");
             }
 
@@ -1312,8 +1322,10 @@ public sealed partial class FabricSession
             if (same && tomb.ResponseRecord is { } response)
             {
                 // T33: resend the stored response bytes once for a repeated OPEN of a closed peer-owned flow.
-                _sessionControlQueue.Enqueue(response);
-                Count("tombstone_responses_resent");
+                if (QueueSessionControl(response))
+                {
+                    Count("tombstone_responses_resent");
+                }
             }
             else
             {
@@ -1439,7 +1451,7 @@ public sealed partial class FabricSession
                     0,
                     Array.Empty<UnitRange>());
                 flow._nextReportSeq = 1;
-                flow._controlQueue.Enqueue(handshake);
+                QueueFlowControl(flow, handshake);
             }
             else
             {
@@ -1507,9 +1519,11 @@ public sealed partial class FabricSession
                 && tomb.PeerFinalUnits == record.FinalUnits && tomb.PeerFinalBytes == record.FinalBytes)
             {
                 // T36: the peer did not receive our final FIN_RECEIVED report; resend the exact stored report.
-                _sessionControlQueue.Enqueue(finalReport);
-                Count("finish_dup_on_closed");
-                Count("final_report_resends");
+                if (QueueSessionControl(finalReport))
+                {
+                    Count("finish_dup_on_closed");
+                    Count("final_report_resends");
+                }
             }
             else
             {
@@ -1711,6 +1725,13 @@ public sealed partial class FabricSession
             return;
         }
 
+        // At most one not-yet-sent report per flow. A newer trigger is coalesced
+        // into the queued report only after that report is handed to the carrier.
+        if (flow._controlQueue.Any(r => r is FlowReportRecord))
+        {
+            return;
+        }
+
         byte flags = CurrentReportFlags(flow);
         var report = new FlowReportRecord(
             flow.FlowId,
@@ -1726,7 +1747,7 @@ public sealed partial class FabricSession
         flow._nextReportSeq = unchecked(flow._nextReportSeq + 1);
         flow._reportPending = false;
         flow._lastReportMs = now;
-        flow._controlQueue.Enqueue(report);
+        QueueFlowControl(flow, report);
     }
 
     private UnitRange[] BuildReportRanges(Flow flow, ulong ackUnit)
@@ -2283,5 +2304,43 @@ public sealed partial class FabricSession
 
             _sessionControlQueue.Enqueue(record);
         }
+    }
+
+    /// <summary>Bounds session-level queued control records; exhaustion closes with ERROR(LIMIT).</summary>
+    private bool QueueSessionControl(Ts1Record record)
+    {
+        if (_closed)
+        {
+            return false;
+        }
+
+        if (_sessionControlQueue.Count >= _options.MaxPendingControlRecords)
+        {
+            Count("control_queue_overflows");
+            FailSession(Ts1ErrorCode.Limit);
+            return false;
+        }
+
+        _sessionControlQueue.Enqueue(record);
+        return true;
+    }
+
+    /// <summary>Bounds per-flow queued control records; exhaustion resets only that flow.</summary>
+    private bool QueueFlowControl(Flow flow, Ts1Record record)
+    {
+        if (_closed || flow._state == FlowPhase.Closed)
+        {
+            return false;
+        }
+
+        if (flow._controlQueue.Count >= _options.MaxPendingFlowControlRecords)
+        {
+            Count("control_queue_overflows");
+            ResetFlow(flow, (ushort)Ts1ErrorCode.Limit, byPeer: false, sendReset: true);
+            return false;
+        }
+
+        flow._controlQueue.Enqueue(record);
+        return true;
     }
 }

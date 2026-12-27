@@ -140,6 +140,13 @@ public sealed partial class FabricSession
             return;
         }
 
+        if (!flow._isOpener)
+        {
+            // Any well-formed opener fragment proves it received our ACCEPT, including
+            // an otherwise valid message that is dropped as oversize below (T18).
+            flow._peerReady = true;
+        }
+
         uint totalLen = record.TotalLen;
         uint offset = record.Offset;
         byte[] data = record.Data;
@@ -158,12 +165,6 @@ public sealed partial class FabricSession
         if (totalLen != 0 && data.Length == 0)
         {
             ThrowFlowError(flow, Ts1ErrorCode.FrameError, "Non-empty message fragment must carry at least one byte.");
-        }
-
-        if (!flow._isOpener)
-        {
-            // A syntactically valid opener fragment proves the opener received our ACCEPT.
-            flow._peerReady = true;
         }
 
         uint messageId = record.MessageId;
