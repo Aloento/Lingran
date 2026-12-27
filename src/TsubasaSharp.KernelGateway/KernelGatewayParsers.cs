@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 
 namespace TsubasaSharp.KernelGateway;
 
@@ -59,25 +59,25 @@ public static class KernelGatewayParsers
         ArgumentNullException.ThrowIfNull(specification);
         if (rule.Family != specification.Family || rule.Priority != specification.Priority) return false;
         if (!long.TryParse(rule.Table, NumberStyles.None, CultureInfo.InvariantCulture, out long table) || table != specification.RouteTable) return false;
-        return TryGetRuleDestination(rule, out L3VpnCidr? cidr) && cidr is not null &&
+        return TryGetRuleDestination(rule, out KernelGatewayCidr? cidr) && cidr is not null &&
             string.Equals(cidr.ToString(), NormalizeCidr(specification.Destination), StringComparison.Ordinal);
     }
 
-    public static bool TryGetRuleDestination(ParsedIpRule rule, out L3VpnCidr? cidr)
+    public static bool TryGetRuleDestination(ParsedIpRule rule, out KernelGatewayCidr? cidr)
     {
         cidr = null;
         if (rule.Destination is null)
-            return L3VpnCidr.TryParse(rule.Family == AddressFamily.InterNetwork ? "0.0.0.0/0" : "::/0", out cidr);
+            return KernelGatewayCidr.TryParse(rule.Family == AddressFamily.InterNetwork ? "0.0.0.0/0" : "::/0", out cidr);
         string text = rule.Destination;
         if (!text.Contains('/', StringComparison.Ordinal))
         {
             if (!IPAddress.TryParse(text, out IPAddress? address) || address.AddressFamily != rule.Family) return false;
             text += "/" + (rule.DestinationPrefixLength ?? MaxBits(rule.Family)).ToString(CultureInfo.InvariantCulture);
         }
-        return L3VpnCidr.TryParse(text, out cidr) && cidr!.AddressFamily == rule.Family;
+        return KernelGatewayCidr.TryParse(text, out cidr) && cidr!.AddressFamily == rule.Family;
     }
 
-    private static string NormalizeCidr(string text) => L3VpnCidr.TryParse(text, out L3VpnCidr? cidr) ? cidr!.ToString() : text;
+    private static string NormalizeCidr(string text) => KernelGatewayCidr.TryParse(text, out KernelGatewayCidr? cidr) ? cidr!.ToString() : text;
 
     public static bool HasAnyRoute(string json)
     {

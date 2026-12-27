@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 
 namespace TsubasaSharp.KernelGateway;
 
@@ -268,7 +268,7 @@ public static class KernelGatewayJournalCodec
 
     private static void ValidateDestination(AddressFamily family, string destination, string field)
     {
-        if (!L3VpnCidr.TryParse(destination, out L3VpnCidr? cidr) || cidr!.AddressFamily != family ||
+        if (!KernelGatewayCidr.TryParse(destination, out KernelGatewayCidr? cidr) || cidr!.AddressFamily != family ||
             !string.Equals(cidr.ToString(), destination, StringComparison.Ordinal))
             throw new FormatException($"{field} must be a canonical CIDR matching its family.");
     }

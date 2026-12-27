@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 
 namespace TsubasaSharp.KernelGateway;
 
@@ -88,19 +88,19 @@ public sealed record KernelGatewaySettings
 /// <summary>Validated policy inputs used by the kernel gateway planner and runtime.</summary>
 public sealed record KernelGatewayNetworks
 {
-    private static readonly L3VpnCidr[] AlwaysBlocked =
+    private static readonly KernelGatewayCidr[] AlwaysBlocked =
     [
-        L3VpnCidr.Parse("127.0.0.0/8"),
-        L3VpnCidr.Parse("169.254.0.0/16"),
-        L3VpnCidr.Parse("0.0.0.0/8"),
-        L3VpnCidr.Parse("240.0.0.0/4"),
-        L3VpnCidr.Parse("::1/128"),
-        L3VpnCidr.Parse("fe80::/10"),
-        L3VpnCidr.Parse("ff00::/8"),
+        KernelGatewayCidr.Parse("127.0.0.0/8"),
+        KernelGatewayCidr.Parse("169.254.0.0/16"),
+        KernelGatewayCidr.Parse("0.0.0.0/8"),
+        KernelGatewayCidr.Parse("240.0.0.0/4"),
+        KernelGatewayCidr.Parse("::1/128"),
+        KernelGatewayCidr.Parse("fe80::/10"),
+        KernelGatewayCidr.Parse("ff00::/8"),
     ];
 
-    public required IReadOnlyList<L3VpnCidr> AllowedNetworks { get; init; }
-    public required IReadOnlyList<L3VpnCidr> ClientNetworks { get; init; }
+    public required IReadOnlyList<KernelGatewayCidr> AllowedNetworks { get; init; }
+    public required IReadOnlyList<KernelGatewayCidr> ClientNetworks { get; init; }
     public required IReadOnlyList<IPAddress> LocalAddresses { get; init; }
     public required bool EnableIpv6 { get; init; }
     public required bool ClientToClient { get; init; }
@@ -112,7 +112,7 @@ public sealed record KernelGatewayNetworks
         ArgumentNullException.ThrowIfNull(LocalAddresses);
         if (AllowedNetworks.Count == 0) throw new ArgumentException("At least one allowed network is required.", nameof(AllowedNetworks));
         if (ClientNetworks.Count == 0) throw new ArgumentException("At least one client network is required.", nameof(ClientNetworks));
-        foreach (L3VpnCidr? cidr in AllowedNetworks.Concat(ClientNetworks))
+        foreach (KernelGatewayCidr? cidr in AllowedNetworks.Concat(ClientNetworks))
         {
             if (cidr is null) throw new ArgumentException("Network lists must not contain null entries.");
             if (cidr.PrefixLength < 0 || cidr.PrefixLength > (cidr.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))
@@ -128,14 +128,14 @@ public sealed record KernelGatewayNetworks
 
     public bool ContainsClientNetwork(IPAddress address)
     {
-        foreach (L3VpnCidr network in ClientNetworks)
+        foreach (KernelGatewayCidr network in ClientNetworks)
             if (network.Contains(address)) return true;
         return false;
     }
 
     public bool IsAllowedDestination(IPAddress address)
     {
-        foreach (L3VpnCidr network in AllowedNetworks)
+        foreach (KernelGatewayCidr network in AllowedNetworks)
             if (network.Contains(address)) return true;
         return false;
     }
@@ -160,10 +160,10 @@ public sealed record KernelGatewayNetworks
     public bool IsBlockedDestination(IPAddress address)
     {
         if (ContainsClientNetwork(address)) return true;
-        foreach (L3VpnCidr blocked in AlwaysBlocked)
+        foreach (KernelGatewayCidr blocked in AlwaysBlocked)
         {
             if (!blocked.Contains(address)) continue;
-            foreach (L3VpnCidr allowed in AllowedNetworks)
+            foreach (KernelGatewayCidr allowed in AllowedNetworks)
                 if (allowed.PrefixLength > 0 && allowed.Contains(address)) return false;
             return true;
         }

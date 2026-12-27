@@ -1,5 +1,5 @@
 using System.Net.Sockets;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 using Xunit;
 
 namespace TsubasaSharp.KernelGateway.Tests;
@@ -13,8 +13,8 @@ public sealed class KernelGatewayPlannerTests
         clients ??= ipv6 ? ["10.111.222.0/24", "fd74:7375:6261::/64"] : ["10.111.222.0/24"];
         return new KernelGatewayNetworks
         {
-            AllowedNetworks = allowed.Select(L3VpnCidr.Parse).ToArray(),
-            ClientNetworks = clients.Select(L3VpnCidr.Parse).ToArray(),
+            AllowedNetworks = allowed.Select(KernelGatewayCidr.Parse).ToArray(),
+            ClientNetworks = clients.Select(KernelGatewayCidr.Parse).ToArray(),
             LocalAddresses = ipv6 ? [System.Net.IPAddress.Parse("10.111.222.2"), System.Net.IPAddress.Parse("fd74:7375:6261::2")]
                 : [System.Net.IPAddress.Parse("10.111.222.2")],
             EnableIpv6 = ipv6,

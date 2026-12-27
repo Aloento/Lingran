@@ -25,4 +25,8 @@
   <Project Path="tests/TsubasaSharp.Acme.Tests/TsubasaSharp.Acme.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Auth.Tests/TsubasaSharp.V1.Auth.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Cover.Tests/TsubasaSharp.V1.Cover.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
+  <Project Path="tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
+  <Project Path="tests/TsubasaSharp.KernelGateway.Tests/TsubasaSharp.KernelGateway.Tests.csproj" />
 </Solution>
