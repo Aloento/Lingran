@@ -169,7 +169,7 @@ public sealed class LocalProxyDiagnosticProbe : IDiagnosticProbe
             return false;
         }
 
-        if (line[12] != (byte)' ' && line.Length != 12) return false;
+        if (line.Length > 12 && line[12] != (byte)' ') return false;
         for (var i = 9; i < 12; i++)
         {
             if (line[i] < (byte)'0' || line[i] > (byte)'9') return false;

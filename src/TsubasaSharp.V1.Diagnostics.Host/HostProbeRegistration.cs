@@ -42,7 +42,7 @@ public sealed class HostProbeRegistration
         return registry;
     }
 
-    /// <summary>Registers only the probes this instance owns; all other 22-25 check definitions stay probe-less.</summary>
+    /// <summary>Registers only the probes this instance owns; every other check definition stays probe-less.</summary>
     public void Register(DiagnosticRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);

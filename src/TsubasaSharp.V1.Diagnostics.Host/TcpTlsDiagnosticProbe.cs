@@ -20,7 +20,7 @@ public sealed class TcpTlsDiagnosticProbe : IDiagnosticProbe
     private const string Prefix = "net.tcp-tls.";
     private static readonly DiagnosticLimitation ScopeLimitation = new(
         "net.tcp-tls.handshake-only",
-        "Only TCP reachability and TLS certificate validation are exercised. No HTTP request, proxy or application data is sent.");
+        "Only TCP reachability and TLS certificate validation are exercised. Certificate revocation is not checked. No HTTP request, proxy or application data is sent.");
 
     private readonly TcpTlsProbeOptions _options;
     private readonly TcpTlsAddressResolver _resolver;
@@ -29,22 +29,22 @@ public sealed class TcpTlsDiagnosticProbe : IDiagnosticProbe
     private readonly Func<IPAddress, bool>? _addressGate;
 
     public TcpTlsDiagnosticProbe(TcpTlsProbeOptions options)
-        : this(options, ResolveWithDnsAsync, ConnectWithSocketAsync)
+        : this(options, null, null)
     {
     }
 
     internal TcpTlsDiagnosticProbe(
         TcpTlsProbeOptions options,
-        TcpTlsAddressResolver resolver,
-        TcpTlsConnector connector,
+        TcpTlsAddressResolver? resolver = null,
+        TcpTlsConnector? connector = null,
         Func<X509ChainPolicy>? chainPolicyFactory = null,
         Func<IPAddress, bool>? addressGate = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         _options = options;
-        _resolver = resolver ?? throw new ArgumentNullException(nameof(resolver));
-        _connector = connector ?? throw new ArgumentNullException(nameof(connector));
+        _resolver = resolver ?? ResolveWithDnsAsync;
+        _connector = connector ?? ConnectWithSocketAsync;
         _chainPolicyFactory = chainPolicyFactory;
         _addressGate = addressGate;
     }
