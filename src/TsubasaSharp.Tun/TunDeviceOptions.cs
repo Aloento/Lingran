@@ -54,9 +54,10 @@ public sealed class TunDeviceOptions
     public int WintunRingCapacity { get; init; } = DefaultWintunRingCapacity;
 
     /// <summary>
-    /// Windows only: absolute path to wintun.dll. Null first probes the wintun.dll bundled next to
-    /// the application, then the default DllImport-style search directories. The official DLL for
-    /// the build architecture is shipped by the Windows CLI and desktop builds.
+    /// Windows only: absolute path to wintun.dll. Null loads only the wintun.dll next to the
+    /// application; the current directory, PATH, and other DllImport-style search directories are
+    /// not used. The official DLL for the build architecture is shipped by the Windows CLI and
+    /// desktop builds.
     /// </summary>
     public string? WintunDllPath { get; init; }
 
@@ -102,7 +103,7 @@ public sealed class TunDeviceOptions
         {
             if (string.IsNullOrWhiteSpace(WintunDllPath))
             {
-                throw new ArgumentException("WintunDllPath must not be empty or whitespace; use null for default probing.", nameof(WintunDllPath));
+                throw new ArgumentException("WintunDllPath must not be empty or whitespace; use null to load only the wintun.dll next to the application.", nameof(WintunDllPath));
             }
 
             if (WintunDllPath.Contains('\0'))

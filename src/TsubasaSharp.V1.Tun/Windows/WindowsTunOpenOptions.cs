@@ -52,7 +52,7 @@ public sealed record WindowsTunOpenOptions
     /// <summary>Wintun session ring capacity: a power of two between 0x20000 and 0x4000000.</summary>
     public int RingCapacity { get; init; } = DefaultRingCapacity;
 
-    /// <summary>Absolute path to the official wintun.dll. Null probes next to the application, then the default DLL search path.</summary>
+    /// <summary>Absolute path to the official wintun.dll. Null loads only the wintun.dll next to the application and never searches the current directory, PATH, or other native-library search paths.</summary>
     public string? WintunDllPath { get; init; }
 
     /// <summary>How long a write may wait for Wintun send-ring space before failing; zero means one attempt. Cancellation always wins.</summary>
@@ -87,7 +87,7 @@ public sealed record WindowsTunOpenOptions
         {
             if (string.IsNullOrWhiteSpace(WintunDllPath))
             {
-                throw new ArgumentException("WintunDllPath must not be empty or whitespace; use null for default probing.", nameof(WintunDllPath));
+                throw new ArgumentException("WintunDllPath must not be empty or whitespace; use null to load only the wintun.dll next to the application.", nameof(WintunDllPath));
             }
 
             if (WintunDllPath.Contains('\0'))
