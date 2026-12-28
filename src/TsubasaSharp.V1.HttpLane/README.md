@@ -125,6 +125,19 @@ and the first `TS1_PACKET` frame. A non-2xx response, wrong version, or wrong me
 `HttpLaneRejectedException` and never creates lane callbacks or sends a frame. Register early-packet and
 close callbacks in `HttpLaneClientOptions`, before connecting, to avoid missing an immediate server packet.
 
+### Explicit trust roots for the owned transport
+
+`HttpLaneClientOptions.TrustRoots` lets an owned HTTPS lane use a specific private trust store instead of the platform
+root store. Leave it `null` (the default) for platform certificate validation. A configured list must contain between
+1 and `HttpLaneClientOptions.MaxTrustRoots` (64) non-null `X509Certificate2` trust anchors. The client still requires
+HTTPS, HTTP/2 and TLS 1.3, still validates the endpoint hostname, and still checks certificate signatures and validity;
+it sets `X509ChainPolicy.TrustMode = CustomRootTrust` with `RevocationMode.NoCheck`. It does not install a permissive
+certificate-validation callback. `TrustRoots` is rejected for plaintext endpoints and when the caller supplies an
+`HttpClient` (that caller retains full ownership of its own validation settings). The owned lane clones each
+certificate for its connection, uses the clones for that connection, and disposes the clones with the lane; the
+caller keeps ownership of the original certificate objects. This option selects trust anchors only; it is not a
+general TLS or hostname-validation bypass.
+
 `SendPacketAsync` waits for bounded queue room (it does not wait for the HTTP transport to transmit the
 frame). Canceling the token cancels that enqueue attempt without closing the lane. Once the request body
 is half-closed or the lane closes, further sends throw `HttpLaneClosedException`. An invalid caller packet
@@ -138,7 +151,7 @@ once after cleanup. There is no automatic reconnect in the lane.
 
 | Value | Meaning |
 |---|---|
-| `OwnedTls13Enforced` | The lane created its own `SocketsHttpHandler`: HTTPS, HTTP/2 exactly, TLS 1.3 only, normal platform certificate validation, no redirects/cookies/decompression, no overall timeout. SocketsHttpHandler does not use TLS 0-RTT. |
+| `OwnedTls13Enforced` | The lane created its own `SocketsHttpHandler`: HTTPS, HTTP/2 exactly, TLS 1.3 only, platform certificate validation or the explicit `TrustRoots` trust anchors described below, no redirects/cookies/decompression, no overall timeout. SocketsHttpHandler does not use TLS 0-RTT. |
 | `CallerSuppliedUnknown` | The caller supplied the `HttpClient`. The lane cannot attest its TLS version, certificate validation, HTTP/2 policy, redirects, or early data. Never qualify this as verified TLS 1.3. |
 | `PlaintextLoopbackTest` | Explicit `AllowInsecureLoopback` h2c on loopback. Functional testing only; never production-qualified. |
 

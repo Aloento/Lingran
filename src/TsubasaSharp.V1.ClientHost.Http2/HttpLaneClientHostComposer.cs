@@ -128,6 +128,7 @@ public static class HttpLaneClientHostComposer
                 MaxPacketSize = options.MaxPacketSize,
                 OutboundQueueCapacity = options.OutboundQueueCapacity,
                 AllowInsecureLoopback = false,
+                TrustRoots = options.TrustRoots,
             };
 
             // The existing carrier factory validates MaxPacketSize and OutboundQueueCapacity using

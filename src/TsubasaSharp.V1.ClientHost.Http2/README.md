@@ -47,8 +47,13 @@ attempts; each attempt is preceded by the same node gate.
 
 `HttpLaneClientHostOptions` carries only settings that map directly to the existing carrier APIs:
 `LanePath` (default `/api/stream`), `MaxPacketSize` (default 16384, accepted 64..65535),
-`OutboundQueueCapacity` (default 32, accepted 1..1024), and `TimeProvider` (default
-`TimeProvider.System`). Invalid sizes are rejected by the existing frame-codec and factory option
+`OutboundQueueCapacity` (default 32, accepted 1..1024), `TimeProvider` (default
+`TimeProvider.System`), and optional `TrustRoots`. `TrustRoots` is `null` for normal platform certificate
+validation, or a non-empty list of at most 64 explicit `X509Certificate2` trust anchors for the owned
+transport. The composer copies the list into each owned factory; cloning for a connection and disposal
+belong to the HTTP lane client. The option still requires HTTPS, HTTP/2, TLS 1.3 and endpoint hostname
+validation and cannot assert a different trust policy on a caller-supplied `HttpClient` (the composer
+always uses the owned handler). Invalid sizes are rejected by the existing frame-codec and factory option
 validation. There are no callback, supplied-client, plaintext, transport-selection, or fallback options.
 The composer always sets `AllowInsecureLoopback = false` and creates the factory with its owned HTTPS
 handler and no `HttpClient` argument.
@@ -129,8 +134,9 @@ credentials, reserved documentation hostnames, and no sockets:
 dotnet test tests/TsubasaSharp.V1.ClientHost.Http2.Tests/TsubasaSharp.V1.ClientHost.Http2.Tests.csproj -c Release --nologo --verbosity minimal
 ```
 
-The 75 tests cover single and multiple node composition (factory type, owned handler, mapped endpoint,
-packet and queue options, one factory per exit, gate bound to the same node and credential), default and
+The 78 tests cover single and multiple node composition (factory type, owned handler, mapped endpoint,
+packet and queue options, one factory per exit, gate bound to the same node and credential, explicit
+trust-root propagation and snapshotting), default and
 boundary sizes, endpoint mapping and traversal rejection, non-HTTPS and userinfo/query/fragment rejection,
 ServerName mismatch and matching including IPv6 and IDN, missing/disposed/expired and post-bind expiry
 refusal, duplicate ids, null arguments, secret count mismatch, synthetic token absence from exception and
