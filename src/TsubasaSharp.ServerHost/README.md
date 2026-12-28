@@ -383,7 +383,7 @@ Cover warnings use the optional `LoggerFactory` or the default stderr logger.
   Pebble cover the verified paths. Do not apply for certificates on real nodes from these tests.
 - **No runtime reload beyond certificates.** Configuration is loaded once; only certificate
   material can be reloaded. The Cover management status listener is not enabled. There is no
-  watchdog, automatic restart or H3 sidecar.
+  watchdog or automatic restart.
 - **Lane revalidation.** Revocation, rotation or expiry closes the lane; cross-process or custom
   store changes rely on polling. Deployments that accept TLS 0-RTT must reject early data or not
   expose protected routes.
