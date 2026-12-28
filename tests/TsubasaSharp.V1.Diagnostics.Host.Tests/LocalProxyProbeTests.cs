@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -179,16 +180,24 @@ public sealed class LocalProxyProbeTests
         });
         var options = Options(IPAddress.Loopback, server.Port, LocalProxyProtocol.Http) with
         {
-            ConnectTimeout = TimeSpan.FromSeconds(10),
-            ResponseTimeout = TimeSpan.FromSeconds(10),
+            ConnectTimeout = TimeSpan.FromSeconds(30),
+            ResponseTimeout = TimeSpan.FromSeconds(30),
             TotalTimeout = TimeSpan.FromMilliseconds(150),
         };
         var probe = new LocalProxyDiagnosticProbe(options);
+        long started = Stopwatch.GetTimestamp();
 
         var result = await probe.ProbeAsync(Context(), CancellationToken.None);
+        TimeSpan elapsed = Stopwatch.GetElapsedTime(started);
 
         Assert.Equal(MeasurementState.Unavailable, result.State);
-        Assert.Equal("response-timed-out", EvidenceValue(result, "outcome"));
+        // Under a loaded runner the small total budget can expire during loopback connect
+        // instead of during the response read. Both outcomes prove the total bound is active;
+        // neither individual stage is allowed to run for its much longer configured limit.
+        string? outcome = EvidenceValue(result, "outcome");
+        Assert.True(outcome is "connect-timed-out" or "response-timed-out", $"Unexpected timeout outcome: {outcome}");
+        Assert.Equal(outcome == "connect-timed-out" ? "connect" : "response", EvidenceValue(result, "stage"));
+        Assert.True(elapsed < TimeSpan.FromSeconds(5), $"The probe took {elapsed.TotalSeconds:F3}s; the total timeout did not bound the stage.");
     }
 
     [Fact]
