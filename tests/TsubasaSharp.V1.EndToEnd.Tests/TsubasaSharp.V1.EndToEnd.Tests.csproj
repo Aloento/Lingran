@@ -12,6 +12,7 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.Cli\TsubasaSharp.V1.Cli.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.ClientHost\TsubasaSharp.V1.ClientHost.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.ClientHost.Http2\TsubasaSharp.V1.ClientHost.Http2.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.ServerHost\TsubasaSharp.V1.ServerHost.csproj" />
