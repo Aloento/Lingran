@@ -11,6 +11,7 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.Config\TsubasaSharp.V1.Config.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Diagnostics.Host\TsubasaSharp.V1.Diagnostics.Host.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Diagnostics\TsubasaSharp.V1.Diagnostics.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.RuleSets\TsubasaSharp.V1.RuleSets.csproj" />
