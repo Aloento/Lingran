@@ -18,6 +18,9 @@
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Auth\TsubasaSharp.V1.Auth.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.HttpLane\TsubasaSharp.V1.HttpLane.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.HttpLane.Hosting\TsubasaSharp.V1.HttpLane.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Acme.Tests\TsubasaSharp.Acme.Tests.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

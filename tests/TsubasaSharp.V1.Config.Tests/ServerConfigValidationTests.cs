@@ -163,9 +163,9 @@ public sealed class ServerConfigValidationTests
     [Fact]
     public void Acme_certificate_requires_an_account_handle()
     {
-        var server = Fixtures.Server() with { Certificate = new AcmeCertificateConfig { Account = null! } };
+        var server = Fixtures.Server() with { Certificate = Fixtures.Acme(null!) };
         Fixtures.AssertSingle(server, ConfigErrorCodes.RequiredField, "$.certificate.account");
-        Fixtures.AssertValid(server with { Certificate = new AcmeCertificateConfig { Account = Fixtures.Env("ACME_ACCOUNT") } });
+        Fixtures.AssertValid(server with { Certificate = Fixtures.Acme(Fixtures.Env("ACME_ACCOUNT")) });
     }
 
     [Fact]

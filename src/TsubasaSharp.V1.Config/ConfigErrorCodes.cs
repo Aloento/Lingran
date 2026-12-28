@@ -49,6 +49,12 @@ public static class ConfigErrorCodes
     public const string ListenPortConflict = "config.listen_port_conflict";
     public const string PortConflict = "config.port_conflict";
     public const string SelfSignedRiskNotAcknowledged = "config.self_signed_risk_not_acknowledged";
+    public const string AcmeTermsNotAgreed = "config.acme_terms_not_agreed";
+    public const string AcmeIssuanceNotEnabled = "config.acme_issuance_not_enabled";
+    public const string AcmeChallengeRequired = "config.acme_challenge_required";
+    public const string AcmeDnsProviderRequired = "config.acme_dns_provider_required";
+    // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
+    public const string AcmeDnsCredentialRequired = "config.acme_dns_credential_required";
     public const string CoverSectionRequired = "config.cover_section_required";
     public const string CoverSectionNotAllowed = "config.cover_section_not_allowed";
     public const string LanShareUnauthenticatedRiskNotAcknowledged = "config.lan_share_unauthenticated_risk_not_acknowledged";

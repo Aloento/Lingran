@@ -15,6 +15,7 @@ internal sealed class ServerHostPlan
     public ServerConfig? Configuration { get; init; }
     public CoverServerOptions? CoverOptions { get; init; }
     public HttpLaneSessionServer? HttpLaneSessions { get; init; }
+    public AcmeHostCertificateCoordinator? Acme { get; init; }
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
     public bool Succeeded => CoverOptions is not null && Diagnostics.Count == 0;
 }
@@ -38,10 +39,9 @@ internal static class ServerHostPlanBuilder
         var httpLaneDiagnostic = ValidateHttpLaneOptions(options);
         if (httpLaneDiagnostic is not null) return Failure(httpLaneDiagnostic);
 
-        if (configuration.Certificate is AcmeCertificateConfig)
+        if (configuration.Certificate is AcmeCertificateConfig acmeConfig)
         {
-            return Failure(new HostDiagnostic(HostErrorCodes.AcmeUnsupported, "$.certificate",
-                "ACME certificate issuance is not implemented by this host. No account, challenge, or certificate request is started."));
+            return await BuildAcmePlanAsync(configuration, options, acmeConfig, cancellationToken).ConfigureAwait(false);
         }
 
         var policy = CertificateMaterialPolicy.CheckExternalFilesAllowed(
@@ -92,6 +92,7 @@ internal static class ServerHostPlanBuilder
             ManualPemCertificateConfig => CertificateSourceKind.ManualPem,
             ManualPfxCertificateConfig => CertificateSourceKind.ManualPfx,
             SelfSignedCertificateConfig => CertificateSourceKind.SelfSigned,
+            AcmeCertificateConfig => CertificateSourceKind.Acme,
             _ => CertificateSourceKind.Other,
         };
         if (source.Kind != expectedKind)
@@ -136,6 +137,68 @@ internal static class ServerHostPlanBuilder
         }
 
         return new ServerHostPlan { Configuration = configuration, CoverOptions = coverOptions, HttpLaneSessions = httpLaneSessions };
+    }
+
+    private static async Task<ServerHostPlan> BuildAcmePlanAsync(
+        ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig, CancellationToken cancellationToken)
+    {
+        AcmeHostCertificateCoordinator coordinator;
+        try
+        {
+            coordinator = await AcmeHostCertificateCoordinator.CreateAsync(
+                acmeConfig, configuration.Domains, options.Acme,
+                (reference, token) => ResolveSecretAsync(reference, options, token), cancellationToken).ConfigureAwait(false);
+        }
+        catch (AcmeHostDiagnosticException exception)
+        {
+            return Failure(exception.Diagnostic);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            return Failure(new HostDiagnostic(HostErrorCodes.AcmeInitializationFailed, "$.certificate",
+                "The ACME certificate source could not be initialized (" + exception.GetType().Name + ")."));
+        }
+
+        HttpLaneSessionServer? httpLaneSessions = null;
+        if (options.HttpLane is not null)
+        {
+            try { httpLaneSessions = CreateHttpLaneSessionServer(options.HttpLane); }
+            catch (Exception exception)
+            {
+                await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
+                return Failure(new HostDiagnostic(HostErrorCodes.HttpLaneOptionsInvalid, "$.httpLane.laneOptions",
+                    "The HTTP lane options were rejected (" + exception.GetType().Name + ")."));
+            }
+        }
+
+        try
+        {
+            var coverOptions = CreateCoverOptions(configuration, options, coordinator, httpLaneSessions);
+            return new ServerHostPlan
+            {
+                Configuration = configuration,
+                CoverOptions = coverOptions,
+                HttpLaneSessions = httpLaneSessions,
+                Acme = coordinator,
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
+            if (httpLaneSessions is not null) await DisposeQuietlyAsync(httpLaneSessions).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            await DisposeQuietlyAsync(coordinator).ConfigureAwait(false);
+            if (httpLaneSessions is not null) await DisposeQuietlyAsync(httpLaneSessions).ConfigureAwait(false);
+            return Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
+                "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
+        }
     }
 
     internal static HostDiagnostic MapConfigDiagnostic(ConfigDiagnostic diagnostic)

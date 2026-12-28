@@ -10,8 +10,8 @@ namespace TsubasaSharp.Acme.Hosting;
 /// <summary>
 /// Small loopback-friendly HTTP-01 responder backed by Kestrel. It serves only GET/HEAD requests for
 /// exactly the active tokens in <see cref="AcmeChallengeRegistry"/> on the well-known path; every
-/// other request gets 404, and non-GET/HEAD methods get 405. It binds the supplied IP address on an
-/// ephemeral port (port 0); read <see cref="Endpoints"/> after start to learn the bound port.
+/// other request gets 404, and non-GET/HEAD methods get 405. It binds the supplied IP address on the
+/// supplied port (default 0 = ephemeral); read <see cref="Endpoints"/> after start to learn the bound port.
 /// It logs nothing and is not intended to replace a public reverse proxy. For real validation the
 /// host must make the bound port reachable at port 80 for the requested identifiers (or arrange
 /// forwarding), which is deliberately the caller's deployment decision.
@@ -20,14 +20,18 @@ public sealed class AcmeHttp01Server : IAsyncDisposable
 {
     private readonly AcmeChallengeRegistry _challenges;
     private readonly IPAddress _listenAddress;
+    private readonly int _port;
     private WebApplication? _application;
     private IPEndPoint[] _endpoints = [];
 
-    public AcmeHttp01Server(AcmeChallengeRegistry challenges, IPAddress? listenAddress = null)
+    public AcmeHttp01Server(AcmeChallengeRegistry challenges, IPAddress? listenAddress = null, int port = 0)
     {
         ArgumentNullException.ThrowIfNull(challenges);
+        ArgumentOutOfRangeException.ThrowIfNegative(port);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
         _challenges = challenges;
         _listenAddress = listenAddress ?? IPAddress.Loopback;
+        _port = port;
     }
 
     public bool IsRunning => _application is not null;
@@ -54,7 +58,7 @@ public sealed class AcmeHttp01Server : IAsyncDisposable
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.AddServerHeader = false;
-            options.Listen(_listenAddress, 0);
+            options.Listen(_listenAddress, _port);
         });
 
         WebApplication app = builder.Build();

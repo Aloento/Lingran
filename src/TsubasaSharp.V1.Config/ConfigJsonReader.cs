@@ -1339,7 +1339,20 @@ internal static class ConfigJsonReader
     private static AcmeCertificateConfig ReadAcme(JsonField[] fields, string path, DiagnosticBag bag)
     {
         SecretReference? account = null;
+        string? directoryUrl = null;
+        string? contactEmail = null;
+        var terms = false;
+        var allowIssuance = false;
+        string? stateDirectory = null;
+        AcmeChallengeConfig? challenges = null;
+        AcmeRenewalConfig? renewal = null;
         var hasAccount = false;
+        var hasDirectoryUrl = false;
+        var hasTerms = false;
+        var hasAllowIssuance = false;
+        var hasStateDirectory = false;
+        var hasChallenges = false;
+        var hasRenewal = false;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -1353,18 +1366,256 @@ internal static class ConfigJsonReader
                         account = ReadSecretReference(field.Value, field.Path, bag);
                     }
                     break;
+                case "directoryUrl":
+                    hasDirectoryUrl = true;
+                    directoryUrl = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "contactEmail":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        contactEmail = ReadString(field.Value, field.Path, bag);
+                    }
+                    break;
+                case "termsOfServiceAgreed":
+                    hasTerms = true;
+                    terms = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "allowIssuance":
+                    hasAllowIssuance = true;
+                    allowIssuance = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "stateDirectory":
+                    hasStateDirectory = true;
+                    stateDirectory = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "challenges":
+                    hasChallenges = true;
+                    challenges = ReadAcmeChallenges(field.Value, field.Path, bag);
+                    break;
+                case "renewal":
+                    hasRenewal = true;
+                    renewal = ReadAcmeRenewal(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
             }
         }
 
-        if (!hasAccount)
+        if (!hasAccount) bag.Add(ConfigErrorCodes.MissingField, path + ".account");
+        if (!hasDirectoryUrl) bag.Add(ConfigErrorCodes.MissingField, path + ".directoryUrl");
+        if (!hasTerms) bag.Add(ConfigErrorCodes.MissingField, path + ".termsOfServiceAgreed");
+        if (!hasAllowIssuance) bag.Add(ConfigErrorCodes.MissingField, path + ".allowIssuance");
+        if (!hasStateDirectory) bag.Add(ConfigErrorCodes.MissingField, path + ".stateDirectory");
+        if (!hasChallenges) bag.Add(ConfigErrorCodes.MissingField, path + ".challenges");
+        if (!hasRenewal) bag.Add(ConfigErrorCodes.MissingField, path + ".renewal");
+
+        return new AcmeCertificateConfig
         {
-            bag.Add(ConfigErrorCodes.MissingField, path + ".account");
+            Account = account!,
+            DirectoryUrl = directoryUrl ?? string.Empty,
+            ContactEmail = contactEmail,
+            TermsOfServiceAgreed = terms,
+            AllowIssuance = allowIssuance,
+            StateDirectory = stateDirectory ?? string.Empty,
+            Challenges = challenges!,
+            Renewal = renewal!,
+        };
+    }
+
+    private static AcmeChallengeConfig? ReadAcmeChallenges(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
         }
 
-        return new AcmeCertificateConfig { Account = account! };
+        AcmeHttp01ChallengeConfig? http01 = null;
+        AcmeTlsAlpn01ChallengeConfig? tlsAlpn01 = null;
+        AcmeDns01ChallengeConfig? dns01 = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "http01":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        http01 = ReadAcmeHttp01(field.Value, field.Path, bag);
+                    }
+                    break;
+                case "tlsAlpn01":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        tlsAlpn01 = ReadAcmeTlsAlpn01(field.Value, field.Path, bag);
+                    }
+                    break;
+                case "dns01":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        dns01 = ReadAcmeDnsChallenge(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new AcmeChallengeConfig { Http01 = http01, TlsAlpn01 = tlsAlpn01, Dns01 = dns01 };
+    }
+
+    private static AcmeHttp01ChallengeConfig? ReadAcmeHttp01(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var parsed = ReadAcmePortChallenge(value, path, bag);
+        return parsed is null ? null : new AcmeHttp01ChallengeConfig { Bind = parsed.Value.Bind, Port = parsed.Value.Port };
+    }
+
+    private static AcmeTlsAlpn01ChallengeConfig? ReadAcmeTlsAlpn01(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var parsed = ReadAcmePortChallenge(value, path, bag);
+        return parsed is null ? null : new AcmeTlsAlpn01ChallengeConfig { Bind = parsed.Value.Bind, Port = parsed.Value.Port };
+    }
+
+    private static (string Bind, int Port)? ReadAcmePortChallenge(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        string? bind = null;
+        var hasBind = false;
+        var port = 0;
+        var hasPort = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "bind":
+                    hasBind = true;
+                    bind = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    hasPort = true;
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasBind)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".bind");
+        }
+
+        if (!hasPort)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".port");
+        }
+
+        return (bind ?? string.Empty, port);
+    }
+
+    private static AcmeDns01ChallengeConfig? ReadAcmeDnsChallenge(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        AcmeDnsProviderKind? provider = null;
+        var hasProvider = false;
+        SecretReference? credential = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "provider":
+                    hasProvider = true;
+                    if (field.Value.ValueKind != JsonValueKind.String)
+                    {
+                        bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+                    }
+                    else
+                    {
+                        provider = field.Value.GetString() switch
+                        {
+                            "manual" => AcmeDnsProviderKind.Manual,
+                            "cloudflare" => AcmeDnsProviderKind.Cloudflare,
+                            _ => null,
+                        };
+                        if (provider is null)
+                        {
+                            bag.Add(ConfigErrorCodes.InvalidEnum, field.Path);
+                        }
+                    }
+                    break;
+                case "credential":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        credential = ReadSecretReference(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasProvider)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".provider");
+        }
+
+        return new AcmeDns01ChallengeConfig { Provider = provider ?? AcmeDnsProviderKind.Manual, Credential = credential };
+    }
+
+    private static AcmeRenewalConfig? ReadAcmeRenewal(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var checkInterval = 0;
+        var hasCheckInterval = false;
+        var renewBefore = 1.0 / 3.0;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "checkIntervalSeconds":
+                    hasCheckInterval = true;
+                    checkInterval = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "renewBeforeFraction":
+                    if (field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetDouble(out var fraction))
+                    {
+                        renewBefore = fraction;
+                    }
+                    else
+                    {
+                        bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasCheckInterval)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".checkIntervalSeconds");
+        }
+
+        return new AcmeRenewalConfig { CheckIntervalSeconds = checkInterval, RenewBeforeFraction = renewBefore };
     }
 
     private static CoverConfig? ReadCover(JsonElement value, string path, DiagnosticBag bag)

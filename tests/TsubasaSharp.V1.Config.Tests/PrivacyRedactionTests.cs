@@ -45,7 +45,7 @@ public sealed class PrivacyRedactionTests
         var pem = Assert.IsType<ManualPemCertificateConfig>(Fixtures.Server().Certificate);
         AssertNoCanary(pem.ToString(), Fixtures.PasswordCanary);
         AssertNoCanary(new ExternalReference { Secret = reference }.ToString(), Fixtures.PasswordCanary);
-        AssertNoCanary(new AcmeCertificateConfig { Account = Fixtures.Env(Fixtures.AcmeCanary) }.ToString(), Fixtures.AcmeCanary);
+        AssertNoCanary(Fixtures.Acme(Fixtures.Env(Fixtures.AcmeCanary)).ToString(), Fixtures.AcmeCanary);
         AssertNoCanary(
             new ManualPfxCertificateConfig
             {
@@ -83,7 +83,7 @@ public sealed class PrivacyRedactionTests
     {
         CertificateConfig[] certificates =
         [
-            new AcmeCertificateConfig { Account = Fixtures.Env(Fixtures.AcmeCanary) },
+            Fixtures.Acme(Fixtures.Env(Fixtures.AcmeCanary)),
             new ManualPfxCertificateConfig
             {
                 File = Fixtures.PathRef("/etc/tsubasa/tls/site.pfx"),
@@ -154,7 +154,7 @@ public sealed class PrivacyRedactionTests
     {
         var invalid = Fixtures.Server() with
         {
-            Certificate = new AcmeCertificateConfig { Account = Fixtures.Env(Fixtures.AcmeCanary) },
+            Certificate = Fixtures.Acme(Fixtures.Env(Fixtures.AcmeCanary)),
             Cover = new CoverConfig
             {
                 Mode = CoverMode.Welcome,

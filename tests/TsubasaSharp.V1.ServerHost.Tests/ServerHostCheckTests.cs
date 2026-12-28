@@ -78,8 +78,8 @@ public sealed class ServerHostCheckTests
         Assert.False(result.Succeeded);
         Assert.Null(result.Certificate);
         var diagnostic = Assert.Single(result.Diagnostics);
-        Assert.Equal(HostErrorCodes.AcmeUnsupported, diagnostic.Code);
-        Assert.Equal("$.certificate", diagnostic.Path);
+        Assert.Equal(HostErrorCodes.AcmeAccountSecretUnavailable, diagnostic.Code);
+        Assert.Equal("$.certificate.account", diagnostic.Path);
         Assert.DoesNotContain("ACME_ACCOUNT_SECRET_NEVER_READ", diagnostic.ToString(), StringComparison.Ordinal);
     }
 

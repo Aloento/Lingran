@@ -167,9 +167,80 @@ internal static class ConfigJsonWriter
             case AcmeCertificateConfig acme:
                 writer.WritePropertyName("account");
                 WriteSecretReference(writer, acme.Account, redacted);
+                writer.WriteString("directoryUrl", acme.DirectoryUrl);
+                if (acme.ContactEmail is not null)
+                {
+                    writer.WriteString("contactEmail", acme.ContactEmail);
+                }
+                writer.WriteBoolean("termsOfServiceAgreed", acme.TermsOfServiceAgreed);
+                writer.WriteBoolean("allowIssuance", acme.AllowIssuance);
+                writer.WriteString("stateDirectory", acme.StateDirectory);
+                writer.WritePropertyName("challenges");
+                WriteAcmeChallenges(writer, acme.Challenges, redacted);
+                writer.WritePropertyName("renewal");
+                WriteAcmeRenewal(writer, acme.Renewal);
                 break;
         }
 
+        writer.WriteEndObject();
+    }
+
+    private static void WriteAcmeChallenges(Utf8JsonWriter writer, AcmeChallengeConfig? challenges, bool redacted)
+    {
+        if (challenges is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        if (challenges.Http01 is not null)
+        {
+            writer.WritePropertyName("http01");
+            writer.WriteStartObject();
+            writer.WriteString("bind", challenges.Http01.Bind);
+            writer.WriteNumber("port", challenges.Http01.Port);
+            writer.WriteEndObject();
+        }
+        if (challenges.TlsAlpn01 is not null)
+        {
+            writer.WritePropertyName("tlsAlpn01");
+            writer.WriteStartObject();
+            writer.WriteString("bind", challenges.TlsAlpn01.Bind);
+            writer.WriteNumber("port", challenges.TlsAlpn01.Port);
+            writer.WriteEndObject();
+        }
+        if (challenges.Dns01 is not null)
+        {
+            writer.WritePropertyName("dns01");
+            writer.WriteStartObject();
+            writer.WriteString("provider", challenges.Dns01.Provider switch
+            {
+                AcmeDnsProviderKind.Manual => "manual",
+                AcmeDnsProviderKind.Cloudflare => "cloudflare",
+                _ => challenges.Dns01.Provider.ToString(),
+            });
+            if (challenges.Dns01.Credential is not null)
+            {
+                writer.WritePropertyName("credential");
+                WriteSecretReference(writer, challenges.Dns01.Credential, redacted);
+            }
+            writer.WriteEndObject();
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteAcmeRenewal(Utf8JsonWriter writer, AcmeRenewalConfig? renewal)
+    {
+        if (renewal is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteNumber("checkIntervalSeconds", renewal.CheckIntervalSeconds);
+        writer.WriteNumber("renewBeforeFraction", renewal.RenewBeforeFraction);
         writer.WriteEndObject();
     }
 
