@@ -49,7 +49,13 @@ public interface ITunPlatformBackend
     /// <summary>Maps a semantic TUN plan to concrete adapter-owned resource values. Must not mutate platform state.</summary>
     ValueTask<PlatformChangeSet> PrepareAsync(PlatformTunPlan plan, CancellationToken cancellationToken = default);
 
-    /// <summary>Returns the current opaque value, or null when the resource is absent.</summary>
+    /// <summary>
+    /// Reads the opaque value to journal as the original for a prepared transaction key, or null when absent.
+    /// The coordinator calls this only after PrepareAsync and before the first write. Most backends return the
+    /// current live value. A backend whose keys embed the prepared baseline may instead require the live state
+    /// to still match that baseline and fail with its typed collision exception rather than journal a value that
+    /// could overwrite a concurrent change.
+    /// </summary>
     ValueTask<string?> ReadAsync(PlatformResourceKey key, CancellationToken cancellationToken = default);
 
     /// <summary>Sets the value, or removes the resource when value is null. The coordinator owns ordering and rollback.</summary>

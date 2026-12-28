@@ -408,14 +408,16 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SnapshotAdapter adapter = RequireWintunAdapter(snapshot, resource.Alias, "write.mtu.interface-missing", "write.mtu.interface-kind");
         SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "write.mtu.ipv4-missing");
-        if (target == resource.Desired)
-        {
-            RequireActiveInterface(adapter, ip, "write.mtu.interface-not-active");
-        }
         long currentMtu = ip.NlMtu ?? -1;
         if (currentMtu == target)
         {
+            // A no-op also covers rollback of a prepared entry whose baseline and desired value are equal.
+            // No state is being installed or accepted, so it must remain possible after the interface goes down.
             return;
+        }
+        if (target == resource.Desired)
+        {
+            RequireActiveInterface(adapter, ip, "write.mtu.interface-not-active");
         }
         bool allowedTransition = (currentMtu == resource.Original && target == resource.Desired)
             || (currentMtu == resource.Desired && target == resource.Original);
@@ -442,13 +444,14 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SnapshotAdapter adapter = RequireWintunAdapter(snapshot, resource.Alias, "write.metric.interface-missing", "write.metric.interface-kind");
         SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "write.metric.ipv4-missing");
+        if (ip.InterfaceMetric == target)
+        {
+            // Rollback of an unchanged scalar is a no-op even when the interface is already inactive.
+            return;
+        }
         if (target == resource.Desired)
         {
             RequireActiveInterface(adapter, ip, "write.metric.interface-not-active");
-        }
-        if (ip.InterfaceMetric == target)
-        {
-            return;
         }
         bool allowedTransition = (ip.InterfaceMetric == resource.Original && target == resource.Desired)
             || (ip.InterfaceMetric == resource.Desired && target == resource.Original);
