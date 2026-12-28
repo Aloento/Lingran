@@ -23,13 +23,13 @@ if (check is { Status: RuleSetFeedStatus.Updated })
 }
 ```
 
-Use `CheckAndApplyAsync` to ignore the persisted next-check time. `CheckIfDueAsync` and `CheckAndApplyAsync` return a `RuleSetFeedResult` with stable `Status`, `Reason`, `Detail`, candidate hashes and the active bundle. A failed check is a returned result, not an exception. `RuleSetFeedState` persists the feed's ETag, last tag/version/source hash, failure count, last attempt and `NextEarliestCheckAt` in `feed-state.json` next to the store's `state.json`. The host should call `store.LoadActiveAsync()` at startup and after an update: the store also falls back to its last-good bundle if active files fail verification.
+Use `CheckAndApplyAsync` to ignore the persisted next-check time. `CheckIfDueAsync` and `CheckAndApplyAsync` return a `RuleSetFeedResult` with stable `Status`, `Reason`, `Detail`, candidate hashes and the active bundle. A failed check is a returned result, not an exception. `RuleSetFeedState` persists the feed's ETag, last-successful release tag/version/source hash, failure count, last attempt and `NextEarliestCheckAt` in `feed-state.json` next to the store's `state.json`. Those last-success fields are historical: after a local rollback they can still name the rolled-back release until a newer release succeeds. The host should call `store.LoadActiveAsync()` at startup and after an update: the store also falls back to its last-good bundle if active files fail verification.
 
 The default schedule is 24 hours. Failure backoff starts at 15 minutes, doubles up to 24 hours, and has 25% downward jitter by default. State is path-free and contains no URL, response body, credential, or secret. A caller-supplied `HttpClient` is accepted, but automatic redirects must be disabled: a client-followed redirect fails `RedirectRejected`. The parameterless constructor creates its own client with cookies, decompression and automatic redirects disabled.
 
 ## Sync pipeline
 
-1. `GET https://api.github.com/repos/MirrorGroup/airlane-rulesets/releases/latest` (conditional request when a stored ETag exists). Drafts, prereleases, unsupported tags and future-dated releases are rejected. Tags must be `vYYYYMMDD`; the numeric date is the bundle version, so an older or rolled-back version cannot be installed.
+1. `GET https://api.github.com/repos/MirrorGroup/airlane-rulesets/releases/latest` (conditional request when a stored ETag exists and the last-successful feed version still equals the active store version). A 304 after rollback or fallback is not treated as an active success: metadata is fetched unconditionally so the normal candidate and Update rollback/replay checks still run. Drafts, prereleases, unsupported tags and future-dated releases are rejected. Tags must be `vYYYYMMDD`; the numeric date is the bundle version, so an older or rolled-back version cannot be installed.
 2. Require the GitHub release asset `manifest.json`, plus all 16 fixed-catalog assets `airlane-*.json`. A legacy release with only `.srs` assets is rejected before any binary is requested. Each asset must have a `sha256:` digest and a bounded positive size.
 3. Download and hash the upstream manifest; its JSON sources require manifest `version` 1, exact fields, the fixed 16 set ids, and a `files.json.sha256` for every set. The manifest `json` hashes must equal the GitHub asset digests. All 16 JSON sources are downloaded and checked against both digests and declared sizes before conversion.
 4. Copy only those verified JSON bytes into a temporary staging directory with the manifest and call the existing `RuleDocumentPipeline` / `SrsV5Encoder` canonical pipeline. Upstream binary `.srs`/MRS/list/YAML assets are never read, decoded, executed or passed to `SrsV5.Load`. Unsupported source conditions and schema changes fail closed with `UnsupportedFormat`.
@@ -54,7 +54,7 @@ The default schedule is 24 hours. Failure backoff starts at 15 minutes, doubles 
 | One converted v5 set | 32 MiB |
 | All converted v5 sets | 64 MiB |
 | Generated update manifest | 1 MiB |
-| Rule count guard | existing Update default: drops >50% or growth >4x reject before source download |
+| Rule count guard | existing Update default: drops >50% or growth >4x. Runs inside Update after all upstream JSON responses have been downloaded and converted, before loading converted v5 sets. |
 
 All are configurable through `RuleSetFeedOptions`; the existing `RuleSetUpdateOptions` limits are applied to the generated update by the Update service. A fresh daily check is gated by `NextEarliestCheckAt`, and failures back off; the gate is supplied by the host's clock (`TimeProvider`).
 
@@ -66,6 +66,6 @@ Run the unit suite from the repository root:
 dotnet test tests/TsubasaSharp.RuleSets.Feed.Tests/TsubasaSharp.RuleSets.Feed.Tests.csproj
 ```
 
-Tests use synthetic fixtures and an in-memory HTTP handler: positive JSON-to-v5 conversion/atomic switch with daily gating and ETag; manifest and source tamper; missing asset/partial release; legacy-only release and manifest; unsupported JSON condition; downgrade and rolled-back replay; blocked/allowlisted redirects; plain HTTP/unknown host rejection; bounded unknown-length response; timeout through injected clock.
+Tests use synthetic fixtures and an in-memory HTTP handler: positive JSON-to-v5 conversion/atomic switch with daily gating and ETag; manifest and source tamper; missing asset/partial release; legacy-only release and manifest; unsupported JSON condition; encoder-only format rejection; invalid option labels rejected at construction with no HTTP request; downgrade; rolled-back replay including post-rollback 304 revalidation; blocked/allowlisted redirects; plain HTTP/unknown host rejection; bounded unknown-length response; timeout through injected clock.
 
 A live public-feed probe on 2026-12-28 (ignored scratch only, not part of the test suite) started from a real v20261227 source conversion and successfully installed upstream release `v20261228`: 16 sets, 38 compiled top-level rules, 1,953,399 v5 bytes, generated bundle manifest SHA-256 `b9e3acad3735eed0376a56aeb4753c9a765ded7346ee7401c3a9020235569721`, with source manifest SHA-256 `bf2582ee8e29ea01f0792a7ad2f984a644aab11d823d450eea082eee2d4b684f`. That confirms the current upstream JSON shape is supported; it does not broaden the strict schema above.

@@ -121,18 +121,28 @@ public sealed class RuleSetFeedService : IDisposable
         FeedHttpGetResult metadata = await _transport.GetAsync(_releaseMetadataUri, state.MetadataETag, _options.MaxMetadataBytes, "release metadata", cancellationToken).ConfigureAwait(false);
         if (metadata.NotModified)
         {
-            return new FeedAttemptOutcome
+            RuleSetBundleDescriptor? active = _store.State.Current;
+            if (state.LastBundleVersion is long lastVersion && active is not null && active.BundleVersion == lastVersion)
             {
-                Status = RuleSetFeedStatus.NoUpdate,
-                Reason = RuleSetFeedReason.NotModified304,
-                Detail = "GitHub release metadata is unchanged.",
-                MetadataETag = state.MetadataETag,
-                ReleaseTag = state.LastReleaseTag,
-                BundleVersion = state.LastBundleVersion ?? _store.State.Current?.BundleVersion,
-                SourceManifestSha256 = state.LastSourceManifestSha256,
-                BundleManifestSha256 = _store.State.Current?.ManifestSha256,
-                ActiveBundle = _store.State.Current,
-            };
+                return new FeedAttemptOutcome
+                {
+                    Status = RuleSetFeedStatus.NoUpdate,
+                    Reason = RuleSetFeedReason.NotModified304,
+                    Detail = "GitHub release metadata is unchanged.",
+                    MetadataETag = state.MetadataETag,
+                    ReleaseTag = state.LastReleaseTag,
+                    BundleVersion = state.LastBundleVersion ?? active.BundleVersion,
+                    SourceManifestSha256 = state.LastSourceManifestSha256,
+                    BundleManifestSha256 = active.ManifestSha256,
+                    ActiveBundle = active,
+                };
+            }
+
+            // The stored ETag belongs to a release that is no longer the active bundle (for
+            // example after RollbackAsync). Do not turn that 304 into a success or skip
+            // Update's rollback/replay check: fetch metadata unconditionally and run the
+            // normal candidate pipeline.
+            metadata = await _transport.GetAsync(_releaseMetadataUri, null, _options.MaxMetadataBytes, "release metadata", cancellationToken).ConfigureAwait(false);
         }
 
         byte[] metadataBytes = metadata.Body ?? throw new RuleSetFeedException(RuleSetFeedReason.InvalidRelease, "GitHub returned no release metadata.");
