@@ -929,7 +929,10 @@ public sealed partial class FabricSession
         }
 
         Count("flows_finish_requested");
-        if (flow._dataQueue.Count == 0)
+        // A data record already removed from the queue and placed in a packet awaiting allowance
+        // has not been handed to the carrier yet. FLOW_FINISH must stay behind that record even if
+        // the packet is invalidated and its data is returned to the queue before it is sent.
+        if (flow._dataQueue.Count == 0 && !HasPendingDataForFlow(flow.FlowId))
         {
             QueueFlowControl(flow, flow._finishRecord);
             if (flow.Kind == FlowKind.UnreliableMessages)
@@ -943,22 +946,39 @@ public sealed partial class FabricSession
         }
     }
 
-    private void PromoteFinish(Flow flow, long now)
+    private bool HasPendingDataForFlow(uint flowId)
+    {
+        foreach (Ts1Record pending in _pendingRecords)
+        {
+            switch (pending)
+            {
+                case DataReliableRecord data when data.FlowId == flowId:
+                case RepairReliableRecord repair when repair.FlowId == flowId:
+                case DataMessageRecord message when message.FlowId == flowId:
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool PromoteFinish(Flow flow, long now)
     {
         if (!flow._finishDeferred || flow._state == FlowPhase.Closed)
         {
-            return;
+            return false;
         }
 
-        if (flow._dataQueue.Count != 0)
+        if (flow._dataQueue.Count != 0 || HasPendingDataForFlow(flow.FlowId))
         {
-            return;
+            return false;
         }
 
         flow._finishDeferred = false;
+        bool queued = false;
         if (flow._finishRecord is { } finish)
         {
-            QueueFlowControl(flow, finish);
+            queued = QueueFlowControl(flow, finish);
         }
 
         if (flow.Kind == FlowKind.UnreliableMessages)
@@ -966,6 +986,23 @@ public sealed partial class FabricSession
             TryCloseUnreliable(flow, now);
         }
         // The finish retransmission timer starts only when the first FLOW_FINISH is handed to the carrier.
+        return queued;
+    }
+
+    private bool PromoteDeferredFinishes(long now)
+    {
+        bool promoted = false;
+        foreach (uint id in SortedFlowIds())
+        {
+            if (!_flows.TryGetValue(id, out Flow? flow) || !flow._finishDeferred)
+            {
+                continue;
+            }
+
+            promoted |= PromoteFinish(flow, now);
+        }
+
+        return promoted;
     }
 
     private void StartFinishTimer(Flow flow, long now)
@@ -1847,7 +1884,17 @@ public sealed partial class FabricSession
                 }
                 else
                 {
+                    PromoteDeferredFinishes(now);
                     List<Ts1Record>? records = BuildNextPacketRecords(now);
+                    if (records is null && PromoteDeferredFinishes(now))
+                    {
+                        // A pass that only discarded stale retransmissions can make a deferred
+                        // FLOW_FINISH eligible without having sent a packet. Build again in the
+                        // same pump so draining does not depend on a later Timers.Tick call.
+                        now = _clock.NowMs;
+                        records = BuildNextPacketRecords(now);
+                    }
+
                     if (records is null)
                     {
                         break;
@@ -1904,6 +1951,9 @@ public sealed partial class FabricSession
             Count("tx_packets");
             Count("tx_bytes", packet.Length);
             ApplySendEffects(sentRecords, now);
+            // Handoff (not queueing) is the promotion barrier: once this packet has been accepted
+            // by the carrier, data that was ahead of a deferred FLOW_FINISH is causally sent.
+            PromoteDeferredFinishes(now);
         }
     }
 
@@ -1977,7 +2027,7 @@ public sealed partial class FabricSession
             foreach (uint id in flowIds)
             {
                 Flow flow = _flows[id];
-                if (flow._state == FlowPhase.Closed || flow._dataQueue.Count == 0 || flow._finishDeferred
+                if (flow._state == FlowPhase.Closed || flow._dataQueue.Count == 0
                     || flow._controlQueue.Count > 0 || controlBlocked.Contains(id) || skippedFlows.Contains(id))
                 {
                     _deficits[id] = 0;
