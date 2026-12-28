@@ -76,6 +76,19 @@ public sealed class AcmeHostWiringTests
         },
     };
 
+    private static string? FetchHttp01Challenge(int port, string token)
+    {
+        try
+        {
+            using var client = new HttpClient();
+            return client.GetStringAsync("http://127.0.0.1:" + port + "/.well-known/acme-challenge/" + token).GetAwaiter().GetResult();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static async Task AssertCoverCertificateAsync(
         ServerHost host, string expectedFingerprint, string serverName = HostConfigJson.Domain)
     {
@@ -317,6 +330,280 @@ public sealed class AcmeHostWiringTests
             await host.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task Host_StartFailure_AfterChallengeBind_503_ReleasesListeners_AndRetriesOnSameHost()
+    {
+        using var directory = new TestDirectory();
+        var clock = new TestClock(DateTimeOffset.UtcNow);
+        using var server = new MockAcmeServer
+        {
+            TimeProvider = clock,
+            ServiceUnavailableNewOrderResponses = 1,
+        };
+        int httpPort = FreePort();
+        int tlsPort = FreePort();
+        while (tlsPort == httpPort) tlsPort = FreePort();
+        server.ExternalHttp01Response = token => FetchHttp01Challenge(httpPort, token);
+        var (certificate, resolver) = CreateAcmeConfig(directory,
+            new AcmeChallengeConfig
+            {
+                Http01 = new AcmeHttp01ChallengeConfig { Bind = "127.0.0.1", Port = httpPort },
+                TlsAlpn01 = new AcmeTlsAlpn01ChallengeConfig { Bind = "127.0.0.1", Port = tlsPort },
+            });
+        ServerConfig config = HostConfigJson.Parse(HostConfigJson.SelfSigned()) with { Certificate = certificate };
+        var acme = new ServerHostAcmeOptions
+        {
+            AcmeHttpMessageHandler = new NonDisposingHandler(server),
+            TrustedRoots = server.CreateTrustRoots(),
+            TimeProvider = clock,
+            JitterSource = static () => 0.5,
+            Retry = new AcmeRetryOptions
+            {
+                MaxRetryAfterRetries = 0,
+                BaseDelay = TimeSpan.FromMilliseconds(100),
+                MaxDelay = TimeSpan.FromSeconds(2),
+                JitterFraction = 0.2,
+            },
+            Polling = new AcmePollingOptions
+            {
+                DefaultInterval = TimeSpan.FromMilliseconds(20),
+                MaxDelay = TimeSpan.FromMilliseconds(100),
+                MaxPolls = 80,
+            },
+        };
+        ServerHostCreateResult created = await ServerHost.CreateAsync(config, Options(server, resolver, acme));
+        Assert.True(created.Succeeded, string.Join(" | ", created.Diagnostics));
+        ServerHost host = created.Host!;
+        try
+        {
+            ServerHostStartException failure = await Assert.ThrowsAsync<ServerHostStartException>(() => host.StartAsync());
+            Assert.Equal(HostErrorCodes.AcmeCertificateUnavailable, failure.Diagnostic.Code);
+            ServerHostAcmeStatus failed = host.AcmeStatus!;
+            Assert.Equal("FailedRetained", failed.LastAction);
+            Assert.Equal(1, failed.ConsecutiveFailures);
+            Assert.Equal(ServerHostAcmeState.Failed, failed.State);
+            Assert.False(failed.ChallengeServersRunning);
+            Assert.False(failed.RenewalLoopRunning);
+            Assert.Equal(1, server.NewOrderRequests);
+            Assert.Equal(0, server.CertificateDownloads);
+            Assert.False(host.CertificateStatus.HasActiveCertificate);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+
+            DateTimeOffset retryAt = failed.NextAttemptAt!.Value;
+            Assert.True(retryAt > clock.GetUtcNow());
+            clock.Set(retryAt);
+            await host.StartAsync();
+            ServerHostAcmeStatus recovered = host.AcmeStatus!;
+            Assert.Equal("Installed", recovered.LastAction);
+            Assert.Equal(ServerHostAcmeState.Serving, recovered.State);
+            Assert.True(recovered.ChallengeServersRunning);
+            Assert.True(recovered.RenewalLoopRunning);
+            Assert.Equal(0, recovered.ConsecutiveFailures);
+            Assert.Equal(2, server.NewOrderRequests);
+            Assert.Equal(1, server.CertificateDownloads);
+            string fingerprint = host.CertificateStatus.Sha256Fingerprint!;
+            await AssertCoverCertificateAsync(host, fingerprint);
+            AssertPortIsBound(httpPort);
+            AssertPortIsBound(tlsPort);
+
+            await host.StopAsync();
+            await host.StopAsync();
+            Assert.False(host.AcmeStatus!.ChallengeServersRunning);
+            Assert.False(host.AcmeStatus.RenewalLoopRunning);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Host_StartCancellation_AfterNewOrder_ReleasesListeners_AndRetriesOnSameHost()
+    {
+        using var directory = new TestDirectory();
+        using var server = new MockAcmeServer();
+        int httpPort = FreePort();
+        int tlsPort = FreePort();
+        while (tlsPort == httpPort) tlsPort = FreePort();
+        server.ExternalHttp01Response = token => FetchHttp01Challenge(httpPort, token);
+        var (certificate, resolver) = CreateAcmeConfig(directory,
+            new AcmeChallengeConfig
+            {
+                Http01 = new AcmeHttp01ChallengeConfig { Bind = "127.0.0.1", Port = httpPort },
+                TlsAlpn01 = new AcmeTlsAlpn01ChallengeConfig { Bind = "127.0.0.1", Port = tlsPort },
+            });
+        ServerConfig config = HostConfigJson.Parse(HostConfigJson.SelfSigned()) with { Certificate = certificate };
+        using var firstAttempt = new CancellationTokenSource();
+        var handler = new CancelOnNewOrderHandler(new NonDisposingHandler(server), firstAttempt);
+        bool httpBoundAtNewOrder = false;
+        bool tlsBoundAtNewOrder = false;
+        handler.OnTriggered = () =>
+        {
+            httpBoundAtNewOrder = IsPortBound(httpPort);
+            tlsBoundAtNewOrder = IsPortBound(tlsPort);
+        };
+        var acme = new ServerHostAcmeOptions
+        {
+            AcmeHttpMessageHandler = handler,
+            TrustedRoots = server.CreateTrustRoots(),
+            Polling = new AcmePollingOptions
+            {
+                DefaultInterval = TimeSpan.FromMilliseconds(20),
+                MaxDelay = TimeSpan.FromMilliseconds(100),
+                MaxPolls = 80,
+            },
+        };
+        ServerHostCreateResult created = await ServerHost.CreateAsync(config, Options(server, resolver, acme));
+        Assert.True(created.Succeeded, string.Join(" | ", created.Diagnostics));
+        ServerHost host = created.Host!;
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.StartAsync(firstAttempt.Token));
+            Assert.True(handler.Triggered);
+            Assert.True(httpBoundAtNewOrder);
+            Assert.True(tlsBoundAtNewOrder);
+            Assert.Equal(0, server.NewOrderRequests);
+            ServerHostAcmeStatus cancelled = host.AcmeStatus!;
+            Assert.Equal(ServerHostAcmeState.Failed, cancelled.State);
+            Assert.False(cancelled.ChallengeServersRunning);
+            Assert.False(cancelled.RenewalLoopRunning);
+            Assert.False(host.CertificateStatus.HasActiveCertificate);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+
+            using var secondAttempt = new CancellationTokenSource();
+            await host.StartAsync(secondAttempt.Token);
+            ServerHostAcmeStatus installed = host.AcmeStatus!;
+            Assert.Equal("Installed", installed.LastAction);
+            Assert.Equal(ServerHostAcmeState.Serving, installed.State);
+            Assert.True(installed.ChallengeServersRunning);
+            Assert.True(installed.RenewalLoopRunning);
+            Assert.Equal(1, server.NewOrderRequests);
+            Assert.Equal(1, server.CertificateDownloads);
+            string fingerprint = host.CertificateStatus.Sha256Fingerprint!;
+            await AssertCoverCertificateAsync(host, fingerprint);
+            AssertPortIsBound(httpPort);
+            AssertPortIsBound(tlsPort);
+            await host.StopAsync();
+            Assert.False(host.AcmeStatus!.ChallengeServersRunning);
+            Assert.False(host.AcmeStatus.RenewalLoopRunning);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+        }
+        finally
+        {
+            await host.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Host_ManualDnsPending_AfterChallengeBind_ReleasesListeners_AndRearmsAfterResume()
+    {
+        using var directory = new TestDirectory();
+        using var server = new MockAcmeServer();
+        int httpPort = FreePort();
+        int tlsPort = FreePort();
+        while (tlsPort == httpPort) tlsPort = FreePort();
+        var (certificate, resolver) = CreateAcmeConfig(directory,
+            new AcmeChallengeConfig
+            {
+                Http01 = new AcmeHttp01ChallengeConfig { Bind = "127.0.0.1", Port = httpPort },
+                TlsAlpn01 = new AcmeTlsAlpn01ChallengeConfig { Bind = "127.0.0.1", Port = tlsPort },
+                Dns01 = new AcmeDns01ChallengeConfig { Provider = AcmeDnsProviderKind.Manual },
+            });
+        ServerConfig config = HostConfigJson.Parse(HostConfigJson.SelfSigned()) with { Certificate = certificate };
+        ServerConfig manualConfig = config with
+        {
+            Certificate = certificate with
+            {
+                Challenges = new AcmeChallengeConfig
+                {
+                    Dns01 = new AcmeDns01ChallengeConfig { Provider = AcmeDnsProviderKind.Manual },
+                },
+            },
+        };
+
+        ManualDnsTxtRequest request;
+        ServerHostCreateResult firstCreated = await ServerHost.CreateAsync(manualConfig, Options(server, resolver));
+        Assert.True(firstCreated.Succeeded, string.Join(" | ", firstCreated.Diagnostics));
+        ServerHost first = firstCreated.Host!;
+        try
+        {
+            ServerHostStartException initial = await Assert.ThrowsAsync<ServerHostStartException>(() => first.StartAsync());
+            Assert.Equal(HostErrorCodes.AcmeCertificateUnavailable, initial.Diagnostic.Code);
+            Assert.Equal("AwaitingManualDns", first.AcmeStatus!.LastAction);
+            request = Assert.Single(first.AcmeStatus.ManualDnsRequests);
+            Assert.Equal(1, server.NewOrderRequests);
+            Assert.Equal(0, server.CertificateDownloads);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+        }
+
+        ServerHostCreateResult secondCreated = await ServerHost.CreateAsync(config, Options(server, resolver));
+        Assert.True(secondCreated.Succeeded, string.Join(" | ", secondCreated.Diagnostics));
+        ServerHost second = secondCreated.Host!;
+        try
+        {
+            ServerHostStartException pending = await Assert.ThrowsAsync<ServerHostStartException>(() => second.StartAsync());
+            Assert.Equal(HostErrorCodes.AcmeCertificateUnavailable, pending.Diagnostic.Code);
+            ServerHostAcmeStatus waiting = second.AcmeStatus!;
+            Assert.Equal("PendingOrderExists", waiting.LastAction);
+            Assert.Equal(ServerHostAcmeState.Failed, waiting.State);
+            ManualDnsTxtRequest persisted = Assert.Single(waiting.ManualDnsRequests);
+            Assert.Equal(request.RecordName, persisted.RecordName);
+            Assert.Equal(request.RecordValue, persisted.RecordValue);
+            Assert.Equal(1, server.NewOrderRequests);
+            Assert.Equal(0, server.CertificateDownloads);
+            Assert.False(waiting.ChallengeServersRunning);
+            Assert.False(waiting.RenewalLoopRunning);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+
+            server.ExternalDnsTxtLookup = (name, value) =>
+                name == request.RecordName && value == request.RecordValue;
+            AcmeOrderWorkflowResult resumed = await second.ResumeAcmeManualDnsAsync();
+            Assert.True(resumed.Succeeded, resumed.Status + " " + second.AcmeStatus!.LastFailure);
+            Assert.Equal(AcmeOrderWorkflowStatus.Installed, resumed.Status);
+            Assert.Equal(1, server.NewOrderRequests);
+            Assert.Equal(1, server.CertificateDownloads);
+            Assert.Single(second.AcmeStatus.ManualDnsCleanups);
+            Assert.False(second.AcmeStatus.ChallengeServersRunning);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+
+            await second.StartAsync();
+            ServerHostAcmeStatus armed = second.AcmeStatus!;
+            Assert.True(armed.ChallengeServersRunning);
+            Assert.True(armed.RenewalLoopRunning);
+            Assert.Equal(0, armed.ConsecutiveFailures);
+            Assert.Equal("NotDue", armed.LastAction);
+            Assert.Equal(1, server.NewOrderRequests);
+            Assert.Equal(1, server.CertificateDownloads);
+            string fingerprint = second.CertificateStatus.Sha256Fingerprint!;
+            Assert.Equal(CertificateSourceKind.Acme, second.CertificateStatus.SourceKind);
+            await AssertCoverCertificateAsync(second, fingerprint);
+            AssertPortIsBound(httpPort);
+            AssertPortIsBound(tlsPort);
+
+            await second.StopAsync();
+            await second.StopAsync();
+            Assert.False(second.AcmeStatus!.ChallengeServersRunning);
+            Assert.False(second.AcmeStatus.RenewalLoopRunning);
+            AssertPortCanBind(httpPort);
+            AssertPortCanBind(tlsPort);
+        }
+        finally
+        {
+            await second.DisposeAsync();
+        }
+    }
+
 
     [Fact]
     public async Task Host_CloudflareDns01_ProvisionsAndCleansTxt_ThenRetainsOldCertificateOnFailureAndRecovers()
@@ -972,6 +1259,60 @@ public sealed class AcmeHostWiringTests
         public override DateTimeOffset GetUtcNow() => _now;
 
         public void Set(DateTimeOffset now) => _now = now;
+    }
+
+    private static void AssertPortCanBind(int port)
+    {
+        using TcpListener probe = new(IPAddress.Loopback, port);
+        probe.Start();
+    }
+
+    private static bool IsPortBound(int port)
+    {
+        try
+        {
+            using TcpListener probe = new(IPAddress.Loopback, port);
+            probe.Start();
+            return false;
+        }
+        catch (SocketException)
+        {
+            return true;
+        }
+    }
+
+    private static void AssertPortIsBound(int port)
+    {
+        Assert.True(IsPortBound(port), "Expected loopback port " + port + " to be bound.");
+    }
+
+    private sealed class CancelOnNewOrderHandler : DelegatingHandler
+    {
+        private readonly CancellationTokenSource _cts;
+        private int _triggered;
+
+        public CancelOnNewOrderHandler(HttpMessageHandler inner, CancellationTokenSource cts)
+        {
+            InnerHandler = inner;
+            _cts = cts;
+        }
+
+        public bool Triggered => Volatile.Read(ref _triggered) != 0;
+
+        public Action? OnTriggered { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post &&
+                request.RequestUri?.AbsolutePath.EndsWith("/new-order", StringComparison.Ordinal) == true &&
+                Interlocked.Exchange(ref _triggered, 1) == 0)
+            {
+                OnTriggered?.Invoke();
+                _cts.Cancel();
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            return base.SendAsync(request, cancellationToken);
+        }
     }
 
     private sealed class NonDisposingHandler : DelegatingHandler
