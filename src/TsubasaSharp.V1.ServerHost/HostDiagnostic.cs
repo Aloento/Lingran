@@ -43,6 +43,8 @@ public static class HostErrorCodes
     public const string HttpLaneBearerTokenStoreRequired = "host.http_lane_bearer_token_store_required";
     public const string HttpLaneOptionsInvalid = "host.http_lane_options_invalid";
     public const string HttpLaneTls12Conflict = "host.http_lane_tls12_conflict";
+    // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
+    public const string HttpLaneCredentialStoreUnavailable = "host.http_lane_credential_store_unavailable";
     public const string H3HandlerRequired = "host.h3_handler_required";
     // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
     public const string H3BearerTokenStoreRequired = "host.h3_bearer_token_store_required";

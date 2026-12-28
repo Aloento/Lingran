@@ -5,6 +5,8 @@ using TsubasaSharp.V1.Auth;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Cover;
 using TsubasaSharp.V1.Cover.Certificates;
+using TsubasaSharp.V1.Exit;
+using TsubasaSharp.V1.Exit.Hosting;
 using TsubasaSharp.V1.HttpLane;
 using TsubasaSharp.V1.HttpLane.Hosting;
 
@@ -34,6 +36,20 @@ internal static class ServerHostPlanBuilder
         if (validation.Count != 0)
         {
             return Failure(validation.Select(MapConfigDiagnostic).ToArray());
+        }
+
+        if (configuration.HttpLane is { } configuredHttpLane)
+        {
+            if (options.HttpLane is not null)
+                return Failure(InvalidHttpLaneOption("$.httpLane",
+                    "HTTP lane is configured both in the server configuration and in host options; specify only one."));
+            if (options.AllowTls12Compatibility)
+                return Failure(new HostDiagnostic(HostErrorCodes.HttpLaneTls12Conflict, "$.httpLane",
+                    "HTTP lane hosting requires a TLS 1.3-only listener; disable AllowTls12Compatibility or omit HttpLane."));
+
+            var configured = await CreateConfiguredHttpLaneAsync(configuredHttpLane, cancellationToken).ConfigureAwait(false);
+            if (configured.Diagnostic is not null) return Failure(configured.Diagnostic);
+            options = WithHttpLane(options, configured.Options!);
         }
 
         var h3Diagnostic = ValidateH3Options(configuration, options);
@@ -141,6 +157,82 @@ internal static class ServerHostPlanBuilder
 
         return new ServerHostPlan { Configuration = configuration, CoverOptions = coverOptions, HttpLaneSessions = httpLaneSessions };
     }
+
+    private static async ValueTask<(ServerHostHttpLaneOptions? Options, HostDiagnostic? Diagnostic)>
+        CreateConfiguredHttpLaneAsync(ServerHttpLaneConfig configured, CancellationToken cancellationToken)
+    {
+        var storeDirectory = configured.TokenStoreDirectory;
+        try
+        {
+            if (!Path.IsPathFullyQualified(storeDirectory) || !Directory.Exists(storeDirectory))
+            {
+                return (null, new HostDiagnostic(HostErrorCodes.HttpLaneCredentialStoreUnavailable,
+                    "$.httpLane.tokenStoreDirectory",
+                    "The configured bearer credential store directory must already exist; no directory was created."));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            return (null, StoreUnavailable(exception));
+        }
+
+        JsonFileBearerTokenStore store;
+        try
+        {
+            store = new JsonFileBearerTokenStore(storeDirectory);
+            await store.ListAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            return (null, StoreUnavailable(exception));
+        }
+
+        ServerHostHttpLaneOptions httpLane;
+        try
+        {
+            var authorizer = new HttpLaneTcpExitAllowlistAuthorizer(configured.Allow);
+            var exitHandler = new TcpExitHttpLaneSessionHandler(authorizer, new SocketTcpExitConnector());
+            httpLane = new ServerHostHttpLaneOptions
+            {
+                Handler = exitHandler.HandleAsync,
+                BearerTokenStore = store,
+                LaneOptions = new HttpLaneServerOptions
+                {
+                    Path = configured.Path ?? "/api/stream",
+                    RequireHttps = true,
+                },
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            return (null, new HostDiagnostic(HostErrorCodes.HttpLaneOptionsInvalid, "$.httpLane.allow",
+                "The HTTP lane TCP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
+        }
+
+        return (httpLane, null);
+    }
+
+    private static HostDiagnostic StoreUnavailable(Exception exception)
+        => new(HostErrorCodes.HttpLaneCredentialStoreUnavailable, "$.httpLane.tokenStoreDirectory",
+            "The configured bearer credential store could not be opened or read (" + exception.GetType().Name + ").");
+
+    private static ServerHostOptions WithHttpLane(ServerHostOptions options, ServerHostHttpLaneOptions httpLane)
+        => new()
+        {
+            AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
+            AllowTls12Compatibility = options.AllowTls12Compatibility,
+            UseEphemeralPortsForTesting = options.UseEphemeralPortsForTesting,
+            EnvironmentSecretResolver = options.EnvironmentSecretResolver,
+            FileSecretResolver = options.FileSecretResolver,
+            CertificateMaterialProvider = options.CertificateMaterialProvider,
+            LoggerFactory = options.LoggerFactory,
+            HttpLane = httpLane,
+            H3 = options.H3,
+            Acme = options.Acme,
+        };
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
         ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig, CancellationToken cancellationToken)

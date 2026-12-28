@@ -39,6 +39,12 @@ internal static class ConfigJsonWriter
             WriteCertificate(writer, config.Certificate, redacted);
             writer.WritePropertyName("cover");
             WriteCover(writer, config.Cover);
+            if (config.HttpLane is not null)
+            {
+                writer.WritePropertyName("httpLane");
+                WriteHttpLane(writer, config.HttpLane);
+            }
+
             writer.WriteEndObject();
         }
 
@@ -118,6 +124,36 @@ internal static class ConfigJsonWriter
         writer.WriteString("id", listener.Id);
         writer.WriteString("bind", listener.Bind);
         writer.WriteNumber("port", listener.Port);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteHttpLane(Utf8JsonWriter writer, ServerHttpLaneConfig httpLane)
+    {
+        writer.WriteStartObject();
+        if (httpLane.Path is not null)
+        {
+            writer.WriteString("path", httpLane.Path);
+        }
+
+        writer.WriteString("tokenStoreDirectory", httpLane.TokenStoreDirectory);
+        writer.WritePropertyName("allow");
+        writer.WriteStartArray();
+        foreach (var rule in Enumerate(httpLane.Allow))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("cidr", rule.Cidr);
+            writer.WritePropertyName("ports");
+            writer.WriteStartArray();
+            foreach (var port in Enumerate(rule.Ports))
+            {
+                writer.WriteNumberValue(port);
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
         writer.WriteEndObject();
     }
 

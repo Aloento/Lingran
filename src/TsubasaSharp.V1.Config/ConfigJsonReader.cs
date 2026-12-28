@@ -331,6 +331,7 @@ internal static class ConfigJsonReader
         var listeners = ImmutableArray<ListenerConfig>.Empty;
         CertificateConfig? certificate = null;
         CoverConfig? cover = null;
+        ServerHttpLaneConfig? httpLane = null;
         var hasDomains = false;
         var hasListeners = false;
         var hasCertificate = false;
@@ -360,6 +361,9 @@ internal static class ConfigJsonReader
                 case "cover":
                     hasCover = true;
                     cover = ReadCover(field.Value, field.Path, bag);
+                    break;
+                case "httpLane":
+                    httpLane = ReadServerHttpLane(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -394,6 +398,7 @@ internal static class ConfigJsonReader
             Listeners = listeners,
             Certificate = certificate!,
             Cover = cover!,
+            HttpLane = httpLane,
         };
     }
 
@@ -481,6 +486,154 @@ internal static class ConfigJsonReader
             SystemProxy = systemProxy,
             LanShare = lanShare,
         };
+    }
+
+    private static ServerHttpLaneConfig? ReadServerHttpLane(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        string? lanePath = null;
+        var tokenStoreDirectory = string.Empty;
+        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        var hasTokenStoreDirectory = false;
+        var hasAllow = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "path":
+                    lanePath = ReadOptionalString(field, bag);
+                    break;
+                case "tokenStoreDirectory":
+                    hasTokenStoreDirectory = true;
+                    tokenStoreDirectory = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "allow":
+                    hasAllow = true;
+                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasTokenStoreDirectory)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".tokenStoreDirectory");
+        }
+
+        if (!hasAllow)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
+        }
+
+        return new ServerHttpLaneConfig
+        {
+            Path = lanePath,
+            TokenStoreDirectory = tokenStoreDirectory,
+            Allow = allow,
+        };
+    }
+
+    private static ImmutableArray<HttpLaneAllowRuleConfig> ReadHttpLaneAllowRules(
+        JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<HttpLaneAllowRuleConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var rule = ReadHttpLaneAllowRule(item, itemPath, bag);
+                if (rule is not null)
+                {
+                    builder.Add(rule);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static HttpLaneAllowRuleConfig? ReadHttpLaneAllowRule(
+        JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var cidr = string.Empty;
+        var ports = ImmutableArray<int>.Empty;
+        var hasCidr = false;
+        var hasPorts = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "cidr":
+                    hasCidr = true;
+                    cidr = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "ports":
+                    hasPorts = true;
+                    ports = ReadHttpLanePorts(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasCidr)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".cidr");
+        }
+
+        if (!hasPorts)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".ports");
+        }
+
+        return new HttpLaneAllowRuleConfig { Cidr = cidr, Ports = ports };
+    }
+
+    private static ImmutableArray<int> ReadHttpLanePorts(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<int>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<int>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            builder.Add(ReadInt32(item, $"{path}[{index}]", bag));
+            index++;
+        }
+
+        return builder.ToImmutable();
     }
 
     private static ImmutableArray<ListenerConfig> ReadListeners(JsonElement value, string path, DiagnosticBag bag)

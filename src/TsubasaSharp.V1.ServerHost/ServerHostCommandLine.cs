@@ -15,6 +15,7 @@ public static class ServerHostCommandLine
         "Usage:\n" +
         "  TsubasaSharp.V1.ServerHost serve --config <file> [options]\n" +
         "  TsubasaSharp.V1.ServerHost check-config --config <file> [options]\n" +
+        "  TsubasaSharp.V1.ServerHost token <issue|list|revoke|rotate> --store <directory> [options]\n" +
         "\n" +
         "Options:\n" +
         "  --config <file>                     Explicit ServerConfig JSON file (required)\n" +
@@ -48,6 +49,10 @@ public static class ServerHostCommandLine
         }
 
         var command = args[0];
+        if (command == "token")
+        {
+            return await ServerHostTokenCommandLine.RunAsync(args, output, error, cancellationToken).ConfigureAwait(false);
+        }
         if (command is not ("serve" or "check-config"))
         {
             error.WriteLine("error: unknown command.");
