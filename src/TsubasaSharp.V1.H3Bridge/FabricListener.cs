@@ -202,20 +202,44 @@ public sealed class FabricListener : IAsyncDisposable
             connection.Shutdown();
         }
 
-        Task[] tasks = new Task[connections.Length + 1];
-        tasks[0] = acceptLoop;
-        for (int index = 0; index < connections.Length; index++)
-        {
-            tasks[index + 1] = connections[index].Completion.Task;
-        }
-
         try
         {
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            await acceptLoop.ConfigureAwait(false);
         }
         catch (Exception)
         {
-            // All per-connection paths swallow their own failures; cleanup still ends here.
+            // All accept-loop failures are handled inside the loop; cleanup still ends here.
+        }
+
+        // Once the accept loop has stopped no new records can arrive. A connection accepted in the
+        // small window between the snapshot above and cancellation is still present here, so drain
+        // the live set after awaiting the loop instead of relying only on the initial snapshot.
+        while (true)
+        {
+            ConnectionRecord[] remaining;
+            lock (_gate)
+            {
+                remaining = _connections.ToArray();
+            }
+
+            if (remaining.Length == 0)
+            {
+                break;
+            }
+
+            foreach (ConnectionRecord connection in remaining)
+            {
+                connection.Shutdown();
+            }
+
+            try
+            {
+                await Task.WhenAll(remaining.Select(connection => connection.Completion.Task)).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Completion never faults; continue draining until every accepted record is gone.
+            }
         }
 
         shutdown?.Dispose();

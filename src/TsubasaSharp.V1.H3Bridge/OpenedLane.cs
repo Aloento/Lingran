@@ -126,7 +126,9 @@ public sealed class OpenedLane
         await _sendGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (Interlocked.Exchange(ref _closeFrameSent, 1) == 0)
+            // A lane that failed with a protocol or transport fault is already terminal and closed by
+            // EndLane. Never race a courtesy CLOSE onto that failed connection.
+            if (Interlocked.Exchange(ref _closeFrameSent, 1) == 0 && Volatile.Read(ref _readFault) is null)
             {
                 try
                 {
