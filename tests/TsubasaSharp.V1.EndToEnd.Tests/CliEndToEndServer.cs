@@ -16,8 +16,8 @@ namespace TsubasaSharp.V1.EndToEnd.Tests;
 /// <summary>
 /// The real TLS 1.3 ServerHost side used by the compiled CLI child-process tests. It owns no
 /// ClientHost and uses no test-only carrier: the CLI process, through its real HTTP/2 composer,
-/// must connect to this server. Only the TCP exit connector maps the documentation destination
-/// to the loopback echo upstream, as in the in-process end-to-end harness.
+/// must connect to this server. Only the TCP and UDP exit connectors map numeric documentation
+/// destinations to loopback echo upstreams, as in the in-process end-to-end harness.
 /// </summary>
 internal sealed class CliEndToEndServer : IAsyncDisposable
 {
