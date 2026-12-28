@@ -60,7 +60,7 @@ public sealed class ClientHostDomainResolution
 }
 
 /// <summary>
-/// Optional, explicitly configured resolver for domain targets on TCP CONNECT entries. Implementations must
+/// Optional, explicitly configured resolver for domain targets on TCP CONNECT and SOCKS5 UDP ASSOCIATE entries. Implementations must
 /// use only their caller-supplied configuration: never an implicit operating-system lookup, another resolver,
 /// or a direct connect. They return all addresses they can obtain so IP policy can see each real address;
 /// the client host alone decides whether resolution and any address are permitted.

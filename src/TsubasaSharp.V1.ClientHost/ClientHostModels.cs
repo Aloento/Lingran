@@ -42,8 +42,9 @@ public sealed class ClientHostOptions
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
     public Ts1SessionRuntimeOptions RuntimeOptions { get; init; } = new();
     /// <summary>
-    /// Optional caller-owned resolver for explicit TCP CONNECT domain targets. Null keeps domain targets denied:
-    /// the client host never creates, discovers or disposes a resolver and never falls back to an operating-system lookup.
+    /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and SOCKS5 UDP ASSOCIATE entries.
+    /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
+    /// never falls back to an operating-system lookup.
     /// </summary>
     public IClientHostDomainResolver? DomainResolver { get; init; }
     public TimeSpan FlowEstablishTimeout { get; init; } = TimeSpan.FromSeconds(10);

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using TsubasaSharp.TS1;
 using TsubasaSharp.V1.Exit;
 using TsubasaSharp.V1.Nodes;
@@ -370,11 +371,24 @@ internal sealed class RealExitHostBuild : IAsyncDisposable
 /// <summary>Builds a real ClientHost over the shared-session in-process exit carrier seam.</summary>
 internal static class RealExitTestHost
 {
-    public static async Task<RealExitHostBuild> CreateAsync(
+    public static Task<RealExitHostBuild> CreateAsync(
         TestPolicyKind policyKind = TestPolicyKind.RouteAll,
         ClientHostOptions? options = null,
         RealExitTestCarrierFactory? factory = null)
+        => CreateCoreAsync(CompileRealExitPolicy(policyKind), options, factory);
+
+    public static Task<RealExitHostBuild> CreateWithPolicyAsync(
+        CompiledPolicySnapshot policy,
+        ClientHostOptions? options = null,
+        RealExitTestCarrierFactory? factory = null)
+        => CreateCoreAsync(policy, options, factory);
+
+    private static async Task<RealExitHostBuild> CreateCoreAsync(
+        CompiledPolicySnapshot policy,
+        ClientHostOptions? options,
+        RealExitTestCarrierFactory? factory)
     {
+        ArgumentNullException.ThrowIfNull(policy);
         int port = ClientHostTestData.ReserveLoopbackPort();
         ClientHostPlan plan = ClientHostTestData.LoadPlan(port);
         var resolver = new TestOnlySecretResolver();
@@ -383,7 +397,6 @@ internal static class RealExitTestHost
         ClientHostSecrets secrets = secretResult.GetSecretsOrThrow();
         factory ??= new RealExitTestCarrierFactory();
         var gate = new TestOnlyAuthenticationGate();
-        CompiledPolicySnapshot policy = CompileRealExitPolicy(policyKind);
         ClientHost host = ClientHost.Create(
             plan,
             policy,
@@ -443,6 +456,7 @@ internal static class RealExitTestHost
 }
 
 internal sealed record Socks5UdpReply(IPAddress Address, int Port, byte[] Payload);
+internal sealed record Socks5UdpDomainReply(string Host, int Port, byte[] Payload);
 
 /// <summary>Test-only SOCKS5 UDP ASSOCIATE client using a real loopback control TCP connection and UDP socket.</summary>
 internal sealed class Socks5UdpTestAssociation : IDisposable
@@ -531,6 +545,33 @@ internal sealed class Socks5UdpTestAssociation : IDisposable
         await _datagram.SendAsync(datagram, SocketFlags.None, cancellationToken);
     }
 
+    public static byte[] BuildDomainDatagram(string destination, int port, ReadOnlySpan<byte> payload)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+        int hostLength = Encoding.UTF8.GetByteCount(destination);
+        if (hostLength is 0 or > 255)
+            throw new ArgumentException("The SOCKS5 domain must be 1-255 UTF-8 bytes.", nameof(destination));
+        byte[] header = new byte[7 + hostLength];
+        header[3] = 3;
+        header[4] = (byte)hostLength;
+        Encoding.UTF8.GetBytes(destination, header.AsSpan(5));
+        header[^2] = (byte)(port >> 8);
+        header[^1] = (byte)port;
+        byte[] datagram = new byte[header.Length + payload.Length];
+        header.CopyTo(datagram, 0);
+        payload.CopyTo(datagram.AsSpan(header.Length));
+        return datagram;
+    }
+
+    public async ValueTask SendDomainAsync(
+        string destination, int port, ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
+    {
+        byte[] datagram = BuildDomainDatagram(destination, port, payload.Span);
+        await _datagram.SendAsync(datagram, SocketFlags.None, cancellationToken);
+    }
+
     public async ValueTask<Socks5UdpReply> ReceiveAsync(CancellationToken cancellationToken = default)
     {
         byte[] buffer = new byte[65536];
@@ -545,6 +586,28 @@ internal sealed class Socks5UdpTestAssociation : IDisposable
         try
         {
             return await ReceiveAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    public async ValueTask<Socks5UdpDomainReply> ReceiveDomainReplyAsync(CancellationToken cancellationToken = default)
+    {
+        byte[] buffer = new byte[65536];
+        int received = await _datagram.ReceiveAsync(buffer, SocketFlags.None, cancellationToken);
+        return ParseDomainReply(buffer.AsSpan(0, received));
+    }
+
+    public async Task<Socks5UdpDomainReply?> TryReceiveDomainReplyAsync(
+        TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        try
+        {
+            return await ReceiveDomainReplyAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -577,6 +640,19 @@ internal sealed class Socks5UdpTestAssociation : IDisposable
         }
         int port = (datagram[offset] << 8) | datagram[offset + 1];
         return new Socks5UdpReply(address, port, datagram[(offset + 2)..].ToArray());
+    }
+
+    private static Socks5UdpDomainReply ParseDomainReply(ReadOnlySpan<byte> datagram)
+    {
+        if (datagram.Length < 7 || datagram[0] != 0 || datagram[1] != 0 || datagram[2] != 0 || datagram[3] != 3)
+            throw new InvalidDataException("The SOCKS5 UDP domain reply header was malformed.");
+        int hostLength = datagram[4];
+        if (hostLength == 0 || datagram.Length < 7 + hostLength)
+            throw new InvalidDataException("The SOCKS5 UDP domain reply was truncated.");
+        int offset = 5 + hostLength;
+        string host = Encoding.UTF8.GetString(datagram.Slice(5, hostLength));
+        int port = (datagram[offset] << 8) | datagram[offset + 1];
+        return new Socks5UdpDomainReply(host, port, datagram[(offset + 2)..].ToArray());
     }
 
     public void Dispose()
