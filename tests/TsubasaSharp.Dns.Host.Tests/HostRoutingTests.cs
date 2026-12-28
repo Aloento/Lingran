@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using System.Text.RegularExpressions;
 
 namespace TsubasaSharp.Dns.Host.Tests;
 
@@ -257,6 +258,72 @@ public sealed class DnsHostRoutingTests
         Assert.True(localPool.CacheHits >= 1);
         Assert.Equal(0, localPool.BootstrapCacheEntries);
         Assert.Equal(1, host.GetStatus().Pools.Single(pool => pool.PoolId == "local").CacheEntries);
+    }
+
+    [Fact]
+    public async Task InProcess_PolicyRegexTimeoutReturnsServerFailureWithoutUpstreamOrFallback()
+    {
+        const string timeoutPattern = "timeout[0-9]+\\.test\\.invalid";
+        await using var upstream = new LocalUdpDnsServer((query, _) =>
+            ValueTask.FromResult<DnsMessage?>(TestDns.AnswerA(query, "203.0.113.150", ttl: 30)));
+        var options = new DnsHostOptions
+        {
+            Routing = new DnsHostRoutingOptions
+            {
+                Blocks = [new DnsBlockRule(DnsDomainMatchKind.Regex, timeoutPattern, DnsRcode.NameError)],
+                Routes =
+                [
+                    new DnsPoolRouteRule(DnsDomainMatchKind.Regex, timeoutPattern, "pool"),
+                    new DnsPoolRouteRule(DnsDomainMatchKind.Regex, "normal[0-9]+\\.test\\.invalid", "pool"),
+                ],
+            },
+        };
+        DnsHostCreateResult created = DnsHost.Create(
+            HostConfig.One(HostConfig.Udp(upstream.Port)),
+            options,
+            CreateTimeoutAwarePattern);
+        Assert.True(created.Succeeded, created.Error?.Message);
+        await using DnsHost host = created.Host!;
+
+        DnsMessage timedOutQuery = TestDns.Query("timeout42.test.invalid", id: 0x1401);
+        DnsMessage? denied = await host.ResolveInProcessAsync(timedOutQuery);
+        Assert.NotNull(denied);
+        Assert.True(denied.IsResponse);
+        Assert.Equal(0x1401, denied.Id);
+        Assert.Equal(DnsRcode.ServerFailure, denied.Rcode);
+        Assert.Empty(denied.Answers);
+        Assert.True(Assert.Single(denied.Questions).Matches(timedOutQuery.Questions[0]));
+        Assert.Equal(0, upstream.QueryCount);
+        DnsHostPoolStatus pool = Assert.Single(host.GetStatus().Pools);
+        Assert.Equal(0, pool.TotalRequests);
+        Assert.Equal(0, pool.UpstreamQueries);
+        Assert.Equal(0, pool.CacheEntries);
+
+        DnsMessage normalQuery = TestDns.Query("normal42.test.invalid", id: 0x1402);
+        DnsMessage? answered = await host.ResolveInProcessAsync(normalQuery);
+        Assert.NotNull(answered);
+        Assert.Equal(0x1402, answered.Id);
+        Assert.Equal(DnsRcode.NoError, answered.Rcode);
+        Assert.Equal(IPAddress.Parse("203.0.113.150"), HostReply.Address(answered));
+        Assert.Equal(1, upstream.QueryCount);
+        pool = Assert.Single(host.GetStatus().Pools);
+        Assert.Equal(1, pool.TotalRequests);
+        Assert.Equal(1, pool.UpstreamQueries);
+        Assert.Equal(1, pool.CacheEntries);
+    }
+
+    private static DnsDomainPattern CreateTimeoutAwarePattern(DnsDomainMatchKind kind, string pattern)
+    {
+        const string timeoutPattern = "timeout[0-9]+\\.test\\.invalid";
+        if (kind == DnsDomainMatchKind.Regex && pattern == timeoutPattern)
+        {
+            return new DnsDomainPattern(
+                kind,
+                pattern,
+                static (regex, input) => input == "timeout42.test.invalid" ? throw new RegexMatchTimeoutException("Synthetic matcher timeout.") : regex.IsMatch(input));
+        }
+
+        return new DnsDomainPattern(kind, pattern);
     }
 
     private static Dictionary<string, IReadOnlyList<IPAddress>> Bootstrap(params (string Host, IPAddress Address)[] entries)

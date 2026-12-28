@@ -15,6 +15,19 @@ public sealed partial class DnsHost
     /// that cannot be inspected safely are reported as invalid DNS configuration rather than thrown.
     /// </summary>
     public static DnsHostCreateResult Create(DnsConfig config, DnsHostOptions? options = null)
+        => CreateCore(config, options, patternFactory: null);
+
+    // Internal seam for deterministic policy-match timeout tests; it is not a public configuration knob.
+    internal static DnsHostCreateResult Create(
+        DnsConfig config,
+        DnsHostOptions? options,
+        Func<DnsDomainMatchKind, string, DnsDomainPattern>? patternFactory)
+        => CreateCore(config, options, patternFactory);
+
+    private static DnsHostCreateResult CreateCore(
+        DnsConfig config,
+        DnsHostOptions? options,
+        Func<DnsDomainMatchKind, string, DnsDomainPattern>? patternFactory)
     {
         ArgumentNullException.ThrowIfNull(config);
         options ??= new DnsHostOptions();
@@ -253,7 +266,8 @@ public sealed partial class DnsHost
             router = new DnsRouter(
                 poolBuilds.Select(static build => build.Pool).ToArray(),
                 routerOptions,
-                new DnsRoutingConfiguration(options.Routing.Routes, options.Routing.Blocks));
+                new DnsRoutingConfiguration(options.Routing.Routes, options.Routing.Blocks),
+                patternFactory);
         }
         catch (ArgumentException ex)
         {
@@ -297,7 +311,7 @@ public sealed partial class DnsHost
 
             try
             {
-                resolver = new FakeIpDnsResolver(router, fakeIpManager, fakeOptions.SessionId, fakeOptions.Rules);
+                resolver = new FakeIpDnsResolver(router, fakeIpManager, fakeOptions.SessionId, fakeOptions.Rules, patternFactory);
             }
             catch (ArgumentException ex)
             {

@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace TsubasaSharp.Dns;
 
 /// <summary>
@@ -32,6 +34,7 @@ public sealed class DnsRouter : IDnsResolver
 
     private readonly Dictionary<string, DnsPool> _pools;
     private readonly DnsRouterOptions _options;
+    private readonly Func<DnsDomainMatchKind, string, DnsDomainPattern> _patternFactory;
     private readonly object _reloadGate = new();
     private Snapshot _snapshot;
 
@@ -39,10 +42,21 @@ public sealed class DnsRouter : IDnsResolver
         IEnumerable<DnsPool> pools,
         DnsRouterOptions options,
         DnsRoutingConfiguration? configuration = null)
+        : this(pools, options, configuration, patternFactory: null)
+    {
+    }
+
+    // Internal seam for deterministic policy-match timeout tests.
+    internal DnsRouter(
+        IEnumerable<DnsPool> pools,
+        DnsRouterOptions options,
+        DnsRoutingConfiguration? configuration,
+        Func<DnsDomainMatchKind, string, DnsDomainPattern>? patternFactory)
     {
         ArgumentNullException.ThrowIfNull(pools);
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
+        _patternFactory = patternFactory ?? (static (kind, pattern) => new DnsDomainPattern(kind, pattern));
         _pools = new Dictionary<string, DnsPool>(StringComparer.Ordinal);
         foreach (DnsPool pool in pools)
         {
@@ -64,7 +78,7 @@ public sealed class DnsRouter : IDnsResolver
         }
 
         DnsDomainPattern[] privateSuffixes = options.PrivateDomainSuffixes
-            .Select(static suffix => new DnsDomainPattern(DnsDomainMatchKind.DomainSuffix, suffix))
+            .Select(suffix => _patternFactory(DnsDomainMatchKind.DomainSuffix, suffix))
             .ToArray();
         _snapshot = Compile(configuration ?? DnsRoutingConfiguration.Empty, privateSuffixes);
     }
@@ -86,7 +100,12 @@ public sealed class DnsRouter : IDnsResolver
         }
     }
 
-    /// <summary>Evaluate only the block rules of the active snapshot without performing any upstream I/O.</summary>
+    /// <summary>
+    /// Evaluate only the block rules of the active snapshot without performing any upstream I/O.
+    /// A regular expression that exceeds its bounded match timeout throws
+    /// <see cref="RegexMatchTimeoutException"/>; callers must treat that as denial (for example SERVFAIL),
+    /// never as a non-match.
+    /// </summary>
     public bool TryGetBlockRcode(DnsName name, out DnsRcode rcode)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -147,38 +166,38 @@ public sealed class DnsRouter : IDnsResolver
             return DnsResponses.Error(query, DnsRcode.Refused);
         }
 
-        Snapshot snapshot = Volatile.Read(ref _snapshot);
-        foreach (CompiledBlock block in snapshot.Blocks)
-        {
-            if (block.Pattern.Matches(question.Name))
-            {
-                return DnsResponses.Error(query, block.Rcode);
-            }
-        }
-
-        if (!_options.Ipv6Enabled && question.Type == DnsRecordType.AAAA)
-        {
-            return DnsResponses.Create(query, DnsRcode.NoError);
-        }
-
-        string poolId = _options.DefaultPoolId;
-        foreach (CompiledRoute route in snapshot.Routes)
-        {
-            if (route.Pattern.Matches(question.Name))
-            {
-                poolId = route.PoolId;
-                break;
-            }
-        }
-
-        DnsPool pool = _pools[poolId];
-        if (!pool.IsLocal && !_options.AllowPrivateDomainsThroughRemotePools && IsPrivateName(question.Name, snapshot.PrivateSuffixes))
-        {
-            return DnsResponses.Error(query, _options.PrivateDomainRcode);
-        }
-
         try
         {
+            Snapshot snapshot = Volatile.Read(ref _snapshot);
+            foreach (CompiledBlock block in snapshot.Blocks)
+            {
+                if (block.Pattern.Matches(question.Name))
+                {
+                    return DnsResponses.Error(query, block.Rcode);
+                }
+            }
+
+            if (!_options.Ipv6Enabled && question.Type == DnsRecordType.AAAA)
+            {
+                return DnsResponses.Create(query, DnsRcode.NoError);
+            }
+
+            string poolId = _options.DefaultPoolId;
+            foreach (CompiledRoute route in snapshot.Routes)
+            {
+                if (route.Pattern.Matches(question.Name))
+                {
+                    poolId = route.PoolId;
+                    break;
+                }
+            }
+
+            DnsPool pool = _pools[poolId];
+            if (!pool.IsLocal && !_options.AllowPrivateDomainsThroughRemotePools && IsPrivateName(question.Name, snapshot.PrivateSuffixes))
+            {
+                return DnsResponses.Error(query, _options.PrivateDomainRcode);
+            }
+
             DnsMessage response = await pool.ResolveAsync(query, cancellationToken).ConfigureAwait(false);
             if (response.IsResponse == false || response.Id != query.Id || response.Truncated)
             {
@@ -193,7 +212,8 @@ public sealed class DnsRouter : IDnsResolver
         }
         catch (Exception)
         {
-            // Policy, validation, and transport failures never trigger another pool, retry, or plaintext path.
+            // Policy-match timeouts, validation, and transport failures are denied with SERVFAIL
+            // and never trigger another rule, pool, retry, or plaintext path.
             return DnsResponses.Error(query, DnsRcode.ServerFailure);
         }
     }
@@ -210,7 +230,7 @@ public sealed class DnsRouter : IDnsResolver
             {
                 throw new ArgumentException($"Route for '{rule.Pattern}' references missing pool '{rule.PoolId}'.", nameof(configuration));
             }
-            routes[i] = new CompiledRoute(new DnsDomainPattern(rule.Kind, rule.Pattern), rule.PoolId);
+            routes[i] = new CompiledRoute(_patternFactory(rule.Kind, rule.Pattern), rule.PoolId);
         }
 
         CompiledBlock[] blocks = new CompiledBlock[configuration.Blocks.Count];
@@ -218,7 +238,7 @@ public sealed class DnsRouter : IDnsResolver
         {
             DnsBlockRule rule = configuration.Blocks[i];
             ArgumentNullException.ThrowIfNull(rule);
-            blocks[i] = new CompiledBlock(new DnsDomainPattern(rule.Kind, rule.Pattern), rule.Rcode);
+            blocks[i] = new CompiledBlock(_patternFactory(rule.Kind, rule.Pattern), rule.Rcode);
         }
 
         return new Snapshot(configuration, routes, blocks, privateSuffixes);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.RegularExpressions;
 
 namespace TsubasaSharp.Dns;
 
@@ -24,6 +25,17 @@ public sealed class FakeIpDnsResolver : IDnsResolver
         FakeIpManager manager,
         string sessionId,
         IEnumerable<FakeIpDomainRule>? rules = null)
+        : this(router, manager, sessionId, rules, patternFactory: null)
+    {
+    }
+
+    // Internal seam for deterministic policy-match timeout tests.
+    internal FakeIpDnsResolver(
+        DnsRouter router,
+        FakeIpManager manager,
+        string sessionId,
+        IEnumerable<FakeIpDomainRule>? rules,
+        Func<DnsDomainMatchKind, string, DnsDomainPattern>? patternFactory)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(manager);
@@ -35,9 +47,11 @@ public sealed class FakeIpDnsResolver : IDnsResolver
         _router = router;
         _manager = manager;
         _sessionId = sessionId;
-        _rules = (rules ?? []).Select(static rule => rule is null
+        _rules = (rules ?? []).Select(rule => rule is null
             ? throw new ArgumentException("Fake-IP rules cannot contain null entries.", nameof(rules))
-            : new DnsDomainPattern(rule.Kind, rule.Pattern)).ToArray();
+            : patternFactory is null
+                ? new DnsDomainPattern(rule.Kind, rule.Pattern)
+                : patternFactory(rule.Kind, rule.Pattern)).ToArray();
     }
 
     public DnsRouter Router => _router;
@@ -73,6 +87,28 @@ public sealed class FakeIpDnsResolver : IDnsResolver
         }
 
         DnsQuestion question = query.Questions[0];
+        DnsMessage? localResponse;
+        try
+        {
+            localResponse = ResolveLocally(query, question);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // A timed-out block or Fake-IP policy rule must not allocate a lease, bypass a block,
+            // or fall through to the router/upstream. Deny this transaction only.
+            return DnsResponses.Error(query, DnsRcode.ServerFailure);
+        }
+
+        if (localResponse is not null)
+        {
+            return localResponse;
+        }
+
+        return await _router.ResolveAsync(query, cancellationToken).ConfigureAwait(false);
+    }
+
+    private DnsMessage? ResolveLocally(DnsMessage query, DnsQuestion question)
+    {
         if (_router.TryGetBlockRcode(question.Name, out DnsRcode blockRcode))
         {
             return DnsResponses.Error(query, blockRcode);
@@ -128,7 +164,7 @@ public sealed class FakeIpDnsResolver : IDnsResolver
             return CreateAuthoritativeNoData(query);
         }
 
-        return await _router.ResolveAsync(query, cancellationToken).ConfigureAwait(false);
+        return null;
     }
 
     /// <summary>Parse a canonical IPv4 in-addr.arpa or IPv6 ip6.arpa name into an address.</summary>

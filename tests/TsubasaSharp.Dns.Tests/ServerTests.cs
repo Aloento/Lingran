@@ -174,6 +174,47 @@ public sealed class ServerTests
         Assert.Null(denied.BackgroundError);
     }
 
+    [Fact]
+    public async Task Server_UdpPolicyRegexTimeoutReturnsServerFailureWithoutUpstreamQuery()
+    {
+        FakeUpstream upstream = FakeUpstream.AnswerA("203.0.113.66");
+        var pool = new DnsPool("default", upstream);
+        var configuration = new DnsRoutingConfiguration(
+            routes: [new DnsPoolRouteRule(DnsDomainMatchKind.Regex, TimeoutRegexTestFactory.Pattern, "default")],
+            blocks: [new DnsBlockRule(DnsDomainMatchKind.Regex, TimeoutRegexTestFactory.Pattern, DnsRcode.NameError)]);
+        var router = new DnsRouter(
+            [pool],
+            new DnsRouterOptions("default"),
+            configuration,
+            TimeoutRegexTestFactory.Create);
+        await using var server = new DnsServer(router, new DnsServerOptions { EnableTcp = true });
+        await server.StartAsync();
+
+        DnsMessage query = TestDns.Query(TimeoutRegexTestFactory.Name, id: 0x8501);
+        (DnsMessage response, _) = await UdpQueryAsync(server, query);
+        Assert.True(response.IsResponse);
+        Assert.Equal(0x8501, response.Id);
+        Assert.Equal(DnsRcode.ServerFailure, response.Rcode);
+        Assert.Empty(response.Answers);
+        Assert.True(Assert.Single(response.Questions).Matches(query.Questions[0]));
+        Assert.Equal(0, upstream.Calls);
+        Assert.Equal(0, pool.GetHealth().TotalRequests);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var tcp = new TcpClient(AddressFamily.InterNetwork);
+        await tcp.ConnectAsync(IPAddress.Loopback, server.TcpEndPoint!.Port, timeout.Token);
+        DnsMessage tcpQuery = TestDns.Query(TimeoutRegexTestFactory.Name, id: 0x8502);
+        (DnsMessage tcpResponse, _) = await TcpQueryAsync(tcp.GetStream(), tcpQuery, timeout.Token);
+        Assert.True(tcpResponse.IsResponse);
+        Assert.Equal(0x8502, tcpResponse.Id);
+        Assert.Equal(DnsRcode.ServerFailure, tcpResponse.Rcode);
+        Assert.Empty(tcpResponse.Answers);
+        Assert.True(Assert.Single(tcpResponse.Questions).Matches(tcpQuery.Questions[0]));
+        Assert.Equal(0, upstream.Calls);
+        Assert.Equal(0, pool.GetHealth().TotalRequests);
+        Assert.Null(server.BackgroundError);
+    }
+
     private static DnsQuestion DnsQuestionFor(string name) => new(DnsName.Parse(name), DnsRecordType.A, DnsClass.IN);
 
     [Fact]

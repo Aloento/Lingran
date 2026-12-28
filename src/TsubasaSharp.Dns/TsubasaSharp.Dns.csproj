@@ -6,5 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Dns.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.Dns.Host" />
+    <InternalsVisibleTo Include="TsubasaSharp.Dns.Host.Tests" />
   </ItemGroup>
 </Project>

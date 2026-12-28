@@ -23,12 +23,20 @@ public enum DnsDomainMatchKind
 public sealed class DnsDomainPattern
 {
     public const int MaxRegexLength = 512;
-    private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
     private readonly string _canonical = string.Empty;
     private readonly Regex? _regex;
+    private readonly Func<Regex, string, bool> _regexEvaluator;
 
     public DnsDomainPattern(DnsDomainMatchKind kind, string pattern)
+        : this(kind, pattern, regexEvaluator: null)
     {
+    }
+
+    // Internal seam for deterministic timeout tests; production uses the real Regex engine.
+    internal DnsDomainPattern(DnsDomainMatchKind kind, string pattern, Func<Regex, string, bool>? regexEvaluator)
+    {
+        _regexEvaluator = regexEvaluator ?? (static (regex, input) => regex.IsMatch(input));
         ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
         string trimmed = pattern.Trim();
         Kind = kind;
@@ -80,6 +88,11 @@ public sealed class DnsDomainPattern
 
     public string Pattern { get; }
 
+    /// <summary>
+    /// Tests whether the name matches the pattern. A regular expression that exceeds its bounded match
+    /// timeout throws <see cref="RegexMatchTimeoutException"/>; callers enforcing policy must deny the
+    /// query rather than treating a timeout as a non-match.
+    /// </summary>
     public bool Matches(DnsName name)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -98,19 +111,7 @@ public sealed class DnsDomainPattern
 
     public override string ToString() => $"{Kind}:{Pattern}";
 
-    private bool MatchesRegex(string canonical)
-    {
-        try
-        {
-            return _regex!.IsMatch(canonical);
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            // A timed-out pattern never selects a route or a block rule. This should be unreachable
-            // with the non-backtracking engine; failing the match is still safer than stalling.
-            return false;
-        }
-    }
+    private bool MatchesRegex(string canonical) => _regexEvaluator(_regex!, canonical);
 
     private static DnsName ParseName(string pattern, bool allowLeadingDot)
     {
