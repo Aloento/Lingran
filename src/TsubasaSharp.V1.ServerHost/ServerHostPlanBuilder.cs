@@ -208,13 +208,13 @@ internal static class ServerHostPlanBuilder
         }
 
         ServerHostHttpLaneOptions httpLane;
+        var httpExitPolicyPath = configured.UdpExit is null ? "$.httpLane.allow" : "$.httpLane.udpExit";
         try
         {
-            var authorizer = new HttpLaneTcpExitAllowlistAuthorizer(configured.Allow);
-            var exitHandler = new TcpExitHttpLaneSessionHandler(authorizer, new SocketTcpExitConnector());
+            var exitHandlers = CreateConfiguredExitHandlers(configured.Allow, configured.UdpExit);
             httpLane = new ServerHostHttpLaneOptions
             {
-                Handler = exitHandler.HandleAsync,
+                Handler = exitHandlers.Http,
                 BearerTokenStore = store,
                 LaneOptions = new HttpLaneServerOptions
                 {
@@ -226,8 +226,8 @@ internal static class ServerHostPlanBuilder
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception)
         {
-            return (null, new HostDiagnostic(HostErrorCodes.HttpLaneOptionsInvalid, "$.httpLane.allow",
-                "The HTTP lane TCP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
+            return (null, new HostDiagnostic(HostErrorCodes.HttpLaneOptionsInvalid, httpExitPolicyPath,
+                "The HTTP lane TCP/UDP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
         }
 
         return (httpLane, null);
@@ -277,30 +277,56 @@ internal static class ServerHostPlanBuilder
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception) { return (null, H3StoreUnavailable(exception)); }
 
+        var h3ExitPolicyPath = configured.UdpExit is null ? "$.h3.allow" : "$.h3.udpExit";
         try
         {
-            var authorizer = new HttpLaneTcpExitAllowlistAuthorizer(configured.Allow);
-            var exitHandler = new TcpExitHttpLaneSessionHandler(authorizer, new SocketTcpExitConnector());
+            var exitHandlers = CreateConfiguredExitHandlers(configured.Allow, configured.UdpExit);
             return (new ServerHostH3Options
             {
                 EdgeExecutablePath = configured.EdgeExecutablePath,
                 ListenerId = configured.ListenerId,
                 Port = configured.Port,
-                Handler = (session, _, cancellationToken) => exitHandler.RunAsync(session, cancellationToken),
+                Handler = exitHandlers.H3,
                 BearerTokenStore = store,
             }, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception exception)
         {
-            return (null, new HostDiagnostic(HostErrorCodes.H3OptionsInvalid, "$.h3.allow",
-                "The HTTP/3 lane TCP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
+            return (null, new HostDiagnostic(HostErrorCodes.H3OptionsInvalid, h3ExitPolicyPath,
+                "The HTTP/3 lane TCP/UDP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
         }
     }
 
     private static HostDiagnostic H3StoreUnavailable(Exception exception)
         => new(HostErrorCodes.H3CredentialStoreUnavailable, "$.h3.tokenStoreDirectory",
             "The configured bearer credential store could not be opened or read (" + exception.GetType().Name + ").");
+
+    private static (HttpLaneSessionHandler Http, ServerHostH3SessionHandler H3) CreateConfiguredExitHandlers(
+        IReadOnlyList<HttpLaneAllowRuleConfig> allow, HttpLaneUdpExitConfig? udpExit)
+    {
+        var tcpAuthorizer = new HttpLaneTcpExitAllowlistAuthorizer(allow);
+        var tcpConnector = new SocketTcpExitConnector();
+        if (udpExit is null)
+        {
+            var tcpOnly = new TcpExitHttpLaneSessionHandler(tcpAuthorizer, tcpConnector);
+            HttpLaneSessionHandler tcpHttpHandler = tcpOnly.HandleAsync;
+            ServerHostH3SessionHandler tcpH3Handler =
+                (session, _, cancellationToken) => tcpOnly.RunAsync(session, cancellationToken);
+            return (tcpHttpHandler, tcpH3Handler);
+        }
+
+        // Construct the one composite handler that owns both services for each admitted session. Its
+        // RunAsync constructs both services before starting either accept loop; UDP remains an explicit,
+        // independent opt-in and is never authorized by the TCP allowlist.
+        var udpAuthorizer = new HttpLaneUdpExitAllowlistAuthorizer(udpExit.Allow);
+        var tcpAndUdp = new TcpUdpExitHttpLaneSessionHandler(
+            tcpAuthorizer, tcpConnector, udpAuthorizer, new SocketUdpExitConnector());
+        HttpLaneSessionHandler httpHandler = tcpAndUdp.HandleAsync;
+        ServerHostH3SessionHandler h3Handler =
+            (session, _, cancellationToken) => tcpAndUdp.RunAsync(session, cancellationToken);
+        return (httpHandler, h3Handler);
+    }
 
     private static ServerHostOptions WithH3(ServerHostOptions options, ServerHostH3Options h3)
         => new()

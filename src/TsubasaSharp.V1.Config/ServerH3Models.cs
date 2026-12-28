@@ -19,13 +19,20 @@ public sealed record ServerH3Config
 
     public ImmutableArray<HttpLaneAllowRuleConfig> Allow { get; init; } = [];
 
+    /// <summary>
+    /// Explicit UDP exit opt-in. Omitted (null) leaves the H3 lane TCP-only; a configured value
+    /// adds UDP with its own destination allowlist. TCP rules never authorize UDP.
+    /// </summary>
+    public HttpLaneUdpExitConfig? UdpExit { get; init; }
+
     public bool Equals(ServerH3Config? other) =>
         other is not null
         && string.Equals(EdgeExecutablePath, other.EdgeExecutablePath, StringComparison.Ordinal)
         && string.Equals(ListenerId, other.ListenerId, StringComparison.Ordinal)
         && Port == other.Port
         && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
-        && ConfigModelEquality.SequenceEqual(Allow, other.Allow);
+        && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
+        && Equals(UdpExit, other.UdpExit);
 
     public override int GetHashCode()
     {
@@ -35,6 +42,7 @@ public sealed record ServerH3Config
         hash.Add(Port);
         hash.Add(TokenStoreDirectory, StringComparer.Ordinal);
         hash.Add(ConfigModelEquality.SequenceHash(Allow));
+        hash.Add(UdpExit);
         return hash.ToHashCode();
     }
 }
