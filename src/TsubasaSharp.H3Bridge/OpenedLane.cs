@@ -27,6 +27,7 @@ public sealed class OpenedLane
             SingleWriter = true,
         });
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly byte[] _sendBuffer;
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _lifetimeCts = new();
     private Task _readLoop = Task.CompletedTask;
@@ -44,6 +45,7 @@ public sealed class OpenedLane
         Subject = open.Subject;
         TokenId = open.TokenId;
         MaxDatagramPayload = open.MaxDatagramPayload;
+        _sendBuffer = new byte[FabricProtocol.FrameHeaderSize + open.MaxDatagramPayload];
     }
 
     /// <summary>The opaque lane identifier supplied by OPEN (32 lowercase hexadecimal characters).</summary>
@@ -166,15 +168,19 @@ public sealed class OpenedLane
                 throw new FabricLaneClosedException("The fabric lane is closed for sending.");
             }
 
-            byte[] header = new byte[FabricProtocol.FrameHeaderSize];
-            header[0] = FabricProtocol.Version;
-            header[1] = (byte)FabricFrameType.Data;
-            BinaryPrimitives.WriteUInt32BigEndian(header.AsSpan(4, 4), (uint)datagram.Length);
+            // The send gate exclusively owns this lane's buffer. One write keeps the
+            // header and payload in the same transport operation instead of awaiting twice.
+            byte[] frame = _sendBuffer;
+            frame[0] = FabricProtocol.Version;
+            frame[1] = (byte)FabricFrameType.Data;
+            frame[2] = 0;
+            frame[3] = 0;
+            BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(4, 4), (uint)datagram.Length);
+            datagram.Span.CopyTo(frame.AsSpan(FabricProtocol.FrameHeaderSize));
 
             try
             {
-                await _stream.WriteAsync(header, cancellationToken).ConfigureAwait(false);
-                await _stream.WriteAsync(datagram, cancellationToken).ConfigureAwait(false);
+                await _stream.WriteAsync(frame.AsMemory(0, FabricProtocol.FrameHeaderSize + datagram.Length), cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 )
 
 const (
@@ -103,6 +104,13 @@ func ReadFrame(r io.Reader, maxPayload int) (Frame, error) {
 	return Frame{Type: typ, Payload: payload}, nil
 }
 
+var frameBufferPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, HeaderSize+MaxFramePayload)
+		return &buf
+	},
+}
+
 // WriteFrame encodes one frame and writes it with a single Write call.
 func WriteFrame(w io.Writer, f Frame) error {
 	var n int
@@ -129,11 +137,15 @@ func WriteFrame(w io.Writer, f Frame) error {
 	default:
 		return protocolError("unknown frame type %d", f.Type)
 	}
-	buf := make([]byte, HeaderSize+n)
-	buf[0] = Version
-	buf[1] = byte(f.Type)
-	binary.BigEndian.PutUint32(buf[4:8], uint32(n))
-	copy(buf[HeaderSize:], f.Payload)
-	_, err := w.Write(buf)
+	// DATA frames are frequent and small. Reuse their scratch buffers; an
+	// io.Writer must not retain its input slice after Write returns.
+	buf := frameBufferPool.Get().(*[]byte)
+	defer frameBufferPool.Put(buf)
+	frame := (*buf)[:HeaderSize+n]
+	frame[0] = Version
+	frame[1] = byte(f.Type)
+	binary.BigEndian.PutUint32(frame[4:8], uint32(n))
+	copy(frame[HeaderSize:], f.Payload)
+	_, err := w.Write(frame)
 	return err
 }

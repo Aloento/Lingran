@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -32,6 +33,44 @@ func TestFrameRoundTrip(t *testing.T) {
 		if buf.Len() != 0 {
 			t.Fatalf("case %d: trailing bytes", i)
 		}
+	}
+}
+
+func TestWriteFrameConcurrentScratchBuffers(t *testing.T) {
+	const writers = 8
+	const frames = 100
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for worker := 0; worker < writers; worker++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < frames; i++ {
+				payload := bytes.Repeat([]byte{byte(id + i)}, 1+(id*37+i)%MaxFramePayload)
+				var buf bytes.Buffer
+				if err := WriteFrame(&buf, Frame{Type: FrameData, Payload: payload}); err != nil {
+					errs <- err
+					return
+				}
+				raw := buf.Bytes()
+				if len(raw) != HeaderSize+len(payload) || !bytes.Equal(raw[HeaderSize:], payload) {
+					errs <- errors.New("encoded bytes alias another writer or have the wrong length")
+					return
+				}
+				// The scratch buffer must only be reused after this Write returned;
+				// retaining the encoded bytes above must not corrupt them.
+				got, err := ReadFrame(bytes.NewReader(raw), MaxFramePayload)
+				if err != nil || got.Type != FrameData || !bytes.Equal(got.Payload, payload) {
+					errs <- errors.New("encoded frame did not round-trip")
+					return
+				}
+			}
+		}(worker)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
 

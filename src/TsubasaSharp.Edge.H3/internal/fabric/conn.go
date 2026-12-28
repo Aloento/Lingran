@@ -112,11 +112,10 @@ func (c *Conn) Send(payload []byte) error {
 	if err := c.Conn.SetWriteDeadline(time.Now().Add(DialTimeout)); err != nil {
 		return err
 	}
-	err := WriteFrame(c.Conn, Frame{Type: FrameData, Payload: payload})
-	if clearErr := c.Conn.SetWriteDeadline(time.Time{}); err == nil {
-		err = clearErr
-	}
-	return err
+	// SetWriteDeadline affects writes only (the receive path remains independent).
+	// Each Send refreshes the deadline before writing, so it need not be cleared
+	// after the frame; leaving it in place saves one syscall per DATA frame.
+	return WriteFrame(c.Conn, Frame{Type: FrameData, Payload: payload})
 }
 
 // Recv returns the next DATA payload. A CLOSE frame yields io.EOF. Missing
