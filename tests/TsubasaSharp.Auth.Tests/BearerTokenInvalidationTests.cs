@@ -82,29 +82,40 @@ public sealed class BearerTokenInvalidationTests
         var store = new JsonFileBearerTokenStore(directory.Path);
         var service = new BearerTokenService(store, clock);
         var observed = new List<BearerTokenInvalidation>();
+        Exception? observerFailure = null;
         bool reentrantReadSawCommittedState = false;
         store.Invalidated += invalidation =>
         {
-            // The observer synchronously reads through a separate store instance. If notification ran while
-            // the mutating call still held the process/file lease, this read could not finish promptly.
-            IReadOnlyList<BearerTokenRecord> snapshot = Task.Run(async () =>
+            try
             {
+                // The observer reads synchronously through a separate store instance on this thread. If
+                // notification ran while the mutating call still held the process/file lease, the store's
+                // own bounded lock timeout would fail this read. Avoid Task.Run here: blocking a thread-pool
+                // worker on WaitAsync can itself be starved on a loaded runner before the read even starts.
                 var independent = new JsonFileBearerTokenStore(directory.Path);
-                return await independent.ListAsync();
-            }).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
-            reentrantReadSawCommittedState = snapshot.Any(record =>
-                record.TokenId == invalidation.TokenId
-                && record.RevokedAt is not null
-                && (invalidation.Reason == BearerTokenInvalidationReason.Rotated
-                    ? record.ReplacedByTokenId is not null
-                    : record.ReplacedByTokenId is null));
-            observed.Add(invalidation);
+                IReadOnlyList<BearerTokenRecord> snapshot = independent.ListAsync().AsTask().GetAwaiter().GetResult();
+                reentrantReadSawCommittedState = snapshot.Any(record =>
+                    record.TokenId == invalidation.TokenId
+                    && record.RevokedAt is not null
+                    && (invalidation.Reason == BearerTokenInvalidationReason.Rotated
+                        ? record.ReplacedByTokenId is not null
+                        : record.ReplacedByTokenId is null));
+                observed.Add(invalidation);
+                observerFailure = null;
+            }
+            catch (Exception ex)
+            {
+                // The production publisher isolates faulty observers. Record the failure so this test
+                // reports the real cause rather than only an unexplained empty notification list.
+                observerFailure = ex;
+            }
         };
 
         using IssuedBearerToken revoked = await service.IssueAsync("json-revoke");
         Assert.Empty(observed);
         clock.Advance(TimeSpan.FromSeconds(3));
         Assert.True(await service.RevokeAsync(revoked.TokenId));
+        Assert.Null(observerFailure);
         BearerTokenInvalidation revocation = Assert.Single(observed);
         Assert.Equal(revoked.TokenId, revocation.TokenId);
         Assert.Equal(revoked.DeviceId, revocation.DeviceId);
@@ -117,6 +128,7 @@ public sealed class BearerTokenInvalidationTests
         BearerTokenRotationResult rotated = await service.RotateAsync(original.TokenId);
         Assert.True(rotated.Succeeded);
         using IssuedBearerToken successor = rotated.Issued!;
+        Assert.Null(observerFailure);
         BearerTokenInvalidation rotation = Assert.Single(observed);
         Assert.Equal(BearerTokenInvalidationReason.Rotated, rotation.Reason);
         Assert.Equal(original.TokenId, rotation.TokenId);
@@ -127,6 +139,7 @@ public sealed class BearerTokenInvalidationTests
         using IssuedBearerToken deviceToken = await service.IssueAsync("json-device");
         observed.Clear();
         Assert.Equal(1, await service.RevokeDeviceAsync(deviceToken.DeviceId));
+        Assert.Null(observerFailure);
         BearerTokenInvalidation deviceRevocation = Assert.Single(observed);
         Assert.Equal(BearerTokenInvalidationReason.DeviceRevoked, deviceRevocation.Reason);
         Assert.Equal(deviceToken.TokenId, deviceRevocation.TokenId);
