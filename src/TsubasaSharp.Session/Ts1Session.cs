@@ -29,6 +29,9 @@ public sealed class Ts1Session : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<uint, Ts1Flow> _flows = new();
     private readonly int _tickIntervalMs;
+    private long _lastTickAtMs;
+    private bool _hasTicked;
+    private long _tickCount;
     private Task? _loopTask;
     private Task? _timerTask;
     private Ts1SessionStatus _status = null!;
@@ -129,6 +132,7 @@ public sealed class Ts1Session : IAsyncDisposable
     // Test-visible observation only; callers cannot rely on scheduler details as a public contract.
     internal int InboundBatchCount => Volatile.Read(ref _inboundBatchCount);
     internal int MaxInboundBatchSize => Volatile.Read(ref _maxInboundBatchSize);
+    internal long TickCount => Volatile.Read(ref _tickCount);
 
     /// <summary>Opens a reliable byte flow. The returned handle completes once the peer accepts it.</summary>
     public Task<Ts1Flow> OpenReliableBytesAsync(
@@ -191,7 +195,7 @@ public sealed class Ts1Session : IAsyncDisposable
 
     /// <summary>Runs timers, drains outbound work and pumps the bound carrier.</summary>
     public Task PulseAsync(CancellationToken cancellationToken = default) =>
-        PostAsync(() => 0, cancellationToken);
+        PostAsync(() => 0, cancellationToken, forceTick: true);
 
     /// <summary>Starts the graceful TS1 close (NO_ERROR) and pumps its terminal record.</summary>
     public Task CloseAsync(CancellationToken cancellationToken = default) => CloseAsync(Ts1ErrorCode.NoError, cancellationToken);
@@ -373,7 +377,8 @@ public sealed class Ts1Session : IAsyncDisposable
     private Task<T> PostAsync<T>(
         Func<T> operation,
         CancellationToken cancellationToken,
-        Func<Ts1SessionException>? closedFailure = null)
+        Func<Ts1SessionException>? closedFailure = null,
+        bool forceTick = false)
     {
         if (cancellationToken.IsCancellationRequested)
         {
@@ -436,7 +441,7 @@ public sealed class Ts1Session : IAsyncDisposable
 
             try
             {
-                await DriveCoreAsync().ConfigureAwait(false);
+                await DriveCoreAsync(forceTick).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -468,11 +473,27 @@ public sealed class Ts1Session : IAsyncDisposable
         return completion.Task;
     }
 
-    private async Task DriveCoreAsync()
+    private async Task DriveCoreAsync(bool forceTick = false)
     {
         try
         {
-            _fabric.Tick();
+            // Tick walks and sorts the outstanding send window. An explicit pulse is allowed to do that
+            // immediately; otherwise a positive timer interval bounds how often timer checks are due.
+            // With no background timer (0), callers drive every tick deterministically as before.
+            bool tickDue = forceTick || _tickIntervalMs == 0 || !_hasTicked;
+            if (!tickDue)
+            {
+                long now = _clock.NowMs;
+                tickDue = now < _lastTickAtMs || now - _lastTickAtMs >= _tickIntervalMs;
+            }
+
+            if (tickDue)
+            {
+                _hasTicked = true;
+                _lastTickAtMs = _clock.NowMs;
+                _fabric.Tick();
+                Interlocked.Increment(ref _tickCount);
+            }
             await _fabric.PumpAsync(_lifetime.Token).ConfigureAwait(false);
         }
         finally
