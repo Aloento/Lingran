@@ -115,7 +115,7 @@ public sealed class DnsHostLifecycleTests
         await using var upstream = new LocalUdpDnsServer((query, _) =>
             ValueTask.FromResult<DnsMessage?>(TestDns.AnswerA(query, "203.0.113.12")));
         DnsConfig config = HostConfig.One(HostConfig.Udp(upstream.Port));
-        int port = LoopbackPort.GetUnusedTcpPort();
+        int port = LoopbackPort.GetUnusedDualLoopbackPort();
 
         AssertRejected(DnsHost.Create(config, new DnsHostOptions { Port = port, EnableUdp = false, EnableTcp = false }), DnsHostErrorCodes.InvalidOptions);
         AssertRejected(DnsHost.Create(config, new DnsHostOptions { Port = port, MaxUdpResponseBytes = 511 }), DnsHostErrorCodes.InvalidOptions);
@@ -158,7 +158,7 @@ public sealed class DnsHostLifecycleTests
     [Fact]
     public async Task SystemModeIsTypedUnsupported_AndDoHBootstrapMustBeExplicit()
     {
-        int port = LoopbackPort.GetUnusedTcpPort();
+        int port = LoopbackPort.GetUnusedDualLoopbackPort();
         AssertRejected(DnsHost.Create(HostConfig.System(), new DnsHostOptions { Port = port }), DnsHostErrorCodes.SystemModeUnsupported);
 
         DnsConfig doh = HostConfig.One(HostConfig.Doh("https://doh.test.invalid:443/dns-query"));

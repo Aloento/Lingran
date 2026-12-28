@@ -421,12 +421,27 @@ internal sealed class LocalDohServer : LocalTlsServerBase
 
 internal static class LoopbackPort
 {
-    public static int GetUnusedTcpPort()
+    public static int GetUnusedDualLoopbackPort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        // These tests need a loopback port that is free for both UDP and TCP. Asking only
+        // for a free TCP port is insufficient on Windows: an ephemeral/reserved port can
+        // reject the paired UDP bind with WSAEACCES. Hold a UDP socket while probing that
+        // same port with TCP, and retry the pair when the OS excludes it.
+        for (int attempt = 0; attempt < 64; attempt++)
+        {
+            using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            int port = ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+            try
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, port);
+                listener.Start();
+                listener.Stop();
+                return port;
+            }
+            catch (SocketException)
+            {
+            }
+        }
+        throw new InvalidOperationException("No loopback port available for both UDP and TCP was found.");
     }
 }
