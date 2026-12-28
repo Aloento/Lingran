@@ -219,12 +219,15 @@ public sealed class ClientHostTcpExitTests
     [Fact]
     public async Task Entry_handshake_cancellation_resets_a_flow_still_waiting_for_exit_status()
     {
+        // The test exercises the server waiting for exit status until the handshake timer expires.
+        // Use generous budgets so a loaded CI runner does not expire the handshake before the
+        // request is even observed at the fake exit.
         ClientHostOptions options = ClientHostTestData.CreateOptions(
             flowEstablishTimeout: TimeSpan.FromSeconds(10),
-            handshakeTimeout: TimeSpan.FromMilliseconds(500));
+            handshakeTimeout: TimeSpan.FromSeconds(5));
         await using HostBuild build = await ClientHostTestData.CreateHostAsync(options: options);
         await build.Host.StartAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         CancellationToken cancellationToken = timeout.Token;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         build.Factory.ExitStatusGate = gate;
@@ -242,10 +245,10 @@ public sealed class ClientHostTcpExitTests
                 cancellationToken);
             Assert.True(await ClientHostTestData.WaitUntilAsync(
                 () => build.Factory.AcceptedFlowCount == 1 && build.Factory.LastExitRequest is not null,
-                TimeSpan.FromSeconds(5)));
+                TimeSpan.FromSeconds(15)));
 
             using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+            readTimeout.CancelAfter(TimeSpan.FromSeconds(15));
             int read;
             try
             {

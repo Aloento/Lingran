@@ -90,10 +90,31 @@ public sealed class EndToEndBackpressureTests
             await readerBlocked.Task.WaitAsync(TimeSpan.FromSeconds(10));
             // Data now fills the 64 KiB HTTP/2 window, the 32-frame lane queue and the adapter's one
             // reserved send slot. The adapter publishes zero allowance and the runtime must wait.
-            await HostingTestWait.UntilAsync(
-                () => activeCarrier.GetTxAllowanceBytes() == 0 && clientSession.Status.TxAllowanceBytes == 0,
-                10_000);
-            await Task.Delay(250);
+            // A single zero observation can catch the adapter while its one reserved slot is
+            // being handed to the lane. With the real peer reader paused, the bounded lane,
+            // HTTP/2 window and adapter must eventually stay saturated. Require that sustained
+            // zero state rather than assuming the first transient zero is the steady state.
+            DateTime backpressureDeadline = DateTime.UtcNow.AddSeconds(15);
+            DateTime? zeroSince = null;
+            while (true)
+            {
+                bool zero = activeCarrier.GetTxAllowanceBytes() == 0
+                    && clientSession.Status.TxAllowanceBytes == 0;
+                if (zero)
+                {
+                    zeroSince ??= DateTime.UtcNow;
+                    if (DateTime.UtcNow - zeroSince.Value >= TimeSpan.FromMilliseconds(500)) break;
+                }
+                else
+                {
+                    zeroSince = null;
+                }
+
+                if (DateTime.UtcNow >= backpressureDeadline)
+                    Assert.Fail($"The bounded path did not stay flow-controlled: carrier allowance={activeCarrier.GetTxAllowanceBytes()}, runtime allowance={clientSession.Status.TxAllowanceBytes}, pending={clientSession.Status.PendingSendBytes}/{clientFlow.PendingSendBytes}.");
+                await Task.Delay(25);
+            }
+
             Assert.Equal(0, activeCarrier.GetTxAllowanceBytes());
             Assert.Equal(0, clientSession.Status.TxAllowanceBytes);
             Assert.True(clientSession.Status.PendingSendBytes > 0 || clientFlow.PendingSendBytes > 0);
