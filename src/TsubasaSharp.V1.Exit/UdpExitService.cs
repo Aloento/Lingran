@@ -53,6 +53,7 @@ public sealed class UdpExitService : IAsyncDisposable
         _authorizer = authorizer;
         _connector = connector;
         _options = options;
+        ExitFlowKindRegistry.Register(session, FlowKind.UnreliableMessages);
     }
 
     /// <summary>The configured service bounds.</summary>
@@ -93,6 +94,7 @@ public sealed class UdpExitService : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+        ExitFlowKindRegistry.Unregister(_session, FlowKind.UnreliableMessages);
         _lifetime.Cancel();
         Task? task = Volatile.Read(ref _runTask);
         if (task is not null)
@@ -126,10 +128,16 @@ public sealed class UdpExitService : IAsyncDisposable
             while (!lifetime.IsCancellationRequested && !_session.IsClosed)
             {
                 active.RemoveAll(static task => task.IsCompleted);
-                foreach (uint flowId in _session.PendingAcceptFlowIds)
+                foreach (Ts1PendingFlow pending in _session.PendingAcceptFlows)
                 {
+                    uint flowId = pending.FlowId;
                     if (lifetime.IsCancellationRequested || _session.IsClosed)
                         break;
+                    bool isOwnKind = pending.Kind == FlowKind.UnreliableMessages;
+                    // A service that announces another kind owns those flows. Leave them pending for it; do not
+                    // accept-and-reset a TCP flow merely because this UDP service's poll happened first.
+                    if (!isOwnKind && ExitFlowKindRegistry.IsClaimed(_session, pending.Kind))
+                        continue;
                     if (active.Count >= _options.MaxConcurrentFlows)
                     {
                         Interlocked.Increment(ref _refusedFlows);
@@ -154,7 +162,20 @@ public sealed class UdpExitService : IAsyncDisposable
                     Ts1Flow flow;
                     try
                     {
-                        flow = await _session.AcceptFlowAsync(flowId, cancellationToken: lifetime.Token).ConfigureAwait(false);
+                        if (isOwnKind)
+                        {
+                            Ts1Flow? accepted = await _session.TryAcceptFlowAsync(
+                                flowId, FlowKind.UnreliableMessages, cancellationToken: lifetime.Token).ConfigureAwait(false);
+                            if (accepted is null)
+                                continue;
+                            flow = accepted;
+                        }
+                        else
+                        {
+                            // Compatibility: when no service has claimed this foreign kind, the legacy UDP service
+                            // still accepts it solely to reset it as NotSupported (never authorizes or opens a socket).
+                            flow = await _session.AcceptFlowAsync(flowId, cancellationToken: lifetime.Token).ConfigureAwait(false);
+                        }
                     }
                     catch (OperationCanceledException)
                     {

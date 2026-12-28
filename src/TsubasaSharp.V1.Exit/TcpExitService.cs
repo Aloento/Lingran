@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Net.Sockets;
 using TsubasaSharp.TS1;
+using TsubasaSharp.TS1.Wire;
 using TsubasaSharp.V1.Session;
 
 namespace TsubasaSharp.V1.Exit;
@@ -47,6 +48,7 @@ public sealed class TcpExitService : IAsyncDisposable
         _authorizer = authorizer;
         _connector = connector;
         _options = options;
+        ExitFlowKindRegistry.Register(session, FlowKind.ReliableBytes);
     }
 
     /// <summary>The configured service bounds.</summary>
@@ -83,6 +85,7 @@ public sealed class TcpExitService : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
+        ExitFlowKindRegistry.Unregister(_session, FlowKind.ReliableBytes);
         _lifetime.Cancel();
         Task? task = Volatile.Read(ref _runTask);
         if (task is not null)
@@ -116,10 +119,35 @@ public sealed class TcpExitService : IAsyncDisposable
             while (!lifetime.IsCancellationRequested && !_session.IsClosed)
             {
                 active.RemoveAll(static task => task.IsCompleted);
-                foreach (uint flowId in _session.PendingAcceptFlowIds)
+                foreach (Ts1PendingFlow pending in _session.PendingAcceptFlows)
                 {
+                    uint flowId = pending.FlowId;
                     if (lifetime.IsCancellationRequested || _session.IsClosed)
                         break;
+                    if (pending.Kind != FlowKind.ReliableBytes)
+                    {
+                        // Never hijack an unreliable-messages flow that a UDP exit service serves on this session.
+                        if (ExitFlowKindRegistry.IsClaimed(_session, pending.Kind))
+                            continue;
+                        try
+                        {
+                            await _session.RefuseFlowAsync(flowId, Ts1ErrorCode.NotSupported, lifetime.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                        catch (InvalidOperationException)
+                        {
+                        }
+                        catch (Ts1SessionException)
+                        {
+                            if (_session.IsClosed)
+                                break;
+                        }
+                        continue;
+                    }
                     if (active.Count >= _options.MaxConcurrentFlows)
                     {
                         Interlocked.Increment(ref _refusedFlows);
@@ -141,10 +169,11 @@ public sealed class TcpExitService : IAsyncDisposable
                         continue;
                     }
 
-                    Ts1Flow flow;
+                    Ts1Flow? accepted;
                     try
                     {
-                        flow = await _session.AcceptFlowAsync(flowId, cancellationToken: lifetime.Token).ConfigureAwait(false);
+                        accepted = await _session.TryAcceptFlowAsync(
+                            flowId, FlowKind.ReliableBytes, cancellationToken: lifetime.Token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
@@ -165,6 +194,9 @@ public sealed class TcpExitService : IAsyncDisposable
                         continue;
                     }
 
+                    if (accepted is null)
+                        continue;
+                    Ts1Flow flow = accepted;
                     Interlocked.Increment(ref _acceptedFlows);
                     Interlocked.Increment(ref _activeFlows);
                     active.Add(HandleFlowGuardedAsync(flow, lifetime.Token));
