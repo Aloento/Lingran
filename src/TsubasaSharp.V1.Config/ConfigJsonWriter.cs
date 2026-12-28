@@ -55,6 +55,11 @@ internal static class ConfigJsonWriter
                 writer.WriteString("tokenStoreDirectory", config.H3.TokenStoreDirectory);
                 writer.WritePropertyName("allow");
                 WriteAllowRules(writer, config.H3.Allow);
+                if (config.H3.UdpExit is not null)
+                {
+                    writer.WritePropertyName("udpExit");
+                    WriteHttpLaneUdpExit(writer, config.H3.UdpExit);
+                }
                 writer.WriteEndObject();
             }
 
@@ -151,6 +156,19 @@ internal static class ConfigJsonWriter
         writer.WriteString("tokenStoreDirectory", httpLane.TokenStoreDirectory);
         writer.WritePropertyName("allow");
         WriteAllowRules(writer, httpLane.Allow);
+        if (httpLane.UdpExit is not null)
+        {
+            writer.WritePropertyName("udpExit");
+            WriteHttpLaneUdpExit(writer, httpLane.UdpExit);
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteHttpLaneUdpExit(Utf8JsonWriter writer, HttpLaneUdpExitConfig udpExit)
+    {
+        writer.WriteStartObject();
+        writer.WritePropertyName("allow");
+        WriteAllowRules(writer, udpExit.Allow);
         writer.WriteEndObject();
     }
 

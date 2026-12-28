@@ -1,8 +1,10 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
 using TsubasaSharp.TS1;
+using TsubasaSharp.TS1.Wire;
 using TsubasaSharp.V1.Auth;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Cover.Certificates;
@@ -97,6 +99,100 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
     }
 
     [Tls13PlatformFact]
+    public async Task Configured_http_lane_tls13_serves_tcp_and_udp_exit_on_one_session_with_independent_policies_and_releases_port()
+    {
+        using var workspace = new TestDirectory();
+        string storeDirectory = workspace.PathOf("tokens");
+        _ = new JsonFileBearerTokenStore(storeDirectory);
+        var tokens = new BearerTokenService(new JsonFileBearerTokenStore(storeDirectory));
+        using var issued = await tokens.IssueAsync("synthetic-lane-client", TimeSpan.FromMinutes(5));
+        string secret = issued.RevealSecret();
+
+        await using var tcpEcho = LoopbackTcpEchoServer.Start();
+        await using var udpEcho = LoopbackUdpEchoServer.Start(IPAddress.Loopback);
+        await using var deniedUdpEcho = LoopbackUdpEchoServer.Start(IPAddress.Loopback);
+
+        using var authority = TestCertificateAuthority.CreateRoot();
+        using var leaf = authority.IssueLeaf([HostConfigJson.Domain, "127.0.0.1"]);
+        using var trustRoot = X509CertificateLoader.LoadCertificate(authority.Certificate.RawData);
+        var source = new ScriptedCertificateSource(
+            CertificateSourceKind.SelfSigned,
+            CertificateLoadResult.Success(leaf.Certificate, new X509Certificate2Collection { authority.Certificate }));
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var document = WithHttpLaneAndUdpExit(
+            HostConfigJson.SelfSigned(), storeDirectory, [tcpEcho.Port, deniedUdpEcho.EndPoint.Port], [udpEcho.EndPoint.Port]);
+
+        var created = await ServerHost.CreateAsync(HostConfigJson.Parse(document), new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+        });
+        Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
+        await using var host = created.Host!;
+        await host.StartAsync();
+        int hostPort = host.BoundPort;
+        Assert.True(host.HttpLaneEnabled);
+
+        await using var runtime = CreateRuntime(LaneOptions(hostPort, secret, trustRoot));
+        await runtime.StartAsync().WaitAsync(TestTimeout);
+        Assert.Equal(Ts1RuntimeState.Connected, runtime.Status.State);
+        Assert.Equal(Ts1CarrierKind.T1TlsHttp2, runtime.Status.CurrentCarrier);
+        Assert.IsType<Ts1Session>(runtime.CurrentSession);
+
+        Task<Ts1Flow> tcpOpening = runtime.OpenReliableBytesAsync();
+        Task<Ts1Flow> udpOpening = runtime.OpenUnreliableMessagesAsync(
+            receiveParameters: new FlowReceiveParameters(0, 0, 0, 0, 65536, 60_000));
+        Ts1Flow tcpFlow = await tcpOpening.WaitAsync(TestTimeout);
+        Ts1Flow udpFlow = await udpOpening.WaitAsync(TestTimeout);
+        await tcpFlow.WaitUntilEstablishedAsync().WaitAsync(TestTimeout);
+        await udpFlow.WaitUntilEstablishedAsync().WaitAsync(TestTimeout);
+
+        await WriteAllAsync(tcpFlow, TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, tcpEcho.Port)));
+        await SendUnreliableAsync(udpFlow, UdpExitProtocol.EncodeOpen(new UdpExitRequest(IPAddress.Loopback, udpEcho.EndPoint.Port)));
+        Assert.Equal(TcpExitProtocol.EncodeResponse(TcpExitStatus.Success), await ReadExactAsync(tcpFlow, 2));
+        Assert.Equal(UdpExitStatus.Success,
+            Assert.IsType<UdpExitServerMessage.StatusMessage>(await ReceiveUdpMessageAsync(udpFlow)).Status);
+
+        byte[] tcpPayload = "authenticated TLS 1.3 TS1 TCP exit echo"u8.ToArray();
+        byte[] udpPayload = "authenticated TLS 1.3 TS1 UDP exit echo"u8.ToArray();
+        await WriteAllAsync(tcpFlow, tcpPayload);
+        await SendUnreliableAsync(udpFlow, UdpExitProtocol.EncodeData(udpPayload));
+        Assert.Equal(tcpPayload, await ReadExactAsync(tcpFlow, tcpPayload.Length));
+        var udpData = Assert.IsType<UdpExitServerMessage.Data>(await ReceiveUdpMessageAsync(udpFlow));
+        Assert.Equal(udpPayload, udpData.Payload.ToArray());
+        Assert.Equal(1, tcpEcho.AcceptedConnections);
+        Assert.True(udpEcho.ReceivedDatagrams >= 1);
+        int udpSourcePort = Assert.IsAssignableFrom<IPEndPoint>(udpEcho.LastRemoteEndPoint).Port;
+
+        Ts1Flow deniedFlow = await runtime.OpenUnreliableMessagesAsync(
+            receiveParameters: new FlowReceiveParameters(0, 0, 0, 0, 65536, 60_000)).WaitAsync(TestTimeout);
+        await deniedFlow.WaitUntilEstablishedAsync().WaitAsync(TestTimeout);
+        await SendUnreliableAsync(deniedFlow, UdpExitProtocol.EncodeOpen(new UdpExitRequest(IPAddress.Loopback, deniedUdpEcho.EndPoint.Port)));
+        Assert.Equal(UdpExitStatus.Denied,
+            Assert.IsType<UdpExitServerMessage.StatusMessage>(await ReceiveUdpMessageAsync(deniedFlow)).Status);
+        await Task.Delay(100);
+        Assert.Equal(0, deniedUdpEcho.ReceivedDatagrams);
+
+        await SendUnreliableAsync(udpFlow, UdpExitProtocol.EncodeClose());
+        await udpFlow.FinishAsync();
+        await udpFlow.WaitUntilClosedAsync().WaitAsync(TestTimeout);
+        await tcpFlow.FinishAsync();
+        await tcpFlow.WaitUntilClosedAsync().WaitAsync(TestTimeout);
+        await deniedFlow.FinishAsync();
+        await deniedFlow.WaitUntilClosedAsync().WaitAsync(TestTimeout);
+
+        var udpEndpoints = IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners();
+        Assert.Contains(udpEndpoints, endpoint => endpoint.Port == udpSourcePort);
+        Assert.True(SpinWait.SpinUntil(
+            () => !IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners().Any(endpoint => endpoint.Port == udpSourcePort),
+            TimeSpan.FromSeconds(5)), "The UDP exit connector socket was not released after its flow closed.");
+
+        await runtime.CloseAsync().WaitAsync(TestTimeout);
+        await host.StopAsync();
+        HostProcess.WaitUntilPortCanBindAsync(hostPort);
+    }
+
+    [Tls13PlatformFact]
     public async Task Configured_http_lane_rejects_revoked_rotated_expired_and_unknown_tokens_without_tcp_exit_sockets()
     {
         using var workspace = new TestDirectory();
@@ -171,6 +267,33 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
         return document;
     }
 
+    private static JsonObject WithHttpLaneAndUdpExit(JsonObject document, string storeDirectory, int[] tcpPorts, int[] udpPorts)
+    {
+        var tcpAllowed = new JsonArray();
+        foreach (int port in tcpPorts) tcpAllowed.Add(port);
+        var udpAllowed = new JsonArray();
+        foreach (int port in udpPorts) udpAllowed.Add(port);
+        document["httpLane"] = new JsonObject
+        {
+            ["path"] = LanePath,
+            ["tokenStoreDirectory"] = storeDirectory,
+            ["allow"] = new JsonArray(new JsonObject
+            {
+                ["cidr"] = "127.0.0.1/32",
+                ["ports"] = tcpAllowed,
+            }),
+            ["udpExit"] = new JsonObject
+            {
+                ["allow"] = new JsonArray(new JsonObject
+                {
+                    ["cidr"] = "127.0.0.1/32",
+                    ["ports"] = udpAllowed,
+                }),
+            },
+        };
+        return document;
+    }
+
     private static HttpLaneClientOptions LaneOptions(int port, string secret, X509Certificate2 trustRoot)
         => new()
         {
@@ -229,6 +352,31 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
         Assert.NotNull(lane);
     }
 
+    private static async Task SendUnreliableAsync(Ts1Flow flow, byte[] message)
+    {
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        Assert.True(await flow.TrySendMessageAsync(message, timeout.Token), "The test peer could not queue an unreliable TS1 message.");
+    }
+
+    private static async Task<UdpExitServerMessage> ReceiveUdpMessageAsync(Ts1Flow flow)
+    {
+        using var timeout = new CancellationTokenSource(TestTimeout);
+        while (true)
+        {
+            byte[]? raw = await flow.ReceiveMessageAsync(timeout.Token);
+            if (raw is not null)
+            {
+                Assert.True(UdpExitProtocol.TryDecodeServerMessage(raw, out UdpExitServerMessage? message, out UdpExitProtocolError error),
+                    $"The server sent an invalid UDP exit message: {error}.");
+                Assert.NotNull(message);
+                return message!;
+            }
+            if (flow.IsClosed)
+                throw new IOException("The TS1 flow closed before the expected unreliable message arrived.");
+            await Task.Delay(5, timeout.Token);
+        }
+    }
+
     private static async Task EchoOneConnectionAsync(TcpListener listener, CancellationToken cancellationToken)
     {
         try
@@ -248,6 +396,141 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
         }
         catch (ObjectDisposedException)
         {
+        }
+    }
+
+    private sealed class LoopbackTcpEchoServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly CancellationTokenSource _lifetime = new();
+        private readonly Task _acceptLoop;
+        private int _accepted;
+        private int _disposed;
+
+        private LoopbackTcpEchoServer()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _acceptLoop = Task.Run(AcceptLoopAsync);
+        }
+
+        public int Port { get; }
+        public int AcceptedConnections => Volatile.Read(ref _accepted);
+
+        public static LoopbackTcpEchoServer Start() => new();
+
+        private async Task AcceptLoopAsync()
+        {
+            while (!_lifetime.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync(_lifetime.Token);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (SocketException) when (_lifetime.IsCancellationRequested) { return; }
+                Interlocked.Increment(ref _accepted);
+                _ = EchoAsync(client);
+            }
+        }
+
+        private async Task EchoAsync(TcpClient client)
+        {
+            using (client)
+            {
+                try
+                {
+                    await using NetworkStream stream = client.GetStream();
+                    byte[] buffer = new byte[4096];
+                    while (true)
+                    {
+                        int read = await stream.ReadAsync(buffer, _lifetime.Token);
+                        if (read == 0) return;
+                        await stream.WriteAsync(buffer.AsMemory(0, read), _lifetime.Token);
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+                catch (IOException) { }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lifetime.Cancel();
+            _listener.Stop();
+            try { await _acceptLoop.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { }
+            catch (SocketException) { }
+            finally { _lifetime.Dispose(); }
+        }
+    }
+
+    private sealed class LoopbackUdpEchoServer : IAsyncDisposable
+    {
+        private readonly Socket _socket;
+        private readonly IPEndPoint _any;
+        private readonly CancellationTokenSource _lifetime = new();
+        private readonly Task _echoTask;
+        private int _received;
+        private int _disposed;
+        private IPEndPoint? _lastRemote;
+
+        private LoopbackUdpEchoServer(Socket socket, IPAddress loopback)
+        {
+            _socket = socket;
+            EndPoint = (IPEndPoint)socket.LocalEndPoint!;
+            _any = new IPEndPoint(loopback.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
+            _echoTask = Task.Run(EchoLoopAsync);
+        }
+
+        public IPEndPoint EndPoint { get; }
+        public int ReceivedDatagrams => Volatile.Read(ref _received);
+        public IPEndPoint? LastRemoteEndPoint => Volatile.Read(ref _lastRemote);
+
+        public static LoopbackUdpEchoServer Start(IPAddress loopback)
+        {
+            var socket = new Socket(loopback.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+            try
+            {
+                socket.Bind(new IPEndPoint(loopback, 0));
+                return new LoopbackUdpEchoServer(socket, loopback);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        private async Task EchoLoopAsync()
+        {
+            byte[] buffer = new byte[65536];
+            try
+            {
+                while (true)
+                {
+                    var received = await _socket.ReceiveFromAsync(buffer, SocketFlags.None, _any, _lifetime.Token).ConfigureAwait(false);
+                    Interlocked.Increment(ref _received);
+                    Volatile.Write(ref _lastRemote, (IPEndPoint)received.RemoteEndPoint!);
+                    await _socket.SendToAsync(buffer.AsMemory(0, received.ReceivedBytes), SocketFlags.None, received.RemoteEndPoint!, _lifetime.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+            catch (SocketException) when (_lifetime.IsCancellationRequested) { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _lifetime.Cancel();
+            _socket.Dispose();
+            try { await _echoTask.WaitAsync(TimeSpan.FromSeconds(5)); }
+            finally { _lifetime.Dispose(); }
         }
     }
 

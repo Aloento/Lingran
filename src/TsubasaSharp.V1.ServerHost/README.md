@@ -5,8 +5,10 @@ Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material
 resolver seams and a `serve` / `check-config` executable; it is not a complete product host. It can
 also compose one explicit, authenticated HTTP lane on the same public HTTPS listener. A strict optional
 `httpLane` section wires that lane to a bounded authenticated TCP exit and an operator-managed token
-file; the default remains cover-only. An optional `h3` section, or the library-only `ServerHostOptions.H3`
-setting, can compose a Go quic-go HTTP/3 sidecar with its own token store and bounded TCP exit policy.
+file; the default remains cover-only. An explicit nested `udpExit` policy can additionally opt the same
+lane into the separate bounded UDP exit. An optional `h3` section, or the library-only `ServerHostOptions.H3`
+setting, can compose a Go quic-go HTTP/3 sidecar with its own token store and bounded TCP exit policy
+(and its own explicit `udpExit` opt-in when needed).
 The CLI has no H3 switch, but `serve` and `check-config` honor an explicit `h3` section in the file.
 
 ## Commands
@@ -155,14 +157,15 @@ handshake result instead of claiming a successful TLS 1.3 connection.
   bit and the host secret dispatcher. A custom provider can supply any Cover `ICertificateSource`;
 the returned source's kind must match the configured kind. The host owns and disposes the source.
 
-## HTTP lane hosting and TCP exit
+## HTTP lane hosting and TCP/UDP exit
 
 There are two explicit ways to host one TS1 lane beside the cover site: a strict `httpLane` section in
-`ServerConfig`, which wires the built-in authenticated TCP exit, or the library `ServerHostOptions.HttpLane`
+`ServerConfig`, which wires the built-in authenticated TCP exit (plus UDP exit only when explicitly opted
+in), or the library `ServerHostOptions.HttpLane`
 composition point with a caller-supplied handler and store. Do not set both: `ServerHost.CreateAsync`
 rejects the combination. The default is cover-only.
 
-### Configured authenticated TCP exit
+### Configured authenticated TCP exit, with optional UDP exit
 
 Add the optional `httpLane` member to the server document. It requires all three members except the
 optional path:
@@ -191,11 +194,21 @@ non-empty `ports` array of up to 64 distinct TCP ports in 1 through 65535. Dupli
 rejected. A CIDR permits only the listed destination ports, and a destination must match both an address
 in the prefix and a listed port; unmatched destinations are denied. Only numeric destination IP addresses
 are accepted by the TCP exit protocol: there is no domain lookup or DNS path, and the address is
-authorized before any connector or socket attempt.
+authorized before any connector or socket attempt. UDP exit is optional and independently default-deny.
+Add a nested `udpExit` member inside `httpLane` with its own required `allow` list in the same strict
+CIDR/port shape (for example `"udpExit": { "allow": [ { "cidr": "127.0.0.1/32", "ports": [8444] } ] }`).
+Omitting `udpExit` keeps the TCP-only behavior. UDP destinations are authorized only by this nested
+list: ports in `allow` never authorize UDP, and ports in `udpExit.allow` never authorize TCP. Unknown
+members inside `udpExit` (including tuning fields) and a missing `allow` are rejected.
 
 With `httpLane` present, `ServerHost.CreateAsync` opens the existing digest-only
-`JsonFileBearerTokenStore`, reads it, and composes `HttpLaneTcpExitAllowlistAuthorizer` with
-`TcpExitHttpLaneSessionHandler` and the real `SocketTcpExitConnector`. Authentication is the existing
+`JsonFileBearerTokenStore`, reads it, and composes the TCP policy from `allow` using
+`HttpLaneTcpExitAllowlistAuthorizer` and the real `SocketTcpExitConnector`. Without `udpExit` that is the
+`TcpExitHttpLaneSessionHandler`. With `udpExit` it instead uses `TcpUdpExitHttpLaneSessionHandler` with
+that TCP policy plus `HttpLaneUdpExitAllowlistAuthorizer` built solely from `udpExit.allow` and the real
+`SocketUdpExitConnector`. Both single-use services are constructed before either accepts flows on the
+one admitted `Ts1Session`; TCP uses reliable-bytes flows and UDP uses the existing UDP exit protocol over
+TS1 unreliable messages. Authentication is the existing
 opaque bearer flow from `TsubasaSharp.V1.Auth` and the same `HttpLaneSessionServer` hosting path: only an
 HTTPS HTTP/2 lane on TLS 1.3 that passed bearer authentication reaches the handler. The configured lane
 requires TLS 1.3: combining `httpLane` with `--tls12-compatibility` (or
@@ -206,10 +219,14 @@ The handler serves TS1 reliable-bytes flows using the existing `TcpExitProtocol`
 and port), refuses denied destinations through the protocol, and relays bytes only after a successful
 upstream connection. It uses the service defaults: at most 64 concurrent exit flows per authenticated
 lane, 5 seconds to read a request header, 10 seconds for the upstream connect, 5 seconds for cleanup and
-16 KiB relay buffers. Existing cancellation and bounded-teardown behavior applies. `httpLane` wires
-TCP exit only. It does not configure UDP exit or HTTP/3, and it does not put H3 lanes behind this
-allowlist or path. H3 is independently selected by its own `h3` section or `ServerHostOptions.H3`;
-its bearer store and TCP exit allowlist are separate and are never inherited from `httpLane`.
+16 KiB relay buffers. When `udpExit` is present, the UDP service accepts existing UDP exit protocol
+flows on TS1 unreliable messages using `UdpExitServiceOptions` defaults, sends numeric datagrams only
+to destinations allowed by `udpExit.allow`, and stays bound to that same authenticated session. If
+either service exits, is cancelled, is disposed or faults, both are cancelled and awaited. No new
+protocol, allow-all fallback or open relay is introduced; these are separately opt-in transports.
+`httpLane` never puts H3 lanes behind its allowlist or path. H3 is independently selected by its own
+`h3` section or `ServerHostOptions.H3`; its bearer store and exit allowlists are separate and are never
+inherited from `httpLane`.
 
 Startup validation is fail-closed, with no handler, store or permission fallback. In addition to the
 ordinary config diagnostics, a rejected configured lane reports `host.http_lane_credential_store_unavailable`
@@ -243,6 +260,12 @@ The host copies the path, packet-size, concurrency and queue settings. `RequireH
 true and `OnLaneStartedAsync` must be null: `HttpLaneSessionServer` owns that callback. Setting
 `AllowTls12Compatibility` together with `HttpLane` is rejected; omit `HttpLane` to use the
 cover-only TLS 1.2 compatibility opt-in. Do not set both the options object and `httpLane` in config.
+
+For a library-composed lane that wants both exits without a configured `httpLane`, assign a
+`TcpUdpExitHttpLaneSessionHandler(tcpAuthorizer, tcpConnector, udpAuthorizer, udpConnector).HandleAsync`
+method group to `ServerHostHttpLaneOptions.Handler`; the host treats it as caller-supplied policy and
+never infers UDP permission from the TCP allowlist. A library H3 host can call the same handler's
+`RunAsync` from its own `ServerHostH3Options.Handler`.
 
 The host creates one `HttpLaneSessionServer` and passes its `Lane.TryHandleAsync` to Cover as the
 request preprocessor. It registers the supplied store instance as the singleton `IBearerTokenStore`
@@ -293,9 +316,9 @@ endpoint. The child owns the only HTTP/3 UDP socket. Kestrel's experimental HTTP
 not used. The CLI has no separate H3 flag: `serve` and `check-config` honor an explicit `h3` section in
 the supplied file. This is integration evidence, not a production or security qualification.
 
-### Configured HTTP/3 TS1/TCP exit
+### Configured HTTP/3 TS1/TCP or TCP/UDP exit
 
-Add an optional `h3` member with an operator-built executable and an explicit TCP exit allowlist:
+Add an optional `h3` member with an operator-built executable and an explicit TCP exit allowlist (an optional nested `udpExit` can opt the same H3 lane into the separate UDP exit):
 
 ```json
 "h3": {
@@ -320,10 +343,13 @@ binding.
 
 The `allow` member uses the same strict rules as `httpLane.allow`: 1–32 numeric canonical CIDRs,
 each with 1–64 distinct destination TCP ports in 1..65535, default-deny, no wildcard or domain name.
-The configured `h3` path runs the existing `TcpExitHttpLaneSessionHandler` with
+Without `udpExit`, the configured `h3` path runs `TcpExitHttpLaneSessionHandler` with
 `HttpLaneTcpExitAllowlistAuthorizer` and `SocketTcpExitConnector`; only after the H3 signed local
-authentication and TS1 session admission can a numeric TCP flow reach that handler. It has no UDP
-exit adapter, no application echo and no built-in VPN policy. `httpLane` and `h3` may both appear,
+authentication and TS1 session admission can a numeric TCP flow reach that handler. If `udpExit`
+(same required nested `allow` shape) is present, it instead uses `TcpUdpExitHttpLaneSessionHandler`
+with that TCP policy plus the independent `HttpLaneUdpExitAllowlistAuthorizer` and real
+`SocketUdpExitConnector` on the admitted H3 `Ts1Session`. `h3.allow` never authorizes UDP and
+`h3.udpExit.allow` never authorizes TCP. There is no application echo and no built-in VPN policy. `httpLane` and `h3` may both appear,
 but each has its own token store object, allowlist, transport and credential instance. Selecting the
 same existing `tokenStoreDirectory` is the explicit way to use the same persisted token records on
 both paths; each path applies its own allowlist, and neither allowlist is shared or inherited. Omit
@@ -420,7 +446,8 @@ with an actual `ServerConfig` file, the real Go `h3-edge` child, real bearer-tok
 real TCP exit allowlist and connector, and a real quic-go client. It covers configured cover GET,
 unknown-token 401, valid bearer TS1 flows echoing over real loopback TCP exit connections, real
 revocation closing lanes and sockets and denying re-admission, stop cleanup and TCP/UDP port release,
-and CLI acceptance plus TLS-1.2 conflict rejection. These are bounded local checks, not UDP exit,
+and CLI acceptance plus TLS-1.2 conflict rejection. That H3 integration exercises TCP exit only. These
+are bounded local checks, not UDP exit (H3 UDP opt-in is covered by handler-plan wiring tests only),
 throughput, public-network, ACME or production qualification.
 
 On a sidecar startup/listener collision failure, the host disposes the H3 services and origin,
@@ -481,10 +508,11 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   no live Cloudflare, public DNS, public CA or public-port evidence. Public-trust chains and live
   CA/DNS behavior have not been validated by this slice; use an isolated mock CA or Pebble for
   tests and never apply for certificates on real nodes.
-- The configured `httpLane` section composes the bounded authenticated TS1/TCP exit described
-  above. The library-composed HTTP lane and HTTP/3 sidecar still require a caller-supplied handler,
-  and `httpLane` does not configure UDP exit or apply its allowlist to HTTP/3. None of these
-  slices is a VPN data plane or includes a TUN, firewall modification, user/account system, OS
+- The configured `httpLane` and `h3` sections compose the bounded authenticated TS1 exits described
+  above. TCP exit is always enabled by the top-level `allow`; UDP exit is separately opt-in through
+  `udpExit.allow` and independently default-deny. The library-composed HTTP lane and HTTP/3 sidecar
+  still require a caller-supplied handler (the library compositor can supply both exits). No exit
+  allowlist applies to another path, and none of these slices is a VPN data plane or includes a TUN, firewall modification, user/account system, OS
   service/installer, GUI, general IP forwarding or tunnel integration. No real node, public
   certificate or credential is needed.
 - No configuration hot reload. Only certificate material can be reloaded; this host slice does
@@ -497,7 +525,10 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   No external service, real credential or production host is contacted. Configured-lane policy,
   missing/corrupt token-store startup failures and the local credential CLI have unit coverage;
   `ServerHostHttpLaneTcpExitEndToEndTests.cs` covers the TLS 1.3 loopback Auth/TS1/TCP-exit path
-  on platforms where the TLS 1.3 gate is enabled.
+  and a configured TCP plus UDP exit path on the same session on platforms where the TLS 1.3 gate is
+  enabled. The new UDP exit test compiles here but is skipped on Windows 10; positive execution on a
+  TLS 1.3-capable host (such as Ubuntu CI) is still required. Configured H3 UDP opt-in has plan-level
+  handler wiring tests only; no H3 UDP network end-to-end evidence or performance/AD/UDP TUN claim is made.
 - The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
   Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
   Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at 3c6db3d passed all
@@ -507,7 +538,9 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   loopback numeric TCP exit end-to-end tests and compiled CLI HTTP/2 child-process end-to-end
   tests. Passing those tests on a TLS 1.3-capable host is bounded loopback evidence, not
   production qualification; local Windows 10 runs provide no live TLS 1.3 lane handshake evidence.
-  CI for the configured-lane changes is recorded on the current branch head.
+  The cited CI results are for the earlier TCP-exit-only lane; this branch's new UDP exit end-to-end
+  test has not yet run in CI or on a TLS 1.3-capable host. Local composite tests use a real Ts1Session
+  with loopback TCP and UDP sockets, not TLS host admission.
 
 ## Verify
 

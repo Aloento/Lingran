@@ -113,6 +113,10 @@ public static class ConfigValidator
 
         ValidatePath(httpLane.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
         ValidateExitAllowlist(httpLane.Allow, path, bag);
+        if (httpLane.UdpExit is not null)
+        {
+            ValidateExitAllowlist(httpLane.UdpExit.Allow, path + ".udpExit", bag);
+        }
     }
 
     private static void ValidateH3(ServerConfig config, ServerH3Config h3, DiagnosticBag bag)
@@ -132,6 +136,10 @@ public static class ConfigValidator
 
         ValidatePath(h3.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
         ValidateExitAllowlist(h3.Allow, path, bag);
+        if (h3.UdpExit is not null)
+        {
+            ValidateExitAllowlist(h3.UdpExit.Allow, path + ".udpExit", bag);
+        }
     }
 
     private static void ValidateExitAllowlist(ImmutableArray<HttpLaneAllowRuleConfig> allow, string path, DiagnosticBag bag)

@@ -504,6 +504,7 @@ internal static class ConfigJsonReader
         string? lanePath = null;
         var tokenStoreDirectory = string.Empty;
         var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        HttpLaneUdpExitConfig? udpExit = null;
         var hasTokenStoreDirectory = false;
         var hasAllow = false;
         foreach (var field in fields)
@@ -520,6 +521,9 @@ internal static class ConfigJsonReader
                 case "allow":
                     hasAllow = true;
                     allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
+                    break;
+                case "udpExit":
+                    udpExit = ReadServerHttpLaneUdpExit(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -542,7 +546,41 @@ internal static class ConfigJsonReader
             Path = lanePath,
             TokenStoreDirectory = tokenStoreDirectory,
             Allow = allow,
+            UdpExit = udpExit,
         };
+    }
+
+    private static HttpLaneUdpExitConfig? ReadServerHttpLaneUdpExit(
+        JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        var hasAllow = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "allow":
+                    hasAllow = true;
+                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasAllow)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
+        }
+
+        return new HttpLaneUdpExitConfig { Allow = allow };
     }
 
     private static ImmutableArray<HttpLaneAllowRuleConfig> ReadHttpLaneAllowRules(
@@ -588,6 +626,7 @@ internal static class ConfigJsonReader
         var port = 0;
         var tokenStoreDirectory = string.Empty;
         var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        HttpLaneUdpExitConfig? udpExit = null;
         var hasEdgeExecutablePath = false;
         var hasListenerId = false;
         var hasTokenStoreDirectory = false;
@@ -615,6 +654,9 @@ internal static class ConfigJsonReader
                     hasAllow = true;
                     allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
                     break;
+                case "udpExit":
+                    udpExit = ReadServerHttpLaneUdpExit(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -633,6 +675,7 @@ internal static class ConfigJsonReader
             Port = port,
             TokenStoreDirectory = tokenStoreDirectory,
             Allow = allow,
+            UdpExit = udpExit,
         };
     }
 
