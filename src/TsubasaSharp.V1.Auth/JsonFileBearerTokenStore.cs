@@ -25,7 +25,7 @@ namespace TsubasaSharp.V1.Auth;
 /// temporary file is flushed with <see cref="FileStream.Flush(bool)"/> before the atomic rename; no separate
 /// directory fsync is issued, so filesystem and storage-device durability guarantees remain the host's responsibility.
 /// </remarks>
-public sealed class JsonFileBearerTokenStore : IBearerTokenStore
+public sealed class JsonFileBearerTokenStore : IBearerTokenStore, IBearerTokenInvalidationSource
 {
     /// <summary>Name of the JSON snapshot file inside the dedicated directory.</summary>
     public const string SnapshotFileName = "bearer-tokens.json";
@@ -56,6 +56,9 @@ public sealed class JsonFileBearerTokenStore : IBearerTokenStore
     private readonly JsonFileBearerTokenStoreOptions _options;
     private readonly SemaphoreSlim _processGate;
     private readonly JsonFileBearerTokenStoreTestHooks? _testHooks;
+
+    /// <inheritdoc />
+    public event Action<BearerTokenInvalidation>? Invalidated;
 
     /// <summary>
     /// Creates a store backed by <c>bearer-tokens.json</c> and <c>bearer-tokens.lock</c> inside
@@ -155,95 +158,114 @@ public sealed class JsonFileBearerTokenStore : IBearerTokenStore
     /// <inheritdoc />
     public async ValueTask<bool> TryRevokeAsync(Guid tokenId, DateTimeOffset revokedAt, CancellationToken cancellationToken = default)
     {
-        using StoreLease lease = await AcquireAsync(cancellationToken).ConfigureAwait(false);
-        List<BearerTokenRecord> records = LoadSnapshot();
-        for (int index = 0; index < records.Count; index++)
+        BearerTokenInvalidation? invalidation = null;
+        using (StoreLease lease = await AcquireAsync(cancellationToken).ConfigureAwait(false))
         {
-            BearerTokenRecord current = records[index];
-            if (current.TokenId != tokenId)
+            List<BearerTokenRecord> records = LoadSnapshot();
+            for (int index = 0; index < records.Count; index++)
             {
-                continue;
-            }
+                BearerTokenRecord current = records[index];
+                if (current.TokenId != tokenId)
+                {
+                    continue;
+                }
 
-            if (current.RevokedAt is not null)
-            {
-                return false;
-            }
+                if (current.RevokedAt is not null)
+                {
+                    return false;
+                }
 
-            records[index] = current with { RevokedAt = revokedAt };
-            CommitSnapshot(records, cancellationToken);
-            return true;
+                records[index] = current with { RevokedAt = revokedAt };
+                CommitSnapshot(records, cancellationToken);
+                invalidation = new BearerTokenInvalidation(tokenId, current.DeviceId, BearerTokenInvalidationReason.Revoked, revokedAt);
+                break;
+            }
         }
 
-        return false;
+        if (invalidation is not { } change)
+        {
+            return false;
+        }
+
+        BearerTokenInvalidationPublisher.Publish(Invalidated, in change);
+        return true;
     }
 
     /// <inheritdoc />
     public async ValueTask<int> TryRevokeDeviceAsync(Guid deviceId, DateTimeOffset revokedAt, CancellationToken cancellationToken = default)
     {
-        using StoreLease lease = await AcquireAsync(cancellationToken).ConfigureAwait(false);
-        List<BearerTokenRecord> records = LoadSnapshot();
-        int changed = 0;
-        for (int index = 0; index < records.Count; index++)
+        List<BearerTokenInvalidation> invalidations = [];
+        using (StoreLease lease = await AcquireAsync(cancellationToken).ConfigureAwait(false))
         {
-            BearerTokenRecord current = records[index];
-            if (current.DeviceId == deviceId && current.RevokedAt is null)
+            List<BearerTokenRecord> records = LoadSnapshot();
+            for (int index = 0; index < records.Count; index++)
             {
-                records[index] = current with { RevokedAt = revokedAt };
-                changed++;
+                BearerTokenRecord current = records[index];
+                if (current.DeviceId == deviceId && current.RevokedAt is null)
+                {
+                    records[index] = current with { RevokedAt = revokedAt };
+                    invalidations.Add(new BearerTokenInvalidation(current.TokenId, deviceId, BearerTokenInvalidationReason.DeviceRevoked, revokedAt));
+                }
+            }
+
+            if (invalidations.Count > 0)
+            {
+                CommitSnapshot(records, cancellationToken);
             }
         }
 
-        if (changed > 0)
-        {
-            CommitSnapshot(records, cancellationToken);
-        }
-
-        return changed;
+        BearerTokenInvalidationPublisher.Publish(Invalidated, invalidations);
+        return invalidations.Count;
     }
 
     /// <inheritdoc />
     public async ValueTask<bool> TryRotateAsync(Guid tokenId, BearerTokenRecord replacement, DateTimeOffset rotatedAt, CancellationToken cancellationToken = default)
     {
         BearerTokenStoreRules.EnsureValidRecord(replacement);
-        using StoreLease lease = await AcquireAsync(cancellationToken).ConfigureAwait(false);
-        List<BearerTokenRecord> records = LoadSnapshot();
-        int currentIndex = -1;
-        for (int index = 0; index < records.Count; index++)
+        BearerTokenInvalidation? invalidation = null;
+        using (StoreLease lease = await AcquireAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (records[index].TokenId == tokenId)
+            List<BearerTokenRecord> records = LoadSnapshot();
+            int currentIndex = -1;
+            for (int index = 0; index < records.Count; index++)
             {
-                currentIndex = index;
-                break;
+                if (records[index].TokenId == tokenId)
+                {
+                    currentIndex = index;
+                    break;
+                }
             }
-        }
 
-        if (currentIndex < 0)
-        {
-            return false;
-        }
-
-        BearerTokenRecord current = records[currentIndex];
-        if (current.RevokedAt is not null
-            || rotatedAt >= current.ExpiresAt
-            || rotatedAt >= replacement.ExpiresAt
-            || replacement.TokenId == tokenId
-            || replacement.DeviceId != current.DeviceId)
-        {
-            return false;
-        }
-
-        foreach (BearerTokenRecord existing in records)
-        {
-            if (existing.TokenId == replacement.TokenId || existing.Digest.FixedTimeEquals(replacement.Digest))
+            if (currentIndex < 0)
             {
                 return false;
             }
+
+            BearerTokenRecord current = records[currentIndex];
+            if (current.RevokedAt is not null
+                || rotatedAt >= current.ExpiresAt
+                || rotatedAt >= replacement.ExpiresAt
+                || replacement.TokenId == tokenId
+                || replacement.DeviceId != current.DeviceId)
+            {
+                return false;
+            }
+
+            foreach (BearerTokenRecord existing in records)
+            {
+                if (existing.TokenId == replacement.TokenId || existing.Digest.FixedTimeEquals(replacement.Digest))
+                {
+                    return false;
+                }
+            }
+
+            records[currentIndex] = current with { RevokedAt = rotatedAt, ReplacedByTokenId = replacement.TokenId };
+            records.Add(replacement);
+            CommitSnapshot(records, cancellationToken);
+            invalidation = new BearerTokenInvalidation(tokenId, current.DeviceId, BearerTokenInvalidationReason.Rotated, rotatedAt);
         }
 
-        records[currentIndex] = current with { RevokedAt = rotatedAt, ReplacedByTokenId = replacement.TokenId };
-        records.Add(replacement);
-        CommitSnapshot(records, cancellationToken);
+        BearerTokenInvalidationPublisher.Publish(Invalidated, invalidation.Value);
         return true;
     }
 

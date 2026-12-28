@@ -49,10 +49,13 @@ public interface IBearerTokenStore
 }
 
 /// <summary>Process-local, thread-safe reference store. It is not durable and is intended for tests, prototypes and single-process hosts.</summary>
-public sealed class InMemoryBearerTokenStore : IBearerTokenStore
+public sealed class InMemoryBearerTokenStore : IBearerTokenStore, IBearerTokenInvalidationSource
 {
     private readonly object _gate = new();
     private readonly Dictionary<Guid, BearerTokenRecord> _records = new();
+
+    /// <inheritdoc />
+    public event Action<BearerTokenInvalidation>? Invalidated;
 
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<BearerTokenRecord>> ListAsync(CancellationToken cancellationToken = default)
@@ -99,22 +102,30 @@ public sealed class InMemoryBearerTokenStore : IBearerTokenStore
     public ValueTask<bool> TryRevokeAsync(Guid tokenId, DateTimeOffset revokedAt, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        BearerTokenInvalidation? invalidation = null;
         lock (_gate)
         {
-            if (!_records.TryGetValue(tokenId, out BearerTokenRecord? current) || current.RevokedAt is not null)
+            if (_records.TryGetValue(tokenId, out BearerTokenRecord? current) && current.RevokedAt is null)
             {
-                return ValueTask.FromResult(false);
+                _records[tokenId] = current with { RevokedAt = revokedAt };
+                invalidation = new BearerTokenInvalidation(tokenId, current.DeviceId, BearerTokenInvalidationReason.Revoked, revokedAt);
             }
-
-            _records[tokenId] = current with { RevokedAt = revokedAt };
-            return ValueTask.FromResult(true);
         }
+
+        if (invalidation is not { } change)
+        {
+            return ValueTask.FromResult(false);
+        }
+
+        BearerTokenInvalidationPublisher.Publish(Invalidated, in change);
+        return ValueTask.FromResult(true);
     }
 
     /// <inheritdoc />
     public ValueTask<int> TryRevokeDeviceAsync(Guid deviceId, DateTimeOffset revokedAt, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        List<BearerTokenInvalidation> invalidations = [];
         lock (_gate)
         {
             List<Guid> pending = [];
@@ -129,10 +140,12 @@ public sealed class InMemoryBearerTokenStore : IBearerTokenStore
             foreach (Guid tokenId in pending)
             {
                 _records[tokenId] = _records[tokenId] with { RevokedAt = revokedAt };
+                invalidations.Add(new BearerTokenInvalidation(tokenId, deviceId, BearerTokenInvalidationReason.DeviceRevoked, revokedAt));
             }
-
-            return ValueTask.FromResult(pending.Count);
         }
+
+        BearerTokenInvalidationPublisher.Publish(Invalidated, invalidations);
+        return ValueTask.FromResult(invalidations.Count);
     }
 
     /// <inheritdoc />
@@ -140,6 +153,7 @@ public sealed class InMemoryBearerTokenStore : IBearerTokenStore
     {
         cancellationToken.ThrowIfCancellationRequested();
         BearerTokenStoreRules.EnsureValidRecord(replacement);
+        BearerTokenInvalidation? invalidation = null;
         lock (_gate)
         {
             if (!_records.TryGetValue(tokenId, out BearerTokenRecord? current)
@@ -163,7 +177,10 @@ public sealed class InMemoryBearerTokenStore : IBearerTokenStore
 
             _records[tokenId] = current with { RevokedAt = rotatedAt, ReplacedByTokenId = replacement.TokenId };
             _records.Add(replacement.TokenId, replacement);
-            return ValueTask.FromResult(true);
+            invalidation = new BearerTokenInvalidation(tokenId, current.DeviceId, BearerTokenInvalidationReason.Rotated, rotatedAt);
         }
+
+        BearerTokenInvalidationPublisher.Publish(Invalidated, invalidation.Value);
+        return ValueTask.FromResult(true);
     }
 }
