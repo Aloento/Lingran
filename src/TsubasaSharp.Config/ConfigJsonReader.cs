@@ -332,7 +332,6 @@ internal static class ConfigJsonReader
         CertificateConfig? certificate = null;
         CoverConfig? cover = null;
         ServerHttpLaneConfig? httpLane = null;
-        ServerH3Config? h3 = null;
         var hasDomains = false;
         var hasListeners = false;
         var hasCertificate = false;
@@ -365,9 +364,6 @@ internal static class ConfigJsonReader
                     break;
                 case "httpLane":
                     httpLane = ReadServerHttpLane(field.Value, field.Path, bag);
-                    break;
-                case "h3":
-                    h3 = ReadServerH3(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -403,7 +399,6 @@ internal static class ConfigJsonReader
             Certificate = certificate!,
             Cover = cover!,
             HttpLane = httpLane,
-            H3 = h3,
         };
     }
 
@@ -614,69 +609,6 @@ internal static class ConfigJsonReader
         }
 
         return builder.ToImmutable();
-    }
-
-    private static ServerH3Config? ReadServerH3(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null) return null;
-
-        var edgeExecutablePath = string.Empty;
-        var listenerId = string.Empty;
-        var port = 0;
-        var tokenStoreDirectory = string.Empty;
-        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
-        HttpLaneUdpExitConfig? udpExit = null;
-        var hasEdgeExecutablePath = false;
-        var hasListenerId = false;
-        var hasTokenStoreDirectory = false;
-        var hasAllow = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "edgeExecutablePath":
-                    hasEdgeExecutablePath = true;
-                    edgeExecutablePath = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "listenerId":
-                    hasListenerId = true;
-                    listenerId = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "port":
-                    port = ReadInt32(field.Value, field.Path, bag);
-                    break;
-                case "tokenStoreDirectory":
-                    hasTokenStoreDirectory = true;
-                    tokenStoreDirectory = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "allow":
-                    hasAllow = true;
-                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
-                    break;
-                case "udpExit":
-                    udpExit = ReadServerHttpLaneUdpExit(field.Value, field.Path, bag);
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-
-        if (!hasEdgeExecutablePath) bag.Add(ConfigErrorCodes.MissingField, path + ".edgeExecutablePath");
-        if (!hasListenerId) bag.Add(ConfigErrorCodes.MissingField, path + ".listenerId");
-        if (!hasTokenStoreDirectory) bag.Add(ConfigErrorCodes.MissingField, path + ".tokenStoreDirectory");
-        if (!hasAllow) bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
-
-        return new ServerH3Config
-        {
-            EdgeExecutablePath = edgeExecutablePath,
-            ListenerId = listenerId,
-            Port = port,
-            TokenStoreDirectory = tokenStoreDirectory,
-            Allow = allow,
-            UdpExit = udpExit,
-        };
     }
 
     private static HttpLaneAllowRuleConfig? ReadHttpLaneAllowRule(

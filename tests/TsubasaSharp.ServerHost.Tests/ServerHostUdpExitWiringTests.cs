@@ -1,5 +1,4 @@
 using System.Net;
-using System.Reflection;
 using System.Text.Json.Nodes;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
@@ -49,42 +48,6 @@ public sealed class ServerHostUdpExitWiringTests
         Assert.False(udpPolicy.IsAllowed(IPAddress.Parse("192.0.2.1"), UdpAllowedPort));
     }
 
-    [Fact]
-    public async Task Configured_h3_stays_tcp_only_unless_udp_exit_is_explicitly_opted_in()
-    {
-        using var workspace = new TestDirectory();
-        string storeDirectory = workspace.PathOf("tokens");
-        _ = new JsonFileBearerTokenStore(storeDirectory);
-        string edge = workspace.PathOf("h3-edge.exe");
-        File.WriteAllText(edge, "synthetic placeholder, never executed by planning tests");
-
-        await using (ServerHost tcpOnly = await CreateHostAsync(WithH3(
-            HostConfigJson.SelfSigned(port: 8443), edge, storeDirectory, [TcpAllowedPort, TcpOnlyPort])))
-        {
-            Assert.True(tcpOnly.H3Enabled);
-            Assert.False(tcpOnly.HttpLaneEnabled);
-            var options = Assert.IsType<ServerHostH3Options>(tcpOnly.Options.H3);
-            Assert.NotNull(options.Handler);
-            Assert.IsType<TcpExitHttpLaneSessionHandler>(FindCaptured<TcpExitHttpLaneSessionHandler>(options.Handler!));
-        }
-
-        await using ServerHost host = await CreateHostAsync(WithH3(
-            HostConfigJson.SelfSigned(port: 8443), edge, storeDirectory, [TcpAllowedPort, TcpOnlyPort], [UdpAllowedPort]));
-        Assert.True(host.H3Enabled);
-        var h3Options = Assert.IsType<ServerHostH3Options>(host.Options.H3);
-        var composite = FindCaptured<TcpUdpExitHttpLaneSessionHandler>(h3Options.Handler!);
-        Assert.IsType<SocketTcpExitConnector>(composite.TcpConnector);
-        Assert.IsType<SocketUdpExitConnector>(composite.UdpConnector);
-
-        var tcpPolicy = Assert.IsType<HttpLaneTcpExitAllowlistAuthorizer>(composite.TcpAuthorizer);
-        var udpPolicy = Assert.IsType<HttpLaneUdpExitAllowlistAuthorizer>(composite.UdpAuthorizer);
-        Assert.True(tcpPolicy.IsAllowed(IPAddress.Loopback, TcpAllowedPort));
-        Assert.False(tcpPolicy.IsAllowed(IPAddress.Loopback, UdpAllowedPort));
-        Assert.True(udpPolicy.IsAllowed(IPAddress.Loopback, UdpAllowedPort));
-        Assert.False(udpPolicy.IsAllowed(IPAddress.Loopback, TcpOnlyPort));
-        Assert.False(udpPolicy.IsAllowed(IPAddress.Parse("192.0.2.1"), UdpAllowedPort));
-    }
-
     private static JsonArray CreateAllowRules(int[] ports)
     {
         var allowedPorts = new JsonArray();
@@ -110,20 +73,6 @@ public sealed class ServerHostUdpExitWiringTests
         return document;
     }
 
-    private static JsonObject WithH3(JsonObject document, string edgePath, string storeDirectory, int[] tcpPorts, int[]? udpPorts = null)
-    {
-        document["h3"] = new JsonObject
-        {
-            ["edgeExecutablePath"] = edgePath,
-            ["listenerId"] = "primary",
-            ["tokenStoreDirectory"] = storeDirectory,
-            ["allow"] = CreateAllowRules(tcpPorts),
-        };
-        if (udpPorts is not null)
-            document["h3"]!["udpExit"] = new JsonObject { ["allow"] = CreateAllowRules(udpPorts) };
-        return document;
-    }
-
     private static async Task<ServerHost> CreateHostAsync(JsonObject document)
     {
         var initial = await ScriptedCertificates.CreateSelfSignedAsync();
@@ -139,14 +88,4 @@ public sealed class ServerHostUdpExitWiringTests
         return Assert.IsType<ServerHost>(result.Host);
     }
 
-    private static T FindCaptured<T>(Delegate handler) where T : class
-    {
-        object target = handler.Target ?? throw new InvalidOperationException("The configured H3 handler was not a capturing closure.");
-        object? captured = target.GetType()
-            .GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
-            .Select(field => field.GetValue(target))
-            .OfType<T>()
-            .SingleOrDefault();
-        return Assert.IsType<T>(captured);
-    }
 }

@@ -89,11 +89,6 @@ public static class ConfigValidator
         {
             ValidateHttpLane(config.HttpLane, bag);
         }
-
-        if (config.H3 is not null)
-        {
-            ValidateH3(config, config.H3, bag);
-        }
     }
 
     private static void ValidateHttpLane(ServerHttpLaneConfig httpLane, DiagnosticBag bag)
@@ -116,29 +111,6 @@ public static class ConfigValidator
         if (httpLane.UdpExit is not null)
         {
             ValidateExitAllowlist(httpLane.UdpExit.Allow, path + ".udpExit", bag);
-        }
-    }
-
-    private static void ValidateH3(ServerConfig config, ServerH3Config h3, DiagnosticBag bag)
-    {
-        const string path = "$.h3";
-        ValidatePath(h3.EdgeExecutablePath, path + ".edgeExecutablePath", bag);
-        if (ValidateId(h3.ListenerId, path + ".listenerId", bag)
-            && !Enumerable.Any(Enumerate(config.Listeners), listener => listener is not null && listener.Id == h3.ListenerId))
-        {
-            bag.Add(ConfigErrorCodes.ReferenceNotFound, path + ".listenerId");
-        }
-
-        if (h3.Port is < 0 or > 65535)
-        {
-            bag.Add(ConfigErrorCodes.InvalidPort, path + ".port");
-        }
-
-        ValidatePath(h3.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
-        ValidateExitAllowlist(h3.Allow, path, bag);
-        if (h3.UdpExit is not null)
-        {
-            ValidateExitAllowlist(h3.UdpExit.Allow, path + ".udpExit", bag);
         }
     }
 

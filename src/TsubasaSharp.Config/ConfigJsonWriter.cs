@@ -45,24 +45,6 @@ internal static class ConfigJsonWriter
                 WriteHttpLane(writer, config.HttpLane);
             }
 
-            if (config.H3 is not null)
-            {
-                writer.WritePropertyName("h3");
-                writer.WriteStartObject();
-                writer.WriteString("edgeExecutablePath", config.H3.EdgeExecutablePath);
-                writer.WriteString("listenerId", config.H3.ListenerId);
-                writer.WriteNumber("port", config.H3.Port);
-                writer.WriteString("tokenStoreDirectory", config.H3.TokenStoreDirectory);
-                writer.WritePropertyName("allow");
-                WriteAllowRules(writer, config.H3.Allow);
-                if (config.H3.UdpExit is not null)
-                {
-                    writer.WritePropertyName("udpExit");
-                    WriteHttpLaneUdpExit(writer, config.H3.UdpExit);
-                }
-                writer.WriteEndObject();
-            }
-
             writer.WriteEndObject();
         }
 

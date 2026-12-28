@@ -15,7 +15,6 @@
     <ProjectReference Include="..\TsubasaSharp.HttpLane\TsubasaSharp.HttpLane.csproj" />
     <ProjectReference Include="..\TsubasaSharp.HttpLane.Hosting\TsubasaSharp.HttpLane.Hosting.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Exit.Hosting\TsubasaSharp.Exit.Hosting.csproj" />
-    <ProjectReference Include="..\TsubasaSharp.H3Bridge\TsubasaSharp.H3Bridge.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
   </ItemGroup>
