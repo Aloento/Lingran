@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.HttpLane.Hosting</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.HttpLane.Hosting</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.V1.HttpLane/TsubasaSharp.V1.HttpLane.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Session/TsubasaSharp.V1.Session.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.HttpLane.Hosting.Tests" />
+  </ItemGroup>
+</Project>

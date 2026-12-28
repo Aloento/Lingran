@@ -53,6 +53,9 @@ public sealed class HttpLaneServerLane
     /// <summary>The Kestrel connection identifier. The v0 server permits at most one lane per connection.</summary>
     public string ConnectionId { get; }
 
+    /// <summary>The session-wide maximum TS1 packet payload size negotiated for this lane's frame codec.</summary>
+    public int MaxPacketSize => _codec.MaxPacketSize;
+
     /// <summary>True until the lane cleanup has transitioned it to its final closed state.</summary>
     public bool IsOpen => Volatile.Read(ref _closed) == 0;
 
