@@ -80,6 +80,8 @@
       "tests/TsubasaSharp.V1.Cli.Tests/TsubasaSharp.V1.Cli.Tests.csproj",
       "src/TsubasaSharp.V1.Exit/TsubasaSharp.V1.Exit.csproj",
       "tests/TsubasaSharp.V1.Exit.Tests/TsubasaSharp.V1.Exit.Tests.csproj",
+      "src/TsubasaSharp.V1.Exit.Hosting/TsubasaSharp.V1.Exit.Hosting.csproj",
+      "tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj",
       "src/TsubasaSharp.V1.Tun/TsubasaSharp.V1.Tun.csproj",
       "tests/TsubasaSharp.V1.Tun.Tests/TsubasaSharp.V1.Tun.Tests.csproj",
       "src/TsubasaSharp.V1.Desktop.Core/TsubasaSharp.V1.Desktop.Core.csproj",
