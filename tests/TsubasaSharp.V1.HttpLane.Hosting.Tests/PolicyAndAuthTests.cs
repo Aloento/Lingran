@@ -67,6 +67,7 @@ public sealed class PolicyAndAuthTests
             productionSessionFactory: true);
 
         var closed = new TaskCompletionSource<HttpLaneClosure>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var attemptTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         bool connected = false;
         Exception? connectError = null;
         try
@@ -77,14 +78,17 @@ public sealed class PolicyAndAuthTests
                 BearerToken = host.Token,
                 AllowInsecureLoopback = true,
                 OnClosed = (_, closure) => closed.TrySetResult(closure),
-            }).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            }, attemptTimeout.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             connected = true;
             HttpLaneClosure closure = await closed.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.NotEqual(HttpLaneCloseReason.Completed, closure.Reason);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        catch (Exception ex) when ((ex is HttpRequestException or IOException)
+            || (ex is OperationCanceledException && !attemptTimeout.IsCancellationRequested))
         {
             // The server may reject and tear down the stream before the client finishes observing 200 headers.
+            // On some SocketsHttpHandler/HTTP2 timing, that RST_STREAM surfaces as an uncanceled serializer
+            // OperationCanceledException. The attempt's own timeout is excluded so a hang cannot pass as rejection.
             connectError = ex;
         }
 
