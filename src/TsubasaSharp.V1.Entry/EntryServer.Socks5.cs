@@ -60,7 +60,7 @@ public sealed partial class EntryServer
         byte command = requestHeader[1];
         bool isConnect = command == Socks5Codec.CommandConnect;
         bool isUdpAssociate = command == Socks5Codec.CommandUdpAssociate;
-        bool isSupportedCommand = isConnect || isUdpAssociate;
+        bool isSupportedCommand = isConnect || (isUdpAssociate && _options.AllowUdpAssociate);
 
         byte addressType = requestHeader[3];
         bool isSupportedAddressType = addressType is (Socks5Codec.AddressTypeIPv4 or Socks5Codec.AddressTypeDomain or Socks5Codec.AddressTypeIPv6);

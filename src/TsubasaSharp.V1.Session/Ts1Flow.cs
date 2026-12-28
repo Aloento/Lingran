@@ -116,6 +116,10 @@ public sealed class Ts1Flow
         _peerReceiveParameters = _flow.PeerReceiveParameters;
         _priorityGranted = _flow.PriorityGranted;
         Volatile.Write(ref _localFinSent, _flow.LocalFinSent ? 1 : 0);
+        // A reader needs the FIN byte count before it observes PeerFinReceived=true.
+        // Publish the final counters first so grace handshakes and EOF checks see a consistent pair.
+        Volatile.Write(ref _peerFinalUnits, _flow.PeerFinalUnits);
+        Volatile.Write(ref _peerFinalBytes, _flow.PeerFinalBytes);
         Volatile.Write(ref _peerFinReceived, _flow.PeerFinReceived ? 1 : 0);
         Volatile.Write(ref _canSendNew, _flow.CanSendNew ? 1 : 0);
         Volatile.Write(ref _pendingSendBytes, _flow.PendingSendBytes);

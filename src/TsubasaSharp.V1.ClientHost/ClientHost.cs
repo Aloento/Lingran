@@ -1,0 +1,483 @@
+using System.Net;
+using System.Runtime.ExceptionServices;
+using TsubasaSharp.TS1;
+using TsubasaSharp.V1.Config;
+using TsubasaSharp.V1.Entry;
+using TsubasaSharp.V1.Policy;
+using TsubasaSharp.V1.Session;
+
+namespace TsubasaSharp.V1.ClientHost;
+
+/// <summary>
+/// Bounded local client host: injected carrier factories feed V1.Session runtimes, and the
+/// V1.Entry loopback proxy dispatches only policy-selected, healthy exits over reliable TS1 flows.
+/// It has no built-in carrier, credential source, direct egress, or DNS resolver.
+/// </summary>
+public sealed class ClientHost : IAsyncDisposable
+{
+    private readonly ClientHostOptions _options;
+    private readonly IPEndPoint _localProxyEndPoint;
+    private readonly CompiledPolicySnapshot _policySnapshot;
+    private readonly Dictionary<string, ClientHostPool> _pools;
+    private readonly Dictionary<string, Ts1SessionRuntime> _runtimes;
+    private readonly string[] _orderedNodeIds;
+    private readonly Ts1SessionRuntime[] _orderedRuntimes;
+    private readonly ClientHostSecrets _secrets;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _secretsDisposed;
+    private EntryServer? _entry;
+    private int _state = (int)ClientHostState.Created;
+    private int _disposed;
+
+    private ClientHost(
+        ClientHostOptions options,
+        IPEndPoint localProxyEndPoint,
+        CompiledPolicySnapshot policySnapshot,
+        Dictionary<string, ClientHostPool> pools,
+        Dictionary<string, Ts1SessionRuntime> runtimes,
+        string[] orderedNodeIds,
+        Ts1SessionRuntime[] orderedRuntimes,
+        ClientHostSecrets secrets)
+    {
+        _options = options;
+        _localProxyEndPoint = localProxyEndPoint;
+        _policySnapshot = policySnapshot;
+        _pools = pools;
+        _runtimes = runtimes;
+        _orderedNodeIds = orderedNodeIds;
+        _orderedRuntimes = orderedRuntimes;
+        _secrets = secrets;
+    }
+
+    private ClientHostState State
+    {
+        get => (ClientHostState)Volatile.Read(ref _state);
+        set => Volatile.Write(ref _state, (int)value);
+    }
+
+    /// <summary>A snapshot with safe runtime status fields only (never Ts1RuntimeStatus.LastError).</summary>
+    public ClientHostStatus Status
+    {
+        get
+        {
+            EntryServer? entry = Volatile.Read(ref _entry);
+            var exits = new ClientHostExitStatus[_orderedNodeIds.Length];
+            for (int i = 0; i < exits.Length; i++)
+            {
+                Ts1RuntimeStatus runtimeStatus = _orderedRuntimes[i].Status;
+                exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], runtimeStatus.State, runtimeStatus.CurrentCarrier);
+            }
+            return new ClientHostStatus(State, entry?.BoundEndPoint, entry?.ActiveConnections ?? 0, exits);
+        }
+    }
+
+    /// <summary>Composes injected exits without starting any carrier or binding a socket.</summary>
+    public static ClientHost Create(
+        ClientHostPlan plan,
+        CompiledPolicySnapshot policySnapshot,
+        IReadOnlyList<ClientHostExit> exits,
+        ClientHostSecrets secrets,
+        ClientHostOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(policySnapshot);
+        ArgumentNullException.ThrowIfNull(exits);
+        ArgumentNullException.ThrowIfNull(secrets);
+        options ??= new ClientHostOptions();
+        options.Validate();
+        ValidatePlan(plan);
+
+        if (exits.Any(static exit => exit is null))
+            throw new ArgumentException("An exit entry cannot be null.", nameof(exits));
+        if (exits.Count != plan.Nodes.Count)
+            throw new ArgumentException("Exactly one exit must be supplied for every configured node.", nameof(exits));
+        var exitByNode = new Dictionary<string, ClientHostExit>(StringComparer.Ordinal);
+        foreach (ClientHostExit exit in exits)
+        {
+            if (!exitByNode.TryAdd(exit.NodeId, exit))
+                throw new ArgumentException("Two exit entries target the same node.", nameof(exits));
+        }
+        foreach (ClientHostNode node in plan.Nodes)
+        {
+            if (!exitByNode.ContainsKey(node.Id))
+                throw new ArgumentException("Every configured node requires exactly one exit entry.", nameof(exits));
+        }
+
+        if (secrets.Count != plan.Nodes.Count)
+            throw new ArgumentException("The supplied secrets must cover exactly the configured nodes.", nameof(secrets));
+        foreach (ClientHostNode node in plan.Nodes)
+        {
+            if (!secrets.TryGetCredential(node.Id, out _))
+                throw new ArgumentException("The supplied secrets do not cover every configured node.", nameof(secrets));
+        }
+
+        var pools = new Dictionary<string, ClientHostPool>(StringComparer.Ordinal);
+        foreach (ClientHostPool pool in plan.Pools)
+            pools.Add(pool.Id, pool);
+
+        var runtimes = new Dictionary<string, Ts1SessionRuntime>(StringComparer.Ordinal);
+        var orderedRuntimes = new Ts1SessionRuntime[plan.Nodes.Count];
+        var orderedNodeIds = new string[plan.Nodes.Count];
+        int created = 0;
+        try
+        {
+            for (int i = 0; i < plan.Nodes.Count; i++)
+            {
+                ClientHostNode node = plan.Nodes[i];
+                ClientHostExit exit = exitByNode[node.Id];
+                var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate, options.RuntimeOptions);
+                orderedNodeIds[i] = node.Id;
+                orderedRuntimes[i] = runtime;
+                runtimes.Add(node.Id, runtime);
+                created = i + 1;
+            }
+        }
+        catch
+        {
+            for (int i = 0; i < created; i++)
+            {
+                try
+                {
+                    orderedRuntimes[i].DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch
+                {
+                }
+            }
+            throw;
+        }
+
+        return new ClientHost(options, plan.LocalProxyEndPoint, policySnapshot, pools, runtimes, orderedNodeIds, orderedRuntimes, secrets);
+    }
+
+    /// <summary>
+    /// Starts every injected runtime. If none reaches Connected, no listener is constructed and no
+    /// direct or fallback path is attempted. The caller cancellation token only bounds startup.
+    /// </summary>
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ThrowIfDisposed();
+            if (State != ClientHostState.Created)
+                throw new InvalidOperationException("The client host can only be started once.");
+            State = ClientHostState.Starting;
+            bool entryAttempted = false;
+            EntryServer? entry = null;
+            try
+            {
+                foreach (Ts1SessionRuntime runtime in _orderedRuntimes)
+                    await runtime.StartAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+
+                int connected = 0;
+                bool faulted = false;
+                foreach (Ts1SessionRuntime runtime in _orderedRuntimes)
+                {
+                    Ts1RuntimeStatus runtimeStatus = runtime.Status;
+                    if (runtimeStatus.State == Ts1RuntimeState.Connected && runtime.CurrentSession is { IsClosed: false })
+                        connected++;
+                    if (runtimeStatus.State == Ts1RuntimeState.Faulted)
+                        faulted = true;
+                }
+                if (connected == 0)
+                {
+                    if (faulted)
+                    {
+                        throw new ClientHostStartException(
+                            "client_host.authentication_or_security_fault",
+                            "A TS1 carrier authentication gate or security check faulted; no carrier connected and the local proxy was not started.");
+                    }
+                    throw new ClientHostStartException(
+                        "client_host.no_eligible_carrier",
+                        "No injected carrier reached the Connected state; the local proxy was not started.");
+                }
+
+                entryAttempted = true;
+                entry = new EntryServer(BuildEntryOptions(), new ClientHostFlowDispatcher(this));
+                Volatile.Write(ref _entry, entry);
+                await entry.StartAsync(CancellationToken.None).ConfigureAwait(false);
+                State = ClientHostState.Running;
+            }
+            catch (Exception ex)
+            {
+                Volatile.Write(ref _entry, null);
+                if (entry is not null)
+                    await SafeDisposeEntryAsync(entry).ConfigureAwait(false);
+                await CleanupRuntimesAsync().ConfigureAwait(false);
+                DisposeSecretsOnce();
+                State = ClientHostState.Faulted;
+
+                if (ex is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                    ExceptionDispatchInfo.Capture(ex).Throw();
+                if (ex is ClientHostStartException)
+                    throw;
+                if (entryAttempted)
+                {
+                    throw new ClientHostStartException(
+                        "client_host.entry_start_failed", "The local proxy entry could not be started; startup was aborted and cleaned up.");
+                }
+                throw new ClientHostStartException(
+                    "client_host.start_failed", "The local client host could not be started; startup was aborted and cleaned up.");
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Stops accepting, cancels active entry relays, then closes runtimes and wipes secrets.</summary>
+    public async Task StopAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (State is ClientHostState.Stopped or ClientHostState.Stopping)
+                return;
+            if (State is ClientHostState.Created or ClientHostState.Faulted)
+            {
+                if (State == ClientHostState.Created)
+                    await CleanupRuntimesAsync().ConfigureAwait(false);
+                DisposeSecretsOnce();
+                State = ClientHostState.Stopped;
+                return;
+            }
+            if (State != ClientHostState.Running)
+                return;
+
+            State = ClientHostState.Stopping;
+            EntryServer? entry = Volatile.Read(ref _entry);
+            Volatile.Write(ref _entry, null);
+            if (entry is not null)
+                await SafeDisposeEntryAsync(entry).ConfigureAwait(false);
+            await CleanupRuntimesAsync().ConfigureAwait(false);
+            DisposeSecretsOnce();
+            State = ClientHostState.Stopped;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+        await StopAsync().ConfigureAwait(false);
+    }
+
+    internal async ValueTask<IEntryTcpFlow> DispatchTcpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (State != ClientHostState.Running)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The local client host is not running.");
+        if (request.Transport != EntryTransportProtocol.Tcp
+            || request.Protocol is not (EntryProtocol.Socks5Connect or EntryProtocol.HttpConnect))
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "Only TCP CONNECT requests are supported.");
+        }
+        if (request.TargetKind == EntryTargetKind.Domain)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Domain targets are not resolved by this client host slice.");
+        IPAddress? destinationAddress = request.DestinationAddress;
+        if (destinationAddress is null || request.DestinationPort is < 1 or > 65535)
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a valid numeric endpoint.");
+
+        PolicyDecision decision;
+        try
+        {
+            FlowFacts facts = new FlowFactsBuilder()
+                .SetDestinationAddress(destinationAddress)
+                .SetDestinationPort(request.DestinationPort)
+                .SetSourceAddress(request.SourceEndPoint.Address)
+                .SetSourcePort(request.SourceEndPoint.Port)
+                .SetTransport(TsubasaSharp.V1.Policy.TransportProtocol.Tcp)
+                .Build();
+            decision = PolicyEvaluator.Evaluate(_policySnapshot, facts, _options.PolicyContext);
+        }
+        catch (Exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Policy evaluation failed closed.");
+        }
+        if (decision is null || decision.IsFailClosed || !decision.UsesPolicyExit || decision.Exit is null)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy does not select a permitted TS1 exit for this flow.");
+
+        ExitSelection exitSelection = decision.Exit;
+        string? selectedNodeId = exitSelection.SelectedNodeId;
+        string? poolId = exitSelection.PoolId;
+        if (string.IsNullOrEmpty(selectedNodeId) || string.IsNullOrEmpty(poolId))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy exit selection is incomplete.");
+        if (!_pools.TryGetValue(poolId, out ClientHostPool? pool))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selected a pool that is not mapped by the client host.");
+        if (!Enum.IsDefined(exitSelection.Selector) || (int)exitSelection.Selector - 1 != (int)pool.Selector)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selector does not match the mapped pool selector.");
+        if (!pool.Members.Contains(selectedNodeId, StringComparer.Ordinal))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selected a node outside the mapped pool.");
+        if (pool.Selector == Config.ExitSelectorKind.Manual && !string.Equals(pool.ManualNodeId, selectedNodeId, StringComparison.Ordinal))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selection does not match the configured manual node.");
+        if (!_runtimes.TryGetValue(selectedNodeId, out Ts1SessionRuntime? runtime))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected node has no injected carrier runtime.");
+        Ts1Session? session = runtime.CurrentSession;
+        if (runtime.Status.State != Ts1RuntimeState.Connected || session is null || session.IsClosed)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 exit is not connected.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.FlowEstablishTimeout);
+        Ts1Flow? flow = null;
+        try
+        {
+            flow = await session.OpenReliableBytesAsync(cancellationToken: timeout.Token).ConfigureAwait(false);
+            await flow.WaitUntilEstablishedAsync(timeout.Token).ConfigureAwait(false);
+            if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
+            return new ClientHostTcpFlow(flow, _options.RelayPollInterval);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The TS1 flow could not be established in time.");
+        }
+        catch (EntryFlowDispatchException)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 flow could not be established.");
+        }
+    }
+
+    private static void ValidatePlan(ClientHostPlan plan)
+    {
+        if (plan.Nodes.Count == 0 || plan.Pools.Count == 0)
+            throw new ArgumentException("A plan requires at least one node and one pool.", nameof(plan));
+        if (plan.LocalProxyEndPoint is null
+            || plan.LocalProxyEndPoint.Address is null
+            || !IPAddress.IsLoopback(plan.LocalProxyEndPoint.Address)
+            || plan.LocalProxyEndPoint.Port is < 1 or > 65535)
+        {
+            throw new ArgumentException("The client host only accepts a loopback local proxy endpoint with a fixed port.", nameof(plan));
+        }
+        var nodeIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ClientHostNode node in plan.Nodes)
+        {
+            if (node is null || !nodeIds.Add(node.Id))
+                throw new ArgumentException("Plan nodes must be non-null and have unique IDs.", nameof(plan));
+            if (node.Credential is null)
+                throw new ArgumentException("Every plan node requires a credential reference.", nameof(plan));
+        }
+        var poolIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ClientHostPool pool in plan.Pools)
+        {
+            if (pool is null || !poolIds.Add(pool.Id))
+                throw new ArgumentException("Plan pools must be non-null and have unique IDs.", nameof(plan));
+        }
+        if (!poolIds.Contains(plan.DefaultPoolId))
+            throw new ArgumentException("The plan default pool must exist in the plan.", nameof(plan));
+    }
+
+    private EntryServerOptions BuildEntryOptions() => new()
+    {
+        ListenEndPoint = _localProxyEndPoint,
+        AllowLan = false,
+        AllowUdpAssociate = false,
+        MaxConnections = _options.MaxConnections,
+        MaxConnectionsPerSource = _options.MaxConnectionsPerSource,
+        HandshakeTimeout = _options.HandshakeTimeout,
+        RelayBufferSize = _options.RelayBufferSize,
+    };
+
+    private async Task CleanupRuntimesAsync()
+    {
+        foreach (Ts1SessionRuntime runtime in _orderedRuntimes)
+        {
+            try
+            {
+                await runtime.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+            try
+            {
+                await runtime.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void DisposeSecretsOnce()
+    {
+        if (Interlocked.Exchange(ref _secretsDisposed, 1) != 0)
+            return;
+        _secrets.Dispose();
+    }
+
+    private static async ValueTask SafeDisposeEntryAsync(EntryServer entry)
+    {
+        try
+        {
+            await entry.StopAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+        try
+        {
+            await entry.DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private static async ValueTask QuietResetAsync(Ts1Flow? flow)
+    {
+        if (flow is null || flow.IsClosed)
+            return;
+        try
+        {
+            await flow.ResetAsync(Ts1ErrorCode.Cancelled, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            throw new ObjectDisposedException(nameof(ClientHost));
+    }
+}
+
+internal sealed class ClientHostFlowDispatcher : IEntryFlowDispatcher
+{
+    private readonly ClientHost _owner;
+
+    public ClientHostFlowDispatcher(ClientHost owner)
+    {
+        _owner = owner;
+    }
+
+    public ValueTask<IEntryTcpFlow> DispatchTcpAsync(EntryFlowRequest request, CancellationToken cancellationToken) =>
+        _owner.DispatchTcpAsync(request, cancellationToken);
+
+    public ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken) =>
+        ValueTask.FromException<IEntryUdpFlow>(new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "UDP relay is not supported by this client host slice."));
+}

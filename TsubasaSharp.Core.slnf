@@ -60,7 +60,9 @@
       "src/TsubasaSharp.V1.Gateway/TsubasaSharp.V1.Gateway.csproj",
       "tests/TsubasaSharp.V1.Gateway.Tests/TsubasaSharp.V1.Gateway.Tests.csproj",
       "src/TsubasaSharp.V1.Config/TsubasaSharp.V1.Config.csproj",
-      "tests/TsubasaSharp.V1.Config.Tests/TsubasaSharp.V1.Config.Tests.csproj"
+      "tests/TsubasaSharp.V1.Config.Tests/TsubasaSharp.V1.Config.Tests.csproj",
+      "src/TsubasaSharp.V1.ClientHost/TsubasaSharp.V1.ClientHost.csproj",
+      "tests/TsubasaSharp.V1.ClientHost.Tests/TsubasaSharp.V1.ClientHost.Tests.csproj"
     ]
   }
 }
