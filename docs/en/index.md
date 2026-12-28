@@ -32,7 +32,7 @@ This is the map of the handbook. Start with the question you need answered.
 | **ServerHost** | HTTPS Cover site, bearer-token lifecycle, optional HTTP/2 TS1 lane and a host-owned ACME certificate lifecycle. |
 | **Policy and rule sets** | Ordered first-match routing, rule-set matching, validation and opt-in feed updates wired through supported CLI flags. |
 | **DNS** | Toolkit and host library: DoH, DoT, UDP/TCP upstreams, caches, Fake-IP and loopback listeners. CLI use is limited to in-process custom DNS. |
-| **Desktop shell** | Light Fluent Avalonia shell with a few local-only slices and no runtime connection. |
+| **Desktop shell** | Fluent 2 Light/Dark Avalonia shell with a session-scoped theme choice, seven pages and a shared in-process runtime for strict config loading, TLS 1.3 HTTP/2 client sessions through one loopback SOCKS5/HTTP entry, node snapshots, policy status and the diagnostics catalog. No H3/QUIC, TUN, system-proxy control, metrics or packaged build. |
 | **Platform integration** | TUN planning and route backends, Windows Wintun device and bounded IPv4 route transaction backend, and transactional system-proxy adapters. Not wired end to end. |
 | **HTTP/3 and QUIC** | Explicitly disabled: a .NET-native or direct-library implementation with proven standard interoperability is not available. No substitute protocol is used. |
 
@@ -43,11 +43,11 @@ These terms are used consistently across the handbook and the root READMEs.
 | Term | Meaning |
 | :--- | :--- |
 | **Implemented library slice** | Code exists and is covered by unit or loopback tests in isolation. It may not be composed into a host. |
-| **Wired** | Composed into a runnable development host — the `tsubasa` CLI or `ServerHost` — along a documented path. It is still development-grade. |
+| **Wired** | Composed into a runnable development host — the `tsubasa` CLI, `ServerHost`, or the desktop shell through its runtime — along a documented path. It is still development-grade. |
 | **Explicit opt-in** | Off by default; enabled only by a named configuration field or CLI flag, and usually with its own validation and failure path. |
 | **Not wired** | A standalone library or building block that no host currently composes. |
 | **Explicitly disabled or unsupported** | Deliberately not provided. An attempt to use an unavailable option is rejected; there is no fallback protocol or silent downgrade. |
-| **Verified** | Backed by specific evidence such as automated checks or a recorded walkthrough. The scope of that evidence is stated wherever the claim appears. |
+| **Verified** | Backed by specific evidence such as automated checks, loopback tests or headless renders. The scope of that evidence is stated wherever the claim appears. |
 
 For a capability-by-capability view, including non-goals, see [Project status](status.md). For the rules that keep the boundary honest, see [Security model](security.md).
 

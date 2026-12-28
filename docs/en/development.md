@@ -7,7 +7,7 @@
 
 ## Overview
 
-The repository is a .NET solution of libraries, two development hosts (the `tsubasa` CLI and `ServerHost`), a local-only Avalonia desktop shell and their test projects. All product code is C# on .NET. There is no auxiliary-language helper process and no Go toolchain requirement.
+The repository is a .NET solution of libraries, two command-line development hosts (the `tsubasa` CLI and `ServerHost`), an Avalonia desktop client shell with the `Desktop.Runtime` controller behind it, and their test projects. All product code is C# on .NET. There is no auxiliary-language helper process and no Go toolchain requirement.
 
 Development is organised around bounded slices. A change should make a small contract precise, test it, and state what the test does and does not exercise. The same principle applies to documentation: claims should be as limited as the evidence behind them.
 
@@ -42,7 +42,7 @@ dotnet run --project src/TsubasaSharp.ServerHost -- check-config --config server
 dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 ```
 
-Launch the desktop shell from a desktop-capable environment with `dotnet run --project src/TsubasaSharp.Desktop`. It is a local preview: its working slices validate configuration, show TS1 node snapshots, preview imports and browse the diagnostics catalog. It has no runtime connection.
+Launch the desktop shell from a desktop-capable environment with `dotnet run --project src/TsubasaSharp.Desktop`. The Avalonia UI shares a real in-process `Desktop.Runtime` controller: it can load a strictly validated configuration, show configuration diagnostics and node/policy snapshots, and attempt to connect over TLS 1.3 HTTP/2 through one loopback SOCKS5/HTTP entry. It exposes connect, cancel, disconnect, retry, refresh and redacted local state such as uptime while connected. The runtime scope excludes HTTP/3 and QUIC, TUN, system-proxy mutation, Fake-IP, LAN sharing, traffic or latency measurements, diagnostics execution in the UI and persisted settings. A real outbound connection has not succeeded on the local Windows 10 host because Schannel lacks TLS 1.3; failed startup and lifecycle transitions are tested without claiming live connectivity.
 
 ## Repository layout
 
@@ -62,7 +62,7 @@ Project names group by layer: `TS1`, `Session`, `HttpLane` and `HttpLane.Hosting
 - **Protocol and library tests.** In-memory fakes and loopback sockets exercise TS1 sessions and flows, the session runtime, HTTP/2 lane framing, policy evaluation, rule-set compilation and updates, configuration, DNS, exit services, auth, ACME, relay and platform planners.
 - **Host composition tests.** The CLI and ServerHost are exercised through strict configuration validation, loopback SOCKS5 and HTTP CONNECT, numeric TCP/UDP exits, explicit custom DNS, rule-set store and feed scheduling, and token lifecycle. They do not reach a real remote node.
 - **Platform boundaries.** Windows TUN route handling runs against a fake PowerShell runner; a read-only snapshot probe parses real command output. System-proxy adapters run against injected backends. Live Windows route mutation, Linux kernel round-trips and elevated adapter tests are opt-in and not part of the default suite.
-- **Desktop.** Automated checks cover the light Fluent palette, luminance and contrast, accessibility metadata and headless renders. A recorded native accessibility walkthrough on a Windows 10 host opened all seven Chinese pages and the English dashboard. It is bounded evidence, not a full keyboard or screen-reader audit.
+- **Desktop.** Automated checks cover the Fluent 2 Light/Dark palettes, contrast, accessibility metadata and 46 headless Skia renders of the real Avalonia window. Those renders cover the seven pages in both languages, a narrow layout, and loaded-runtime and invalid-config states. A recorded native Windows 10 walkthrough on the default-size window then exposed the seven navigation entries, Light/Dark/System theme radios and the language control through the real accessibility tree; pointer and Invoke interactions changed the light/dark visuals and switched the Dashboard to English. Only the default-size window was captured and exercised, and this is not a full keyboard, screen-reader or DPI audit. The System/Light/Dark choice is session-scoped and not persisted. Runtime tests cover strict validation, failed-startup cleanup against a refused loopback endpoint and fake-service success/error/cancel transitions; no successful real TLS 1.3 connection is claimed on Windows 10.
 - **Documentation.** The link checker verifies every local Markdown link and the English/Chinese page pairing. These checks do not prove that a claim is true; that remains a review responsibility.
 
 ## Documentation and repository checks

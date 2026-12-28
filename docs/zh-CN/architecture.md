@@ -18,7 +18,7 @@ Tsubasa-Sharp 把四个问题分开：本地应用如何请求一条流？策略
 | **出口** | 授权并连接数值目标；提供 UDP 数据报 | Exit、Exit.Hosting | 库；在 `ServerHost` 通道中可选 |
 | **服务器基础设施** | HTTPS、Cover 内容、令牌与证书生命周期 | Cover、Auth、Acme、ServerHost | 边界明确的开发可执行程序 |
 | **平台** | TUN 规划、操作系统路由设备与事务式系统代理设置 | Tun、SplitTun、SystemProxy.Host | 多为独立组件；尚未端到端接通 |
-| **桌面** | 本地配置与诊断界面 | Desktop、Desktop.Core | 仅本地预览；不连接运行时 |
+| **桌面** | 本地配置与客户端会话界面 | Desktop、Desktop.Core、Desktop.Runtime | 由有界真实客户端运行时支撑的本地优先 Avalonia 壳；预览，不是打包产品 |
 
 ## 工作方式
 
@@ -74,6 +74,8 @@ flowchart LR
 
 - **服务器上的 HTTP/2 通道。** `ServerHost` 默认提供 Cover HTTPS。只有服务器文档包含 `httpLane` 时才存在 TS1 通道：需要已有的令牌存储目录，以及默认拒绝的白名单（规范数值 CIDR 与 TCP 端口），还可设置路径（默认 `/api/stream`）。添加 `httpLane.udpExit.allow` 才会独立地让已准入会话使用 UDP 出口；TCP 与 UDP 不会互相隐含。
 - **库组合。** `ServerHostOptions.HttpLane` 允许调用方提供处理器与令牌存储，而不是配置通道；两种形式不能混用。`ClientHost.Http2` 组合辅助器为每个出口把一个 HTTP/2 载体工厂绑定到一个凭据绑定的准入校验，自身不做网络 I/O。
+- **桌面运行时。** `TsubasaSharp.Desktop.Runtime` 位于 Avalonia 壳背后，组合严格配置加载、策略与密钥校验、进程内 DNS，以及真实的 HTTP/2 TLS 1.3 ClientHost。它提供显式的加载、校验、连接、断开、取消、刷新与释放操作，并只暴露脱敏快照。范围限于一个回环 SOCKS5/HTTP 入口；不会启用 HTTP/3 或 QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、诊断执行或持久化设置。由于 Schannel 不支持 TLS 1.3，本机 Windows 10 尚未验证真实对外连接成功。
+
 - **Bearer 凭据。** `Auth` 库签发不透明 256 位令牌，只存 SHA-256 摘要，并支持过期、轮换以及按令牌/按设备撤销。服务器通道通过轮询重新校验。`ServerHost` CLI 提供基于令牌存储的签发、列出、撤销和轮换命令。
 - **传输安全。** HTTP/2 通道要求 HTTPS 与协商出的 TLS 1.3。会话安全证据是 TLS 1.3、认证以及不使用 0-RTT。使用 Schannel 的 Windows 10 无法协商 TLS 1.3，因此不能作为兼容的通道端点。不存在隐式的 TLS 1.2 回退。
 - **证书。** `ServerHost` 自持证书生命周期：手动 PEM/PFX 材料、需显式确认风险的开发自签名选项，或 ACME。ACME 路径包含账户密钥、订单、HTTP-01、手动 DNS-01、TLS-ALPN-01 与 Cloudflare DNS-01 适配器。它只在本地测试机构与模拟环境中验证，未使用公共 CA。ACME 密钥以明文存储并依赖主机文件权限，也没有 ACME CLI。
@@ -90,7 +92,7 @@ flowchart LR
 
 ## 今天尚未接通的部分
 
-以下内容仍只是库或未验证的构件，尚未组合进 `ServerHost`、CLI 或完整主机：TUN 抓取与路由激活、split-TUN 规划、中继、Gateway 与 KernelGateway、`Policy.Entry` 门、非回环 DNS 监听器、系统级 DNS 或路由变更、诊断主机探针，以及桌面运行时操作。`Desktop` 是仅本地运行的壳。
+以下内容仍只是库或未验证的构件，尚未组合进 `ServerHost`、CLI 或完整主机：TUN 抓取与路由激活、split-TUN 规划、中继、Gateway 与 KernelGateway、`Policy.Entry` 门、非回环 DNS 监听器、系统级 DNS 或路由变更，以及诊断主机探针。桌面壳的运行时接入仅限其显式客户端会话路径；TUN、系统代理变更、中继与诊断执行不属于该路径。
 
 ## 相关文档
 

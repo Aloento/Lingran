@@ -25,7 +25,7 @@ The project is written from scratch for the v1 line: configuration, protocol dec
 | **Release** | No v1.0.0 tag, package, installer or hosted service |
 | **Protocol core** | TS1 session and flow runtime with reliable byte, reliable IP-packet and unreliable message flows |
 | **Carrier** | HTTP/2 over TLS 1.3 only — the CLI default; the server exposes it only through explicit configuration |
-| **Hosts** | `tsubasa` client CLI, `ServerHost` development server, local-only Avalonia desktop shell |
+| **Hosts** | `tsubasa` client CLI, `ServerHost` development server, Avalonia desktop shell backed by its in-process runtime |
 | **License** | AGPL-3.0-only |
 
 ## Capabilities
@@ -39,7 +39,7 @@ The project is written from scratch for the v1 line: configuration, protocol dec
 | **Exit services** | Numeric TCP request/status protocol and UDP datagram exit over TS1 flows, with caller-supplied authorization and connectors. | Library; optional in `ServerHost` lanes |
 | **Server host** | HTTPS Cover site, bearer-token lifecycle, optional HTTP/2 lane and host-owned ACME certificate lifecycle. | Bounded development executable |
 | **Rule sets** | Embedded canonical rule sets, a validated local store, opt-in authorized feed updates and offline bootstrap. | Wired through explicit CLI flags |
-| **Desktop shell** | Light Fluent Avalonia shell for config validation, node snapshots, import preview and the diagnostics catalog. | Local-only developer preview; no runtime connection |
+| **Desktop shell** | Fluent 2 Light/Dark Avalonia shell sharing an in-process runtime: validated config loading, session lifecycle, node snapshots, policy status and the diagnostics catalog. | Local-first developer preview; TLS 1.3 HTTP/2 client sessions through one loopback SOCKS5/HTTP entry; not packaged |
 | **Platform integration** | Linux TUN route backend; Windows Wintun device and bounded IPv4 route transaction backend; system-proxy plans and host adapters. | Mostly standalone libraries, not wired end to end |
 | **DNS toolkit** | DoH, DoT and UDP/TCP upstreams, per-pool caches, Fake-IP and loopback listeners. | Library; the CLI uses only its in-process custom-DNS path |
 | **Diagnostics** | 25-check catalog, evidence classification, redacted reports and opt-in host probe adapters. | Standalone; no probe is wired into the CLI |
@@ -102,13 +102,15 @@ There is no carrier-selection option in the CLI. On the server, `serve --config 
 - [x] Bounded CLI: loopback SOCKS5 / HTTP CONNECT, numeric TCP and UDP exit, and an explicit custom-DNS scope for domain targets
 - [x] Ordered policy rules and authorized rule-set feed wired through opt-in flags
 - [x] Runtime exit health derived from connected TS1 state drives failover for new flows
-- [x] Light Fluent Avalonia desktop shell with a native accessibility walkthrough of its local slices
+- [x] Fluent 2 Light/Dark Avalonia desktop shell with a session-scoped theme choice and a real in-process runtime for bounded TLS 1.3 HTTP/2 client sessions
 - [x] Windows TUN bounded IPv4 route transaction backend, exercised with a fake PowerShell runner, plus a read-only snapshot probe
 - [ ] Installable release, complete host, installer or service
 - [ ] TUN, relay, gateway or diagnostics host wired end to end
 - [ ] Live Windows route mutations, production qualification, independent security audit, or a performance, fairness or anti-detection gate
 
 Optimizations for batching, buffering and session pumping are present, but no throughput, fairness or anti-detection threshold is claimed or gated. HTTP/3 and QUIC carrier support is not available and is explicitly disabled pending a .NET-native or direct-library implementation with proven standard interoperability. The [status page](docs/en/status.md) is the authoritative, reader-facing summary.
+
+Desktop evidence includes automated palette and contrast checks, headless Skia renders of the real Avalonia window, and a recorded native Windows 10 walkthrough at the default-size window. Real pointer and Invoke interactions changed the light/dark visuals and switched the Dashboard from Chinese to English; the native accessibility tree exposed the seven navigation entries, Light/Dark/System theme radios and the language control. This is not a full keyboard, screen-reader or DPI audit, and native coverage was limited to the default-size window. A real outbound connection has not been verified on the local Windows 10 host.
 
 ## Security and boundaries
 

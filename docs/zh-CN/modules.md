@@ -86,8 +86,9 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | :--- | :--- | :--- |
 | [TsubasaSharp.Diagnostics](../../src/TsubasaSharp.Diagnostics/README.md) | 25 项检查目录、证据分类、双语消息、报告生成、泄漏防护评估（不是强制）、修复预览，以及内存中的报告存储。 | 不附带探针，不做网络 I/O，也没有修复执行器。脱敏是尽力而为；导出需要确认。 |
 | [TsubasaSharp.Diagnostics.Host](../../src/TsubasaSharp.Diagnostics.Host/README.md) | 白名单式主机探针适配器：默认只有规则快照，最多一个 TLS 探针、一个本地代理探针，以及五个可选的配置派生检查。 | 25 项检查中最多八项能有探针；它从不读取密钥，也不能证明执行、连通性或信任；未接入 CLI。 |
-| [TsubasaSharp.Desktop](../../src/TsubasaSharp.Desktop/README.md) | Avalonia 桌面壳：七个视图，四个可用的本地切片——带诊断的配置校验、只读 TS1 节点快照、导入预览，以及诊断目录。 | 采用轻量 Fluent 配色，并在 Windows 10 上记录了原生无障碍走查。不连接运行时，也没有打包构建；不是完整的键盘或读屏审计。 |
+| [TsubasaSharp.Desktop](../../src/TsubasaSharp.Desktop/README.md) | Fluent 2 浅色/深色 Avalonia 壳：七个页面、会话级的跟随系统/浅色/深色偏好，以及共享的进程内运行时，用于配置校验、实时客户端会话、节点快照、策略状态与诊断目录。 | 自动化调色板/对比度检查、无头渲染与默认窗口的 Windows 10 原生走查；不是完整的键盘、读屏或 DPI 审计。不含 HTTP/3/QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、流量指标、诊断执行或持久化设置；没有打包构建。Windows 10 上真实对外连接成功尚未验证。 |
 | [TsubasaSharp.Desktop.Core](../../src/TsubasaSharp.Desktop.Core/) | 桌面壳背后的本地工作区、配置、快照与导入预览模型。 | 与 UI 无关，也不联网。 |
+| [TsubasaSharp.Desktop.Runtime](../../src/TsubasaSharp.Desktop.Runtime/README.md) | 桌面壳背后的进程内控制器：严格配置加载与校验、策略与密钥准入、进程内 DNS、真实 HTTP/2 TLS 1.3 ClientHost 组合、生命周期控制、脱敏快照与节点/出口健康。 | 仅一个回环 SOCKS5/HTTP 入口。不进行 HTTP/3/QUIC、系统代理、TUN、Fake-IP、LAN 或中继变更，不执行诊断，也不持久化设置。预期失败返回结构化结果；日志有界，快照不含密钥。本机 Windows 10 宿主尚未验证真实 TLS 1.3 对外连接成功。 |
 
 ### 支持性库与工具
 

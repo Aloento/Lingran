@@ -25,7 +25,7 @@ This is deliberately a local proxy runtime only:
 - It does **not** collect telemetry or require an account, cloud service or remote control plane.
 - Validation and configuration loading are real local operations. Starting a connection depends on valid credentials, trust roots, DNS and rule-set inputs; failures are shown in plain language with a safe next step.
 
-Credentials remain in the local inputs referenced by the configuration. The UI and validation summary do not print their secret values. See the [desktop runtime README](../TsubasaSharp.Desktop.Runtime/README.md) for the precise host contract and current limitations.
+Credentials remain in the local inputs referenced by the configuration. The UI and validation summary do not print their secret values. See the [desktop runtime README](../TsubasaSharp.Desktop.Runtime/README.md) for the precise host contract and current limitations. A successful live outbound connection has not been verified on the local Windows 10 host, because Schannel does not negotiate TLS 1.3.
 
 ## Appearance and accessibility
 
@@ -44,6 +44,8 @@ dotnet run --project src/TsubasaSharp.Desktop -c Release
 dotnet test tests/TsubasaSharp.Desktop.Tests -c Release
 ```
 
-The tested revision has 78 passing Desktop.Tests (0 failed, 0 skipped). Headless Skia rendering covered all seven pages in Chinese and English, light and dark, at 1360×880, plus narrow 980×700 renders, a real loaded runtime state, and an invalid configuration state (46 PNG inspections, 0 reported overflow failures).
+The tested revision has 80 passing Desktop.Tests in Release (0 failed, 0 skipped), including the two-way accessibility theme-binding checks. Headless Skia rendering covered all seven pages in Chinese and English, light and dark, at 1360×880, plus narrow 980×700 renders, a real loaded runtime state, and an invalid configuration state (46 PNG inspections, 0 reported overflow failures).
+
+A recorded native Windows 10 walkthrough on the default-size window (1376×919 outer, 1362×912 client) exposed the seven navigation entries, Light/Dark/System theme radios and the language control through the real accessibility tree. Real pointer and Invoke actions changed the light/dark visuals and switched the Dashboard to English. Only the default-size window was exercised; this is not a full keyboard, screen-reader or DPI audit.
 
 The app is a desktop development build; no installer, service or auto-update channel is included. Platform packaging and mobile surfaces are outside this revision.

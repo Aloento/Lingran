@@ -18,7 +18,7 @@ Tsubasa-Sharp separates four questions. How does a local application ask for a f
 | **Exit** | Authorize and connect a numeric destination; serve UDP datagrams | Exit, Exit.Hosting | Library; optional in `ServerHost` lanes |
 | **Server framing** | HTTPS, Cover content, tokens and certificate lifecycle | Cover, Auth, Acme, ServerHost | Bounded development executable |
 | **Platform** | TUN planning, OS route devices and transactional system-proxy settings | Tun, SplitTun, SystemProxy.Host | Largely standalone; not wired end to end |
-| **Desktop** | Local configuration and diagnostic surfaces | Desktop, Desktop.Core | Local-only preview; no runtime connection |
+| **Desktop** | Local configuration and client-session surfaces | Desktop, Desktop.Core, Desktop.Runtime | Local-first Avalonia shell wired to a bounded real client runtime; preview, not a packaged product |
 
 ## How it works
 
@@ -74,6 +74,8 @@ The runtime never reports `Degraded`. Auto, Smart and Failover selectors move ne
 
 - **HTTP/2 lane on the server.** `ServerHost` serves Cover HTTPS by default. A TS1 lane exists only when the server document contains `httpLane`: an existing token-store directory, a default-deny allow list of canonical numeric CIDRs and TCP ports, and optionally a path (default `/api/stream`). Adding `httpLane.udpExit.allow` independently opts the admitted session into UDP exit; TCP and UDP do not imply one another.
 - **Library composition.** `ServerHostOptions.HttpLane` lets a caller supply a handler and token store instead of a configured lane; the two forms cannot be combined. The `ClientHost.Http2` composition helper binds one HTTP/2 carrier factory to one credential-bound gate per exit and performs no network I/O itself.
+- **Desktop runtime.** `TsubasaSharp.Desktop.Runtime` sits behind the Avalonia shell and composes strict configuration loading, policy and secret validation, in-process DNS, and the real HTTP/2 TLS 1.3 ClientHost. It exposes explicit load, validate, connect, disconnect, cancel, refresh and dispose operations with redacted snapshots. Its scope is one loopback SOCKS5/HTTP entry; it does not enable HTTP/3 or QUIC, TUN, system-proxy changes, Fake-IP, LAN sharing, diagnostics execution or persisted settings. Because Schannel lacks TLS 1.3, a successful real outbound connection has not been verified on the local Windows 10 host.
+
 - **Bearer credentials.** The `Auth` library issues opaque 256-bit tokens, stores only SHA-256 digests and supports expiry, rotation and per-token/per-device revocation. Server lanes revalidate them by polling. The `ServerHost` CLI exposes token issue, list, revoke and rotate commands over a token store.
 - **Transport security.** The HTTP/2 lane requires HTTPS and negotiated TLS 1.3. The session security evidence is TLS 1.3, authentication and no 0-RTT. Windows 10 with Schannel does not negotiate TLS 1.3, so it cannot be a compatible lane endpoint. There is no implicit TLS 1.2 fallback.
 - **Certificates.** `ServerHost` owns the certificate lifecycle: manual PEM/PFX material, a development self-signed option with explicit risk acknowledgement, or ACME. The ACME path has account keys, orders, HTTP-01, manual DNS-01, TLS-ALPN-01 and a Cloudflare DNS-01 adapter. It is exercised with local test authorities and mocks, not a public CA. ACME keys are stored unencrypted with host file permissions and there is no ACME CLI.
@@ -90,7 +92,7 @@ The runtime never reports `Degraded`. Auto, Smart and Failover selectors move ne
 
 ## Not connected today
 
-The following exist only as libraries or untested building blocks and are not composed into `ServerHost`, the CLI or a complete host: TUN capture and route activation, split-TUN planning, relay, Gateway and KernelGateway, the `Policy.Entry` gate, non-loopback DNS stub listeners, system-wide DNS or route changes, diagnostics host probes, and desktop runtime actions. `Desktop` is a local-only shell.
+The following exist only as libraries or untested building blocks and are not composed into `ServerHost`, the CLI or a complete host: TUN capture and route activation, split-TUN planning, relay, Gateway and KernelGateway, the `Policy.Entry` gate, non-loopback DNS stub listeners, system-wide DNS or route changes, and diagnostics host probes. The desktop shell is wired to its runtime only for the explicit client-session path described here; TUN, system-proxy mutation, relay and diagnostics execution are not part of it.
 
 ## Related documentation
 

@@ -108,5 +108,4 @@ TUN, LAN-share, Fake-IP or relay settings; `Snapshot.Features` is the explicit s
 and secret canaries, lifecycle races/cancellation/dispose, snapshot and exit mapping contracts, query availability,
 and startup failure cleanup/retry against a real composed host with a refused localhost endpoint. No successful
 real TLS 1.3 connection E2E has been run on this Windows host; a GUI must still surface a real connect failure
-rather than claim connectivity. Build/test commands and the latest counts are in the run's shared `decisions/ui-runtime.md` integration report
-(outside this branch).
+rather than claim connectivity. This is bounded evidence, not a claim of live outbound connectivity on this host.
