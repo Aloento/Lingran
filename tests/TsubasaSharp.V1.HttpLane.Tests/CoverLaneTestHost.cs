@@ -23,7 +23,7 @@ internal sealed class CoverLaneTestHost : IAsyncDisposable
 
     public HttpLaneServer Lane { get; }
     public CoverServer Cover { get; }
-    public InMemoryBearerTokenStore Store { get; }
+    public IBearerTokenStore Store { get; }
     public BearerTokenService Tokens { get; }
     public string Token { get; }
     public Guid TokenId => _issued.TokenId;
@@ -33,12 +33,16 @@ internal sealed class CoverLaneTestHost : IAsyncDisposable
     public Uri Endpoint { get; }
     public SslProtocols TestTlsProtocols { get; }
 
-    public CoverLaneTestHost(HttpLaneServer lane, SslProtocols testTlsProtocols)
+    public CoverLaneTestHost(
+        HttpLaneServer lane,
+        SslProtocols testTlsProtocols,
+        IBearerTokenStore? tokenStore = null,
+        TimeProvider? timeProvider = null)
     {
         Lane = lane;
         TestTlsProtocols = testTlsProtocols;
-        Store = new InMemoryBearerTokenStore();
-        Tokens = new BearerTokenService(Store);
+        Store = tokenStore ?? new InMemoryBearerTokenStore();
+        Tokens = new BearerTokenService(Store, timeProvider);
         _issued = Tokens.IssueAsync("cover public-port integration test").AsTask().GetAwaiter().GetResult();
         Token = _issued.RevealSecret();
         Cover = new CoverServer(new CoverServerOptions
@@ -59,6 +63,7 @@ internal sealed class CoverLaneTestHost : IAsyncDisposable
             ConfigureServices = services =>
             {
                 services.AddSingleton<IBearerTokenStore>(Store);
+                if (timeProvider is not null) services.AddSingleton<TimeProvider>(timeProvider);
                 services.AddOpaqueBearerToken();
                 // The lane challenges explicitly; Cover's minimal host has no routing services,
                 // so AddAuthorization() cannot be activated there.

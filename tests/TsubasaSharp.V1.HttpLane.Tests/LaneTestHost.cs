@@ -19,6 +19,8 @@ internal sealed class LaneTestHost : IAsyncDisposable
     private readonly IssuedBearerToken _issued;
 
     public HttpLaneServer Server { get; }
+    public IBearerTokenStore Store { get; }
+    public BearerTokenService Tokens { get; }
     public string Token { get; }
     public Guid TokenId { get; }
     public Guid DeviceId { get; }
@@ -29,7 +31,10 @@ internal sealed class LaneTestHost : IAsyncDisposable
         HttpLaneServer server,
         Func<HttpContext, Task>? fallback = null,
         Action<IServiceCollection>? configureServices = null,
-        Action<KestrelServerOptions>? configureKestrel = null)
+        Action<KestrelServerOptions>? configureKestrel = null,
+        TimeProvider? timeProvider = null,
+        IBearerTokenStore? tokenStore = null,
+        BearerTokenServiceOptions? tokenServiceOptions = null)
     {
         Server = server;
         var builder = WebApplication.CreateSlimBuilder();
@@ -40,6 +45,9 @@ internal sealed class LaneTestHost : IAsyncDisposable
             options.AddServerHeader = false;
             configureKestrel?.Invoke(options);
         });
+        Store = tokenStore ?? new InMemoryBearerTokenStore();
+        builder.Services.AddSingleton<IBearerTokenStore>(Store);
+        if (timeProvider is not null) builder.Services.AddSingleton<TimeProvider>(timeProvider);
         builder.Services.AddOpaqueBearerToken();
         builder.Services.AddAuthorization();
         configureServices?.Invoke(builder.Services);
@@ -65,8 +73,8 @@ internal sealed class LaneTestHost : IAsyncDisposable
 
         using (IServiceScope scope = _application.Services.CreateScope())
         {
-            var tokens = scope.ServiceProvider.GetRequiredService<BearerTokenService>();
-            _issued = tokens.IssueAsync("http-lane integration test").AsTask().GetAwaiter().GetResult();
+            Tokens = scope.ServiceProvider.GetRequiredService<BearerTokenService>();
+            _issued = Tokens.IssueAsync("http-lane integration test").AsTask().GetAwaiter().GetResult();
             Token = _issued.RevealSecret();
             TokenId = _issued.TokenId;
             DeviceId = _issued.DeviceId;
