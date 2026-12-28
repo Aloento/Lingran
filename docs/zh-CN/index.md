@@ -14,7 +14,7 @@
 
 ## 项目现状
 
-当前开发线以 TS1 协议核心和一组独立的 v1 库与局部原型为中心：Cover、Auth、ACME、Policy、DNS、Nodes、Identity、Entry、H3Bridge、Diagnostics 与 Session，另有数据面（DP）支撑库。它们尚未组合为单一可运行宿主。没有安装器、桌面或移动客户端、CLI 产品、服务、管理界面、发布包或受支持的部署方式。
+当前开发线以 TS1 协议核心、带版本的 V1.Config 契约及一组独立的 v1 库与局部原型为中心：Cover、Auth、ACME、Policy、DNS、Nodes、Identity、Entry、H3Bridge、Diagnostics 与 Session，另有局部网关库（V1.Gateway 与 KernelGateway）和数据面支撑库。它们尚未组合为单一可运行宿主。没有安装器、桌面或移动客户端、CLI 产品、服务、管理界面、发布包或受支持的部署方式。
 
 尚无生产级 QUIC 或 TCP 吞吐结果，没有已证明的抗检测能力，没有经过验证的六平台支持，也没有完成的产品可用性验收。计划中的能力均标注为计划；草案行为与未经验证的功能不会被写成已有功能。
 

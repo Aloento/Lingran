@@ -121,8 +121,8 @@ await client.WaitForClosedAsync(cancellationToken);
 `Content-Type: application/octet-stream`, and no `Content-Length`. The custom `HttpContent` flushes only
 request headers, then waits on a bounded channel. `ConnectAsync` returns only after an HTTP/2 2xx
 `application/octet-stream` response is validated; only then can application code reach `SendPacketAsync`
-and the first T1 frame. A non-2xx response, wrong version, or wrong media type throws
-`HttpLaneRejectedException` and never creates lane callbacks or sends a T1 frame. Register early-packet and
+and the first `TS1_PACKET` frame. A non-2xx response, wrong version, or wrong media type throws
+`HttpLaneRejectedException` and never creates lane callbacks or sends a frame. Register early-packet and
 close callbacks in `HttpLaneClientOptions`, before connecting, to avoid missing an immediate server packet.
 
 `SendPacketAsync` waits for bounded queue room (it does not wait for the HTTP transport to transmit the
@@ -172,7 +172,7 @@ Server-side active-lane token revocation is **not automatic**. The Auth store ha
 live server lane handles (with `OnLaneStartedAsync` and detach on `Closed`) and call `Abort()` when the bound
 token is revoked or rotated. New connections with revoked tokens already receive 401.
 
-## Verification status and gates
+## Verification status and limits
 
 Implemented and locally executed on Windows 10 with .NET SDK 11.0.101 (net11.0, LangVersion 15):
 
@@ -186,11 +186,11 @@ Implemented and locally executed on Windows 10 with .NET SDK 11.0.101 (net11.0, 
   Cover's ordinary 64 KiB request cap, duplex echo, Cover site fallback, and standard platform certificate
   validation rejecting Cover's untrusted self-signed leaf without lane state.
 
-**Not executed here: a successful TLS 1.3 handshake.** Windows 10 Schannel lacks TLS 1.3. The HTTPS Cover
+**A successful TLS 1.3 handshake was not executed here.** Windows 10 Schannel lacks TLS 1.3. The HTTPS Cover
 composition tests explicitly negotiate TLS 1.2 and disable only the test-only guard; they are functional
-composition evidence, not a TLS 1.3 gate pass. The production defaults enforce TLS 1.3 on both ends, but
+composition evidence and do not verify the TLS 1.3 path. The production defaults enforce TLS 1.3 on both ends, but
 that enforcement must be run on a TLS 1.3-capable host (Linux/OpenSSL or Windows 11) with a trusted chain
-and hostname, optional 0-RTT rejection check, and real session/loss scenarios before claiming the SRS gate.
+and hostname, an optional 0-RTT rejection check, and real session/loss scenarios before TLS 1.3 can be treated as validated.
 
 No real public IPs, production domains, or credentials are used by code or tests; only `example.com`,
 loopback, and synthetic test tokens. No new NuGet packages were introduced.

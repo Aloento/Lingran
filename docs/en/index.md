@@ -14,7 +14,7 @@
 
 ## Where the project stands
 
-The current development line centres on the TS1 protocol core and a set of independent v1 libraries and partial prototypes: Cover, Auth, ACME, Policy, DNS, Nodes, Identity, Entry, H3Bridge, Diagnostics and Session, plus data-plane (DP) supporting libraries. They are not yet composed into a single runnable host. There is no installer, desktop or mobile client, CLI product, service, administration UI, release package or supported deployment.
+The current development line centres on the TS1 protocol core, the versioned V1.Config contract and a set of independent v1 libraries and partial prototypes: Cover, Auth, ACME, Policy, DNS, Nodes, Identity, Entry, H3Bridge, Diagnostics and Session, plus partial gateway libraries (V1.Gateway and KernelGateway) and data-plane supporting libraries. They are not yet composed into a single runnable host. There is no installer, desktop or mobile client, CLI product, service, administration UI, release package or supported deployment.
 
 There is no production QUIC or TCP throughput result, no demonstrated anti-detection capability, no validated six-platform support and no completed usability acceptance for a product. Planned capabilities are labelled as planned; draft behaviour and unverified features are not presented as available.
 

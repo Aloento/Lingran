@@ -2,15 +2,16 @@
 
 Tsubasa-Sharp is released under the GNU Affero General Public License v3.0 only (see [LICENSE](LICENSE)); Copyright (C) 2026 Aloento. This file summarizes third-party components and is a provenance record, not legal advice; the applicable license texts control.
 
-## Status of the v1.0.0 tree
+## Project status and scope
 
-This branch is Phase 0 of a v1.0.0 rewrite. Earlier revisions of this notice described the project as an independent implementation, cited upstream protocol compatibility, and said that no upstream source was vendored. Those statements are withdrawn here pending completion of the source and provenance review. This notice makes no clean-room, non-infringement, feature-parity or performance-parity claim. The old protocol implementations, interoperability fixtures and their dependencies have been removed from the current tree; the legacy Mesh, Layer 3 VPN and Share modules and their tests were also removed completely for rebuild from new specifications. Only dependencies of the currently included projects and retained assets are listed below.
+Tsubasa-Sharp is under active development and has no release yet. This notice covers the third-party dependencies of the projects included in the repository and the additional native assets and package pins listed below. It is a provenance record, not legal advice; the applicable license texts control. This notice makes no compatibility, feature-parity, performance-parity or non-infringement claim.
 
 ## Dependencies of the currently included projects
 
 | Component | Version | Use | License | License text / provenance |
 | --- | --- | --- | --- | --- |
 | QRCoder | 1.10.0 | QR code rendering in the Qr library | MIT | [src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj](src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj) and the NuGet package metadata |
+| Yarp.ReverseProxy | 2.3.0 | HTTP forwarding in the V1.Cover reverse-proxy library | MIT | [src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj](src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj) and the NuGet package metadata |
 | VpnHood.Net.TcpStack, VpnHood.Net.TcpStack.Abstractions, VpnHood.Net.Packets, VpnHood.Net.Toolkit | 9.1.908 | Managed TCP/IP stack packages referenced by the TcpStack project | LGPL-2.1-only | [src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj](src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj) and the package metadata |
 | Microsoft.Extensions.Configuration, Configuration.Binder, DependencyInjection, Logging, Logging.Configuration, Logging.Console, Options.ConfigurationExtensions | 11.0.1 | Transitive configuration, logging and options dependencies of VpnHood.Net.TcpStack | MIT | NuGet package metadata restored with VpnHood.Net.TcpStack 9.1.908 |
 | AWS-LC | v5.19.0, commit `99ba05918ab9a80159d7404f8aefc2c21fb668ed` | AES-256-GCM native backend used by the Crypto library. Prebuilt shared libraries are checked in under `native/<rid>/`; the source tree is not vendored. Managed AES-GCM is the fallback. | New AWS-LC code: Apache-2.0 OR ISC; BoringSSL-derived code: ISC; OpenSSL-derived code: Apache-2.0 | [native/PROVENANCE.md](native/PROVENANCE.md); `LICENSE.aws-lc` and `NOTICE.aws-lc` in each RID directory |
@@ -22,14 +23,14 @@ This branch is Phase 0 of a v1.0.0 rewrite. Earlier revisions of this notice des
 | golang.org/x/sys | v0.50.0 | Transitive Go module required by quic-go in the h3-edge sidecar build | BSD-3-Clause | [src/TsubasaSharp.V1.Edge.H3/licenses/golang.org/x/sys/LICENSE](src/TsubasaSharp.V1.Edge.H3/licenses/golang.org/x/sys/LICENSE) and PATENTS; pinned by go.mod/go.sum |
 | golang.org/x/text | v0.44.0 | Transitive Go module required by quic-go in the h3-edge sidecar build | BSD-3-Clause | [src/TsubasaSharp.V1.Edge.H3/licenses/golang.org/x/text/LICENSE](src/TsubasaSharp.V1.Edge.H3/licenses/golang.org/x/text/LICENSE) and PATENTS; pinned by go.mod/go.sum |
 
-## Retained assets for preserved modules
+## Additional assets and version pins
 
-These assets are kept for capabilities that are being migrated and are not consumed by the projects in the current solution:
+The repository also stores the following native assets and records version pins for the listed packages:
 
 | Component | Version | Status | License | License text / provenance |
 | --- | --- | --- | --- | --- |
-| Wintun | 0.14.1 | Unmodified official prebuilt `wintun.dll` for win-x64 and win-arm64, retained for the preserved Windows TUN backend; not copied or distributed by the current build. | Wintun Prebuilt Binaries License (WireGuard LLC) | `native/win-x64/wintun/` and `native/win-arm64/wintun/` (`LICENSE.txt`, `PROVENANCE.txt`, `SHA256SUMS`); [native/PROVENANCE.md](native/PROVENANCE.md) |
-| Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter | 12.2.2 | Version pins retained in [Directory.Packages.props](Directory.Packages.props) for the preserved desktop UI project; the project is outside the current solution. | MIT | NuGet package metadata |
+| Wintun | 0.14.1 | Unmodified official prebuilt `wintun.dll` for win-x64 and win-arm64. The Windows TUN backend in `TsubasaSharp.Tun` loads these files. No current build target copies the DLL into build output automatically. | Wintun Prebuilt Binaries License (WireGuard LLC) | `native/win-x64/wintun/` and `native/win-arm64/wintun/` (`LICENSE.txt`, `PROVENANCE.txt`, `SHA256SUMS`); [native/PROVENANCE.md](native/PROVENANCE.md) |
+| Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter | 12.2.2 | Version pins only in [Directory.Packages.props](Directory.Packages.props); no current project references these packages. | MIT | NuGet package metadata |
 
 ## Build and test tools
 

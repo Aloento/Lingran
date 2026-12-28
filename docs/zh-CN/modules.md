@@ -4,7 +4,7 @@
 
 > 以下内容全部是开发中的库、原型或工具，不是可安装产品；依赖任何描述前，请先阅读[项目状态](status.md)。
 
-.NET 解决方案 `TsubasaSharp.slnx`（以及项目列表相同的 `TsubasaSharp.Core.slnf`）包含 28 个源代码项目和 25 个测试项目：v1 模块、共享支撑库及其测试。Go 模块 V1.Edge.H3 单独维护。解决方案之外的目录不属于当前构建。
+.NET 解决方案 `TsubasaSharp.slnx`（以及项目列表相同的 `TsubasaSharp.Core.slnf`）包含 31 个源代码项目和 28 个测试项目：v1 模块、共享支撑库及其测试。Go 模块 V1.Edge.H3 单独维护。解决方案之外的目录不属于当前构建。
 
 ## 协议核心与会话运行时
 
@@ -12,13 +12,21 @@
 
 **TsubasaSharp.V1.Session** — 与载体无关的会话运行时：状态、工厂注册、健康检查、认证闸门、候选偏好、重连/退避以及切换上限。只有两种载体类型：QUIC 上的 HTTP/3，以及 TLS 1.3 上的 HTTP/2。服务端会话只接受同时满足 TLS 1.3、已认证且未使用 0-RTT 的安全证据。替换总是新建 TS1 会话，不携带流状态。范围限制：只有接口与编排。树内没有可工作的载体适配器或工厂，也未连接 H3Bridge；自身不做握手。
 
+## 配置与网关基础
+
+**[TsubasaSharp.V1.Config](../../src/TsubasaSharp.V1.Config/README.md)** — 面向未来服务器与客户端宿主的带版本配置契约。严格解析并校验第 1 版文档、确定性序列化、脱敏输出、类型化密钥引用及纯本地数据路径规划。限制：无文件 I/O、密钥解析、证书加载、网络或监听操作、TUN 或系统代理修改；校验不是执行。目前没有宿主使用它。
+
+**TsubasaSharp.V1.Gateway** — 局部的服务器侧网关构件。它接受待处理的入站 TS1 可靠 IP 包流（仅 TCP），校验 IPv4/IPv6 数据包，将其泵送到注入的数据包接收器，并把来自 TUN 的应答包送回所属流。它还提供经过校验的监听器声明，以及仅限 Linux、带归属检查的 nftables 监听器防火墙方案和执行器。限制：适配器为单线程，调用方必须与所属会话串行化；没有完整的路由/NAT 或 TCP 终止、UDP/ICMP 流处理或完整宿主接线；测试使用内存 TS1 测试装置与模拟命令运行器，不使用真实套接字或特权。
+
+**TsubasaSharp.KernelGateway** — Linux 专用的内核转发后端库。能力探测与激活选择；规划私有路由、规则、防火墙状态与 sysctl；运行时可以打开 TUN，并通过日志与清理机制管理其自有的路由、规则和 nftables 产物。限制：没有记录在案的特权端到端验证；单元测试使用桩或注入的命令运行器。未接入 V1.Gateway 或受支持的宿主。
+
 ## 传输、入口与边缘
 
 **[TsubasaSharp.V1.HttpLane](../../src/TsubasaSharp.V1.HttpLane/README.md)** — 服务器中间件与客户端：一条 HTTP/2 通道以长度前缀承载 TS1 包并使用 Bearer 令牌。默认强制 HTTPS 与 TLS 1.3，拒绝错误的方法或协议以及同一连接上的第二条通道，并提供队列背压与半关闭语义。客户端传输安全区分自行校验的 TLS 1.3 处理器、调用方声明的未知安全性以及回环明文测试。限制：无连接池、重传、拥塞控制、自动重连或替换；宿主必须在令牌撤销或轮换时中止活动通道并禁用 0-RTT。已记录的测试使用回环明文或 TLS 1.2 组合，不是成功的 TLS 1.3 握手。
 
 **[TsubasaSharp.V1.H3Bridge](../../src/TsubasaSharp.V1.H3Bridge/README.md)** — 仅供 Go HTTP/3 边缘使用的回环桥接组件：h2c Bearer introspection 服务器（`POST /introspect`）以及带帧的回环 TCP 监听器（`OPEN`/`DATA`/`CLOSE`）。它是传输接缝，不是 TS1 握手或会话；没有 TLS、没有公网监听，其回环 fabric 监听器也没有认证。范围限制：无宿主组合、指标、限速或客户端工厂；不引用 V1.Session，也不执行 TS1 握手。
 
-**[TsubasaSharp.V1.Edge.H3](../../src/TsubasaSharp.V1.Edge.H3/README.md)**（Go） — 独立 Go 模块（Go 1.27.5），暴露一个 UDP 套接字，同时提供面向一个受控回环 HTTP/1.1 源站的小型 HTTP/3 反向代理，以及通往仅回环可达的 fabric IPC 连接的经认证 HTTP/3 数据报通道（`:protocol ts1`）。HTTP/3 设置声明数据报与扩展 CONNECT；服务端 0-RTT 与会话票据关闭。Bearer introspection 只在通道打开时检查一次。状态：仅使用 quic-go 客户端与合成设置进行了回环测试；不是跨厂商测试。不在 .NET 解决方案中，没有 CI 构建，也未进行生产级加固、性能或抗检测评估。缺少：.NET 适配器、证书自动化/重载、多个源站、公网源站代理、指标/追踪。
+**[TsubasaSharp.V1.Edge.H3](../../src/TsubasaSharp.V1.Edge.H3/README.md)**（Go） — 独立 Go 模块（Go 1.27.5），暴露一个 UDP 套接字，同时提供面向一个受控回环 HTTP/1.1 源站的小型 HTTP/3 反向代理，以及通往仅回环可达的 fabric IPC 连接的经认证 HTTP/3 数据报通道（`:protocol ts1`）。HTTP/3 设置声明数据报与扩展 CONNECT；服务端 0-RTT 与会话票据关闭。Bearer introspection 只在通道打开时检查一次。状态：仅使用 quic-go 客户端与合成设置进行了回环测试；不是跨厂商测试。不在 .NET 解决方案中，但仓库 CI 会运行其 Go 检查脚本。未进行生产级加固、性能或抗检测评估。缺少：.NET 适配器、证书自动化/重载、多个源站、公网源站代理、指标/追踪。
 
 **[TsubasaSharp.V1.Entry](../../src/TsubasaSharp.V1.Entry/README.md)** — 本地代理前端库。在一个监听器上接受 SOCKS5 CONNECT、UDP ASSOCIATE 及 HTTP/1.1 CONNECT，转换为类型化 Flow 请求交给注入的 dispatcher，并实施严格解析与资源上限。默认仅回环；局域网需要显式启用、来源白名单与凭据校验器。其 SystemProxy 命名空间只计算方案，不执行也不回滚。限制：不做 DNS、出站拨号、TLS、真实 Cover 或公网监听、策略、账户存储/界面或 CLI；不会应用系统代理。
 
