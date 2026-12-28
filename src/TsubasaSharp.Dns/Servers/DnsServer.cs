@@ -169,10 +169,11 @@ public sealed class DnsServer : IAsyncDisposable
                     catch (SocketException ex) when (
                         _options.Port == 0 && _options.EnableUdp &&
                         attempt < maxEphemeralBindAttempts &&
-                        ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                        ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
                     {
                         // Port zero lets the kernel choose the UDP port. Its matching TCP
-                        // port can already be occupied, so try a fresh ephemeral pair.
+                        // port can already be occupied, or on Windows reserved in an excluded
+                        // port range (bind reports AccessDenied), so try a fresh ephemeral pair.
                         tcp.Dispose();
                         tcp = null;
                         udp?.Dispose();

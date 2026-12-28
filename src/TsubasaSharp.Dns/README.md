@@ -54,7 +54,7 @@ var resolver = new FakeIpDnsResolver(
 IPAddress address = manager.GetOrCreate("session-1", DnsName.Parse("api.fake.example"), DnsRecordType.A).Address;
 ```
 
-- When both UDP and TCP listeners are configured with port 0, an `AddressAlreadyInUse` TCP bind failure makes `DnsServer.StartAsync` retry a fresh ephemeral UDP/TCP pair, up to 64 attempts; other bind failures are not retried.
+- When both UDP and TCP listeners are configured with port 0, an `AddressAlreadyInUse` or `AccessDenied` TCP bind failure makes `DnsServer.StartAsync` retry a fresh ephemeral UDP/TCP pair, up to 64 attempts. Windows can report `AccessDenied` for a port reserved in an excluded range; other bind failures are not retried.
 
 ## Security and correctness properties
 
