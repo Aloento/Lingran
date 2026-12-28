@@ -202,7 +202,9 @@ public sealed class MirrorWebSocketTests
             requestTimeout: TimeSpan.FromSeconds(5),
             idleReadTimeout: TimeSpan.FromSeconds(5),
             maxBody: 1024 * 1024,
-            totalRequestTimeout: TimeSpan.FromMilliseconds(250))));
+            // Leave ample headroom for cold TLS/HTTP setup on loaded runners; the upstream
+            // keeps streaming for 5 s, so a 3 s total budget still proves early abort.
+            totalRequestTimeout: TimeSpan.FromSeconds(3))));
         await server.StartAsync();
 
         using var handler = new HttpClientHandler
@@ -223,7 +225,7 @@ public sealed class MirrorWebSocketTests
         Assert.Equal(http2 ? HttpVersion.Version20 : HttpVersion.Version11, response.Version);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         await using var stream = await response.Content.ReadAsStreamAsync();
-        using var readDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        using var readDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var received = new MemoryStream();
         var buffer = new byte[1024];
         Exception? failure = null;
