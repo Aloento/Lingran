@@ -436,7 +436,7 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   on platforms where the TLS 1.3 gate is enabled.
 - The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
   Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
-  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at a133838 passed all
+  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at 3c6db3d passed all
   five jobs in both push and pull-request workflows. Its Ubuntu HTTP/3 client integration job ran
   the compiled CLI HTTP/3 loopback end-to-end test, and all 30 H3Client tests passed with none
   skipped. The Ubuntu suite also ran bounded real-host TLS 1.3 HTTP/2 tests for this lane, five

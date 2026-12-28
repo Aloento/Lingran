@@ -231,7 +231,7 @@ the internal functional seam):
 
 - **No successful TLS 1.3 handshake was run locally.** This Windows 10 19045 Schannel host lacks TLS 1.3
   (`0x80090331`). Loopback h2c tests are functional protocol/adapter evidence only; they are not production TLS
-  1.3, authentication-product, performance, or anti-detection evidence. CI at a133838 passed all five jobs in both push and pull-request workflows, including the Ubuntu `HTTP/3 client integration checks` job and bounded Ubuntu
+  1.3, authentication-product, performance, or anti-detection evidence. CI at 3c6db3d passed all five jobs in both push and pull-request workflows, including the Ubuntu `HTTP/3 client integration checks` job and bounded Ubuntu
   real-host TLS 1.3 HTTP/2 tests for the opt-in ServerHost lane, five loopback numeric TCP exit end-to-end tests and compiled CLI HTTP/2 child-process end-to-end tests; the Ubuntu HTTP/3 client integration job also ran the compiled CLI HTTP/3 loopback end-to-end test and all 30 H3Client tests passed with none skipped. That limited result does not qualify this adapter or a production carrier. Real TLS 1.3 with a trusted
   controlled CA, hostname and expiry validation, the server handshake guard, and no-0-RTT must still be validated on
   a capable Linux/Windows 11 runner; the existing Cover public-port TLS 1.2 tests are not a substitute.
