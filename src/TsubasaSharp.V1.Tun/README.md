@@ -76,10 +76,11 @@ await using var tun = WindowsTunDevice.Open(new WindowsTunOpenOptions
 
 Windows requires the official Wintun 0.14.1 DLL for the process architecture. The repository preserves unmodified
 files with provenance and checksums under `native/win-x64/wintun/` and `native/win-arm64/wintun/`. Copy the
-matching `wintun.dll` next to the executable, or pass its absolute path in `WintunDllPath`. With no path, the
-existing backend probes next to the application and then the default DLL search path. A relative path is rejected;
-a missing explicit path throws `FileNotFoundException`; an unusable or incompatible DLL throws
-`DllNotFoundException` or `EntryPointNotFoundException`. Adapter and session failures are `TunDeviceException`.
+matching `wintun.dll` next to the executable, or pass its absolute path in `WintunDllPath`. With no path, only
+the application directory is checked; the current directory, PATH, and other native-library search paths are
+never searched. A relative path is rejected; a missing explicit path throws `FileNotFoundException`; a missing,
+unusable or incompatible DLL throws `DllNotFoundException` or `EntryPointNotFoundException`. Adapter and session
+failures are `TunDeviceException`.
 
 `WindowsTunOpenOptions` has these defaults and limits:
 

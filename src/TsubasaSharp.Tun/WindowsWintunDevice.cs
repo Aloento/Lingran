@@ -83,7 +83,7 @@ public sealed class WindowsWintunDevice : ITunDevice, IDisposable
     }
 
     /// <summary>
-    /// Loads wintun.dll (next to the application unless WintunDllPath is set), opens or creates the
+    /// Loads wintun.dll (only next to the application unless WintunDllPath is set), opens or creates the
     /// configured adapter, starts a session and begins receiving. Options.InterfaceName is required
     /// on Windows. No addresses, MTU, routes or DNS are configured here. Wintun is deployed as its
     /// official DLL; no separate driver file is extracted by this class.
