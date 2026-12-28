@@ -39,6 +39,8 @@
   <Project Path="tests/TsubasaSharp.V1.Dns.Tests/TsubasaSharp.V1.Dns.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Dns.Host.Tests/TsubasaSharp.V1.Dns.Host.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.Relay/TsubasaSharp.V1.Relay.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.Relay.Tests/TsubasaSharp.V1.Relay.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.RuleSets/TsubasaSharp.V1.RuleSets.csproj" />
   <Project Path="src/TsubasaSharp.V1.RuleSets.Builtin/TsubasaSharp.V1.RuleSets.Builtin.csproj" />
   <Project Path="src/TsubasaSharp.V1.RuleSets.Tool/TsubasaSharp.V1.RuleSets.Tool.csproj" />

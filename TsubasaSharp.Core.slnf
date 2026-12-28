@@ -42,6 +42,8 @@
       "tests/TsubasaSharp.V1.Dns.Tests/TsubasaSharp.V1.Dns.Tests.csproj",
       "tests/TsubasaSharp.V1.Dns.Host.Tests/TsubasaSharp.V1.Dns.Host.Tests.csproj",
       "tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj",
+      "src/TsubasaSharp.V1.Relay/TsubasaSharp.V1.Relay.csproj",
+      "tests/TsubasaSharp.V1.Relay.Tests/TsubasaSharp.V1.Relay.Tests.csproj",
       "src/TsubasaSharp.V1.RuleSets/TsubasaSharp.V1.RuleSets.csproj",
       "src/TsubasaSharp.V1.RuleSets.Builtin/TsubasaSharp.V1.RuleSets.Builtin.csproj",
       "src/TsubasaSharp.V1.RuleSets.Tool/TsubasaSharp.V1.RuleSets.Tool.csproj",
