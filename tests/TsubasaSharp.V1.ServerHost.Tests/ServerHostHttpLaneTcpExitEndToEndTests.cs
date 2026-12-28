@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
@@ -163,6 +162,12 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
         Assert.Equal(1, tcpEcho.AcceptedConnections);
         Assert.True(udpEcho.ReceivedDatagrams >= 1);
         int udpSourcePort = Assert.IsAssignableFrom<IPEndPoint>(udpEcho.LastRemoteEndPoint).Port;
+        using (var heldProbe = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+        {
+            SocketException held = Assert.Throws<SocketException>(() =>
+                heldProbe.Bind(new IPEndPoint(IPAddress.Any, udpSourcePort)));
+            Assert.Equal(SocketError.AddressAlreadyInUse, held.SocketErrorCode);
+        }
 
         Ts1Flow deniedFlow = await runtime.OpenUnreliableMessagesAsync(
             receiveParameters: new FlowReceiveParameters(0, 0, 0, 0, 65536, 60_000)).WaitAsync(TestTimeout);
@@ -181,11 +186,7 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
         await deniedFlow.FinishAsync();
         await deniedFlow.WaitUntilClosedAsync().WaitAsync(TestTimeout);
 
-        var udpEndpoints = IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners();
-        Assert.Contains(udpEndpoints, endpoint => endpoint.Port == udpSourcePort);
-        Assert.True(SpinWait.SpinUntil(
-            () => !IPGlobalProperties.GetIPGlobalProperties().GetActiveUdpListeners().Any(endpoint => endpoint.Port == udpSourcePort),
-            TimeSpan.FromSeconds(5)), "The UDP exit connector socket was not released after its flow closed.");
+        await AssertUdpPortReleasedAsync(udpSourcePort);
 
         await runtime.CloseAsync().WaitAsync(TestTimeout);
         await host.StopAsync();
@@ -531,6 +532,30 @@ public sealed class ServerHostHttpLaneTcpExitEndToEndTests
             _socket.Dispose();
             try { await _echoTask.WaitAsync(TimeSpan.FromSeconds(5)); }
             finally { _lifetime.Dispose(); }
+        }
+    }
+
+    private static async Task AssertUdpPortReleasedAsync(int port)
+    {
+        // SocketUdpExitConnector binds the IPv4 wildcard address. On Windows a fresh bind to
+        // loopback can succeed while that wildcard socket is still held, so probe the exact
+        // wildcard endpoint without SO_REUSEADDR/SO_EXCLUSIVEADDRUSE or any other reuse option.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            try
+            {
+                probe.Bind(new IPEndPoint(IPAddress.Any, port));
+                Assert.Equal(port, ((IPEndPoint)probe.LocalEndPoint!).Port);
+                return;
+            }
+            catch (SocketException exception) when (exception.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+                if (watch.Elapsed >= TimeSpan.FromSeconds(5))
+                    throw new TimeoutException($"The UDP exit connector's wildcard-bound source port {port} was not released after its flow closed.", exception);
+                await Task.Delay(25);
+            }
         }
     }
 
