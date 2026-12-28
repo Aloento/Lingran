@@ -353,6 +353,16 @@ public sealed class HttpLaneClient
             }
 
             decoder.Complete();
+            // A response END_STREAM alone does not make the duplex lane a clean completion. Some HTTP/2
+            // stacks surface a server-side stream reset after the last response frame as a zero-byte read.
+            // Completed requires both body directions to finish their frame sequences normally: the local
+            // request body must also have drained and returned from serialization. Otherwise treating that
+            // EOF as Completed would misreport a hard server invalidation/abort as a graceful half-close.
+            if (_content is not { SerializationCompleted: true })
+            {
+                reason = HttpLaneCloseReason.TransportError;
+                error = new IOException("The HTTP lane response ended before the local request body completed its clean frame sequence.");
+            }
         }
         catch (Ts1ProtocolException exception)
         {

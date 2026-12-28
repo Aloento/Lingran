@@ -13,6 +13,10 @@ internal sealed class HttpLaneRequestContent : HttpContent
     private readonly ChannelReader<byte[]> _frames;
     private readonly Action<Exception> _onSerializeFailed;
     private readonly CancellationTokenSource _stop = new();
+    private int _serializationCompleted;
+
+    /// <summary>True only after the complete request frame sequence was written and the HTTP body serialization returned normally.</summary>
+    internal bool SerializationCompleted => Volatile.Read(ref _serializationCompleted) != 0;
 
     public HttpLaneRequestContent(ChannelReader<byte[]> frames, Action<Exception> onSerializeFailed)
     {
@@ -59,6 +63,7 @@ internal sealed class HttpLaneRequestContent : HttpContent
                 await stream.WriteAsync(frame, linked.Token).ConfigureAwait(false);
                 await stream.FlushAsync(linked.Token).ConfigureAwait(false);
             }
+            Volatile.Write(ref _serializationCompleted, 1);
         }
         catch (OperationCanceledException)
         {

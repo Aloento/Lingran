@@ -332,4 +332,53 @@ public sealed class ClientLaneTests
             await client.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task ResponseEof_WithoutCompletedLocalRequestBody_IsTransportErrorNotCompleted()
+    {
+        // A server can make the response stream reach EOF after a valid frame while the client's
+        // request body is still open. Some HTTP/2 stacks surface a server reset that way. This is
+        // not a clean duplex completion and must not mask a hard server-side lane invalidation.
+        byte[] responseFrame = new Ts1FrameCodec().EncodePacket(Payload("valid-frame-before-eof"));
+        using var httpClient = new HttpClient(new PrematureResponseEofHandler(responseFrame));
+        HttpLaneClient? client = null;
+        try
+        {
+            client = await HttpLaneClient.ConnectAsync(new HttpLaneClientOptions
+            {
+                Endpoint = new Uri("http://127.0.0.1:1/api/stream"),
+                BearerToken = new string('x', 43),
+                AllowInsecureLoopback = true,
+            }, httpClient).AsTask().WaitAsync(TestTimeout);
+
+            HttpLaneClosure closure = await client.WaitForClosedAsync().WaitAsync(TestTimeout);
+            Assert.Equal(HttpLaneCloseReason.TransportError, closure.Reason);
+            IOException error = Assert.IsType<IOException>(closure.Error);
+            Assert.Contains("request body", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.False(client.IsOpen);
+            await Assert.ThrowsAsync<HttpLaneClosedException>(async () =>
+                await client.SendPacketAsync(Payload("after-premature-eof")));
+        }
+        finally
+        {
+            if (client is not null)
+            {
+                await client.DisposeAsync();
+            }
+        }
+    }
+
+    private sealed class PrematureResponseEofHandler(byte[] responseFrame) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Version = new Version(2, 0),
+                Content = new ByteArrayContent(responseFrame),
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            return Task.FromResult(response);
+        }
+    }
 }
