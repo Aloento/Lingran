@@ -1,7 +1,10 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TsubasaSharp.Cover.Certificates;
 using Xunit;
@@ -126,6 +129,77 @@ public sealed class CoverServerCertificateTests
             var response = await freshC.ReadResponseAsync();
             Assert.Equal(200, response.StatusCode);
             Assert.Contains("Example Studio", response.BodyText, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Server_WithNoDevelopmentCertificate_UsesConfiguredCertificateAndReloadsIt()
+    {
+        using var root = TestCertificateAuthority.CreateRoot();
+        using var leafA = root.IssueLeaf(["cover.example"]);
+        using var leafB = root.IssueLeaf(["cover.example"]);
+        using var directory = new TestDirectory();
+        var pemPath = directory.WriteText("live.pem", TestPem.Bundle(leafA, root.Certificate));
+        var fingerprintA = Fingerprint(leafA.Certificate);
+        var fingerprintB = Fingerprint(leafB.Certificate);
+
+        // Model a clean Linux worker where Kestrel's CurrentUser store has no development certificate.
+        // Kestrel's public UseHttps validation runs inside ConfigureKestrel after earlier options hooks.
+        static void SimulateNoDevelopmentCertificate(IServiceCollection services)
+        {
+            services.Configure<KestrelServerOptions>(kestrel =>
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var loaded = typeof(KestrelServerOptions).GetProperty("IsDevelopmentCertificateLoaded", flags)
+                    ?? throw new InvalidOperationException("Kestrel development-certificate state was not found.");
+                var developmentCertificate = typeof(KestrelServerOptions).GetProperty("DevelopmentCertificate", flags)
+                    ?? throw new InvalidOperationException("Kestrel development-certificate property was not found.");
+                loaded.SetValue(kestrel, true);
+                developmentCertificate.SetValue(kestrel, null);
+            });
+        }
+
+        await using var server = new CoverServer(new CoverServerOptions
+        {
+            Mode = CoverSiteMode.Welcome,
+            ListenAddress = IPAddress.Loopback,
+            ListenPort = 0,
+            // Cross-platform real handshakes; production defaults to TLS 1.3 and are covered separately.
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+            ConfigureServices = SimulateNoDevelopmentCertificate,
+            Certificates = new CoverCertificateOptions
+            {
+                Source = ManualCertificateSource.Create(new ManualCertificateOptions { PemPath = pemPath, WatchForChanges = false }),
+                Domains = ["cover.example"],
+            },
+        });
+
+        await server.StartAsync();
+        Assert.True(server.GetStatus().Running);
+        Assert.True(server.BoundPort > 0);
+        Assert.Equal(fingerprintA, server.CertificateStatus.Sha256Fingerprint);
+
+        await using (var connection = await RawTlsConnection.ConnectAsync(server.BoundPort, "cover.example"))
+        {
+            Assert.Equal(fingerprintA, Fingerprint(connection.RemoteLeaf!));
+            await connection.SendRequestAsync("GET", "/", "cover.example");
+            var response = await connection.ReadResponseAsync();
+            Assert.Equal(200, response.StatusCode);
+            Assert.Contains("Example Studio", response.BodyText, StringComparison.Ordinal);
+        }
+
+        File.WriteAllText(pemPath, TestPem.Bundle(leafB, root.Certificate));
+        var reloaded = await server.ReloadCertificateAsync();
+        Assert.Null(reloaded.LastReloadError);
+        Assert.Equal(fingerprintB, reloaded.Sha256Fingerprint);
+
+        await using (var connection = await RawTlsConnection.ConnectAsync(server.BoundPort, "cover.example"))
+        {
+            Assert.Equal(fingerprintB, Fingerprint(connection.RemoteLeaf!));
+            await connection.SendRequestAsync("GET", "/about", "cover.example");
+            var response = await connection.ReadResponseAsync();
+            Assert.Equal(200, response.StatusCode);
+            Assert.Contains("A small studio with a simple brief.", response.BodyText, StringComparison.Ordinal);
         }
     }
 }
