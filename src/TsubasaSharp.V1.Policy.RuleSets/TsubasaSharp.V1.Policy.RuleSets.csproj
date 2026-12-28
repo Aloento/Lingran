@@ -8,5 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="..\TsubasaSharp.V1.Policy\TsubasaSharp.V1.Policy.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.RuleSets\TsubasaSharp.V1.RuleSets.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.V1.RuleSets.Builtin\TsubasaSharp.V1.RuleSets.Builtin.csproj" />
   </ItemGroup>
 </Project>
