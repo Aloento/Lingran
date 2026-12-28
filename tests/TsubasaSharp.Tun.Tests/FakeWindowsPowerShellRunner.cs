@@ -24,6 +24,7 @@ internal sealed class FakeWindowsIpInterface
     public required string Alias { get; init; }
     public required int NlMtuBytes { get; set; }
     public required int InterfaceMetric { get; set; }
+    public string ConnectionState { get; set; } = "Connected";
 }
 
 internal sealed class FakeWindowsAddress
@@ -153,9 +154,9 @@ internal sealed class FakeWindowsPowerShellRunner : ICommandRunner
             "snapshot" => Success(JsonSerializer.Serialize(new
             {
                 adapters = Adapters.Select(adapter => new { adapter.Name, adapter.InterfaceIndex, InterfaceDescription = adapter.Description, adapter.Status }).ToArray(),
-                ipInterfaces = IpInterfaces.Select(ip => new { ip.InterfaceIndex, InterfaceAlias = ip.Alias, ip.NlMtuBytes, ip.InterfaceMetric }).ToArray(),
+                ipInterfaces = IpInterfaces.Select(ip => new { ip.InterfaceIndex, InterfaceAlias = ip.Alias, NlMtu = ip.NlMtuBytes, ip.InterfaceMetric, ip.ConnectionState }).ToArray(),
                 addresses = Addresses.Select(address => new { address.InterfaceIndex, IPAddress = address.Address.ToString(), address.PrefixLength }).ToArray(),
-                routes = Routes.Select(route => new { route.DestinationPrefix, route.InterfaceIndex, route.NextHop, route.RouteMetric, route.Protocol }).ToArray(),
+                routes = Routes.Select(route => new { route.DestinationPrefix, route.InterfaceIndex, route.NextHop, route.RouteMetric, Protocol = ProtocolNumber(route.Protocol) }).ToArray(),
             })),
             "setMtu" => SetMtu(request.Payload),
             "setMetric" => SetMetric(request.Payload),
@@ -257,4 +258,28 @@ internal sealed class FakeWindowsPowerShellRunner : ICommandRunner
     private static CommandResult Ok() => Success("{\"ok\":true}");
     private static CommandResult Success(string stdout) => new(0, stdout, "");
     private static CommandResult Error(string message) => new(1, "", message);
+
+    private static int ProtocolNumber(string protocol) => protocol switch
+    {
+        "Other" => 1,
+        "Local" => 2,
+        "NetMgmt" => 3,
+        "Icmp" => 4,
+        "Egp" => 5,
+        "Ggp" => 6,
+        "Hello" => 7,
+        "Rip" => 8,
+        "IsIs" => 9,
+        "EsIs" => 10,
+        "Igrp" => 11,
+        "Bbn" => 12,
+        "Ospf" => 13,
+        "Bgp" => 14,
+        "Idpr" => 15,
+        "Eigrp" => 16,
+        "Dvmrp" => 17,
+        "Rpl" => 18,
+        "Dhcp" => 19,
+        _ => throw new InvalidOperationException("Unsupported fake route protocol " + protocol),
+    };
 }
