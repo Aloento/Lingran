@@ -48,4 +48,6 @@
   <Project Path="tests/TsubasaSharp.V1.Nodes.Tests/TsubasaSharp.V1.Nodes.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.Entry/TsubasaSharp.V1.Entry.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Entry.Tests/TsubasaSharp.V1.Entry.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.H3Bridge/TsubasaSharp.V1.H3Bridge.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.H3Bridge.Tests/TsubasaSharp.V1.H3Bridge.Tests.csproj" />
 </Solution>

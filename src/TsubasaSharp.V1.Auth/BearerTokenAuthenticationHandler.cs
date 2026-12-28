@@ -63,6 +63,11 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Bea
         }
         catch (Exception exception)
         {
+            if (Options.PropagateStoreFailures)
+            {
+                throw;
+            }
+
             // Fail closed and do not write exception details, store data or credential material to logs.
             Logger.LogError("Bearer token authentication failed because the token store could not be read ({ExceptionType}).", exception.GetType().Name);
             return AuthenticateResult.Fail(FailureMessage);
