@@ -1,3 +1,5 @@
 packaging/**/*.ps1 text eol=lf
 packaging/**/*.sh text eol=lf
 packaging/**/*.zsh text eol=lf
+# Built-in rule-set bytes are integrity-pinned (including exact LF bytes); never normalize them.
+src/TsubasaSharp.V1.RuleSets.Builtin/Content/** -text
