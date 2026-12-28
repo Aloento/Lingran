@@ -11,6 +11,7 @@ Tsubasa-Sharp is under active development and has no release yet. This notice co
 | Component | Version | Use | License | License text / provenance |
 | --- | --- | --- | --- | --- |
 | QRCoder | 1.10.0 | QR code rendering in the Qr library | MIT | [src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj](src/TsubasaSharp.Qr/TsubasaSharp.Qr.csproj) and the NuGet package metadata |
+| Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter | 12.2.2 | UI framework and desktop host packages referenced by the V1.Desktop experimental shell | MIT | [src/TsubasaSharp.V1.Desktop/TsubasaSharp.V1.Desktop.csproj](src/TsubasaSharp.V1.Desktop/TsubasaSharp.V1.Desktop.csproj) and the NuGet package metadata |
 | Yarp.ReverseProxy | 2.3.0 | HTTP forwarding in the V1.Cover reverse-proxy library | MIT | [src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj](src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj) and the NuGet package metadata |
 | VpnHood.Net.TcpStack, VpnHood.Net.TcpStack.Abstractions, VpnHood.Net.Packets, VpnHood.Net.Toolkit | 9.1.908 | Managed TCP/IP stack packages referenced by the TcpStack project | LGPL-2.1-only | [src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj](src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj) and the package metadata |
 | Microsoft.Extensions.Configuration, Configuration.Binder, DependencyInjection, Logging, Logging.Configuration, Logging.Console, Options.ConfigurationExtensions | 11.0.1 | Transitive configuration, logging and options dependencies of VpnHood.Net.TcpStack | MIT | NuGet package metadata restored with VpnHood.Net.TcpStack 9.1.908 |
@@ -30,7 +31,6 @@ The repository also stores the following native assets and records version pins 
 | Component | Version | Status | License | License text / provenance |
 | --- | --- | --- | --- | --- |
 | Wintun | 0.14.1 | Unmodified official prebuilt `wintun.dll` for win-x64 and win-arm64. The Windows TUN backend in `TsubasaSharp.Tun` loads these files. No current build target copies the DLL into build output automatically. | Wintun Prebuilt Binaries License (WireGuard LLC) | `native/win-x64/wintun/` and `native/win-arm64/wintun/` (`LICENSE.txt`, `PROVENANCE.txt`, `SHA256SUMS`); [native/PROVENANCE.md](native/PROVENANCE.md) |
-| Avalonia, Avalonia.Desktop, Avalonia.Themes.Fluent, Avalonia.Fonts.Inter | 12.2.2 | Version pins only in [Directory.Packages.props](Directory.Packages.props); no current project references these packages. | MIT | NuGet package metadata |
 
 ## Build and test tools
 
