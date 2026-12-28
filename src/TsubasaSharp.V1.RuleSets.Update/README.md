@@ -10,7 +10,7 @@ Targets `net11.0`. The only runtime project reference is `TsubasaSharp.V1.RuleSe
 - **The library is not a background service.** It has no timer, daemon or operating-system scheduler, and does not run while the host process is closed. The host must call `CheckIfDueAsync` on its own lifecycle hooks (startup, resume, network change, or its own timer) or call `CheckAndApplyAsync` explicitly. Persisted state carries the next-earliest time and failure backoff. **Six-platform host integration has not been wired in this slice.**
 - **TLS-only is not publisher authentication.** With no pinned publisher key, an accepted manifest is authenticated only by the platform-validated HTTPS connection, and results report `RuleSetPublisherAuthentication.TlsOnly`. Optional pinned BCL ECDSA P-256 verification is implemented, but no real key is configured or shipped; there is no claim of strong offline publisher authentication. See [Publisher authentication](#publisher-authentication).
 - **Scope of change:** only the library's bundle directory and `state.json`. It publishes `CompiledRuleSet` objects to the host; it does not install rules, change host policy, issue actions/proxies/DNS commands, touch accounts or overwrite builtin rule packages. The host must reload `LoadActiveAsync()` after an update or rollback.
-- **Q-004 remains open** and needs the user: real release channel/domain, distribution and signing-key/PKI decisions are not made here.
+- **No release channel or publisher trust is configured.** Real distribution channels, domains, signing-key and PKI provisioning are outside this library.
 
 ## Layout and store lifecycle
 
@@ -111,6 +111,6 @@ Coverage includes strict manifest/envelope parsing, pinned-signature success and
 ## Known gaps
 
 - No production channel/domain, no deployed feed, no signing key/PKI provisioning and no real Release. Publisher authentication without a pinned key is explicitly TLS-only; the optional P-256 path is implemented and tested but not provisioned.
-- No host integration or OS background scheduling (Q-004 remains with the user). State and scheduling APIs are in place for a host to call.
+- No host integration or OS background scheduling is included. State and scheduling APIs are in place for a host to call.
 - Replacing the app-shipped builtin at an existing root, and cross-process writer coordination, are not implemented. A changed builtin is rejected; use one writer process per root.
 - External license/notice compliance for any future real distribution is a publisher/host obligation; this library stores the manifest's `license` label but does not adjudicate licenses.

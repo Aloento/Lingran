@@ -5,7 +5,9 @@ Cover-site library for the independent Tsubasa-Sharp v1 line. It runs three publ
 modes on Kestrel (welcome, static directory, or a constrained reverse proxy) and supplies
 certificate loading, validation, hot-reload and persistent risk reporting. It is a library:
 host composition, configuration parsing, authentication and ACME issuance are integration
-responsibilities rather than part of this project.
+responsibilities rather than part of this project. The separate V1.ServerHost project is a bounded
+development host slice that consumes this library for Kestrel HTTPS Cover; it does not add TS1,
+Auth or ACME to the server.
 
 ## Modes
 
@@ -150,7 +152,7 @@ cover mode instead.
 
 ## Known boundaries
 
-- No standalone executable, CLI, configuration-file schema or TCP/UDP tunnel integration is included.
+- This library includes no standalone executable, CLI, configuration-file schema or TCP/UDP tunnel integration. The separate V1.ServerHost project is a bounded Kestrel HTTPS Cover host slice; it adds no TS1, Auth or ACME data path.
 - Mirror upstream requests use HTTP/1.1. WebSocket proxying is verified for HTTP/1.1 on both sides;
   HTTP/2 extended-CONNECT WebSocket, HTTP/3 and forward proxy mode are not implemented. Public
   clients still negotiate HTTP/2 with the cover listener.

@@ -1,6 +1,6 @@
 # TsubasaSharp.V1.ServerHost
 
-A bounded v1.0.0 host slice that turns an explicit, strictly validated `ServerConfig` into a real
+A bounded development host slice that turns an explicit, strictly validated `ServerConfig` into a real
 Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material policy, secret
 resolver seams and a `serve` / `check-config` executable; it is not a complete product host.
 

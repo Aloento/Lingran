@@ -169,13 +169,12 @@ when the test assembly explicitly opts in. It is compiled into the product assem
 options/configuration, and unavailable to this Hosting production assembly or through reflection-free product use.
 The test assembly `TsubasaSharp.V1.HttpLane.Hosting.Tests` is the only added `InternalsVisibleTo` recipient.
 
-## Verification on this branch
+## Verification
 
-Run after building the solution on Windows with .NET SDK 11.0.101:
+After building the solution with the pinned .NET SDK, run:
 
 ```text
-DOTNET_ROOT=/c/Users/Aloento/.dotnet PATH=$DOTNET_ROOT:$PATH \
-  dotnet test tests/TsubasaSharp.V1.HttpLane.Hosting.Tests/TsubasaSharp.V1.HttpLane.Hosting.Tests.csproj \
+dotnet test tests/TsubasaSharp.V1.HttpLane.Hosting.Tests/TsubasaSharp.V1.HttpLane.Hosting.Tests.csproj \
   --blame-hang-timeout 60s --nologo -v:minimal
 ```
 
@@ -208,17 +207,17 @@ the internal functional seam):
   without 0-RTT, and releases the session/lane.
 - `HttpLaneSessionServer` rejects caller-supplied `OnLaneStartedAsync` and leaves the lane options under its control.
 
-### Not verified here / remaining gates
+### Not verified here and remaining limits
 
 - **No successful TLS 1.3 handshake was run locally.** This Windows 10 19045 Schannel host lacks TLS 1.3
   (`0x80090331`). Loopback h2c tests are functional protocol/adapter evidence only; they are not production TLS
   1.3, authentication-product, performance, or anti-detection evidence. Real TLS 1.3 with a trusted controlled CA,
   hostname and expiry validation, the server handshake guard, and no-0-RTT must run on a capable Linux/Windows 11
-  runner. The existing Cover public-port TLS 1.2 tests are not that gate.
+  runner. The existing Cover public-port TLS 1.2 tests are not a substitute for that validation.
 - **Active-lane token revocation is still not automatic.** Auth checks the token only at admission. The Auth store
   has no subscription exposed here; the host can retain each server lane from the handler (with its `TokenId` and
-  `Closed` event) and call `Abort()` on revocation. Ownership of that watcher remains to be assigned.
-- **K-04 pool policy is not in this project.** The runtime owns carrier selection, backoff, stable-connection and
+  `Closed` event) and call `Abort()` on revocation. That watcher is a host responsibility.
+- **Pool policy is outside this project.** The runtime owns carrier selection, backoff, stable-connection and
   switch policy and the no-single-loss-expansion requirement. This adapter only reports slot/queue/closure facts.
   There is no independent cwnd, retransmission, fairness, loss-shaping, or connection-count-under-loss proof here.
 - **Pathological timing and scale are not stress-tested.** The tests use bounded waits and a real small HTTP/2
