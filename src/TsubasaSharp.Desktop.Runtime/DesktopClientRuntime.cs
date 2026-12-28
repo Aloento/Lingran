@@ -12,7 +12,7 @@ namespace TsubasaSharp.Desktop.Runtime;
 /// configuration is validated and policy-compiled at load time, and Connect composes only the production
 /// TLS 1.3 HTTP/2 ClientHost over the real loopback entry. No fake carrier or test seam exists in this type.
 /// </summary>
-public sealed class DesktopClientRuntime : IAsyncDisposable
+public sealed partial class DesktopClientRuntime : IAsyncDisposable
 {
     private const int MaxLogEntries = 200;
     private static readonly DesktopRuntimeCarrier Http2Tls13 = new() { Name = "http2", TlsVersion = "tls1.3" };
