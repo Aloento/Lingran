@@ -40,6 +40,7 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
 {
     private readonly object _inboxLock = new();
     private readonly Queue<byte[]> _inbox = new();
+    private readonly List<TaskCompletionSource<bool>> _allowanceWaiters = new();
     private ITs1CarrierObserver? _observer;
     private int _transportClosed;
     private int _aborted;
@@ -48,6 +49,8 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     private int _dropCount;
     private int _abortCount;
     private int _disposeCount;
+    private int _allowance = int.MaxValue;
+    private int _allowanceWaitCalls;
 
     public MemoryCarrierConnection(Ts1CarrierKind kind, int mps = 256)
     {
@@ -59,13 +62,22 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     public int Mps { get; }
     public Ts1CarrierSecurityEvidence Security { get; set; } = Ts1CarrierSecurityEvidence.Tls13Authenticated;
     public MemoryCarrierConnection? Peer { get; set; }
-    public int Allowance { get; set; } = int.MaxValue;
+    public int Allowance
+    {
+        get => Volatile.Read(ref _allowance);
+        set
+        {
+            Volatile.Write(ref _allowance, value);
+            SignalAllowanceWaiters();
+        }
+    }
     public int DropNextSends { get; set; }
     public bool DropAllOutbound { get; set; }
     public int SendCount => Volatile.Read(ref _sendCount);
     public int DropCount => Volatile.Read(ref _dropCount);
     public int AbortCount => Volatile.Read(ref _abortCount);
     public int DisposeCount => Volatile.Read(ref _disposeCount);
+    public int AllowanceWaitCalls => Volatile.Read(ref _allowanceWaitCalls);
     public bool IsTransportClosed => Volatile.Read(ref _transportClosed) != 0;
 
     public void Attach(ITs1CarrierObserver observer)
@@ -115,8 +127,44 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
         return ValueTask.FromResult(Ts1CarrierSendResult.Accepted);
     }
 
-    public ValueTask WaitForTxAllowanceAsync(CancellationToken cancellationToken = default) =>
-        ValueTask.CompletedTask;
+    public async ValueTask WaitForTxAllowanceAsync(CancellationToken cancellationToken = default)
+    {
+        Interlocked.Increment(ref _allowanceWaitCalls);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsTransportClosed || Volatile.Read(ref _aborted) != 0) return;
+        var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (cancellationToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), waiter))
+        {
+            lock (_inboxLock)
+            {
+                if (IsTransportClosed || Volatile.Read(ref _aborted) != 0) return;
+                _allowanceWaiters.Add(waiter);
+            }
+            try
+            {
+                await waiter.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_inboxLock) _allowanceWaiters.Remove(waiter);
+            }
+        }
+    }
+
+    private void SignalAllowanceWaiters()
+    {
+        TaskCompletionSource<bool>[] waiters;
+        lock (_inboxLock)
+        {
+            if (_allowanceWaiters.Count == 0) return;
+            waiters = _allowanceWaiters.ToArray();
+            _allowanceWaiters.Clear();
+        }
+        foreach (TaskCompletionSource<bool> waiter in waiters)
+        {
+            waiter.TrySetResult(true);
+        }
+    }
 
     public void DeliverPendingToObserver()
     {
@@ -143,6 +191,7 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     {
         if (Interlocked.Exchange(ref _transportClosed, 1) != 0) return;
         lock (_inboxLock) _inbox.Clear();
+        SignalAllowanceWaiters();
         Volatile.Read(ref _observer)?.OnClosed(new Ts1CarrierClosure(reason, detail));
     }
 
@@ -150,6 +199,7 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     {
         Interlocked.Exchange(ref _aborted, 1);
         Interlocked.Increment(ref _abortCount);
+        SignalAllowanceWaiters();
     }
 
     public ValueTask DisposeAsync()
@@ -157,6 +207,7 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
         Interlocked.Exchange(ref _disposed, 1);
         Interlocked.Exchange(ref _aborted, 1);
         Interlocked.Increment(ref _disposeCount);
+        SignalAllowanceWaiters();
         return ValueTask.CompletedTask;
     }
 
@@ -164,6 +215,8 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     {
         lock (_inboxLock) _inbox.Enqueue(packet);
     }
+
+    public void InjectRawInbound(byte[] packet) => EnqueueInbound(packet);
 }
 
 internal sealed class MemoryCarrierFactory : ITs1CarrierFactory
@@ -266,4 +319,17 @@ internal static class SessionTestOps
                 PingTimeoutMs = 600_000,
             },
         };
+
+    public static async Task WaitForAsync(Func<bool> condition, int timeoutMs = 5_000)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (clock.ElapsedMilliseconds >= timeoutMs)
+            {
+                throw new TimeoutException("Timed out waiting for the session test condition.");
+            }
+            await Task.Delay(5);
+        }
+    }
 }

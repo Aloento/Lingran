@@ -38,6 +38,8 @@ public sealed class Ts1Session : IAsyncDisposable
     private bool _closedLocally;
     private Ts1CarrierClosure? _carrierClosure;
     private int _disposed;
+    private int _allowanceWaiterArmed;
+    private Task? _allowanceWaiterTask;
 
     /// <summary>Binds a client (or independently accepted responder) to one authenticated carrier connection.</summary>
     public Ts1Session(
@@ -265,6 +267,18 @@ public sealed class Ts1Session : IAsyncDisposable
             try
             {
                 await _timerTask.ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+
+        Task? allowanceWaiter = Volatile.Read(ref _allowanceWaiterTask);
+        if (allowanceWaiter is not null)
+        {
+            try
+            {
+                await allowanceWaiter.ConfigureAwait(false);
             }
             catch
             {
@@ -592,6 +606,56 @@ public sealed class Ts1Session : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Arms at most one background wait for the carrier to signal an allowance change. The actor never
+    /// awaits that signal inline: a queued pulse rechecks the allowance on the actor after the wake.
+    /// </summary>
+    private void RequestAllowanceWaiter()
+    {
+        if (_lifetime.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+        if (Interlocked.CompareExchange(ref _allowanceWaiterArmed, 1, 0) != 0)
+        {
+            return;
+        }
+        if (_lifetime.IsCancellationRequested || Volatile.Read(ref _disposed) != 0)
+        {
+            Volatile.Write(ref _allowanceWaiterArmed, 0);
+            return;
+        }
+        _allowanceWaiterTask = WatchAllowanceAsync();
+    }
+
+    private async Task WatchAllowanceAsync()
+    {
+        bool wake = false;
+        try
+        {
+            await _connection.WaitForTxAllowanceAsync(_lifetime.Token).ConfigureAwait(false);
+            wake = !_lifetime.IsCancellationRequested;
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            OnClosedObserved(new Ts1CarrierClosure(
+                Ts1CarrierCloseReason.TransportFailure, $"Carrier allowance wait failed: {ex.Message}"));
+        }
+        finally
+        {
+            // Release the arm before publishing the wake so the pulse can arm the next wait.
+            Volatile.Write(ref _allowanceWaiterArmed, 0);
+        }
+
+        if (wake)
+        {
+            _inbox.Writer.TryWrite(() => DriveCoreAsync());
+        }
+    }
+
     private sealed class CarrierAdapter : ITs1Carrier, ITs1CarrierObserver
     {
         private readonly Ts1Session _owner;
@@ -652,6 +716,7 @@ public sealed class Ts1Session : IAsyncDisposable
                 return ValueTask.FromCanceled(cancellationToken);
             }
 
+            _owner.RequestAllowanceWaiter();
             return ValueTask.CompletedTask;
         }
 

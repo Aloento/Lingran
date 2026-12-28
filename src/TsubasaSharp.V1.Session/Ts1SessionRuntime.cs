@@ -28,6 +28,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
     private long _connectedAtMs = -1;
     private long _lastProgressAtMs;
     private long _lastProgressSequence = -1;
+    private bool _noProgressClockActive;
     private int _failedConnectRounds;
     private int _backoffLevel;
     private long? _nextAttemptAtMs;
@@ -101,17 +102,13 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         {
             ThrowIfDisposed();
             if (_started) throw new InvalidOperationException("The TS1 session runtime has already been started.");
+            if (_status.State == Ts1RuntimeState.Closed)
+            {
+                throw new InvalidOperationException("The TS1 session runtime is closed and cannot be started.");
+            }
             _started = true;
             StartTickerLocked();
-            try
-            {
-                await AttemptRoundLockedAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                MarkCallerCancellation();
-                throw;
-            }
+            await AttemptRoundLockedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -167,14 +164,26 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             // reliable data is already in flight even while HasOutboundBacklog is false between RTOs.
             bool hasSendWork = snapshot.HasOutboundBacklog || snapshot.PendingSendBytes > 0 || snapshot.PendingSendUnits > 0;
             bool eligible = hasSendWork && snapshot.TxAllowanceBytes >= snapshot.Mps;
-            if (!eligible) _lastProgressAtMs = now;
+            if (!eligible)
+            {
+                _lastProgressAtMs = now;
+                _noProgressClockActive = false;
+            }
+            else if (!_noProgressClockActive)
+            {
+                // Time spent idle or waiting for quota is not no-progress time. With a manual pulse cadence
+                // the runtime may first observe new send work long after it was queued, so start a full
+                // observation window now instead of charging that unseen interval to the session.
+                _noProgressClockActive = true;
+                _lastProgressAtMs = now;
+            }
 
             if (now - _connectedAtMs >= _options.StableConnectionMs && _backoffLevel > 0)
             {
                 _backoffLevel = 0;
             }
 
-            if (eligible && now - _lastProgressAtMs >= _options.NoProgressTimeoutMs)
+            if (eligible && _noProgressClockActive && now - _lastProgressAtMs >= _options.NoProgressTimeoutMs)
             {
                 await ReplaceAfterNoProgressLockedAsync(session, cancellationToken).ConfigureAwait(false);
             }
@@ -199,15 +208,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             _switchTimes.Clear();
             _switchRecordedForLoss = false;
             _nextAttemptAtMs = null;
-            try
-            {
-                return await AttemptRoundLockedAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                MarkCallerCancellation();
-                throw;
-            }
+            return await AttemptRoundLockedAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -219,12 +220,15 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
     public async Task CloseAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        // Once shutdown starts it completes even if the caller later cancels: closing the ticker's
+        // token releases any pulse currently holding the mutex, and terminal state needs no retry.
         CancelTickerLocked();
-        await _mutex.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _mutex.WaitAsync().ConfigureAwait(false);
         try
         {
             ThrowIfDisposed();
-            await CloseInsideLockAsync(cancellationToken).ConfigureAwait(false);
+            await CloseInsideLockAsync(CancellationToken.None).ConfigureAwait(false);
         }
         finally
         {
@@ -235,6 +239,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposeStarted, 1) != 0) return;
+        Volatile.Write(ref _disposed, 1);
         CancelTickerLocked();
         await _mutex.WaitAsync().ConfigureAwait(false);
         try
@@ -254,7 +259,6 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         }
         _tickerCts?.Dispose();
         _tickerCts = null;
-        Volatile.Write(ref _disposed, 1);
     }
 
     public Task<Ts1Flow> OpenReliableBytesAsync(
@@ -325,21 +329,32 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         Ts1SwitchReason reason;
         string message;
 
-        if (snapshot.CarrierClosure is { } closure)
+        Ts1CarrierClosure? closure = snapshot.CarrierClosure;
+        ushort? closeCode = snapshot.CloseCode;
+        bool fatalCode = closeCode is ushort code && IsFatalSessionCode(code);
+        bool fatalClosure = closure is { Reason: Ts1CarrierCloseReason.AuthenticationFailed or Ts1CarrierCloseReason.ProtocolError };
+        fatal = fatalCode || fatalClosure;
+        if (closeCode is ushort sessionCode && sessionCode != (ushort)Ts1ErrorCode.CarrierLost)
         {
-            fatal = closure.Reason is Ts1CarrierCloseReason.AuthenticationFailed or Ts1CarrierCloseReason.ProtocolError;
-            reason = closure.Reason == Ts1CarrierCloseReason.TimedOut
-                ? Ts1SwitchReason.CarrierTimedOut
-                : Ts1SwitchReason.CarrierClosed;
-            message = $"The carrier connection closed: {closure.Reason}.";
-        }
-        else if (snapshot.CloseCode is ushort code)
-        {
-            fatal = IsFatalSessionCode(code);
-            reason = code == (ushort)Ts1ErrorCode.SessionTimeout
+            // A protocol or policy close stays fatal even if the carrier also reports a generic closure
+            // right after delivering the terminal record. The TS1 terminal record is the explicit cause.
+            reason = sessionCode == (ushort)Ts1ErrorCode.SessionTimeout
                 ? Ts1SwitchReason.CarrierTimedOut
                 : Ts1SwitchReason.SessionClosed;
-            message = $"The TS1 session closed with code 0x{code:X4}.";
+            message = $"The TS1 session closed with code 0x{sessionCode:X4}.";
+        }
+        else if (closure is { } carrierClosure)
+        {
+            reason = carrierClosure.Reason == Ts1CarrierCloseReason.TimedOut
+                ? Ts1SwitchReason.CarrierTimedOut
+                : Ts1SwitchReason.CarrierClosed;
+            message = $"The carrier connection closed: {carrierClosure.Reason}.";
+        }
+        else if (closeCode is not null)
+        {
+            // CarrierLost without an accompanying carrier closure is still an unavailable carrier.
+            reason = Ts1SwitchReason.CarrierClosed;
+            message = "The TS1 carrier was lost.";
         }
         else
         {
@@ -398,6 +413,21 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
 
     private async Task<bool> AttemptRoundLockedAsync(CancellationToken cancellationToken)
     {
+        try
+        {
+            return await AttemptRoundCoreLockedAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The attempt may already have recorded a replacement. Keep that state and make the
+            // retry immediately due instead of leaving Reconnecting with no scheduled wake-up.
+            MarkCallerCancellation();
+            throw;
+        }
+    }
+
+    private async Task<bool> AttemptRoundCoreLockedAsync(CancellationToken cancellationToken)
+    {
         long now = _clock.NowMs;
         if (PruneSwitchTimes(now))
         {
@@ -454,11 +484,13 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             }
             catch (Exception ex)
             {
+                _status = _status with { LastFailedCarrier = kind };
                 lastError = $"{kind} health check failed: {ex.Message}";
                 continue;
             }
             if (!healthy)
             {
+                _status = _status with { LastFailedCarrier = kind };
                 lastError ??= $"{kind} is not healthy.";
                 continue;
             }
@@ -547,6 +579,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             _everConnected = true;
             _connectedAtMs = successNow;
             _lastProgressAtMs = successNow;
+            _noProgressClockActive = false;
             _lastProgressSequence = session.Status.ProgressSequence;
             _failedConnectRounds = 0;
             _nextAttemptAtMs = null;
@@ -742,16 +775,16 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
 
     private void MarkCallerCancellation()
     {
+        _nextAttemptAtMs = _clock.NowMs;
         _status = _status with
         {
             State = Ts1RuntimeState.Unavailable,
             CurrentCarrier = null,
             ActiveSessionId = null,
             ConnectedSinceMs = null,
-            NextRetryAtMs = null,
+            NextRetryAtMs = _nextAttemptAtMs,
             LastError = "The carrier connection attempt was canceled.",
         };
-        _nextAttemptAtMs = null;
     }
 
     private void ThrowIfDisposed()
