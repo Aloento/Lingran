@@ -92,6 +92,7 @@
       "src/TsubasaSharp.SystemProxy.Host/TsubasaSharp.SystemProxy.Host.csproj",
       "tests/TsubasaSharp.SystemProxy.Host.Tests/TsubasaSharp.SystemProxy.Host.Tests.csproj",
       "src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj",
+      "src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj",
       "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
       "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj"
     ]
