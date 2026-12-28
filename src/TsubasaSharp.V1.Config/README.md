@@ -1,8 +1,8 @@
 # TsubasaSharp V1 Config
 
-`TsubasaSharp.V1.Config` is the versioned, high-level configuration contract shared by the future server and client hosts. It owns strict JSON parsing, validation, deterministic serialization, safe display output and pure local-data path planning. It does not read files, touch the network, resolve secrets, load certificates, create directories or implement any runtime feature described by a configuration value.
+`TsubasaSharp.V1.Config` is the versioned, high-level configuration contract consumed through bounded loaders by the development V1.ServerHost and V1.ClientHost slices. It owns strict JSON parsing, validation, deterministic serialization, safe display output and pure local-data path planning. It does not read files, touch the network, resolve secrets, load certificates, create directories or implement any runtime feature described by a configuration value.
 
-The configuration deliberately stays above transports and engines. There are no carrier/FEC/congestion-control fields, no third-party proxy protocols, no cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a future host adapter, not a working tunnel.
+The configuration deliberately stays above transports and engines. There are no carrier/FEC/congestion-control fields, no third-party proxy protocols, no cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are configuration inputs for a host adapter, not a working tunnel themselves.
 
 ## Projects and verification
 
@@ -11,7 +11,7 @@ src/TsubasaSharp.V1.Config/
 tests/TsubasaSharp.V1.Config.Tests/
 ```
 
-The library targets `net11.0` with C# `LangVersion 15`, nullable enabled and warnings treated as errors. Its only dependencies are the base class libraries. Tests use xUnit and reference the library directly. The library and test project are included in the repository solution and the core solution filter, but are not wired into a host yet.
+The library targets `net11.0` with C# `LangVersion 15`, nullable enabled and warnings treated as errors. Its only dependencies are the base class libraries. Tests use xUnit and reference the library directly. The library and test project are included in the repository solution and the core solution filter. The bounded development hosts consume this contract through their own loaders; the contract library itself remains pure.
 
 ```sh
 dotnet build src/TsubasaSharp.V1.Config/TsubasaSharp.V1.Config.csproj --nologo
@@ -141,10 +141,10 @@ Defaults on Linux are `~/.config`, `~/.local/share`, `~/.cache`, `~/.local/state
 | `ConfigDefaults`, `ConfigLimits`, `ConfigErrorCodes` | Product defaults, explicit schema bounds and stable codes/localization keys. |
 | `LocalDataPathPlanner`, `LocalDataPathEnvironment`, `LocalDataPathPlan`, `ConfigPlatform` | Pure per-OS path planning. |
 
-## Deliberate non-goals and remaining host work
+## Deliberate non-goals and host integration boundaries
 
 - No file, environment, secret manager, OS keychain or certificate loading; no TLS, ACME, DNS, fake-IP, TUN, system proxy or LAN server implementation. No bind/listen/probe operation is performed.
-- No host/CLI/GUI binding, persistence, migration, import from legacy documents, process supervision, firewall rules, privilege escalation or rollback. Those belong to the adapters that consume this contract.
+- No general host/CLI/GUI binding, persistence, migration, import from legacy documents, process supervision, firewall rules, privilege escalation or rollback; the bounded development hosts are separate consumers. Those belong to the adapters that consume this contract.
 - No lower-level transport tuning or engine choice (carrier, FEC, congestion control, DNS bootstrap/strictness, fake-IP TTLs, per-worker limits, telemetry). Those need separate validated module contracts and must not leak into this high-level document.
 - Desktop path policies cover Windows, macOS and Linux only. Mobile/container bundle sandbox or external-storage policies are not modelled yet; no filesystem permissions or symlink policy is enforced by the planner.
 - Schema validation is not a security enforcement point for resolved secrets, certificates, URLs after DNS resolution, or a running host. The host must resolve handles only at point of use, keep them out of logs, enforce egress restrictions and fail closed when enforcement is unavailable.

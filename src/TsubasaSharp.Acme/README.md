@@ -2,7 +2,7 @@
 
 Isolated ACME v2 (RFC 8555) certificate-operations prototype: account and order handling, HTTP-01 / TLS-ALPN-01 / DNS-01 challenge models, manual TXT resume across processes, automatic DNS-01 provisioning, durable state stores, a resumable order workflow and a renewal runner. The core `TsubasaSharp.Acme` library has no web-server dependency; the optional `TsubasaSharp.Acme.Hosting` project adds ASP.NET Core adapters for the challenge listeners and for hot certificate selection.
 
-> **Status: experimental, not connected to the TsubasaSharp server.** Nothing activates itself: the host chooses listeners, scheduling, domain ownership and certificate install callbacks. Default tests run against an in-memory mock CA and a fake Cloudflare HTTP handler. Five opt-in tests start a throwaway Pebble v2.10.3 test CA and challtestsrv on loopback only. No public CA, Cloudflare account, public DNS record, or production certificate was used or verified. Do not request real certificates or change real DNS without explicit operator authorization.
+> **Status: experimental; not wired into V1.ServerHost or TsubasaSharp.V1.Cover, and the bounded V1.ServerHost rejects ACME configuration.** Nothing activates itself: the host chooses listeners, scheduling, domain ownership and certificate install callbacks. Default tests run against an in-memory mock CA and a fake Cloudflare HTTP handler. Five opt-in tests start a throwaway Pebble v2.10.3 test CA and challtestsrv on loopback only. No public CA, Cloudflare account, public DNS record, or production certificate was used or verified. Do not request real certificates or change real DNS without explicit operator authorization.
 
 ## Safety model
 

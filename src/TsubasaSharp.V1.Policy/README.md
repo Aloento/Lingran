@@ -5,7 +5,7 @@
 ## Status and boundary
 
 - **Target framework:** `net11.0`, C# `LangVersion 15`, nullable enabled, warnings treated as errors. No runtime package dependencies.
-- **What a `Route` decision means:** the evaluator has chosen an exit node from a caller-declared exit pool. It does not connect to that node. The host must carry the flow to that node over **TS1 only** and enforce the returned policy. The repository contains partial gateway building blocks, but no composed host applies these decisions to live traffic or connects them to TS1. No selector here should be described as a live network implementation.
+- **What a `Route` decision means:** the evaluator has chosen an exit node from a caller-declared exit pool. It does not connect to that node. The host must carry the flow to that node over **TS1 only** and enforce the returned policy. The repository contains partial gateway building blocks and a bounded development V1.ClientHost slice. That ClientHost evaluates a compiled snapshot for accepted loopback numeric TCP flows and opens reliable bytes only on the selected exit through caller-injected carriers and gates. This library itself does not connect to a node; no complete host applies these decisions to general live traffic or connects them to TS1. No selector here is a live network implementation.
 - **What this library does not do:** probe node health, measure latency, resolve domains, populate DNS or Fake-IP tables, send packets, parse rule-set binaries, or provide client accounts/cloud sync. Health, observations, sticky storage and domain evidence are explicit inputs or side tables.
 - Exit identifiers are opaque configured names. The policy model has no alternative proxy protocol, cloud gateway or hidden-node type.
 
@@ -177,14 +177,14 @@ Compilation is bounded by `PolicyLimits`: `MaxRules` (1024), `MaxMatcherDepth` (
 
 ## Rule-set extension point
 
-`RuleSetMatcherDefinition` / `PolicyMatcher.RuleSet(id, requiredVersion)` is a stable boundary for the separate in-development rule-set component; this project contains no SRS parser and does not depend on that component yet. At compile time the caller provides an `IRuleSetCatalog` in `PolicyCompileOptions`. `Resolve` must return `Resolved` with an `IRuleSetMatcher` (which exposes `Id`, `Version` and `Match`); not found, version mismatch, unavailable or unsupported references produce diagnostics and no snapshot. Rule-set identity/version are included in the compiled matcher's own fingerprint input. At evaluation the referenced matcher is called with immutable `FlowFacts`; `Matched` and `NotMatched` participate in normal rule flow, while `Unknown` propagates as unknown and `Unsupported`/`Failed` fail closed with a trace. Any catalog/matcher implementation is caller-owned and must itself honor the no-I/O rule during evaluation if determinism is required. No binary SRS format is claimed as implemented here.
+`RuleSetMatcherDefinition` / `PolicyMatcher.RuleSet(id, requiredVersion)` is a stable boundary for the separate rule-set components. This project contains no SRS parser and does not directly reference them; V1.Policy.RuleSets supplies an in-memory catalog adapter for compiled SRS v5 assets, including the embedded Builtin catalog. At compile time the caller provides an `IRuleSetCatalog` in `PolicyCompileOptions`. `Resolve` must return `Resolved` with an `IRuleSetMatcher` (which exposes `Id`, `Version` and `Match`); not found, version mismatch, unavailable or unsupported references produce diagnostics and no snapshot. Rule-set identity/version are included in the compiled matcher's own fingerprint input. At evaluation the referenced matcher is called with immutable `FlowFacts`; `Matched` and `NotMatched` participate in normal rule flow, while `Unknown` propagates as unknown and `Unsupported`/`Failed` fail closed with a trace. Any catalog/matcher implementation is caller-owned and must itself honor the no-I/O rule during evaluation if determinism is required. No binary SRS format is claimed as implemented here.
 
-## Deliberate non-goals / not yet integrated
+## Deliberate non-goals and current integration boundary
 
-- No TS1 dialer, server, tunnel or platform packet redirection is implemented or tested here. `Route` and exit selection are pure decisions awaiting a host adapter; real network behavior, end-to-end enforcement and latency measurements are not demonstrated by this library.
+- No TS1 dialer, server, tunnel or platform packet redirection is implemented or tested here. `Route` and exit selection are pure decisions in this library. The bounded ClientHost slice is its only current consumer: it evaluates snapshots for local numeric TCP flows and opens a selected exit over the existing TS1 runtime. General network enforcement and latency measurements are not demonstrated.
 - No real health probing, active measurements, DNS resolver or Fake-IP allocator. All such data is external input and may be absent/unknown.
 - No client user accounts, configuration cloud sync, UI, persistence or default logging of user domains/processes. Counters and traces are in-memory unless a caller chooses to retain them.
-- No SRS parser/engine and no claim of full SRS v5 binary conformance; the matcher vocabulary and `IRuleSetCatalog` seam are provided for that integration.
+- No SRS parser/engine in this project and no claim of full SRS v5 binary conformance; V1.Policy.RuleSets supplies the catalog adapter, while the matcher vocabulary and `IRuleSetCatalog` seam remain generic.
 
 ## Test coverage
 

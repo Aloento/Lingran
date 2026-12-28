@@ -1,6 +1,6 @@
 # TsubasaSharp.V1.Entry
 
-Local entry front-end for the independent Tsubasa-Sharp v1.0.0 line. It accepts SOCKS5
+Local entry front-end for the independent Tsubasa-Sharp v1 rewrite (in development). It accepts SOCKS5
 (`CONNECT` and `UDP ASSOCIATE`) and HTTP `CONNECT` on one listener and turns them into a
 single, typed Flow request/data contract. It is a library, not an executable: the host injects
 the only egress seam and owns every decision about whether a target may be reached.
