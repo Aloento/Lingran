@@ -12,4 +12,7 @@
     <ProjectReference Include="../../src/TsubasaSharp.Acme/TsubasaSharp.Acme.csproj" />
     <ProjectReference Include="../../src/TsubasaSharp.Acme.Hosting/TsubasaSharp.Acme.Hosting.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.ServerHost.Tests" />
+  </ItemGroup>
 </Project>

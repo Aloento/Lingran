@@ -282,17 +282,25 @@ internal sealed class AcmeHostCertificateCoordinator : ICertificateSource, ITlsC
 
     private async Task EnsureStartedServersAsync(CancellationToken ct)
     {
-        if (_config.Challenges.Http01 is { } http && _httpServer is null)
+        try
         {
-            var server = new AcmeHttp01Server(_challengeRegistry, IPAddress.Parse(http.Bind), http.Port);
-            await server.StartAsync(ct).ConfigureAwait(false);
-            _httpServer = server;
+            if (_config.Challenges.Http01 is { } http && _httpServer is null)
+            {
+                var server = new AcmeHttp01Server(_challengeRegistry, IPAddress.Parse(http.Bind), http.Port);
+                await server.StartAsync(ct).ConfigureAwait(false);
+                _httpServer = server;
+            }
+            if (_config.Challenges.TlsAlpn01 is { } tls && _tlsServer is null)
+            {
+                var server = new AcmeTlsAlpn01Server(_challengeRegistry, IPAddress.Parse(tls.Bind), null, tls.Port);
+                await server.StartAsync(ct).ConfigureAwait(false);
+                _tlsServer = server;
+            }
         }
-        if (_config.Challenges.TlsAlpn01 is { } tls && _tlsServer is null)
+        catch
         {
-            var server = new AcmeTlsAlpn01Server(_challengeRegistry, IPAddress.Parse(tls.Bind), null, tls.Port);
-            await server.StartAsync(ct).ConfigureAwait(false);
-            _tlsServer = server;
+            await StopServersAsync().ConfigureAwait(false);
+            throw;
         }
     }
 
