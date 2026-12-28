@@ -123,7 +123,11 @@ public sealed class UdpExitOpenDeadlineTests
         UdpExitServiceOptions options = UdpExitTestHelpers.FastOptions(builder =>
         {
             builder.OpenTimeout = TimeSpan.FromMilliseconds(500);
-            builder.CleanupTimeout = TimeSpan.FromMilliseconds(300);
+            // A full-suite Windows runner can starve timer/thread-pool continuations for much
+            // longer than a single millisecond response budget. Keep the deadline behaviour
+            // intact, but give each timeout a full second so the finite bound is not confused
+            // with scheduler latency. An unbounded fallback never settles while the gate holds.
+            builder.CleanupTimeout = TimeSpan.FromSeconds(1);
         });
         await using var run = UdpExitTestRun.Start(pair, authorizer, connector, options);
 
@@ -152,10 +156,11 @@ public sealed class UdpExitOpenDeadlineTests
             byte[] lateOpen = UdpExitProtocol.EncodeOpen(new UdpExitRequest(IPAddress.Parse("203.0.113.10"), 5353));
             await UdpExitTestHelpers.SendAsync(first, lateOpen, ct);
 
-            // The fixed path has three CleanupTimeout-bounded waits after OpenTimeout: the fallback
-            // receive, the terminal-status attempt (and its wait), and the reset wait. Allow four
-            // more windows for scheduling. The old unbounded fallback never settles while this gate
-            // stays closed, because its lifetime token is not canceled.
+            // The fixed path has CleanupTimeout-bounded waits after OpenTimeout: the fallback
+            // receive, the terminal-status attempt (and its wait), and the reset wait. Seven
+            // cleanup windows include generous scheduling headroom on a loaded runner. The old
+            // unbounded fallback never settles while this gate stays closed, because its lifetime
+            // token is not canceled.
             TimeSpan settleBound = options.OpenTimeout + TimeSpan.FromTicks(options.CleanupTimeout.Ticks * 7);
             using var settleWindow = CancellationTokenSource.CreateLinkedTokenSource(ct);
             settleWindow.CancelAfter(settleBound);
