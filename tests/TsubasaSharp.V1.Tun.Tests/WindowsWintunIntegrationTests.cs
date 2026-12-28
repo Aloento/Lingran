@@ -20,8 +20,8 @@ public sealed class WindowsWintunNativeProbeTests
         }));
 
         Assert.Equal("open", exception.Operation);
-        // Wintun reports either "not found" or "access denied" for a missing adapter, depending on the host.
-        Assert.True(exception.Errno is 2 or 5, $"Expected a Wintun missing-adapter error code, observed {exception.Errno}: {exception.Message}");
+        // Depending on the host Wintun reports "file not found", "access denied", or Windows' "element not found" (1168).
+        Assert.True(exception.Errno is 2 or 5 or 1168, $"Expected a Wintun missing-adapter error code, observed {exception.Errno}: {exception.Message}");
         Assert.NotNull(exception.InnerException);
     }
 
@@ -91,7 +91,7 @@ public sealed class WindowsWintunIntegrationTests
         WindowsTunOpenOptions reopen = create with { Mode = WindowsTunAdapterMode.OpenExisting };
         TunDeviceException gone = Assert.Throws<TunDeviceException>(() => WindowsTunDevice.Open(reopen));
         Assert.Equal("open", gone.Operation);
-        // Wintun reports either "not found" or "access denied" for a missing adapter, depending on the host.
-        Assert.True(gone.Errno is 2 or 5, $"Expected Wintun's missing-adapter error after disposal, observed {gone.Errno}: {gone.Message}");
+        // The same host-dependent missing-adapter codes apply after the last handle removes the adapter.
+        Assert.True(gone.Errno is 2 or 5 or 1168, $"Expected Wintun's missing-adapter error after disposal, observed {gone.Errno}: {gone.Message}");
     }
 }
