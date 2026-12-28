@@ -498,7 +498,13 @@ public sealed class Ts1Session : IAsyncDisposable
             // the previous Pump already built the pending packet and waits for the carrier wake.
             // Leave it queued; the wake drives the next Pump. This avoids no-op pumps after
             // inbound batches while the carrier has no allowance.
-            if (Volatile.Read(ref _allowanceWaiterArmed) != 0)
+            // An explicit pulse is a caller's request to make progress now. The carrier may have
+            // restored credit while the asynchronous wake continuation is still waiting to run:
+            // Allowance was already signalled, but WatchAllowanceAsync has not cleared the arm.
+            // Do not discard that explicit drive when live credit is sufficient for a full packet.
+            // A background tick still skips the pump, and the pending wake rechecks credit later.
+            if (Volatile.Read(ref _allowanceWaiterArmed) != 0 &&
+                (!forceTick || _adapter.GetTxAllowanceBytes() < _fabric.Mps))
             {
                 return;
             }

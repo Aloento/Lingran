@@ -52,6 +52,7 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     private int _allowance = int.MaxValue;
     private int _allowanceWaitCalls;
     private int _sendGateWaits;
+    private int _allowanceSignalGateWaits;
 
     public MemoryCarrierConnection(Ts1CarrierKind kind, int mps = 256)
     {
@@ -79,9 +80,12 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     public int AbortCount => Volatile.Read(ref _abortCount);
     public int DisposeCount => Volatile.Read(ref _disposeCount);
     public int AllowanceWaitCalls => Volatile.Read(ref _allowanceWaitCalls);
+    public int AllowanceSignalGateWaits => Volatile.Read(ref _allowanceSignalGateWaits);
     public bool IsTransportClosed => Volatile.Read(ref _transportClosed) != 0;
     public int SendGateWaits => Volatile.Read(ref _sendGateWaits);
     public TaskCompletionSource<bool>? SendGate { get; set; }
+    /// <summary>Test hook: holds the carrier's wait method after the allowance signal arrived.</summary>
+    public TaskCompletionSource<bool>? AllowanceSignalGate { get; set; }
 
     public void Attach(ITs1CarrierObserver observer)
     {
@@ -156,6 +160,11 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
             try
             {
                 await waiter.Task.ConfigureAwait(false);
+                if (AllowanceSignalGate is { } signalGate)
+                {
+                    Interlocked.Increment(ref _allowanceSignalGateWaits);
+                    await signalGate.Task.ConfigureAwait(false);
+                }
             }
             finally
             {
