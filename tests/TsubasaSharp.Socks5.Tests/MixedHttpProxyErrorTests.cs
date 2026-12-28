@@ -230,7 +230,10 @@ public sealed class MixedHttpProxyErrorTests
             return new TestRemoteConnection();
         }
 
-        await using var host = await MixedTestServer.StartAsync(Connector, handshakeTimeout: TimeSpan.FromMilliseconds(400));
+        // The same setup budget covers request-head parsing and the stalled connector.
+        // Leave headroom for a loaded CI runner to read the headers before testing
+        // the connector-timeout classification, without changing production timing.
+        await using var host = await MixedTestServer.StartAsync(Connector, handshakeTimeout: TimeSpan.FromSeconds(3));
         await using var client = await RawProxyClient.ConnectAsync(host.EndPoint, ct);
         await client.SendAsync(request, ct);
         client.ShutdownSend();
