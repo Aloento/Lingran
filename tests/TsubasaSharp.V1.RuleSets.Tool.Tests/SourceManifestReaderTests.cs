@@ -64,7 +64,8 @@ public sealed class SourceManifestReaderTests
     [Fact]
     public void Parse_RejectsMalformedOrOutOfProfileManifests()
     {
-        var manifest = ValidManifest();
+        // Normalize source line endings so CRLF checkouts exercise the same byte-level case table.
+        var manifest = ValidManifest().Replace("\r\n", "\n");
         var hash = TestBundleFixture.Sha256Hex(TestBundleFixture.SetOneBytes());
         using var temp = new TemporaryDirectory();
         var twoSets = Encoding.UTF8.GetString(TestBundleFixture.CreateSource(temp.Root));

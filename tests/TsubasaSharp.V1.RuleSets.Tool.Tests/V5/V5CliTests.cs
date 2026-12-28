@@ -21,7 +21,7 @@ public sealed class V5CliTests
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("build-v5 --source <dir> --output <dir>", result.Output);
         Assert.Contains("Controlled, offline producer for the one pinned upstream source snapshot", result.Output);
-        Assert.Contains("LICENSE,\n  NOTICE.md, and manifest.json", result.Output);
+        Assert.Contains("LICENSE,\n  NOTICE.md, and manifest.json", result.Output.Replace("\r\n", "\n"));
         Assert.DoesNotContain("http://", result.Output);
         Assert.DoesNotContain("https://", result.Output);
         Assert.Equal(string.Empty, result.Error);
