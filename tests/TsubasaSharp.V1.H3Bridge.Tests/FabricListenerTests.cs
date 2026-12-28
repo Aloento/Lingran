@@ -29,6 +29,24 @@ public sealed class FabricListenerTests
         Assert.Empty(frame.Payload);
     }
 
+    private static (H3LocalTrust Trust, byte[] Key) NewTrust()
+    {
+        byte[] key = H3LocalTrust.GenerateKey();
+        return (new H3LocalTrust(key), key);
+    }
+
+    private static Task<byte[]> OpenAuthenticatedLaneAsync(
+        FabricTestPeer peer,
+        H3LocalTrust trust,
+        byte[] key,
+        int maxDatagramPayload = 256,
+        CancellationToken cancellationToken = default)
+        => peer.WriteAuthenticatedOpenAsync(
+            trust,
+            key,
+            FabricTestWire.OpenJson(maxDatagramPayload: maxDatagramPayload),
+            cancellationToken: cancellationToken);
+
     private static async Task WriteAllowingPeerResetAsync(FabricTestPeer peer, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
     {
         try
@@ -70,6 +88,7 @@ public sealed class FabricListenerTests
     public async Task ValidOpen_RoundTripsData_BothDirections()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         string laneId = new string('a', FabricProtocol.LaneIdLength);
         string subject = "example-subject-1";
         string tokenId = "example-token-record-1";
@@ -88,10 +107,10 @@ public sealed class FabricListenerTests
             Assert.Equal(secondPayload, RequirePayload(await lane.ReceiveAsync(cancellationToken)));
         });
 
-        await using var listener = new FabricListener(handler, new FabricListenerOptions { MaxConcurrentLanes = 4, OpenTimeout = TimeSpan.FromSeconds(5) });
+        await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { MaxConcurrentLanes = 4, OpenTimeout = TimeSpan.FromSeconds(5) });
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await peer.WriteOpenAsync(FabricTestWire.OpenJson(laneId, subject, tokenId, 8), timeout.Token);
+        await peer.WriteAuthenticatedOpenAsync(trust, key, FabricTestWire.OpenJson(laneId, subject, tokenId, 8), subject, tokenId, timeout.Token);
         await handler.Entered.WaitAsync(Patience);
 
         await peer.WriteFrameAsync(FabricTestWire.Data, firstPayload, timeout.Token);
@@ -112,16 +131,17 @@ public sealed class FabricListenerTests
     public async Task SendRejectsEmptyAndOversized_AndBoundarySucceeds()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new OneLaneHandler(async (lane, cancellationToken) =>
         {
             await release.Task.WaitAsync(cancellationToken);
         });
 
-        await using var listener = new FabricListener(handler);
+        await using var listener = new FabricListener(handler, trust);
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await peer.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 16), timeout.Token);
+        await OpenAuthenticatedLaneAsync(peer, trust, key, 16, timeout.Token);
         OpenedLane lane = await handler.Entered.WaitAsync(Patience);
 
         await Assert.ThrowsAsync<ArgumentException>(async () =>
@@ -156,6 +176,7 @@ public sealed class FabricListenerTests
     public async Task PeerClose_IsTerminal_AndServerRepliesWithClose()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         byte[] payload = Encoding.UTF8.GetBytes("one-last-datagram");
 
         var handler = new OneLaneHandler(async (lane, cancellationToken) =>
@@ -171,10 +192,10 @@ public sealed class FabricListenerTests
             });
         });
 
-        await using var listener = new FabricListener(handler);
+        await using var listener = new FabricListener(handler, trust);
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await peer.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 80), timeout.Token);
+        await OpenAuthenticatedLaneAsync(peer, trust, key, 80, timeout.Token);
         await handler.Entered.WaitAsync(Patience);
 
         await peer.WriteFrameAsync(FabricTestWire.Data, payload, timeout.Token);
@@ -190,6 +211,7 @@ public sealed class FabricListenerTests
     public async Task AbruptPeerDisconnect_FaultsReceive_AndCompletesLane()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         var observed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new OneLaneHandler(async (lane, cancellationToken) =>
         {
@@ -206,10 +228,10 @@ public sealed class FabricListenerTests
             observed.TrySetResult(caught);
         });
 
-        await using var listener = new FabricListener(handler);
+        await using var listener = new FabricListener(handler, trust);
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await peer.WriteOpenAsync(timeout.Token);
+        await OpenAuthenticatedLaneAsync(peer, trust, key, cancellationToken: timeout.Token);
         OpenedLane lane = await handler.Entered.WaitAsync(Patience);
 
         await peer.DisposeAsync();
@@ -226,6 +248,7 @@ public sealed class FabricListenerTests
     public async Task TruncatedDataFrame_IsAnAbruptLaneClose()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         var observed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new OneLaneHandler(async (lane, cancellationToken) =>
         {
@@ -242,10 +265,10 @@ public sealed class FabricListenerTests
             observed.TrySetResult(caught);
         });
 
-        await using var listener = new FabricListener(handler);
+        await using var listener = new FabricListener(handler, trust);
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await peer.WriteOpenAsync(timeout.Token);
+        await OpenAuthenticatedLaneAsync(peer, trust, key, cancellationToken: timeout.Token);
         await handler.Entered.WaitAsync(Patience);
 
         await peer.WriteRawAsync(FabricTestWire.Header(FabricTestWire.Data, 4), timeout.Token);
@@ -277,6 +300,7 @@ public sealed class FabricListenerTests
         foreach ((string name, byte[] frame) in cases)
         {
             using var caseTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var (trust, key) = NewTrust();
             var observed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             var handler = new OneLaneHandler(async (lane, cancellationToken) =>
             {
@@ -296,10 +320,10 @@ public sealed class FabricListenerTests
                 observed.TrySetResult(caught);
             });
 
-            await using var listener = new FabricListener(handler, new FabricListenerOptions { OpenTimeout = TimeSpan.FromSeconds(5) });
+            await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { OpenTimeout = TimeSpan.FromSeconds(5) });
             await listener.StartAsync(caseTimeout.Token);
             await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, caseTimeout.Token);
-            await peer.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 16), caseTimeout.Token);
+            await OpenAuthenticatedLaneAsync(peer, trust, key, 16, caseTimeout.Token);
             await handler.Entered.WaitAsync(Patience);
 
             await WriteAllowingPeerResetAsync(peer, frame, caseTimeout.Token);
@@ -313,41 +337,32 @@ public sealed class FabricListenerTests
     }
 
     [Fact]
-    public async Task InvalidFirstFrame_IsRejected_WithoutInvokingHandler()
+    public async Task InvalidInitialHandshake_IsRejected_WithoutInvokingHandler()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        byte[] unknownField = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object?>
-        {
-            ["version"] = 1,
-            ["laneId"] = FabricTestWire.LaneId,
-            ["subject"] = FabricTestWire.Subject,
-            ["tokenId"] = FabricTestWire.TokenId,
-            ["maxDatagramPayload"] = 64,
-            ["bearer"] = "not-a-credential",
-        });
-
+        byte[] helloPayload = new byte[FabricProtocol.HandshakePayloadSize];
         (string Name, byte[] Frame)[] cases =
         [
-            ("wrong-version", FabricTestWire.Frame(FabricTestWire.Open, FabricTestWire.OpenJson(), version: 2)),
-            ("reserved-bits", FabricTestWire.Frame(FabricTestWire.Open, FabricTestWire.OpenJson(), reserved: 1)),
+            ("wrong-version", FabricTestWire.Frame(FabricTestWire.Hello, helloPayload, version: 2)),
+            ("reserved-bits", FabricTestWire.Frame(FabricTestWire.Hello, helloPayload, reserved: 1)),
             ("data-first", FabricTestWire.Frame(FabricTestWire.Data, new byte[] { 1 })),
             ("close-first", FabricTestWire.Frame(FabricTestWire.Close, ReadOnlySpan<byte>.Empty)),
+            ("open-without-hello", FabricTestWire.Frame(FabricTestWire.Open, FabricTestWire.OpenJson())),
+            ("challenge-from-client", FabricTestWire.Frame(FabricTestWire.Challenge, helloPayload)),
             ("unknown-first-type", FabricTestWire.Frame(99, new byte[] { 1 })),
-            ("empty-open", FabricTestWire.Header(FabricTestWire.Open, 0)),
-            ("oversized-open-header", FabricTestWire.Header(FabricTestWire.Open, (uint)FabricProtocol.MaxOpenPayloadSize + 1)),
-            ("huge-open-header", FabricTestWire.Header(FabricTestWire.Open, uint.MaxValue)),
-            ("malformed-json", FabricTestWire.Frame(FabricTestWire.Open, Encoding.UTF8.GetBytes("{not-json"))),
-            ("unknown-field", FabricTestWire.Frame(FabricTestWire.Open, unknownField)),
-            ("invalid-lane", FabricTestWire.Frame(FabricTestWire.Open, FabricTestWire.OpenJson(laneId: new string('A', FabricProtocol.LaneIdLength)))),
-            ("invalid-max", FabricTestWire.Frame(FabricTestWire.Open, FabricTestWire.OpenJson(maxDatagramPayload: 0))),
+            ("empty-hello", FabricTestWire.Header(FabricTestWire.Hello, 0)),
+            ("short-hello", FabricTestWire.Frame(FabricTestWire.Hello, new byte[FabricProtocol.HandshakePayloadSize - 1])),
+            ("long-hello", FabricTestWire.Frame(FabricTestWire.Hello, new byte[FabricProtocol.HandshakePayloadSize + 1])),
+            ("huge-hello-header", FabricTestWire.Header(FabricTestWire.Hello, uint.MaxValue)),
+            ("zero-hello-proof", FabricTestWire.Frame(FabricTestWire.Hello, new byte[FabricProtocol.HandshakePayloadSize])),
         ];
 
         foreach ((string name, byte[] frame) in cases)
         {
             using var caseTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var (trust, _) = NewTrust();
             var handler = new OneLaneHandler((_, _) => Task.CompletedTask);
-
-            await using var listener = new FabricListener(handler, new FabricListenerOptions { OpenTimeout = TimeSpan.FromSeconds(5) });
+            await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { OpenTimeout = TimeSpan.FromSeconds(5) });
             await listener.StartAsync(caseTimeout.Token);
             await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, caseTimeout.Token);
 
@@ -360,15 +375,114 @@ public sealed class FabricListenerTests
     }
 
     [Fact]
+    public async Task InvalidAuthenticatedOpen_IsRejected_WithoutInvokingHandler()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        byte[] unknownField = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object?>
+        {
+            ["version"] = 1,
+            ["laneId"] = FabricTestWire.LaneId,
+            ["subject"] = FabricTestWire.Subject,
+            ["tokenId"] = FabricTestWire.TokenId,
+            ["maxDatagramPayload"] = 64,
+            ["bearer"] = "not-a-credential",
+        });
+        (string Name, Func<FabricTestPeer, byte[], Task> Send)[] cases =
+        [
+            ("wrong-version", (peer, capability) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. FabricTestWire.OpenJson()], version: 2))),
+            ("reserved-bits", (peer, capability) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. FabricTestWire.OpenJson()], reserved: 1))),
+            ("data-instead-of-open", (peer, _) => peer.WriteFrameAsync(FabricTestWire.Data, new byte[] { 1 })),
+            ("close-instead-of-open", (peer, _) => peer.WriteFrameAsync(FabricTestWire.Close, ReadOnlyMemory<byte>.Empty)),
+            ("second-hello", (peer, _) => peer.WriteFrameAsync(FabricTestWire.Hello, new byte[FabricProtocol.HandshakePayloadSize])),
+            ("unknown-type", (peer, _) => peer.WriteFrameAsync(99, new byte[] { 1 })),
+            ("empty-open", (peer, _) => peer.WriteFrameAsync(FabricTestWire.Open, ReadOnlyMemory<byte>.Empty)),
+            ("capability-only", (peer, capability) => peer.WriteFrameAsync(FabricTestWire.Open, capability)),
+            ("missing-capability", (peer, _) => peer.WriteFrameAsync(FabricTestWire.Open, FabricTestWire.OpenJson())),
+            ("zero-capability", (peer, _) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. new byte[H3LocalTrust.CapabilitySize], .. FabricTestWire.OpenJson()]))),
+            ("oversized-open-header", (peer, _) => peer.WriteRawAsync(FabricTestWire.Header(FabricTestWire.Open, (uint)FabricProtocol.MaxAuthenticatedOpenPayloadSize + 1))),
+            ("huge-open-header", (peer, _) => peer.WriteRawAsync(FabricTestWire.Header(FabricTestWire.Open, uint.MaxValue))),
+            ("malformed-json", (peer, capability) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. Encoding.UTF8.GetBytes("{not-json")]))),
+            ("unknown-field", (peer, capability) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. unknownField]))),
+            ("invalid-lane", (peer, capability) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. FabricTestWire.OpenJson(laneId: new string('A', FabricProtocol.LaneIdLength))]))),
+            ("invalid-max", (peer, capability) => peer.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. FabricTestWire.OpenJson(maxDatagramPayload: 0)]))),
+        ];
+
+        foreach ((string name, Func<FabricTestPeer, byte[], Task> send) in cases)
+        {
+            using var caseTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var (trust, key) = NewTrust();
+            var handler = new OneLaneHandler((_, _) => Task.CompletedTask);
+            await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { OpenTimeout = TimeSpan.FromSeconds(5) });
+            await listener.StartAsync(caseTimeout.Token);
+            await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, caseTimeout.Token);
+            byte[] capability = await peer.CompleteFabricHelloAsync(trust, key, cancellationToken: caseTimeout.Token);
+
+            await send(peer, capability);
+
+            Assert.True(await peer.IsClosedAsync(Patience, caseTimeout.Token), name);
+            Assert.Equal(0, handler.Count);
+            Assert.False(handler.Entered.IsCompleted);
+        }
+    }
+
+    [Fact]
+    public async Task FabricCapability_IsBoundToIdentityAndSingleUse()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var (trust, key) = NewTrust();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new OneLaneHandler(async (_, cancellationToken) => await release.Task.WaitAsync(cancellationToken));
+        await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { OpenTimeout = TimeSpan.FromSeconds(5) });
+        await listener.StartAsync(timeout.Token);
+
+        await using (var wrongSubject = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token))
+        {
+            byte[] capability = await wrongSubject.CompleteFabricHelloAsync(trust, key, subject: "other-subject", cancellationToken: timeout.Token);
+            await wrongSubject.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. FabricTestWire.OpenJson(maxDatagramPayload: 64)]), timeout.Token);
+            Assert.True(await wrongSubject.IsClosedAsync(Patience, timeout.Token));
+        }
+
+        await using (var wrongToken = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token))
+        {
+            // privacy-scan: allow-next-line secret.assignment reason="synthetic other-token identity used to verify capability binding; not a credential"
+            byte[] capability = await wrongToken.CompleteFabricHelloAsync(trust, key, tokenId: "other-token-record", cancellationToken: timeout.Token);
+            await wrongToken.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. capability, .. FabricTestWire.OpenJson(maxDatagramPayload: 64)]), timeout.Token);
+            Assert.True(await wrongToken.IsClosedAsync(Patience, timeout.Token));
+        }
+
+        Assert.Equal(0, handler.Count);
+
+        await using var first = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
+        byte[] issued = await first.WriteAuthenticatedOpenAsync(trust, key, FabricTestWire.OpenJson(maxDatagramPayload: 64), cancellationToken: timeout.Token);
+        await handler.Entered.WaitAsync(Patience);
+        Assert.Equal(1, handler.Count);
+
+        await using (var replay = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token))
+        {
+            await replay.CompleteFabricHelloAsync(trust, key, cancellationToken: timeout.Token);
+            await replay.WriteRawAsync(FabricTestWire.Frame(FabricTestWire.Open, [.. issued, .. FabricTestWire.OpenJson(maxDatagramPayload: 64)]), timeout.Token);
+            Assert.True(await replay.IsClosedAsync(Patience, timeout.Token));
+        }
+
+        Assert.Equal(1, handler.Count);
+        release.TrySetResult();
+        await handler.Completed.WaitAsync(Patience);
+        handler.ThrowIfFailed();
+        AssertClose(await ExpectFrameAsync(first, timeout.Token));
+        Assert.Equal(1, handler.Count);
+    }
+
+    [Fact]
     public async Task OpenTimeout_ClosesIncompleteFirstFrame_WithoutHandler()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, _) = NewTrust();
         var handler = new OneLaneHandler((_, _) => Task.CompletedTask);
-        await using var listener = new FabricListener(handler, new FabricListenerOptions { OpenTimeout = TimeSpan.FromMilliseconds(250) });
+        await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { OpenTimeout = TimeSpan.FromMilliseconds(250) });
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
 
-        byte[] frame = FabricTestWire.Frame(FabricTestWire.Open, FabricTestWire.OpenJson());
+        byte[] frame = FabricTestWire.Frame(FabricTestWire.Hello, new byte[FabricProtocol.HandshakePayloadSize]);
         Stopwatch stopwatch = Stopwatch.StartNew();
         await peer.WriteRawAsync(frame[..3], timeout.Token);
         bool closed = await peer.IsClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
@@ -383,6 +497,7 @@ public sealed class FabricListenerTests
     public async Task Cancellation_OfReceiveWaitAndPreCanceledSend_LeavesLaneUsable()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         var entered = new TaskCompletionSource<OpenedLane>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new OneLaneHandler(async (lane, cancellationToken) =>
@@ -391,10 +506,10 @@ public sealed class FabricListenerTests
             await release.Task.WaitAsync(cancellationToken);
         });
 
-        await using var listener = new FabricListener(handler);
+        await using var listener = new FabricListener(handler, trust);
         await listener.StartAsync(timeout.Token);
         await using var peer = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await peer.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 32), timeout.Token);
+        await OpenAuthenticatedLaneAsync(peer, trust, key, 32, timeout.Token);
         OpenedLane lane = await entered.Task.WaitAsync(Patience);
 
         using (var canceled = new CancellationTokenSource())
@@ -434,6 +549,7 @@ public sealed class FabricListenerTests
     public async Task ConcurrentLaneLimit_RejectsExtraConnections_AndReleasesAfterHandlerReturns()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var (trust, key) = NewTrust();
         var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondEntered = new TaskCompletionSource<OpenedLane>(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -455,10 +571,10 @@ public sealed class FabricListenerTests
             }
         });
 
-        await using var listener = new FabricListener(handler, new FabricListenerOptions { MaxConcurrentLanes = 1, OpenTimeout = TimeSpan.FromSeconds(5) });
+        await using var listener = new FabricListener(handler, trust, new FabricListenerOptions { MaxConcurrentLanes = 1, OpenTimeout = TimeSpan.FromSeconds(5) });
         await listener.StartAsync(timeout.Token);
         await using var first = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
-        await first.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 64), timeout.Token);
+        await OpenAuthenticatedLaneAsync(first, trust, key, 64, timeout.Token);
         await firstEntered.Task.WaitAsync(Patience);
         Assert.Equal(1, handler.Count);
 
@@ -481,7 +597,7 @@ public sealed class FabricListenerTests
             FabricTestPeer candidate = await FabricTestPeer.ConnectAsync(listener.BoundPort, timeout.Token);
             try
             {
-                await candidate.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 64), timeout.Token);
+                await OpenAuthenticatedLaneAsync(candidate, trust, key, 64, timeout.Token);
             }
             catch (IOException)
             {
@@ -546,6 +662,7 @@ public sealed class FabricListenerTests
     public async Task Lifecycle_StopCancelsHandlers_ClosesLanes_AndReleasesPort()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var (trust, key) = NewTrust();
         var cancellationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handler = new OneLaneHandler(async (lane, cancellationToken) =>
         {
@@ -559,7 +676,7 @@ public sealed class FabricListenerTests
             }
         });
 
-        await using var listener = new FabricListener(handler);
+        await using var listener = new FabricListener(handler, trust);
         Assert.Throws<InvalidOperationException>(() => _ = listener.BoundPort);
 
         await listener.StartAsync(timeout.Token);
@@ -567,7 +684,7 @@ public sealed class FabricListenerTests
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await listener.StartAsync());
 
         await using var peer = await FabricTestPeer.ConnectAsync(port, timeout.Token);
-        await peer.WriteOpenAsync(FabricTestWire.OpenJson(maxDatagramPayload: 64), timeout.Token);
+        await OpenAuthenticatedLaneAsync(peer, trust, key, 64, timeout.Token);
         OpenedLane lane = await handler.Entered.WaitAsync(Patience);
 
         await listener.StopAsync();

@@ -1,12 +1,14 @@
 package edge
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"time"
 
 	"tsubasa.example/v1/edge/h3/internal/introspect"
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 const (
@@ -25,6 +27,7 @@ type handler struct {
 	logger        *slog.Logger
 	proxy         *httputil.ReverseProxy
 	introspection *introspect.Client
+	localTrustKey []byte
 	proxySlot     chan struct{}
 	authSlot      chan struct{}
 	laneSlot      chan struct{}
@@ -35,7 +38,11 @@ func newHandler(cfg Config) (*handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	ic, err := introspect.NewClient(cfg.IntrospectionURL, introspectTimeout)
+	if !localtrust.ValidKey(cfg.LocalTrustKey) {
+		return nil, fmt.Errorf("invalid local trust key")
+	}
+	localTrustKey := append([]byte(nil), cfg.LocalTrustKey...)
+	ic, err := introspect.NewClient(cfg.IntrospectionURL, introspectTimeout, localTrustKey)
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +54,7 @@ func newHandler(cfg Config) (*handler, error) {
 		cfg:           cfg,
 		logger:        logger,
 		introspection: ic,
+		localTrustKey: localTrustKey,
 		proxySlot:     make(chan struct{}, cfg.MaxProxyRequests),
 		authSlot:      make(chan struct{}, cfg.MaxAuthRequests),
 		laneSlot:      make(chan struct{}, cfg.MaxLanes),

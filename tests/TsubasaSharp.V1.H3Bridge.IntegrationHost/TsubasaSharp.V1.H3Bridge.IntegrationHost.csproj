@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TsubasaSharp.V1.H3Bridge.IntegrationHost</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.H3Bridge.IntegrationHost</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/TsubasaSharp.V1.H3Bridge/TsubasaSharp.V1.H3Bridge.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.V1.Auth/TsubasaSharp.V1.Auth.csproj" />
+  </ItemGroup>
+</Project>

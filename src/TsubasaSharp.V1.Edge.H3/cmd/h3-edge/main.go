@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"tsubasa.example/v1/edge/h3/internal/edge"
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 func main() {
@@ -26,6 +27,12 @@ func main() {
 
 func run() error {
 	fs := flag.NewFlagSet("h3-edge", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: h3-edge [flags]")
+		fmt.Fprintln(fs.Output(), "required environment: "+localtrust.EnvKey+"=<32 random bytes, canonical base64url>")
+		fmt.Fprintln(fs.Output(), "the local trust key is never accepted as a flag")
+		fs.PrintDefaults()
+	}
 	listen := fs.String("listen", "127.0.0.1:4433", "single UDP listen address (IP literal:port)")
 	certFile := fs.String("cert", "", "TLS 1.3 certificate chain file")
 	keyFile := fs.String("key", "", "TLS private key file")
@@ -53,6 +60,10 @@ func run() error {
 		return fmt.Errorf("invalid -log-level: %w", err)
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	localKey, err := localtrust.ParseKey(os.Getenv(localtrust.EnvKey))
+	if err != nil {
+		return fmt.Errorf("%s is required and must be canonical unpadded base64url of 32 non-zero bytes", localtrust.EnvKey)
+	}
 	cfg := edge.Config{
 		Listen:               *listen,
 		CertFile:             *certFile,
@@ -60,6 +71,7 @@ func run() error {
 		Origin:               *origin,
 		IntrospectionURL:     *introspectURL,
 		FabricAddress:        *fabricAddress,
+		LocalTrustKey:        localKey,
 		MaxConnections:       *maxConnections,
 		MaxProxyRequests:     *maxProxyRequests,
 		MaxAuthRequests:      *maxAuthRequests,

@@ -125,7 +125,7 @@ func (s *handler) serveTS1(w http.ResponseWriter, r *http.Request) {
 		writeStatus(w, http.StatusServiceUnavailable)
 		return
 	}
-	fc, err := fabric.Dial(r.Context(), s.cfg.FabricAddress, open, s.cfg.MaxDatagramPayload)
+	fc, err := fabric.Dial(r.Context(), s.cfg.FabricAddress, open, s.cfg.MaxDatagramPayload, s.localTrustKey, principal.Capability)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

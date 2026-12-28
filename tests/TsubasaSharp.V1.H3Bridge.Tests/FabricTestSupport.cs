@@ -12,6 +12,8 @@ internal static class FabricTestWire
     public const byte Open = 1;
     public const byte Data = 2;
     public const byte Close = 3;
+    public const byte Hello = 4;
+    public const byte Challenge = 5;
     public const string LaneId = "0123456789abcdef0123456789abcdef";
     public const string Subject = "example-subject";
     public const string TokenId = "example-token-record";

@@ -3,9 +3,10 @@ namespace TsubasaSharp.V1.H3Bridge;
 /// <summary>Wire constants for the loopback TCP fabric protocol (version 1).</summary>
 /// <remarks>
 /// Each frame has an 8-byte big-endian header: one version byte, one frame-type byte, two zero
-/// reserved bytes, and a 32-bit payload length. The first frame on a connection must be a JSON OPEN
-/// frame; subsequent frames carry DATA payloads or an empty CLOSE frame. Authentication is an edge
-/// concern and is never part of this protocol.
+/// reserved bytes, and a 32-bit payload length. The edge sends HELLO, the listener replies
+/// CHALLENGE, then the edge sends an authenticated OPEN: a 32-byte capability followed by the
+/// JSON document. Subsequent frames carry DATA payloads or an empty CLOSE frame. The channel is
+/// authenticated and integrity-checked, not encrypted; bearer credentials never enter it.
 /// </remarks>
 public static class FabricProtocol
 {
@@ -17,6 +18,15 @@ public static class FabricProtocol
 
     /// <summary>The largest permitted OPEN payload in bytes.</summary>
     public const int MaxOpenPayloadSize = 1024;
+
+    /// <summary>The fixed HELLO/CHALLENGE payload length: a 32-byte nonce and a 32-byte HMAC.</summary>
+    public const int HandshakePayloadSize = 64;
+
+    /// <summary>The smallest authenticated OPEN payload: 32 capability bytes plus a one-byte JSON object.</summary>
+    public const int AuthenticatedOpenMinimumSize = 33;
+
+    /// <summary>The largest authenticated OPEN payload: 32 capability bytes plus the JSON limit.</summary>
+    public const int MaxAuthenticatedOpenPayloadSize = 32 + MaxOpenPayloadSize;
 
     /// <summary>The largest permitted DATA payload in bytes, regardless of the lane limit.</summary>
     public const int MaxDatagramPayloadSize = 2048;

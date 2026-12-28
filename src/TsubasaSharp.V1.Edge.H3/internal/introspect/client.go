@@ -1,9 +1,10 @@
 // Package introspect implements the sidecar side of bearer-token introspection.
-// It forwards the opaque Authorization header over cleartext HTTP/2 on loopback
-// to a controlled .NET endpoint and never parses or logs the bearer token.
+// Before sending an opaque Authorization header it authenticates the h2c
+// endpoint with the per-launch local trust key, on the same pinned connection.
 package introspect
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 // ErrUnauthorized is returned for a rejected or expired credential. Every
@@ -25,10 +28,13 @@ const (
 	defaultTimeout   = 3 * time.Second
 )
 
-// Principal is the minimum verified identity returned by introspection.
+// Principal is the verified identity and its one-time fabric capability. The
+// capability is a local secret: it must not be logged, persisted or returned
+// outside the edge-to-fabric OPEN handshake.
 type Principal struct {
-	Subject string // authenticated device subject (sub)
-	TokenID string // authenticated token record id (jti)
+	Subject    string
+	TokenID    string
+	Capability []byte
 }
 
 // ValidateURL accepts only an explicit http URL with a literal loopback host,
@@ -67,19 +73,34 @@ func ValidateURL(raw string) error {
 	return nil
 }
 
-// Client performs HTTP/2 (h2c) introspection requests against one fixed URL.
+// Client performs mutually authenticated HTTP/2 (h2c) introspection requests
+// against one fixed URL. Only one h2c connection is pooled so both requests of
+// one preflight/authenticate exchange stay on the connection that owns the
+// server challenge. Proxies and redirects are disabled.
 type Client struct {
 	endpoint   string
+	path       string
+	key        []byte
 	httpClient *http.Client
 	transport  *http.Transport
 	timeout    time.Duration
+	// gate serializes complete preflight/authenticate exchanges. The server
+	// keeps one outstanding challenge per h2c connection, so concurrent calls
+	// must not interleave their requests on the single pooled connection.
+	gate chan struct{}
 }
 
-// NewClient validates endpoint and builds a dedicated h2c-only HTTP client.
-// Proxies are disabled and redirects are never followed.
-func NewClient(endpoint string, timeout time.Duration) (*Client, error) {
+// NewClient validates endpoint/key and builds a dedicated h2c-only HTTP client.
+func NewClient(endpoint string, timeout time.Duration, key []byte) (*Client, error) {
 	if err := ValidateURL(endpoint); err != nil {
 		return nil, err
+	}
+	if !localtrust.ValidKey(key) {
+		return nil, fmt.Errorf("invalid local trust key")
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("invalid introspection URL")
 	}
 	if timeout <= 0 {
 		timeout = defaultTimeout
@@ -92,12 +113,14 @@ func NewClient(endpoint string, timeout time.Duration) (*Client, error) {
 		Protocols:              protocols,
 		DialContext:            dialer.DialContext,
 		MaxResponseHeaderBytes: 8 << 10,
-		MaxConnsPerHost:        16,
+		MaxConnsPerHost:        1,
 		IdleConnTimeout:        30 * time.Second,
 		ForceAttemptHTTP2:      true,
 	}
 	return &Client{
 		endpoint:  endpoint,
+		path:      u.Path,
+		key:       append([]byte(nil), key...),
 		transport: transport,
 		httpClient: &http.Client{
 			Transport:     transport,
@@ -105,6 +128,7 @@ func NewClient(endpoint string, timeout time.Duration) (*Client, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		timeout: timeout,
+		gate:    make(chan struct{}, 1),
 	}, nil
 }
 
@@ -112,9 +136,10 @@ func NewClient(endpoint string, timeout time.Duration) (*Client, error) {
 func (c *Client) CloseIdleConnections() { c.httpClient.CloseIdleConnections() }
 
 type introspectionResponse struct {
-	Active  bool   `json:"active"`
-	Subject string `json:"sub"`
-	TokenID string `json:"jti"`
+	Active           bool   `json:"active"`
+	Subject          string `json:"sub"`
+	TokenID          string `json:"jti"`
+	FabricCapability string `json:"fabricCapability"`
 }
 
 func validateIdentity(s string) bool {
@@ -129,24 +154,104 @@ func validateIdentity(s string) bool {
 	return true
 }
 
-// Authenticate forwards authorization (the complete opaque Authorization
-// header value) to the introspection endpoint. Only HTTP 200 with active=true
-// and valid sub/jti is an authenticated principal. HTTP 401/403 and an inactive
-// record are ErrUnauthorized; transport, protocol, status and body failures are
-// plain errors so the edge fails closed with 503. No error contains the header
-// value or the response body.
+func singleHeader(h http.Header, name string) (string, bool) {
+	values := h.Values(name)
+	if len(values) != 1 {
+		return "", false
+	}
+	return values[0], true
+}
+
+func (c *Client) newRequest(ctx context.Context) (*http.Request, error) {
+	return http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, nil)
+}
+
+func requireH2(resp *http.Response) error {
+	if resp.ProtoMajor != 2 {
+		return fmt.Errorf("introspection response was not HTTP/2")
+	}
+	return nil
+}
+
+// preflight proves knowledge of the local key to the endpoint and verifies its
+// proof in reply. It sends no bearer credential.
+func (c *Client) preflight(ctx context.Context) (clientNonce, serverNonce []byte, err error) {
+	clientNonce, err = localtrust.Random(localtrust.NonceSize)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := c.newRequest(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build introspection preflight")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set(localtrust.HeaderPhase, localtrust.PhaseChallenge)
+	req.Header.Set(localtrust.HeaderNonce, localtrust.Encode(clientNonce))
+	req.Header.Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectChallengeRequest(c.key, c.path, clientNonce)))
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, nil, fmt.Errorf("introspection preflight failed")
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16))
+	if readErr != nil || resp.StatusCode != http.StatusOK || len(body) != 0 || requireH2(resp) != nil {
+		return nil, nil, fmt.Errorf("introspection preflight rejected")
+	}
+	serverNonceText, ok := singleHeader(resp.Header, localtrust.HeaderServerNonce)
+	if !ok {
+		return nil, nil, fmt.Errorf("introspection preflight missing server nonce")
+	}
+	serverNonce, err = localtrust.DecodeExact(serverNonceText, localtrust.NonceSize)
+	if err != nil {
+		return nil, nil, fmt.Errorf("introspection preflight invalid server nonce")
+	}
+	proofText, ok := singleHeader(resp.Header, localtrust.HeaderProof)
+	if !ok {
+		return nil, nil, fmt.Errorf("introspection preflight missing proof")
+	}
+	proof, err := localtrust.DecodeExact(proofText, localtrust.ProofSize)
+	if err != nil || !localtrust.Equal(proof, localtrust.IntrospectChallengeReply(c.key, c.path, clientNonce, serverNonce)) {
+		return nil, nil, fmt.Errorf("introspection endpoint authentication failed")
+	}
+	return clientNonce, serverNonce, nil
+}
+
+// Authenticate first authenticates the loopback endpoint, then forwards the
+// complete Authorization field value on the same h2c connection. Only status
+// 200, a valid response proof, active=true, valid sub/jti and a valid one-time
+// fabric capability are an authenticated principal. HTTP 401/403 and inactive
+// are ErrUnauthorized; every other failure is a plain error for 503. No error
+// contains the header value, capability or response body.
 func (c *Client) Authenticate(ctx context.Context, authorization string) (Principal, error) {
 	if authorization == "" {
 		return Principal{}, ErrUnauthorized
 	}
+	select {
+	case c.gate <- struct{}{}:
+		defer func() { <-c.gate }()
+	case <-ctx.Done():
+		return Principal{}, ctx.Err()
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, nil)
+	clientNonce, serverNonce, err := c.preflight(ctx)
+	if err != nil {
+		return Principal{}, err
+	}
+	authNonce, err := localtrust.Random(localtrust.NonceSize)
+	if err != nil {
+		return Principal{}, err
+	}
+	req, err := c.newRequest(ctx)
 	if err != nil {
 		return Principal{}, fmt.Errorf("build introspection request")
 	}
-	req.Header.Set("Authorization", authorization)
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", authorization)
+	req.Header.Set(localtrust.HeaderPhase, localtrust.PhaseAuthenticate)
+	req.Header.Set(localtrust.HeaderNonce, localtrust.Encode(authNonce))
+	req.Header.Set(localtrust.HeaderServerNonce, localtrust.Encode(serverNonce))
+	req.Header.Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectAuthenticateRequest(c.key, c.path, clientNonce, serverNonce, authNonce, authorization)))
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return Principal{}, fmt.Errorf("introspection request failed")
@@ -155,6 +260,9 @@ func (c *Client) Authenticate(ctx context.Context, authorization string) (Princi
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}()
+	if err := requireH2(resp); err != nil {
+		return Principal{}, err
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
@@ -164,8 +272,22 @@ func (c *Client) Authenticate(ctx context.Context, authorization string) (Princi
 		if len(body) > maxResponseBytes {
 			return Principal{}, fmt.Errorf("introspection response too large")
 		}
+		proofText, ok := singleHeader(resp.Header, localtrust.HeaderProof)
+		if !ok {
+			return Principal{}, fmt.Errorf("introspection response missing proof")
+		}
+		proof, err := localtrust.DecodeExact(proofText, localtrust.ProofSize)
+		if err != nil || !localtrust.Equal(proof, localtrust.IntrospectResponse(c.key, c.path, clientNonce, serverNonce, authNonce, body)) {
+			return Principal{}, fmt.Errorf("introspection response authentication failed")
+		}
 		var r introspectionResponse
-		if err := json.Unmarshal(body, &r); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&r); err != nil {
+			return Principal{}, fmt.Errorf("decode introspection response")
+		}
+		var trailing json.RawMessage
+		if err := dec.Decode(&trailing); err != io.EOF {
 			return Principal{}, fmt.Errorf("decode introspection response")
 		}
 		if !r.Active {
@@ -174,7 +296,11 @@ func (c *Client) Authenticate(ctx context.Context, authorization string) (Princi
 		if !validateIdentity(r.Subject) || !validateIdentity(r.TokenID) {
 			return Principal{}, fmt.Errorf("introspection response missing verified identity")
 		}
-		return Principal{Subject: r.Subject, TokenID: r.TokenID}, nil
+		capability, err := localtrust.DecodeExact(r.FabricCapability, localtrust.CapabilitySize)
+		if err != nil {
+			return Principal{}, fmt.Errorf("introspection response missing fabric capability")
+		}
+		return Principal{Subject: r.Subject, TokenID: r.TokenID, Capability: capability}, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return Principal{}, ErrUnauthorized
 	default:
