@@ -30,7 +30,7 @@ public sealed class UdpExitServiceOptions
     /// <summary>Maximum total lifetime of an open association before it is terminated.</summary>
     public TimeSpan MaxFlowLifetime { get; init; } = TimeSpan.FromMinutes(5);
 
-    /// <summary>Bound for sending a terminal status, finishing the flow, resetting it and draining relay tasks.</summary>
+    /// <summary>Bound for the final queued receive check at the open deadline, sending a terminal status, finishing the flow, resetting it and draining relay tasks.</summary>
     public TimeSpan CleanupTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Poll interval used when TS1 has no queued message and the clock watchdog is sleeping.</summary>
