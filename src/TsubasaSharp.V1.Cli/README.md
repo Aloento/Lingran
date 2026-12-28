@@ -11,8 +11,14 @@ explicit numeric datagram targets. It is a development slice, not an installer, 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
+    [--system-proxy-service <name>]
+tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
+    [--system-proxy-service <name>]
 tsubasa help
 ```
 
@@ -123,25 +129,84 @@ host rejects it with `cli.dns_host_rejected` (`bootstrap_required`) and no OS-re
 An IP-literal DoH/DoT upstream with `--dns-trust-root` passes those gates; this slice does not
 claim a real loopback DoH/DoT exchange in its tests.
 
-These custom DNS options do not create a local DNS server or listener, fake-IP, TUN, system
-proxy, rule-set references, LAN sharing, an OS DNS setting, IPv6 OS environment configuration
-or routes, or transparent capture. This in-process DNS host is used for SOCKS5 TCP CONNECT,
-HTTP CONNECT and SOCKS5 UDP ASSOCIATE domain-name targets. Without custom DNS, domain-name UDP
-fails closed without using an OS resolver. With custom DNS, domain UDP replies preserve the
-original domain in the SOCKS5 UDP header and each resolved address passes the real policy
-re-evaluation before dispatch. Numeric UDP is routed by policy without a DNS query. UDP/53 is
-not special: it is an ordinary policy-routed datagram and is never sent to the system resolver
-or direct. IPv6 OS environment behavior remains the platform's and is not configured by this
-CLI.
+These custom DNS options do not create a local DNS server or listener, fake-IP, TUN, rule-set
+references, LAN sharing, an OS DNS setting, IPv6 OS environment configuration or routes, or
+transparent capture, and they do not change operating-system proxy settings. This in-process
+DNS host is used for SOCKS5 TCP CONNECT, HTTP CONNECT and SOCKS5 UDP ASSOCIATE domain-name
+targets. Without custom DNS, domain-name UDP fails closed without using an OS resolver. With
+custom DNS, domain UDP replies preserve the original domain in the SOCKS5 UDP header and each
+resolved address passes the real policy re-evaluation before dispatch. Numeric UDP is routed by
+policy without a DNS query. UDP/53 is not special: it is an ordinary policy-routed datagram and
+is never sent to the system resolver or direct. IPv6 OS environment behavior remains the
+platform's and is not configured by this CLI.
+
+### Explicit managed system proxy
+
+Managed operating-system proxy settings are an explicit per-run opt-in. `systemProxy.enabled: true`
+alone is rejected by `check-config` and `run` before a listener is opened with
+`cli.system_proxy_consent_required`; consent flags supplied while `systemProxy.enabled` is false are
+also rejected (`cli.system_proxy_consent_unexpected`). `--system-proxy-consent` and
+`--system-proxy-app-data` must be supplied together on `check-config` and `run`, and on both
+maintenance commands. Consent is never stored in config, an environment variable or a service.
+
+- `--system-proxy-consent <windows|linux-gnome|macos>` selects the managed plan and backend for this
+  process. `windows` constructs the live current-user HKCU Internet Settings backend only on
+  Windows; `linux-gnome` constructs the per-user GNOME `gsettings` backend only on Linux; `macos`
+  constructs the `networksetup` backend only on macOS and also requires
+  `--system-proxy-service <name>` (a non-empty name without control characters, surrounding
+  whitespace or a leading dash). Unsupported platforms fail closed with
+  `cli.system_proxy_platform_unsupported`; a headless Linux session, missing gsettings/networksetup
+  tooling or another backend failure is reported rather than falling back. Linux environment-only
+  proxy settings are not offered by this CLI.
+- The plan is generated only from the already validated `localProxy` loopback endpoint by the
+  matching canonical `SystemProxyPlanner`, then checked by `SystemProxyPlanValidator`. The CLI
+  accepts no arbitrary targets, shell strings or user-supplied commands.
+- `--system-proxy-app-data <directory>` must be an existing absolute, non-reparse directory no longer
+  than 1024 characters, not a filesystem root, with no control characters. An existing
+  `<app-data>/system-proxy` must be a plain directory and its `journal.json` and `writer.lock` must
+  be plain files; paths are never echoed in diagnostics. The manager journals only fields it changes
+  below that directory before mutating them. A journal can contain sensitive previous values, so
+  protect the app-data directory. If any journal already exists, `check-config` and `run` fail
+  before listening with `cli.system_proxy_recovery_required`; a normal start never overwrites it,
+  calls recovery or adopts it silently.
+- `check-config` with valid consent checks the mode, app-data, plan and pending-journal gate and
+  reports `system-proxy: configured consent=<mode>`. It does not apply proxy values, start a
+  listener, create a journal or remove one; `--check-secrets` does not change that.
+- `run` validates and preflights first, starts the loopback listener, then calls `ApplyAsync`; it
+  keeps listening only after a successful apply. On Ctrl+C or normal exit it calls `RestoreAsync`
+  without cancellation before it stops the listener and host. A failed apply, failed restore,
+  conflict, corruption or reported backend failure returns nonzero and reports only the bounded
+  `outcome=... state=...` (never raw backend messages or values). After a failed apply or restore the
+  CLI does not claim the previous settings were restored and stops the listener; the retained journal
+  can require explicit recovery. Cancellation during apply relies on the manager's rollback: a
+  verified rollback with no remaining journal or a successful restore returns zero; unverified
+  rollback, a retained journal or a failed restore returns nonzero.
+- `system-proxy-restore` and `system-proxy-recover` are explicit maintenance commands. They take the
+  same consent, app-data and (for macOS) service flags, reject `--config` and unrelated options, do
+  not start a listener, and operate on that mode/directory's journal. They report the bounded outcome
+  and return zero only for a verified successful or already-complete result. Failures retain the
+  journal and return nonzero; foreign changes and corrupt journals are refused without overwriting
+  them. A clean directory is an idempotent no-op.
+
+This is a foreground lifecycle: it adds no watchdog, daemon, OS service, auto-restart, automatic
+crash or power-loss restoration, or WinINet broadcast. A crash can leave OS proxy settings pointing
+at a dead loopback listener until an operator explicitly recovers. Applications that cache proxy
+settings may need a restart after a Windows registry change. The CLI does not configure system-wide
+or other-user settings, WinHTTP, WPAD, PAC, macOS service discovery or automatic proxy configuration,
+and it does not clear unrelated proxy fields. The automated lifecycle tests use an injected
+in-memory backend and a loopback-only test host; the real platform adapters were not exercised
+against a real registry, gsettings or networksetup in this change.
 
 ### Configuration and secrets
 
 The config path is mandatory and is not echoed. Parsing, validation, size and unknown-field
 rules come from the existing config and client-host modules. The CLI accepts the explicit
-custom DNS form described above and additionally rejects `policy.ruleSetIds` and
-`SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing, system proxy and every other
-capability still rejected by `ClientHostConfigLoader` fail closed with diagnostics before a
-listener is opened. There is no direct, plaintext or unconfigured fallback.
+custom DNS form and the explicit `systemProxy.enabled` opt-in described above, and additionally
+rejects `policy.ruleSetIds` and `SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing and every
+other unwired capability rejected by `ClientHostConfigLoader` fail closed with diagnostics before
+a listener is opened. The CLI owns the system-proxy gate so that loader does not silently ignore
+`systemProxy.enabled`: enabling it without the per-run flags is rejected (see above), never
+silently omitted. There is no direct, plaintext or unconfigured fallback.
 
 Only environment and file credential references are resolved, by the CLI itself. An environment
 reference names the variable; a file reference names one bare file under the explicit
@@ -175,22 +240,23 @@ multi-node retry or supervisor. The session runtime's own reconnect behavior is 
 and HTTP CONNECT, numeric-IP TCP CONNECT destinations, SOCKS5 UDP ASSOCIATE for explicit numeric
 IPv4 and IPv6 datagrams, and (with explicit custom DNS) domain-name TCP CONNECT and domain-name
 SOCKS5 UDP targets resolved in-process as described above. Without custom DNS, domain-name TCP
-CONNECT and UDP targets fail closed. Each DNS answer for a UDP domain flow is re-evaluated against the real policy before
-dispatch; a denied or protected answer never reaches the exit or a direct path. Domain UDP
-replies from the exit preserve the original domain header. The CLI policy bridge validates a
-numeric UDP probe alongside the TCP probe against the same compiled default-pool route and
-protection policy. Only a route to a policy exit is dispatched: loopback, private and
-platform-protected targets stay blocked by the built-in policy, and policy or server denial
-never falls back to direct. UDP/53 is not treated as a DNS shortcut; it is routed only as an
-ordinary UDP destination through the selected TS1 exit. The existing entry/exit limits govern
+CONNECT and UDP targets fail closed. Each DNS answer for a UDP domain flow is re-evaluated against
+the real policy before dispatch; a denied or protected answer never reaches the exit or a direct
+path. Domain UDP replies from the exit preserve the original domain header. The CLI policy bridge
+validates a numeric UDP probe alongside the TCP probe against the same compiled default-pool
+route and protection policy. Only a route to a policy exit is dispatched: loopback, private and
+platform-protected targets stay blocked by the built-in policy, and policy or server denial never
+falls back to direct. UDP/53 is not treated as a DNS shortcut; it is routed only as an ordinary
+UDP destination through the selected TS1 exit. The existing entry/exit limits govern
 associations, per-destination flows and datagram sizes; oversized datagrams are dropped rather
 than truncated, and closing the association cleans up its flows. The shared `ClientHost` enables
-this same TS1 path for the HTTP/2 and HTTP/3 carriers. TUN, fake-IP, system proxy, rule-set
-references, LAN sharing and other unwired features remain rejected. HTTP/2 uses the existing
-composer with its default `HttpLaneClientHostOptions` (lane path `/api/stream`, default
-packet/queue bounds). No installer, GUI, service, TUN/OS control, ACME or automatic proxy
-configuration exists. Platform TLS requirements are those of the selected carrier and are not
-relaxed here (in particular, there is no TLS 1.2 fallback).
+this same TS1 path for the HTTP/2 and HTTP/3 carriers. The explicit managed system-proxy
+lifecycle above is the only OS-proxy control; TUN, fake-IP, rule-set references, LAN sharing and
+other unwired features remain rejected. HTTP/2 uses the existing composer with its default
+`HttpLaneClientHostOptions` (lane path `/api/stream`, default packet/queue bounds). No installer,
+GUI, service, supervisor, TUN/route control, ACME or automatic proxy configuration exists; the
+managed system-proxy lifecycle is foreground-only. Platform TLS requirements are those of the
+selected carrier and are not relaxed here (in particular, there is no TLS 1.2 fallback).
 
 ### Verify
 
@@ -207,6 +273,18 @@ probe facts (UDP transport, explicit numeric destination and source endpoint/por
 or private UDP destinations do not select a policy exit. DNS tests cover the CLI gates and strict DNS trust
 root, typed fake-IP/system/encrypted-upstream rejections, and a real loopback `DnsHost` over a
 UDP upstream through the test connector seam (not a production carrier or encrypted-DNS proof).
+
+System-proxy unit tests use a test-only in-memory backend injected through an internal runtime seam
+(visible only to the CLI test assembly; the shipped CLI has no environment or configuration switch
+for it). They cover config-enabled-without-consent and unexpected-consent rejection, consent on an
+unsupported platform, `check-config` without writes, strict app-data rejection, listener-ready before
+apply and restore before listener stop (with repeated `StopAsync` idempotence), the cancellation
+path, apply failure, restore failure with explicit recovery, stale-journal start refusal,
+foreign-change and corrupt-journal refusal without overwrite, and non-echo of synthetic sentinel
+values. They do not exercise a real OS adapter. The compiled-process E2E suite separately checks that
+an enabled system proxy without explicit consent is rejected before listening with no OS mutation;
+there is no compiled fake lifecycle, so the ordering evidence is the in-process fake-host/fake-backend
+tests.
 
 `dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests`
 
@@ -260,8 +338,14 @@ skip condition.)
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
+    [--system-proxy-service <name>]
+tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
+    [--system-proxy-service <name>]
 tsubasa help
 ```
 
@@ -347,20 +431,64 @@ CERTIFICATE 校验，诊断码为 `cli.dns_trust_root_unreadable`、`cli.dns_tru
 拒绝，不回退 OS resolver。带 `--dns-trust-root` 的数值 IP DoH/DoT upstream 可通过这些门禁；本
 切片的测试不声称覆盖真实回环 DoH/DoT 交换。
 
-这些自定义 DNS 选项不创建本地 DNS 服务器或监听、fake-IP、TUN、系统代理、rule-set 引用、
-LAN 共享、OS DNS 设置、IPv6 OS 环境配置或路由、透明捕获。此进程内 DNS 宿主用于 SOCKS5
+这些自定义 DNS 选项不创建本地 DNS 服务器或监听、fake-IP、TUN、rule-set 引用、LAN 共享、OS DNS
+设置、IPv6 OS 环境配置或路由、透明捕获，也不改变操作系统代理设置。此进程内 DNS 宿主用于 SOCKS5
 TCP CONNECT、HTTP CONNECT 与 SOCKS5 UDP ASSOCIATE 域名目标。无 custom DNS 时域名 UDP 在不使用
 OS resolver 的前提下 fail closed。有 custom DNS 时，域名 UDP 回复在 SOCKS5 UDP 头中原样保留域名，
 每个解析地址在派发前都经过真实策略重新评估。数值 UDP 由策略路由且不触发 DNS 查询。UDP/53 不特殊：
 它只是普通策略路由数据报，绝不发送给系统 resolver 或直连。IPv6 OS 环境行为仍由平台决定，本 CLI
 不配置。
 
+### 显式受管系统代理
+
+受管操作系统代理设置只按每次调用显式 opt-in。仅配置 `systemProxy.enabled: true` 时，
+`check-config` 与 `run` 都会在打开监听器前以 `cli.system_proxy_consent_required` 拒绝；
+`systemProxy.enabled` 为 false 却给出同意参数时也以 `cli.system_proxy_consent_unexpected` 拒绝。
+`--system-proxy-consent` 与 `--system-proxy-app-data` 必须在 `check-config`/`run` 以及两个维护
+命令上成对提供；同意绝不存入配置、环境变量或服务。
+
+- `--system-proxy-consent <windows|linux-gnome|macos>` 为本次进程选择受管计划与后端。`windows`
+  仅在 Windows 上构造实时当前用户 HKCU Internet Settings 后端；`linux-gnome` 仅在 Linux 上构造
+  每用户 GNOME `gsettings` 后端；`macos` 仅在 macOS 上构造 `networksetup` 后端，且还要求
+  `--system-proxy-service <name>`（非空，不含控制字符、首尾空白或以 `-` 开头）。其他平台以
+  `cli.system_proxy_platform_unsupported` fail closed；无头 Linux、缺失 gsettings/networksetup
+  工具或其他后端失败会被如实报告而不回退。本 CLI 不提供 Linux 环境变量代理模式。
+- 计划只由经校验的 `localProxy` 回环端点经对应标准 `SystemProxyPlanner` 生成，再由
+  `SystemProxyPlanValidator` 检查；不接受任意目标、shell 字符串或用户命令。
+- `--system-proxy-app-data <directory>` 必须是已存在、绝对、非重解析点的目录，长度不超过 1024
+  字符，不是文件系统根，且不含控制字符。已有的 `<app-data>/system-proxy` 必须是普通目录，其
+  `journal.json` 与 `writer.lock` 必须是普通文件；路径从不出现在诊断中。manager 修改前只把会
+  改动的字段记入该目录下的日志。日志可能含敏感旧值，请保护 app-data 目录。已有任何日志时，
+  `check-config` 与 `run` 会在监听前以 `cli.system_proxy_recovery_required` 拒绝；正常启动绝不
+  覆盖、自动恢复或静默接管它。
+- 带有效同意的 `check-config` 校验模式、app-data、计划及未完成日志门禁，并报告
+  `system-proxy: configured consent=<mode>`。它不应用代理值、不启动监听器、不创建或删除日志；
+  `--check-secrets` 不改变这一点。
+- `run` 先校验预检，再启动回环监听器，然后调用 `ApplyAsync`；仅在应用成功后继续监听。Ctrl+C
+  或正常退出时，先不取消地调用 `RestoreAsync`，再停止监听器与宿主。apply 失败、restore 失败、
+  冲突、损坏或报告的后端失败会返回非零，只报告有界的 `outcome=... state=...`（绝不输出原始
+  后端消息或值）。apply/restore 失败后 CLI 不声称旧设置已恢复，并停止监听器；保留的日志可能
+  需要显式恢复。apply 期间被取消时依赖管理器的回滚：回滚经验证且日志已清除时退出 0；回滚未
+  验证、日志仍保留或 restore 失败时返回非零。
+- `system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。它们接受相同 consent/app-data
+  以及 macOS 的 service 参数，拒绝 `--config` 和无关选项，不启动监听器，只针对该模式/目录的日志
+  操作。它们报告有界结果，仅在验证成功或已经完成时返回 0。失败保留日志并返回非零；外部修改与
+  损坏日志会被拒绝且不覆盖。目录干净时是幂等 no-op。
+
+这是前台生命周期：不增加 watchdog、daemon、OS 服务、自动重启、崩溃/断电自动恢复或 WinINet
+广播。崩溃可能让 OS 代理继续指向已死的本地回环端口，直至操作者显式恢复。Windows 注册表更改后
+缓存代理设置的程序可能需要重启。CLI 不配置系统级或其他用户设置、WinHTTP、WPAD、PAC、macOS
+服务自动发现或自动代理配置，也不清除无关的代理字段。自动生命周期测试使用注入的内存后端和仅
+回环测试宿主；本次改动未在真实注册表、gsettings 或 networksetup 上验证真实平台适配器。
+
 ### 配置与凭据
 
 配置路径必须显式提供，且不会回显。解析、验证、大小与未知字段规则复用现有配置和客户端宿主模块。
-CLI 接受上述显式自定义 DNS 形式，并拒绝 `policy.ruleSetIds` 与 `SecretReferenceKind.Store`。
-fake-IP、TUN、LAN 共享、系统代理以及其他仍会被 `ClientHostConfigLoader` 拒绝的能力，都会在
-打开任何监听器之前以诊断形式 fail-closed；不存在直连、明文或静默降级回退。
+CLI 接受上述显式自定义 DNS 形式与显式 `systemProxy.enabled` opt-in，并拒绝 `policy.ruleSetIds`
+与 `SecretReferenceKind.Store`。fake-IP、TUN、LAN 共享以及其他仍会被 `ClientHostConfigLoader`
+拒绝的能力，都会在打开任何监听器之前以诊断形式 fail-closed。系统代理门禁由 CLI 自己负责，
+ClientHostConfigLoader 不会静默忽略 `systemProxy.enabled`：未带每次运行的显式参数就启用会被
+拒绝（见上文），绝不静默省略。不存在直连、明文或静默降级回退。
 
 凭据只支持环境变量与文件引用，并由 CLI 自己解析。环境引用指向环境变量名；文件引用指向
 `--secret-file-root` 下的单个裸文件名，根目录必须存在。文件必须是普通、非重解析点且仅所有者
@@ -392,11 +520,11 @@ TCP CONNECT 目标，以及显式数值 IPv4/IPv6 数据报的 SOCKS5 UDP ASSOCI
 平台受保护目标仍由内置策略阻止，策略或服务端拒绝绝不直连回退。UDP/53 不是 DNS 捷径，只作为
 普通 UDP 目标经已选 TS1 出口转发。现有入口/出口栈决定关联、每目标流与数据报大小的上限；超限
 数据报被丢弃而非截断，关闭关联会清理其流。共享的 `ClientHost` 为 HTTP/2 和 HTTP/3 carrier
-启用同一 TS1 路径。TUN、fake-IP、系统代理、rule-set 引用、LAN 共享及其他未接线功能仍被拒绝。
-HTTP/2 客户端 carrier 使用现有 composer 的默认
+启用同一 TS1 路径。上文显式受管系统代理生命周期是唯一 OS 代理控制方式；TUN、fake-IP、rule-set
+引用、LAN 共享及其他未接线功能仍被拒绝。HTTP/2 客户端 carrier 使用现有 composer 的默认
 `HttpLaneClientHostOptions`（lane 路径 `/api/stream`，默认包大小/队列上限）。不包含安装器、GUI、
-服务、TUN/系统控制、ACME 或自动代理配置。TLS 与平台要求沿用所选 carrier，CLI 不会放宽（特别地，
-没有 TLS 1.2 回退）。
+服务、监督器、TUN/路由控制、ACME 或自动代理配置；受管系统代理生命周期仅前台运行。TLS 与平台
+要求沿用所选 carrier，CLI 不会放宽（特别地，没有 TLS 1.2 回退）。
 
 ### 验证
 
@@ -411,6 +539,14 @@ CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `Clien
 UDP 目标不会选中策略出口。DNS 测试覆盖 CLI 门禁与严格 DNS 信任根、带类型的 fake-IP/系统模式/
 加密 upstream 拒绝，以及经测试 connector 接缝使用真实回环 `DnsHost` 与 UDP upstream 的解析
 （不是生产 carrier 或加密 DNS 证明）。
+
+系统代理单元测试通过仅对 CLI 测试程序集可见的内部运行时接缝注入测试专用内存后端（发布的 CLI
+没有环境变量或配置开关可启用它）。它们覆盖：已启用配置但无显式同意、未启用却给同意参数、不支持的
+平台上的同意、`check-config` 不写入、严格 app-data 拒绝、监听器就绪后才 apply 且监听器停止前
+先 restore（含重复 `StopAsync` 幂等）、取消路径、apply 失败、restore 失败与显式恢复、已有日志时
+拒绝启动、外部修改与损坏日志被拒绝且不覆盖、合成哨兵值不回显。它们不运行真实 OS 适配器。编译后
+进程 E2E 另行检查启用系统代理但没有显式同意时在监听前被拒绝（不改 OS 设置）；没有编译后假后端
+生命周期测试，因此顺序证据来自进程内假宿主/假后端测试。
 
 `dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests`
 

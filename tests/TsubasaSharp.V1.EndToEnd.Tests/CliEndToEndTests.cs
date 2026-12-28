@@ -336,7 +336,7 @@ public sealed partial class CliEndToEndTests
     }
 
     [Fact]
-    public async Task Compiled_cli_rejects_unwired_tun_system_proxy_and_lan_share_before_listening_and_never_echoes_the_secret()
+    public async Task Compiled_cli_rejects_unwired_tun_and_lan_share_before_listening_and_never_echoes_the_secret()
     {
         using var workspace = new CliEndToEndWorkspace();
         using var timeout = new CancellationTokenSource(NetworkTimeout);
@@ -356,11 +356,42 @@ public sealed partial class CliEndToEndTests
         Assert.Equal(1, exitCode);
         Assert.Equal("", child.StandardOutput);
         Assert.Contains("error: client_host.unsupported_capability [$.tun]", child.StandardError);
-        Assert.Contains("error: client_host.unsupported_capability [$.systemProxy.enabled]", child.StandardError);
         Assert.Contains("error: client_host.unsupported_capability [$.lanShare.enabled]", child.StandardError);
+        Assert.DoesNotContain("systemProxy", child.StandardError);
         Assert.Contains("run: rejected", child.StandardError);
         Assert.DoesNotContain("run: starting", child.StandardOutput + child.StandardError);
         Assert.DoesNotContain("run: listening on", child.StandardOutput + child.StandardError);
+        AssertTokenNotLeaked(child, sentinel);
+        AssertTokenNotLeaked(child, UnwiredEnvironmentName);
+    }
+
+    [Fact]
+    public async Task Compiled_cli_rejects_enabled_system_proxy_without_per_run_consent_before_listening()
+    {
+        using var workspace = new CliEndToEndWorkspace();
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        CancellationToken cancellationToken = timeout.Token;
+
+        int proxyPort = ReserveLoopbackPort();
+        JsonObject document = CreateClientConfiguration(
+            proxyPort, 18443, "environment", UnwiredEnvironmentName);
+        document["systemProxy"] = JsonNode.Parse("""
+            { "enabled": true }
+            """);
+        string configPath = workspace.WriteText("client.json", document.ToJsonString());
+        string sentinel = "cli-e2e-system-proxy-consent-secret-" + Guid.NewGuid().ToString("N");
+        var childEnvironment = new Dictionary<string, string> { [UnwiredEnvironmentName] = sentinel };
+        await using CliChildProcess child = CliChildProcess.Start(configPath, environment: childEnvironment);
+
+        int exitCode = await child.WaitForExitAsync(NetworkTimeout, cancellationToken);
+
+        Assert.Equal(1, exitCode);
+        Assert.Equal("", child.StandardOutput);
+        Assert.Contains("error: cli.system_proxy_consent_required [$.systemProxy.enabled]", child.StandardError);
+        Assert.Contains("run: rejected", child.StandardError);
+        Assert.DoesNotContain("run: starting", child.StandardOutput + child.StandardError);
+        Assert.DoesNotContain("run: listening on", child.StandardOutput + child.StandardError);
+        Assert.DoesNotContain("system-proxy: apply", child.StandardOutput + child.StandardError);
         AssertTokenNotLeaked(child, sentinel);
         AssertTokenNotLeaked(child, UnwiredEnvironmentName);
     }
@@ -394,9 +425,6 @@ public sealed partial class CliEndToEndTests
     {
         document["tun"] = JsonNode.Parse("""
             { "mode": "split", "includeIpv6": true, "routes": ["10.0.0.0/8", "fd00::/8"] }
-            """);
-        document["systemProxy"] = JsonNode.Parse("""
-            { "enabled": true }
             """);
         document["lanShare"] = JsonNode.Parse("""
             {
