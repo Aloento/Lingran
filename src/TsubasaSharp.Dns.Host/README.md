@@ -1,6 +1,6 @@
 # TsubasaSharp.Dns.Host
 
-`TsubasaSharp.Dns.Host` composes the v1 DNS engine behind a small, explicit lifecycle: validated client configuration, per-pool caches and circuit breakers, split-DNS routing, loopback UDP/TCP stub listeners, and optional session-bound Fake-IP.
+`TsubasaSharp.Dns.Host` composes the DNS engine behind a small, explicit lifecycle: validated client configuration, per-pool caches and circuit breakers, split-DNS routing, loopback UDP/TCP stub listeners, and optional session-bound Fake-IP.
 
 It is a library slice, not an operating-system integration. Creating or starting a host never changes the OS resolver, routes, firewall rules, or TUN adapters. The only sockets a host opens on its own behalf are its configured stub listener and the upstream connections selected by an incoming query.
 

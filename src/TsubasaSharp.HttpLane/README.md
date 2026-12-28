@@ -1,8 +1,8 @@
 # TsubasaSharp.HttpLane
 
-Authenticated HTTP/2 full-duplex lane for the shared v1 `TS1_PACKET` frame envelope. This library owns the
+Authenticated HTTP/2 full-duplex lane for the shared `TS1_PACKET` frame envelope. This library owns the
 wire framing and one HTTP/2 request stream. Session binding, carrier-independent routing, replacement policy,
-and any multi-lane pool belong to `V1.Session`, not here.
+and any multi-lane pool belong to `TsubasaSharp.Session`, not here.
 
 ## Wire contract
 
@@ -188,7 +188,7 @@ the connection identifier until the connection closes.
 
 ## Session runtime handoff and known gaps
 
-`V1.Session` owns the carrier-independent connection abstraction, reconnects, and the no-single-loss-expansion
+`TsubasaSharp.Session` owns the carrier-independent connection abstraction, reconnects, and the no-single-loss-expansion
 policy. This library deliberately does not implement a pool, replacement decisions, packet retransmission,
 an independent congestion window, or fairness scheduling. The client/server pair is a single reliable
 ordered HTTP/2 lane; packet loss is handled by HTTP/2 and produces no lane-level replacement or loss test

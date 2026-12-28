@@ -1,11 +1,11 @@
 
 # TsubasaSharp.Cover
 
-Cover-site library for the independent Tsubasa-Sharp v1 line. It runs three public HTTPS site
+Cover-site library for the independent Tsubasa-Sharp line. It runs three public HTTPS site
 modes on Kestrel (welcome, static directory, or a constrained reverse proxy) and supplies
 certificate loading, validation, hot-reload and persistent risk reporting. It is a library:
 host composition, configuration parsing, authentication and ACME issuance are integration
-responsibilities rather than part of this project. The separate V1.ServerHost project is a bounded
+responsibilities rather than part of this project. The separate TsubasaSharp.ServerHost project is a bounded
 development host slice that consumes this library for Kestrel HTTPS Cover; it does not add TS1,
 Auth or ACME to the server.
 
@@ -165,7 +165,7 @@ still an anonymous loopback control surface, not an authenticated remote API.
 
 ## Known boundaries
 
-- This library includes no standalone executable, CLI, configuration-file schema or TCP/UDP tunnel integration. The separate V1.ServerHost project is a bounded Kestrel HTTPS Cover host slice. By default it runs Cover only; through library-only options it can add an authenticated TS1 HTTP/2 lane on the same HTTPS listener, with a caller-supplied handler and bearer-token store. Cover itself still implements no tunnel or certificate issuance; V1.ServerHost supplies ACME-issued certificates through the certificate-source seam.
+- This library includes no standalone executable, CLI, configuration-file schema or TCP/UDP tunnel integration. The separate TsubasaSharp.ServerHost project is a bounded Kestrel HTTPS Cover host slice. By default it runs Cover only; through library-only options it can add an authenticated TS1 HTTP/2 lane on the same HTTPS listener, with a caller-supplied handler and bearer-token store. Cover itself still implements no tunnel or certificate issuance; TsubasaSharp.ServerHost supplies ACME-issued certificates through the certificate-source seam.
 - Mirror upstream requests use HTTP/1.1. WebSocket proxying is verified for HTTP/1.1 on both sides;
   HTTP/2 extended-CONNECT WebSocket, HTTP/3 and forward proxy mode are not implemented. Public
   clients still negotiate HTTP/2 with the cover listener.

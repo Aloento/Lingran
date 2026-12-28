@@ -1,6 +1,6 @@
 # TsubasaSharp.Diagnostics
 
-Pure diagnostic orchestration, evidence judgement and reporting for the independent v1 line. The
+Pure diagnostic orchestration, evidence judgement and reporting for the independent line. The
 library owns structured check definitions, bounded execution of injected probes, report models,
 localized export with redaction, optional in-memory retention, DNS evidence judgement, and a
 leak-prevention policy decision. It never probes the network, changes a system setting, installs

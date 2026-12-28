@@ -1,6 +1,6 @@
 # TsubasaSharp.Cli
 
-A bounded, foreground v1 client command-line host. It loads a strictly validated client
+A bounded, foreground client command-line host. It loads a strictly validated client
 configuration, resolves explicitly referenced operator credentials, composes the real client
 host for the selected carrier (HTTP/2 by default, HTTP/3 only by explicit opt-in), and exposes
 its existing loopback SOCKS5 / HTTP CONNECT listener, including SOCKS5 UDP ASSOCIATE for
@@ -330,7 +330,7 @@ skip condition.)
 
 ## 中文
 
-这是一个边界明确的前台 v1 客户端命令行宿主：严格加载经过验证的客户端配置，显式解析操作者提供的
+这是一个边界明确的前台客户端命令行宿主：严格加载经过验证的客户端配置，显式解析操作者提供的
 凭据引用，按所选 carrier 组装真实客户端宿主（默认 HTTP/2；只有显式 opt-in 才启用 HTTP/3），
 并暴露现有的本机回环 SOCKS5 / HTTP CONNECT 监听器（含用于显式数值数据报目标的 SOCKS5 UDP ASSOCIATE）。
 它是开发阶段的切片，不是安装器、GUI 或系统服务。

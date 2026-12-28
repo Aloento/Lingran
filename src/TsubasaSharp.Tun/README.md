@@ -57,7 +57,7 @@ await tun.WritePacketAsync(replyPacket, cancellationToken);
 ## Windows Wintun device
 
 `TsubasaSharp.Tun.Windows.WindowsTunDevice` is the Windows `ITunDevice`. It wraps the repository's existing
-Windows Wintun device with the strict V1 contract: one parsed packet per read, validation before one complete
+Windows Wintun device with the strict one-packet contract: one parsed packet per read, validation before one complete
 Wintun send, exclusive read and write gates, cancellation and disposal handling, and translation of Wintun failures
 to `TunDeviceException` with `Operation` and the Win32 error code in `Errno`. It does not interpret transport
 headers, split GSO batches, or reassemble packets.

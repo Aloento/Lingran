@@ -16,7 +16,7 @@ invalid targets never call it.
 
 ## Status and boundary
 
-This is the first library-level policy gate over the real V1.Entry request types and the
+This is the first library-level policy gate over the real TsubasaSharp.Entry request types and the
 real Policy compiler/evaluator. It is not host, CLI, system-proxy, TUN, or Mesh wiring,
 and it does not claim those entry points are integrated. The root solution/filter is
 owned by the repository integrator; this project is built directly while isolated.

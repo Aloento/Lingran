@@ -1,6 +1,6 @@
-# TsubasaSharp V1 Config
+# TsubasaSharp Config
 
-`TsubasaSharp.Config` is the versioned, high-level configuration contract consumed through bounded loaders by the development V1.ServerHost and V1.ClientHost slices. It owns strict JSON parsing, validation, deterministic serialization, safe display output and pure local-data path planning. It does not read files, touch the network, resolve secrets, load certificates, create directories or implement any runtime feature described by a configuration value.
+`TsubasaSharp.Config` is the versioned, high-level configuration contract consumed through bounded loaders by the development TsubasaSharp.ServerHost and TsubasaSharp.ClientHost slices. It owns strict JSON parsing, validation, deterministic serialization, safe display output and pure local-data path planning. It does not read files, touch the network, resolve secrets, load certificates, create directories or implement any runtime feature described by a configuration value.
 
 The configuration deliberately stays above transports and engines. There are no carrier/FEC/congestion-control fields, no third-party proxy protocols, no cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are configuration inputs for a host adapter, not a working tunnel themselves.
 
@@ -76,7 +76,7 @@ After `cover`, a server document may include optional `httpLane` and `h3` sectio
 - `httpLane`: optional `path` (default `/api/stream`, must start with `/`), required `tokenStoreDirectory` (absolute path) and required `allow`. Each `allow` rule has a canonical numeric `cidr` and a non-empty `ports` list of distinct TCP ports. The allowlist is required and default-deny, with no wildcard, hostname or implicit permit.
 - `h3`: required absolute `edgeExecutablePath`, required `listenerId` referencing a configured listener, optional `port` (0 reuses the listener TCP port; otherwise 1–65535), required `tokenStoreDirectory` and required `allow` with the same shape as `httpLane`. `httpLane.udpExit` and `h3.udpExit` respectively are optional nested `{ allow: [...] }` objects with the same default-deny rule shape.
 
-Both sections are opt-in server configuration, not CLI flags; configured `httpLane` and `h3` can coexist. At run time their host-side rules and conflicts are enforced by V1.ServerHost.
+Both sections are opt-in server configuration, not CLI flags; configured `httpLane` and `h3` can coexist. At run time their host-side rules and conflicts are enforced by TsubasaSharp.ServerHost.
 
 ## Client document (`version: 1`)
 

@@ -65,8 +65,8 @@ handler. Neither handler creates a TUN device, firewall rule, NAT, DNS resolver 
 
 ## Scope
 
-These adapters only compose existing v1 components. Production TLS 1.3 admission, bearer-token storage,
+These adapters only compose existing components. Production TLS 1.3 admission, bearer-token storage,
 certificate validation, and the destination policies must be supplied by the host. The host's
 `httpLane` / `h3` configuration has explicit `udpExit.allow` opt-ins for the built-in wiring; callers
-composing their own handler must supply the independent UDP policy themselves. See the `V1.Exit`
-README for the application wire format and the `V1.HttpLane.Hosting` README for lane admission and teardown.
+composing their own handler must supply the independent UDP policy themselves. See the `TsubasaSharp.Exit`
+README for the application wire format and the `TsubasaSharp.HttpLane.Hosting` README for lane admission and teardown.

@@ -1,6 +1,6 @@
 # TsubasaSharp.Dns
 
-A standalone, BCL-only DNS toolkit for the v1 DNS vertical slice: DNS wire codec, encrypted upstream clients, per-pool split-DNS routing with caching, Fake-IP mapping, loopback DNS servers and evidence-based diagnostic interfaces.
+A standalone, BCL-only DNS toolkit for the DNS vertical slice: DNS wire codec, encrypted upstream clients, per-pool split-DNS routing with caching, Fake-IP mapping, loopback DNS servers and evidence-based diagnostic interfaces.
 
 The library is part of the repository solution and the core solution filter. It has no runtime package dependencies. Tests use only loopback sockets, in-memory test servers and generated test certificates.
 

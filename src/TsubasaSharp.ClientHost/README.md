@@ -49,7 +49,7 @@ After resolution, a non-timeout candidate failure may advance to the next policy
 
 ### Scope and limits
 
-- This is a library-level contract. The CLI configures this resolver only for explicit custom DNS with pools and a default pool, using its restricted in-process DnsHost; configuration does not enable implicit DNS or OS-resolver fallback. CLI flag wiring for UDP domain targets is outside this slice.
+- This is a library-level contract. The CLI configures this resolver only for explicit custom DNS with pools and a default pool, using its restricted in-process DnsHost; configuration does not enable implicit DNS or OS-resolver fallback. The CLI composes the same resolver path for both TCP CONNECT and SOCKS5 UDP ASSOCIATE only for explicit custom DNS.
 - Fake-IP is out of scope: the DNS host rejects in-process resolution when Fake-IP is enabled, and the adapter returns a failed lookup instead of using a virtual lease as a real destination.
 - The adapter uses the validated `DnsConfig` and `DnsHostOptions` supplied by the caller. Encrypted and plaintext upstream types remain governed by their existing DNS-host configuration; this slice adds no plaintext fallback, trust-root bypass or implicit upstream selection.
 - Custom `IClientHostDomainResolver` implementations must resolve only from their caller-supplied configuration, return every address they obtained for policy evaluation, and must not use the operating-system resolver or dial the destination. The host treats failures, cancellations and malformed results as denials.
@@ -57,4 +57,4 @@ After resolution, a non-timeout candidate failure may advance to the next policy
 
 ## TCP exit status-header and relay accounting
 
-`ClientHost` counts only response bytes actually read from the exit when detecting upstream EOF in the TCP exit status-header path and relay. A valid status delivered after the peer FIN is therefore not treated as a truncated status, and relay EOF accounting excludes the encoded request bytes. A deterministic regression uses the test-only carrier delivery seam to deliver FLOW_FINISH before the status DATA packet; it exercises the ordering rather than reproducing an earlier intermittent failure naturally. See the [V1.Exit README](../TsubasaSharp.Exit/README.md).
+`ClientHost` counts only response bytes actually read from the exit when detecting upstream EOF in the TCP exit status-header path and relay. A valid status delivered after the peer FIN is therefore not treated as a truncated status, and relay EOF accounting excludes the encoded request bytes. A deterministic regression uses the test-only carrier delivery seam to deliver FLOW_FINISH before the status DATA packet; it exercises the ordering rather than reproducing an earlier intermittent failure naturally. See the [TsubasaSharp.Exit README](../TsubasaSharp.Exit/README.md).

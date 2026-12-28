@@ -1,6 +1,6 @@
 # TsubasaSharp.Exit
 
-`TsubasaSharp.Exit` is the numeric TCP and UDP exit side of the v1 TS1 proxy path. The TCP exit serves
+`TsubasaSharp.Exit` is the numeric TCP and UDP exit side of the TS1 proxy path. The TCP exit serves
 reliable-bytes flows on one already admitted `Ts1Session`: it reads a small application request header,
 asks an injected authorizer for permission, connects through an injected connector, and only then relays
 bytes in both directions. `TsubasaSharp.ClientHost` uses the same header before it returns a TCP flow
@@ -230,7 +230,7 @@ it arrives.
 `ClientHost.DispatchTcpAsync` keeps its existing policy evaluation and numeric-only check. After it
 opens and establishes a ReliableBytes flow, it now writes `TcpExitProtocol.EncodeRequest(...)`, waits
 for the two-byte response within `ClientHostOptions.FlowEstablishTimeout`, and returns the flow to
-`EntryServer` only for `Success`. The response bytes are counted when detecting later upstream EOF. The response-byte accounting fix and its deterministic peer-FIN ordering regression are described in the [V1.ClientHost README](../TsubasaSharp.ClientHost/README.md).
+`EntryServer` only for `Success`. The response bytes are counted when detecting later upstream EOF. The response-byte accounting fix and its deterministic peer-FIN ordering regression are described in the [TsubasaSharp.ClientHost README](../TsubasaSharp.ClientHost/README.md).
 
 Exit statuses are mapped to `EntryFlowDispatchException`: `Denied` becomes `EntryFlowFailure.Denied`,
 `Timeout` becomes `Timeout`, `InvalidRequest` becomes `InvalidTarget`, and the remaining connection or

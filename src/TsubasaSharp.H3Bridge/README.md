@@ -1,6 +1,6 @@
 # TsubasaSharp.H3Bridge
 
-Loopback-only .NET bridge components for the Go v1 h3-edge. It has two independent parts: an HTTP/2
+Loopback-only .NET bridge components for the Go h3-edge. It has two independent parts: an HTTP/2
 cleartext (h2c) Bearer introspection endpoint for the edge to call, and a loopback TCP listener
 for authenticated fabric lanes that a TS1 session runtime will consume. Both require per-launch
 local trust. The project uses .NET cryptography for local HMAC authentication and one-time

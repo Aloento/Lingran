@@ -115,7 +115,7 @@ The store is local-only and single-writer by construction (in-process gate plus 
 
 ## Integration boundary
 
-- `V1.Session` receives only node endpoint/carrier/credential data. Carrier names are opaque strings here and should be mapped by composition to the session runtime's carrier enum; the recommended contract is `quic` and `t1`.
-- `V1.Policy` is not referenced. Persist only its opaque binding values if a snapshot should be tied to compiled policy; never persist an in-process generation or policy body in this schema.
+- `TsubasaSharp.Session` receives only node endpoint/carrier/credential data. Carrier names are opaque strings here and should be mapped by composition to the session runtime's carrier enum; the recommended contract is `quic` and `t1`.
+- `TsubasaSharp.Policy` is not referenced. Persist only its opaque binding values if a snapshot should be tied to compiled policy; never persist an in-process generation or policy body in this schema.
 - No code here schedules fetches, writes subscription registries, opens sockets in tests, registers accounts, performs uploads or changes runtime policy. Hosts own scheduling, user confirmation and the last-good runtime switch.
-- This module accepts only TS1 v1. It does not import Clash, multi-protocol or other proxy configuration.
+- This module accepts only TS1. It does not import Clash, multi-protocol or other proxy configuration.

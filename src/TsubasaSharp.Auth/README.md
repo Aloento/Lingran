@@ -1,6 +1,6 @@
 # TsubasaSharp.Auth
 
-Independent v1 authentication library for ASP.NET Core / Kestrel. It implements opaque HTTP Bearer credentials
+Independent authentication library for ASP.NET Core / Kestrel. It implements opaque HTTP Bearer credentials
 (RFC 6750) and their lifecycle: issuance, expiry, rotation, per-token and per-device revocation. It does not
 reference the legacy protocol or transport projects and defines no wire protocol of its own.
 
