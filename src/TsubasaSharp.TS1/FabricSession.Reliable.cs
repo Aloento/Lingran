@@ -865,6 +865,10 @@ public sealed partial class FabricSession
 
     private void ApplyReceivedReport(Flow flow, FlowReportRecord report, long now)
     {
+        // A fresh report_seq is not fresh ACK evidence. Give each applied report
+        // an internal identity, then stamp a unit only when it first becomes
+        // acknowledged. Credit-only or interval reports leave old stamps alone.
+        flow._ackEvidenceVersion = unchecked(flow._ackEvidenceVersion + 1);
         for (ulong s = flow._txCreditUnit; s < report.CreditUnit; s++)
         {
             if (flow._txUnits.Remove(s, out SendUnit? freed))
@@ -875,6 +879,7 @@ public sealed partial class FabricSession
                 if (!freed.Acked)
                 {
                     freed.Acked = true;
+                    freed.AckEvidenceVersion = flow._ackEvidenceVersion;
                     Count("units_acked");
                 }
 
@@ -905,6 +910,7 @@ public sealed partial class FabricSession
             if (!pair.Value.Acked)
             {
                 pair.Value.Acked = true;
+                pair.Value.AckEvidenceVersion = flow._ackEvidenceVersion;
                 pair.Value.RetransmitQueued = false;
                 Count("units_acked");
             }
@@ -978,7 +984,11 @@ public sealed partial class FabricSession
             int higherAcked = 0;
             foreach (KeyValuePair<ulong, SendUnit> other in flow._txUnits)
             {
-                if (other.Key > pair.Key && other.Value.Acked)
+                // Historical cumulative SACKs already observed when this attempt
+                // was sent are not evidence of a second loss. A later transmission
+                // snapshots the then-current version, so only newer ACKs count.
+                if (other.Key > pair.Key && other.Value.Acked
+                    && other.Value.AckEvidenceVersion > unit.LastGapEvidenceVersion)
                 {
                     higherAcked++;
                     if (higherAcked >= _options.GapThreshold)
