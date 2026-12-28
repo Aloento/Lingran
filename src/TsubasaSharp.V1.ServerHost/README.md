@@ -57,9 +57,11 @@ invalidates the old credential (its `replacedBy` relation is shown by `list`) an
 note, unless `--output <file>` is supplied. That file must have an absolute path and must not already
 exist: the CLI creates a new file with Unix mode 0600, or a protected Windows ACL for the current
 user and built-in Administrators/LocalSystem, writes the token and flushes it, and never prints the
-plaintext. On a write or permission failure it exits 1 and attempts to remove the new file. Stdout then
-only confirms that the requested protected file was written. A lost plaintext cannot be recovered from
-the digest-only `bearer-tokens.json` snapshot; issue or rotate another credential.
+plaintext. On a write or permission failure it exits 1, attempts to remove the new file, and revokes
+the just-issued credential so the undelivered secret does not remain usable. An existing output path
+is rejected before issuance. On success, stdout only confirms that the requested protected file was
+written. A lost plaintext cannot be recovered from the digest-only `bearer-tokens.json` snapshot;
+issue or rotate another credential.
 
 The store contains SHA-256 token digests and lifecycle metadata, never a token in plaintext. The
 CLI passes no token through argv or config; the plaintext is never included in error output. Keep

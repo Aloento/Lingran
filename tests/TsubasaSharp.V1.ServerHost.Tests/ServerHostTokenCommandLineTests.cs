@@ -136,6 +136,58 @@ public sealed class ServerHostTokenCommandLineTests
     }
 
     [Fact]
+    public async Task Issue_with_unwritable_output_revokes_the_undelivered_credential()
+    {
+        using var workspace = new TestDirectory();
+        var store = workspace.PathOf("tokens");
+        var outputPath = Path.Combine(workspace.Root, "missing-output-directory", "token.txt");
+
+        var issue = await RunAsync("token", "issue", "--store", store, "--label", "undelivered", "--output", outputPath);
+        Assert.Equal(1, issue.ExitCode);
+        Assert.Contains("token output file could not be created", issue.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("token: ", issue.Output, StringComparison.Ordinal);
+        Assert.False(File.Exists(outputPath));
+
+        var list = await RunAsync("token", "list", "--store", store);
+        Assert.Equal(0, list.ExitCode);
+        Assert.Contains("credentials: count=1", list.Output, StringComparison.Ordinal);
+        var credential = Assert.Single(list.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries),
+            line => line.StartsWith("credential: id=", StringComparison.Ordinal));
+        Assert.Contains("revokedAt=", credential, StringComparison.Ordinal);
+        Assert.DoesNotContain("revokedAt=none", credential, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Rotate_with_unwritable_output_revokes_both_the_old_and_undelivered_credentials()
+    {
+        using var workspace = new TestDirectory();
+        var store = workspace.PathOf("tokens");
+        var outputPath = Path.Combine(workspace.Root, "missing-output-directory", "token.txt");
+
+        var issue = await RunAsync("token", "issue", "--store", store, "--label", "initial");
+        Assert.Equal(0, issue.ExitCode);
+        var oldSecret = SingleValue(issue.Output, "token: ");
+        var oldId = (await AuthenticateAsync(store, oldSecret)).Identity!.TokenId;
+
+        var rotate = await RunAsync("token", "rotate", "--store", store, "--id", oldId.ToString("D"), "--output", outputPath);
+        Assert.Equal(1, rotate.ExitCode);
+        Assert.Contains("token output file could not be created", rotate.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("token: ", rotate.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain(oldSecret, rotate.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain(oldSecret, rotate.Error, StringComparison.Ordinal);
+        Assert.False((await AuthenticateAsync(store, oldSecret)).Succeeded);
+        Assert.False(File.Exists(outputPath));
+
+        var list = await RunAsync("token", "list", "--store", store);
+        Assert.Equal(0, list.ExitCode);
+        Assert.Contains("credentials: count=2", list.Output, StringComparison.Ordinal);
+        var credentials = list.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Where(line => line.StartsWith("credential: id=", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, credentials.Length);
+        Assert.All(credentials, line => Assert.DoesNotContain("revokedAt=none", line, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Invalid_token_arguments_and_missing_store_never_create_a_store_or_echo_a_token()
     {
         using var workspace = new TestDirectory();

@@ -116,7 +116,9 @@ internal static class ServerHostTokenCommandLine
                 using var issued = await service.IssueAsync(parsed.Label!, parsed.LifetimeDays is { } days ? TimeSpan.FromDays(days) : null,
                     cancellationToken).ConfigureAwait(false);
                 WriteDescriptor(output, issued.TokenId, issued.DeviceId, issued.Label, issued.IssuedAt, issued.ExpiresAt, null, null);
-                return await EmitIssuedAsync(issued, parsed.OutputPath, output, error, cancellationToken).ConfigureAwait(false);
+                var exitCode = await EmitIssuedAsync(issued, parsed.OutputPath, output, error).ConfigureAwait(false);
+                if (exitCode != 0) await RevokeUndeliveredAsync(service, issued.TokenId, error).ConfigureAwait(false);
+                return exitCode;
             }
             case "list":
             {
@@ -153,7 +155,9 @@ internal static class ServerHostTokenCommandLine
                 }
                 using var issued = result.Issued;
                 WriteDescriptor(output, issued.TokenId, issued.DeviceId, issued.Label, issued.IssuedAt, issued.ExpiresAt, null, null);
-                return await EmitIssuedAsync(issued, parsed.OutputPath, output, error, cancellationToken).ConfigureAwait(false);
+                var exitCode = await EmitIssuedAsync(issued, parsed.OutputPath, output, error).ConfigureAwait(false);
+                if (exitCode != 0) await RevokeUndeliveredAsync(service, issued.TokenId, error).ConfigureAwait(false);
+                return exitCode;
             }
             default:
                 return 2;
@@ -161,9 +165,8 @@ internal static class ServerHostTokenCommandLine
     }
 
     private static async Task<int> EmitIssuedAsync(
-        IssuedBearerToken issued, string? outputPath, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+        IssuedBearerToken issued, string? outputPath, TextWriter output, TextWriter error)
     {
-        cancellationToken.ThrowIfCancellationRequested();
         if (outputPath is not null)
         {
             if (!Path.IsPathFullyQualified(outputPath))
@@ -190,6 +193,21 @@ internal static class ServerHostTokenCommandLine
         }
         Flush(output, error);
         return 0;
+    }
+
+    private static async Task RevokeUndeliveredAsync(BearerTokenService service, Guid tokenId, TextWriter error)
+    {
+        try
+        {
+            if (!await service.RevokeAsync(tokenId, CancellationToken.None).ConfigureAwait(false))
+                error.WriteLine("error: the undelivered credential was not revoked; inspect token list and revoke it.");
+        }
+        catch (Exception exception)
+        {
+            error.WriteLine("error: the undelivered credential could not be revoked (" + exception.GetType().Name +
+                "). Use token list and token revoke.");
+        }
+        error.Flush();
     }
 
     private static void WriteDescriptor(TextWriter output, Guid tokenId, Guid deviceId, string label,
