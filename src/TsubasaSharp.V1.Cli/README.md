@@ -3,8 +3,8 @@
 A bounded, foreground v1 client command-line host. It loads a strictly validated client
 configuration, resolves explicitly referenced operator credentials, composes the real client
 host for the selected carrier (HTTP/2 by default, HTTP/3 only by explicit opt-in), and exposes
-its existing loopback SOCKS5 / HTTP CONNECT listener. It is a development slice, not an
-installer, GUI or service.
+its existing loopback SOCKS5 / HTTP CONNECT listener, including SOCKS5 UDP ASSOCIATE for
+explicit numeric datagram targets. It is a development slice, not an installer, GUI or service.
 
 ## English
 
@@ -121,11 +121,14 @@ host rejects it with `cli.dns_host_rejected` (`bootstrap_required`) and no OS-re
 An IP-literal DoH/DoT upstream with `--dns-trust-root` passes those gates; this slice does not
 claim a real loopback DoH/DoT exchange in its tests.
 
-These options do not add UDP destination proxying (including UDP/53), a local DNS server or
-listener, fake-IP, TUN, system proxy, rule-set references, LAN sharing, an OS DNS setting, IPv6
-OS environment configuration or routes, or transparent capture. Domain support is limited to
-SOCKS5 TCP CONNECT and HTTP CONNECT requests for domain names accepted by the restricted DNS
-router. IPv6 OS environment behavior remains the platform's and is not configured by this CLI.
+These custom DNS options do not create a local DNS server or listener, fake-IP, TUN, system
+proxy, rule-set references, LAN sharing, an OS DNS setting, IPv6 OS environment configuration
+or routes, or transparent capture. Domain-name resolution through this in-process DNS host is
+limited to SOCKS5 TCP CONNECT and HTTP CONNECT requests. Separately, `run` exposes the existing
+numeric-IP SOCKS5 UDP ASSOCIATE relay described below: domain-name UDP datagrams are rejected
+without a DNS query, including when custom DNS is configured. Numeric UDP/53 is not special:
+it is an ordinary policy-routed datagram and is never sent to the system resolver or direct.
+IPv6 OS environment behavior remains the platform's and is not configured by this CLI.
 
 ### Configuration and secrets
 
@@ -166,8 +169,18 @@ multi-node retry or supervisor. The session runtime's own reconnect behavior is 
 
 `run` exposes the existing real `ClientHost`: a loopback-only entry listener supporting SOCKS5
 and HTTP CONNECT, numeric-IP TCP CONNECT destinations, and (with explicit custom DNS) domain-name
-TCP CONNECT destinations resolved in-process as described above. It still has no UDP
-destination support and rejects all unwired features. HTTP/2 uses the existing composer with its default
+TCP CONNECT destinations resolved in-process as described above. It also enables SOCKS5 UDP
+ASSOCIATE for explicit numeric IPv4 and IPv6 datagram destinations; domain-name UDP is rejected
+without DNS resolution in every DNS mode. The CLI policy bridge validates a UDP probe alongside
+the TCP probe against the same compiled default-pool route and protection policy. Only a route
+to a policy exit is dispatched: loopback, private and platform-protected targets stay blocked by
+the built-in policy, and policy or server denial never falls back to direct. Numeric UDP/53 is
+not treated as a DNS shortcut; it is routed only as an ordinary UDP destination through the
+selected TS1 exit. The existing entry/exit limits govern associations, per-destination flows and
+datagram sizes; oversized datagrams are dropped rather than truncated, and closing the
+association cleans up its flows. The shared `ClientHost` enables this same TS1 path for the
+HTTP/2 and HTTP/3 carriers. TUN, fake-IP, system proxy, rule-set references, LAN sharing and
+other unwired features remain rejected. HTTP/2 uses the existing composer with its default
 `HttpLaneClientHostOptions` (lane path `/api/stream`, default packet/queue bounds). No installer,
 GUI, service, TUN/OS control, ACME or automatic proxy configuration exists. Platform TLS
 requirements are those of the selected carrier and are not relaxed here (in particular, there is
@@ -183,7 +196,9 @@ The tests use synthetic tokens, placeholder endpoints, temporary owner-only file
 sockets only. Unit tests exercise strict config and trust-root rejection, H3 option/preflight
 rejection, the absence of helper launch during composition, credential/environment scrubbing,
 real composer validation, the CLI policy bridge and a test-injected real `ClientHost` over
-loopback via `CliCommandLine.ServeHostAsync`. DNS tests cover the CLI gates and strict DNS trust
+loopback via `CliCommandLine.ServeHostAsync`. The policy bridge tests also check truthful UDP
+probe facts (UDP transport, explicit numeric destination and source endpoint/port) and that local
+or private UDP destinations do not select a policy exit. DNS tests cover the CLI gates and strict DNS trust
 root, typed fake-IP/system/encrypted-upstream rejections, and a real loopback `DnsHost` over a
 UDP upstream through the test connector seam (not a production carrier or encrypted-DNS proof).
 
@@ -195,9 +210,14 @@ or owner-only file credentials, the explicit trust root, echoed traffic and shut
 One compiled CLI fact adds a loopback UDP DNS server for explicit custom DNS and drives domain
 SOCKS5 and HTTP CONNECT flows through the same real exit path; another checks that fake-IP and a
 DoH upstream without `--dns-trust-root` are rejected before listening. These checks also verify
-that the synthetic token is never printed. The HTTP/2 TLS tests, including the DNS domain flow,
-are skipped on platforms that cannot negotiate TLS 1.3 (for example Windows 10); a skip is not
-passing evidence. No network access beyond loopback is used.
+that the synthetic token is never printed. Additional compiled CLI UDP facts drive SOCKS5 UDP
+ASSOCIATE through the real HTTP/2 exit path, with a test-only exit connector mapping documentation
+addresses to loopback echoes. They cover numeric IPv4 and IPv6 echoes, a 65,497-byte boundary
+payload, server allowlist denial for an unlisted public target, loopback UDP rejection, domain
+UDP rejection with zero queries to a configured loopback custom DNS server, association cleanup
+and credential non-disclosure. The HTTP/2 TLS tests, including the DNS domain flow and these UDP
+facts, are skipped on platforms that cannot negotiate TLS 1.3 (for example Windows 10); a skip
+is not passing evidence. No network access beyond loopback is used.
 
 The opt-in compiled CLI HTTP/3 fact is gated separately. Build the two Go artifacts (for example
 with `bash src/TsubasaSharp.V1.H3Client.Helper/build.sh` and
@@ -226,7 +246,8 @@ skip condition.)
 
 这是一个边界明确的前台 v1 客户端命令行宿主：严格加载经过验证的客户端配置，显式解析操作者提供的
 凭据引用，按所选 carrier 组装真实客户端宿主（默认 HTTP/2；只有显式 opt-in 才启用 HTTP/3），
-并暴露现有的本机回环 SOCKS5 / HTTP CONNECT 监听器。它是开发阶段的切片，不是安装器、GUI 或系统服务。
+并暴露现有的本机回环 SOCKS5 / HTTP CONNECT 监听器（含用于显式数值数据报目标的 SOCKS5 UDP ASSOCIATE）。
+它是开发阶段的切片，不是安装器、GUI 或系统服务。
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
@@ -317,10 +338,12 @@ CERTIFICATE 校验，诊断码为 `cli.dns_trust_root_unreadable`、`cli.dns_tru
 拒绝，不回退 OS resolver。带 `--dns-trust-root` 的数值 IP DoH/DoT upstream 可通过这些门禁；本
 切片的测试不声称覆盖真实回环 DoH/DoT 交换。
 
-这些选项不增加 UDP 目标代理（包括 UDP/53）、本地 DNS 服务器或监听、fake-IP、TUN、系统代理、
-rule-set 引用、LAN 共享、OS DNS 设置、IPv6 OS 环境配置或路由、透明捕获。域名支持仅限受限 DNS
-router 接受的 SOCKS5 TCP CONNECT 与 HTTP CONNECT 域名请求。IPv6 OS 环境行为仍由平台决定，本 CLI
-不配置。
+这些自定义 DNS 选项不创建本地 DNS 服务器或监听、fake-IP、TUN、系统代理、rule-set 引用、
+LAN 共享、OS DNS 设置、IPv6 OS 环境配置或路由、透明捕获。此进程内 DNS 宿主的域名解析仅用于
+SOCKS5 TCP CONNECT 与 HTTP CONNECT 域名请求。另行，`run` 开放下文所述已有数值 IP 的 SOCKS5
+UDP ASSOCIATE 转发：域名 UDP 数据报会被拒绝且不触发 DNS 查询，即使已配置 custom DNS。数值 UDP/53
+并不特殊：它只是普通策略路由数据报，绝不发送给系统 resolver 或直连。IPv6 OS 环境行为仍由平台
+决定，本 CLI 不配置。
 
 ### 配置与凭据
 
@@ -352,7 +375,13 @@ CLI 只编译一条基于规则的策略：最终 match-all 规则路由到配�
 
 `run` 使用现有真实 `ClientHost`：仅回环入口，支持 SOCKS5 和 HTTP CONNECT，支持数值 IP 的
 TCP CONNECT 目标，以及在显式 custom DNS 下按上文在进程内解析的域名 TCP CONNECT 目标，经选中池
-的已选 TS1 出口转发。仍不支持 UDP 目标，并拒绝所有未接线功能。HTTP/2 客户端 carrier 使用现有
+的已选 TS1 出口转发。它还开放 SOCKS5 UDP ASSOCIATE，转发显式数值 IPv4/IPv6 数据报目标；
+域名 UDP 在任何 DNS 模式下都会被拒绝且不解析。CLI 策略桥会在同一份已编译默认池路由与保护策略上
+校验 UDP 探测和 TCP 探测。只有路由到策略出口的 UDP 才会派发：回环、私网与平台受保护目标仍由
+内置策略阻止，策略或服务端拒绝绝不直连回退。数值 UDP/53 不是 DNS 捷径，只作为普通 UDP 目标
+经已选 TS1 出口转发。现有入口/出口栈决定关联、每目标流与数据报大小的上限；超限数据报被丢弃而
+非截断，关闭关联会清理其流。共享的 `ClientHost` 为 HTTP/2 和 HTTP/3 carrier 启用同一 TS1 路径。
+TUN、fake-IP、系统代理、rule-set 引用、LAN 共享及其他未接线功能仍被拒绝。HTTP/2 客户端 carrier 使用现有
 composer 的默认
 `HttpLaneClientHostOptions`（lane 路径 `/api/stream`，默认包大小/队列上限）。不包含安装器、GUI、
 服务、TUN/系统控制、ACME 或自动代理配置。TLS 与平台要求沿用所选 carrier，CLI 不会放宽（特别地，
@@ -366,9 +395,11 @@ composer 的默认
 
 测试只使用合成 token、占位端点、临时仅所有者可访问文件与回环套接字。单元测试覆盖严格配置与
 信任根拒绝、H3 选项/预检拒绝、组合期间不启动 helper、凭据/环境清理、真实 composer 校验、
-CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `ClientHost` 的回环交互。DNS
-测试覆盖 CLI 门禁与严格 DNS 信任根、带类型的 fake-IP/系统模式/加密 upstream 拒绝，以及经测试
-connector 接缝使用真实回环 `DnsHost` 与 UDP upstream 的解析（不是生产 carrier 或加密 DNS 证明）。
+CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `ClientHost` 的回环交互。
+策略桥测试还校验真实 UDP 探测事实（UDP 传输、显式数值目标与源端点/端口），以及回环或私网
+UDP 目标不会选中策略出口。DNS 测试覆盖 CLI 门禁与严格 DNS 信任根、带类型的 fake-IP/系统模式/
+加密 upstream 拒绝，以及经测试 connector 接缝使用真实回环 `DnsHost` 与 UDP upstream 的解析
+（不是生产 carrier 或加密 DNS 证明）。
 
 `dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests`
 
@@ -377,8 +408,11 @@ connector 接缝使用真实回环 `DnsHost` 与 UDP upstream 的解析（不是
 凭据、显式信任根、回显流量和关闭清理。其中一个编译后 CLI 测试新增回环 UDP DNS 服务器作为显式
 自定义 DNS，并驱动域名 SOCKS5 与 HTTP CONNECT 流经同一真实出口路径；另一个检查 fake-IP 与缺少
 `--dns-trust-root` 的 DoH upstream 在监听前被拒绝。这些检查还验证合成 token 绝不会被打印。
-HTTP/2 的 TLS 测试（包括 DNS 域名流）在无法协商 TLS 1.3 的平台（例如 Windows 10）会被跳过；
-skip 不是通过证据。测试不使用回环以外的网络。
+新增的编译后 CLI UDP 事实经真实 HTTP/2 出口路径驱动 SOCKS5 UDP ASSOCIATE，并用测试专用出口
+connector 把文档地址映射到回环回显。它们覆盖数值 IPv4 与 IPv6 回显、65,497 字节边界负载、
+服务端 allowlist 对未列出公网目标的拒绝、回环 UDP 拒绝、域名 UDP 被拒且所配置的回环 custom DNS
+服务器查询数为零、关联清理及凭据不泄露。HTTP/2 的 TLS 测试（包括 DNS 域名流和这些 UDP 事实）
+在无法协商 TLS 1.3 的平台（例如 Windows 10）会被跳过；skip 不是通过证据。测试不使用回环以外的网络。
 
 编译后 CLI 的真实 HTTP/3 测试单独设门禁。先构建两个 Go 产物（例如用符合其 `go.mod` 的 Go 工具链
 运行 `bash src/TsubasaSharp.V1.H3Client.Helper/build.sh` 和 `bash src/TsubasaSharp.V1.Edge.H3/build.sh`），
