@@ -15,7 +15,10 @@ namespace TsubasaSharp.Policy.RuleSets;
 /// </summary>
 public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
 {
-    private const int MaxManifestBytes = 1024 * 1024;
+    /// <summary>Manifest read limit used by the legacy overload; matches the shipped feed default upper bound.</summary>
+    public const long DefaultMaxManifestBytes = 1024 * 1024;
+    /// <summary>Largest manifest read limit accepted by FeedOptions/UpdateOptions (16 MiB).</summary>
+    public const long MaximumManifestBytes = 16 * 1024 * 1024;
     private readonly RuleSetCatalog _catalog;
 
     private ActiveBundlePolicyRuleSetCatalog(
@@ -47,19 +50,59 @@ public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
     public static async Task<ActiveBundlePolicyRuleSetCatalog> LoadAsync(
         RuleSetBundleStore store,
         CancellationToken cancellationToken = default)
+        => await LoadAsync(store, DefaultMaxManifestBytes, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Loads the active bundle with an explicit manifest cap. Callers that configured a
+    /// non-default feed manifest limit must pass the same value; otherwise use the overload
+    /// with the default. The decoding limits always come from <see cref="RuleSetBundleStore.Limits"/>.
+    /// </summary>
+    public static Task<ActiveBundlePolicyRuleSetCatalog> LoadAsync(
+        RuleSetBundleStore store,
+        long maxManifestBytes,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
+        ValidateManifestLimit(maxManifestBytes);
+        return LoadCoreAsync(store.RootPath, store.State.Current, store.Limits, maxManifestBytes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Read-only CLI inspection path: reads state.json and the active bundle without constructing
+    /// a writer, creating the store layout or cleaning staging. There is no builtin/previous fallback.
+    /// </summary>
+    public static Task<ActiveBundlePolicyRuleSetCatalog> LoadReadOnlyAsync(
+        string rootPath,
+        RuleSetLimits limits,
+        long maxManifestBytes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
+        ArgumentNullException.ThrowIfNull(limits);
+        ValidateManifestLimit(maxManifestBytes);
+        string fullPath = Path.GetFullPath(rootPath);
+        RuleSetUpdateState state = RuleSetBundleStore.ReadStateReadOnly(fullPath);
+        return LoadCoreAsync(fullPath, state.Current, limits, maxManifestBytes, cancellationToken);
+    }
+
+    private static async Task<ActiveBundlePolicyRuleSetCatalog> LoadCoreAsync(
+        string rootPath,
+        RuleSetBundleDescriptor? current,
+        RuleSetLimits limits,
+        long maxManifestBytes,
+        CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
 
-        RuleSetBundleDescriptor descriptor = store.State.Current
+        RuleSetBundleDescriptor descriptor = current
             ?? throw Invalid("The update store has no current bundle.");
         ValidateDescriptor(descriptor);
 
         string version = "v" + descriptor.BundleVersion.ToString(CultureInfo.InvariantCulture);
-        string bundleDirectory = Path.Combine(store.RootPath, "bundles", descriptor.BundleId);
+        string bundleDirectory = Path.Combine(rootPath, "bundles", descriptor.BundleId);
         byte[] manifestBytes = await ReadBoundedAsync(
             Path.Combine(bundleDirectory, "manifest.json"),
-            MaxManifestBytes,
+            maxManifestBytes,
             "The active bundle manifest",
             cancellationToken).ConfigureAwait(false);
 
@@ -83,7 +126,7 @@ public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
             cancellationToken.ThrowIfCancellationRequested();
             if (!string.Equals(set.FileName, UpdateRuleSetCatalog.FileNameFor(set.Id), StringComparison.Ordinal))
                 throw Invalid("The active bundle set file name does not match its catalog id.");
-            if (set.Bytes > store.Limits.MaxCompressedBytes)
+            if (set.Bytes > limits.MaxCompressedBytes)
                 throw Invalid("The active bundle set '" + set.Id + "' exceeds the store's compressed-size limit.");
 
             byte[] bytes = await ReadBoundedAsync(
@@ -97,7 +140,7 @@ public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
                 throw Invalid("The active rule set '" + set.Id + "' sha256 does not match the manifest.");
 
             CompiledRuleSet compiled;
-            try { compiled = SrsV5.Load(bytes, store.Limits); }
+            try { compiled = SrsV5.Load(bytes, limits); }
             catch (RuleSetFormatException ex)
             {
                 bool unsupported = ex.Code is RuleSetErrorCode.UnsupportedVersion or RuleSetErrorCode.UnsupportedFeature or RuleSetErrorCode.UnsupportedRegex;
@@ -118,7 +161,7 @@ public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
             throw Invalid("The active bundle does not contain exactly the fixed 16 rule sets.");
 
         RuleSetCatalog catalog;
-        try { catalog = new RuleSetCatalog(assets); }
+        try { catalog = new RuleSetCatalog(assets, limits); }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             throw Invalid("The active bundle could not be compiled into a policy catalog.", ex);
@@ -128,6 +171,12 @@ public sealed class ActiveBundlePolicyRuleSetCatalog : IRuleSetCatalog
             throw Invalid("The active bundle contains a rule set that is not available.");
 
         return new ActiveBundlePolicyRuleSetCatalog(descriptor, version, catalog);
+    }
+
+    private static void ValidateManifestLimit(long maxManifestBytes)
+    {
+        if (maxManifestBytes < 1 || maxManifestBytes > MaximumManifestBytes)
+            throw new ArgumentOutOfRangeException(nameof(maxManifestBytes));
     }
 
     private static void ValidateDescriptor(RuleSetBundleDescriptor descriptor)

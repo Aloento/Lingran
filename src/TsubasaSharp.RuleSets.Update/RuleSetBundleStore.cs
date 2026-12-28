@@ -44,7 +44,7 @@ public sealed class RuleSetBundleStore
         Directory.CreateDirectory(_root);
         Directory.CreateDirectory(_bundlesPath);
         Directory.CreateDirectory(_stagingPath);
-        _state = ReadState();
+        _state = ReadStateFile(_statePath);
         CleanupStaging();
     }
 
@@ -53,10 +53,21 @@ public sealed class RuleSetBundleStore
     public RuleSetLimits Limits => _limits;
     public RuleSetUpdateState State => _state;
 
-    private RuleSetUpdateState ReadState()
+    /// <summary>
+    /// Reads the persisted state without creating the store directory, creating its layout,
+    /// cleaning staging or opening any writer. This is the read-only path for check/config
+    /// inspection. A missing state file yields <see cref="RuleSetUpdateState.Empty"/>.
+    /// </summary>
+    public static RuleSetUpdateState ReadStateReadOnly(string rootPath)
     {
-        if (!File.Exists(_statePath)) return RuleSetUpdateState.Empty;
-        try { return RuleSetUpdateStateCodec.Parse(File.ReadAllBytes(_statePath)); }
+        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
+        return ReadStateFile(Path.Combine(Path.GetFullPath(rootPath), "state.json"));
+    }
+
+    private static RuleSetUpdateState ReadStateFile(string path)
+    {
+        if (!File.Exists(path)) return RuleSetUpdateState.Empty;
+        try { return RuleSetUpdateStateCodec.Parse(File.ReadAllBytes(path)); }
         catch (RuleSetUpdateFormatException ex) { throw new RuleSetBundleException(RuleSetUpdateReason.StateReadError, "Persisted update state is invalid: " + ex.Message, ex); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new RuleSetBundleException(RuleSetUpdateReason.StateReadError, "Persisted update state could not be read.", ex); }
     }

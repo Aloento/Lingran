@@ -411,4 +411,119 @@ public sealed class CliRuleSetFeedTests
         ActiveBundlePolicyRuleSetCatalog reloaded = await ActiveBundlePolicyRuleSetCatalog.LoadAsync(reloadedStore);
         Assert.Equal("v20261227", reloaded.Version);
     }
+
+    [Fact]
+    public async Task Bootstrap_command_initializes_pinned_store_offline_and_check_config_is_accepted_and_idempotent()
+    {
+        using var temp = new TempDirectory();
+        using var directory = new CliTempDirectory();
+        using var environment = new CliEnvironmentScope(
+            CliTestConfig.EnvironmentNameA, ClientHostTestData.CreateSyntheticToken());
+        string configPath = directory.WriteConfig(StoreBackedConfig(
+            ClientHostTestData.ReserveLoopbackPort(), CandidateDomain));
+        using var clock = new ManualTimeProvider(FeedTest.Now);
+        using var handler = new FakeGitHubHandler();
+        RuleSetFeedOptions options = FeedTest.Options();
+        var runtime = new CliRuleSetRuntime(clock, handler, options, new Random(1));
+        string root = Path.Combine(temp.RootPath, "bootstrap-store");
+
+        CliHarnessResult initialized = await CliHarness.RunAsync(
+            ["rule-sets-bootstrap", "--store", root], ruleSetRuntime: runtime);
+
+        Assert.True(initialized.ExitCode == 0, initialized.AllOutput);
+        Assert.Contains("rule-sets: bootstrap initialized v20261227 sets=16 bundle=v20261227-7d40a8d226eb171c", initialized.StandardOutput);
+        Assert.Contains("rule-sets-bootstrap: completed", initialized.StandardOutput);
+        Assert.Equal("", initialized.StandardError);
+        Assert.Equal(0, handler.Count);
+        Assert.Equal(20261227, ReadCurrentBundleVersion(root));
+        string statePath = Path.Combine(root, "state.json");
+        byte[] stateAfterFirst = await File.ReadAllBytesAsync(statePath);
+
+        CliHarnessResult check = await CliHarness.RunAsync(
+            ["check-config", "--config", configPath, "--rule-set-store", root], ruleSetRuntime: runtime);
+
+        Assert.True(check.ExitCode == 0, check.AllOutput);
+        Assert.Contains("rule-sets: active v20261227 sets=16 bundle=v20261227-7d40a8d226eb171c", check.StandardOutput);
+        Assert.Contains("check-config: accepted", check.StandardOutput);
+        Assert.Equal(0, handler.Count);
+        Assert.Equal(stateAfterFirst, await File.ReadAllBytesAsync(statePath));
+
+        CliHarnessResult again = await CliHarness.RunAsync(
+            ["rule-sets-bootstrap", "--store", root], ruleSetRuntime: runtime);
+
+        Assert.True(again.ExitCode == 0, again.AllOutput);
+        Assert.Contains("rule-sets: bootstrap already initialized builtin v20261227 bundle=v20261227-7d40a8d226eb171c; active v20261227 bundle=v20261227-7d40a8d226eb171c", again.StandardOutput);
+        Assert.Contains("rule-sets-bootstrap: completed", again.StandardOutput);
+        Assert.Equal("", again.StandardError);
+        Assert.Equal(0, handler.Count);
+        Assert.Equal(stateAfterFirst, await File.ReadAllBytesAsync(statePath));
+    }
+
+    [Fact]
+    public async Task Check_config_preserves_existing_staging_and_does_not_recreate_it_or_write_state()
+    {
+        using var temp = new TempDirectory();
+        using var directory = new CliTempDirectory();
+        using var environment = new CliEnvironmentScope(
+            CliTestConfig.EnvironmentNameA, ClientHostTestData.CreateSyntheticToken());
+        string configPath = directory.WriteConfig(StoreBackedConfig(
+            ClientHostTestData.ReserveLoopbackPort(), CandidateDomain));
+        using var clock = new ManualTimeProvider(FeedTest.Now);
+        using var handler = new FakeGitHubHandler();
+        RuleSetFeedOptions options = FeedTest.Options();
+        var runtime = new CliRuleSetRuntime(clock, handler, options, new Random(1));
+        string root = Path.Combine(temp.RootPath, "read-only-store");
+        _ = await RuleSetEmbeddedStoreBootstrap.InitializeAsync(root, options);
+        string statePath = Path.Combine(root, "state.json");
+        byte[] stateBefore = await File.ReadAllBytesAsync(statePath);
+        string staging = Path.Combine(root, "staging");
+        Directory.CreateDirectory(staging);
+        string sentinel = Path.Combine(staging, "concurrent-run-sentinel");
+        await File.WriteAllTextAsync(sentinel, "do not delete");
+
+        CliHarnessResult withStaging = await CliHarness.RunAsync(
+            ["check-config", "--config", configPath, "--rule-set-store", root], ruleSetRuntime: runtime);
+
+        Assert.True(withStaging.ExitCode == 0, withStaging.AllOutput);
+        Assert.Contains("rule-sets: active v20261227 sets=16 bundle=", withStaging.StandardOutput);
+        Assert.Equal(0, handler.Count);
+        Assert.True(File.Exists(sentinel), "check-config must not clean another writer's staging content.");
+        Assert.Equal("do not delete", await File.ReadAllTextAsync(sentinel));
+        Assert.Equal(stateBefore, await File.ReadAllBytesAsync(statePath));
+
+        Directory.Delete(staging, recursive: true);
+        CliHarnessResult withoutStaging = await CliHarness.RunAsync(
+            ["check-config", "--config", configPath, "--rule-set-store", root], ruleSetRuntime: runtime);
+
+        Assert.True(withoutStaging.ExitCode == 0, withoutStaging.AllOutput);
+        Assert.Contains("rule-sets: active v20261227 sets=16 bundle=", withoutStaging.StandardOutput);
+        Assert.Equal(0, handler.Count);
+        Assert.False(Directory.Exists(staging), "check-config must not recreate a missing staging directory.");
+        Assert.Equal(stateBefore, await File.ReadAllBytesAsync(statePath));
+    }
+
+    [Fact]
+    public async Task Bootstrap_usage_rejects_unrelated_or_missing_options_without_echoing_values()
+    {
+        var cases = new (string[] Args, string Expected)[]
+        {
+            (["rule-sets-bootstrap"], "rule-sets-bootstrap requires --store <directory>."),
+            (["rule-sets-bootstrap", "--store"], "--store requires a non-empty directory path."),
+            (["rule-sets-bootstrap", "--store", "SENTINEL_STORE_A", "--store", "SENTINEL_STORE_B"], "--store may be specified only once."),
+            (["rule-sets-bootstrap", "--config", "SENTINEL_CONFIG", "--store", "SENTINEL_STORE_A"], "unknown option for this command."),
+            (["rule-sets-bootstrap", "--check-secrets", "--store", "SENTINEL_STORE_A"], "unknown option."),
+            (["rule-sets-bootstrap", "--rule-set-store", "SENTINEL_RULE_STORE", "--store", "SENTINEL_STORE_A"], "unknown option for this command."),
+            (["check-config", "--config", "SENTINEL_CONFIG", "--store", "SENTINEL_STORE_A"], "unknown option."),
+        };
+
+        foreach ((string[] args, string expected) in cases)
+        {
+            CliHarnessResult result = await CliHarness.RunAsync(args);
+
+            Assert.True(result.ExitCode == 2, "Expected exit 2 for: " + string.Join(' ', args));
+            Assert.Equal("", result.StandardOutput);
+            Assert.Contains("error: " + expected, result.StandardError);
+            Assert.DoesNotContain("SENTINEL_", result.AllOutput);
+        }
+    }
 }

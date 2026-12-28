@@ -5,8 +5,9 @@ namespace TsubasaSharp.Policy.RuleSets;
 
 /// <summary>
 /// Immutable, eager-loading catalog of compiled SRS v5 rule sets. Assets are decoded exactly once at
-/// construction with <see cref="RuleSetLimits.Default"/>; later resolution performs no I/O, parsing, or
-/// network access. A future built-in asset loader plugs in by supplying <see cref="RuleSetAsset"/> values.
+/// construction with the caller-supplied limits (or <see cref="RuleSetLimits.Default"/> for the legacy
+/// constructor); later resolution performs no I/O, parsing, or network access. A future built-in asset
+/// loader plugs in by supplying <see cref="RuleSetAsset"/> values.
 /// </summary>
 public sealed class RuleSetCatalog : IRuleSetCatalog
 {
@@ -24,9 +25,18 @@ public sealed class RuleSetCatalog : IRuleSetCatalog
     /// <see cref="RuleSetErrorCode.UnsupportedFeature"/>, and <see cref="RuleSetErrorCode.UnsupportedRegex"/>
     /// are classified as Unsupported; every other decoding or unexpected failure is Unavailable.
     /// </summary>
-    public RuleSetCatalog(IEnumerable<RuleSetAsset> assets)
+    public RuleSetCatalog(IEnumerable<RuleSetAsset> assets) : this(assets, RuleSetLimits.Default)
+    {
+    }
+
+    /// <summary>
+    /// Loads every asset with the supplied resource limits. Use this overload when the caller's
+    /// store was validated under non-default limits so activation uses the same decode contract.
+    /// </summary>
+    public RuleSetCatalog(IEnumerable<RuleSetAsset> assets, RuleSetLimits limits)
     {
         ArgumentNullException.ThrowIfNull(assets);
+        ArgumentNullException.ThrowIfNull(limits);
 
         Dictionary<string, LoadedEntry> loaded = new(StringComparer.Ordinal);
         foreach (RuleSetAsset? asset in assets)
@@ -41,7 +51,7 @@ public sealed class RuleSetCatalog : IRuleSetCatalog
                 throw new ArgumentException($"Rule set id '{asset.Id}' appears more than once in the catalog.", nameof(assets));
             }
 
-            loaded.Add(asset.Id, Load(asset));
+            loaded.Add(asset.Id, Load(asset, limits));
         }
 
         _byId = loaded;
@@ -84,12 +94,11 @@ public sealed class RuleSetCatalog : IRuleSetCatalog
         };
     }
 
-    private static LoadedEntry Load(RuleSetAsset asset)
+    private static LoadedEntry Load(RuleSetAsset asset, RuleSetLimits limits)
     {
         try
         {
-            // Deliberately use default limits: they keep provisional AdGuard behavior disabled.
-            CompiledRuleSet ruleSet = SrsV5.Load(asset.Encoded);
+            CompiledRuleSet ruleSet = SrsV5.Load(asset.Encoded, limits);
             CompiledRuleSetMatcher matcher = new(asset.Id, asset.Version, ruleSet);
             return new LoadedEntry(
                 matcher,

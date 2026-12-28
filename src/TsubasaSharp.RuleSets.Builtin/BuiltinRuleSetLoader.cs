@@ -169,7 +169,7 @@ internal static class BuiltinRuleSetLoader
             compiledById.Add(set.Id!, compiled);
         }
 
-        return new BuiltinRuleSetCatalog(infos, compiledById);
+        return new BuiltinRuleSetCatalog(infos, compiledById, encodings);
     }
 
     private static byte[]? ReadEmbeddedResource(Assembly assembly, string resourceName)

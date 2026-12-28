@@ -33,5 +33,5 @@ internal sealed class CliRuleSetRuntime
 
 /// <summary>An explicitly opted-in update store and the compiled snapshot of its Current bundle.</summary>
 internal sealed record CliRuleSetActivation(
-    RuleSetBundleStore Store,
+    RuleSetBundleStore? Store,
     ActiveBundlePolicyRuleSetCatalog Catalog);
