@@ -34,15 +34,16 @@ public sealed class MainWindowViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(services);
         _text = services.Text;
         _navigation = services.Navigation;
+        Runtime = services.Runtime ?? throw new ArgumentException("A desktop shell requires a runtime session.", nameof(services));
 
-        Dashboard = new DashboardPageViewModel(_text, services.Workspace, _navigation);
-        Network = new NetworkPageViewModel(_text, services.Workspace, _navigation);
+        Dashboard = new DashboardPageViewModel(_text, services.Workspace, _navigation, Runtime);
+        Network = new NetworkPageViewModel(_text, services.Workspace, _navigation, Runtime);
         Nodes = new NodesPageViewModel(_text, services.Snapshots, services.ImportPreview);
         Policy = new PolicyPageViewModel(_text, services.Workspace);
         Insights = new InsightsPageViewModel(_text);
         Tools = new ToolsPageViewModel(_text, services.DiagnosticStatus, services.DiagnosticMessages);
         Settings = new SettingsPageViewModel(
-            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace);
+            _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime);
 
         NavigationItems = Sections
             .Select((section, index) => new NavigationItemViewModel(
@@ -62,7 +63,17 @@ public sealed class MainWindowViewModel : ObservableObject
         UseDarkThemeCommand = new RelayCommand(() => Appearance.SetPreference(AppThemePreference.Dark));
         _navigation.CurrentSectionChanged += (_, _) => SyncSelectionFromNavigation();
         _text.LanguageChanged += OnLanguageChanged;
+        Runtime.PropertyChanged += (_, args) =>
+        {
+            if (string.IsNullOrEmpty(args.PropertyName) || args.PropertyName == nameof(RuntimeSessionViewModel.StateText))
+            {
+                OnPropertyChanged(nameof(ConnectionStateText));
+            }
+        };
     }
+
+    /// <summary>The shared desktop runtime session and its real lifecycle commands.</summary>
+    public RuntimeSessionViewModel Runtime { get; }
 
     /// <summary>The seven modules in display order.</summary>
     public IReadOnlyList<NavigationItemViewModel> NavigationItems { get; }
@@ -182,7 +193,7 @@ public sealed class MainWindowViewModel : ObservableObject
     public string ConnectionLabel => _text["shell.connection"];
 
     /// <summary>Connection state shown in the global status area.</summary>
-    public string ConnectionStateText => _text["dashboard.connection.state"];
+    public string ConnectionStateText => Runtime.StateText;
 
     /// <summary>Group label for the appearance selector.</summary>
     public string AppearanceLabel => _text["appearance.label"];

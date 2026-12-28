@@ -74,11 +74,12 @@
                 <StackPanel Grid.Row="2" Margin="12,8,12,14" Spacing="8">
                     <Border Classes="notice" Padding="12,10" IsVisible="{Binding IsNavExpanded}">
                         <StackPanel Spacing="5">
-                            <StackPanel Orientation="Horizontal" Spacing="7">
-                                <Path Classes="icon iconMuted" Data="{StaticResource IconLock}" Width="14" Height="14" />
-                                <TextBlock Text="{Binding LocalOnlyText}" FontSize="12" FontWeight="SemiBold"
-                                           TextWrapping="Wrap" />
-                            </StackPanel>
+                            <Grid ColumnDefinitions="Auto,*">
+                                <Path Classes="icon iconMuted" Data="{StaticResource IconLock}" Width="14" Height="14"
+                                      VerticalAlignment="Top" Margin="0,3,7,0" />
+                                <TextBlock Grid.Column="1" Text="{Binding LocalOnlyText}" FontSize="12"
+                                           FontWeight="SemiBold" TextWrapping="Wrap" />
+                            </Grid>
                             <TextBlock Classes="small" Text="{Binding SliceNote}" />
                         </StackPanel>
                     </Border>

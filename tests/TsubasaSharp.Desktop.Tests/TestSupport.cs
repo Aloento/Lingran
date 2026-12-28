@@ -149,18 +149,11 @@ internal static class DesktopFixtures
     {
         AppLocalizer text = new(language);
         string missingDirectory = Path.Combine(Path.GetTempPath(), "tsubasa-desktop-missing-" + Guid.NewGuid().ToString("N"));
-        DesktopShellServices services = snapshots is null
-            ? DesktopShellServices.CreateLocal(text, missingDirectory)
-            : new DesktopShellServices(
-                text,
-                new WorkspaceState(),
-                new NavigationService(),
-                new ClientConfigValidationService(),
-                new LocalConfigFileSource(),
-                snapshots,
-                new Ts1ImportPreviewService(),
-                new DiagnosticStatusService(DiagnosticRegistry.CreateDefault()),
-                DiagnosticMessageCatalog.CreateDefault());
+        DesktopShellServices services = DesktopShellServices.CreateLocal(text, missingDirectory);
+        if (snapshots is not null)
+        {
+            services = services with { Snapshots = snapshots };
+        }
         return new ShellHarness(services, new MainWindowViewModel(services), text);
     }
 }

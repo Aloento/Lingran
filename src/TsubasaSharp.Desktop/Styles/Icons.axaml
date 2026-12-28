@@ -23,5 +23,8 @@
     <StreamGeometry x:Key="IconArrowRight">M4,10 H16 M11,5 L16,10 L11,15</StreamGeometry>
     <StreamGeometry x:Key="IconInbox">M3,11 L5.5,4 H14.5 L17,11 V16 H3 Z M3,11 H7.5 L8.5,13.5 H11.5 L12.5,11 H17</StreamGeometry>
     <StreamGeometry x:Key="IconPlay">M6,3.5 L16,10 L6,16.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconUpload">M10,13 V3 M6.5,6.5 L10,3 L13.5,6.5 M3.5,11 V16 H16.5 V11</StreamGeometry>
+    <StreamGeometry x:Key="IconStop">M5.5,5.5 H14.5 V14.5 H5.5 Z</StreamGeometry>
+    <StreamGeometry x:Key="IconClose">M5,5 L15,15 M15,5 L5,15</StreamGeometry>
     <StreamGeometry x:Key="IconTrash">M4,6 H16 M8,6 V3.8 H12 V6 M6,6 V17 H14 V6 M8.5,9 V14 M11.5,9 V14</StreamGeometry>
 </ResourceDictionary>

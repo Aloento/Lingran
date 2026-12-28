@@ -117,9 +117,9 @@ public sealed class LocalizedDiagnosticsTests
             Assert.DoesNotContain("Indeterminate", toolsCopy);
             Assert.DoesNotContain("不可用", toolsCopy);
             Assert.DoesNotContain("不确定", toolsCopy);
-            bool saysNeverRuns = text["tools.stats.engine"].Contains("never", StringComparison.Ordinal)
-                || text["tools.stats.engine"].Contains("从不", StringComparison.Ordinal);
-            Assert.True(saysNeverRuns);
+            bool saysDiagnosticsAreNotRun = text["tools.stats.engine"].Contains("does not run", StringComparison.Ordinal)
+                || text["tools.stats.engine"].Contains("不运行", StringComparison.Ordinal);
+            Assert.True(saysDiagnosticsAreNotRun);
         }
     }
 }

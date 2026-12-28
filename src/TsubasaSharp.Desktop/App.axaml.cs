@@ -22,7 +22,8 @@ public partial class App : Application
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "TsubasaSharp",
                 "snapshots");
-            DesktopShellServices services = DesktopShellServices.CreateLocal(localizer, snapshotDirectory);
+            DesktopShellServices services = DesktopShellServices.CreateLocal(
+                localizer, snapshotDirectory, dispatcher: new AvaloniaUiDispatcher());
             MainWindowViewModel viewModel = new(services);
 
             ApplyAppearance(viewModel.Appearance.Preference);
@@ -32,6 +33,7 @@ public partial class App : Application
             {
                 DataContext = viewModel
             };
+            desktop.Exit += (_, _) => viewModel.Runtime.DisposeAsync();
         }
 
         base.OnFrameworkInitializationCompleted();

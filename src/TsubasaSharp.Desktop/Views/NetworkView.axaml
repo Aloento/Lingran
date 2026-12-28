@@ -10,7 +10,7 @@
             <Border Classes="subcard" Padding="14">
                 <StackPanel Spacing="4">
                     <TextBlock Classes="h3" Text="{Binding Title}" />
-                    <TextBlock Classes="body" Text="{Binding Body}" />
+                    <TextBlock Classes="body" Text="{Binding Body}" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
         </DataTemplate>
@@ -18,20 +18,89 @@
 
     <StackPanel Spacing="16">
         <Border Classes="card">
-            <Grid ColumnDefinitions="Auto,*">
-                <Border Classes="iconBadge iconBadgeWarn">
-                    <Path Classes="icon iconWarning" Data="{StaticResource IconWarning}" />
-                </Border>
-                <StackPanel Grid.Column="1" Margin="14,0,0,0" Spacing="6">
-                    <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Spacing="12">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                    <Border Classes="iconBadge">
+                        <Path Classes="icon iconBrand" Data="{StaticResource IconNetwork}" />
+                    </Border>
+                    <StackPanel Grid.Column="1" Margin="14,0,12,0" Spacing="5">
                         <TextBlock Classes="h2" Text="{Binding RuntimeTitle}" />
-                        <Border Grid.Column="1" Classes="badgeWarn" Margin="12,0,0,0">
-                            <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding RuntimeBadge}" />
-                        </Border>
-                    </Grid>
-                    <TextBlock Classes="body" Text="{Binding RuntimeBody}" />
+                        <TextBlock Classes="body" Text="{Binding RuntimeBody}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Classes="badgeSuccess" VerticalAlignment="Top" IsVisible="{Binding IsRuntimeConnected}">
+                        <TextBlock Classes="badgeText badgeTextSuccess" Text="{Binding RuntimeBadge}" />
+                    </Border>
+                    <Border Grid.Column="2" Classes="badgeNeutral" VerticalAlignment="Top" IsVisible="{Binding IsRuntimeNotConnected}">
+                        <TextBlock Classes="badgeText badgeTextNeutral" Text="{Binding RuntimeBadge}" />
+                    </Border>
+                </Grid>
+                <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasConnectionActions}">
+                    <Button Classes="app primary" Command="{Binding ConnectCommand}" IsVisible="{Binding CanConnect}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon iconOnBrand" Data="{StaticResource IconPlay}" />
+                            <TextBlock Text="{Binding ConnectText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="app" Command="{Binding DisconnectCommand}" IsVisible="{Binding CanDisconnect}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon" Data="{StaticResource IconStop}" />
+                            <TextBlock Text="{Binding DisconnectText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Classes="app subtle" Command="{Binding CancelCommand}" IsVisible="{Binding CanCancel}">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon iconMuted" Data="{StaticResource IconClose}" />
+                            <TextBlock Text="{Binding CancelText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
-            </Grid>
+                <Border Classes="notice" IsVisible="{Binding HasRuntimeError}">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                        <StackPanel Grid.Column="1" Spacing="3">
+                            <TextBlock Classes="h3" Text="{Binding RuntimeErrorTitle}" AutomationProperties.LiveSetting="Polite" />
+                            <TextBlock Classes="body" Text="{Binding RuntimeErrorDetail}" TextWrapping="Wrap" />
+                            <TextBlock Classes="small mono" Text="{Binding RuntimeErrorReference}" IsVisible="{Binding HasRuntimeErrorReference}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Border Classes="divider" />
+                <StackPanel Spacing="10" IsVisible="{Binding IsRuntimeConnected}">
+                    <StackPanel Spacing="3">
+                        <TextBlock Classes="h3" Text="{Binding LiveTitle}" />
+                        <TextBlock Classes="caption" Text="{Binding LiveNote}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="12">
+                        <Border Classes="tile" Padding="14,12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="metricLabel" Text="{Binding CarrierLabel}" />
+                                <TextBlock Classes="h3" Text="{Binding CarrierText}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Classes="tile" Padding="14,12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="metricLabel" Text="{Binding LocalProxyLabel}" />
+                                <TextBlock Classes="h3 mono" Text="{Binding LocalProxyText}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Classes="tile" Padding="14,12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="metricLabel" Text="{Binding ConnectionsLabel}" />
+                                <TextBlock Classes="h3" Text="{Binding ActiveConnectionsText}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Classes="tile" Padding="14,12">
+                            <StackPanel Spacing="4">
+                                <TextBlock Classes="metricLabel" Text="{Binding UptimeLabel}" />
+                                <TextBlock Classes="h3 mono" Text="{Binding UptimeText}" />
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
+                    <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}">
+                        <TextBlock Classes="caption" Text="{Binding RuntimeConfigurationText}" TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+            </StackPanel>
         </Border>
 
         <Border Classes="card">
@@ -39,7 +108,7 @@
                 <Grid ColumnDefinitions="*,Auto">
                     <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,12,0">
                         <TextBlock Classes="h2" Text="{Binding ConfigTitle}" />
-                        <TextBlock Classes="muted" Text="{Binding ConfigNote}" />
+                        <TextBlock Classes="muted" Text="{Binding ConfigNote}" TextWrapping="Wrap" />
                     </StackPanel>
                     <Button Grid.Column="1" Classes="app" Command="{Binding OpenSettingsCommand}"
                             IsVisible="{Binding CanOpenSettings}" VerticalAlignment="Top">
@@ -54,7 +123,7 @@
                     <Grid ColumnDefinitions="Auto,*">
                         <Path Classes="icon iconMuted" Data="{StaticResource IconInbox}" Width="20" Height="20"
                               VerticalAlignment="Top" Margin="0,2,10,0" />
-                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding EmptyText}" />
+                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding EmptyText}" TextWrapping="Wrap" />
                     </Grid>
                 </Border>
 
@@ -69,7 +138,7 @@
 
                     <StackPanel Spacing="8" Margin="0,12,0,0">
                         <TextBlock Classes="h3" Text="{Binding PoolsTitle}" />
-                        <TextBlock Classes="caption" Text="{Binding PoolsNote}" />
+                        <TextBlock Classes="caption" Text="{Binding PoolsNote}" TextWrapping="Wrap" />
                         <Border Classes="subcard" IsVisible="{Binding HasNoPools}">
                             <TextBlock Classes="muted" Text="{Binding PoolsEmpty}" />
                         </Border>
@@ -92,7 +161,7 @@
                       Margin="0,2,10,0" />
                 <StackPanel Grid.Column="1" Spacing="3">
                     <TextBlock Classes="h3" Text="{Binding EvidenceTitle}" />
-                    <TextBlock Classes="body" Text="{Binding EvidenceBody}" />
+                    <TextBlock Classes="body" Text="{Binding EvidenceBody}" TextWrapping="Wrap" />
                 </StackPanel>
             </Grid>
         </Border>

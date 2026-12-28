@@ -1,55 +1,49 @@
 # TsubasaSharp.Desktop
 
-**A light Fluent development shell for inspecting local TsubasaSharp configuration and TS1 node snapshots.**
+A local-first desktop console for validating TS1 client configuration, inspecting node snapshots and controlling one TsubasaSharp desktop runtime session. The interface follows the Visual language of Microsoft Fluent 2: a neutral light or dark canvas, a calm blue accent, clear type hierarchy, rounded surfaces and deliberate focus and state feedback.
 
-TsubasaSharp.Desktop is an early Avalonia desktop application. It is an early development application, not a released or installable product, and it is not connected to a runtime, TUN device, tunnel, proxy, or system proxy. Its companion `TsubasaSharp.Desktop.Core` project supplies local view models and read-only services.
+## What you can do
 
-## Overview
-
-At a glance:
-
-| Area | Current state |
+| Area | Capability |
 | --- | --- |
-| Shell | Avalonia desktop application with a light-only Microsoft Fluent-style palette |
-| Navigation | Seven sections: Dashboard, Network, Nodes, Policy, Insights, Tools, and Settings |
-| Backed views | Four local, read-only workflows over workspace files and diagnostics |
-| Runtime integration | None; no listener, tunnel, policy execution, or OS proxy mutation |
-| Packaging | Development build only; `IsPackable` is false |
+| Dashboard | See the shared runtime state and connection, listener, health, configuration and scope summaries in one place. |
+| Network | Review the configured listeners, exit pools and unsupported features. When connected, inspect the live loopback proxy endpoint and health reported by the runtime. |
+| Nodes & snapshots | Browse the read-only TS1 node snapshots saved in the workspace and preview a manifest or configuration import without saving tokens. |
+| Policy | Review the rule sets, selectors and policy constraints described by the last validated configuration. |
+| Insights | An explicit measurement surface. Latency, throughput and traffic totals are not measured by this version; no values are estimated. |
+| Tools | Browse the configuration and runtime diagnostic catalog. The diagnostic engine is not executed by this app. |
+| Settings | Paste or open a JSON configuration, validate it strictly with diagnostics and redacted output, then load it into the shared runtime. |
 
-## Capabilities
+## Runtime scope
 
-Four local features are backed by working code:
+The desktop host wires the UI to a real in-process desktop runtime. After a valid configuration is loaded, **Connect** starts the TS1 carrier over TLS 1.3 with HTTP/2 and a single loopback SOCKS5/HTTP proxy entry. The app can cancel, disconnect, retry and refresh this lifecycle. Network, Dashboard and the top bar all show the same session state.
 
-- **Workspace configuration validation.** A selected configuration is checked strictly and diagnostics are shown with redacted JSON.
-- **TS1 node snapshots.** A read-only list and detail view over local snapshot data.
-- **Import preview.** A preview of a manifest or configuration import that does not persist tokens.
-- **Diagnostics catalog.** A catalog of diagnostic information without performing probes.
+This is deliberately a local proxy runtime only:
 
-The remaining views present honest empty or unavailable states. Where data is unmeasured or a runtime is unattached, the interface says so rather than fabricating values.
+- It does **not** change the operating-system proxy settings, create a TUN device, implement Fake-IP, enable LAN sharing or use HTTP/3.
+- It does **not** measure traffic, throughput, latency or exit availability. Values in those slots visibly read "Awaiting data", "Awaiting connection" or "Not measured" rather than showing invented numbers.
+- It does **not** collect telemetry or require an account, cloud service or remote control plane.
+- Validation and configuration loading are real local operations. Starting a connection depends on valid credentials, trust roots, DNS and rule-set inputs; failures are shown in plain language with a safe next step.
 
-## How it works
-
-The Avalonia shell owns presentation and navigation. `TsubasaSharp.Desktop.Core` contains the view models and local services that read workspace configuration, local node snapshots, and diagnostic metadata. These services are real but intentionally narrow: the application opens no runtime connection and performs no TUN, tunnel, proxy, system-proxy, telemetry, or network-control work.
-
-The desktop shell is not a complete host or client. In particular, it does not start `ClientHost`, evaluate policy against live traffic, or apply system-proxy settings. Use [TsubasaSharp.Cli](../TsubasaSharp.Cli/README.md) for the bounded foreground host described in this repository.
+Credentials remain in the local inputs referenced by the configuration. The UI and validation summary do not print their secret values. See the [desktop runtime README](../TsubasaSharp.Desktop.Runtime/README.md) for the precise host contract and current limitations.
 
 ## Appearance and accessibility
 
-The interface uses a light neutral canvas and sidebar, white cards, a blue brand accent, clear selected and focus states, and pale semantic notices. The palette is light-only.
+- **Light, Dark and Follow system** are available in the title bar. Theme resources update without restarting the app.
+- The left navigation has labels and vector icons, and can be collapsed with its own button. On a narrow window it switches to a compact icon rail automatically; below 1120 px the content stays in a single-column layout.
+- Buttons use Primary, Secondary, Subtle and Danger roles. Hover, pressed, disabled and keyboard-focus states are defined; icons are inline vector geometry, not emoji or external images.
+- Each page has a title, description and accessible heading order. Inputs are associated with labels, live notices announce status changes, and automation names are present on navigation, inputs and actions.
+- Automated tests cover palette and contrast in both themes, resource keys, automation labels, view-model behaviour and runtime lifecycle states. These checks are not a substitute for a full screen-reader or native keyboard audit.
 
-Automated palette, luminance, and contrast checks cover text, navigation, hover, selected, focus, warning, success, and error states. Accessibility-oriented tests also check XAML resources such as focus style selectors, automation names and labels, live regions, label associations, and localized diagnostics.
+## Run and verify
 
-Verification consists of static and component-level checks plus a manual native default-window walkthrough on Windows 10. The walkthrough opened the real Avalonia window at its default size, visited all seven Chinese pages through native accessibility actions, switched the language from Chinese to English and back, and inspected the resulting screens. These checks do not constitute full accessibility certification or prove production usability. A complete keyboard-navigation and screen-reader audit remains out of scope, and no native screenshot is included in this documentation.
+Requires the .NET 11 SDK.
 
-## Verification and current status
+```sh
+dotnet run --project src/TsubasaSharp.Desktop -c Release
+dotnet test tests/TsubasaSharp.Desktop.Tests -c Release
+```
 
-The Desktop test project exists at `tests/TsubasaSharp.Desktop.Tests` and covers the palette, contrast, view-model, configuration, snapshot, import-preview, and diagnostic-catalog behaviour that is present. The source builds as a development project only; it produces no supported installer, service, or release artifact.
+The tested revision has 78 passing Desktop.Tests (0 failed, 0 skipped). Headless Skia rendering covered all seven pages in Chinese and English, light and dark, at 1360×880, plus narrow 980×700 renders, a real loaded runtime state, and an invalid configuration state (46 PNG inspections, 0 reported overflow failures).
 
-Current scope is intentionally partial. Any future runtime connection or proxy integration requires separate implementation and verification. Until then, the desktop shell should be understood as a local inspection surface, not a tunnel client.
-
-## Related documentation
-
-- [Project status](../../docs/en/status.md)
-- [Module map](../../docs/en/modules.md)
-- [Security and trust boundaries](../../docs/en/security.md)
-- [Development and testing](../../docs/en/development.md)
+The app is a desktop development build; no installer, service or auto-update channel is included. Platform packaging and mobile surfaces are outside this revision.

@@ -11,13 +11,46 @@
                 <StackPanel Grid.Column="0" Spacing="7" Margin="0,0,18,0">
                     <TextBlock Classes="eyebrow eyebrowBrand" Text="{Binding Eyebrow}" />
                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
+                        <Ellipse Width="9" Height="9" Fill="{DynamicResource FluentSuccessAccentBrush}"
+                                 VerticalAlignment="Center" IsVisible="{Binding IsConnectionConnected}" />
                         <Ellipse Width="9" Height="9" Fill="{DynamicResource FluentWarningAccentBrush}"
-                                 VerticalAlignment="Center" />
+                                 VerticalAlignment="Center" IsVisible="{Binding IsConnectionBusy}" />
+                        <Ellipse Width="9" Height="9" Fill="{DynamicResource FluentErrorAccentBrush}"
+                                 VerticalAlignment="Center" IsVisible="{Binding IsConnectionFailed}" />
+                        <Ellipse Width="9" Height="9" Fill="{DynamicResource FluentTextTertiaryBrush}"
+                                 VerticalAlignment="Center" IsVisible="{Binding IsConnectionIdle}" />
                         <TextBlock Classes="eyebrow" Text="{Binding ConnectionEyebrow}" VerticalAlignment="Center" />
                     </StackPanel>
-                    <TextBlock Classes="heroTitle" Text="{Binding ConnectionState}" />
+                    <TextBlock Classes="heroTitle" Text="{Binding ConnectionState}" AutomationProperties.Name="{Binding ConnectionState}" />
                     <TextBlock Classes="body" Text="{Binding ConnectionDetail}" MaxWidth="760"
-                               HorizontalAlignment="Left" />
+                               HorizontalAlignment="Left" TextWrapping="Wrap" />
+                    <Border Classes="subcard" Padding="12,9" IsVisible="{Binding HasRuntimeConfigurationText}" Margin="0,4,0,0" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon iconBrand" Data="{StaticResource IconCheckCircle}" VerticalAlignment="Center" />
+                            <TextBlock Classes="caption" Text="{Binding RuntimeConfigurationLabel}" VerticalAlignment="Center" />
+                            <TextBlock Classes="caption" FontWeight="SemiBold" Text="{Binding RuntimeConfigurationText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,5,0,0" IsVisible="{Binding HasConnectionActions}">
+                        <Button Classes="app primary" Command="{Binding ConnectCommand}" IsVisible="{Binding CanConnect}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Path Classes="icon iconOnBrand" Data="{StaticResource IconPlay}" />
+                                <TextBlock Text="{Binding ConnectText}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="app" Command="{Binding DisconnectCommand}" IsVisible="{Binding CanDisconnect}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Path Classes="icon" Data="{StaticResource IconStop}" />
+                                <TextBlock Text="{Binding DisconnectText}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Classes="app subtle" Command="{Binding CancelCommand}" IsVisible="{Binding CanCancel}">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Path Classes="icon iconMuted" Data="{StaticResource IconClose}" />
+                                <TextBlock Text="{Binding CancelText}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
                 </StackPanel>
                 <Border Grid.Column="1" Classes="iconBadge" Width="56" Height="56" CornerRadius="28"
                         VerticalAlignment="Top">
@@ -26,10 +59,22 @@
             </Grid>
         </Border>
 
+        <Border Classes="noticeError" IsVisible="{Binding HasRuntimeError}">
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <Path Classes="icon iconError" Data="{StaticResource IconWarning}" VerticalAlignment="Top" Margin="0,2,0,0" />
+                <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Classes="h3" Text="{Binding RuntimeErrorTitle}" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock Classes="body" Text="{Binding RuntimeErrorDetail}" TextWrapping="Wrap" />
+                    <TextBlock Classes="small mono" Text="{Binding RuntimeErrorReference}" IsVisible="{Binding HasRuntimeErrorReference}"
+                               TextWrapping="Wrap" Margin="0,2,0,0" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <Border Classes="card">
             <StackPanel Spacing="8">
                 <TextBlock Classes="h2" Text="{Binding MetricsTitle}" />
-                <TextBlock Classes="muted" Text="{Binding MetricsNote}" />
+                <TextBlock Classes="muted" Text="{Binding MetricsNote}" TextWrapping="Wrap" />
                 <ItemsControl ItemsSource="{Binding Metrics}" Margin="0,6,0,0">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -58,10 +103,10 @@
                         <TextBlock Classes="h3" Text="{Binding ValidatedSummaryText}" />
                         <TextBlock Classes="caption" Text="{Binding ValidatedLocalProxyText}" />
                         <Border Classes="divider" />
-                        <TextBlock Classes="small" Text="{Binding ConfigNote}" />
+                        <TextBlock Classes="small" Text="{Binding ConfigNote}" TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel IsVisible="{Binding HasNoValidatedConfiguration}" Spacing="12" Margin="0,2,0,0">
-                        <TextBlock Classes="muted" Text="{Binding ConfigEmpty}" />
+                        <TextBlock Classes="muted" Text="{Binding ConfigEmpty}" TextWrapping="Wrap" />
                         <Button Classes="app primary" Command="{Binding OpenSettingsCommand}"
                                 HorizontalAlignment="Left">
                             <StackPanel Orientation="Horizontal" Spacing="8">
@@ -79,9 +124,9 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="x:String">
                                 <Grid ColumnDefinitions="Auto,*" Margin="0,0,0,8">
-                                    <Ellipse Width="6" Height="6" Fill="{DynamicResource FluentWarningAccentBrush}"
+                                    <Ellipse Width="6" Height="6" Fill="{DynamicResource FluentBrandBrush}"
                                              VerticalAlignment="Top" Margin="0,7,10,0" />
-                                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding}" />
+                                    <TextBlock Grid.Column="1" Classes="body" Text="{Binding}" TextWrapping="Wrap" />
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
