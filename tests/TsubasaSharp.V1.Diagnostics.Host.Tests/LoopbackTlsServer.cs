@@ -51,6 +51,12 @@ internal sealed class LoopbackTlsServer : IAsyncDisposable
             {
                 break;
             }
+            catch (InvalidOperationException) when (_cancellation.IsCancellationRequested)
+            {
+                // Some runtime/socket combinations report a stopped listener as "not listening"
+                // rather than cancellation when Stop races with AcceptTcpClientAsync.
+                break;
+            }
 
             using (client)
             {

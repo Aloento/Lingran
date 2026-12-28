@@ -174,8 +174,9 @@ dotnet test tests/TsubasaSharp.V1.Diagnostics.Host.Tests/TsubasaSharp.V1.Diagnos
 The TLS tests use real local `SslStream` listeners and self-signed test certificates with an
 isolated test trust root. Only those tests inject a resolver, connector or chain policy; the
 production constructor uses the system resolver, socket path, system trust and hostname validation.
-The TLS 1.3 success test is enabled where the platform can negotiate TLS 1.3. It is skipped on
-Windows 10 because Schannel there cannot provide TLS 1.3, while the local tests still exercise
-TLS 1.2. Run the suite on a TLS 1.3-capable platform (for example the Ubuntu CI environment) to
+The TLS 1.3 success test is enabled on Linux, where the positive handshake is exercised in Ubuntu CI.
+It is skipped on Windows test hosts because this project has not validated a successful positive
+TLS 1.3 handshake there; the other loopback tests still exercise TLS 1.2 and negative cases. Run the
+suite on a TLS 1.3-capable platform (for example the Ubuntu CI environment) to
 exercise that path. No test uses real credentials, a real public target or a released snapshot
 path.
