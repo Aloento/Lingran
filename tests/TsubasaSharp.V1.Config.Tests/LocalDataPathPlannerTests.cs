@@ -7,14 +7,14 @@ public sealed class LocalDataPathPlannerTests
     [Fact]
     public void Windows_defaults_use_the_per_user_local_app_data_directory()
     {
-        var plan = LocalDataPathPlanner.Plan(ConfigPlatform.Windows, @"C:\Users\Ada");
+        var plan = LocalDataPathPlanner.Plan(ConfigPlatform.Windows, @"C:\Users\example");
 
         Assert.Equal(ConfigPlatform.Windows, plan.Platform);
-        Assert.Equal(@"C:\Users\Ada\AppData\Local\TsubasaSharp\config.json", plan.ConfigFile);
-        Assert.Equal(@"C:\Users\Ada\AppData\Local\TsubasaSharp\snapshots", plan.SnapshotDirectory);
-        Assert.Equal(@"C:\Users\Ada\AppData\Local\TsubasaSharp\rulesets", plan.RuleSetDirectory);
-        Assert.Equal(@"C:\Users\Ada\AppData\Local\TsubasaSharp\cache", plan.CacheDirectory);
-        Assert.Equal(@"C:\Users\Ada\AppData\Local\TsubasaSharp\logs", plan.LogDirectory);
+        Assert.Equal(@"C:\Users\example\AppData\Local\TsubasaSharp\config.json", plan.ConfigFile);
+        Assert.Equal(@"C:\Users\example\AppData\Local\TsubasaSharp\snapshots", plan.SnapshotDirectory);
+        Assert.Equal(@"C:\Users\example\AppData\Local\TsubasaSharp\rulesets", plan.RuleSetDirectory);
+        Assert.Equal(@"C:\Users\example\AppData\Local\TsubasaSharp\cache", plan.CacheDirectory);
+        Assert.Equal(@"C:\Users\example\AppData\Local\TsubasaSharp\logs", plan.LogDirectory);
         Assert.All(new[] { plan.ConfigFile, plan.SnapshotDirectory, plan.RuleSetDirectory, plan.CacheDirectory, plan.LogDirectory },
             value => Assert.DoesNotContain("/", value, StringComparison.Ordinal));
         Assert.DoesNotContain(@"\Public\", plan.ConfigFile, StringComparison.OrdinalIgnoreCase);
@@ -36,7 +36,7 @@ public sealed class LocalDataPathPlannerTests
         var env = new LocalDataPathEnvironment
         {
             Platform = ConfigPlatform.Windows,
-            HomeDirectory = @"C:\Users\Ada",
+            HomeDirectory = @"C:\Users\example",
             LocalAppDataDirectory = @"D:\AppData\Local\",
         };
         var plan = LocalDataPathPlanner.Plan(env);
@@ -56,11 +56,11 @@ public sealed class LocalDataPathPlannerTests
         var env = new LocalDataPathEnvironment
         {
             Platform = ConfigPlatform.Windows,
-            HomeDirectory = @"C:\Users\Ada",
+            HomeDirectory = @"C:\Users\example",
             LocalAppDataDirectory = value,
         };
         Assert.Equal(
-            @"C:\Users\Ada\AppData\Local\TsubasaSharp\config.json",
+            @"C:\Users\example\AppData\Local\TsubasaSharp\config.json",
             LocalDataPathPlanner.Plan(env).ConfigFile);
     }
 
@@ -78,14 +78,14 @@ public sealed class LocalDataPathPlannerTests
 
     [Theory]
     [InlineData("")]
-    [InlineData("Users\\Ada")]
-    [InlineData(@"C:Users\Ada")]
-    [InlineData(@"\Users\Ada")]
+    [InlineData("Users\\example")]
+    [InlineData(@"C:Users\example")]
+    [InlineData(@"\Users\example")]
     [InlineData("relative/path")]
-    [InlineData(@"C:\Users\..\Ada")]
-    [InlineData(@"C:\Users\.\Ada")]
-    [InlineData("C:\\Users\\Ada\n")]
-    [InlineData(@"\\?\C:\Users\Ada")]
+    [InlineData(@"C:\Users\..\example")]
+    [InlineData(@"C:\Users\.\example")]
+    [InlineData("C:\\Users\\example\n")]
+    [InlineData(@"\\?\C:\Users\example")]
     [InlineData(@"\\.\pipe\tsubasa")]
     [InlineData(@"\\server")]
     public void Windows_rejects_relative_traversal_control_and_device_home_paths(string home)
@@ -101,7 +101,7 @@ public sealed class LocalDataPathPlannerTests
         var env = new LocalDataPathEnvironment
         {
             Platform = ConfigPlatform.Windows,
-            HomeDirectory = @"C:\Users\Ada",
+            HomeDirectory = @"C:\Users\example",
             LocalAppDataDirectory = @"relative\..\escape",
         };
         var exception = Assert.Throws<ArgumentException>(() => LocalDataPathPlanner.Plan(env));
@@ -115,13 +115,13 @@ public sealed class LocalDataPathPlannerTests
         var env = new LocalDataPathEnvironment
         {
             Platform = ConfigPlatform.Windows,
-            HomeDirectory = @"C:\Users\Ada",
+            HomeDirectory = @"C:\Users\example",
             XdgConfigHome = "/ignored/config",
             XdgDataHome = "relative-data",
             XdgCacheHome = "/cannot/use/../cache",
             XdgStateHome = "",
         };
-        Assert.Equal(@"C:\Users\Ada\AppData\Local\TsubasaSharp\config.json", LocalDataPathPlanner.Plan(env).ConfigFile);
+        Assert.Equal(@"C:\Users\example\AppData\Local\TsubasaSharp\config.json", LocalDataPathPlanner.Plan(env).ConfigFile);
     }
 
     [Fact]

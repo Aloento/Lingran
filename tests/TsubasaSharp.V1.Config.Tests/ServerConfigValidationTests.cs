@@ -307,8 +307,10 @@ public sealed class ServerConfigValidationTests
     [Theory]
     [InlineData("https://127.0.0.1/")]
     [InlineData("https://10.1.2.3/")]
+    // privacy-scan: allow-next-line ip.linklocal reason="synthetic metadata target proving fail-closed mirror validation, not an endpoint"
     [InlineData("https://169.254.169.254/latest/meta-data")]
     [InlineData("https://localhost/")]
+    // privacy-scan: allow-next-line domain.internal reason="synthetic cloud-metadata hostname proving mirror policy rejects internal suffixes"
     [InlineData("https://metadata.google.internal/")]
     public void Mirror_cover_rejects_private_or_metadata_targets(string url)
     {

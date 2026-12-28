@@ -468,6 +468,7 @@ internal static class ConfigRules
     private static bool IsRestrictedHostname(string host)
     {
         var normalized = host.TrimEnd('.').ToLowerInvariant();
+        // privacy-scan: allow-next-line domain.internal reason="explicit deny-list for cloud-metadata hostnames and internal suffixes; not a deployment address"
         if (normalized is "localhost" or "metadata" or "metadata.google.internal" or "instance-data" or "instance-data.ec2.internal")
         {
             return true;

@@ -6,6 +6,7 @@ namespace TsubasaSharp.V1.Config.Tests;
 internal static class Fixtures
 {
     // Synthetic canaries. They are deliberately meaningless test strings.
+    // privacy-scan: allow-next-line secret.assignment reason="deliberately meaningless test sentinel masked by config redaction; not a credential"
     public const string PasswordCanary = "canary_pem_password_f4a91";
     public const string AcmeCanary = "canary_acme_handle_9c30d";
     public const string NodeCanary = "canary_node_credential_72bd6";
