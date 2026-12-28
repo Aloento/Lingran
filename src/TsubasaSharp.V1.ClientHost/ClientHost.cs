@@ -1,4 +1,5 @@
 using System.Net;
+using TsubasaSharp.V1.Dns;
 using System.Runtime.ExceptionServices;
 using TsubasaSharp.TS1;
 using TsubasaSharp.V1.Config;
@@ -282,32 +283,154 @@ public sealed class ClientHost : IAsyncDisposable
         {
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "Only TCP CONNECT requests are supported.");
         }
-        if (request.TargetKind == EntryTargetKind.Domain)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Domain targets are not resolved by this client host slice.");
-        IPAddress? destinationAddress = request.DestinationAddress;
-        if (destinationAddress is null || request.DestinationPort is < 1 or > 65535)
-            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a valid numeric endpoint.");
 
-        PolicyDecision decision;
+        bool domainTarget = request.TargetKind == EntryTargetKind.Domain;
+        IPAddress? destinationAddress = request.DestinationAddress;
+        if (domainTarget)
+        {
+            if (_options.DomainResolver is null)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Domain targets are not resolved by this client host slice.");
+            if (!IsValidDomainTarget(request.Host))
+                throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination domain is not a valid DNS name.");
+            if (request.DestinationPort is < 1 or > 65535)
+                throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination port is not valid.");
+        }
+        else if (destinationAddress is null || request.DestinationPort is < 1 or > 65535)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a valid numeric endpoint.");
+        }
+
+        // Policy sees only the explicit domain first. No resolver is invoked until it explicitly selects
+        // a policy exit. This also bounds a resolver to domains policy actually permits.
+        PolicyDecision policyDecision = EvaluateTcpPolicy(request, destinationAddress);
+        if (!PermitsTcpExit(policyDecision))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy does not select a permitted TS1 exit for this flow.");
+        if (domainTarget)
+            _ = ResolveTcpExit(policyDecision);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.FlowEstablishTimeout);
+        CancellationToken timeoutToken = timeout.Token;
+
+        if (!domainTarget)
+        {
+            return await OpenTcpExitFlowAsync(
+                request, destinationAddress!, policyDecision, timeoutToken, cancellationToken).ConfigureAwait(false);
+        }
+
+        ClientHostDomainResolution? resolution;
         try
         {
-            FlowFacts facts = new FlowFactsBuilder()
-                .SetDestinationAddress(destinationAddress)
+            resolution = await _options.DomainResolver!.ResolveAsync(request.Host, timeoutToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "Domain resolution did not complete in time.");
+        }
+        catch (Exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "Domain resolution failed.");
+        }
+
+        if (resolution is null)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "Domain resolution failed.");
+        if (resolution.Status == ClientHostDomainResolutionStatus.TimedOut)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "Domain resolution did not complete in time.");
+        if (resolution.Status != ClientHostDomainResolutionStatus.Resolved)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "Domain resolution failed.");
+        if (resolution.Addresses.Count == 0)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The domain resolved to no address permitted by policy.");
+
+        // The real address is an additional fact, never a replacement for the explicit domain. Each
+        // answer is evaluated independently: loopback/private protections, IP rules, Direct, Block,
+        // Reject, DNS and an invalid exit all exclude that address from the TS1 path.
+        EntryFlowDispatchException? lastFailure = null;
+        bool attempted = false;
+        foreach (IPAddress address in resolution.Addresses)
+        {
+            if (address is null)
+                continue;
+            PolicyDecision addressDecision;
+            try
+            {
+                addressDecision = EvaluateTcpPolicy(request, address);
+            }
+            catch (EntryFlowDispatchException)
+            {
+                continue;
+            }
+            if (!PermitsTcpExit(addressDecision))
+                continue;
+
+            attempted = true;
+            try
+            {
+                return await OpenTcpExitFlowAsync(
+                    request, address, addressDecision, timeoutToken, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (EntryFlowDispatchException ex) when (ex.Failure == EntryFlowFailure.Timeout)
+            {
+                throw;
+            }
+            catch (EntryFlowDispatchException ex)
+            {
+                lastFailure = ex;
+            }
+            catch (Exception)
+            {
+                lastFailure = new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 flow could not be established.");
+            }
+        }
+
+        if (!attempted)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "No resolved address is permitted by policy for this flow.");
+        throw lastFailure ?? new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 flow could not be established.");
+    }
+
+    private static bool PermitsTcpExit(PolicyDecision? decision) =>
+        decision is not null && !decision.IsFailClosed && decision.UsesPolicyExit && decision.Exit is not null;
+
+    private static bool IsValidDomainTarget(string host)
+    {
+        return host.Length != 0
+            && !host.Contains('\\', StringComparison.Ordinal)
+            && DnsName.TryParse(host, out DnsName? name)
+            && name is not null
+            && !name.IsRoot;
+    }
+
+    private PolicyDecision EvaluateTcpPolicy(EntryFlowRequest request, IPAddress? destinationAddress)
+    {
+        try
+        {
+            FlowFactsBuilder facts = new FlowFactsBuilder()
                 .SetDestinationPort(request.DestinationPort)
                 .SetSourceAddress(request.SourceEndPoint.Address)
                 .SetSourcePort(request.SourceEndPoint.Port)
-                .SetTransport(TsubasaSharp.V1.Policy.TransportProtocol.Tcp)
-                .Build();
-            decision = PolicyEvaluator.Evaluate(_policySnapshot, facts, _options.PolicyContext);
+                .SetTransport(TsubasaSharp.V1.Policy.TransportProtocol.Tcp);
+            if (request.TargetKind == EntryTargetKind.Domain)
+                facts.SetExplicitRequestDomain(request.Host);
+            if (destinationAddress is not null)
+                facts.SetDestinationAddress(destinationAddress);
+            return PolicyEvaluator.Evaluate(_policySnapshot, facts.Build(), _options.PolicyContext);
         }
         catch (Exception)
         {
             throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Policy evaluation failed closed.");
         }
-        if (decision is null || decision.IsFailClosed || !decision.UsesPolicyExit || decision.Exit is null)
-            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy does not select a permitted TS1 exit for this flow.");
+    }
 
-        ExitSelection exitSelection = decision.Exit;
+    private (Ts1SessionRuntime Runtime, Ts1Session Session) ResolveTcpExit(PolicyDecision decision)
+    {
+        ExitSelection exitSelection = decision.Exit!;
         string? selectedNodeId = exitSelection.SelectedNodeId;
         string? poolId = exitSelection.PoolId;
         if (string.IsNullOrEmpty(selectedNodeId) || string.IsNullOrEmpty(poolId))
@@ -325,6 +448,17 @@ public sealed class ClientHost : IAsyncDisposable
         Ts1Session? session = runtime.CurrentSession;
         if (runtime.Status.State != Ts1RuntimeState.Connected || session is null || session.IsClosed)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 exit is not connected.");
+        return (runtime, session);
+    }
+
+    private async ValueTask<IEntryTcpFlow> OpenTcpExitFlowAsync(
+        EntryFlowRequest request,
+        IPAddress destinationAddress,
+        PolicyDecision decision,
+        CancellationToken timeoutToken,
+        CancellationToken cancellationToken)
+    {
+        (Ts1SessionRuntime runtime, Ts1Session session) = ResolveTcpExit(decision);
         TcpExitRequest exitRequest;
         try
         {
@@ -335,17 +469,15 @@ public sealed class ClientHost : IAsyncDisposable
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.");
         }
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_options.FlowEstablishTimeout);
         Ts1Flow? flow = null;
         try
         {
-            flow = await session.OpenReliableBytesAsync(cancellationToken: timeout.Token).ConfigureAwait(false);
-            await flow.WaitUntilEstablishedAsync(timeout.Token).ConfigureAwait(false);
+            flow = await session.OpenReliableBytesAsync(cancellationToken: timeoutToken).ConfigureAwait(false);
+            await flow.WaitUntilEstablishedAsync(timeoutToken).ConfigureAwait(false);
             if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
                 throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
             (TcpExitStatus exitStatus, long headerBytes) = await ExchangeTcpExitHeaderAsync(
-                flow, exitRequest, timeout.Token).ConfigureAwait(false);
+                flow, exitRequest, timeoutToken).ConfigureAwait(false);
             if (exitStatus != TcpExitStatus.Success)
                 throw MapTcpExitFailure(exitStatus);
             if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)

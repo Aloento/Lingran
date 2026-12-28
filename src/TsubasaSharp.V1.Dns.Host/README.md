@@ -79,6 +79,7 @@ The addresses and names in the example are documentation-only values. It compose
 | `UdpEndPoint`, `TcpEndPoint` | The bound endpoints only while `Running`; `null` otherwise. |
 | `GetStatus()` | A fresh snapshot with state, pool counters/cache counts, routing counts, Fake-IP counts, and a typed `LastError`. |
 | `FakeIpManager` | The host's live manager when Fake-IP is enabled, for lease inspection/administration. `null` otherwise. The host clears all leases on disposal. |
+| `ResolveInProcessAsync(DnsMessage, CancellationToken)` | Runs one caller-supplied query through the same router, pools, caches and isolation boundaries without binding a listener. Requires `Created` or `Running` state and is rejected while Fake-IP is enabled. DNS-level failures are returned as response RCODEs. |
 | `DisposeAsync()` | Idempotent shutdown: stop listeners, cancel/await in-flight resolution, clear pool caches and Fake-IP leases, and dispose trust-anchor snapshots. |
 
 `DnsHostOptions` controls the stub bind address/port (`ListenAddress`, `Port`), `EnableUdp`/`EnableTcp`, client admission (`AllowedClients`), listener and upstream size limits, deadlines, trust anchors, bootstrap maps, pool tuning, router policy and Fake-IP policy. `TimeProvider` drives cache TTLs, circuit deadlines, bootstrap-cache expiry and Fake-IP lease expiry; tests inject a manual clock.
@@ -90,6 +91,12 @@ The addresses and names in the example are documentation-only values. It compose
 - `StartAsync` succeeds once. A second call while running returns `already_started` with the existing endpoints; any later start attempt returns `not_startable`. After disposal, `StartAsync` throws `ObjectDisposedException`.
 - `DisposeAsync` can be called repeatedly and on a never-started host. It closes listeners, cancels and drains tracked queries before clearing caches/leases. Disposing does not revert anything outside the host, because the host never changed external state.
 - `GetStatus()` is safe to serialize with `System.Text.Json`: `DnsHostStatus` and the start result annotate their endpoints with `DnsHostEndPointJsonConverter`. The snapshot never contains the session id, upstream addresses/host names/URLs, bootstrap addresses, TLS trust details or upstream failure messages.
+
+### In-process resolution
+
+`ResolveInProcessAsync` is for an in-process consumer that already has a domain and needs its addresses. It requires no listener, socket or call to `StartAsync`: a `Created` host can resolve directly, and a `Running` host uses the same pools and caches for both listener queries and in-process queries. The host applies its configured routing, block rules and IPv6 policy, keeps pool caches, circuits and concurrency budgets isolated, and never reroutes a failed query to another pool.
+
+Pass a complete `DnsMessage` query and bound the wait with your cancellation token. The returned response can carry a DNS error such as `NXDOMAIN` or `SERVFAIL`, or be `null` when no response was produced; those are not exceptions and are not a successful lookup. The caller still owns response validation and address selection. The API is not a system resolver: there is no OS lookup, plaintext fallback or implicit pool choice. A host with Fake-IP enabled rejects in-process resolution, a disposed host throws `ObjectDisposedException`, and states other than `Created` or `Running` throw `InvalidOperationException`.
 
 ## Upstreams and explicit bootstrap
 
@@ -135,6 +142,7 @@ Fake-IP leases are in-memory only. This host does not create a TUN device, route
 - No inbound DoH/DoT or DNS-over-QUIC listener, dynamic reload, persisted cache/leases, daemon packaging, metrics exporter or CLI integration. The stub listeners are ordinary UDP/TCP DNS.
 - No system DNS mode and no implicit OS lookup for bootstrap or upstreams. DoH/DoT hostnames need an explicit address map and certificate validation remains enabled.
 - No upstream retry, automatic protocol upgrade, plaintext fallback, cross-pool fallback or failover load balancing. `RoundRobin` is per-query rotation without retries.
+- In-process resolution is not available on a Fake-IP host: a virtual lease is never a real destination address. This module returns raw DNS messages; it does not apply policy to an address or open a transport.
 - No DNSSEC validation, recursive resolution service, DNS zone hosting or authoritative data. See the core DNS module README for codec/cache limits.
 - The tests use only loopback sockets, synthetic names and generated certificates. No real public DNS, node, network or production configuration is contacted. Passing this module's tests does not prove OS wiring or overall v1.0.0 acceptance.
 

@@ -65,6 +65,36 @@ public sealed partial class DnsHost : IAsyncDisposable
     public IPEndPoint? TcpEndPoint =>
         (DnsHostState)Volatile.Read(ref _state) == DnsHostState.Running ? _server.TcpEndPoint : null;
 
+    /// <summary>
+    /// Resolves one query in-process through the same router, isolated pools, cache and upstream safety
+    /// checks as listener traffic. No local listener is contacted or required, so this method is available
+    /// in the Created state as well as while Running. Only valid incremental queries are accepted.
+    /// </summary>
+    /// <remarks>
+    /// Fake-IP hosts reject this entry point: a synthetic lease must never be handed to a consumer as a real
+    /// destination address. A host in Stopping, Stopped or Faulted state rejects the call; a shutdown racing
+    /// with a resolution cancels it. The method follows the router's single-pool rule and never retries a
+    /// different pool, transport or resolver.
+    /// </remarks>
+    public ValueTask<DnsMessage?> ResolveInProcessAsync(DnsMessage query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (_fakeIpManager is not null)
+        {
+            throw new InvalidOperationException(
+                "In-process resolution is not available when Fake-IP is enabled; a Fake-IP lease is not a real destination address.");
+        }
+
+        DnsHostState state = (DnsHostState)Volatile.Read(ref _state);
+        if (state is not (DnsHostState.Created or DnsHostState.Running))
+        {
+            throw new InvalidOperationException("The DNS host is not available for in-process resolution.");
+        }
+
+        return _gate.ResolveAsync(query, cancellationToken);
+    }
+
     /// <summary>Binds the configured listener(s) and starts serving. A host can be started only once.</summary>
     /// <returns>Success with the actual bound endpoints, or a stable error code. Startup failure leaves the host faulted.</returns>
     /// <exception cref="ObjectDisposedException">The host has been disposed.</exception>

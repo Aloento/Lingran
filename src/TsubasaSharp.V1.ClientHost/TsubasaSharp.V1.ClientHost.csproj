@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\TsubasaSharp.V1.Config\TsubasaSharp.V1.Config.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.V1.Dns.Host\TsubasaSharp.V1.Dns.Host.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.Entry\TsubasaSharp.V1.Entry.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.Exit\TsubasaSharp.V1.Exit.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.Nodes\TsubasaSharp.V1.Nodes.csproj" />
