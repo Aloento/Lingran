@@ -59,4 +59,13 @@ public sealed class PolicyPageViewModel : PageViewModel
         "\u2022 " + Text["policy.missing.item2"] + "\n" +
         "\u2022 " + Text["policy.missing.item3"] + "\n" +
         "\u2022 " + Text["policy.missing.item4"];
+
+    /// <summary>The same missing inputs as individual rows for the layout.</summary>
+    public IReadOnlyList<string> MissingItems =>
+    [
+        Text["policy.missing.item1"],
+        Text["policy.missing.item2"],
+        Text["policy.missing.item3"],
+        Text["policy.missing.item4"],
+    ];
 }

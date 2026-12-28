@@ -33,6 +33,9 @@ public sealed class NavigationItemViewModel : ObservableObject
     /// <summary>The localized one-line section description.</summary>
     public string Description => _text[AppSectionText.KeyPrefix(Section) + ".description"];
 
+    /// <summary>The localized page-header description shown below the title.</summary>
+    public string PageDescription => _text[AppSectionText.PageKeyPrefix(Section) + ".description"];
+
     /// <summary>Refreshes both localized properties after a language switch.</summary>
     public void NotifyLanguageChanged() => OnAllPropertiesChanged();
 }
@@ -48,6 +51,18 @@ internal static class AppSectionText
         AppSection.Insights => "nav.insights",
         AppSection.Tools => "nav.tools",
         AppSection.Settings => "nav.settings",
+        _ => throw new ArgumentOutOfRangeException(nameof(section)),
+    };
+
+    public static string PageKeyPrefix(AppSection section) => section switch
+    {
+        AppSection.Dashboard => "page.dashboard",
+        AppSection.Network => "page.network",
+        AppSection.Nodes => "page.nodes",
+        AppSection.Policy => "page.policy",
+        AppSection.Insights => "page.insights",
+        AppSection.Tools => "page.tools",
+        AppSection.Settings => "page.settings",
         _ => throw new ArgumentOutOfRangeException(nameof(section)),
     };
 }

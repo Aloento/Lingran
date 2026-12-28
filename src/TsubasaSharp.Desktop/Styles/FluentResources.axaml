@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="FluentCanvasBrush" Color="#F3F3F3" />
+            <SolidColorBrush x:Key="FluentSidebarBrush" Color="#F7F7F7" />
+            <SolidColorBrush x:Key="FluentLayerBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FluentLayerAltBrush" Color="#FAFAFA" />
+            <SolidColorBrush x:Key="FluentSubtleBrush" Color="#FAFAFA" />
+            <SolidColorBrush x:Key="FluentSurfaceHoverBrush" Color="#F5F5F5" />
+            <SolidColorBrush x:Key="FluentSurfacePressedBrush" Color="#EBEBEB" />
+            <SolidColorBrush x:Key="FluentSidebarHoverBrush" Color="#EFEFEF" />
+            <SolidColorBrush x:Key="FluentSidebarSelectedBrush" Color="#E8F1FB" />
+            <SolidColorBrush x:Key="FluentSidebarSelectedHoverBrush" Color="#DCEAF9" />
+            <SolidColorBrush x:Key="FluentBrandBrush" Color="#0F6CBD" />
+            <SolidColorBrush x:Key="FluentBrandFillBrush" Color="#0F6CBD" />
+            <SolidColorBrush x:Key="FluentBrandFillHoverBrush" Color="#115EA3" />
+            <SolidColorBrush x:Key="FluentBrandFillPressedBrush" Color="#0C3B5E" />
+            <SolidColorBrush x:Key="FluentBrandTextBrush" Color="#0F548C" />
+            <SolidColorBrush x:Key="FluentBrandSubtleBrush" Color="#EBF3FC" />
+            <SolidColorBrush x:Key="FluentBrandSubtleHoverBrush" Color="#D7E8FA" />
+            <SolidColorBrush x:Key="FluentBrandStrokeBrush" Color="#B4D6FA" />
+            <SolidColorBrush x:Key="FluentTextPrimaryBrush" Color="#1B1B1B" />
+            <SolidColorBrush x:Key="FluentTextSecondaryBrush" Color="#424242" />
+            <SolidColorBrush x:Key="FluentTextTertiaryBrush" Color="#5C5C5C" />
+            <SolidColorBrush x:Key="FluentTextDisabledBrush" Color="#8C8C8C" />
+            <SolidColorBrush x:Key="FluentTextOnBrandBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FluentStrokeBrush" Color="#E3E3E3" />
+            <SolidColorBrush x:Key="FluentStrokeStrongBrush" Color="#D1D1D1" />
+            <SolidColorBrush x:Key="FluentDividerBrush" Color="#E9E9E9" />
+            <SolidColorBrush x:Key="FluentWarningBackgroundBrush" Color="#FFF6E0" />
+            <SolidColorBrush x:Key="FluentWarningBorderBrush" Color="#E8C97A" />
+            <SolidColorBrush x:Key="FluentWarningForegroundBrush" Color="#6B4A05" />
+            <SolidColorBrush x:Key="FluentWarningAccentBrush" Color="#B35C00" />
+            <SolidColorBrush x:Key="FluentErrorBackgroundBrush" Color="#FDF3F4" />
+            <SolidColorBrush x:Key="FluentErrorBorderBrush" Color="#F0B8BD" />
+            <SolidColorBrush x:Key="FluentErrorForegroundBrush" Color="#A4262C" />
+            <SolidColorBrush x:Key="FluentErrorAccentBrush" Color="#C42B1C" />
+            <SolidColorBrush x:Key="FluentSuccessBackgroundBrush" Color="#F1FAF1" />
+            <SolidColorBrush x:Key="FluentSuccessBorderBrush" Color="#A5D9A8" />
+            <SolidColorBrush x:Key="FluentSuccessForegroundBrush" Color="#0E6A32" />
+            <SolidColorBrush x:Key="FluentSuccessAccentBrush" Color="#107C41" />
+            <SolidColorBrush x:Key="FluentFocusBrush" Color="#0F6CBD" />
+            <SolidColorBrush x:Key="FluentFocusInvertedBrush" Color="#FFFFFF" />
+            <LinearGradientBrush x:Key="FluentHeroBackgroundBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Offset="0" Color="#FFFFFF" />
+                <GradientStop Offset="1" Color="#EAF3FC" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="FluentLogoBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Offset="0" Color="#1B7DD3" />
+                <GradientStop Offset="1" Color="#0B5CA0" />
+            </LinearGradientBrush>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+            <SolidColorBrush x:Key="FluentCanvasBrush" Color="#1C1C1C" />
+            <SolidColorBrush x:Key="FluentSidebarBrush" Color="#202020" />
+            <SolidColorBrush x:Key="FluentLayerBrush" Color="#272727" />
+            <SolidColorBrush x:Key="FluentLayerAltBrush" Color="#2D2D2D" />
+            <SolidColorBrush x:Key="FluentSubtleBrush" Color="#2D2D2D" />
+            <SolidColorBrush x:Key="FluentSurfaceHoverBrush" Color="#343434" />
+            <SolidColorBrush x:Key="FluentSurfacePressedBrush" Color="#3D3D3D" />
+            <SolidColorBrush x:Key="FluentSidebarHoverBrush" Color="#2D2D2D" />
+            <SolidColorBrush x:Key="FluentSidebarSelectedBrush" Color="#1B3044" />
+            <SolidColorBrush x:Key="FluentSidebarSelectedHoverBrush" Color="#234058" />
+            <SolidColorBrush x:Key="FluentBrandBrush" Color="#479EF5" />
+            <SolidColorBrush x:Key="FluentBrandFillBrush" Color="#0F6CBD" />
+            <SolidColorBrush x:Key="FluentBrandFillHoverBrush" Color="#136FC4" />
+            <SolidColorBrush x:Key="FluentBrandFillPressedBrush" Color="#0B4A7A" />
+            <SolidColorBrush x:Key="FluentBrandTextBrush" Color="#9CCDFF" />
+            <SolidColorBrush x:Key="FluentBrandSubtleBrush" Color="#1B3044" />
+            <SolidColorBrush x:Key="FluentBrandSubtleHoverBrush" Color="#234058" />
+            <SolidColorBrush x:Key="FluentBrandStrokeBrush" Color="#2F5C80" />
+            <SolidColorBrush x:Key="FluentTextPrimaryBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FluentTextSecondaryBrush" Color="#D6D6D6" />
+            <SolidColorBrush x:Key="FluentTextTertiaryBrush" Color="#ACACAC" />
+            <SolidColorBrush x:Key="FluentTextDisabledBrush" Color="#7A7A7A" />
+            <SolidColorBrush x:Key="FluentTextOnBrandBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FluentStrokeBrush" Color="#383838" />
+            <SolidColorBrush x:Key="FluentStrokeStrongBrush" Color="#555555" />
+            <SolidColorBrush x:Key="FluentDividerBrush" Color="#333333" />
+            <SolidColorBrush x:Key="FluentWarningBackgroundBrush" Color="#3A2F15" />
+            <SolidColorBrush x:Key="FluentWarningBorderBrush" Color="#6B5826" />
+            <SolidColorBrush x:Key="FluentWarningForegroundBrush" Color="#F4D993" />
+            <SolidColorBrush x:Key="FluentWarningAccentBrush" Color="#F0B429" />
+            <SolidColorBrush x:Key="FluentErrorBackgroundBrush" Color="#3D1C20" />
+            <SolidColorBrush x:Key="FluentErrorBorderBrush" Color="#7A3038" />
+            <SolidColorBrush x:Key="FluentErrorForegroundBrush" Color="#FFB8BE" />
+            <SolidColorBrush x:Key="FluentErrorAccentBrush" Color="#FF8C94" />
+            <SolidColorBrush x:Key="FluentSuccessBackgroundBrush" Color="#182F20" />
+            <SolidColorBrush x:Key="FluentSuccessBorderBrush" Color="#2F6239" />
+            <SolidColorBrush x:Key="FluentSuccessForegroundBrush" Color="#A6E3AF" />
+            <SolidColorBrush x:Key="FluentSuccessAccentBrush" Color="#6CCB82" />
+            <SolidColorBrush x:Key="FluentFocusBrush" Color="#82C7FF" />
+            <SolidColorBrush x:Key="FluentFocusInvertedBrush" Color="#FFFFFF" />
+            <LinearGradientBrush x:Key="FluentHeroBackgroundBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Offset="0" Color="#26313C" />
+                <GradientStop Offset="1" Color="#1D242B" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="FluentLogoBrush" StartPoint="0%,0%" EndPoint="100%,100%">
+                <GradientStop Offset="0" Color="#2B8BE3" />
+                <GradientStop Offset="1" Color="#145B99" />
+            </LinearGradientBrush>
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

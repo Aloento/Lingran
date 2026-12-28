@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using TsubasaSharp.Config;
 using TsubasaSharp.Desktop.Core.Localization;
@@ -95,12 +96,12 @@ public sealed class LocalizedDiagnosticsTests
     public void Shell_exposes_localized_navigation_and_picker_names()
     {
         ShellHarness shell = DesktopFixtures.CreateShell();
-        Assert.Equal("Module navigation", shell.ViewModel.NavigationListName);
+        Assert.Equal("Workspace navigation", shell.ViewModel.NavigationListName);
         Assert.Equal("JSON configuration files", shell.ViewModel.Settings.FileFilterName);
 
         shell.ViewModel.ToggleLanguageCommand.Execute(null);
 
-        Assert.Equal("模块导航", shell.ViewModel.NavigationListName);
+        Assert.Equal("工作区导航", shell.ViewModel.NavigationListName);
         Assert.Equal("JSON 配置文件", shell.ViewModel.Settings.FileFilterName);
     }
 
@@ -116,9 +117,9 @@ public sealed class LocalizedDiagnosticsTests
             Assert.DoesNotContain("Indeterminate", toolsCopy);
             Assert.DoesNotContain("不可用", toolsCopy);
             Assert.DoesNotContain("不确定", toolsCopy);
-            bool saysNeverRuns = text["tools.stats.engine"].Contains("never", StringComparison.Ordinal)
-                || text["tools.stats.engine"].Contains("从不", StringComparison.Ordinal);
-            Assert.True(saysNeverRuns);
+            bool saysDiagnosticsAreNotRun = text["tools.stats.engine"].Contains("does not run", StringComparison.Ordinal)
+                || text["tools.stats.engine"].Contains("不运行", StringComparison.Ordinal);
+            Assert.True(saysDiagnosticsAreNotRun);
         }
     }
 }
@@ -126,200 +127,353 @@ public sealed class LocalizedDiagnosticsTests
 public sealed class AccessibilityResourceTests
 {
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+    private static readonly string[] Themes = ["Light", "Dark"];
 
-    private static readonly string[] LightSurfaceBrushes =
+    private static readonly string[] SurfaceBrushes =
     [
-        "FluentCanvasBrush", "FluentSidebarBrush", "FluentLayerBrush", "FluentSubtleBrush",
-        "FluentSurfaceHoverBrush", "FluentSurfacePressedBrush", "FluentSidebarHoverBrush", "FluentBrandSubtleBrush",
-        "FluentBrandSubtleHoverBrush", "FluentWarningBackgroundBrush", "FluentErrorBackgroundBrush",
-        "FluentSuccessBackgroundBrush",
+        "FluentCanvasBrush", "FluentSidebarBrush", "FluentLayerBrush", "FluentLayerAltBrush", "FluentSubtleBrush",
+        "FluentSurfaceHoverBrush", "FluentSurfacePressedBrush", "FluentSidebarHoverBrush", "FluentSidebarSelectedBrush",
+        "FluentSidebarSelectedHoverBrush", "FluentBrandSubtleBrush", "FluentBrandSubtleHoverBrush",
+        "FluentWarningBackgroundBrush", "FluentErrorBackgroundBrush", "FluentSuccessBackgroundBrush",
     ];
 
     [Fact]
-    public void App_selects_the_light_Fluent_palette_with_bright_neutrals_and_blue_accent()
+    public void App_uses_follow_system_theme_with_light_and_dark_Fluent_palettes()
     {
         XDocument app = LoadUi("App.axaml");
-        Assert.Equal("Light", (string?)app.Root!.Attribute("RequestedThemeVariant"));
+        Assert.Equal("Default", (string?)app.Root!.Attribute("RequestedThemeVariant"));
         Assert.NotNull(app.Descendants().SingleOrDefault(element => element.Name.LocalName == "FluentTheme"));
-        XElement accent = app.Descendants().Single(element =>
+
+        XElement lightAccent = app.Descendants().Single(element =>
             element.Name.LocalName == "ColorPaletteResources" && (string?)element.Attribute(Xaml + "Key") == "Light");
-        Assert.Equal("#0F6CBD", (string?)accent.Attribute("Accent"));
+        XElement darkAccent = app.Descendants().Single(element =>
+            element.Name.LocalName == "ColorPaletteResources" && (string?)element.Attribute(Xaml + "Key") == "Dark");
+        Assert.Equal("#0F6CBD", (string?)lightAccent.Attribute("Accent"));
+        Assert.Equal("#479EF5", (string?)darkAccent.Attribute("Accent"));
         Assert.Contains(app.Descendants(), element => element.Name.LocalName == "ResourceInclude"
-            && ((string?)element.Attribute("Source"))?.EndsWith("Styles/FluentLight.axaml", StringComparison.Ordinal) == true);
+            && ((string?)element.Attribute("Source"))?.EndsWith("Styles/FluentResources.axaml", StringComparison.Ordinal) == true);
 
         XDocument palette = LoadPalette();
-        var expected = new Dictionary<string, string>
+        Assert.Equal(new[] { "Light", "Dark" }, ThemeKeys(palette));
+        Assert.Equal(PaletteKeys(palette, "Light"), PaletteKeys(palette, "Dark"));
+
+        var expected = new Dictionary<string, Dictionary<string, string>>
         {
-            ["FluentCanvasBrush"] = "#F3F3F3",
-            ["FluentSidebarBrush"] = "#F9F9F9",
-            ["FluentLayerBrush"] = "#FFFFFF",
-            ["FluentSubtleBrush"] = "#FAFAFA",
-            ["FluentBrandBrush"] = "#0F6CBD",
-            ["FluentTextPrimaryBrush"] = "#242424",
-            ["FluentTextSecondaryBrush"] = "#424242",
-            ["FluentTextTertiaryBrush"] = "#616161",
+            ["Light"] = new()
+            {
+                ["FluentCanvasBrush"] = "#F3F3F3",
+                ["FluentSidebarBrush"] = "#F7F7F7",
+                ["FluentLayerBrush"] = "#FFFFFF",
+                ["FluentSubtleBrush"] = "#FAFAFA",
+                ["FluentBrandBrush"] = "#0F6CBD",
+                ["FluentTextPrimaryBrush"] = "#1B1B1B",
+                ["FluentTextSecondaryBrush"] = "#424242",
+                ["FluentTextTertiaryBrush"] = "#5C5C5C",
+            },
+            ["Dark"] = new()
+            {
+                ["FluentCanvasBrush"] = "#1C1C1C",
+                ["FluentSidebarBrush"] = "#202020",
+                ["FluentLayerBrush"] = "#272727",
+                ["FluentSubtleBrush"] = "#2D2D2D",
+                ["FluentBrandBrush"] = "#479EF5",
+                ["FluentTextPrimaryBrush"] = "#FFFFFF",
+                ["FluentTextSecondaryBrush"] = "#D6D6D6",
+                ["FluentTextTertiaryBrush"] = "#ACACAC",
+            },
         };
-        foreach ((string key, string color) in expected)
+        foreach (string theme in Themes)
         {
-            Assert.Equal(color, PaletteColor(palette, key));
+            foreach ((string key, string color) in expected[theme])
+            {
+                Assert.Equal(color, PaletteColor(palette, theme, key));
+            }
+
+            AssertContrastAtLeast(PaletteColor(palette, theme, "FluentTextOnBrandBrush"),
+                PaletteColor(palette, theme, "FluentBrandFillBrush"), 4.5, theme + " primary button");
         }
 
-        Assert.True(RelativeLuminance(PaletteColor(palette, "FluentCanvasBrush")) > 0.85);
-        Assert.True(RelativeLuminance(PaletteColor(palette, "FluentSidebarBrush")) > 0.90);
-        Assert.True(RelativeLuminance(PaletteColor(palette, "FluentLayerBrush")) > 0.95);
-        AssertContrastAtLeast(PaletteColor(palette, "FluentTextOnBrandBrush"), "#0F6CBD", 4.5, "Brand tile");
+        Assert.True(RelativeLuminance(PaletteColor(palette, "Light", "FluentCanvasBrush")) > 0.85);
+        Assert.True(RelativeLuminance(PaletteColor(palette, "Light", "FluentLayerBrush")) > 0.95);
+        Assert.True(RelativeLuminance(PaletteColor(palette, "Dark", "FluentCanvasBrush")) < 0.05);
+        Assert.True(RelativeLuminance(PaletteColor(palette, "Dark", "FluentLayerBrush")) < 0.05);
     }
 
     [Fact]
-    public void Shared_small_text_colors_pass_WCAG_AA_on_every_declared_light_surface()
+    public void Shared_text_colors_pass_WCAG_AA_on_every_declared_surface_in_both_themes()
     {
         XDocument styles = LoadUi("Styles/AppStyles.axaml");
         XDocument palette = LoadPalette();
-        string tertiary = PaletteColor(palette, "FluentTextTertiaryBrush");
-        Assert.Equal("#616161", tertiary);
-        foreach (string selector in new[] { "TextBlock.eyebrow", "TextBlock.muted", "TextBlock.caption", "TextBlock.small" })
+
+        foreach (string theme in Themes)
         {
-            string foreground = ResolveColor(palette, SetterValue(Style(styles, selector), "Foreground"));
-            Assert.Equal(tertiary, foreground);
-            foreach (string surface in LightSurfaceBrushes)
+            string tertiary = PaletteColor(palette, theme, "FluentTextTertiaryBrush");
+            foreach (string selector in new[] { "TextBlock.eyebrow", "TextBlock.muted", "TextBlock.caption", "TextBlock.small" })
             {
-                AssertContrastAtLeast(foreground, PaletteColor(palette, surface), 4.5, selector + " on " + surface);
+                Assert.Equal(tertiary, ResolveColor(palette, theme, SetterValue(Style(styles, selector), "Foreground")));
+            }
+
+            foreach (string foregroundKey in new[]
+                     {
+                         "FluentTextPrimaryBrush", "FluentTextSecondaryBrush", "FluentTextTertiaryBrush",
+                     })
+            {
+                string foreground = PaletteColor(palette, theme, foregroundKey);
+                foreach (string surface in SurfaceBrushes)
+                {
+                    AssertContrastAtLeast(foreground, PaletteColor(palette, theme, surface), 4.5,
+                        theme + " " + foregroundKey + " on " + surface);
+                }
             }
         }
     }
 
     [Fact]
-    public void Light_hero_and_sidebar_copy_passes_WCAG_AA_over_bright_Fluent_surfaces()
+    public void Hero_and_sidebar_copy_passes_WCAG_AA_in_both_themes()
     {
         XDocument styles = LoadUi("Styles/AppStyles.axaml");
         XDocument palette = LoadPalette();
-        string eyebrow = ResolveColor(palette, SetterValue(Style(styles, "TextBlock.eyebrowBrand"), "Foreground"));
-        Assert.Equal("#0F548C", eyebrow);
-
-        XDocument dashboard = LoadUi("Views/DashboardView.axaml");
-        string[] stops = dashboard.Descendants()
-            .Where(element => element.Name.LocalName == "GradientStop")
-            .Select(element => (string?)element.Attribute("Color") ?? throw new InvalidOperationException("Gradient stop without a color."))
-            .ToArray();
-        Assert.Equal(new[] { "#FFFFFF", "#EBF3FC" }, stops);
-        Assert.All(stops, stop => Assert.True(RelativeLuminance(stop) > 0.85, "The hero background must remain light."));
-
         XDocument main = LoadUi("MainWindow.axaml");
-        XElement sidebarGrid = main.Descendants().Single(element =>
-            element.Name.LocalName == "Grid" && (string?)element.Attribute("ColumnDefinitions") == "312,*");
-        XElement sidebar = sidebarGrid.Elements().First();
-        string sidebarBackground = ResolveColor(palette, (string?)sidebar.Attribute("Background") ?? string.Empty);
-        Assert.Equal("#F9F9F9", sidebarBackground);
-        Assert.True(RelativeLuminance(sidebarBackground) > 0.90);
+        XDocument dashboard = LoadUi("Views/DashboardView.axaml");
 
-        foreach (string surface in stops.Append(sidebarBackground))
-        {
-            AssertContrastAtLeast(eyebrow, surface, 4.5, "Brand eyebrow");
-        }
+        XElement sidebarBorder = ElementWithClass(main, "Border", "sidebar");
+        Assert.Equal("{Binding NavWidth}", (string?)sidebarBorder.Attribute("Width"));
+        XElement heroBorder = ElementWithClass(dashboard, "Border", "hero");
+        Assert.Equal("{DynamicResource FluentHeroBackgroundBrush}",
+            SetterValue(Style(styles, "Border.hero"), "Background"));
+        Assert.Null(heroBorder.Attribute("Background"));
 
-        foreach (string binding in new[] { "ConnectionState", "ConnectionDetail" })
+        XElement stateBlock = dashboard.Descendants().Single(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding ConnectionState}");
+        Assert.Contains("heroTitle", Classes(stateBlock));
+        XElement detailBlock = dashboard.Descendants().Single(element =>
+            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding ConnectionDetail}");
+        Assert.Contains("body", Classes(detailBlock));
+
+        foreach (string theme in Themes)
         {
-            XElement block = dashboard.Descendants().Single(element =>
-                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
-            string foreground = ResolveColor(palette, (string?)block.Attribute("Foreground") ?? string.Empty);
+            string eyebrow = ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.eyebrowBrand"), "Foreground"));
+            string plainEyebrow = ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.eyebrow"), "Foreground"));
+            string title = ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.heroTitle"), "Foreground"));
+            string detail = ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.body"), "Foreground"));
+            string[] stops = PaletteGradientStops(palette, theme, "FluentHeroBackgroundBrush");
+            string[] expectedStops = theme == "Light"
+                ? new[] { "#FFFFFF", "#EAF3FC" }
+                : new[] { "#26313C", "#1D242B" };
+            Assert.Equal(expectedStops, stops);
+
             foreach (string stop in stops)
             {
-                AssertContrastAtLeast(foreground, stop, 4.5, binding);
+                AssertContrastAtLeast(eyebrow, stop, 4.5, theme + " brand eyebrow on hero");
+                AssertContrastAtLeast(plainEyebrow, stop, 4.5, theme + " eyebrow on hero");
+                AssertContrastAtLeast(title, stop, 4.5, theme + " hero title");
+                AssertContrastAtLeast(detail, stop, 4.5, theme + " hero detail");
             }
+
+            string sidebar = ResolveColor(palette, theme, SetterValue(Style(styles, "Border.sidebar"), "Background"));
+            Assert.Equal(PaletteColor(palette, theme, "FluentSidebarBrush"), sidebar);
+            foreach (string foreground in new[] { eyebrow, title, detail, plainEyebrow })
+            {
+                AssertContrastAtLeast(foreground, sidebar, 4.5, theme + " sidebar copy");
+            }
+
+            AssertContrastAtLeast(eyebrow, PaletteColor(palette, theme, "FluentCanvasBrush"), 4.5,
+                theme + " page brand eyebrow on canvas");
         }
     }
 
     [Fact]
-    public void Status_badges_and_info_bar_use_AA_foregrounds_on_the_Fluent_role_backgrounds()
+    public void Status_badges_and_notices_use_AA_foregrounds_in_both_themes()
     {
         XDocument palette = LoadPalette();
-        AssertContrastAtLeast(PaletteColor(palette, "FluentBrandTextBrush"), PaletteColor(palette, "FluentBrandSubtleBrush"), 4.5, "Brand badge");
-        AssertContrastAtLeast(PaletteColor(palette, "FluentWarningForegroundBrush"), PaletteColor(palette, "FluentWarningBackgroundBrush"), 4.5, "Warning badge");
-        AssertContrastAtLeast(PaletteColor(palette, "FluentTextOnBrandBrush"), PaletteColor(palette, "FluentWarningAccentBrush"), 4.5, "Warning icon");
-        AssertContrastAtLeast(PaletteColor(palette, "FluentTextSecondaryBrush"), PaletteColor(palette, "FluentErrorBackgroundBrush"), 4.5, "Error notice");
-        AssertContrastAtLeast(PaletteColor(palette, "FluentTextSecondaryBrush"), PaletteColor(palette, "FluentSuccessBackgroundBrush"), 4.5, "Success notice");
+        (string Foreground, string Background, string Label)[] roles =
+        [
+            ("FluentBrandTextBrush", "FluentBrandSubtleBrush", "Brand badge"),
+            ("FluentWarningForegroundBrush", "FluentWarningBackgroundBrush", "Warning badge"),
+            ("FluentErrorForegroundBrush", "FluentErrorBackgroundBrush", "Error notice"),
+            ("FluentSuccessForegroundBrush", "FluentSuccessBackgroundBrush", "Success notice"),
+        ];
+
+        foreach (string theme in Themes)
+        {
+            foreach ((string foreground, string background, string label) in roles)
+            {
+                AssertContrastAtLeast(PaletteColor(palette, theme, foreground),
+                    PaletteColor(palette, theme, background), 4.5, theme + " " + label);
+            }
+
+            foreach (string fill in new[] { "FluentBrandFillBrush", "FluentBrandFillHoverBrush", "FluentBrandFillPressedBrush" })
+            {
+                AssertContrastAtLeast(PaletteColor(palette, theme, "FluentTextOnBrandBrush"),
+                    PaletteColor(palette, theme, fill), 4.5, theme + " label on " + fill);
+            }
+
+            AssertContrastAtLeast(PaletteColor(palette, theme, "FluentFocusBrush"),
+                PaletteColor(palette, theme, "FluentSidebarBrush"), 3.0, theme + " focus against sidebar");
+        }
     }
 
     [Fact]
-    public void Navigation_rows_have_AA_text_over_every_state_and_a_visible_focus_border()
+    public void Navigation_rows_have_AA_text_over_every_state_in_both_themes_and_a_visible_focus_border()
     {
-        XDocument document = LoadUi("MainWindow.axaml");
+        XDocument styles = LoadUi("Styles/AppStyles.axaml");
+        XDocument main = LoadUi("MainWindow.axaml");
         XDocument palette = LoadPalette();
-        string[] stateBackgrounds =
-        [
-            PaletteColor(palette, "FluentSidebarBrush"),
-            ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:pointerover /template/ Border#NavRoot"), "Background")),
-            ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:selected /template/ Border#NavRoot"), "Background")),
-            ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:selected:pointerover /template/ Border#NavRoot"), "Background")),
-        ];
-        Assert.Equal(new[] { "#F9F9F9", "#F0F0F0", "#EBF3FC", "#CFE4FA" }, stateBackgrounds);
-        XElement rowTemplate = document.Descendants().Single(element =>
-            element.Name.LocalName == "DataTemplate"
-            && (string?)element.Attribute(Xaml + "DataType") == "vm:NavigationItemViewModel");
-        foreach (string binding in new[] { "Index", "Title", "Description" })
+
+        foreach (string theme in Themes)
         {
-            XElement block = rowTemplate.Descendants().Single(element =>
-                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
-            string foreground = ResolveColor(palette, (string?)block.Attribute("Foreground")
-                ?? throw new InvalidOperationException("Navigation " + binding + " has no explicit foreground."));
+            string[] stateBackgrounds =
+            [
+                PaletteColor(palette, theme, "FluentSidebarBrush"),
+                ResolveColor(palette, theme, SetterValue(Style(styles,
+                    "ListBox.nav ListBoxItem:pointerover /template/ Border#NavRoot"), "Background")),
+                ResolveColor(palette, theme, SetterValue(Style(styles,
+                    "ListBox.nav ListBoxItem:selected /template/ Border#NavRoot"), "Background")),
+                ResolveColor(palette, theme, SetterValue(Style(styles,
+                    "ListBox.nav ListBoxItem:selected:pointerover /template/ Border#NavRoot"), "Background")),
+            ];
+            Assert.Equal(new[]
+            {
+                PaletteColor(palette, theme, "FluentSidebarBrush"),
+                PaletteColor(palette, theme, "FluentSidebarHoverBrush"),
+                PaletteColor(palette, theme, "FluentSidebarSelectedBrush"),
+                PaletteColor(palette, theme, "FluentSidebarSelectedHoverBrush"),
+            }, stateBackgrounds);
+
+            string[] neutralText =
+            [
+                ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.navTitle"), "Foreground")),
+                ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.navSubtitle"), "Foreground")),
+                ResolveColor(palette, theme, SetterValue(Style(styles, "TextBlock.navIndex"), "Foreground")),
+            ];
+            foreach (string background in stateBackgrounds.Take(2))
+            {
+                foreach (string foreground in neutralText)
+                {
+                    AssertContrastAtLeast(foreground, background, 4.5, theme + " neutral navigation text");
+                }
+            }
+
+            string selectedText = PaletteColor(palette, theme, "FluentBrandTextBrush");
+            foreach (string selector in new[]
+                     {
+                         "ListBox.nav ListBoxItem:selected TextBlock.navTitle",
+                         "ListBox.nav ListBoxItem:selected TextBlock.navSubtitle",
+                         "ListBox.nav ListBoxItem:selected TextBlock.navIndex",
+                     })
+            {
+                Assert.Equal(selectedText, ResolveColor(palette, theme, SetterValue(Style(styles, selector), "Foreground")));
+            }
+
+            foreach (string background in stateBackgrounds.Skip(2))
+            {
+                AssertContrastAtLeast(selectedText, background, 4.5, theme + " selected navigation text");
+            }
+
+            string focus = ResolveColor(palette, theme, SetterValue(Style(styles,
+                "ListBox.nav ListBoxItem:focus-visible /template/ Border#NavRoot"), "BorderBrush"));
+            Assert.Equal(PaletteColor(palette, theme, "FluentFocusBrush"), focus);
             foreach (string background in stateBackgrounds)
             {
-                AssertContrastAtLeast(foreground, background, 4.5, "Navigation " + binding);
+                AssertContrastAtLeast(focus, background, 3.0, theme + " navigation focus border");
             }
         }
 
-        string focus = ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:focus-visible /template/ Border#NavRoot"), "BorderBrush"));
-        string brand = PaletteColor(palette, "FluentBrandBrush");
-        Assert.Equal("#0F6CBD", focus);
-        Assert.Equal(brand, ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:selected /template/ Border#NavIndicator"), "Background")));
-        foreach (string background in stateBackgrounds)
-        {
-            AssertContrastAtLeast(focus, background, 3.0, "Navigation focus border");
-        }
-        AssertContrastAtLeast(brand, stateBackgrounds[2], 3.0, "Navigation selection indicator");
-
-        XElement root = document.Descendants().Single(element =>
+        XElement root = styles.Descendants().Single(element =>
             element.Name.LocalName == "Border" && (string?)element.Attribute("Name") == "NavRoot");
         Assert.Equal("2", (string?)root.Attribute("BorderThickness"));
         Assert.Equal("Transparent", (string?)root.Attribute("BorderBrush"));
-        Assert.Equal("10,8", (string?)root.Attribute("Padding"));
+
+        XElement template = main.Descendants().Single(element =>
+            element.Name.LocalName == "DataTemplate"
+            && (string?)element.Attribute(Xaml + "DataType") == "vm:NavigationItemViewModel"
+            && element.Descendants().Any(child => Classes(child).Contains("navTitle")));
+        foreach (string binding in new[] { "Index", "Title", "Description" })
+        {
+            Assert.Contains(template.Descendants(), element =>
+                element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
+        }
     }
 
     [Fact]
-    public void Snapshot_rows_have_AA_text_over_every_state_and_a_visible_focus_border()
+    public void Snapshot_rows_have_AA_text_over_every_state_in_both_themes_and_a_visible_focus_border()
     {
-        XDocument document = LoadUi("Views/NodesView.axaml");
         XDocument styles = LoadUi("Styles/AppStyles.axaml");
         XDocument palette = LoadPalette();
-        string[] stateBackgrounds =
-        [
-            PaletteColor(palette, "FluentLayerBrush"),
-            ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:pointerover /template/ Border#RowRoot"), "Background")),
-            ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:selected /template/ Border#RowRoot"), "Background")),
-            ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:selected:pointerover /template/ Border#RowRoot"), "Background")),
-        ];
-        Assert.Equal(new[] { "#FFFFFF", "#F5F5F5", "#EBF3FC", "#CFE4FA" }, stateBackgrounds);
-        foreach (string selector in new[] { "TextBlock.h3", "TextBlock.caption", "TextBlock.small" })
+
+        foreach (string theme in Themes)
         {
-            string foreground = ResolveColor(palette, SetterValue(Style(styles, selector), "Foreground"));
+            string[] stateBackgrounds =
+            [
+                PaletteColor(palette, theme, "FluentLayerBrush"),
+                ResolveColor(palette, theme, SetterValue(Style(styles,
+                    "ListBox.snapshots ListBoxItem:pointerover /template/ Border#RowRoot"), "Background")),
+                ResolveColor(palette, theme, SetterValue(Style(styles,
+                    "ListBox.snapshots ListBoxItem:selected /template/ Border#RowRoot"), "Background")),
+                ResolveColor(palette, theme, SetterValue(Style(styles,
+                    "ListBox.snapshots ListBoxItem:selected:pointerover /template/ Border#RowRoot"), "Background")),
+            ];
+            Assert.Equal(new[]
+            {
+                PaletteColor(palette, theme, "FluentLayerBrush"),
+                PaletteColor(palette, theme, "FluentSurfaceHoverBrush"),
+                PaletteColor(palette, theme, "FluentBrandSubtleBrush"),
+                PaletteColor(palette, theme, "FluentBrandSubtleHoverBrush"),
+            }, stateBackgrounds);
+
+            foreach (string selector in new[] { "TextBlock.h3", "TextBlock.caption", "TextBlock.small" })
+            {
+                string foreground = ResolveColor(palette, theme, SetterValue(Style(styles, selector), "Foreground"));
+                foreach (string background in stateBackgrounds)
+                {
+                    AssertContrastAtLeast(foreground, background, 4.5, theme + " snapshot " + selector);
+                }
+            }
+
+            string focus = ResolveColor(palette, theme, SetterValue(Style(styles,
+                "ListBox.snapshots ListBoxItem:focus-visible /template/ Border#RowRoot"), "BorderBrush"));
+            Assert.Equal(PaletteColor(palette, theme, "FluentFocusBrush"), focus);
             foreach (string background in stateBackgrounds)
             {
-                AssertContrastAtLeast(foreground, background, 4.5, selector);
+                AssertContrastAtLeast(focus, background, 3.0, theme + " snapshot focus border");
             }
         }
 
-        string focus = ResolveColor(palette, SetterValue(Style(document, "ListBoxItem:focus-visible /template/ Border#RowRoot"), "BorderBrush"));
-        Assert.Equal("#0F6CBD", focus);
-        foreach (string background in stateBackgrounds)
-        {
-            AssertContrastAtLeast(focus, background, 3.0, "Snapshot focus border");
-        }
-
-        XElement root = document.Descendants().Single(element =>
+        XElement root = styles.Descendants().Single(element =>
             element.Name.LocalName == "Border" && (string?)element.Attribute("Name") == "RowRoot");
         Assert.Equal("2", (string?)root.Attribute("BorderThickness"));
         Assert.Equal("Transparent", (string?)root.Attribute("BorderBrush"));
-        Assert.Equal("4,2", (string?)root.Attribute("Padding"));
+    }
+
+    [Fact]
+    public void Palette_resources_are_dynamic_and_declared_for_both_themes()
+    {
+        XDocument palette = LoadPalette();
+        string[] files =
+        [
+            "Styles/AppStyles.axaml", "App.axaml", "MainWindow.axaml",
+            "Views/DashboardView.axaml", "Views/NetworkView.axaml", "Views/NodesView.axaml",
+            "Views/PolicyView.axaml", "Views/InsightsView.axaml", "Views/ToolsView.axaml",
+            "Views/SettingsView.axaml",
+        ];
+
+        foreach (string file in files)
+        {
+            XDocument document = LoadUi(file);
+            foreach (XAttribute attribute in document.Descendants().Attributes())
+            {
+                foreach (Match match in Regex.Matches(attribute.Value, @"\{(StaticResource|DynamicResource) (Fluent\w+)\}"))
+                {
+                    string kind = match.Groups[1].Value;
+                    string key = match.Groups[2].Value;
+                    Assert.True(kind == "DynamicResource", file + " uses static palette resource " + key);
+                    foreach (string theme in Themes)
+                    {
+                        Assert.True(PaletteContains(palette, theme, key), file + " references undeclared " + key + " in " + theme);
+                    }
+                }
+            }
+        }
     }
 
     [Fact]
@@ -329,6 +483,17 @@ public sealed class AccessibilityResourceTests
         XElement navigation = ControlByAutomationId(main, "navigation.list");
         Assert.Equal("ListBox", navigation.Name.LocalName);
         Assert.Equal("{Binding NavigationListName}", (string?)navigation.Attribute("AutomationProperties.Name"));
+        Assert.Equal("ListBox", ControlByAutomationId(main, "navigation.rail").Name.LocalName);
+
+        Assert.Equal("{Binding NavToggleText}", (string?)ControlByAutomationId(main, "shell.nav.toggle")
+            .Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding LanguageToggleHint}", (string?)ControlByAutomationId(main, "shell.language")
+            .Attribute("AutomationProperties.Name"));
+        Assert.Equal("{Binding AppearanceLabel}", (string?)ControlByAutomationId(main, "shell.appearance")
+            .Attribute("AutomationProperties.Name"));
+        Assert.NotNull(ControlByAutomationId(main, "shell.topbar"));
+        Assert.NotNull(ControlByAutomationId(main, "shell.connection"));
+        Assert.NotNull(ControlByAutomationId(main, "shell.hostBanner"));
 
         XDocument nodes = LoadUi("Views/NodesView.axaml");
         XElement snapshots = ControlByAutomationId(nodes, "nodes.snapshots.list");
@@ -368,10 +533,10 @@ public sealed class AccessibilityResourceTests
 
         XDocument nodes = LoadUi("Views/NodesView.axaml");
         foreach (string binding in new[]
-        {
-            "LoadingText", "LoadErrorText", "EmptyText", "ImportNoticeText",
-            "PreviewSuccessText", "PreviewErrorText", "PreviewCredentialsNote",
-        })
+                 {
+                     "LoadingText", "LoadErrorText", "EmptyText", "ImportNoticeText",
+                     "PreviewSuccessText", "PreviewErrorText", "PreviewCredentialsNote",
+                 })
         {
             AssertLiveRegion(nodes, binding);
         }
@@ -397,6 +562,8 @@ public sealed class AccessibilityResourceTests
         return XDocument.Load(path);
     }
 
+    private static XDocument LoadPalette() => LoadUi("Styles/FluentResources.axaml");
+
     private static XElement Style(XDocument document, string selector) =>
         document.Descendants().Single(element =>
             element.Name.LocalName == "Style" && (string?)element.Attribute("Selector") == selector);
@@ -407,24 +574,61 @@ public sealed class AccessibilityResourceTests
             .Select(element => (string?)element.Attribute("Value"))
             .Single(value => value is not null)!;
 
-    private static XDocument LoadPalette() => LoadUi("Styles/FluentLight.axaml");
+    private static XElement ElementWithClass(XDocument document, string name, string cssClass) =>
+        document.Descendants().Single(element =>
+            element.Name.LocalName == name && Classes(element).Contains(cssClass));
 
-    private static string PaletteColor(XDocument palette, string resourceKey)
+    private static string[] Classes(XElement element) =>
+        ((string?)element.Attribute("Classes") ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+    private static string[] ThemeKeys(XDocument palette) =>
+        palette.Descendants()
+            .Where(element => element.Name.LocalName == "ResourceDictionary" && element.Attribute(Xaml + "Key") is not null)
+            .Select(element => (string)element.Attribute(Xaml + "Key")!)
+            .ToArray();
+
+    private static XElement Theme(XDocument palette, string theme) =>
+        palette.Descendants().Single(element =>
+            element.Name.LocalName == "ResourceDictionary" && (string?)element.Attribute(Xaml + "Key") == theme);
+
+    private static string[] PaletteKeys(XDocument palette, string theme) =>
+        Theme(palette, theme).Elements()
+            .Select(element => (string?)element.Attribute(Xaml + "Key"))
+            .OfType<string>()
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+    private static bool PaletteContains(XDocument palette, string theme, string key) =>
+        Theme(palette, theme).Elements().Any(element => (string?)element.Attribute(Xaml + "Key") == key);
+
+    private static string PaletteColor(XDocument palette, string theme, string resourceKey)
     {
-        XElement brush = palette.Root!.Elements().Single(element =>
+        XElement brush = Theme(palette, theme).Elements().Single(element =>
             element.Name.LocalName == "SolidColorBrush" && (string?)element.Attribute(Xaml + "Key") == resourceKey);
         string color = (string?)brush.Attribute("Color") ?? throw new InvalidOperationException("Palette brush has no color: " + resourceKey);
         Assert.Matches("^#[0-9A-F]{6}$", color);
         return color;
     }
 
-    private static string ResolveColor(XDocument palette, string value)
+    private static string[] PaletteGradientStops(XDocument palette, string theme, string resourceKey)
+    {
+        XElement gradient = Theme(palette, theme).Elements().Single(element =>
+            element.Name.LocalName == "LinearGradientBrush" && (string?)element.Attribute(Xaml + "Key") == resourceKey);
+        string[] stops = gradient.Descendants()
+            .Where(element => element.Name.LocalName == "GradientStop")
+            .Select(element => (string?)element.Attribute("Color") ?? throw new InvalidOperationException("Gradient stop without color."))
+            .ToArray();
+        Assert.NotEmpty(stops);
+        return stops;
+    }
+
+    private static string ResolveColor(XDocument palette, string theme, string value)
     {
         foreach (string prefix in new[] { "{StaticResource ", "{DynamicResource " })
         {
             if (value.StartsWith(prefix, StringComparison.Ordinal) && value.EndsWith('}'))
             {
-                return PaletteColor(palette, value[prefix.Length..^1]);
+                return PaletteColor(palette, theme, value[prefix.Length..^1]);
             }
         }
 
@@ -440,9 +644,11 @@ public sealed class AccessibilityResourceTests
 
     private static void AssertLiveRegion(XDocument document, string binding)
     {
-        XElement block = document.Descendants().Single(element =>
-            element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}");
-        Assert.Equal("Polite", (string?)block.Attribute("AutomationProperties.LiveSetting"));
+        XElement[] blocks = document.Descendants()
+            .Where(element => element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "{Binding " + binding + "}")
+            .ToArray();
+        Assert.NotEmpty(blocks);
+        Assert.All(blocks, block => Assert.Equal("Polite", (string?)block.Attribute("AutomationProperties.LiveSetting")));
     }
 
     private static void AssertContrastAtLeast(string foreground, string background, double minimum, string context)

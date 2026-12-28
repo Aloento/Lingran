@@ -48,16 +48,17 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void Shell_honesty_copy_says_the_host_runtime_is_not_attached()
+    public void Shell_honesty_copy_scopes_the_local_proxy_runtime()
     {
         ShellHarness shell = DesktopFixtures.CreateShell();
         MainWindowViewModel viewModel = shell.ViewModel;
 
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
-        Assert.Contains("Host runtime not attached", viewModel.HostBanner);
-        Assert.Contains("Not a complete v1.0.0 client", viewModel.SliceNote);
+        Assert.Contains("Local proxy runtime only", viewModel.HostBanner);
+        Assert.Contains("traffic metrics are not measured", viewModel.SliceNote);
         Assert.Equal("Not connected", viewModel.Dashboard.ConnectionState);
-        Assert.Equal(shell.Text["dashboard.connection.detail"], viewModel.Dashboard.ConnectionDetail);
+        Assert.Equal(shell.Text["runtime.detail.idle"], viewModel.Dashboard.ConnectionDetail);
+        Assert.Equal(shell.Text["runtime.state.idle"], viewModel.ConnectionStateText);
         Assert.DoesNotContain("Connected", viewModel.Dashboard.ConnectionState.Replace("Not connected", string.Empty, StringComparison.Ordinal));
     }
 
@@ -82,9 +83,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(shell.Text["nav.dashboard.title"], viewModel.CurrentTitle);
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
         Assert.Equal("English", viewModel.LanguageToggleText);
-        Assert.Contains("宿主运行时未接入", viewModel.HostBanner);
+        Assert.Contains("仅提供本地代理运行时", viewModel.HostBanner);
         Assert.Equal("未连接", viewModel.Dashboard.ConnectionState);
-        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[0].Value);
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
 
         viewModel.ToggleLanguageCommand.Execute(null);
 
@@ -148,7 +149,10 @@ public sealed class MainWindowViewModelTests
         Assert.False(viewModel.Dashboard.HasValidatedConfiguration);
         Assert.False(viewModel.Network.HasValidatedConfiguration);
         Assert.False(viewModel.Policy.HasValidatedConfiguration);
-        Assert.All(viewModel.Dashboard.Metrics, item => Assert.Equal(shell.Text["common.notMeasured"], item.Value));
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
+        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[1].Value);
+        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[2].Value);
+        Assert.Equal(shell.Text["common.notMeasuredPermanently"], viewModel.Dashboard.Metrics[3].Value);
 
         viewModel.Settings.EditorText = DesktopFixtures.ClientJson;
         viewModel.Settings.ValidateCommand.Execute(null);
@@ -170,7 +174,10 @@ public sealed class MainWindowViewModelTests
         string rendered = viewModel.Dashboard.ValidatedSummaryText + viewModel.Policy.RuleSetsText +
             string.Join("\n", viewModel.Network.ConfigSections.Select(section => section.Title + section.Body));
         Assert.DoesNotContain(DesktopFixtures.CredentialHandle, rendered);
-        Assert.All(viewModel.Dashboard.Metrics, item => Assert.Equal(shell.Text["common.notMeasured"], item.Value));
+        Assert.Equal(shell.Text["runtime.awaitingConnection"], viewModel.Dashboard.Metrics[0].Value);
+        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[1].Value);
+        Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[2].Value);
+        Assert.Equal(shell.Text["common.notMeasuredPermanently"], viewModel.Dashboard.Metrics[3].Value);
     }
 }
 
