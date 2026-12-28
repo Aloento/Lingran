@@ -81,7 +81,15 @@ internal static class RuleSetFeedConverter
                     if (set.Statistics.Rules <= 0)
                         throw new RuleSetFeedException(RuleSetFeedReason.EmptySet, "Canonical conversion produced an empty rule set.");
 
-                    byte[] encoded = SrsV5Encoder.Encode(set.Document);
+                    byte[] encoded;
+                    try { encoded = SrsV5Encoder.Encode(set.Document); }
+                    catch (RuleFormatException ex)
+                    {
+                        throw new RuleSetFeedException(
+                            RuleSetFeedReason.UnsupportedFormat,
+                            "Upstream JSON failed canonical v5 encoding for set '" + set.Id + "': " + Safe(ex.Message, staging.FullName),
+                            ex);
+                    }
                     if (encoded.LongLength == 0 || encoded.LongLength > options.MaxConvertedSetBytes)
                         throw new RuleSetFeedException(RuleSetFeedReason.SetTooLarge, "A converted v5 rule set exceeds the configured size limit.");
                     totalBytes = checked(totalBytes + encoded.LongLength);

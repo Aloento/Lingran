@@ -324,6 +324,128 @@ public sealed class RuleSetFeedServiceTests
         Assert.Equal(20261227, (await store.LoadActiveAsync()).Descriptor.BundleVersion);
     }
 
+    [Theory]
+    [InlineData("ExpectedSource", "invalid source")]
+    [InlineData("ExpectedChannel", "invalid–channel")]
+    public async Task InvalidLabel_IsRejectedAtConstruction_WithParameterName_AndNoRequest(string parameterName, string invalidLabel)
+    {
+        RuleSetFeedOptions defaults = FeedTest.Options();
+        RuleSetFeedOptions options = parameterName == "ExpectedSource"
+            ? defaults with { ExpectedSource = invalidLabel }
+            : defaults with { ExpectedChannel = invalidLabel };
+        using var temp = new TempDirectory();
+        RuleSetBundleStore store = await FeedTest.CreateStoreAsync(temp.RootPath, defaults);
+        FeedRelease release = FeedRelease.Create("v20261228", "candidate");
+        var handler = new FakeGitHubHandler();
+        handler.AddFeedRelease(release);
+        using var clock = new ManualTimeProvider(FeedTest.Now);
+
+        ArgumentException exception = Assert.Throws<ArgumentException>(
+            () => new RuleSetFeedService(store, options, clock, handler, new Random(1)));
+
+        Assert.Equal(parameterName, exception.ParamName);
+        Assert.Contains(parameterName + " is invalid.", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(0, handler.Count);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task UppercaseDomainKeyword_EncoderFailure_IsReportedAsUnsupportedFormat()
+    {
+        RuleSetFeedOptions options = FeedTest.Options();
+        using var temp = new TempDirectory();
+        RuleSetBundleStore store = await FeedTest.CreateStoreAsync(temp.RootPath, options);
+
+        FeedRelease release = FeedRelease.Create("v20261228", "candidate");
+        release.Sources["airlane-ai"] = FeedTest.ReplaceAscii(
+            release.Sources["airlane-ai"],
+            "kw-candidate-airlane-ai",
+            "KW-CANDIDATE-AIRLANE-AI");
+        release.Manifest = FeedTest.UpstreamManifest(release.Sources);
+        release.RebuildMetadata();
+        var handler = new FakeGitHubHandler();
+        handler.AddFeedRelease(release);
+        using var clock = new ManualTimeProvider(FeedTest.Now);
+        using var service = new RuleSetFeedService(store, options, clock, handler, new Random(1));
+
+        RuleSetFeedResult result = await service.CheckAndApplyAsync();
+
+        Assert.Equal(RuleSetFeedStatus.Failed, result.Status);
+        Assert.Equal(RuleSetFeedReason.UnsupportedFormat, result.Reason);
+        Assert.NotEqual(RuleSetFeedReason.InternalError, result.Reason);
+        Assert.Contains("canonical v5 encoding", result.Detail, StringComparison.Ordinal);
+        Assert.Contains("domain_keyword must already be lowercase ASCII", result.Detail, StringComparison.Ordinal);
+        Assert.Equal(20261227, result.ActiveBundle!.BundleVersion);
+        Assert.Equal(20261227, store.State.Current!.BundleVersion);
+        Assert.Null(store.State.Previous);
+        Assert.Equal(1, service.State.ConsecutiveFailures);
+        Assert.Equal(18, handler.Count);
+        Assert.Equal(20261227, (await store.LoadActiveAsync()).Descriptor.BundleVersion);
+    }
+
+    [Fact]
+    public async Task AfterRollback_NotModifiedMetadata_IsRevalidated_AndReplayIsRejected()
+    {
+        RuleSetFeedOptions options = FeedTest.Options();
+        using var temp = new TempDirectory();
+        RuleSetBundleStore store = await FeedTest.CreateStoreAsync(temp.RootPath, options);
+        using var clock = new ManualTimeProvider(FeedTest.Now);
+        FeedRelease candidate = FeedRelease.Create("v20261228", "candidate");
+
+        var firstHandler = new FakeGitHubHandler();
+        firstHandler.AddFeedRelease(candidate, metadataEtag: "feed-1");
+        DateTimeOffset initialSuccessAt;
+        using (var initial = new RuleSetFeedService(store, options, clock, firstHandler, new Random(1)))
+        {
+            RuleSetFeedResult updated = await initial.CheckAndApplyAsync();
+            Assert.Equal(RuleSetFeedStatus.Updated, updated.Status);
+            Assert.Equal("\"feed-1\"", initial.State.MetadataETag);
+            initialSuccessAt = initial.State.LastSuccessAt!.Value;
+        }
+        Assert.Equal(20261228, store.State.Current!.BundleVersion);
+        Assert.Equal(20261227, (await store.RollbackAsync()).Descriptor.BundleVersion);
+        Assert.Equal(20261227, store.State.Current!.BundleVersion);
+        Assert.Equal(20261228, store.State.RolledBackFrom!.BundleVersion);
+
+        clock.Advance(TimeSpan.FromHours(25));
+        DateTimeOffset replayAt = clock.GetUtcNow();
+        var replayHandler = new FakeGitHubHandler();
+        replayHandler.AddFeedRelease(candidate, metadataEtag: "feed-1");
+        int metadataCalls = 0;
+        int conditionalCalls = 0;
+        replayHandler.Add(FeedTest.MetadataUri, request =>
+        {
+            metadataCalls++;
+            if (request.Headers.IfNoneMatch.Count != 0)
+            {
+                conditionalCalls++;
+                return FeedTest.NotModifiedResponse("\"feed-1\"");
+            }
+            return FeedTest.BytesResponse(candidate.Metadata, "\"feed-1\"");
+        });
+        using var service = new RuleSetFeedService(store, options, clock, replayHandler, new Random(1));
+
+        RuleSetFeedResult? result = await service.CheckIfDueAsync();
+
+        Assert.NotNull(result);
+        Assert.Equal(RuleSetFeedStatus.Failed, result!.Status);
+        Assert.Equal(RuleSetFeedReason.RolledBackVersionRejected, result.Reason);
+        Assert.Null(result.ReleaseTag);
+        Assert.Equal(20261227, result.BundleVersion);
+        Assert.Equal(20261227, result.ActiveBundle!.BundleVersion);
+        Assert.Equal(1, conditionalCalls);
+        Assert.Equal(2, metadataCalls);
+        Assert.Equal(19, replayHandler.Count);
+        Assert.Equal(RuleSetFeedStatus.Failed, service.State.LastAttempt!.Status);
+        Assert.Equal(RuleSetFeedReason.RolledBackVersionRejected, service.State.LastAttempt.Reason);
+        Assert.Equal(1, service.State.ConsecutiveFailures);
+        Assert.Equal(initialSuccessAt, service.State.LastSuccessAt);
+        Assert.Equal(replayAt.AddMinutes(5), service.State.NextEarliestCheckAt);
+        Assert.Equal(20261227, store.State.Current!.BundleVersion);
+        Assert.Equal(20261228, store.State.RolledBackFrom!.BundleVersion);
+        Assert.Equal(20261227, (await store.LoadActiveAsync()).Descriptor.BundleVersion);
+    }
+
     [Fact]
     public async Task DisallowedRedirectHost_IsRejected_WithoutFollowingIt()
     {
