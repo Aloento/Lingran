@@ -386,4 +386,26 @@ public sealed class TransportTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(temp.RootPath, "staging")));
         Assert.Single(Directory.EnumerateDirectories(Path.Combine(temp.RootPath, "bundles")));
     }
+
+    [Fact]
+    public async Task WrappedTruncatedBodyException_IsClassifiedAsIncompleteDownload()
+    {
+        SyntheticBundle builtin = Fixture.SyntheticBundle(1);
+        using var temp = new TempDirectory();
+        RuleSetBundleStore store = await TestScenario.CreateStoreAsync(temp.RootPath, builtin);
+        using var clock = new ManualTimeProvider(Fixture.Now);
+        using var service = new RuleSetUpdateService(store, TestOptions.Fast(new Uri("https://feed.example.test/")), clock, new TruncatedBodyHandler(), new Random(0xC0FFEE));
+
+        RuleSetUpdateResult result = await service.CheckAndApplyAsync(CancellationToken.None);
+
+        TestAssert.Failed(result, RuleSetUpdateReason.IncompleteDownload);
+        Assert.Equal(1, store.State.Current!.BundleVersion);
+        Assert.Equal(1, store.State.ConsecutiveFailures);
+    }
+
+    private sealed class TruncatedBodyHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromException<HttpResponseMessage>(new HttpRequestException("The response ended prematurely.", new IOException("unexpected end of stream")));
+    }
 }

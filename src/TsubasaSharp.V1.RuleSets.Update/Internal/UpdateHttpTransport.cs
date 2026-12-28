@@ -155,6 +155,14 @@ internal sealed class UpdateHttpTransport : IDisposable
         {
             if (HasAuthenticationFailure(ex))
                 return (Failure(RuleSetUpdateReason.TlsValidationFailed, "TLS certificate validation failed.", ex.StatusCode is { } code ? (int)code : null), false);
+            // Some TLS stacks surface a truncated response body as an HttpRequestException wrapping
+            // an IOException (rather than throwing the IOException directly). Keep that failure
+            // classified as an incomplete download on every platform; it remains retryable.
+            for (Exception? inner = ex.InnerException; inner is not null; inner = inner.InnerException)
+            {
+                if (inner is IOException)
+                    return (Failure(RuleSetUpdateReason.IncompleteDownload, "The HTTP response ended before it was complete.", null), true);
+            }
             return (Failure(RuleSetUpdateReason.NetworkError, "The HTTPS request failed.", ex.StatusCode is { } status ? (int)status : null), true);
         }
         catch (IOException)
