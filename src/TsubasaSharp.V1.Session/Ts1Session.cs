@@ -374,14 +374,48 @@ public sealed class Ts1Session : IAsyncDisposable
         }
 
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startGate = new object();
+        bool canceledBeforeStart = false;
+        bool operationStarted = false;
+        CancellationTokenRegistration registration = default;
+        if (cancellationToken.CanBeCanceled)
+        {
+            registration = cancellationToken.Register(() =>
+            {
+                lock (startGate)
+                {
+                    if (operationStarted)
+                    {
+                        return;
+                    }
+
+                    canceledBeforeStart = true;
+                }
+
+                completion.TrySetCanceled(cancellationToken);
+            });
+        }
+
         bool written = _inbox.Writer.TryWrite(async () =>
         {
-            if (cancellationToken.IsCancellationRequested)
+            lock (startGate)
             {
+                if (!canceledBeforeStart && !cancellationToken.IsCancellationRequested)
+                {
+                    operationStarted = true;
+                }
+            }
+
+            if (!operationStarted)
+            {
+                registration.Dispose();
                 completion.TrySetCanceled(cancellationToken);
                 return;
             }
 
+            // The operation is now committed. Never wait on the caller token after this point:
+            // a successful accept/refuse result must reach its owner even if the service later cancels.
+            registration.Dispose();
             T value = default!;
             Exception? error = null;
             try
@@ -418,11 +452,13 @@ public sealed class Ts1Session : IAsyncDisposable
 
         if (!written)
         {
+            registration.Dispose();
             // Once the actor has stopped, a flow handle must keep its flow-level classification.
             completion.TrySetException(closedFailure?.Invoke() ?? CreateClosedException());
         }
 
-        return completion.Task.WaitAsync(cancellationToken);
+        // Cancellation may win only before the actor starts the operation; after that its result is observed.
+        return completion.Task;
     }
 
     private async Task DriveCoreAsync()

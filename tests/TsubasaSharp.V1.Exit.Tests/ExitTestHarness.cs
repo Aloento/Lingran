@@ -16,6 +16,9 @@ internal sealed class TestCarrierConnection : ITs1CarrierConnection
     private int _closed;
 
     public TestCarrierConnection? Peer { get; set; }
+    // Test-only send barrier. When set, the next outbound frame announces SendEntered and waits for SendGate.
+    public TaskCompletionSource? SendGate { get; set; }
+    public TaskCompletionSource? SendEntered { get; set; }
     public Ts1CarrierKind Kind => Ts1CarrierKind.T1TlsHttp2;
     public int Mps => 256;
     public Ts1CarrierSecurityEvidence Security => Ts1CarrierSecurityEvidence.Tls13Authenticated;
@@ -29,22 +32,28 @@ internal sealed class TestCarrierConnection : ITs1CarrierConnection
 
     public int GetTxAllowanceBytes() => int.MaxValue;
 
-    public ValueTask<Ts1CarrierSendResult> SendPacketAsync(
+    public async ValueTask<Ts1CarrierSendResult> SendPacketAsync(
         ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        TaskCompletionSource? sendGate = SendGate;
+        if (sendGate is not null)
+        {
+            SendEntered?.TrySetResult();
+            await sendGate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
         TestCarrierConnection? peer = Peer;
         ITs1CarrierObserver? observer = peer is null ? null : Volatile.Read(ref peer._observer);
         if (IsClosed || peer is null || observer is null || peer.IsClosed)
-            return ValueTask.FromResult(Ts1CarrierSendResult.Closed);
+            return Ts1CarrierSendResult.Closed;
         byte[] copy = packet.ToArray();
         lock (peer._deliveryGate)
         {
             if (peer.IsClosed)
-                return ValueTask.FromResult(Ts1CarrierSendResult.Closed);
+                return Ts1CarrierSendResult.Closed;
             observer.OnPacket(copy);
         }
-        return ValueTask.FromResult(Ts1CarrierSendResult.Accepted);
+        return Ts1CarrierSendResult.Accepted;
     }
 
     public ValueTask WaitForTxAllowanceAsync(CancellationToken cancellationToken = default)

@@ -126,8 +126,10 @@ trailing-byte messages, unsupported versions, kinds or families, unknown statuse
 destinations. The only destination syntax is an exact numeric IPv4 or IPv6 literal and a port in
 1..65535: IPv4 wildcard/unspecified (0.0.0.0/8), IPv4 multicast and reserved/broadcast (224.0.0.0/3),
 IPv6 unspecified, multicast and link-local, IPv4-mapped IPv6 and IPv6 addresses with a nonzero scope ID
-are rejected. Loopback literals are valid; domain names and DNS lookup are not involved. DATA payloads
-are at most 65507 bytes on the wire (65509 including the prefix); larger messages are rejected. Service
+are rejected. Loopback literals and IPv4 link-local literals are valid numeric destinations; domain names
+and DNS lookup are not involved. Address validation is only a syntax check: the mandatory authorizer makes
+the access decision for every destination. DATA payloads are at most 65507 bytes on the wire (65509
+including the prefix); larger messages are rejected. Service
 limits and TS1 receive parameters may impose a lower payload bound.
 
 The first client message must be OPEN. The server does not accept DATA or CLOSE before a successful OPEN,
