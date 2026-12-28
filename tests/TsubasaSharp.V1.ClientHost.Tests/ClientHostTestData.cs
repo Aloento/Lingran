@@ -122,7 +122,8 @@ internal static class ClientHostTestData
         PolicyEvaluationContext? context = null,
         TimeSpan? flowEstablishTimeout = null,
         TimeSpan? handshakeTimeout = null,
-        Ts1SessionOptions? sessionOptions = null) => new()
+        Ts1SessionOptions? sessionOptions = null,
+        IClientHostDomainResolver? domainResolver = null) => new()
     {
         PolicyContext = context ?? HealthyContext(),
         RuntimeOptions = CreateRuntimeOptions(sessionOptions),
@@ -132,6 +133,7 @@ internal static class ClientHostTestData
         MaxConnections = 16,
         MaxConnectionsPerSource = 8,
         HandshakeTimeout = handshakeTimeout ?? TimeSpan.FromSeconds(5),
+        DomainResolver = domainResolver,
     };
 
     public static CompiledPolicySnapshot CompilePolicy(TestPolicyKind kind)

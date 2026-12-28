@@ -41,6 +41,11 @@ public sealed class ClientHostOptions
 {
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
     public Ts1SessionRuntimeOptions RuntimeOptions { get; init; } = new();
+    /// <summary>
+    /// Optional caller-owned resolver for explicit TCP CONNECT domain targets. Null keeps domain targets denied:
+    /// the client host never creates, discovers or disposes a resolver and never falls back to an operating-system lookup.
+    /// </summary>
+    public IClientHostDomainResolver? DomainResolver { get; init; }
     public TimeSpan FlowEstablishTimeout { get; init; } = TimeSpan.FromSeconds(10);
     public TimeSpan RelayPollInterval { get; init; } = TimeSpan.FromMilliseconds(5);
     public int RelayBufferSize { get; init; } = 16 * 1024;
