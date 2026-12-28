@@ -186,7 +186,7 @@ dotnet test tests/TsubasaSharp.V1.HttpLane.Hosting.Tests/TsubasaSharp.V1.HttpLan
   --blame-hang-timeout 60s --nologo -v:minimal
 ```
 
-The ten tests use a real loopback Kestrel HTTP/2 host with opaque bearer issuance/verification, the real
+The eleven tests use a real loopback Kestrel HTTP/2 host with opaque bearer issuance/verification, the real
 `HttpLaneClient`/`HttpLaneServer`, the public adapter classes, and `Ts1SessionRuntime` (the h2c sessions only through
 the internal functional seam):
 
@@ -201,6 +201,11 @@ the internal functional seam):
   the runtime becomes `Faulted` with no current session/carrier, server active lane/session counts return to zero,
   and the single transport-triggered reconnect attempt with the revoked token is refused fatally without invoking
   the handler a second time.
+- `RawLaneClient_ConsumesTerminalTs1ErrorBeforeRevocation_ThenReceivesNoFurtherFrames`: a raw lane client
+  sends non-TS1 bytes through the hosted real TS1 session. It first consumes that responder's single legitimate
+  terminal ERROR(UNSUPPORTED_VERSION), then a raw reply, and only then revokes the bearer. The hard closure
+  follows and neither side has another frame or accepted send. This is an h2c regression for the ordering race
+  that made the credentialed ServerHost TLS 1.3 tests see the protocol-error frame after their previous read.
 - `FactoryOverRealH2c...`: with Kestrel's HTTP/2 stream/connection windows reduced to 64 KiB and server reads
   gated, `GetTxAllowanceBytes` reaches zero and sends wait until the peer drains; accepted data arrives in order,
   allowance returns, a canceled wait leaves the lane healthy, and abort/dispose releases the real lane and
