@@ -71,7 +71,7 @@ a host diagnostic; the partially started server is stopped and a listener is not
   that feeds the local mock CA. They also cover real-time background renewal of a short-lived
   synthetic certificate, shutdown of the renewal loop and challenge listeners, and persistence of
   rate-limit backoff and failure counts across a new host instance. Lease contention keeps the
-  old certificate and leaves the durable state unchanged. A throwaway local Pebble validates the
+  old certificate, leaves the durable state unchanged, and reports `AlreadyRunning` without erasing the host's last attempt or retry schedule. A throwaway local Pebble validates the
   configured TLS-ALPN-01 responder; all other coverage uses in-memory synthetic certificates.
 - An unsupported or unmappable configuration is rejected; there is no fallback to old upstream
   protocols, plaintext HTTP, a default certificate or a default site.

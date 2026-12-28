@@ -785,6 +785,13 @@ public sealed class AcmeHostWiringTests
                 AcmePersistentRenewalOutcome blocked = await second.RunAcmeRenewalAsync();
                 Assert.Equal(AcmePersistentRenewalAction.AlreadyRunning, blocked.Action);
                 Assert.Null(blocked.Workflow);
+                ServerHostAcmeStatus blockedStatus = second.AcmeStatus!;
+                Assert.Equal("AlreadyRunning", blockedStatus.LastAction);
+                Assert.Equal(1, blockedStatus.ConsecutiveFailures);
+                Assert.Equal(expectedNext, blockedStatus.NextAttemptAt);
+                Assert.Equal(restored.LastAttemptAt, blockedStatus.LastAttemptAt);
+                Assert.Equal(restored.LastSuccessAt, blockedStatus.LastSuccessAt);
+                Assert.Equal(restored.LastFailure, blockedStatus.LastFailure);
                 Assert.Equal(requestsBeforeRestart, server.RequestsTotal);
                 Assert.Equal(ordersBeforeRestart, server.NewOrderRequests);
                 Assert.Equal(oldFingerprint, second.CertificateStatus.Sha256Fingerprint);
