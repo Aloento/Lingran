@@ -77,6 +77,7 @@ internal sealed class AcmeHostCertificateCoordinator : ICertificateSource, ITlsC
     private AcmeHttp01Server? _httpServer;
     private AcmeTlsAlpn01Server? _tlsServer;
     private bool _prepared;
+    private bool _preparedForStart;
     private bool _disposed;
     private bool _stopped;
     private bool _serving;
@@ -318,7 +319,22 @@ internal sealed class AcmeHostCertificateCoordinator : ICertificateSource, ITlsC
     public async Task PrepareAsync(CancellationToken ct)
     {
         lock (_gate) { ObjectDisposedException.ThrowIf(_disposed, this); if (_stopped && _prepared) throw new InvalidOperationException("The ACME host certificate source has already stopped."); }
-        if (!_prepared)
+        if (_preparedForStart)
+        {
+            await AdoptStoredAsync(ct).ConfigureAwait(false);
+            if (_holder.Current is null)
+            {
+                lock (_gate) _state = ServerHostAcmeState.Failed;
+                throw Diag(HostErrorCodes.AcmeCertificateUnavailable, "$.certificate", "No valid ACME certificate is available after the pending order was resumed.");
+            }
+            return;
+        }
+
+        // _prepared also remains true after a failed preparation so manual-DNS operations can
+        // still resume or discard the pending order. Only a completed preparation may be
+        // followed by BeginServing; every other exit must release the listeners it bound.
+        bool preparedForServing = false;
+        try
         {
             try { await EnsureStartedServersAsync(ct).ConfigureAwait(false); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -339,14 +355,22 @@ internal sealed class AcmeHostCertificateCoordinator : ICertificateSource, ITlsC
                 lock (_gate) _state = ServerHostAcmeState.Failed;
                 throw Diag(HostErrorCodes.AcmeCertificateUnavailable, "$.certificate", message + (outcome.Workflow?.ManualDnsRequests.Count > 0 ? " Add the TXT record(s), then call ResumeAcmeManualDnsAsync and retry StartAsync." : ""));
             }
-            lock (_gate) _state = ServerHostAcmeState.Prepared;
-            return;
+            lock (_gate) { _state = ServerHostAcmeState.Prepared; _preparedForStart = true; }
+            preparedForServing = true;
         }
-        await AdoptStoredAsync(ct).ConfigureAwait(false);
-        if (_holder.Current is null)
+        finally
         {
-            lock (_gate) _state = ServerHostAcmeState.Failed;
-            throw Diag(HostErrorCodes.AcmeCertificateUnavailable, "$.certificate", "No valid ACME certificate is available after the pending order was resumed.");
+            if (!preparedForServing)
+            {
+                // A later StartAsync on the same host may retry: it will bind the listeners
+                // again before renewing or adopting the certificate.
+                await StopServersAsync().ConfigureAwait(false);
+                lock (_gate)
+                {
+                    _preparedForStart = false;
+                    if (!_stopped) _state = ServerHostAcmeState.Failed;
+                }
+            }
         }
     }
 
@@ -580,6 +604,7 @@ internal sealed class AcmeHostCertificateCoordinator : ICertificateSource, ITlsC
         lock (_gate)
         {
             _stopped = true; _serving = false; _reload = null;
+            _preparedForStart = false;
             if (_state != ServerHostAcmeState.Stopped) _state = ServerHostAcmeState.Stopped;
             cts = _loopCts; _loopCts = null; loop = _loopTask; _loopTask = null;
         }
@@ -611,7 +636,7 @@ internal sealed class AcmeHostCertificateCoordinator : ICertificateSource, ITlsC
     public async ValueTask DisposeAsync()
     {
         bool first;
-        lock (_gate) { first = !_disposed; _disposed = true; _reload = null; _serving = false; }
+        lock (_gate) { first = !_disposed; _disposed = true; _reload = null; _serving = false; _preparedForStart = false; }
         if (!first) return;
         CancellationTokenSource? cts;
         lock (_gate) { cts = _loopCts; _loopCts = null; _loopTask = null; }
