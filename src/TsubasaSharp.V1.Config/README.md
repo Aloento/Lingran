@@ -71,10 +71,10 @@ An **external reference** has exactly one of `path` (an absolute path string; fi
 
 ### Optional server lane sections
 
-After `cover`, a server document may include optional `httpLane` and `h3` sections. Their absence leaves the default cover-only behavior. Config validates their shape and references only; it does not bind listeners, read token stores, start helpers, contact nodes or authorize destinations.
+After `cover`, a server document may include optional `httpLane` and `h3` sections. Each may include an optional nested `udpExit` object with a required `allow` list, independently default-deny and using the same rule shape as the TCP allowlist; its ports select UDP destination ports. TCP entries never authorize UDP, and omitting `udpExit` preserves TCP-only behavior. Their absence leaves the default cover-only behavior. Config validates their shape and references only; it does not bind listeners, read token stores, start helpers, contact nodes or authorize destinations.
 
 - `httpLane`: optional `path` (default `/api/stream`, must start with `/`), required `tokenStoreDirectory` (absolute path) and required `allow`. Each `allow` rule has a canonical numeric `cidr` and a non-empty `ports` list of distinct TCP ports. The allowlist is required and default-deny, with no wildcard, hostname or implicit permit.
-- `h3`: required absolute `edgeExecutablePath`, required `listenerId` referencing a configured listener, optional `port` (0 reuses the listener TCP port; otherwise 1–65535), required `tokenStoreDirectory` and required `allow` with the same shape as `httpLane`.
+- `h3`: required absolute `edgeExecutablePath`, required `listenerId` referencing a configured listener, optional `port` (0 reuses the listener TCP port; otherwise 1–65535), required `tokenStoreDirectory` and required `allow` with the same shape as `httpLane`. `httpLane.udpExit` and `h3.udpExit` respectively are optional nested `{ allow: [...] }` objects with the same default-deny rule shape.
 
 Both sections are opt-in server configuration, not CLI flags; configured `httpLane` and `h3` can coexist. At run time their host-side rules and conflicts are enforced by V1.ServerHost.
 

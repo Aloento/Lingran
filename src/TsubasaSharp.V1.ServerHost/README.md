@@ -526,21 +526,8 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   missing/corrupt token-store startup failures and the local credential CLI have unit coverage;
   `ServerHostHttpLaneTcpExitEndToEndTests.cs` covers the TLS 1.3 loopback Auth/TS1/TCP-exit path
   and a configured TCP plus UDP exit path on the same session on platforms where the TLS 1.3 gate is
-  enabled. The new UDP exit test compiles here but is skipped on Windows 10; positive execution on a
-  TLS 1.3-capable host (such as Ubuntu CI) is still required. Configured H3 UDP opt-in has plan-level
-  handler wiring tests only; no H3 UDP network end-to-end evidence or performance/AD/UDP TUN claim is made.
-- The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
-  Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
-  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at 3c6db3d passed all
-  five jobs in both push and pull-request workflows. Its Ubuntu HTTP/3 client integration job ran
-  the compiled CLI HTTP/3 loopback end-to-end test, and all 30 H3Client tests passed with none
-  skipped. The Ubuntu suite also ran bounded real-host TLS 1.3 HTTP/2 tests for this lane, five
-  loopback numeric TCP exit end-to-end tests and compiled CLI HTTP/2 child-process end-to-end
-  tests. Passing those tests on a TLS 1.3-capable host is bounded loopback evidence, not
-  production qualification; local Windows 10 runs provide no live TLS 1.3 lane handshake evidence.
-  The cited CI results are for the earlier TCP-exit-only lane; this branch's new UDP exit end-to-end
-  test has not yet run in CI or on a TLS 1.3-capable host. Local composite tests use a real Ts1Session
-  with loopback TCP and UDP sockets, not TLS host admission.
+  enabled. CI run 52277680443 at fab6c1d recorded the positive TCP plus UDP exit test passing on both Ubuntu and Windows with a test-only lifecycle fixture; configured H3 UDP opt-in has plan-level handler wiring tests only, with no real H3 child-to-UDP end-to-end evidence or performance/AD/UDP TUN claim.
+- The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on local Windows 10 Schannel, which cannot negotiate TLS 1.3, and remain enabled on TLS 1.3-capable platforms such as Ubuntu CI; no test substitutes TLS 1.2 or h2c for the lane handshake. CI run 52277680443 at fab6c1d recorded the named positive test `ServerHostHttpLaneTcpExitEndToEndTests.Configured_http_lane_tls13_serves_tcp_and_udp_exit_on_one_session_with_independent_policies_and_releases_port` passing on both Ubuntu and Windows with a test-only lifecycle fixture; that fixture uses wildcard Bind before and after close and does not query the OS listener list. Latest recorded all-green CI at fab6c1d passed all jobs. Configured H3 UDP opt-in has plan-level handler wiring tests only; no real H3 child-to-UDP end-to-end evidence exists. When a UDP OPEN timeout expires, UdpExitService queues a fallback receive before deciding whether to report Timeout. The earlier fix for the queued-OPEN race remains: an OPEN already queued when the actor processes it can yield InvalidRequest instead of Timeout. However, that fallback receive can remain blocked behind an earlier actor operation, so its boundedness is not yet fixed; a bounded cleanup fallback and regression coverage are under development in an unmerged slice. Local Windows 10 runs provide no live TLS 1.3 lane handshake evidence, and these bounded checks are not production qualification.
 
 ## Verify
 

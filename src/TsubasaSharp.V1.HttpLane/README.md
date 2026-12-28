@@ -230,9 +230,7 @@ Implemented and locally executed on Windows 10 with .NET SDK 11.0.101 (net11.0, 
 
 **No successful TLS 1.3 handshake was executed on the recorded local Windows 10 host.** Its Schannel lacks TLS 1.3.
 The HTTPS Cover composition tests there explicitly negotiate TLS 1.2 and disable only the test-only guard; they are
-functional composition evidence and do not verify the TLS 1.3 path. CI at 3c6db3d passed all five jobs in both push and pull-request workflows, including the Ubuntu `HTTP/3 client integration checks` job and a bounded Ubuntu
-real-host TLS 1.3 HTTP/2 test for the opt-in ServerHost lane, five loopback numeric TCP exit end-to-end tests and compiled CLI HTTP/2 child-process end-to-end tests; the Ubuntu HTTP/3 client integration job also ran the compiled CLI HTTP/3 loopback end-to-end test and all 30 H3Client tests passed with none skipped. That
-limited evidence does not qualify this adapter or a production carrier. Production defaults enforce TLS 1.3 on both
+functional composition evidence and do not verify the TLS 1.3 path. CI at fab6c1d passed all jobs, including the Ubuntu HTTP/3 client integration job and its bounded Ubuntu real-host TLS 1.3 HTTP/2 tests for the opt-in ServerHost lane; the same commit records the named positive TCP/UDP exit test passing on Ubuntu and Windows with a test-only lifecycle fixture. That limited evidence does not qualify this adapter or a production carrier. Production defaults enforce TLS 1.3 on both
 ends, but a trusted chain and hostname, an explicit 0-RTT rejection check, and real session/loss scenarios remain
 unverified and are still required before TLS 1.3 can be treated as validated.
 

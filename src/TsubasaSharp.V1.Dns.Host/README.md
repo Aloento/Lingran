@@ -139,7 +139,7 @@ Fake-IP leases are in-memory only. This host does not create a TUN device, route
 ## Deliberate limits of this slice
 
 - No OS resolver, hosts-file, firewall, route, TUN, service-installation or system-proxy integration. This is only a loopback-first explicit DNS host.
-- No inbound DoH/DoT or DNS-over-QUIC listener, dynamic reload, persisted cache/leases, daemon packaging, metrics exporter or CLI integration. The stub listeners are ordinary UDP/TCP DNS.
+- No inbound DoH/DoT or DNS-over-QUIC listener, dynamic reload, persisted cache/leases, daemon packaging, metrics exporter or standalone CLI. The stub listeners are ordinary UDP/TCP DNS. The CLI composes this host in-process only for explicit custom DNS, without a DNS listener.
 - No system DNS mode and no implicit OS lookup for bootstrap or upstreams. DoH/DoT hostnames need an explicit address map and certificate validation remains enabled.
 - No upstream retry, automatic protocol upgrade, plaintext fallback, cross-pool fallback or failover load balancing. `RoundRobin` is per-query rotation without retries.
 - In-process resolution is not available on a Fake-IP host: a virtual lease is never a real destination address. This module returns raw DNS messages; it does not apply policy to an address or open a transport.

@@ -34,7 +34,7 @@ IPv6 answers use the same numeric address path as literal IPv6 targets when the 
 
 ### Scope and limits
 
-- This is a library-level contract. The CLI does not configure a domain resolver, and root documentation or configuration does not enable domain flows.
+- This is a library-level contract. The CLI configures this resolver only for explicit custom DNS with pools and a default pool, using its restricted in-process DnsHost; configuration does not enable implicit DNS or OS-resolver fallback.
 - Fake-IP is out of scope: the DNS host rejects in-process resolution when Fake-IP is enabled, and the adapter returns a failed lookup instead of using a virtual lease as a real destination.
 - The adapter uses the validated `DnsConfig` and `DnsHostOptions` supplied by the caller. Encrypted and plaintext upstream types remain governed by their existing DNS-host configuration; this slice adds no plaintext fallback, trust-root bypass or implicit upstream selection.
 - Custom `IClientHostDomainResolver` implementations must resolve only from their caller-supplied configuration, return every address they obtained for policy evaluation, and must not use the operating-system resolver or dial the destination. The host treats failures, cancellations and malformed results as denials.
