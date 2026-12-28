@@ -1,0 +1,76 @@
+using Microsoft.Extensions.Logging;
+using TsubasaSharp.V1.Config;
+using TsubasaSharp.V1.Cover.Certificates;
+
+namespace TsubasaSharp.V1.ServerHost;
+
+/// <summary>Host-owned integration settings. All sensitive or filesystem access is opt-in.</summary>
+public sealed class ServerHostOptions
+{
+    /// <summary>Permit manual PEM/PFX references to be resolved (path or secret). Default false.</summary>
+    public bool AllowExternalCertificateFiles { get; init; }
+
+    /// <summary>Enable TLS 1.2 in addition to TLS 1.3 for legacy or test interoperability only.</summary>
+    public bool AllowTls12Compatibility { get; init; }
+
+    /// <summary>Testing only: force every configured listener to port 0.</summary>
+    public bool UseEphemeralPortsForTesting { get; init; }
+
+    /// <summary>Resolver for SecretReferenceKind.Environment. Null reports resolver-not-configured.</summary>
+    public IEnvironmentSecretResolver? EnvironmentSecretResolver { get; init; } = new EnvironmentSecretResolver();
+
+    /// <summary>Resolver for SecretReferenceKind.File. Null reports resolver-not-configured.</summary>
+    public IFileSecretResolver? FileSecretResolver { get; init; }
+
+    /// <summary>Optional certificate-material seam. Null uses <see cref="DefaultCertificateMaterialProvider"/>.</summary>
+    public ICertificateMaterialProvider? CertificateMaterialProvider { get; init; }
+
+    /// <summary>Optional logging for Cover certificate warnings and lifecycle events.</summary>
+    public ILoggerFactory? LoggerFactory { get; init; }
+}
+
+/// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>
+public sealed class CertificateMaterialRequest
+{
+    public CertificateConfig Certificate { get; init; } = null!;
+    public IReadOnlyList<string> Domains { get; init; } = [];
+    public bool AllowExternalCertificateFiles { get; init; }
+
+    /// <summary>Host-owned secret dispatcher. Implementations must not log or format the returned value.</summary>
+    public Func<SecretReference, CancellationToken, ValueTask<SecretResolution>> ResolveSecretAsync { get; init; }
+        = static (_, _) => ValueTask.FromResult(SecretResolution.Fail(SecretResolutionFailure.ResolverNotConfigured));
+}
+
+/// <summary>Result of certificate-material construction. The caller owns a returned source.</summary>
+public sealed class CertificateMaterialResult
+{
+    public ICertificateSource? Source { get; init; }
+    public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
+    public bool Succeeded => Source is not null && Diagnostics.Count == 0;
+
+    public static CertificateMaterialResult Success(ICertificateSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        return new CertificateMaterialResult { Source = source };
+    }
+
+    public static CertificateMaterialResult Failure(IEnumerable<HostDiagnostic> diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        var copy = diagnostics.ToArray();
+        if (copy.Length == 0) throw new ArgumentException("A failure requires at least one diagnostic.", nameof(diagnostics));
+        return new CertificateMaterialResult { Diagnostics = copy };
+    }
+
+    public static CertificateMaterialResult Failure(string code, string path, string message)
+        => Failure([new HostDiagnostic(code, path, message)]);
+}
+
+/// <summary>
+/// Turns validated certificate configuration into a Cover certificate source. Implementations receive
+/// a host-owned secret dispatcher and must return value-free diagnostics; log only code/path/message.
+/// </summary>
+public interface ICertificateMaterialProvider
+{
+    ValueTask<CertificateMaterialResult> CreateAsync(CertificateMaterialRequest request, CancellationToken cancellationToken = default);
+}
