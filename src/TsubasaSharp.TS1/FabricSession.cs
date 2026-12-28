@@ -2154,6 +2154,9 @@ public sealed partial class FabricSession
                             unit.LastSentAtMs = now;
                             unit.Transmissions++;
                             unit.RetransmitQueued = false;
+                            // The actual carrier handoff, not queueing, is the
+                            // evidence boundary for this send attempt.
+                            unit.LastGapEvidenceVersion = flow._ackEvidenceVersion;
                             Count("data_units_retransmitted");
                             Count("data_bytes_retransmitted", data.Data.Length);
                         }
@@ -2163,6 +2166,8 @@ public sealed partial class FabricSession
                             unit.FirstSentAtMs = now;
                             unit.LastSentAtMs = now;
                             unit.Transmissions = 1;
+                            unit.GapRetransmitUsed = false;
+                            unit.LastGapEvidenceVersion = flow._ackEvidenceVersion;
                             Count("data_units_sent");
                             Count("data_bytes_sent", data.Data.Length);
                         }

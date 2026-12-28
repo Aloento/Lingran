@@ -22,6 +22,15 @@ internal sealed class SendUnit
     public int Transmissions;
     public bool Acked;
     public bool RetransmitQueued;
+    // A gap report can expedite one retransmission per RTO cycle. Only the
+    // RTO path re-arms it; repeating the same SACK must not consume the
+    // retransmission budget once per report.
+    public bool GapRetransmitUsed;
+    // When this unit was first acknowledged and when this send attempt last
+    // observed the flow's cumulative ACK evidence. Only ACKs newer than the
+    // latter may infer another gap loss for this attempt.
+    public long AckEvidenceVersion;
+    public long LastGapEvidenceVersion;
 }
 
 internal sealed class MessageAssembly
@@ -87,6 +96,7 @@ public abstract class Flow
     internal bool _hasPeerRx;
     internal byte _priority;
     internal byte _priorityGranted;
+    internal long _ackEvidenceVersion;
     internal bool _hasPriorityGranted;
     internal byte[]? _openBody;
     internal byte[]? _acceptBody;
