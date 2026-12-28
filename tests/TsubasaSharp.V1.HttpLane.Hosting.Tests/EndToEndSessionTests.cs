@@ -128,11 +128,11 @@ public sealed class EndToEndSessionTests
         await runtime.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(Ts1RuntimeState.Closed, runtime.Status.State);
         Assert.Null(runtime.CurrentSession);
-        // The server's lane-abort cleanup may finish before CloseAsync returns; wait for the terminal
-        // observations rather than assuming an intermediate active count or a refreshed status after
-        // hard disposal (Ts1Session.DisposeAsync cancels its inbox before the carrier-closure event).
+        // The server's lane-abort cleanup may finish before CloseAsync returns; wait for terminal
+        // cleanup observations. Hard disposal must also publish the closed session status.
         await HostingTestWait.UntilAsync(() => host.Sessions.ActiveSessions == 0);
         await HostingTestWait.UntilAsync(() => !server.Lane.IsOpen);
+        Assert.True(server.Session.IsClosed);
     }
 
     private static async Task<Ts1Flow> AcceptedForAsync(ChannelReader<Ts1Flow> reader, uint flowId)
