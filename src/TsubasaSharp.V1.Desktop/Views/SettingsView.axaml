@@ -9,8 +9,12 @@
                 <TextBlock Classes="eyebrow" Text="{Binding Eyebrow}" />
                 <TextBlock Classes="h2" Text="{Binding EditorTitle}" />
                 <TextBlock Classes="muted" Text="{Binding EditorHelp}" />
-                <TextBlock Classes="h4" Text="{Binding EditorLabel}" Margin="0,4,0,0" />
+                <TextBlock x:Name="EditorLabel" Classes="h4" Text="{Binding EditorLabel}" Margin="0,4,0,0" />
                 <TextBox Classes="json" Text="{Binding EditorText, Mode=TwoWay}"
+                         AutomationProperties.Name="{Binding EditorLabel}"
+                         AutomationProperties.HelpText="{Binding EditorHelp}"
+                         AutomationProperties.LabeledBy="{Binding #EditorLabel}"
+                         AutomationProperties.AutomationId="settings.editor"
                          PlaceholderText="{Binding EditorWatermark}" AcceptsReturn="True"
                          TextWrapping="Wrap" MinHeight="210" MaxHeight="360" />
                 <WrapPanel Orientation="Horizontal">
@@ -22,20 +26,20 @@
                             Command="{Binding ClearCommand}" Margin="0,0,8,8" />
                 </WrapPanel>
                 <Border Classes="notice" IsVisible="{Binding HasFileNotice}">
-                    <TextBlock Classes="body" Text="{Binding FileNoticeText}" />
+                    <TextBlock Classes="body" Text="{Binding FileNoticeText}" AutomationProperties.LiveSetting="Polite" />
                 </Border>
                 <Border Classes="noticeError" IsVisible="{Binding HasFileError}">
-                    <TextBlock Classes="body" Text="{Binding FileErrorText}" />
+                    <TextBlock Classes="body" Text="{Binding FileErrorText}" AutomationProperties.LiveSetting="Polite" />
                 </Border>
             </StackPanel>
         </Border>
 
         <Border Classes="card">
             <StackPanel Spacing="10">
-                <TextBlock Classes="h2" Text="{Binding ResultTitle}" />
-                <TextBlock Classes="muted" Text="{Binding ResultBody}" />
+                <TextBlock Classes="h2" Text="{Binding ResultTitle}" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock Classes="muted" Text="{Binding ResultBody}" AutomationProperties.LiveSetting="Polite" />
                 <TextBlock Classes="small" Text="{Binding DiagnosticsEmpty}"
-                           IsVisible="{Binding IsValidResult}" Margin="0,2,0,0" />
+                           IsVisible="{Binding IsValidResult}" Margin="0,2,0,0" AutomationProperties.LiveSetting="Polite" />
                 <StackPanel IsVisible="{Binding HasDiagnostics}" Spacing="8" Margin="0,4,0,0">
                     <TextBlock Classes="h4" Text="{Binding DiagnosticsTitle}" />
                     <Grid ColumnDefinitions="1.5*,1.1*,2.6*" Margin="12,0,12,0">
@@ -52,8 +56,11 @@
                                                    TextWrapping="Wrap" Margin="0,0,10,0" />
                                         <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding Path}"
                                                    TextWrapping="Wrap" Margin="0,0,10,0" />
-                                        <TextBlock Grid.Column="2" Classes="caption" Text="{Binding Message}"
-                                                   TextWrapping="Wrap" />
+                                        <StackPanel Grid.Column="2" Spacing="2">
+                                            <TextBlock Classes="caption" Text="{Binding Message}" TextWrapping="Wrap" />
+                                            <TextBlock Classes="small" Text="{Binding CoreDetail}"
+                                                       IsVisible="{Binding HasCoreDetail}" TextWrapping="Wrap" />
+                                        </StackPanel>
                                     </Grid>
                                 </Border>
                             </DataTemplate>

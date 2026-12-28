@@ -138,6 +138,9 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Navigation eyebrow label.</summary>
     public string ModulesLabel => _text["app.modules"];
 
+    /// <summary>Accessible name for the module navigation list.</summary>
+    public string NavigationListName => _text["a11y.navigation"];
+
     /// <summary>Footer honesty note.</summary>
     public string Footer => _text["app.footer"];
 

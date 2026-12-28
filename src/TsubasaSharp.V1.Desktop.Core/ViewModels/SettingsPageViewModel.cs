@@ -16,8 +16,12 @@ public enum SettingsValidationState
     Invalid,
 }
 
-/// <summary>A diagnostic line ready for binding; its message comes from the fixed core diagnostic.</summary>
-public sealed record SettingsDiagnosticRow(string Code, string Path, string Message);
+/// <summary>A localized diagnostic line for binding, retaining the fixed core detail when it differs.</summary>
+public sealed record SettingsDiagnosticRow(string Code, string Path, string Message, string? CoreDetail = null)
+{
+    /// <summary>Whether the original fixed-English core detail is shown separately.</summary>
+    public bool HasCoreDetail => !string.IsNullOrEmpty(CoreDetail);
+}
 
 /// <summary>Settings page: strict local validation, file loading, the shared summary and redacted output.</summary>
 public sealed class SettingsPageViewModel : PageViewModel
@@ -79,6 +83,9 @@ public sealed class SettingsPageViewModel : PageViewModel
 
     /// <summary>File-picker dialog title.</summary>
     public string FileDialogTitle => Text["settings.openFile"];
+
+    /// <summary>Localized file-type filter shown by the file picker.</summary>
+    public string FileFilterName => Text["settings.file.filterName"];
 
     /// <summary>Editor content, bound to the text box. Editing resets the visible validation state and file notices.</summary>
     public string EditorText
@@ -150,10 +157,24 @@ public sealed class SettingsPageViewModel : PageViewModel
         _ => Text["settings.result.emptyBody"],
     };
 
-    /// <summary>Rows for the diagnostics list, using the core's fixed non-echoing message.</summary>
+    /// <summary>Rows for the diagnostics list; known codes get localized copy, unknown codes keep the fixed core message.</summary>
     public IReadOnlyList<SettingsDiagnosticRow> DiagnosticRows => _diagnostics
-        .Select(diagnostic => new SettingsDiagnosticRow(diagnostic.Code, diagnostic.Path, diagnostic.Message))
+        .Select(ToDiagnosticRow)
         .ToArray();
+
+    private SettingsDiagnosticRow ToDiagnosticRow(ConfigDiagnostic diagnostic)
+    {
+        if (AppLocalizerCatalog.Texts.TryGetValue(diagnostic.Code, out LocalizedText? localized))
+        {
+            string shownMessage = localized.For(Text.Language);
+            string? coreDetail = string.Equals(shownMessage, diagnostic.Message, StringComparison.Ordinal)
+                ? null
+                : Text.Format("settings.diagnostics.coreDetail", diagnostic.Message);
+            return new SettingsDiagnosticRow(diagnostic.Code, diagnostic.Path, shownMessage, coreDetail);
+        }
+
+        return new SettingsDiagnosticRow(diagnostic.Code, diagnostic.Path, diagnostic.Message);
+    }
 
     /// <summary>Diagnostics section heading.</summary>
     public string DiagnosticsTitle => Text["settings.diagnostics.title"];

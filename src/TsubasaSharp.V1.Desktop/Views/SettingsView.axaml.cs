@@ -31,7 +31,15 @@ public partial class SettingsView : UserControl
             var files = await topLevel.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
                 Title = viewModel.FileDialogTitle,
-                AllowMultiple = false
+                AllowMultiple = false,
+                FileTypeFilter = new[]
+                {
+                    new FilePickerFileType(viewModel.FileFilterName)
+                    {
+                        Patterns = new[] { "*.json" },
+                        MimeTypes = new[] { "application/json" },
+                    },
+                },
             });
 
             if (files.Count == 0)
