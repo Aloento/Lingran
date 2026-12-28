@@ -3,7 +3,7 @@
 A bounded development host slice that turns an explicit, strictly validated `ServerConfig` into a real
 Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material policy, secret
 resolver seams and a `serve` / `check-config` executable; it is not a complete product host. It can
-also compose one explicit, opt-in authenticated HTTP lane on the same public HTTPS listener.
+also compose one explicit, opt-in authenticated HTTP lane on the same public HTTPS listener. A separate opt-in library setting composes a Go quic-go HTTP/3 sidecar and its authenticated TS1 runtime seam; it is never enabled by the CLI or configuration file.
 
 ## Commands
 
@@ -173,6 +173,103 @@ bound, with `host.http_lane_handler_required`, `host.http_lane_bearer_token_stor
 `host.http_lane_options_invalid` (field paths identify the rejected setting) or
 `host.http_lane_tls12_conflict`. `ServerHostCheck.CheckAsync` applies the same validation.
 
+## HTTP/3 sidecar hosting
+
+`ServerHostOptions.H3` (default `null`) is an explicit library-only opt-in. There is no config-file
+or command-line switch for it. It starts the externally built `TsubasaSharp.V1.Edge.H3` executable as
+a child and exposes a second public transport for the same cover content plus the authenticated TS1
+endpoint. The child owns the only HTTP/3 UDP socket. Kestrel's experimental HTTP/3 Datagram API is
+not used. This is integration evidence, not a production or security qualification.
+
+```csharp
+var created = await ServerHost.CreateAsync(config, new ServerHostOptions
+{
+    H3 = new ServerHostH3Options
+    {
+        EdgeExecutablePath = "/absolute/path/to/h3-edge",
+        ListenerId = "primary",
+        Handler = applicationHandler,
+        BearerTokenStore = callerOwnedStore,
+    },
+});
+```
+
+`Handler` and `BearerTokenStore` are required. `EdgeExecutablePath` must be an existing absolute
+path; it is passed as an executable with argument-list entries, never through a shell. `ListenerId`
+must name exactly one configured listener whose bind is an IP literal. By default the UDP socket
+reuses that listener's bound TCP port number (the same numeric port on a different transport);
+`Port` can select a distinct fixed UDP port from 1 to 65535. The sidecar listens on the selected
+listener's bind, not on an unrelated hard-coded interface. `BoundH3Port` reports the bound UDP port
+after a successful start, and `H3Enabled` is true when composed.
+
+Limits default to 64 connections, 32 concurrent TS1 lanes and a 1200-byte max TS1 datagram payload,
+with 1-second bearer revalidation. Validated ranges are 1..1024, 1..512, 1200..2048 and
+50 ms..5 min respectively. The launcher sets the child's incoming HTTP/3 stream allowance from the
+lane cap (bounded to 64..512). It also fixes the ordinary request-body limit at 64 KiB to match the
+controlled cover origin; this is not currently a `ServerHostH3Options` property.
+
+When `StartAsync` is called, the host first starts its normal HTTPS cover and optional HTTP lane.
+It then takes the already accepted Cover certificate snapshot, writes a certificate PEM and its
+PKCS#8 private-key PEM into a fresh per-launch private temporary directory, and starts a private
+cleartext HTTP/1.1 Kestrel origin on `127.0.0.1:0`. That origin serves the real configured Welcome,
+Static or Mirror handler and the same 64 KiB body/header/Kestrel timeout policy as the public cover
+listener. Its loopback URL is the child's only ordinary reverse-proxy upstream; a client cannot
+choose another origin. The origin, the loopback h2c introspection endpoint and the loopback Fabric
+listener are started and stopped by this host composition. The h2c and Fabric sockets are literal
+loopback only.
+
+A fresh 32-byte local trust key is generated per launch and shared only in memory with the .NET
+`H3LocalTrust` used by `BearerIntrospectionServer` and `FabricListener`, and with the child through
+`H3_EDGE_LOCAL_TRUST_KEY` in its process environment. It is not an argument, config value, file or
+log field, and the launcher's byte buffer is zeroed after child start. String/process-environment
+copies cannot be securely erased; a process-environment reader or same-user memory access remains
+inside the trust boundary. The introspection/fabric handshakes use the existing HMAC-SHA256 local
+trust contract and the caller's real `BearerTokenService` over `BearerTokenStore`; the H3 child
+does not parse the bearer. Revocation, rotation and expiry are polled by the Go sidecar as documented
+in the Edge.H3 protocol. The host never disposes or owns the caller's token store.
+
+An admitted Fabric lane is wrapped by `H3LaneCarrierConnection`, implementing the existing
+`ITs1CarrierConnection`, and passed to `Ts1ServerSession.Create`. Thus `Handler` receives the real
+existing `Ts1Session` (for example its PING/PONG and reliable/lane machinery), not a second TS1
+implementation. It also receives `ServerHostH3LaneContext` with the lane id and verified subject,
+token id and datagram bound. The carrier's `Tls13Authenticated` evidence denotes the authenticated
+local sidecar provenance, not direct inspection of the .NET socket's TLS state. `Handler` is the
+application exit: it must consume/own the session as needed and honor cancellation. Returning ends
+the lane cleanly; an exception aborts it. Handler failures and closures affect only that lane.
+There is no built-in application echo or business handler, and a successful control exchange says
+nothing about an application protocol or a VPN data plane.
+
+Invalid settings fail before certificate material is requested or a socket is bound:
+`host.h3_handler_required`, `host.h3_bearer_token_store_required`, `host.h3_options_invalid`,
+`host.h3_tls12_conflict` and `host.h3_acme_conflict`. HTTP/3 currently requires TLS 1.3 and cannot
+be combined with the TLS 1.2 compatibility option or ACME in this snapshot. The accepted
+certificate snapshot is copied for the child; Cover certificate hot reload does not update the
+already running sidecar. Restart the composition to pick up a different certificate. The files
+are written with best-effort restricted permissions on Unix; on Windows they inherit the current
+user's temporary-directory ACL. Teardown tries to delete them, but a crash or deletion failure can
+leave the private-key file in the operating-system temporary directory. Do not place the temp path
+on a shared or untrusted volume.
+
+On a sidecar startup/listener collision failure, the host disposes the H3 services and origin,
+stops any ACME/HTTP-lane work started by this attempt, and stops the Cover listener, then throws a
+sanitized `ServerHostStartException` with `host.h3_startup_failed`. On `StopAsync` or disposal it
+first closes the child's stdin and waits up to 5 seconds, then kills the child process tree if
+needed, stops the private servers and origin and best-effort removes the temp directory. Ordered
+host teardown also stops the HTTP lane and public cover. There is no post-start child liveness
+monitor, automatic restart, certificate/config reload, or guarantee that cleanup exceptions
+inside this best-effort H3 teardown are surfaced. A child crash after readiness is not currently
+reflected by `H3Enabled`/`BoundH3Port`.
+
+Tests: `tests/TsubasaSharp.V1.ServerHost.Tests/H3OptionsTests.cs` covers option validation and
+opt-in behavior. `tests/TsubasaSharp.V1.ServerHost.H3Probe` is a synthetic loopback executable
+driving the actual `ServerHost` with real Auth services and the existing TS1 runtime. The Go
+`TestServerHostH3RealProcessIntegration` launches it from
+`src/TsubasaSharp.V1.Edge.H3/integration-serverhost.sh` and uses a real standards-only quic-go
+HTTP/3 client (0x33 SETTINGS, ALPN `h3`, no 0-RTT). It checks cover GET, unknown-token denial,
+TS1 PING/PONG handled by the existing runtime, revocation, rotation, expiry, handler cleanup,
+occupied-UDP startup rollback and TCP/UDP port release after graceful stop. These are bounded
+loopback checks, not load, anti-detection, public-CA or security-audit evidence.
+
 ## Library entry points
 
 ```csharp
@@ -208,10 +305,11 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   Cover. Cloudflare DNS-01 and TLS-ALPN-01 host wiring are untested. Public-trust chains and live
   CA/DNS behavior have not been validated by this slice; use an isolated mock CA or Pebble for
   tests and never apply for certificates on real nodes.
-- The optional HTTP lane provides authenticated session admission, active-lane credential
-  revalidation and a caller-supplied handler only. It is not a VPN data plane and includes no TUN, firewall modification, user/account
-  system, OS service/installer, GUI, tunnel integration or application exit. No real node,
-  public certificate or credential is needed.
+- The optional HTTP lane and HTTP/3 sidecar provide authenticated session admission,
+  active-lane credential checks and a caller-supplied handler only. Neither is a VPN data plane
+  and neither includes a TUN, firewall modification, user/account system, OS service/installer,
+  GUI, tunnel integration or application exit. No real node, public certificate or credential
+  is needed.
 - No configuration hot reload. Only certificate material can be reloaded; this host slice does
   not build a full certificate-reload control protocol beyond Cover's status/source API.
 - The management HTTP status listener from Cover is not enabled; public mode handlers are wired
@@ -233,4 +331,6 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
 ```sh
 dotnet build src/TsubasaSharp.V1.ServerHost/TsubasaSharp.V1.ServerHost.csproj -c Release
 dotnet test tests/TsubasaSharp.V1.ServerHost.Tests/TsubasaSharp.V1.ServerHost.Tests.csproj -c Release
+# From src/TsubasaSharp.V1.Edge.H3, with Go 1.27.5 and .NET SDK 11 available:
+./integration-serverhost.sh
 ```

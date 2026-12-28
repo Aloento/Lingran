@@ -40,6 +40,13 @@ public sealed class ServerHostOptions
     public ServerHostHttpLaneOptions? HttpLane { get; init; }
 
     /// <summary>
+    /// Explicit opt-in to the standard HTTP/3 (RFC 9297 datagram) listener owned by one Go quic-go child
+    /// process. Null keeps the host free of a UDP listener. Requires a handler, a caller-owned token store,
+    /// a configured listener and a built h3-edge executable; incompatible with TLS 1.2 and ACME.
+    /// </summary>
+    public ServerHostH3Options? H3 { get; init; }
+
+    /// <summary>
     /// Optional test seams and process-local collaborators for an ACME certificate source. Configuration
     /// alone (including allowIssuance) opts in; this object never contains credentials.
     /// </summary>

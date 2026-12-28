@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -50,6 +51,7 @@ func run() error {
 	handshakeIdleTimeout := fs.Duration("handshake-timeout", 0, "QUIC handshake idle timeout (0 = default 5s)")
 	revalidateInterval := fs.Duration("revalidate-interval", 0, "open TS1 bearer revalidation interval (0 = default 1s, range 50ms..5m)")
 	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
+	shutdownOnEOF := fs.Bool("shutdown-on-eof", false, "stop gracefully when standard input closes (for an owning supervisor)")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -95,7 +97,17 @@ func run() error {
 		return err
 	}
 	logger.Info("h3-edge listening", "listen", srv.Addr().String())
-	<-ctx.Done()
+	runCtx := ctx
+	if *shutdownOnEOF {
+		var cancelRun context.CancelFunc
+		runCtx, cancelRun = context.WithCancel(ctx)
+		defer cancelRun()
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			cancelRun()
+		}()
+	}
+	<-runCtx.Done()
 	logger.Info("h3-edge stopping")
 	if err := srv.Close(); err != nil {
 		return fmt.Errorf("close server: %w", err)
