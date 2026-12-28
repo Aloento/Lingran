@@ -22,7 +22,7 @@ public enum UdpExitProtocolError
     UnsupportedAddressFamily,
     /// <summary>The UDP destination port is zero.</summary>
     InvalidPort,
-    /// <summary>The address is a wildcard, multicast, broadcast, link-local or otherwise ambiguous destination.</summary>
+    /// <summary>The address is an IPv4 wildcard/multicast/reserved/broadcast destination or an IPv6 unspecified/multicast/link-local destination, or is IPv4-mapped or scoped. This is syntax filtering, not an access decision.</summary>
     InvalidDestination,
     /// <summary>The status byte is not a defined <see cref="UdpExitStatus"/> value.</summary>
     UnknownStatus,

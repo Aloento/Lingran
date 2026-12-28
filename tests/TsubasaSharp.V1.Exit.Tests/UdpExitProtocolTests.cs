@@ -201,6 +201,7 @@ public sealed class UdpExitProtocolTests
     {
         Assert.Equal(UdpExitProtocolError.None, UdpExitProtocol.ValidateDestinationAddress(IPAddress.Loopback));
         Assert.Equal(UdpExitProtocolError.None, UdpExitProtocol.ValidateDestinationAddress(IPAddress.IPv6Loopback));
+        Assert.Equal(UdpExitProtocolError.None, UdpExitProtocol.ValidateDestinationAddress(IPAddress.Parse("169.254.10.20")));
         Assert.Equal(UdpExitProtocolError.None, UdpExitProtocol.ValidateDestinationAddress(IPAddress.Parse("203.0.113.10")));
         Assert.Equal(UdpExitProtocolError.None, UdpExitProtocol.ValidateDestinationAddress(IPAddress.Parse("2001:db8::1")));
         Assert.Throws<ArgumentNullException>(() => new UdpExitRequest(null!, 53));
