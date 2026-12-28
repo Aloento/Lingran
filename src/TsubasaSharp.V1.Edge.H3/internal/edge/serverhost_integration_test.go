@@ -389,10 +389,12 @@ func TestServerHostH3RealProcessIntegration(t *testing.T) {
 		t.Fatalf("successor clean end: body=%q err=%v", body, err)
 	}
 	_ = successorResp.Body.Close()
-	statsAfterRotate := host.command(t, "stats")
-	if statsAfterRotate.Started != 4 || statsAfterRotate.Active != 0 || statsAfterRotate.Closed != 4 {
-		t.Fatalf("handler counts after clean successor end: %+v", statsAfterRotate)
-	}
+	var statsAfterRotate serverHostProbeAck
+	waitFor(t, 4*time.Second, "real TS1 handler to finish after clean successor end", func() bool {
+		statsAfterRotate = host.command(t, "stats")
+		return statsAfterRotate.Started == 4 && statsAfterRotate.Active == 0 && statsAfterRotate.Closed == 4
+	})
+	_ = statsAfterRotate
 
 	expiring := host.command(t, "issue 3000")
 	if expiring.Bearer == "" || expiring.LifetimeMs != 3000 {

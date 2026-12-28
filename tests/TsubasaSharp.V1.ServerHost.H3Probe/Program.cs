@@ -29,12 +29,12 @@ internal static class Program
         }
         catch (ServerHostStartException exception)
         {
-            Console.Error.WriteLine("probe start failed: " + exception.Diagnostic.Code);
+            Console.Error.WriteLine("probe start failed: " + exception.Diagnostic.Code + ": " + exception.Diagnostic.Message);
             return 1;
         }
         catch (Exception exception)
         {
-            Console.Error.WriteLine("probe failed: " + exception.GetType().Name);
+            Console.Error.WriteLine("probe failed: " + exception.GetType().Name + ": " + exception.Message);
             return 1;
         }
     }
