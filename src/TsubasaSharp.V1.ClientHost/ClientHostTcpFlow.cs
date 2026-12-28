@@ -14,10 +14,11 @@ internal sealed class ClientHostTcpFlow : IEntryTcpFlow
     private int _finSent;
     private int _disposed;
 
-    public ClientHostTcpFlow(Ts1Flow flow, TimeSpan pollInterval)
+    public ClientHostTcpFlow(Ts1Flow flow, TimeSpan pollInterval, long consumedBeforeRelay = 0)
     {
         _flow = flow;
         _pollInterval = pollInterval;
+        _bytesRead = consumedBeforeRelay;
     }
 
     public async ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken cancellationToken = default)

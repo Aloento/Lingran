@@ -18,6 +18,24 @@ internal static class ClientHostWireClient
         TcpClient? client = null;
         try
         {
+            client = await ConnectSocks5Async(proxyPort, cancellationToken);
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync(BuildSocks5Request(command, address, domain, destinationPort), cancellationToken);
+            byte reply = await ReadSocks5ReplyAsync(stream, cancellationToken);
+            return (client, reply);
+        }
+        catch
+        {
+            client?.Dispose();
+            throw;
+        }
+    }
+
+    public static async Task<TcpClient> ConnectSocks5Async(int proxyPort, CancellationToken cancellationToken = default)
+    {
+        TcpClient? client = null;
+        try
+        {
             client = await ConnectAsync(proxyPort, cancellationToken);
             NetworkStream stream = client.GetStream();
             byte[] greeting = [5, 1, 0];
@@ -26,27 +44,30 @@ internal static class ClientHostWireClient
             await ReadExactlyAsync(stream, selected, cancellationToken);
             if (selected[0] != 5 || selected[1] != 0)
                 throw new InvalidDataException($"Unexpected SOCKS5 greeting: {selected[0]}, {selected[1]}.");
-
-            await stream.WriteAsync(BuildSocks5Request(command, address, domain, destinationPort), cancellationToken);
-            byte[] head = new byte[4];
-            await ReadExactlyAsync(stream, head, cancellationToken);
-            if (head[0] != 5)
-                throw new InvalidDataException($"Unexpected SOCKS5 reply version: {head[0]}.");
-            byte[] trailer = head[3] switch
-            {
-                1 => new byte[6],
-                4 => new byte[18],
-                3 => await ReadDomainTrailerAsync(stream, cancellationToken),
-                _ => throw new InvalidDataException($"Unexpected SOCKS5 address type: {head[3]}."),
-            };
-            await ReadExactlyAsync(stream, trailer, cancellationToken);
-            return (client, head[1]);
+            return client;
         }
         catch
         {
             client?.Dispose();
             throw;
         }
+    }
+
+    public static async Task<byte> ReadSocks5ReplyAsync(NetworkStream stream, CancellationToken cancellationToken = default)
+    {
+        byte[] head = new byte[4];
+        await ReadExactlyAsync(stream, head, cancellationToken);
+        if (head[0] != 5)
+            throw new InvalidDataException($"Unexpected SOCKS5 reply version: {head[0]}.");
+        byte[] trailer = head[3] switch
+        {
+            1 => new byte[6],
+            4 => new byte[18],
+            3 => await ReadDomainTrailerAsync(stream, cancellationToken),
+            _ => throw new InvalidDataException($"Unexpected SOCKS5 address type: {head[3]}."),
+        };
+        await ReadExactlyAsync(stream, trailer, cancellationToken);
+        return head[1];
     }
 
     public static async Task<(TcpClient Client, string Header)> HttpConnectAsync(
@@ -117,7 +138,7 @@ internal static class ClientHostWireClient
         }
     }
 
-    private static byte[] BuildSocks5Request(byte command, IPAddress? address, string? domain, int destinationPort)
+    public static byte[] BuildSocks5Request(byte command, IPAddress? address, string? domain, int destinationPort)
     {
         if ((address is null) == (domain is null))
             throw new ArgumentException("Exactly one of address or domain is required.");
