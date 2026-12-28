@@ -1,95 +1,49 @@
 # TsubasaSharp.Diagnostics
 
-Pure diagnostic orchestration, evidence judgement and reporting for the independent line. The
-library owns structured check definitions, bounded execution of injected probes, report models,
-localized export with redaction, optional in-memory retention, DNS evidence judgement, and a
-leak-prevention policy decision. It never probes the network, changes a system setting, installs
-a route or firewall rule, or executes a remediation by itself.
+**A pure diagnostic core: definitions, bounded execution, evidence normalization, redaction and policy decisions — without performing I/O.**
 
-It has no package or project references. All built-in text is bilingual (English and Simplified
-Chinese) and is addressed by stable message keys.
+`TsubasaSharp.Diagnostics` defines the diagnostic catalog and executes caller-supplied probes under explicit limits. It normalizes evidence, localizes reports in English and Simplified Chinese, produces redaction-first exports, keeps an optional in-memory report store, judges DNS evidence and evaluates a strict fail-closed leak-prevention policy. The library itself opens no sockets, reads no configuration and changes no system state.
 
-## Boundaries and integration seams
+> [!IMPORTANT]
+> **Definitions are not implementations.** `DiagnosticRegistry.CreateDefault()` contains 25 definitions and no probes. Every check without a registered probe reports `Unavailable` / `Indeterminate` with `diagnostic.probe-unavailable`. A bounded host adapter can supply probes for 8 of the 25 checks; a clean report does not prove that all checks ran, that a leak is absent, or that a policy has been enforced.
 
-- **Probes are injected.** `DiagnosticRegistry.CreateDefault()` contains the 25 built-in
-  definitions and no probes. Running those definitions without registered probes produces
-  `Unavailable` / `Indeterminate` results with a limitation; it does not fall back to a real
-  probe. A host adds an `IDiagnosticProbe` with `RegisterProbe`, or a custom definition and probe
-  with `Register`. Implementations that inspect sockets, DNS, certificates, interfaces or local
-  configuration belong in a separate host adapter and must obey that host's scope, privacy and
-  consent rules. This library has no socket, DNS, HTTP, process or file system I/O path.
-- **The leak policy is a decision, not an executor.** `StrictLeakPreventionPolicy.Evaluate` is a
-  pure function. `StrictLeakPreventionPolicy.IsKernelEnforcement` is `false` and
-  `EnforcementSeam` names the required platform egress adapter. That adapter must enforce a
-  `Blocked` decision (and any missing, unknown or failed decision) by denying the outbound path.
-  A decision here does not itself block a socket, driver, browser API or IPv6 route. If the
-  adapter cannot enforce, the caller must fail closed; it must not report enforcement success.
-- **Remediations are inert proposals.** `RemediationProposal` carries preview, affected-connections,
-  backup and rollback message keys plus `RequiresConfirmation`, `IsPreviewOnly` and `CanRollback`.
-  Nothing in this library applies one. A host may present the preview and only then ask the user
-  to confirm an explicitly listed local change; the host owns the backup, rollback and connection
-  disruption handling. A proposal is not an instruction to change policy.
-- **Reports do not persist by default.** `DiagnosticEngine` returns an in-memory object and never
-  calls the store. Retention exists only through an explicit `DiagnosticReportStore.Retain`.
-- **DNS judgement makes no queries.** `DnsEvidenceJudge.Judge` consumes a caller-supplied fixed
-  plan and observations. It never resolves names and never generates random targets. The host
-  chooses and bounds the vectors and must label only a genuinely verified local listener as a
-  `VerifiedLocalControl`; the library cannot verify that claim.
+## At a glance
 
-## Built-in definitions
+| | |
+| --- | --- |
+| Built-in definitions | 25: 11 configuration and 14 network |
+| Built-in probes | None |
+| I/O | None; probes are injected by the host |
+| Scheduling | Host calls `RunAsync`; no timers or background jobs |
+| Locales | `en`, `zh-CN` (other locales normalize to `en`) |
+| Report storage | None by default; optional in-memory `DiagnosticReportStore` |
+| Export | Redacted preview always; JSON/text export requires recorded user confirmation |
+| Host adapter | [TsubasaSharp.Diagnostics.Host](../TsubasaSharp.Diagnostics.Host/README.md) |
 
-Configuration checks (`DiagnosticCatalog.Configuration`, 11):
+## Built-in catalog
 
-- `config.tun-driver` — TUN driver, permissions and ownership
-- `config.system-routing` — system routing and endpoint bypass
-- `config.dns-fake-ip` — DNS and Fake-IP conflicts
-- `config.encrypted-dns` — encrypted DNS certificate and bootstrap
-- `config.rules-snapshot` — rules v5 and snapshot integrity
-- `config.ts1-auth` — TS1 authentication, certificate and clock
-- `config.carrier-reachability` — carrier reachability
-- `config.local-ports-acl` — local 7890/7891 ports and ACL
-- `config.system-proxy` — system proxy settings
-- `config.firewall-cleanup` — firewall state and cleanup history
-- `config.data-integrity` — data version, disk and update signatures
+Each `DiagnosticCheckDefinition` has an `Id`, a `Group`, and message keys for its title, claim and remediation. Built-in keys are `check.<id>.title`, `.claim` and `.remediation`. Custom definitions must supply translations through `DiagnosticMessageCatalog`; a missing key returns the key itself as a visible gap, not an exception.
 
-Network checks (`DiagnosticCatalog.Network`, 14):
+| Group | Check ids |
+| --- | --- |
+| Configuration (11) | `config.tun-driver`, `config.system-routing`, `config.dns-fake-ip`, `config.encrypted-dns`, `config.rules-snapshot`, `config.ts1-auth`, `config.carrier-reachability`, `config.local-ports-acl`, `config.system-proxy`, `config.firewall-cleanup`, `config.data-integrity` |
+| Network (14) | `net.interface-route`, `net.tun-split-route`, `net.dns-encrypted-response`, `net.dns-leak`, `net.ipv4-egress-geo`, `net.ipv6-bypass`, `net.webrtc-stun`, `net.tcp-tls`, `net.quic-udp`, `net.udp-blocked-t1`, `net.mtu-fragment`, `net.latency-loss-jitter`, `net.local-proxy`, `net.lan-sharing` |
 
-- `net.interface-route` — physical interface and routes
-- `net.tun-split-route` — TUN and split routing
-- `net.dns-encrypted-response` — encrypted DNS and responses
-- `net.dns-leak` — DNS pollution and leak evidence
-- `net.ipv4-egress-geo` — IPv4 egress and geography
-- `net.ipv6-bypass` — IPv6 and route bypass
-- `net.webrtc-stun` — WebRTC and STUN
-- `net.tcp-tls` — TCP, TLS certificate and clock
-- `net.quic-udp` — QUIC and UDP
-- `net.udp-blocked-t1` — fallback path when UDP is blocked
-- `net.mtu-fragment` — MTU and fragmentation
-- `net.latency-loss-jitter` — latency, loss and jitter
-- `net.local-proxy` — local SOCKS and HTTP proxy
-- `net.lan-sharing` — LAN sharing, source/authentication and NAT return path
+`DiagnosticMessageCatalog.NormalizeLocale` maps `zh*` to `zh-CN` and everything else to `en`. The default catalog covers both languages for built-in keys and the engine's state, conclusion and limitation messages.
 
-Each definition has `Id`, `Group`, `TitleKey`, `ClaimKey` and `RemediationKey`. Its built-in keys
-are `check.<id>.title`, `check.<id>.claim` and `check.<id>.remediation`. A custom definition may
-use other keys; add matching English and Chinese entries to a `DiagnosticMessageCatalog` before
-export. `DiagnosticMessageCatalog.Get` returns the key itself when a translation is missing.
-`NormalizeLocale` maps any `zh*` locale to `zh-CN` and everything else to `en`.
-
-## Running a diagnosis
+## Running checks
 
 ```csharp
 using TsubasaSharp.Diagnostics;
 
 var registry = DiagnosticRegistry.CreateDefault();
-// registry.RegisterProbe("net.tcp-tls", new HostTlsProbe());
+registry.RegisterProbe("net.tcp-tls", new MyTcpTlsProbe()); // host-provided IDiagnosticProbe
 var engine = new DiagnosticEngine(registry);
 
-var report = await engine.RunAsync(new DiagnosticRunRequest
+DiagnosticReport report = await engine.RunAsync(new DiagnosticRunRequest
 {
-    CheckIds = ["config.rules-snapshot", "net.tcp-tls"],
-    Context = new DiagnosticRunContext(
-        Target: "probe-a.example",
-        Network: "sample network"),
+    CheckIds = ["net.tcp-tls", "config.ts1-auth"],
+    Context = new DiagnosticRunContext(Target: "probe-a.example", Network: "sample network"),
     Options = new DiagnosticRunOptions
     {
         MaxConcurrency = 2,
@@ -100,155 +54,112 @@ var report = await engine.RunAsync(new DiagnosticRunRequest
 }, cancellationToken);
 ```
 
-A run is explicit and user-triggered: there are no timers, background jobs or schedulers. The
-request names a non-empty finite list of check ids and one explicit target/network context. Unknown
-ids throw `ArgumentException` before work starts; repeated ids are de-duplicated in first-seen
-order. No wildcard or unbounded target set exists. The engine snapshots the registry when the run
-starts.
+Add a custom definition with `registry.Register(definition, probe)`, or attach a probe to an existing definition with `registry.RegisterProbe(checkId, probe)`. `DiagnosticRegistry` is snapshotted at the start of a run, so later registrations do not affect an in-flight report.
 
-Defaults and hard caps (`DiagnosticRunOptions`):
+## Execution model
 
-| Setting | Default | Accepted range |
+`DiagnosticRunRequest` requires a non-empty finite `CheckIds` list. Unknown ids raise `ArgumentException` before any probe runs. Duplicates are removed in first-seen order; results appear in request order. Probes run concurrently behind a semaphore bounded by options:
+
+| Option | Default | Accepted range |
 | --- | --- | --- |
 | `MaxConcurrency` | 4 | 1–64 |
-| `PerCheckTimeout` | 20 s | greater than 0, up to 10 min |
-| `MaxEvidenceItems` | 32 | 1–4096, per result |
-| `MaxEvidenceBytes` | 64 KiB | 1 byte–16 MiB, per result |
+| `PerCheckTimeout` | 20 s | greater than 0, at most 10 min |
+| `MaxEvidenceItems` | 32 | 1–4,096 |
+| `MaxEvidenceBytes` | 64 KiB | 1 B–16 MiB |
 
-Results are returned in request order. The semaphore bounds concurrently running probes. A
-probe receives a `DiagnosticProbeContext` with the definition, target/network context, its own
-start time and the evidence budgets. Each probe gets its own timeout. On caller cancellation
-`RunAsync` returns a report with `Status == Cancelled` rather than throwing: started probes get
-`diagnostic.cancelled` and never-started items get `diagnostic.cancelled-before-start`. A timed
-out probe gets an `Unavailable` result with `diagnostic.timed-out`; the rest of the run completes.
-The linked token is signalled, but .NET cannot forcibly stop a non-cooperative probe: an adapter
-must honour cancellation, and work that continues after a timeout is the adapter's responsibility.
+Each probe receives a `DiagnosticProbeContext` containing its definition, the run context, start time and evidence budgets. The engine owns the limits and clock. A probe timeout produces `Unavailable` / `Indeterminate` with `diagnostic.timed-out`. Caller cancellation ends the run with a `DiagnosticReport` whose `Status` is `Cancelled`, using `diagnostic.cancelled` or `diagnostic.cancelled-before-start` entries; it does not throw. .NET cannot forcibly stop a non-cooperative probe, so probe implementations must observe cancellation.
 
-### State and conclusion are deliberately separate
+### State and conclusion
 
-`MeasurementState`: `Measured` (a fresh observation), `Cached` (a previously observed value,
-which requires `ObservedAt`), `Unavailable` (could not probe), `Unsupported` (the probe or host
-does not support this check). `EvidenceConclusion`: `Supported`, `NotSupported`, `Indeterminate`,
-always relative to the definition's claim.
+| Value | Meaning |
+| --- | --- |
+| `Measured` | The probe returned an observation within the run budget |
+| `Cached` | An earlier observation, which must carry `ObservedAt` |
+| `Unavailable` | No usable measurement exists |
+| `Unsupported` | The probe or adapter does not support the check |
+| `Supported` | Retained evidence supports the check's claim |
+| `NotSupported` | Retained evidence contradicts the claim |
+| `Indeterminate` | Evidence is missing, partial or inconsistent |
 
-The engine normalizes every probe result before it reaches the report:
+Normalization is deliberately conservative:
 
-- `Unavailable` and `Unsupported` can never carry a supported/not-supported conclusion; a supplied
-  conclusion is replaced by `Indeterminate` and `diagnostic.conclusion-discarded` is recorded.
-- A `Cached` result needs `ObservedAt`; otherwise its conclusion becomes `Indeterminate`.
-- Evidence with an empty key is discarded. Empty evidence on a `Measured`/`Cached` result changes
-  the state to `Unavailable`, the conclusion to `Indeterminate`, and adds a limitation. A
-  timeout, exception, missing probe, truncation or sampling gap is never reported as safe.
-- A probe exception becomes `Unavailable` / `Indeterminate` with `diagnostic.probe-failed`; only
-  the exception type name is recorded, not its message. A null result from a probe behaves the
-  same way with `null-result`.
-- Evidence is bounded by count and by UTF-8 bytes across key, value and metadata. If anything is
-  omitted, `diagnostic.evidence-truncated` is added and the conclusion is downgraded to
-  `Indeterminate`. If all evidence is lost, the state becomes `Unavailable` and
-  `diagnostic.no-evidence-retained` is added.
-- Invalid remediation proposals (missing id, title or preview key) are dropped and
-  `diagnostic.invalid-remediation` is recorded. If none remain, the engine emits a default
-  proposal with id `default:<checkId>`, title key `remediation.default.title` and the definition's
-  remediation key as preview. Defaults for affected connections, backup and rollback are also
-  provided.
-- Every result records `StartedAt`, `CompletedAt`, the same `Context`, a title/claim key, its state
-  and conclusion, evidence, limitations and at least one remediation preview. All results carry
-  `diagnostic.limitation.point-in-time`: a diagnostic is evidence at one time, not a guarantee.
+- A missing probe becomes `Unavailable` / `Indeterminate` with `diagnostic.probe-unavailable`.
+- `Unavailable` and `Unsupported` can never carry a definite conclusion; a supplied `Supported` / `NotSupported` is replaced with `Indeterminate` plus `diagnostic.conclusion-discarded`.
+- `Cached` requires `ObservedAt`; `Measured` or `Cached` without evidence becomes `Unavailable` / `Indeterminate`. Empty evidence keys are dropped.
+- A probe exception becomes `diagnostic.probe-failed` with only the exception type; a null result becomes `diagnostic.null-result`.
+- Evidence dropped by the item or byte budget produces `diagnostic.evidence-truncated` and an `Indeterminate` conclusion. If all evidence is lost the result becomes `Unavailable` with `diagnostic.no-evidence-retained`.
+- An invalid remediation is dropped and replaced with the default remediation. Every result ends with `diagnostic.limitation.point-in-time`.
 
-Built-in state, conclusion and limitation messages exist in both languages, including
-`state.measured`, `state.cached`, `state.unavailable`, `state.unsupported`,
-`conclusion.supported`, `conclusion.not-supported`, `conclusion.indeterminate`, and the
-`diagnostic.limitation.*` keys used above. Message keys are plain lookup identifiers; a caller
-can add more through `DiagnosticMessageCatalog.Add`.
+Remediations are inert previews. `RemediationProposal` carries localized preview keys, `RequiresConfirmation`, `IsPreviewOnly` and `CanRollback`, but nothing in this library applies, schedules or rolls back a change.
 
-## DNS pollution and leak evidence
+## DNS evidence judgement
 
-`DnsEvidenceJudge.Judge` is a conservative, reproducible combiner. A plan is a fixed, bounded set
-of 1–16 `DnsDiagnosticVector` entries (id, question, record type) with unique ids. The host obtains
-observations for those exact vectors; an observation names the vector, resolver role, resolver
-reference, outcome, answers and any raw metadata (time, elapsed, network, resolver pool). Raw
-observations are returned on the diagnosis. No random targets, broad scan or public query is part
-of this library.
+`DnsEvidenceJudge.Judge` compares caller-supplied observations; it never sends a DNS query. A `DnsDiagnosticPlan` has 1–16 vectors with unique ids. Each observation identifies the vector, resolver and result (`Answers`, `NxDomain`, `Timeout` or `Error`) with optional timing and network metadata.
 
-`DnsResolverRole.TrustedEncrypted` and `VerifiedLocalControl` act as controls. A local control must
-be verified by the host first; `LocalLoopback` and `SystemDefault` alone are candidates, not
-controls. Controls are only usable when their outcome is an answer set or NXDOMAIN. Answers are
-canonicalized for comparison (trim, collapsed whitespace, trailing dot, case, order, duplicates).
+- `TrustedEncrypted` and `VerifiedLocalControl` are control roles. A control is usable only with an answer or `NXDOMAIN`; `LocalLoopback` and `SystemDefault` are only candidates and never serve as the reference.
+- Answers are canonicalized before comparison. Per-vector findings are `NoTrustedControl`, `ControlConflict`, `Insufficient`, `Mismatch` or `Consistent`.
+- Overall `Supported` requires at least two vectors that mismatch a usable control and no conflict between controls.
+- `NotSupported` requires no mismatch, at least two vectors, full coverage and a `Consistent` finding for every planned vector. Every other combination is `Indeterminate`.
 
-Per vector: no usable control gives `NoTrustedControl`; conflicting usable controls give
-`ControlConflict`; a usable control with no usable candidate gives `Insufficient`; any usable
-candidate differing from the control gives `Mismatch`; all usable candidates agreeing gives
-`Consistent`. Missing observations, timeouts, errors, empty answers and unusable controls are
-limitations, not clean results.
+The judgement is evidence-based and point-in-time; it does not establish the absence of leaks, validate an encrypted channel or prove future behaviour. Its limitations use `dns.limitation.*` keys.
 
-Overall conclusion:
+## Strict leak-prevention policy
 
-- `Supported` — at least two vectors show a mismatch against a usable control and there is no
-  control conflict.
-- `NotSupported` — there is no mismatch and at least two vectors, every planned vector is
-  `Consistent`, and every vector is covered.
-- `Indeterminate` — everything else, including a single anomalous answer, missing coverage, a
-  timeout/error, no trusted control, conflicting controls, or any control conflict even when
-  two mismatches were seen.
+`StrictLeakPreventionPolicy.Evaluate(LeakPreventionRequest)` returns a pure `LeakPreventionDecision`. It is a fail-closed policy evaluator, not an enforcement mechanism: `StrictLeakPreventionPolicy.IsKernelEnforcement` is `false`, `EnforcementSeam` is `"platform-egress-adapter"`, and that adapter must enforce an allow decision or fail closed before every egress.
 
-A supplier NXDOMAIN or one suspicious reply is never enough to declare pollution. The diagnosis
-always records which limitations applied, for example `dns.limitation.fixed-vectors-only`,
-`dns.limitation.single-anomaly`, `dns.limitation.insufficient-coverage`, `dns.limitation.control-conflict`,
-`dns.limitation.no-trusted-control` and `dns.limitation.incomplete-observations`. (See the message
-catalog for the exact defined keys; `DnsDiagnosis.Limitations` is authoritative.)
-
-## Leak-prevention policy decision
-
-`StrictLeakPreventionPolicy.Evaluate` classifies one proposed egress action. It is fail-closed: an
-unknown category/path, an unverified policy snapshot, unsupported rule facts or an incomplete
-consent decision blocks. Categories `Dns`, `Ipv6`, `WebRtc` and `Stun` are never allowed on
-`Direct`, even with direct-keep-internet consent. A verified tunnel path is allowed for the
-non-`ProtectedLocal` known categories only when the policy snapshot is verified and no unsupported rule facts remain;
-invalid/unrecognised cases block. `ProtectedLocal` is allowed only via
-`ProtectedLocalBypass`, which is a local safety exception and not an external leak path; using that
-path for anything else blocks.
-
-The sole direct-internet exception is `General` traffic with an explicit
-`DirectKeepInternetConsent` whose user-enabled, warning-acknowledged and continuously-active-
-warning flags are all true. The decision then has `RequiresOngoingWarning == true` and a log key;
-losing any condition blocks. Missing consent blocks, and partial consent produces the distinct
-incomplete-consent block reason. A blocked decision has `IsFailClosed == true`. The decision
-points at message keys for both languages. The adapter, not this function, must enforce it and
-must keep the warning visible for the lifetime of the exception.
+- Unknown or unverified snapshots, unsupported rule facts and incomplete consent make the decision blocked and fail-closed.
+- Categories such as DNS, IPv6, WebRTC and STUN are never allowed on a Direct path. A verified tunnel path is allowed only for known categories other than `ProtectedLocal`, with a verified snapshot. `ProtectedLocal` traffic requires the explicit `ProtectedLocalBypass` path.
+- Only `General` traffic with an explicit `DirectKeepInternetConsent` — user-enabled, warning-acknowledged and continuously-active-warning all true — may go Direct. That decision sets `RequiresOngoingWarning`; the warning must stay for the connection's lifetime, and losing a condition blocks the decision.
+- A blocked decision sets `IsFailClosed = true`. The library never edits route, DNS, firewall or proxy state.
 
 ## Report export and redaction
 
-`DiagnosticReportExporter.CreatePreviewEnvelope(report, locale, messages)` returns a fully redacted
-export DTO. `ExportJson` and `ExportText` additionally require
-`DiagnosticExportOptions.UserConfirmed == true`; without that they throw
-`DiagnosticExportNotConfirmedException`. This makes export/share an explicit user action. The
-same envelope is used for both formats, so JSON and text tell the same story with localized
-labels (`zh*` → `zh-CN`, otherwise English) as well as stable message keys. Export never mutates
-the report.
+```csharp
+DiagnosticExportEnvelope preview = DiagnosticReportExporter.CreatePreviewEnvelope(report, "en");
+string json = DiagnosticReportExporter.ExportJson(report, new DiagnosticExportOptions
+{
+    Locale = "en",
+    UserConfirmed = true,
+});
+```
 
-Redaction is applied before output: the target and network context, evidence values, metadata keys
-and values, limitation details and remediation ids. A `Personal` or `Secret` evidence value always
-becomes the localized placeholder (for example `[redacted]` / `[已脱敏]`); public values are still
-passed through the heuristic scrubber. `DiagnosticRedactor.Scrub` replaces credential-shaped
-content, URLs, e-mail addresses, IP addresses, MAC addresses, host names and user-profile paths.
-It is a best-effort safety net, not a proof: probes must label classifications honestly, avoid
-putting personal data into message keys or structural identifiers (those stay stable so callers
-can look them up), and the user decides whether to save or share the confirmed result. A redacted
-preview is not permission to expose other local data.
+- `CreatePreviewEnvelope` is always redacted and safe to show in the application. `ExportJson` and `ExportText` use the same redacted envelope and require `DiagnosticExportOptions.UserConfirmed == true`; otherwise they throw `DiagnosticExportNotConfirmedException`.
+- The target, network, evidence values, metadata keys and values, limitation detail and remediation ids are removed or replaced. Evidence classified `Personal` or `Secret` becomes a localized placeholder (`[redacted]` / `[已脱敏]`).
+- `DiagnosticRedactor.Scrub` also applies best-effort heuristics to public content: credential-shaped text, URLs, email addresses, IP addresses, MAC addresses, host names and profile paths. These heuristics are not a proof of anonymity.
+- Export covers only the report data the host supplies. Probe authors must classify evidence honestly and must not place secrets in evidence, limitation detail or remediation ids in the first place.
 
-## Optional short-lived store
+## Optional in-memory retention
 
-`DiagnosticReportStore` is an in-memory, opt-in retention area. `Retain(report, retention)` accepts
-a positive duration no longer than `MaxRetention` (24 hours); expired entries are removed on
-access, and `PurgeExpired()` reports the number removed. The store holds at most 32 entries
-(the earliest-expiring entry is evicted when full). `TryGet`, `List`, `Remove`, `ClearAll` and
-`Count` complete the local cleanup surface. The engine does not call it, and nothing is written to
-disk. `TimeProvider` is injectable for deterministic tests and host-controlled lifetimes.
+`DiagnosticReportStore` is an opt-in history for the current process. The engine never retains a report automatically.
 
-## Tests
+- `Retain(report, retention)` requires a positive retention up to `MaxRetention` (24 h). The store keeps at most 32 reports and evicts the earliest-expiring entry; expired entries are removed on access and by `PurgeExpired()`.
+- `TryGet`, `List`, `Remove`, `ClearAll` and `Count` manage contents. A `TimeProvider` may be injected. Nothing is written to disk and no timer is created.
 
-The test project uses only synthetic data, documentation/example names, loopback values and fake
-injected probes. It covers the 11/14 catalog and dual-language keys, registry extension, all
-normalization and failure paths, concurrency/timeout/cancellation, export redaction and
-confirmation, store expiry and clearing, every leak-policy decision branch, and DNS evidence
-combinations. No test contacts a real network, node, domain or credential.
+## Extending and using probes
+
+`IDiagnosticProbe` is the only extension seam. An implementation returns a `DiagnosticProbeResult` with a state, conclusion, optional `ObservedAt`, evidence, limitations and inert remediations. It must:
+
+- treat `DiagnosticRunContext.Target` and other inputs as untrusted data and never use them to broaden a scan;
+- use only finite, explicit targets and bounded resources when its host has supplied network or system access;
+- honour the cancellation token and evidence budgets;
+- never change policy, configuration or network state from inside a probe;
+- report missing observations as `Unavailable` or `Indeterminate`, never as a positive conclusion.
+
+Probe implementations with real I/O live in host adapters. [TsubasaSharp.Diagnostics.Host](../TsubasaSharp.Diagnostics.Host/README.md) provides the bounded reference adapters for `net.tcp-tls`, `net.local-proxy`, the built-in rule snapshot and five configuration-derived checks. The other 17 definitions remain available for a host to implement.
+
+## Verification and current limits
+
+```sh
+dotnet test tests/TsubasaSharp.Diagnostics.Tests/TsubasaSharp.Diagnostics.Tests.csproj -c Release
+```
+
+Tests use synthetic reports, documentation addresses, fake probes and generated data only; they perform no network checks. Coverage includes the 11/14 catalog split and bilingual keys, registry extension, state and conclusion normalization, concurrency and timeouts, cancellation, evidence truncation, export confirmation and redaction, the in-memory store, DNS evidence findings and the branches of the fail-closed policy.
+
+Not provided: automatic scheduling, built-in network probes, real configuration readers, OS enforcement, persistent report history, omnibus telemetry or metrics, translation management, signed reports or a certification that traffic is leak-free. `DiagnosticReportStore` is volatile; any persistence is the caller's responsibility.
+
+## Related documentation
+
+- [TsubasaSharp.Diagnostics.Host](../TsubasaSharp.Diagnostics.Host/README.md) — bounded real host probes for 8 of 25 checks.
+- [TsubasaSharp.Dns](../TsubasaSharp.Dns/README.md) — DNS engine and evidence-producing diagnostics.
+- [Security model](../../docs/en/security.md) — repository-wide trust boundaries.
+- [Project status](../../docs/en/status.md) — what is implemented and what is not.
