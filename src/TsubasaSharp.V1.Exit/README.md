@@ -201,7 +201,11 @@ counts queue drops and rejected sends. These counters are observability, not del
 typed terminal statuses.
 
 The first valid OPEN must arrive within `OpenTimeout`; relay timeouts are `IdleTimeout` (no valid DATA in
-either direction) and the total `MaxFlowLifetime`. Timeouts, size violations, protocol errors and socket
+either direction) and the total `MaxFlowLifetime`. When the deadline expires, the service makes one
+final immediate receive check before choosing `Timeout`: if that check already finds a queued client
+message (for example, because a busy session actor was starved while it waited), the message is
+processed instead. This is one queue check, not a poll, a new wait, or a retry; a first message sent
+only after the deadline still receives `Timeout`. Timeouts, size violations, protocol errors and socket
 failures produce a terminal STATUS. A connected flow socket reporting `SocketError.ConnectionReset` or
 `ConnectionRefused` (for example, an ICMP port-unreachable notification) maps to `Unreachable`;
 `SocketError.TimedOut` maps to `Timeout`; other `SocketException` or `IOException` failures map to

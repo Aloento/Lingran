@@ -347,7 +347,14 @@ public sealed class UdpExitService : IAsyncDisposable
             }
             catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
             {
-                return FlowOutcome.Timeout;
+                // The deadline can expire before the actor has delivered an already-queued client
+                // message to this receive (for example, while the actor is busy or starved).
+                // Make one immediate receive check from the deadline handler; if it already finds
+                // a message, process it rather than reporting Timeout. ReceiveMessageAsync checks
+                // the session queue once and returns null if empty: this is not a wait, poll, or retry.
+                firstData = await TryReceiveClientMessageOnceAsync(flow, lifetime).ConfigureAwait(false);
+                if (firstData is null)
+                    return FlowOutcome.Timeout;
             }
         }
         if (firstData is null)
@@ -453,24 +460,28 @@ public sealed class UdpExitService : IAsyncDisposable
         }
     }
 
+    private static async Task<byte[]?> TryReceiveClientMessageOnceAsync(Ts1Flow flow, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await flow.ReceiveMessageAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Ts1SessionException)
+        {
+            return null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
     private async Task<byte[]?> ReceiveClientMessageAsync(Ts1Flow flow, CancellationToken cancellationToken)
     {
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            byte[]? message;
-            try
-            {
-                message = await flow.ReceiveMessageAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Ts1SessionException)
-            {
-                return null;
-            }
-            catch (ObjectDisposedException)
-            {
-                return null;
-            }
+            byte[]? message = await TryReceiveClientMessageOnceAsync(flow, cancellationToken).ConfigureAwait(false);
             if (message is not null)
                 return message;
             if (flow.IsClosed || flow.PeerFinReceived)
