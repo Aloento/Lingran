@@ -57,6 +57,8 @@ public static class ConfigLimits
     public const int MaxFakeIpPrefixes = 8;
     public const int MaxTunRoutes = 128;
     public const int MaxAllowedSources = 32;
+    public const int MaxHttpLaneAllowRules = 32;
+    public const int MaxHttpLaneAllowPorts = 64;
     public const int MinLanShareConnections = 1;
     public const int MaxLanShareConnections = 4096;
     public const long MinLanShareBytesPerSecond = 1;

@@ -217,6 +217,13 @@ public sealed record ServerConfig
 
     public required CoverConfig Cover { get; init; }
 
+    /// <summary>
+    /// Opt-in authenticated TS1 HTTP application lane and TCP exit allowlist. When null,
+    /// the server is cover-only. When present, the host requires a real token store and
+    /// an explicitly configured destination allowlist.
+    /// </summary>
+    public ServerHttpLaneConfig? HttpLane { get; init; }
+
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForServer(this);
 
@@ -226,7 +233,8 @@ public sealed record ServerConfig
         && ConfigModelEquality.SequenceEqual(Domains, other.Domains)
         && ConfigModelEquality.SequenceEqual(Listeners, other.Listeners)
         && Equals(Certificate, other.Certificate)
-        && Equals(Cover, other.Cover);
+        && Equals(Cover, other.Cover)
+        && Equals(HttpLane, other.HttpLane);
 
     public override int GetHashCode()
     {
@@ -236,6 +244,7 @@ public sealed record ServerConfig
         hash.Add(ConfigModelEquality.SequenceHash(Listeners));
         hash.Add(Certificate);
         hash.Add(Cover);
+        hash.Add(HttpLane);
         return hash.ToHashCode();
     }
 }

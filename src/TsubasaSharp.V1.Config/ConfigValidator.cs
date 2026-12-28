@@ -84,6 +84,115 @@ public static class ConfigValidator
         {
             ValidateCover(config.Cover, bag);
         }
+
+        if (config.HttpLane is not null)
+        {
+            ValidateHttpLane(config.HttpLane, bag);
+        }
+    }
+
+    private static void ValidateHttpLane(ServerHttpLaneConfig httpLane, DiagnosticBag bag)
+    {
+        const string path = "$.httpLane";
+        if (httpLane.Path is not null)
+        {
+            var lanePath = httpLane.Path;
+            if (lanePath.Length == 0
+                || lanePath.Length > ConfigLimits.MaxUrlLength
+                || lanePath[0] != '/'
+                || lanePath.Any(c => char.IsControl(c) || c is '?' or '#' or '\\'))
+            {
+                bag.Add(ConfigErrorCodes.InvalidPath, path + ".path");
+            }
+        }
+
+        ValidatePath(httpLane.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
+
+        var ruleCount = Count(httpLane.Allow);
+        if (ruleCount == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, path + ".allow");
+        }
+
+        if (ruleCount > ConfigLimits.MaxHttpLaneAllowRules)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, path + ".allow");
+        }
+
+        var seenCidrs = new HashSet<string>(StringComparer.Ordinal);
+        var ruleIndex = 0;
+        foreach (var rule in Enumerate(httpLane.Allow))
+        {
+            var rulePath = $"{path}.allow[{ruleIndex}]";
+            if (rule is null)
+            {
+                bag.Add(ConfigErrorCodes.RequiredField, rulePath);
+                ruleIndex++;
+                continue;
+            }
+
+            if (!ConfigRules.TryParseCidr(rule.Cidr, out var network, out var prefixLength)
+                || prefixLength == 0
+                || HasHostBitsSet(network!, prefixLength))
+            {
+                // A /0 catch-all would turn the explicit allowlist into an arbitrary relay.
+                bag.Add(ConfigErrorCodes.InvalidCidr, rulePath + ".cidr");
+            }
+            else if (!seenCidrs.Add(Convert.ToHexString(network!.GetAddressBytes()) + "/" + prefixLength))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, rulePath + ".cidr");
+            }
+
+            var portCount = Count(rule.Ports);
+            if (portCount == 0)
+            {
+                bag.Add(ConfigErrorCodes.ListTooShort, rulePath + ".ports");
+            }
+
+            if (portCount > ConfigLimits.MaxHttpLaneAllowPorts)
+            {
+                bag.Add(ConfigErrorCodes.ListTooLong, rulePath + ".ports");
+            }
+
+            var seenPorts = new HashSet<int>();
+            var portIndex = 0;
+            foreach (var port in Enumerate(rule.Ports))
+            {
+                var portPath = $"{rulePath}.ports[{portIndex}]";
+                if (port is < 1 or > 65535)
+                {
+                    bag.Add(ConfigErrorCodes.InvalidPort, portPath);
+                }
+                else if (!seenPorts.Add(port))
+                {
+                    bag.Add(ConfigErrorCodes.DuplicateValue, portPath);
+                }
+
+                portIndex++;
+            }
+
+            ruleIndex++;
+        }
+    }
+
+    private static bool HasHostBitsSet(IPAddress network, int prefixLength)
+    {
+        // CIDR is an explicit network, not a shorthand that silently widens to an unrelated subnet.
+        // Reject non-canonical forms instead of masking away the operator's mistake.
+        var bytes = network.GetAddressBytes();
+        var fullBytes = prefixLength / 8;
+        var remainingBits = prefixLength % 8;
+        if (remainingBits != 0 && (bytes[fullBytes] & (byte)(0xFF << (8 - remainingBits))) != 0)
+        {
+            return true;
+        }
+
+        for (var index = fullBytes + (remainingBits == 0 ? 0 : 1); index < bytes.Length; index++)
+        {
+            if (bytes[index] != 0) return true;
+        }
+
+        return false;
     }
 
     private static void ValidateDomains(ImmutableArray<string> domains, DiagnosticBag bag)

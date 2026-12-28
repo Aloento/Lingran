@@ -3,13 +3,20 @@
 A bounded development host slice that turns an explicit, strictly validated `ServerConfig` into a real
 Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material policy, secret
 resolver seams and a `serve` / `check-config` executable; it is not a complete product host. It can
-also compose one explicit, opt-in authenticated HTTP lane on the same public HTTPS listener. A separate opt-in library setting composes a Go quic-go HTTP/3 sidecar and its authenticated TS1 runtime seam; it is never enabled by the CLI or configuration file.
+also compose one explicit, authenticated HTTP lane on the same public HTTPS listener. A strict optional
+`httpLane` section wires that lane to a bounded authenticated TCP exit and an operator-managed token
+file; the default remains cover-only. A separate opt-in library setting can compose a Go quic-go HTTP/3
+sidecar and its authenticated TS1 runtime seam; it is never enabled by the CLI or configuration file.
 
 ## Commands
 
 ```text
 TsubasaSharp.V1.ServerHost serve --config <server.json> [host options]
 TsubasaSharp.V1.ServerHost check-config --config <server.json> [host options]
+TsubasaSharp.V1.ServerHost token issue --store <directory> --label <label> [--lifetime-days <1-90>] [--output <file>]
+TsubasaSharp.V1.ServerHost token list --store <directory>
+TsubasaSharp.V1.ServerHost token revoke --store <directory> --id <token-id>
+TsubasaSharp.V1.ServerHost token rotate --store <directory> --id <token-id> [--lifetime-days <1-90>] [--output <file>]
 ```
 
 There is no implicit config discovery and no plaintext or upstream fallback. The config path is
@@ -33,6 +40,35 @@ to stdout, then exit 1. Usage errors exit 2; help exits 0.
 mode and certificate status, and blocks until cancellation. On Ctrl+C it stops Kestrel, prints
 `serve: stopping` / `serve: stopped`, and returns 0. A startup or bind failure is reported with
 a host diagnostic; the partially started server is stopped and a listener is not left bound.
+
+## Operator token commands
+
+`token` subcommands manage local bearer credentials with the existing `TsubasaSharp.V1.Auth`
+`BearerTokenService` and `JsonFileBearerTokenStore`; they are not a login center or an account system.
+`--store` must be one fully qualified, dedicated local directory path. `token issue` initializes that
+explicit directory if needed and tightens it to owner-only access; `list`, `revoke` and `rotate` require
+an existing directory. The store is for one host's local filesystem, not a shared or network store.
+Use a non-sensitive `--label`; `--id` is the token identifier shown by `issue`, `list` and `rotate`.
+The lifetime defaults to 30 days when omitted and `--lifetime-days` accepts 1 through 90. A successful
+`revoke` invalidates the credential; an unknown or already revoked id exits 1. A successful `rotate`
+invalidates the old credential (its `replacedBy` relation is shown by `list`) and issues its successor.
+
+`issue` and `rotate` display the new opaque bearer token on stdout once, together with a once-only
+note, unless `--output <file>` is supplied. That file must have an absolute path and must not already
+exist: the CLI creates a new file with Unix mode 0600, or a protected Windows ACL for the current
+user and built-in Administrators/LocalSystem, writes the token and flushes it, and never prints the
+plaintext. On a write or permission failure it exits 1, attempts to remove the new file, and revokes
+the just-issued credential so the undelivered secret does not remain usable. An existing output path
+is rejected before issuance. On success, stdout only confirms that the requested protected file was
+written. A lost plaintext cannot be recovered from the digest-only `bearer-tokens.json` snapshot;
+issue or rotate another credential.
+
+The store contains SHA-256 token digests and lifecycle metadata, never a token in plaintext. The
+CLI passes no token through argv or config; the plaintext is never included in error output. Keep
+stdout and any `--output` file private to the operator, and do not log tokens from a client. A running
+`serve` process notices revocation, rotation or expiry through its credential revalidation poll (default
+one second) and closes the lane. Usage errors exit 2 and operational failures exit 1; `token --help`
+shows the exact options.
 
 ## Config-to-cover mapping
 
@@ -118,11 +154,74 @@ handshake result instead of claiming a successful TLS 1.3 connection.
   bit and the host secret dispatcher. A custom provider can supply any Cover `ICertificateSource`;
 the returned source's kind must match the configured kind. The host owns and disposes the source.
 
-## HTTP lane hosting
+## HTTP lane hosting and TCP exit
 
-Set `ServerHostOptions.HttpLane` to explicitly host one TS1 HTTP lane beside the cover site. The
-default (`null`) is cover-only. The lane is not configured by `ServerConfig` or the command-line
-options; it is a library composition point.
+There are two explicit ways to host one TS1 lane beside the cover site: a strict `httpLane` section in
+`ServerConfig`, which wires the built-in authenticated TCP exit, or the library `ServerHostOptions.HttpLane`
+composition point with a caller-supplied handler and store. Do not set both: `ServerHost.CreateAsync`
+rejects the combination. The default is cover-only.
+
+### Configured authenticated TCP exit
+
+Add the optional `httpLane` member to the server document. It requires all three members except the
+optional path:
+
+```json
+"httpLane": {
+  "path": "/api/stream",
+  "tokenStoreDirectory": "/srv/tsubasa/example-tokens",
+  "allow": [
+    { "cidr": "127.0.0.1/32", "ports": [8443] }
+  ]
+}
+```
+
+Use real absolute paths in a document. `path` is optional and defaults to `/api/stream`; when present it
+must begin with `/` and contain no query, fragment, backslash or control character. The lane is on the
+same HTTPS listener and certificate as the cover site. `tokenStoreDirectory` must be an existing,
+readable absolute directory when `serve` or `check-config` runs; these commands do not create a missing
+store. Use `token issue --store` with that same dedicated directory first. An unreadable or corrupt
+store, a non-absolute path or a missing directory fails `ServerHost.CreateAsync` / `ServerHostCheck`
+before certificate material is requested or any listener is bound.
+
+The `allow` allowlist is mandatory and must have no implicit or wildcard default. It accepts 1 through 32
+rules, each with a numeric canonical CIDR (no host bits set, prefix length not 0, IPv4 or IPv6) and a
+non-empty `ports` array of up to 64 distinct TCP ports in 1 through 65535. Duplicate CIDRs and ports are
+rejected. A CIDR permits only the listed destination ports, and a destination must match both an address
+in the prefix and a listed port; unmatched destinations are denied. Only numeric destination IP addresses
+are accepted by the TCP exit protocol: there is no domain lookup or DNS path, and the address is
+authorized before any connector or socket attempt.
+
+With `httpLane` present, `ServerHost.CreateAsync` opens the existing digest-only
+`JsonFileBearerTokenStore`, reads it, and composes `HttpLaneTcpExitAllowlistAuthorizer` with
+`TcpExitHttpLaneSessionHandler` and the real `SocketTcpExitConnector`. Authentication is the existing
+opaque bearer flow from `TsubasaSharp.V1.Auth` and the same `HttpLaneSessionServer` hosting path: only an
+HTTPS HTTP/2 lane on TLS 1.3 that passed bearer authentication reaches the handler. The configured lane
+requires TLS 1.3: combining `httpLane` with `--tls12-compatibility` (or
+`ServerHostOptions.AllowTls12Compatibility`) is rejected before a listener starts. The platform TLS 1.3
+limitations described under Certificate material still apply.
+
+The handler serves TS1 reliable-bytes flows using the existing `TcpExitProtocol` request (numeric address
+and port), refuses denied destinations through the protocol, and relays bytes only after a successful
+upstream connection. It uses the service defaults: at most 64 concurrent exit flows per authenticated
+lane, 5 seconds to read a request header, 10 seconds for the upstream connect, 5 seconds for cleanup and
+16 KiB relay buffers. Existing cancellation and bounded-teardown behavior applies. `httpLane` wires
+TCP exit only. It does not configure UDP exit or HTTP/3, and it does not put H3 lanes behind this
+allowlist; `ServerHostOptions.H3` remains the separate library-only contract described below.
+
+Startup validation is fail-closed, with no handler, store or permission fallback. In addition to the
+ordinary config diagnostics, a rejected configured lane reports `host.http_lane_credential_store_unavailable`
+for an unusable store, `host.http_lane_tls12_conflict` for the TLS 1.2 conflict, `host.http_lane_options_invalid`,
+or the library-required-handler/store diagnostics. `ServerHostCheck.CheckAsync` runs the same plan and
+store read but binds no listener. Once started, a revoked, rotated, expired or otherwise invalidated
+credential hard-closes that lane; a denied destination never reaches the connector. There is no runtime
+switch to an open proxy, a direct or domain-name connector, a less restrictive authorizer or an
+unauthenticated application handler. The separate public cover site continues to serve.
+
+### Library-composed HTTP lane
+
+Set `ServerHostOptions.HttpLane` instead of a configured `httpLane` section when the application supplies
+its own handler and token store. The default (`null`) is cover-only.
 
 ```csharp
 var created = await ServerHost.CreateAsync(config, new ServerHostOptions
@@ -141,7 +240,7 @@ var created = await ServerHost.CreateAsync(config, new ServerHostOptions
 The host copies the path, packet-size, concurrency and queue settings. `RequireHttps` must be
 true and `OnLaneStartedAsync` must be null: `HttpLaneSessionServer` owns that callback. Setting
 `AllowTls12Compatibility` together with `HttpLane` is rejected; omit `HttpLane` to use the
-cover-only TLS 1.2 compatibility opt-in.
+cover-only TLS 1.2 compatibility opt-in. Do not set both the options object and `httpLane` in config.
 
 The host creates one `HttpLaneSessionServer` and passes its `Lane.TryHandleAsync` to Cover as the
 request preprocessor. It registers the supplied store instance as the singleton `IBearerTokenStore`
@@ -154,10 +253,11 @@ host options. The HTTP lane libraries cannot detect or disable server TLS 0-RTT;
 not enforce an early-data policy, so a deployment must reject 0-RTT or not expose protected
 routes unless early data is disabled at the host or front end.
 
-The caller owns the `IBearerTokenStore` (for example an `InMemoryBearerTokenStore` issued through
-`BearerTokenService` for tests) and all bearer token lifecycle. This host never mints, persists,
-logs or prints bearer tokens; it does not expose them in status or diagnostics. Do not log
-caller-issued secrets either.
+In this library-composed path the caller owns the `IBearerTokenStore` (for example an
+`InMemoryBearerTokenStore` issued through `BearerTokenService` for tests) and all bearer token lifecycle;
+the library handler is also responsible for any destination authorization. The host does not mint,
+persist, log or print bearer tokens in this path and does not expose them in status or diagnostics.
+Do not log caller-issued secrets either.
 
 Bearer authentication happens when the lane request is admitted, and the lane's bound credential is
 revalidated while active. Built-in Auth stores signal committed local revocation, rotation and
@@ -178,8 +278,9 @@ shutdown semantics beyond that disposal and the handler cancellation token. ACME
 
 Invalid opt-in settings fail closed before certificate material is requested or a listener is
 bound, with `host.http_lane_handler_required`, `host.http_lane_bearer_token_store_required`,
-`host.http_lane_options_invalid` (field paths identify the rejected setting) or
-`host.http_lane_tls12_conflict`. `ServerHostCheck.CheckAsync` applies the same validation.
+`host.http_lane_options_invalid` (field paths identify the rejected setting),
+`host.http_lane_tls12_conflict` or `host.http_lane_credential_store_unavailable` for the configured
+lane's unusable store. `ServerHostCheck.CheckAsync` applies the same validation.
 
 ## HTTP/3 sidecar hosting
 
@@ -316,11 +417,12 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   no live Cloudflare, public DNS, public CA or public-port evidence. Public-trust chains and live
   CA/DNS behavior have not been validated by this slice; use an isolated mock CA or Pebble for
   tests and never apply for certificates on real nodes.
-- The optional HTTP lane and HTTP/3 sidecar provide authenticated session admission,
-  active-lane credential checks and a caller-supplied handler only. Neither is a VPN data plane
-  and neither includes a TUN, firewall modification, user/account system, OS service/installer,
-  GUI, tunnel integration or application exit. No real node, public certificate or credential
-  is needed.
+- The configured `httpLane` section composes the bounded authenticated TS1/TCP exit described
+  above. The library-composed HTTP lane and HTTP/3 sidecar still require a caller-supplied handler,
+  and `httpLane` does not configure UDP exit or apply its allowlist to HTTP/3. None of these
+  slices is a VPN data plane or includes a TUN, firewall modification, user/account system, OS
+  service/installer, GUI, general IP forwarding or tunnel integration. No real node, public
+  certificate or credential is needed.
 - No configuration hot reload. Only certificate material can be reloaded; this host slice does
   not build a full certificate-reload control protocol beyond Cover's status/source API.
 - The management HTTP status listener from Cover is not enabled; public mode handlers are wired
@@ -328,13 +430,18 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
 - Tests use synthetic certificates, loopback sockets, RFC 2606/5737 placeholders and temporary
   directories only. They cover config policy, secret seams, real Kestrel TLS loopback through
   host APIs and through a child CLI process, reload, failure diagnostics and port release.
-  No external service, real credential or production host is contacted.
+  No external service, real credential or production host is contacted. Configured-lane policy,
+  missing/corrupt token-store startup failures and the local credential CLI have unit coverage;
+  `ServerHostHttpLaneTcpExitEndToEndTests.cs` covers the TLS 1.3 loopback Auth/TS1/TCP-exit path
+  on platforms where the TLS 1.3 gate is enabled.
 - The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
   Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
-  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at ce2eadc passed all jobs in both push and pull-request workflows, including the new Ubuntu `HTTP/3 client integration checks` job; its Ubuntu job ran bounded real-host TLS 1.3 HTTP/2 tests for this lane, five
-  loopback numeric TCP exit end-to-end tests and three compiled CLI child-process end-to-end tests. This is limited test
-  evidence, not production qualification; local Windows 10 runs provide no live TLS 1.3 lane
-  handshake evidence.
+  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. Passing those tests on a
+  TLS 1.3-capable host is bounded loopback evidence, not production qualification; local Windows
+  10 runs provide no live TLS 1.3 lane handshake evidence. At ce2eadc both push and pull-request
+  workflows passed all jobs, including Ubuntu real-host TLS 1.3 HTTP/2 lane evidence, five loopback
+  numeric TCP exit end-to-end tests and three compiled CLI child-process end-to-end tests. CI for
+  the configured-lane changes is recorded on the current branch head.
 
 ## Verify
 
