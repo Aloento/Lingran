@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using TsubasaSharp.TS1;
 using TsubasaSharp.V1.Config;
+using TsubasaSharp.V1.Exit;
 using TsubasaSharp.V1.Nodes;
 using TsubasaSharp.V1.Session;
 
@@ -124,6 +125,9 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
     private int _healthy = 1;
     private int _disposed;
     private long _echoedBytes;
+    private TcpExitRequest? _lastExitRequest;
+    private int _invalidExitHeaders;
+    private int _prematurePayloadBeforeStatus;
 
     public TestOnlyCarrierFactory(Ts1SessionOptions? serverOptions = null)
     {
@@ -143,6 +147,14 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
     public int ConnectCalls => Volatile.Read(ref _connectCalls);
     public int AcceptedFlowCount => Volatile.Read(ref _acceptedFlowCount);
     public long EchoedBytes => Interlocked.Read(ref _echoedBytes);
+    public TcpExitStatus ExitStatus { get; set; } = TcpExitStatus.Success;
+    public TaskCompletionSource? ExitStatusGate { get; set; }
+    public TcpExitRequest? LastExitRequest
+    {
+        get { lock (_sync) return _lastExitRequest; }
+    }
+    public int InvalidExitHeaderCount => Volatile.Read(ref _invalidExitHeaders);
+    public bool SawPrematurePayloadBeforeStatus => Volatile.Read(ref _prematurePayloadBeforeStatus) != 0;
     public IReadOnlyList<Exception> ServerErrors => _errors.ToArray();
 
     public TestOnlyCarrierConnection? LastClientConnection
@@ -281,7 +293,30 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
             Interlocked.Increment(ref _acceptedFlowCount);
             try
             {
-                await EchoAsync(flow).ConfigureAwait(false);
+                int headerLength = await ReadExitRequestAsync(flow).ConfigureAwait(false);
+                if (headerLength < 0)
+                    return;
+                Task? gate = ExitStatusGate?.Task;
+                if (gate is not null)
+                {
+                    while (!gate.IsCompleted)
+                    {
+                        RecordPrematurePayload(flow);
+                        await Task.Delay(5, _lifetime.Token).ConfigureAwait(false);
+                    }
+                    await gate.ConfigureAwait(false);
+                }
+                RecordPrematurePayload(flow);
+                TcpExitStatus status = ExitStatus;
+                await WriteAllAsync(flow, TcpExitProtocol.EncodeResponse(status)).ConfigureAwait(false);
+                if (status != TcpExitStatus.Success)
+                {
+                    if (!flow.IsClosed)
+                        await flow.FinishAsync(_lifetime.Token).ConfigureAwait(false);
+                    await flow.WaitUntilClosedAsync(_lifetime.Token).ConfigureAwait(false);
+                    return;
+                }
+                await EchoAsync(flow, headerLength).ConfigureAwait(false);
                 if (!flow.IsClosed)
                     await flow.FinishAsync(_lifetime.Token).ConfigureAwait(false);
             }
@@ -313,10 +348,80 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
         }
     }
 
-    private async Task EchoAsync(Ts1Flow flow)
+    private async Task<int> ReadExitRequestAsync(Ts1Flow flow)
+    {
+        byte[] prefix = new byte[TcpExitProtocol.RequestPrefixLength];
+        (bool prefixRead, long consumed) = await TryReadExactAsync(flow, prefix, 0).ConfigureAwait(false);
+        if (!prefixRead)
+            return -1;
+        int expectedLength = prefix[0] == TcpExitProtocol.Version && prefix[1] == TcpExitProtocol.ConnectKind
+            ? prefix[2] switch
+            {
+                4 => TcpExitProtocol.MinRequestLength,
+                6 => TcpExitProtocol.MaxRequestLength,
+                _ => 0,
+            }
+            : 0;
+        if (expectedLength == 0 || (prefix[3] == 0 && prefix[4] == 0))
+        {
+            await RejectExitRequestAsync(flow).ConfigureAwait(false);
+            return -1;
+        }
+        byte[] header = new byte[expectedLength];
+        prefix.CopyTo(header, 0);
+        if (!(await TryReadExactAsync(flow, header.AsMemory(prefix.Length), consumed).ConfigureAwait(false)).Success)
+            return -1;
+        if (!TcpExitProtocol.TryDecodeRequest(header, out TcpExitRequest? request, out _) || request is null)
+        {
+            await RejectExitRequestAsync(flow).ConfigureAwait(false);
+            return -1;
+        }
+        lock (_sync)
+            _lastExitRequest = request;
+        return expectedLength;
+    }
+
+    private async Task<(bool Success, long Consumed)> TryReadExactAsync(
+        Ts1Flow flow, Memory<byte> destination, long consumed)
+    {
+        int got = 0;
+        while (got < destination.Length)
+        {
+            int read = await flow.ReadAsync(destination[got..], _lifetime.Token).ConfigureAwait(false);
+            if (read > 0)
+            {
+                got += read;
+                consumed += read;
+                continue;
+            }
+            if (flow.IsClosed)
+                return (false, consumed);
+            if (flow.PeerFinReceived && (ulong)consumed >= flow.PeerFinalBytes)
+                return (false, consumed);
+            await Task.Delay(5, _lifetime.Token).ConfigureAwait(false);
+        }
+        return (true, consumed);
+    }
+
+    private async Task RejectExitRequestAsync(Ts1Flow flow)
+    {
+        Interlocked.Increment(ref _invalidExitHeaders);
+        await WriteAllAsync(flow, TcpExitProtocol.EncodeResponse(TcpExitStatus.InvalidRequest)).ConfigureAwait(false);
+        if (!flow.IsClosed)
+            await flow.FinishAsync(_lifetime.Token).ConfigureAwait(false);
+        await flow.WaitUntilClosedAsync(_lifetime.Token).ConfigureAwait(false);
+    }
+
+    private void RecordPrematurePayload(Ts1Flow flow)
+    {
+        if (flow.ReadableBytes > 0)
+            Volatile.Write(ref _prematurePayloadBeforeStatus, 1);
+    }
+
+    private async Task EchoAsync(Ts1Flow flow, long consumedBeforeEcho)
     {
         byte[] buffer = new byte[4096];
-        long consumed = 0;
+        long consumed = consumedBeforeEcho;
         while (true)
         {
             int read = await flow.ReadAsync(buffer, _lifetime.Token).ConfigureAwait(false);

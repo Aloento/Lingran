@@ -118,16 +118,19 @@ internal static class ClientHostTestData
         ]),
     };
 
-    public static ClientHostOptions CreateOptions(PolicyEvaluationContext? context = null) => new()
+    public static ClientHostOptions CreateOptions(
+        PolicyEvaluationContext? context = null,
+        TimeSpan? flowEstablishTimeout = null,
+        TimeSpan? handshakeTimeout = null) => new()
     {
         PolicyContext = context ?? HealthyContext(),
         RuntimeOptions = CreateRuntimeOptions(),
-        FlowEstablishTimeout = TimeSpan.FromSeconds(5),
+        FlowEstablishTimeout = flowEstablishTimeout ?? TimeSpan.FromSeconds(5),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
         RelayBufferSize = 4096,
         MaxConnections = 16,
         MaxConnectionsPerSource = 8,
-        HandshakeTimeout = TimeSpan.FromSeconds(5),
+        HandshakeTimeout = handshakeTimeout ?? TimeSpan.FromSeconds(5),
     };
 
     public static CompiledPolicySnapshot CompilePolicy(TestPolicyKind kind)

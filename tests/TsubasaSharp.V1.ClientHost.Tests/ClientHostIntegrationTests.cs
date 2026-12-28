@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using TsubasaSharp.V1.Exit;
 using TsubasaSharp.V1.Policy;
 using TsubasaSharp.V1.Session;
 
@@ -46,6 +47,11 @@ public sealed class ClientHostIntegrationTests
         Assert.True(await ClientHostTestData.WaitUntilAsync(
             () => build.Factory.EchoedBytes >= payload.Length, TimeSpan.FromSeconds(3)));
         Assert.Equal(payload.Length, build.Factory.EchoedBytes);
+        TcpExitRequest destination = Assert.IsType<TcpExitRequest>(build.Factory.LastExitRequest);
+        Assert.Equal(IPAddress.Parse(ClientHostTestData.TestDestination), destination.DestinationAddress);
+        Assert.Equal(ClientHostTestData.TestDestinationPort, destination.DestinationPort);
+        Assert.Equal(0, build.Factory.InvalidExitHeaderCount);
+        Assert.False(build.Factory.SawPrematurePayloadBeforeStatus);
         Assert.Empty(build.Factory.ServerErrors);
     }
 

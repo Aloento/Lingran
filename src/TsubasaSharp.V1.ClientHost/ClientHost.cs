@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using TsubasaSharp.TS1;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Entry;
+using TsubasaSharp.V1.Exit;
 using TsubasaSharp.V1.Policy;
 using TsubasaSharp.V1.Session;
 
@@ -324,6 +325,15 @@ public sealed class ClientHost : IAsyncDisposable
         Ts1Session? session = runtime.CurrentSession;
         if (runtime.Status.State != Ts1RuntimeState.Connected || session is null || session.IsClosed)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 exit is not connected.");
+        TcpExitRequest exitRequest;
+        try
+        {
+            exitRequest = new TcpExitRequest(destinationAddress, request.DestinationPort);
+        }
+        catch (ArgumentException)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.");
+        }
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_options.FlowEstablishTimeout);
@@ -334,7 +344,13 @@ public sealed class ClientHost : IAsyncDisposable
             await flow.WaitUntilEstablishedAsync(timeout.Token).ConfigureAwait(false);
             if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
                 throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
-            return new ClientHostTcpFlow(flow, _options.RelayPollInterval);
+            (TcpExitStatus exitStatus, long headerBytes) = await ExchangeTcpExitHeaderAsync(
+                flow, exitRequest, timeout.Token).ConfigureAwait(false);
+            if (exitStatus != TcpExitStatus.Success)
+                throw MapTcpExitFailure(exitStatus);
+            if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
+            return new ClientHostTcpFlow(flow, _options.RelayPollInterval, headerBytes);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -457,6 +473,67 @@ public sealed class ClientHost : IAsyncDisposable
         {
         }
     }
+
+    private async ValueTask<(TcpExitStatus Status, long Consumed)> ExchangeTcpExitHeaderAsync(
+        Ts1Flow flow, TcpExitRequest request, CancellationToken cancellationToken)
+    {
+        byte[] encoded = TcpExitProtocol.EncodeRequest(request);
+        int offset = 0;
+        while (offset < encoded.Length)
+        {
+            int written = await flow.WriteAsync(encoded.AsMemory(offset), cancellationToken).ConfigureAwait(false);
+            if (written > 0)
+            {
+                offset += written;
+                continue;
+            }
+            if (flow.IsClosed)
+                throw new IOException("The TS1 flow closed before its TCP exit header was written.");
+            await Task.Delay(_options.RelayPollInterval, cancellationToken).ConfigureAwait(false);
+        }
+
+        byte[] response = new byte[TcpExitProtocol.ResponseLength];
+        int got = 0;
+        long consumed = encoded.Length;
+        while (got < response.Length)
+        {
+            int read = await flow.ReadAsync(response.AsMemory(got), cancellationToken).ConfigureAwait(false);
+            if (read > 0)
+            {
+                got += read;
+                consumed += read;
+                continue;
+            }
+            if (flow.IsClosed)
+                throw new IOException("The TS1 flow closed before the TCP exit confirmed the destination.");
+            if (flow.PeerFinReceived && (ulong)consumed >= flow.PeerFinalBytes)
+                throw new IOException("The TS1 exit ended the flow before confirming the TCP destination.");
+            await Task.Delay(_options.RelayPollInterval, cancellationToken).ConfigureAwait(false);
+        }
+        if (!TcpExitProtocol.TryDecodeResponse(response, out TcpExitStatus status, out _))
+            throw new IOException("The TS1 exit returned a malformed status header.");
+        return (status, consumed);
+    }
+
+    private static EntryFlowDispatchException MapTcpExitFailure(TcpExitStatus status) => status switch
+    {
+        TcpExitStatus.Denied => new EntryFlowDispatchException(
+            EntryFlowFailure.Denied, "The selected TS1 exit denied this TCP destination."),
+        TcpExitStatus.ConnectionRefused => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit could not connect to the TCP destination because the connection was refused."),
+        TcpExitStatus.Timeout => new EntryFlowDispatchException(
+            EntryFlowFailure.Timeout, "The TS1 exit timed out while connecting to the TCP destination."),
+        TcpExitStatus.ConnectFailed => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit could not connect to the TCP destination."),
+        TcpExitStatus.LimitExceeded => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit cannot admit this TCP flow right now."),
+        TcpExitStatus.InvalidRequest => new EntryFlowDispatchException(
+            EntryFlowFailure.InvalidTarget, "The TS1 exit rejected this TCP destination as invalid."),
+        TcpExitStatus.Unavailable => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit is not available for this TCP flow."),
+        _ => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit returned an unsupported TCP exit status."),
+    };
 
     private void ThrowIfDisposed()
     {
