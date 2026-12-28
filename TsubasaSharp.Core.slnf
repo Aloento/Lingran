@@ -71,6 +71,8 @@
       "tests/TsubasaSharp.V1.Config.Tests/TsubasaSharp.V1.Config.Tests.csproj",
       "src/TsubasaSharp.V1.Policy.RuleSets/TsubasaSharp.V1.Policy.RuleSets.csproj",
       "tests/TsubasaSharp.V1.Policy.RuleSets.Tests/TsubasaSharp.V1.Policy.RuleSets.Tests.csproj",
+      "src/TsubasaSharp.V1.Policy.Entry/TsubasaSharp.V1.Policy.Entry.csproj",
+      "tests/TsubasaSharp.V1.Policy.Entry.Tests/TsubasaSharp.V1.Policy.Entry.Tests.csproj",
       "src/TsubasaSharp.V1.ServerHost/TsubasaSharp.V1.ServerHost.csproj",
       "tests/TsubasaSharp.V1.ServerHost.Tests/TsubasaSharp.V1.ServerHost.Tests.csproj",
       "src/TsubasaSharp.V1.ClientHost/TsubasaSharp.V1.ClientHost.csproj",

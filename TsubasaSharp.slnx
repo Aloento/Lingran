@@ -68,6 +68,8 @@
   <Project Path="tests/TsubasaSharp.V1.Config.Tests/TsubasaSharp.V1.Config.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.Policy.RuleSets/TsubasaSharp.V1.Policy.RuleSets.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Policy.RuleSets.Tests/TsubasaSharp.V1.Policy.RuleSets.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.Policy.Entry/TsubasaSharp.V1.Policy.Entry.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.Policy.Entry.Tests/TsubasaSharp.V1.Policy.Entry.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.ServerHost/TsubasaSharp.V1.ServerHost.csproj" />
   <Project Path="tests/TsubasaSharp.V1.ServerHost.Tests/TsubasaSharp.V1.ServerHost.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.ClientHost/TsubasaSharp.V1.ClientHost.csproj" />
