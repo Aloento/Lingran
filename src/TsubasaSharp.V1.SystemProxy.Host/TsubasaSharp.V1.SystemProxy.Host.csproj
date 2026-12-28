@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.SystemProxy.Host</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.SystemProxy.Host</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.SystemProxy.Host.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.V1.Entry\TsubasaSharp.V1.Entry.csproj" />
+  </ItemGroup>
+</Project>
