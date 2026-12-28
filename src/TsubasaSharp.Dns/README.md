@@ -54,6 +54,8 @@ var resolver = new FakeIpDnsResolver(
 IPAddress address = manager.GetOrCreate("session-1", DnsName.Parse("api.fake.example"), DnsRecordType.A).Address;
 ```
 
+- When both UDP and TCP listeners are configured with port 0, an `AddressAlreadyInUse` TCP bind failure makes `DnsServer.StartAsync` retry a fresh ephemeral UDP/TCP pair, up to 64 attempts; other bind failures are not retried.
+
 ## Security and correctness properties
 
 - Encrypted transports do not fall back to plaintext DNS, another bootstrap source, another pool or a system proxy on failure. A failed query returns `SERVFAIL` (or surfaces a protocol/bootstrap/TLS exception from direct upstream use).
