@@ -72,7 +72,7 @@ public sealed class CliRuleSetFeedTests
         facts.SetSourceAddress("198.51.100.20");
         facts.SetSourcePort(50000);
         facts.SetTransport(TransportProtocol.Tcp);
-        return PolicyEvaluator.Evaluate(build.Snapshot, facts.Build(), build.Context);
+        return PolicyEvaluator.Evaluate(build.Snapshot, facts.Build(), build.ValidationContext);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition, string what)

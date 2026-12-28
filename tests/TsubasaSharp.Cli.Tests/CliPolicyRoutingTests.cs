@@ -87,7 +87,7 @@ public sealed class CliPolicyRoutingTests
     }
 
     private static PolicyDecision Evaluate(CliPolicyBuild build, FlowFacts facts) =>
-        PolicyEvaluator.Evaluate(build.Snapshot, facts, build.Context);
+        PolicyEvaluator.Evaluate(build.Snapshot, facts, build.ValidationContext);
 
     [Fact]
     public void Policy_bridge_compiles_ordered_rules_with_real_builtin_rule_sets()
@@ -248,6 +248,50 @@ public sealed class CliPolicyRoutingTests
         Assert.Equal(firstDecision.SnapshotFingerprint, lastGood.SnapshotFingerprint);
     }
 
+    [Fact]
+    public void Startup_validation_health_is_synthetic_and_runtime_context_has_no_invented_health()
+    {
+        CliPolicyBuild build = Build(PolicyDocument());
+        Assert.True(build.IsValid, string.Join(" | ", build.Errors));
+        PolicyEvaluationContext validation = Assert.IsType<PolicyEvaluationContext>(build.ValidationContext);
+        PolicyEvaluationContext runtime = Assert.IsType<PolicyEvaluationContext>(build.RuntimeContext);
+        Assert.NotSame(validation, runtime);
+        Assert.NotSame(validation.Sticky, runtime.Sticky);
+        Assert.Equal(new[] { "edge-a", "edge-b" }, validation.Health.Observations.Select(observation => observation.ExitNodeId));
+        Assert.All(validation.Health.Observations, observation => Assert.Equal(ExitHealth.Healthy, observation.Health));
+        Assert.True(build.Probe?.UsesPolicyExit);
+
+        // The validation probe is allowed to assume candidates exist. The runtime context must
+        // never install those observations: ClientHost supplies fresh health from live runtimes.
+        Assert.Empty(runtime.Health.Observations);
+        Assert.Equal(0, runtime.Sticky!.Count);
+        Assert.Null(runtime.EvaluationTime);
+        Assert.Null(runtime.MaxObservationAge);
+        PolicyDecision runtimeDecision = PolicyEvaluator.Evaluate(
+            build.Snapshot!, Facts("route.example", "203.0.113.99", 443), runtime);
+        Assert.Equal(PolicyDecisionKind.FailClosed, runtimeDecision.Kind);
+        Assert.False(runtimeDecision.UsesPolicyExit);
+        Assert.NotNull(runtimeDecision.Failure);
+    }
+
+    [Fact]
+    public void Load_balance_startup_validation_uses_its_own_sticky_table()
+    {
+        JsonObject document = CliTestConfig.TwoNodes();
+        document["pools"]![0]!["selector"] = "loadBalance";
+        CliPolicyBuild build = Build(document);
+        Assert.True(build.IsValid, string.Join(" | ", build.Errors));
+        PolicyEvaluationContext validation = Assert.IsType<PolicyEvaluationContext>(build.ValidationContext);
+        PolicyEvaluationContext runtime = Assert.IsType<PolicyEvaluationContext>(build.RuntimeContext);
+        Assert.NotNull(validation.Sticky);
+        Assert.NotNull(runtime.Sticky);
+        Assert.NotSame(validation.Sticky, runtime.Sticky);
+        Assert.True(build.Probe?.UsesPolicyExit);
+        Assert.Equal("edge-a", build.Probe?.Exit?.SelectedNodeId);
+        Assert.Empty(runtime.Health.Observations);
+        Assert.Equal(0, runtime.Sticky!.Count);
+    }
+
     private sealed class RuleHost : IAsyncDisposable
     {
         public required TsubasaSharp.ClientHost.ClientHost Host { get; init; }
@@ -328,7 +372,7 @@ public sealed class CliPolicyRoutingTests
             build.Snapshot!,
             exits,
             secretResult.GetSecretsOrThrow(),
-            ClientHostTestData.CreateOptions(context: build.Context, domainResolver: resolver));
+            ClientHostTestData.CreateOptions(context: build.RuntimeContext, domainResolver: resolver));
         return new RuleHost
         {
             Host = host,

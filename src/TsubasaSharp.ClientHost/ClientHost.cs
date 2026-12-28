@@ -71,11 +71,19 @@ public sealed class ClientHost : IAsyncDisposable
             for (int i = 0; i < exits.Length; i++)
             {
                 Ts1RuntimeStatus runtimeStatus = _orderedRuntimes[i].Status;
-                exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], runtimeStatus.State, runtimeStatus.CurrentCarrier);
+                ExitHealth health = ClientHostRuntimeExitHealth.Observe(runtimeStatus, _orderedRuntimes[i].CurrentSession);
+                exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], runtimeStatus.State, runtimeStatus.CurrentCarrier, health);
             }
             return new ClientHostStatus(State, entry?.BoundEndPoint, entry?.ActiveConnections ?? 0, exits);
         }
     }
+
+    /// <summary>
+    /// Captures a fresh runtime-derived exit-health snapshot. This is a local TS1 runtime
+    /// observation (no network probe); only a Connected runtime with a live session is Healthy.
+    /// </summary>
+    public ExitHealthSnapshot CaptureExitHealth() =>
+        ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedRuntimes);
 
     /// <summary>Composes injected exits without starting any carrier or binding a socket.</summary>
     public static ClientHost Create(
@@ -433,7 +441,20 @@ public sealed class ClientHost : IAsyncDisposable
                 facts.SetExplicitRequestDomain(request.Host);
             if (destinationAddress is not null)
                 facts.SetDestinationAddress(destinationAddress);
-            return PolicyEvaluator.Evaluate(_policySnapshot, facts.Build(), _options.PolicyContext);
+            // Runtime truth always replaces caller-supplied health, so a static Healthy
+            // observation can never make a not-Connected runtime eligible. Capture is done
+            // for every evaluation (initial and per-resolved-address), never cached across
+            // flows. A new context record leaves the caller's options immutable and shares
+            // the thread-safe sticky side-table used by load-balance selectors.
+            PolicyEvaluationContext runtimeContext = _options.PolicyContext with
+            {
+                Health = ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedRuntimes),
+                // These describe externally supplied observations. The runtime snapshot is
+                // taken now, so callers cannot make it stale (or future-dated).
+                EvaluationTime = null,
+                MaxObservationAge = null,
+            };
+            return PolicyEvaluator.Evaluate(_policySnapshot, facts.Build(), runtimeContext);
         }
         catch (Exception)
         {

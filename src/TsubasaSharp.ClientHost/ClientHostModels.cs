@@ -15,8 +15,17 @@ public enum ClientHostState
     Faulted,
 }
 
-/// <summary>A deliberately safe status projection; raw runtime error text is not exposed.</summary>
-public sealed record ClientHostExitStatus(string NodeId, Ts1RuntimeState State, Ts1CarrierKind? CurrentCarrier);
+/// <summary>
+/// A deliberately safe status projection; raw runtime error text is not exposed. Health is
+/// derived from the live TS1 runtime (never a network probe): only Connected with a live
+/// session is Healthy; Idle, Connecting and Reconnecting are Unknown; Unavailable, Faulted
+/// and Closed are Unhealthy.
+/// </summary>
+public sealed record ClientHostExitStatus(
+    string NodeId,
+    Ts1RuntimeState State,
+    Ts1CarrierKind? CurrentCarrier,
+    ExitHealth Health);
 
 public sealed record ClientHostStatus(
     ClientHostState State,
@@ -39,6 +48,11 @@ public sealed class ClientHostStartException : Exception
 /// <summary>Bounded relay and session settings for the local host slice.</summary>
 public sealed class ClientHostOptions
 {
+    /// <summary>
+    /// Caller policy context. ClientHost preserves Sticky, StickyKey and
+    /// ManualUnhealthyConfirmed, but always replaces Health with a fresh runtime-derived
+    /// snapshot and clears EvaluationTime/MaxObservationAge before evaluation.
+    /// </summary>
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
     public Ts1SessionRuntimeOptions RuntimeOptions { get; init; } = new();
     /// <summary>

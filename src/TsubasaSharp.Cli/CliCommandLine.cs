@@ -224,7 +224,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         }
         output.WriteLine($"run: listening on {status.LocalProxyEndPoint}");
         foreach (var exit in status.Exits)
-            output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={exit.CurrentCarrier?.ToString() ?? "none"}");
+            output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={exit.CurrentCarrier?.ToString() ?? "none"} health={exit.Health}");
 
         if (systemProxy is not null)
         {
@@ -359,7 +359,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentNullException.ThrowIfNull(options);
-        if (!policy.IsValid || policy.Snapshot is null || policy.Context is null)
+        if (!policy.IsValid || policy.Snapshot is null || policy.RuntimeContext is null)
         {
             IReadOnlyList<CliDiagnostic> invalid = policy.Errors.Count != 0
                 ? policy.Errors
@@ -401,7 +401,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 };
                 var h3HostOptions = new ClientHostOptions
                 {
-                    PolicyContext = policy.Context,
+                    PolicyContext = policy.RuntimeContext,
                     RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.QuicHttp3 },
                     DomainResolver = domainResolver,
                 };
@@ -420,7 +420,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 policy.Snapshot,
                 secrets,
                 new HttpLaneClientHostOptions { TrustRoots = trustRoots },
-                new ClientHostOptions { PolicyContext = policy.Context, DomainResolver = domainResolver });
+                new ClientHostOptions { PolicyContext = policy.RuntimeContext, DomainResolver = domainResolver });
             ownershipTransferred = true;
             return (host, []);
         }
