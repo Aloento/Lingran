@@ -12,9 +12,9 @@ public sealed record CommandRequest
 
     public CommandRequest(string executablePath, ImmutableArray<string> arguments)
     {
-        if (string.IsNullOrEmpty(executablePath) || executablePath[0] != '/' || executablePath.Contains('\0'))
+        if (!IsAbsoluteExecutablePath(executablePath) || executablePath.Contains('\0'))
         {
-            throw new ArgumentException("The executable path must be an absolute POSIX path (starting with /) and contain no NUL.", nameof(executablePath));
+            throw new ArgumentException("The executable path must be an absolute POSIX path (starting with /) or a drive-rooted absolute Windows path and contain no NUL.", nameof(executablePath));
         }
         if (executablePath.Any(char.IsControl))
         {
@@ -41,6 +41,19 @@ public sealed record CommandRequest
 
     /// <summary>A diagnostic POSIX-quoted rendering. It is never interpreted by a shell.</summary>
     public string Display => ExecutablePath + string.Concat(Arguments.Select(static argument => " " + Quote(argument)));
+
+    private static bool IsAbsoluteExecutablePath(string path)
+    {
+        if (path.Length == 0)
+        {
+            return false;
+        }
+        if (path[0] == '/')
+        {
+            return true;
+        }
+        return path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    }
 
     private static string Quote(string value) => value.Length > 0 && value.All(static character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-' or '.' or '/' or ':' or '=')
         ? value

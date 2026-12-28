@@ -1,10 +1,10 @@
-# TUN devices and Linux platform adapter
+# TUN devices and platform route adapters
 
 This project supplies the operating-system boundary for the split TUN design. It is a library, not a daemon: it
 does not start a proxy, resolve DNS, allocate Fake-IP addresses, implement a policy rule engine, configure DNS, or
 forward packets to a remote server. The capture and protection decisions live in the separate
 `TsubasaSharp.SplitTun` project and remain authoritative. Linux has a TUN device and an `iproute2` route
-backend; Windows has a TUN device only.
+backend. Windows has a Wintun device and a bounded, fake-runner-tested IPv4 route adapter; macOS has neither.
 
 ## Platform support
 
@@ -12,12 +12,13 @@ backend; Windows has a TUN device only.
 | --- | --- | --- | --- |
 | Planning and platform-neutral contracts | compiles | compiles | compiles |
 | TUN device | Linux `/dev/net/tun` device | Wintun device with the official `wintun.dll` | not implemented |
-| Platform route backend | Linux `iproute2` backend | not implemented | not implemented |
+| Platform route backend | Linux `iproute2` backend | bounded Windows IPv4 NetTCPIP backend; fake-runner tested only | not implemented |
 
 `LinuxTunDevice` and `LinuxTunPlatformBackend` call `PlatformNotSupportedException` off Linux; `WindowsTunDevice`
-does the same off Windows. There is no WFP, utun, or Windows/macOS routing implementation. Shared contracts and
-the in-memory transaction manager are plain BCL code and can still be built and unit-tested on any supported .NET
-host. The Windows device stays a strict single-packet boundary; it does not add TCP or UDP handling.
+and `WindowsTunPlatformBackend` do the same off Windows. There is no WFP, utun or macOS routing implementation, and
+Windows routing support is only the IPv4 subset below. Shared contracts and the in-memory transaction manager are
+plain BCL code and can still be built and unit-tested on any supported .NET host. The Windows device stays a strict
+single-packet boundary; it does not add TCP or UDP handling.
 
 ## TUN device contract
 
@@ -99,9 +100,10 @@ failures are `TunDeviceException`.
   `TunDeviceException` with Win32 error 111 (`ERROR_BUFFER_OVERFLOW`) instead of reporting the packet as sent.
 
 The Windows `Mtu` is only the receive buffer ceiling. The device does not set the adapter MTU, addresses, routes,
-DNS or firewall policy, and there is no Windows `ITunPlatformBackend` or route transaction support. A `Create`
-adapter is removed by Wintun when its final handle is closed; `OpenExisting` never deletes the adapter. Keep one
-owner for adapter and network configuration, and finish rollback before disposing the device.
+DNS or firewall policy. `WindowsTunPlatformBackend` is a separate, bounded IPv4 route transaction adapter described
+below; it requires an existing adapter and is not wired into the device. A `Create` adapter is removed by Wintun
+when its final handle is closed; `OpenExisting` never deletes the adapter. Keep one owner for adapter and network
+configuration, and finish rollback before disposing the device.
 
 Cancellation before a native operation raises `OperationCanceledException`; disposal cancels blocked reads and
 writes and surfaces `ObjectDisposedException`. `DisposeAsync` waits for any in-progress native step, then ends the
@@ -111,6 +113,59 @@ or claiming a successful packet. Each read hands the caller an owned immutable c
 Wintun receive ring slot is released only after that copy is made. A send reserves one Wintun send-ring slot,
 copies the fully validated packet, and always releases the slot with `WintunSendPacket`; cancellation cannot intervene
 between that allocation and send.
+
+## Windows IPv4 route adapter (bounded, fake-runner tested only)
+
+`TsubasaSharp.Tun.Windows.WindowsTunPlatformBackend` implements `ITunPlatformBackend` for one deliberately narrow
+subset of `PlatformTunPlan`, against an already existing and Up Wintun adapter. It is not a Windows networking stack:
+no live NetTCPIP command has been validated by this change. The default constructor requires Windows and invokes
+the absolute path `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`. The injected executable path must be
+a drive-rooted absolute path; it is passed directly as an argument (never through `cmd.exe`). One fixed script is
+sent with `-EncodedCommand`, and its request data is parsed as data. Constructors off Windows throw
+`PlatformNotSupportedException`; options and paths are validated before use.
+
+Supported plan subset and ownership:
+
+- The named adapter must exist, be Up, have a description beginning `Wintun Userspace Tunnel`, and have an active
+  IPv4 `NetIPInterface`. Preparation only reads; it never creates, enables or repairs an adapter.
+- `Interface.Mtu` is applied to that adapter through `Set-NetIPInterface -NlMtuBytes`. An IPv4 capture plan also
+  lowers the adapter interface metric to the lesser of its observed value and `WindowsPlatformOptions.TunInterfaceMetric`.
+  A capture-free plan changes neither MTU nor metric.
+- An optional `Interface.IPv4Address` is added as an explicitly journaled `/32` address only when the owned adapter
+  has no IPv4 address at all. The adapter's address addition side effects (including any route Windows creates) are
+  not modeled by the fake runner.
+- Each IPv4 capture prefix is added on the Wintun adapter with next hop `0.0.0.0` and
+  `CaptureRouteMetric`. IPv4 bypass prefixes are added through the single non-Wintun IPv4 default path with the
+  lowest effective metric (`InterfaceMetric + RouteMetric`); next hop and interface come from that default route.
+  No candidate, an ambiguous minimum, or a Wintun default path refuses the plan. Bypass routes are written before
+  capture routes. Metric bounds are positive; route selection uses longest prefix, then effective metric.
+- `PlatformTunPlan.BypassRoutes` IPv6 requirements are inert: this adapter installs no IPv6 capture route, so IPv6
+  remains on the original OS path and no IPv6 command is sent. An IPv6 interface address or IPv6 capture route is
+  refused with operation `unsupported.ipv6`.
+- DNS/NRPT, proxies, firewall/WFP, DHCP, adapter lifecycle, policy routing or multiple routing tables, network
+  compartments, neighbor/path discovery and IPv6 configuration are out of scope. Plans relying on them are not
+  supported by this adapter. Rule-based multi-path policy, non-default physical selection, and overlapping capture
+  and IPv4 bypass prefixes are refused rather than approximated.
+
+Safety and rollback behavior:
+
+- Preparation refuses an existing IPv4 address on the adapter, a capture prefix already present on the Wintun
+  adapter, a route on the Wintun adapter overlapping a bypass prefix, the same bypass prefix already on the selected
+  physical interface, and any competing route for a planned prefix whose effective metric is less than or equal to
+  the planned route. Missing interface records or inconsistent snapshots fail closed.
+- Resource keys encode the observed baseline and desired values (MTU and interface metric) or the exact route/address.
+  A write may move only between the two allowed sides of that prepared resource. It reads live state first and
+  refuses a concurrent foreign MTU/metric value, changed route/address value or extra same-prefix route with a typed
+  `WindowsPlatformBackendException.Operation` such as `write.mtu-collision`, `write.metric-collision`,
+  `write.address-collision` or `write.route-collision`. It never replaces a foreign route or address.
+- Route writes are idempotent and recheck effective-metric priority before adding or accepting an existing expected
+  route. An expected route is removed only while its full observed value still matches the journal. An already
+  removed resource is a no-op. The caller still owns the durable journal and serialization; after restart a backend
+  rereads the named state and compares it with the journal, then continues or refuses. The adapter alias is the
+  resource identity: a journal must not span deleting and recreating that adapter.
+- The backend returns the plan's ordered `PlatformChangeSet`; it does not install routes or commit a transaction
+  itself. It does not provide DNS, firewall, health checks or packet handling. Successful fake-runner tests are
+  evidence for these finite-state rules only, not evidence of production Layer-3 readiness.
 
 ## Linux route adapter and transactions
 
@@ -154,6 +209,11 @@ The ordinary test project uses in-memory doubles for scripted native calls and `
 process, opens no TUN device, and changes no operating-system network state. It covers native call ordering, errno and
 partial-write handling, cancellation/disposal, packet boundaries, scripted platform changes, rollback/recovery, and
 command construction.
+`WindowsTunPlatformBackendTests` uses `FakeWindowsPowerShellRunner`, which decodes the generated script payload and
+maintains in-memory adapters, interfaces, addresses and routes; it never starts PowerShell. The tests cover read-only
+preparation and ordering, apply/rollback and idempotence, refused collisions and ambiguous paths, foreign changes,
+partial apply compensation and journal recovery, and the fixed command surface. These are Windows-only unit paths;
+no live Windows route, address, MTU or DNS integration test is included.
 
 On Windows, when the official DLL is available in the repository tree (or via `TS_TUN_WINTUN_DLL`), the ordinary
 suite also loads it and attempts `WintunOpenAdapter` on a unique absent adapter name. This probe asserts the
@@ -199,8 +259,9 @@ configure addresses, routes or DNS. Do not enable it on a production machine.
 
 On the non-elevated Windows host used for validation, the default Release suite passed; it covers the strict packet
 boundaries, scripted Wintun failures/cancellation/disposal, the non-creating real-DLL probe, and the Linux route
-backend in memory. Both opt-in live tests were skipped: the Windows adapter-creation test because the process was
+backend in memory. It also covers the bounded Windows IPv4 route backend only in fake-runner memory. Both opt-in
+live tests were skipped: the Windows adapter-creation test because the process was
 not elevated, and the Linux kernel round-trip test because it was not running on Linux. Neither live path was
-executed. Real Windows adapter creation and traffic, interface configuration, route/DNS integration, abrupt-exit
+executed. Real Windows adapter creation and traffic, live interface configuration, route/DNS/firewall integration, abrupt-exit
 cleanup, service lifecycle, performance, the Linux backend on a live kernel, and macOS support remain unverified. No
 layer in this project alone establishes the full tunnel/product acceptance gates.
