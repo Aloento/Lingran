@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using TsubasaSharp.SplitTun.Addressing;
 using TsubasaSharp.SplitTun.Platform;
@@ -192,7 +193,7 @@ public sealed class WindowsTunPlatformBackendTests
     public async Task Prepare_RefusesAddressRouteAndBypassCollisionsAndMissingPhysicalPath()
     {
         FakeWindowsPowerShellRunner addressRunner = new();
-        addressRunner.Addresses.Add(new FakeWindowsAddress { InterfaceIndex = addressRunner.TunIndex, Address = IPAddress.Parse("10.88.0.1"), PrefixLength = 24 });
+        addressRunner.Addresses.Add(new FakeWindowsAddress { InterfaceIndex = addressRunner.TunIndex, Address = IPAddress.Parse("198.51.100.44"), PrefixLength = 24 });
         WindowsPlatformBackendException addressException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(async () => await Backend(addressRunner).PrepareAsync(SplitV4Plan()));
         Assert.Equal("address.collision", addressException.Operation);
         Assert.All(addressRunner.Operations, operation => Assert.Equal("snapshot", operation));
@@ -203,12 +204,12 @@ public sealed class WindowsTunPlatformBackendTests
         Assert.Equal("route.collision", captureException.Operation);
 
         FakeWindowsPowerShellRunner overlappingBypassRunner = new();
-        overlappingBypassRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = "10.0.0.0/8", InterfaceIndex = overlappingBypassRunner.TunIndex, NextHop = "0.0.0.0", RouteMetric = 1, Protocol = "NetMgmt" });
+        overlappingBypassRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = SplitV4Plan().BypassRoutes.First(route => route.Prefix.IsIPv4).Prefix.ToString(), InterfaceIndex = overlappingBypassRunner.TunIndex, NextHop = "0.0.0.0", RouteMetric = 1, Protocol = "NetMgmt" });
         WindowsPlatformBackendException overlapException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(async () => await Backend(overlappingBypassRunner).PrepareAsync(SplitV4Plan()));
         Assert.Equal("route.collision", overlapException.Operation);
 
         FakeWindowsPowerShellRunner existingBypassRunner = new();
-        existingBypassRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = "10.0.0.0/8", InterfaceIndex = 7, NextHop = "192.0.2.1", RouteMetric = 90, Protocol = "NetMgmt" });
+        existingBypassRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = SplitV4Plan().BypassRoutes.First(route => route.Prefix.IsIPv4).Prefix.ToString(), InterfaceIndex = 7, NextHop = "192.0.2.1", RouteMetric = 90, Protocol = "NetMgmt" });
         WindowsPlatformBackendException bypassException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(async () => await Backend(existingBypassRunner).PrepareAsync(SplitV4Plan()));
         Assert.Equal("route.collision", bypassException.Operation);
 
@@ -258,10 +259,10 @@ public sealed class WindowsTunPlatformBackendTests
         FakeWindowsPowerShellRunner addressRunner = new();
         WindowsTunPlatformBackend addressBackend = Backend(addressRunner);
         PlatformResourceChange address = (await addressBackend.PrepareAsync(SplitV4Plan())).Changes.Single(change => change.Key.Area == "windows.address.v4");
-        addressRunner.Addresses.Add(new FakeWindowsAddress { InterfaceIndex = addressRunner.TunIndex, Address = IPAddress.Parse("10.88.0.1"), PrefixLength = 24 });
+        addressRunner.Addresses.Add(new FakeWindowsAddress { InterfaceIndex = addressRunner.TunIndex, Address = IPAddress.Parse("198.51.100.44"), PrefixLength = 24 });
         WindowsPlatformBackendException addressException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(async () => await addressBackend.WriteAsync(address.Key, address.Value));
         Assert.Equal("write.address-collision", addressException.Operation);
-        Assert.Equal(["10.88.0.1/24"], addressRunner.AddressStrings(addressRunner.TunIndex));
+        Assert.Equal(["198.51.100.44/24"], addressRunner.AddressStrings(addressRunner.TunIndex));
 
         FakeWindowsPowerShellRunner routeRunner = new();
         WindowsTunPlatformBackend routeBackend = Backend(routeRunner);
@@ -410,6 +411,182 @@ public sealed class WindowsTunPlatformBackendTests
     }
 
     [Fact]
+    public async Task Prepare_ManagerRefusesBaselineChangeBeforeJournaling()
+    {
+        foreach (int replacement in new[] { 1450, 1380 })
+        {
+            FakeWindowsPowerShellRunner runner = new();
+            int snapshots = 0;
+            runner.Interceptor = (_, request) =>
+            {
+                if (request.Operation == "snapshot" && ++snapshots == 2)
+                {
+                    runner.TunInterface.NlMtuBytes = replacement;
+                }
+                return null;
+            };
+            InMemoryPlatformJournalStore store = new();
+            PlatformTunTransactionManager manager = new(Backend(runner), store);
+
+            WindowsPlatformBackendException exception = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+                async () => await manager.PrepareAsync(SplitV4Plan()));
+
+            Assert.Equal("read.mtu-collision", exception.Operation);
+            Assert.Equal(replacement, runner.Mtu("ts-tun0"));
+            Assert.Empty(await store.LoadIncompleteAsync());
+            Assert.All(runner.Operations, operation => Assert.Equal("snapshot", operation));
+        }
+    }
+
+    [Theory]
+    [InlineData("Get-NetAdapter")]
+    [InlineData("Get-NetIPInterface")]
+    [InlineData("Get-NetIPAddress")]
+    [InlineData("Get-NetRoute")]
+    public async Task Prepare_SurfacesSnapshotQueryFailures(string cmdlet)
+    {
+        FakeWindowsPowerShellRunner runner = new();
+        runner.Interceptor = (_, request) => request.Operation == "snapshot"
+            ? new CommandResult(1, "", cmdlet + " failed")
+            : null;
+
+        WindowsPlatformBackendException exception = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(runner).PrepareAsync(SplitV4Plan()));
+
+        Assert.Equal("snapshot.read", exception.Operation);
+        Assert.Equal(1, exception.ExitCode);
+        Assert.Contains(cmdlet + " failed", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(["snapshot"], runner.Operations);
+    }
+
+    [Fact]
+    public async Task Read_DeserializesRealPowerShellShape_NumericProtocolsAndNlMtu()
+    {
+        FakeWindowsPowerShellRunner runner = new();
+        const string snapshot = """
+            {
+              "adapters": [
+                {"Name":"Ethernet","InterfaceIndex":7,"InterfaceDescription":"Intel(R) Ethernet Test Adapter","Status":"Up"},
+                {"Name":"ts-tun0","InterfaceIndex":42,"InterfaceDescription":"Wintun Userspace Tunnel","Status":"Up"}
+              ],
+              "ipInterfaces": [
+                {"InterfaceIndex":7,"InterfaceAlias":"Ethernet","NlMtu":4294967295,"InterfaceMetric":25,"ConnectionState":"Connected"},
+                {"InterfaceIndex":42,"InterfaceAlias":"ts-tun0","NlMtu":1400,"InterfaceMetric":75,"ConnectionState":"Connected"}
+              ],
+              "addresses": [
+                {"InterfaceIndex":7,"IPAddress":"192.0.2.2","PrefixLength":24}
+              ],
+              "routes": [
+                {"DestinationPrefix":"0.0.0.0/0","InterfaceIndex":7,"NextHop":"192.0.2.1","RouteMetric":0,"Protocol":19},
+                {"DestinationPrefix":"192.0.2.0/24","InterfaceIndex":7,"NextHop":"0.0.0.0","RouteMetric":256,"Protocol":2},
+                {"DestinationPrefix":"198.51.100.0/24","InterfaceIndex":7,"NextHop":"192.0.2.1","RouteMetric":3,"Protocol":3}
+              ]
+            }
+            """;
+        runner.Interceptor = (_, request) => request.Operation == "snapshot" ? new CommandResult(0, snapshot, "") : null;
+
+        string? value = await Backend(runner).ReadAsync(new PlatformResourceKey("windows.interface.mtu", "ts-tun0|1400|1380"));
+
+        Assert.Equal("1400", value);
+        Assert.Equal(["snapshot"], runner.Operations);
+
+        FakeWindowsPowerShellRunner largeMtuRunner = new();
+        largeMtuRunner.PhysicalInterface.NlMtuBytes = 65536;
+        PlatformChangeSet set = await Backend(largeMtuRunner).PrepareAsync(SplitV4Plan());
+        Assert.NotEmpty(set.Changes);
+
+        FakeWindowsPowerShellRunner invalidTunMtuRunner = new();
+        invalidTunMtuRunner.TunInterface.NlMtuBytes = 65536;
+        WindowsPlatformBackendException invalidMtu = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(invalidTunMtuRunner).PrepareAsync(SplitV4Plan()));
+        Assert.Equal("interface.mtu-invalid", invalidMtu.Operation);
+    }
+
+    [Fact]
+    public async Task PrepareAndWrite_RefuseMoreSpecificRoutesOnForeignInterfaces()
+    {
+        IpPrefix captureMoreSpecific = IpPrefix.Create(CapturePrefix.Network, CapturePrefix.PrefixLength + 1);
+        FakeWindowsPowerShellRunner captureRunner = new();
+        captureRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = captureMoreSpecific.ToString(), InterfaceIndex = 7, NextHop = "192.0.2.1", RouteMetric = 0, Protocol = "NetMgmt" });
+        WindowsPlatformBackendException captureException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(captureRunner).PrepareAsync(SplitV4Plan()));
+        Assert.Equal("route.specificity-conflict", captureException.Operation);
+        Assert.All(captureRunner.Operations, operation => Assert.Equal("snapshot", operation));
+
+        IpPrefix bypass = SplitV4Plan().BypassRoutes.First(route => route.Prefix.IsIPv4).Prefix;
+        Assert.True(bypass.PrefixLength < 32);
+        IpPrefix bypassMoreSpecific = IpPrefix.Create(bypass.Network, bypass.PrefixLength + 1);
+        FakeWindowsPowerShellRunner bypassRunner = new();
+        bypassRunner.Adapters.Add(new FakeWindowsAdapter { Name = "other-wintun", InterfaceIndex = 43, Description = "Wintun Userspace Tunnel", Status = "Up" });
+        bypassRunner.IpInterfaces.Add(new FakeWindowsIpInterface { InterfaceIndex = 43, Alias = "other-wintun", NlMtuBytes = 1500, InterfaceMetric = 1 });
+        bypassRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = bypassMoreSpecific.ToString(), InterfaceIndex = 43, NextHop = "0.0.0.0", RouteMetric = 0, Protocol = "NetMgmt" });
+        WindowsPlatformBackendException bypassException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(bypassRunner).PrepareAsync(SplitV4Plan()));
+        Assert.Equal("route.specificity-conflict", bypassException.Operation);
+
+        FakeWindowsPowerShellRunner writeRunner = new();
+        WindowsTunPlatformBackend writeBackend = Backend(writeRunner);
+        PlatformResourceChange capture = (await writeBackend.PrepareAsync(SplitV4Plan()))
+            .Changes.Single(change => change.Key.Area == "windows.route.v4" && change.Key.Name.StartsWith("capture|", StringComparison.Ordinal));
+        writeRunner.Routes.Add(new FakeWindowsRoute { DestinationPrefix = captureMoreSpecific.ToString(), InterfaceIndex = 7, NextHop = "192.0.2.1", RouteMetric = 0, Protocol = "NetMgmt" });
+        WindowsPlatformBackendException writeException = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await writeBackend.WriteAsync(capture.Key, capture.Value));
+        Assert.Equal("route.specificity-conflict", writeException.Operation);
+        Assert.DoesNotContain(writeRunner.Routes, route => route.InterfaceIndex == writeRunner.TunIndex && route.DestinationPrefix == CapturePrefix.ToString());
+    }
+
+    [Fact]
+    public async Task PrepareAndWrite_RequireActiveTunAndPhysicalPath_ButAllowCleanup()
+    {
+        FakeWindowsPowerShellRunner disconnectedTunRunner = new();
+        disconnectedTunRunner.TunInterface.ConnectionState = "Disconnected";
+        WindowsPlatformBackendException tunState = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(disconnectedTunRunner).PrepareAsync(SplitV4Plan()));
+        Assert.Equal("interface.not-connected", tunState.Operation);
+        Assert.All(disconnectedTunRunner.Operations, operation => Assert.Equal("snapshot", operation));
+
+        FakeWindowsPowerShellRunner disconnectedPhysicalRunner = new();
+        disconnectedPhysicalRunner.PhysicalInterface.ConnectionState = "Disconnected";
+        WindowsPlatformBackendException physicalState = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(disconnectedPhysicalRunner).PrepareAsync(SplitV4Plan()));
+        Assert.Equal("route.physical-not-active", physicalState.Operation);
+
+        FakeWindowsPowerShellRunner downPhysicalAdapterRunner = new();
+        downPhysicalAdapterRunner.Adapters.Single(adapter => adapter.Name == "Ethernet").Status = "Disconnected";
+        WindowsPlatformBackendException physicalStatus = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await Backend(downPhysicalAdapterRunner).PrepareAsync(SplitV4Plan()));
+        Assert.Equal("route.physical-not-active", physicalStatus.Operation);
+
+        FakeWindowsPowerShellRunner writeRunner = new();
+        WindowsTunPlatformBackend writeBackend = Backend(writeRunner);
+        PlatformChangeSet changes = await writeBackend.PrepareAsync(SplitV4Plan());
+        PlatformResourceChange mtu = changes.Changes.Single(change => change.Key.Area == "windows.interface.mtu");
+        PlatformResourceChange bypass = changes.Changes.First(change => change.Key.Area == "windows.route.v4" && change.Key.Name.StartsWith("bypass|", StringComparison.Ordinal));
+        writeRunner.TunInterface.ConnectionState = "Disconnected";
+        WindowsPlatformBackendException mtuInactive = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await writeBackend.WriteAsync(mtu.Key, mtu.Value));
+        Assert.Equal("write.mtu.interface-not-active", mtuInactive.Operation);
+        Assert.Equal(1400, writeRunner.Mtu("ts-tun0"));
+        writeRunner.TunInterface.ConnectionState = "Connected";
+        writeRunner.PhysicalInterface.ConnectionState = "Disconnected";
+        WindowsPlatformBackendException bypassInactive = await Assert.ThrowsAsync<WindowsPlatformBackendException>(
+            async () => await writeBackend.WriteAsync(bypass.Key, bypass.Value));
+        Assert.Equal("write.route.interface-not-active", bypassInactive.Operation);
+        Assert.Equal(2, writeRunner.Routes.Count);
+
+        FakeWindowsPowerShellRunner rollbackRunner = new();
+        string[] baselineRoutes = RouteLines(rollbackRunner);
+        PlatformTunTransactionManager manager = new(Backend(rollbackRunner), new InMemoryPlatformJournalStore());
+        PlatformTunTransaction prepared = await manager.PrepareAsync(SplitV4Plan());
+        PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        rollbackRunner.TunInterface.ConnectionState = "Disconnected";
+        rollbackRunner.Adapters.Single(adapter => adapter.Name == "Ethernet").Status = "Disconnected";
+        PlatformTransactionJournal rolledBack = await manager.RollbackAsync(applied);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, rolledBack.Status);
+        AssertBaseline(rollbackRunner, baselineRoutes);
+    }
+
+    [Fact]
     public async Task CommandSurface_UsesInjectedAbsolutePowerShellAndEncodedRequestsOnly()
     {
         FakeWindowsPowerShellRunner runner = new();
@@ -420,6 +597,10 @@ public sealed class WindowsTunPlatformBackendTests
         Assert.Equal(7, request.Arguments.Length);
         Assert.DoesNotContain("-Command", request.Arguments);
         Assert.DoesNotContain("-File", request.Arguments);
+        string script = Encoding.Unicode.GetString(Convert.FromBase64String(request.Arguments[6]));
+        Assert.DoesNotContain("-ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
+        Assert.Contains("Select-Object InterfaceIndex, InterfaceAlias, NlMtu, InterfaceMetric", script, StringComparison.Ordinal);
+        Assert.Contains("Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop", script, StringComparison.Ordinal);
         Assert.True(Path.IsPathFullyQualified(request.ExecutablePath));
         Assert.Throws<ArgumentException>(() => new CommandRequest("powershell.exe", ["-NoLogo"]));
         CommandRequest windowsPath = new(@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", ["-NoLogo"]);

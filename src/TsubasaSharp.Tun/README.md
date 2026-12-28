@@ -114,20 +114,23 @@ Wintun receive ring slot is released only after that copy is made. A send reserv
 copies the fully validated packet, and always releases the slot with `WintunSendPacket`; cancellation cannot intervene
 between that allocation and send.
 
-## Windows IPv4 route adapter (bounded, fake-runner tested only)
+## Windows IPv4 route adapter (bounded; mutations fake-runner tested only)
 
 `TsubasaSharp.Tun.Windows.WindowsTunPlatformBackend` implements `ITunPlatformBackend` for one deliberately narrow
-subset of `PlatformTunPlan`, against an already existing and Up Wintun adapter. It is not a Windows networking stack:
-no live NetTCPIP command has been validated by this change. The default constructor requires Windows and invokes
-the absolute path `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`. The injected executable path must be
+subset of `PlatformTunPlan`, against an already existing, Up and Connected Wintun adapter. It is not a Windows
+networking stack: a read-only PowerShell 5.1 snapshot probe has exercised the production parser, but no live
+NetTCPIP mutation has been executed by this repository's tests. The real snapshot needs `NlMtu` (not the unrelated
+null `NlMtuBytes` field) and returns `Protocol` enum values as numbers; the DTO accepts those numeric protocols.
+The default constructor requires Windows and invokes the absolute path
+`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`. The injected executable path must be
 a drive-rooted absolute path; it is passed directly as an argument (never through `cmd.exe`). One fixed script is
 sent with `-EncodedCommand`, and its request data is parsed as data. Constructors off Windows throw
 `PlatformNotSupportedException`; options and paths are validated before use.
 
 Supported plan subset and ownership:
 
-- The named adapter must exist, be Up, have a description beginning `Wintun Userspace Tunnel`, and have an active
-  IPv4 `NetIPInterface`. Preparation only reads; it never creates, enables or repairs an adapter.
+- The named adapter must exist, be Up and Connected, have a description beginning `Wintun Userspace Tunnel`, and
+  have an active IPv4 `NetIPInterface`. Preparation only reads; it never creates, enables or repairs an adapter.
 - `Interface.Mtu` is applied to that adapter through `Set-NetIPInterface -NlMtuBytes`. An IPv4 capture plan also
   lowers the adapter interface metric to the lesser of its observed value and `WindowsPlatformOptions.TunInterfaceMetric`.
   A capture-free plan leaves the interface metric unchanged; its requested MTU is still applied.
@@ -137,8 +140,9 @@ Supported plan subset and ownership:
 - Each IPv4 capture prefix is added on the Wintun adapter with next hop `0.0.0.0` and
   `CaptureRouteMetric`. IPv4 bypass prefixes are added through the single non-Wintun IPv4 default path with the
   lowest effective metric (`InterfaceMetric + RouteMetric`); next hop and interface come from that default route.
-  No candidate, an ambiguous minimum, or a Wintun default path refuses the plan. Bypass routes are written before
-  capture routes. Metric bounds are positive; route selection uses longest prefix, then effective metric.
+  The selected original path must also be Up and Connected. No candidate, an ambiguous minimum, an inactive path or
+  a Wintun default path refuses the plan. Bypass routes are written before capture routes. Metric bounds are
+  positive; route selection uses longest prefix, then effective metric.
 - `PlatformTunPlan.BypassRoutes` IPv6 requirements are inert: this adapter installs no IPv6 capture route, so IPv6
   remains on the original OS path and no IPv6 command is sent. An IPv6 interface address or IPv6 capture route is
   refused with operation `unsupported.ipv6`.
@@ -149,15 +153,29 @@ Supported plan subset and ownership:
 
 Safety and rollback behavior:
 
-- Preparation refuses to add a requested IPv4 address when the Wintun adapter already has any IPv4 address, a capture prefix already present on the Wintun
-  adapter, a route on the Wintun adapter overlapping a bypass prefix, the same bypass prefix already on the selected
-  physical interface, and any competing route for a planned prefix whose effective metric is less than or equal to
-  the planned route. Missing interface records or inconsistent snapshots fail closed.
+- Preparation refuses to add a requested IPv4 address when the Wintun adapter already has any IPv4 address, a
+  capture prefix already present on the Wintun adapter, a route on the Wintun adapter overlapping a bypass prefix,
+  the same bypass prefix already on the selected physical interface, any competing route for a planned prefix whose
+  effective metric is less than or equal to the planned route, and any more-specific route on another interface
+  inside a planned prefix (longest-prefix selection wins regardless of metric). Missing interface records or
+  inconsistent snapshots fail closed.
+- Every snapshot cmdlet runs with terminating error handling. A failed query surfaces as `snapshot.read` instead of
+  looking like an empty adapter, address or route table. MTU validity (1..65535) is enforced for the chosen TUN
+  interface only, so a large unrelated interface MTU does not break snapshot parsing.
+- The target path must be Up and Connected before a desired write or idempotent desired-state acceptance. Writes
+  that restore an original scalar value or remove an owned route/address remain allowed while inactive so rollback
+  and recovery can still clean up owned state.
 - Resource keys encode the observed baseline and desired values (MTU and interface metric) or the exact route/address.
   A write may move only between the two allowed sides of that prepared resource. It reads live state first and
   refuses a concurrent foreign MTU/metric value, changed route/address value or extra same-prefix route with a typed
   `WindowsPlatformBackendException.Operation` such as `write.mtu-collision`, `write.metric-collision`,
   `write.address-collision` or `write.route-collision`. It never replaces a foreign route or address.
+- For this backend `ReadAsync` is a baseline assertion for the coordinator's just-prepared key, not a general
+  current-value query. It returns a scalar only while the live value still equals the baseline in the key and
+  returns null only while the prepared route/address baseline is still absent; the target must remain active. A
+  changed value, including another writer setting the already-desired value, throws `read.mtu-collision`,
+  `read.metric-collision`, `read.address-collision` or `read.route-collision`. The transaction manager therefore
+  aborts `PrepareAsync` before persisting the journal instead of journaling a different original.
 - Route writes are idempotent and recheck effective-metric priority before adding or accepting an existing expected
   route. An expected route is removed only while its full observed value still matches the journal. An already
   removed resource is a no-op. The caller still owns the durable journal and serialization; after restart a backend
@@ -212,8 +230,10 @@ command construction.
 `WindowsTunPlatformBackendTests` uses `FakeWindowsPowerShellRunner`, which decodes the generated script payload and
 maintains in-memory adapters, interfaces, addresses and routes; it never starts PowerShell. The tests cover read-only
 preparation and ordering, apply/rollback and idempotence, refused collisions and ambiguous paths, foreign changes,
-partial apply compensation and journal recovery, and the fixed command surface. These are Windows-only unit paths;
-no live Windows route, address, MTU or DNS integration test is included.
+partial apply compensation and journal recovery, deterministic real-shape numeric-protocol/NlMtu fixtures,
+longest-prefix conflict checks, inactive-path and pre-journal race refusals, failed snapshot queries, and the fixed
+command surface. These are Windows-only unit paths; no live Windows route, address, MTU or DNS integration test is
+included.
 
 On Windows, when the official DLL is available in the repository tree (or via `TS_TUN_WINTUN_DLL`), the ordinary
 suite also loads it and attempts `WintunOpenAdapter` on a unique absent adapter name. This probe asserts the
@@ -262,6 +282,9 @@ boundaries, scripted Wintun failures/cancellation/disposal, the non-creating rea
 backend in memory. It also covers the bounded Windows IPv4 route backend only in fake-runner memory. Both opt-in
 live tests were skipped: the Windows adapter-creation test because the process was
 not elevated, and the Linux kernel round-trip test because it was not running on Linux. Neither live path was
-executed. Real Windows adapter creation and traffic, live interface configuration, route/DNS/firewall integration, abrupt-exit
+executed. A separate read-only probe ran the production backend's snapshot command through Windows PowerShell 5.1
+against the host and then refused a deliberately nonexistent Wintun alias with `interface.missing` (not
+`snapshot.parse`); it proved real snapshot deserialization but no live MTU/address/route write. Real Windows
+adapter creation and traffic, live interface configuration, route/DNS/firewall integration, abrupt-exit
 cleanup, service lifecycle, performance, the Linux backend on a live kernel, and macOS support remain unverified. No
 layer in this project alone establishes the full tunnel/product acceptance gates.

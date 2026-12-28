@@ -40,15 +40,17 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
         $WarningPreference = 'SilentlyContinue'
+        $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         $requestText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('__REQUEST_BASE64__'))
         $request = ConvertFrom-Json -InputObject $requestText
 
         switch ([string]$request.op) {
             'snapshot' {
-                $adapters = @(Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name, InterfaceIndex, InterfaceDescription, Status)
-                $ipInterfaces = @(Get-NetIPInterface -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Select-Object InterfaceIndex, InterfaceAlias, NlMtuBytes, InterfaceMetric, ConnectionState, Dhcp)
-                $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Select-Object InterfaceIndex, IPAddress, PrefixLength, AddressState, PrefixOrigin)
-                $routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Select-Object DestinationPrefix, InterfaceIndex, NextHop, RouteMetric, Protocol)
+                $adapters = @(Get-NetAdapter -ErrorAction Stop | Select-Object Name, InterfaceIndex, InterfaceDescription, Status)
+                $ipInterfaces = @(Get-NetIPInterface -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, InterfaceAlias, NlMtu, InterfaceMetric, @{Name='ConnectionState';Expression={[string]$_.ConnectionState}})
+                $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Select-Object InterfaceIndex, IPAddress, PrefixLength)
+                $routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop | Select-Object DestinationPrefix, InterfaceIndex, NextHop, RouteMetric, Protocol)
                 $result = [ordered]@{
                     adapters = @($adapters)
                     ipInterfaces = @($ipInterfaces)
@@ -148,21 +150,27 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
             throw new WindowsPlatformBackendException("interface.not-up", $"The Wintun adapter '{adapter.Name}' is in status '{adapter.Status}', not Up. Bring the Wintun session up before preparing a transaction.");
         }
         SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "interface.ipv4-missing");
-        if (ip.NlMtuBytes is < 1 or > 65535)
+        if (!string.Equals(ip.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase))
         {
-            throw new WindowsPlatformBackendException("interface.mtu-invalid", $"The Wintun adapter '{adapter.Name}' reports an invalid IPv4 MTU {ip.NlMtuBytes}.");
+            throw new WindowsPlatformBackendException("interface.not-connected", $"The Wintun adapter '{adapter.Name}' reports IPv4 connection state '{ip.ConnectionState}', not Connected. Refusing to prepare a transaction on an inactive path.");
+        }
+        long observedMtuValue = ip.NlMtu ?? 0;
+        if (observedMtuValue is < 1 or > 65535)
+        {
+            throw new WindowsPlatformBackendException("interface.mtu-invalid", $"The Wintun adapter '{adapter.Name}' reports an invalid IPv4 MTU {ip.NlMtu?.ToString(CultureInfo.InvariantCulture) ?? "null"}.");
         }
         if (ip.InterfaceMetric is < 1 or > 65535)
         {
             throw new WindowsPlatformBackendException("interface.metric-invalid", $"The Wintun adapter '{adapter.Name}' reports an invalid IPv4 interface metric {ip.InterfaceMetric}.");
         }
+        int observedMtu = (int)observedMtuValue;
         string alias = adapter.Name;
         ImmutableArray<PlatformResourceChange>.Builder changes = ImmutableArray.CreateBuilder<PlatformResourceChange>();
 
         // Scalar resources carry their observed baseline and requested value in the key. A write may move only between
         // those two values, so a concurrent foreign MTU or metric change is refused instead of overwritten.
         changes.Add(Change(
-            new PlatformResourceKey(InterfaceMtuArea, MtuKeyName(alias, ip.NlMtuBytes, requested.Mtu)),
+            new PlatformResourceKey(InterfaceMtuArea, MtuKeyName(alias, observedMtu, requested.Mtu)),
             requested.Mtu.ToString(CultureInfo.InvariantCulture)));
 
         if (requested.IPv4Address is not null)
@@ -228,16 +236,7 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
             int captureEffectiveMetric = checked(plannedTunMetric + _options.CaptureRouteMetric);
             foreach (PlatformRouteRequirement capture in captures)
             {
-                foreach (SnapshotRoute existing in snapshot.Routes.Where(route => route.Prefix == capture.Prefix && route.InterfaceIndex != adapter.InterfaceIndex))
-                {
-                    int existingEffective = EffectiveMetric(snapshot, existing);
-                    if (existingEffective <= captureEffectiveMetric)
-                    {
-                        throw new WindowsPlatformBackendException(
-                            "route.metric-conflict",
-                            $"Existing IPv4 route {existing.Prefix} on interface index {existing.InterfaceIndex} has effective metric {existingEffective}; the planned Wintun capture route would have effective metric {captureEffectiveMetric}. Refusing a route that would not win prefix selection.");
-                    }
-                }
+                EnsureNoSuperiorRoute(snapshot, capture.Prefix, adapter.InterfaceIndex, captureEffectiveMetric, CaptureRole);
             }
 
             PhysicalPath? physical = null;
@@ -257,16 +256,7 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
                 }
                 foreach (PlatformRouteRequirement bypass in bypasses)
                 {
-                    foreach (SnapshotRoute existing in snapshot.Routes.Where(route => route.Prefix == bypass.Prefix && route.InterfaceIndex != physical.Value.Route.InterfaceIndex))
-                    {
-                        int existingEffective = EffectiveMetric(snapshot, existing);
-                        if (existingEffective <= bypassEffectiveMetric)
-                        {
-                            throw new WindowsPlatformBackendException(
-                                "route.metric-conflict",
-                                $"Existing IPv4 route {existing.Prefix} on interface index {existing.InterfaceIndex} has effective metric {existingEffective}; the planned bypass route would have effective metric {bypassEffectiveMetric}. Refusing an ambiguous bypass path.");
-                        }
-                    }
+                    EnsureNoSuperiorRoute(snapshot, bypass.Prefix, physical.Value.Route.InterfaceIndex, bypassEffectiveMetric, BypassRole);
                 }
             }
 
@@ -310,43 +300,70 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
     public async ValueTask<string?> ReadAsync(PlatformResourceKey key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // The transaction coordinator calls ReadAsync only after PrepareAsync and before the first write, to capture
+        // journal originals. Windows keys embed that observed baseline (MTU/metric) or encode an absent route/address.
+        // Return a value only while the live baseline still matches exactly. Refuse a foreign intermediate value
+        // (including the desired value) so a racing change can never be journaled as an original and later overwritten.
         if (key.Area == InterfaceMtuArea)
         {
             MtuResource mtu = ParseMtuKey(key);
             Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            SnapshotAdapter? adapter = FindAdapter(snapshot, mtu.Alias);
-            if (adapter is null)
+            SnapshotAdapter adapter = RequireWintunAdapter(snapshot, mtu.Alias, "read.mtu.interface-missing", "read.mtu.interface-kind");
+            SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "read.mtu.ipv4-missing");
+            RequireActiveInterface(adapter, ip, "read.mtu.interface-not-active");
+            long current = ip.NlMtu ?? 0;
+            if (current != mtu.Original)
             {
-                return null;
+                throw new WindowsPlatformBackendException("read.mtu-collision", $"Cannot capture the baseline for '{mtu.Alias}': prepared MTU {mtu.Original} is no longer current (observed {current}). Refusing a changed or already-desired value; prepare a fresh transaction.");
             }
-            SnapshotIpInterface? ip = FindIpInterface(snapshot, adapter.InterfaceIndex);
-            return ip?.NlMtuBytes.ToString(CultureInfo.InvariantCulture);
+            return mtu.Original.ToString(CultureInfo.InvariantCulture);
         }
         if (key.Area == InterfaceMetricArea)
         {
             MetricResource metric = ParseMetricKey(key);
             Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            SnapshotAdapter? adapter = FindAdapter(snapshot, metric.Alias);
-            if (adapter is null)
+            SnapshotAdapter adapter = RequireWintunAdapter(snapshot, metric.Alias, "read.metric.interface-missing", "read.metric.interface-kind");
+            SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "read.metric.ipv4-missing");
+            RequireActiveInterface(adapter, ip, "read.metric.interface-not-active");
+            if (ip.InterfaceMetric != metric.Original)
             {
-                return null;
+                throw new WindowsPlatformBackendException("read.metric-collision", $"Cannot capture the baseline for '{metric.Alias}': prepared interface metric {metric.Original} is no longer current (observed {ip.InterfaceMetric}). Refusing a changed or already-desired value; prepare a fresh transaction.");
             }
-            SnapshotIpInterface? ip = FindIpInterface(snapshot, adapter.InterfaceIndex);
-            return ip?.InterfaceMetric.ToString(CultureInfo.InvariantCulture);
+            return metric.Original.ToString(CultureInfo.InvariantCulture);
         }
         if (key.Area == AddressArea)
         {
             AddressResource address = ParseAddressKey(key);
             Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            SnapshotAdapter? adapter = FindAdapter(snapshot, address.Alias);
-            return adapter is null ? null : ReadAddressValue(snapshot, adapter.InterfaceIndex);
+            SnapshotAdapter adapter = RequireWintunAdapter(snapshot, address.Alias, "read.address.interface-missing", "read.address.interface-kind");
+            SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "read.address.ipv4-missing");
+            RequireActiveInterface(adapter, ip, "read.address.interface-not-active");
+            string? current = ReadAddressValue(snapshot, adapter.InterfaceIndex);
+            if (current is not null)
+            {
+                throw new WindowsPlatformBackendException("read.address-collision", $"Cannot capture the baseline address for '{address.Alias}': prepared baseline is absent but current IPv4 address state is '{current}'. Refusing to adopt an existing or already-desired address; prepare a fresh transaction.");
+            }
+            return null;
         }
         if (key.Area == RouteArea)
         {
             RouteResource route = ParseRouteKey(key);
             Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-            SnapshotAdapter? adapter = FindAdapter(snapshot, route.TargetAlias);
-            return adapter is null ? null : ReadRouteValue(snapshot, route, adapter.InterfaceIndex);
+            SnapshotAdapter adapter = snapshot.Adapters.FirstOrDefault(candidate => string.Equals(candidate.Name, route.TargetAlias, StringComparison.OrdinalIgnoreCase))
+                ?? throw new WindowsPlatformBackendException("read.route.interface-missing", $"Cannot capture the baseline route '{route.Prefix}': target interface '{route.TargetAlias}' no longer exists.");
+            bool isWintun = IsWintun(adapter);
+            if (route.Role == CaptureRole ? !isWintun : isWintun)
+            {
+                throw new WindowsPlatformBackendException("read.route.interface-kind", $"Cannot capture the baseline route '{route.Prefix}': target interface '{adapter.Name}' has the wrong ownership kind.");
+            }
+            SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "read.route.ipv4-missing");
+            RequireActiveInterface(adapter, ip, "read.route.interface-not-active");
+            string? current = ReadRouteValue(snapshot, route, adapter.InterfaceIndex);
+            if (current is not null)
+            {
+                throw new WindowsPlatformBackendException("read.route-collision", $"Cannot capture the baseline {route.Role} route '{route.Prefix}' on '{adapter.Name}': prepared baseline is absent but current state is '{current}'. Refusing to adopt an existing or already-desired route; prepare a fresh transaction.");
+            }
+            return null;
         }
         throw new ArgumentException($"Unknown Windows TUN platform resource key '{key}'.", nameof(key));
     }
@@ -391,17 +408,22 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SnapshotAdapter adapter = RequireWintunAdapter(snapshot, resource.Alias, "write.mtu.interface-missing", "write.mtu.interface-kind");
         SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "write.mtu.ipv4-missing");
-        if (ip.NlMtuBytes == target)
+        if (target == resource.Desired)
+        {
+            RequireActiveInterface(adapter, ip, "write.mtu.interface-not-active");
+        }
+        long currentMtu = ip.NlMtu ?? -1;
+        if (currentMtu == target)
         {
             return;
         }
-        bool allowedTransition = (ip.NlMtuBytes == resource.Original && target == resource.Desired)
-            || (ip.NlMtuBytes == resource.Desired && target == resource.Original);
+        bool allowedTransition = (currentMtu == resource.Original && target == resource.Desired)
+            || (currentMtu == resource.Desired && target == resource.Original);
         if (!allowedTransition)
         {
             throw new WindowsPlatformBackendException(
                 "write.mtu-collision",
-                $"Cannot write MTU {target} for '{resource.Alias}': current MTU {ip.NlMtuBytes} is neither the expected side of the prepared baseline {resource.Original} -> {resource.Desired} nor the target. Refusing to overwrite a concurrent change.");
+                $"Cannot write MTU {target} for '{resource.Alias}': current MTU {currentMtu} is neither the expected side of the prepared baseline {resource.Original} -> {resource.Desired} nor the target. Refusing to overwrite a concurrent change.");
         }
         await RunMutationAsync("setMtu", new Dictionary<string, object?> { ["ifIndex"] = adapter.InterfaceIndex, ["mtu"] = target }, "mtu.set", cancellationToken).ConfigureAwait(false);
     }
@@ -420,6 +442,10 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SnapshotAdapter adapter = RequireWintunAdapter(snapshot, resource.Alias, "write.metric.interface-missing", "write.metric.interface-kind");
         SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "write.metric.ipv4-missing");
+        if (target == resource.Desired)
+        {
+            RequireActiveInterface(adapter, ip, "write.metric.interface-not-active");
+        }
         if (ip.InterfaceMetric == target)
         {
             return;
@@ -445,6 +471,11 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         }
         Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         SnapshotAdapter adapter = RequireWintunAdapter(snapshot, resource.Alias, "write.address.interface-missing", "write.address.interface-kind");
+        if (value is not null)
+        {
+            SnapshotIpInterface ip = RequireIpInterface(snapshot, adapter.InterfaceIndex, "write.address.ipv4-missing");
+            RequireActiveInterface(adapter, ip, "write.address.interface-not-active");
+        }
         string? current = ReadAddressValue(snapshot, adapter.InterfaceIndex);
         if (value is null)
         {
@@ -538,6 +569,8 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
                 cancellationToken).ConfigureAwait(false);
             return;
         }
+        SnapshotIpInterface targetIp = RequireIpInterface(snapshot, adapter.InterfaceIndex, "write.route.ipv4-missing");
+        RequireActiveInterface(adapter, targetIp, "write.route.interface-not-active");
         if (string.Equals(current, expected, StringComparison.Ordinal))
         {
             EnsureRoutePriority(snapshot, resource, adapter.InterfaceIndex);
@@ -567,20 +600,7 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
     {
         SnapshotIpInterface targetIp = RequireIpInterface(snapshot, targetInterfaceIndex, "write.route.ipv4-missing");
         int desiredEffectiveMetric = checked(targetIp.InterfaceMetric + resource.RouteMetric);
-        foreach (SnapshotRoute existing in snapshot.Routes)
-        {
-            if (existing.Prefix != resource.Prefix || existing.InterfaceIndex == targetInterfaceIndex)
-            {
-                continue;
-            }
-            int existingEffectiveMetric = EffectiveMetric(snapshot, existing);
-            if (existingEffectiveMetric <= desiredEffectiveMetric)
-            {
-                throw new WindowsPlatformBackendException(
-                    "route.metric-conflict",
-                    $"Cannot install {resource.Role} route '{resource.Prefix}' with effective metric {desiredEffectiveMetric}: interface index {existing.InterfaceIndex} already has route {existing.Prefix} with effective metric {existingEffectiveMetric}. Refusing a route that would not win prefix selection.");
-            }
-        }
+        EnsureNoSuperiorRoute(snapshot, resource.Prefix, targetInterfaceIndex, desiredEffectiveMetric, resource.Role);
     }
 
     private PhysicalPath SelectPhysicalPath(Snapshot snapshot, int tunInterfaceIndex)
@@ -613,6 +633,12 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
                 "route.physical-is-wintun",
                 $"The best non-target IPv4 default route is on Wintun interface '{chosenAdapter.Name}'. Refusing to install bypass routes on another Wintun interface.");
         }
+        if (!IsActive(chosenAdapter, chosenIp))
+        {
+            throw new WindowsPlatformBackendException(
+                "route.physical-not-active",
+                $"The lowest-effective-metric non-Wintun IPv4 default path '{chosenAdapter.Name}' is not active (adapter status '{chosenAdapter.Status}', connection state '{chosenIp.ConnectionState}'). Refusing to prepare bypass routes through an inactive original path.");
+        }
         ValidateDiscoveredAlias(chosenAdapter.Name, chosenIp.InterfaceAlias);
         return new PhysicalPath(chosen, chosenIp, chosenAdapter);
     }
@@ -620,7 +646,7 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
     private async ValueTask<Snapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
     {
         CommandRequest request = BuildRequest("snapshot", new Dictionary<string, object?>());
-        CommandResult result = await _runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+        CommandResult result = await RunRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
             throw CommandFailure("snapshot.read", result);
@@ -644,10 +670,26 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
     private async ValueTask RunMutationAsync(string op, Dictionary<string, object?> parameters, string operation, CancellationToken cancellationToken)
     {
         CommandRequest request = BuildRequest(op, parameters);
-        CommandResult result = await _runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+        CommandResult result = await RunRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (result.ExitCode != 0)
         {
             throw CommandFailure(operation, result);
+        }
+    }
+
+    private async ValueTask<CommandResult> RunRequestAsync(CommandRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _runner.RunAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (CommandRunnerException exception)
+        {
+            throw new WindowsPlatformBackendException(exception.Operation, "Could not start Windows PowerShell for the TUN platform adapter: " + exception.Message, innerException: exception);
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            throw new WindowsPlatformBackendException("process.start", "Could not start Windows PowerShell for the TUN platform adapter: " + exception.Message, innerException: exception);
         }
     }
 
@@ -689,11 +731,11 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         List<SnapshotIpInterface> interfaces = new();
         foreach (IpInterfaceDto ip in document.IpInterfaces ?? [])
         {
-            if (ip is null || ip.InterfaceIndex <= 0 || ip.NlMtuBytes is < 0 or > 65535 || ip.InterfaceMetric is < 0 or > 65535)
+            if (ip is null || ip.InterfaceIndex <= 0 || ip.NlMtu is < 0 or > 4294967295L || ip.InterfaceMetric is < 0 or > 65535)
             {
                 throw ParseFailure("IP interface record is null or has invalid numeric fields");
             }
-            interfaces.Add(new SnapshotIpInterface(ip.InterfaceIndex, ip.InterfaceAlias ?? "", ip.NlMtuBytes, ip.InterfaceMetric));
+            interfaces.Add(new SnapshotIpInterface(ip.InterfaceIndex, ip.InterfaceAlias ?? "", ip.NlMtu, ip.InterfaceMetric, ip.ConnectionState ?? ""));
         }
         List<SnapshotAddress> addresses = new();
         foreach (AddressDto address in document.Addresses ?? [])
@@ -714,13 +756,48 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
             {
                 throw ParseFailure("route record is null or invalid");
             }
-            routes.Add(new SnapshotRoute(prefix, route.InterfaceIndex, nextHop, route.RouteMetric, route.Protocol ?? ""));
+            routes.Add(new SnapshotRoute(prefix, route.InterfaceIndex, nextHop, route.RouteMetric, RouteProtocolName(route.Protocol)));
         }
         return new Snapshot(adapters, interfaces, addresses, routes);
     }
 
     private static WindowsPlatformBackendException ParseFailure(string detail)
         => new("snapshot.parse", "The Windows NetTCPIP snapshot is malformed: " + detail + ".");
+
+    private static string RouteProtocolName(JsonElement protocol)
+    {
+        if (protocol.ValueKind == JsonValueKind.String)
+        {
+            return protocol.GetString() ?? throw ParseFailure("route Protocol is null");
+        }
+        if (protocol.ValueKind == JsonValueKind.Number && protocol.TryGetInt32(out int number))
+        {
+            return number switch
+            {
+                1 => "Other",
+                2 => "Local",
+                3 => "NetMgmt",
+                4 => "Icmp",
+                5 => "Egp",
+                6 => "Ggp",
+                7 => "Hello",
+                8 => "Rip",
+                9 => "IsIs",
+                10 => "EsIs",
+                11 => "Igrp",
+                12 => "Bbn",
+                13 => "Ospf",
+                14 => "Bgp",
+                15 => "Idpr",
+                16 => "Eigrp",
+                17 => "Dvmrp",
+                18 => "Rpl",
+                19 => "Dhcp",
+                _ => throw ParseFailure("route Protocol has an unknown numeric value " + number.ToString(CultureInfo.InvariantCulture)),
+            };
+        }
+        throw ParseFailure("route Protocol is neither an enum number nor a string");
+    }
 
     private static SnapshotAdapter? FindAdapter(Snapshot snapshot, string alias)
         => snapshot.Adapters.FirstOrDefault(adapter => string.Equals(adapter.Name, alias, StringComparison.OrdinalIgnoreCase));
@@ -745,6 +822,46 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
 
     private static bool IsWintun(SnapshotAdapter adapter)
         => adapter.Description.StartsWith(WintunDescriptionPrefix, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsActive(SnapshotAdapter adapter, SnapshotIpInterface ip)
+        => string.Equals(adapter.Status, "Up", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(ip.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase);
+
+    private static void RequireActiveInterface(SnapshotAdapter adapter, SnapshotIpInterface ip, string operation)
+    {
+        if (!IsActive(adapter, ip))
+        {
+            throw new WindowsPlatformBackendException(operation, $"Interface '{adapter.Name}' is not active (adapter status '{adapter.Status}', connection state '{ip.ConnectionState}'). Refusing to install, accept or validate owned network state while the target path is inactive.");
+        }
+    }
+
+    private static void EnsureNoSuperiorRoute(Snapshot snapshot, IpPrefix plannedPrefix, int targetInterfaceIndex, int plannedEffectiveMetric, string role)
+    {
+        foreach (SnapshotRoute existing in snapshot.Routes)
+        {
+            if (existing.InterfaceIndex == targetInterfaceIndex)
+            {
+                continue;
+            }
+            if (existing.Prefix == plannedPrefix)
+            {
+                int existingEffective = EffectiveMetric(snapshot, existing);
+                if (existingEffective <= plannedEffectiveMetric)
+                {
+                    throw new WindowsPlatformBackendException(
+                        "route.metric-conflict",
+                        $"Existing IPv4 route {existing.Prefix} on interface index {existing.InterfaceIndex} has effective metric {existingEffective}; the planned {role} route would have effective metric {plannedEffectiveMetric}. Refusing a route that would not win prefix selection.");
+                }
+                continue;
+            }
+            if (existing.Prefix.PrefixLength > plannedPrefix.PrefixLength && plannedPrefix.IsSupersetOf(existing.Prefix))
+            {
+                throw new WindowsPlatformBackendException(
+                    "route.specificity-conflict",
+                    $"Existing IPv4 route {existing.Prefix} on interface index {existing.InterfaceIndex} is more specific than planned {role} route {plannedPrefix}; longest-prefix selection would bypass the owned route regardless of metric. Refusing.");
+            }
+        }
+    }
 
     private static int EffectiveMetric(Snapshot snapshot, SnapshotRoute route)
     {
@@ -946,7 +1063,7 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
     }
 
     private sealed record SnapshotAdapter(string Name, int InterfaceIndex, string Description, string Status);
-    private sealed record SnapshotIpInterface(int InterfaceIndex, string InterfaceAlias, int NlMtuBytes, int InterfaceMetric);
+    private sealed record SnapshotIpInterface(int InterfaceIndex, string InterfaceAlias, long? NlMtu, int InterfaceMetric, string ConnectionState);
     private sealed record SnapshotAddress(int InterfaceIndex, IPAddress Address, int PrefixLength);
     private sealed record SnapshotRoute(IpPrefix Prefix, int InterfaceIndex, IPAddress NextHop, int RouteMetric, string Protocol);
     private sealed record Snapshot(
@@ -980,8 +1097,9 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
     {
         public int InterfaceIndex { get; init; }
         public string? InterfaceAlias { get; init; }
-        public int NlMtuBytes { get; init; }
+        public long? NlMtu { get; init; }
         public int InterfaceMetric { get; init; }
+        public string? ConnectionState { get; init; }
     }
 
     private sealed class AddressDto
@@ -997,6 +1115,6 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         public int InterfaceIndex { get; init; }
         public string? NextHop { get; init; }
         public int RouteMetric { get; init; }
-        public string? Protocol { get; init; }
+        public JsonElement Protocol { get; init; }
     }
 }

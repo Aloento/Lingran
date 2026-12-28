@@ -38,6 +38,20 @@ public sealed class CommandSurfaceTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await runner.RunAsync(request, canceled.Token));
     }
 
+    [Fact]
+    public async Task SystemCommandRunner_TranslatesMissingExecutableToNeutralTypedError()
+    {
+        string missing = Path.Combine(Path.GetTempPath(), "ts-tun-missing-" + Guid.NewGuid().ToString("N"), "tool");
+        CommandRequest request = new(missing, ["--version"]);
+
+        CommandRunnerException exception = await Assert.ThrowsAsync<CommandRunnerException>(
+            async () => await new SystemCommandRunner().RunAsync(request));
+
+        Assert.Equal("process.start", exception.Operation);
+        Assert.IsNotType<LinuxPlatformBackendException>(exception);
+        Assert.NotNull(exception.InnerException);
+    }
+
     [Theory]
     [InlineData(-1)]
     [InlineData(0)]

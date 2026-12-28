@@ -62,6 +62,18 @@ public sealed record CommandRequest
 
 public sealed record CommandResult(int ExitCode, string StandardOutput, string StandardError);
 
+/// <summary>A process could not be started or queried through the shared no-shell command runner. This is not Linux-specific.</summary>
+public sealed class CommandRunnerException : InvalidOperationException
+{
+    public string Operation { get; }
+
+    public CommandRunnerException(string operation, string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+        Operation = operation;
+    }
+}
+
 public interface ICommandRunner
 {
     ValueTask<CommandResult> RunAsync(CommandRequest request, CancellationToken cancellationToken = default);
@@ -92,8 +104,7 @@ public sealed class SystemCommandRunner : ICommandRunner
         startInfo.Environment["LC_ALL"] = "C";
         startInfo.Environment["LANG"] = "C";
 
-        using Process process = Process.Start(startInfo)
-            ?? throw new LinuxPlatformBackendException("process.start", $"Could not start {request.Display}.");
+        using Process process = StartProcess(request, startInfo);
         Task<string> standardOutput = process.StandardOutput.ReadToEndAsync();
         Task<string> standardError = process.StandardError.ReadToEndAsync();
         try
@@ -123,6 +134,19 @@ public sealed class SystemCommandRunner : ICommandRunner
         }
         catch (System.ComponentModel.Win32Exception)
         {
+        }
+    }
+
+    private static Process StartProcess(CommandRequest request, ProcessStartInfo startInfo)
+    {
+        try
+        {
+            return Process.Start(startInfo)
+                ?? throw new CommandRunnerException("process.start", $"Could not start {request.Display}.");
+        }
+        catch (System.ComponentModel.Win32Exception exception)
+        {
+            throw new CommandRunnerException("process.start", $"Could not start {request.Display}: {exception.Message}", exception);
         }
     }
 }
