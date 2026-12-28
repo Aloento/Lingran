@@ -13,11 +13,14 @@ internal sealed record CliHarnessResult(int ExitCode, string StandardOutput, str
 
 internal static class CliHarness
 {
-    internal static async Task<CliHarnessResult> RunAsync(string[] args, CancellationToken cancellationToken = default)
+    internal static async Task<CliHarnessResult> RunAsync(
+        string[] args,
+        CancellationToken cancellationToken = default,
+        CliSystemProxyRuntime? systemProxyRuntime = null)
     {
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         using var error = new StringWriter(CultureInfo.InvariantCulture);
-        int exitCode = await CliCommandLine.RunAsync(args, output, error, cancellationToken).ConfigureAwait(false);
+        int exitCode = await CliCommandLine.RunAsync(args, output, error, cancellationToken, systemProxyRuntime).ConfigureAwait(false);
         return new CliHarnessResult(exitCode, output.ToString(), error.ToString());
     }
 }

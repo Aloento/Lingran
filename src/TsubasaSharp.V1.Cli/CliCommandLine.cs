@@ -9,6 +9,7 @@ using TsubasaSharp.V1.Dns.Host;
 using TsubasaSharp.V1.H3Client;
 using TsubasaSharp.V1.Policy;
 using TsubasaSharp.V1.Session;
+using TsubasaSharp.V1.SystemProxy.Host;
 using ClientHostType = TsubasaSharp.V1.ClientHost.ClientHost;
 
 namespace TsubasaSharp.V1.Cli;
@@ -17,6 +18,8 @@ internal enum CliCommandKind
 {
     CheckConfig,
     Run,
+    SystemProxyRestore,
+    SystemProxyRecover,
 }
 
 internal enum CliCarrier
@@ -27,14 +30,17 @@ internal enum CliCarrier
 
 internal sealed record CliOptions(
     CliCommandKind Command,
-    string ConfigPath,
+    string? ConfigPath,
     string? SecretFileRoot,
     bool CheckSecrets,
     string? TrustRootPath,
     CliCarrier Carrier = CliCarrier.Http2,
     string? H3HelperPath = null,
     string? H3ServerName = null,
-    string? DnsTrustRootPath = null);
+    string? DnsTrustRootPath = null,
+    CliSystemProxyConsent? SystemProxyConsent = null,
+    string? SystemProxyAppData = null,
+    string? SystemProxyService = null);
 
 internal static class CliCommandLine
 {
@@ -44,8 +50,14 @@ TsubasaSharp v1 client CLI
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
       [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
+      [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
       [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
+      [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+  tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
+      [--system-proxy-service <name>]
+  tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
+      [--system-proxy-service <name>]
   tsubasa help
 
 Commands:
@@ -53,6 +65,8 @@ Commands:
                 also resolve credentials and validate host composition without opening sockets.
   run           Compose the real client host for the selected carrier, start the loopback
                 SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
+  system-proxy-restore  Explicitly restore the captured values from the journal, then return.
+  system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
   help          Show this help.
 
 Options:
@@ -65,6 +79,12 @@ Options:
   --carrier <http2|h3>         TS1 carrier. Default http2; h3 is explicit opt-in.
   --h3-helper <file>           Existing Go HTTP/3 helper executable. Required with --carrier h3.
   --h3-server-name <name>      SNI and certificate hostname override for every node (h3 only).
+  --system-proxy-consent <windows|linux-gnome|macos>
+                               Explicit per-run consent for managed OS proxy changes. Required
+                               together with systemProxy.enabled=true; never implied by config.
+  --system-proxy-app-data <directory>
+                               Existing absolute non-reparse directory for the system-proxy journal.
+  --system-proxy-service <name> macOS networksetup service name; valid only with macos consent.
   -h, --help                   Show this help.
 
 Runtime scope: numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations go through
@@ -80,16 +100,25 @@ UDP ASSOCIATE accepts only explicit numeric destinations. Domain-name UDP is rej
 DNS resolution even with custom DNS. UDP/53 is not a DNS proxy: a numeric datagram to port 53
 is only an ordinary policy-routed payload and never goes to the system resolver or direct.
 Loopback/private UDP follows the same built-in policy protection and is not sent direct.
-Oversized datagrams are dropped. Direct DNS, TUN, fake-IP, LAN sharing, system proxy,
-rule-set references and other unwired features fail closed when configured. The CLI is a
-foreground host: no installer, GUI, service or supervisor.
+Oversized datagrams are dropped. Direct DNS, TUN, fake-IP, LAN sharing and rule-set
+references fail closed when configured. A managed system proxy is opt-in only: systemProxy.enabled
+requires --system-proxy-consent and --system-proxy-app-data on every run, and the listener must
+be ready before Apply. Normal exit restores the previous values before releasing the listener;
+failure retains the journal and exits nonzero, and there is no crash auto-restore, watchdog,
+service or WinINet broadcast. Use system-proxy-restore and system-proxy-recover explicitly.
+The CLI is a foreground host: no installer, GUI, service or supervisor.
 Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. HTTP/3 requires
 --trust-root and an operator-supplied Go helper at --h3-helper; the helper is not bundled.
 The h3 carrier uses QUIC v1 with TLS 1.3, ALPN h3, and never falls back to HTTP/2 or direct.
 HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without --carrier h3.
 """;
 
-    internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
+    internal static async Task<int> RunAsync(
+        string[] args,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken = default,
+        CliSystemProxyRuntime? systemProxyRuntime = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -97,11 +126,19 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         int? parseExitCode = Parse(args, output, error, out CliOptions? options);
         if (parseExitCode is int earlyExit)
             return earlyExit;
+        CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
         try
         {
-            return options!.Command == CliCommandKind.CheckConfig
-                ? await CheckConfigAsync(options, output, error, cancellationToken).ConfigureAwait(false)
-                : await RunHostCommandAsync(options, output, error, cancellationToken).ConfigureAwait(false);
+            return options!.Command switch
+            {
+                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
+                    options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
+                    options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                _ => throw new InvalidOperationException("The CLI command kind is not supported."),
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -118,7 +155,19 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
     /// The test seam for an already composed host: start it, announce the bound loopback
     /// endpoint, wait for cancellation, then stop. No configuration or secret is read here.
     /// </summary>
-    internal static async Task<int> ServeHostAsync(ClientHostType host, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
+    internal static async Task<int> ServeHostAsync(ClientHostType host, TextWriter output, TextWriter error, CancellationToken cancellationToken = default) =>
+        await ServeHostAsync(host, output, error, null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Starts the composed host, optionally applies one explicit system-proxy session only after
+    /// the loopback listener is running, and restores it before stopping the host on exit.
+    /// </summary>
+    internal static async Task<int> ServeHostAsync(
+        ClientHostType host,
+        TextWriter output,
+        TextWriter error,
+        CliSystemProxySession? systemProxy,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(output);
@@ -152,6 +201,41 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         foreach (var exit in status.Exits)
             output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={exit.CurrentCarrier?.ToString() ?? "none"}");
 
+        if (systemProxy is not null)
+        {
+            SystemProxyOperationResult applyResult;
+            try
+            {
+                applyResult = await systemProxy.Manager.ApplyAsync(systemProxy.Plan, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                if (Path.Exists(systemProxy.Manager.JournalFilePath))
+                {
+                    error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply was interrupted and an unfinished journal remains (outcome=unknown state=unknown). The previous operating-system proxy values were not verified as restored; the listener is stopping and explicit system-proxy-recover is required.");
+                    await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
+                    return 1;
+                }
+                output.WriteLine("run: stopping");
+                await host.StopAsync().ConfigureAwait(false);
+                output.WriteLine("run: stopped");
+                return 0;
+            }
+            catch (Exception)
+            {
+                error.WriteLine("error: cli.system_proxy_apply_failed [$]: System-proxy apply did not complete (outcome=unknown state=unknown). An unfinished journal may remain; the listener is stopping and explicit system-proxy-recover may be required.");
+                await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
+                return 1;
+            }
+            output.WriteLine($"system-proxy: apply {CliSystemProxy.FormatOutcome(applyResult)}");
+            if (!applyResult.Succeeded)
+            {
+                error.WriteLine($"error: cli.system_proxy_apply_failed [$]: The system-proxy apply did not succeed ({CliSystemProxy.FormatOutcome(applyResult)}). The listener is stopping; an unfinished journal may remain and explicit system-proxy-recover may be required.");
+                await StopHostAfterSystemProxyFailureAsync(host, output).ConfigureAwait(false);
+                return 1;
+            }
+        }
+
         try
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
@@ -160,9 +244,39 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         {
         }
         output.WriteLine("run: stopping");
+        bool restoreSucceeded = true;
+        if (systemProxy is not null)
+        {
+            SystemProxyOperationResult? restoreResult = null;
+            try
+            {
+                restoreResult = await systemProxy.Manager.RestoreAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                restoreSucceeded = false;
+                error.WriteLine("error: cli.system_proxy_restore_failed [$]: System-proxy restore did not complete (outcome=unknown state=unknown). Previous operating-system proxy values were not verified as restored; an unfinished journal may require explicit system-proxy-recover.");
+            }
+            if (restoreResult is not null)
+            {
+                output.WriteLine($"system-proxy: restore {CliSystemProxy.FormatOutcome(restoreResult)}");
+                restoreSucceeded = restoreResult.Succeeded;
+                if (!restoreResult.Succeeded)
+                {
+                    error.WriteLine($"error: cli.system_proxy_restore_failed [$]: The system-proxy restore did not succeed ({CliSystemProxy.FormatOutcome(restoreResult)}). Previous operating-system proxy values were not verified as restored; a retained journal requires explicit system-proxy-recover.");
+                }
+            }
+        }
         await host.StopAsync().ConfigureAwait(false);
         output.WriteLine("run: stopped");
-        return 0;
+        return restoreSucceeded ? 0 : 1;
+    }
+
+    private static async Task StopHostAfterSystemProxyFailureAsync(ClientHostType host, TextWriter output)
+    {
+        output.WriteLine("run: stopping");
+        await host.StopAsync().ConfigureAwait(false);
+        output.WriteLine("run: stopped");
     }
 
     /// <summary>Resolves the declared secrets, then composes the selected real carrier host.</summary>
@@ -299,9 +413,14 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         return new ClientHostPlan(plan.LocalProxyEndPoint, nodes, plan.Pools, plan.DefaultPoolId, plan.RuleSetIds);
     }
 
-    private static async Task<int> CheckConfigAsync(CliOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    private static async Task<int> CheckConfigAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliSystemProxyRuntime systemProxyRuntime)
     {
-        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath, error, "check-config");
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "check-config");
         if (loaded is null)
             return 1;
         ClientHostPlan plan = loaded.Plan;
@@ -309,6 +428,13 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (gates.Count != 0)
         {
             WriteDiagnostics(error, gates);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        CliSystemProxyPreparation systemProxy = CliSystemProxy.ValidateAndPrepare(options, loaded, systemProxyRuntime);
+        if (systemProxy.Diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, systemProxy.Diagnostics);
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -385,6 +511,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan, options.Carrier);
+                if (systemProxy.Session is not null)
+                    output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
                 if (loaded.HasCustomDns)
                     output.WriteLine("dns: custom in-process");
                 output.WriteLine("secrets: resolved");
@@ -394,15 +522,22 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan, options.Carrier);
+            if (systemProxy.Session is not null)
+                output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
             if (loaded.HasCustomDns)
                 output.WriteLine("dns: custom in-process");
             return 0;
         }
     }
 
-    private static async Task<int> RunHostCommandAsync(CliOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    private static async Task<int> RunHostCommandAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliSystemProxyRuntime systemProxyRuntime)
     {
-        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath, error, "run");
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run");
         if (loaded is null)
             return 1;
         ClientHostPlan plan = loaded.Plan;
@@ -410,6 +545,13 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (gates.Count != 0)
         {
             WriteDiagnostics(error, gates);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        CliSystemProxyPreparation systemProxy = CliSystemProxy.ValidateAndPrepare(options, loaded, systemProxyRuntime);
+        if (systemProxy.Diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, systemProxy.Diagnostics);
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -483,9 +625,41 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
             await using (host)
             {
-                return await ServeHostAsync(host, output, error, cancellationToken).ConfigureAwait(false);
+                return await ServeHostAsync(host, output, error, systemProxy.Session, cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private static async Task<int> RunSystemProxyMaintenanceAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliSystemProxyRuntime systemProxyRuntime)
+    {
+        bool recover = options.Command == CliCommandKind.SystemProxyRecover;
+        string operation = recover ? "recover" : "restore";
+        string commandName = recover ? "system-proxy-recover" : "system-proxy-restore";
+        CliSystemProxyMaintenancePreparation preparation = CliSystemProxy.PrepareMaintenance(options, systemProxyRuntime);
+        if (preparation.Manager is null || preparation.Diagnostics.Count != 0)
+        {
+            WriteDiagnostics(error, preparation.Diagnostics);
+            error.WriteLine($"{commandName}: rejected");
+            return 1;
+        }
+        SystemProxyOperationResult result = recover
+            ? await preparation.Manager.RecoverAsync(cancellationToken).ConfigureAwait(false)
+            : await preparation.Manager.RestoreAsync(cancellationToken).ConfigureAwait(false);
+        output.WriteLine($"system-proxy: {operation} {CliSystemProxy.FormatOutcome(result)}");
+        if (!result.Succeeded)
+        {
+            string code = recover ? "cli.system_proxy_recover_failed" : "cli.system_proxy_restore_failed";
+            error.WriteLine($"error: {code} [$]: The system-proxy {operation} did not succeed ({CliSystemProxy.FormatOutcome(result)}). Previous operating-system proxy values were not verified as restored; resolve the reported outcome before retrying and use system-proxy-recover if a journal remains.");
+            error.WriteLine($"{commandName}: failed");
+            return 1;
+        }
+        output.WriteLine($"{commandName}: completed");
+        return 0;
     }
 
     private static CliLoadedConfig? LoadConfig(string configPath, TextWriter error, string command)
@@ -552,9 +726,16 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             case "run":
                 command = CliCommandKind.Run;
                 break;
+            case "system-proxy-restore":
+                command = CliCommandKind.SystemProxyRestore;
+                break;
+            case "system-proxy-recover":
+                command = CliCommandKind.SystemProxyRecover;
+                break;
             default:
                 return UsageError(error, "unknown command.");
         }
+        bool maintenance = command is CliCommandKind.SystemProxyRestore or CliCommandKind.SystemProxyRecover;
 
         for (int index = 1; index < args.Length; index++)
         {
@@ -576,6 +757,9 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         bool h3HelperSpecified = false;
         bool h3ServerNameSpecified = false;
         bool checkSecrets = false;
+        CliSystemProxyConsent? systemProxyConsent = null;
+        string? systemProxyAppData = null;
+        string? systemProxyService = null;
         for (int index = 1; index < args.Length; index++)
         {
             string argument = args[index];
@@ -652,28 +836,71 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                     h3ServerNameSpecified = true;
                     index++;
                     break;
+                case "--system-proxy-consent":
+                    if (systemProxyConsent is not null)
+                        return UsageError(error, "--system-proxy-consent may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? consentValue))
+                        return UsageError(error, "--system-proxy-consent requires windows, linux-gnome or macos.");
+                    if (!CliSystemProxy.TryParseConsent(consentValue!, out CliSystemProxyConsent parsedConsent))
+                        return UsageError(error, "--system-proxy-consent must be windows, linux-gnome or macos.");
+                    systemProxyConsent = parsedConsent;
+                    index++;
+                    break;
+                case "--system-proxy-app-data":
+                    if (systemProxyAppData is not null)
+                        return UsageError(error, "--system-proxy-app-data may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? appDataValue))
+                        return UsageError(error, "--system-proxy-app-data requires a non-empty directory path.");
+                    systemProxyAppData = appDataValue;
+                    index++;
+                    break;
+                case "--system-proxy-service":
+                    if (systemProxyService is not null)
+                        return UsageError(error, "--system-proxy-service may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? serviceValue))
+                        return UsageError(error, "--system-proxy-service requires a non-empty networksetup service name.");
+                    systemProxyService = serviceValue;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
         }
 
-        if (configPath is null)
-            return UsageError(error, "--config <file> is required.");
-        if (carrier != CliCarrier.H3)
+        if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
+            dnsTrustRootPath is not null || h3HelperPath is not null || h3ServerName is not null || carrierSpecified || checkSecrets))
+            return UsageError(error, "unknown option for this command.");
+        if (!maintenance)
         {
-            if (h3HelperSpecified || h3ServerNameSpecified)
-                return UsageError(error, "HTTP/3 options require --carrier h3.");
+            if (configPath is null)
+                return UsageError(error, "--config <file> is required.");
+            if (carrier != CliCarrier.H3)
+            {
+                if (h3HelperSpecified || h3ServerNameSpecified)
+                    return UsageError(error, "HTTP/3 options require --carrier h3.");
+            }
+            else
+            {
+                if (!h3HelperSpecified)
+                    return UsageError(error, "--carrier h3 requires --h3-helper <file>.");
+                if (trustRootPath is null)
+                    return UsageError(error, "--carrier h3 requires --trust-root <file>.");
+            }
         }
-        else
+        if (maintenance)
         {
-            if (!h3HelperSpecified)
-                return UsageError(error, "--carrier h3 requires --h3-helper <file>.");
-            if (trustRootPath is null)
-                return UsageError(error, "--carrier h3 requires --trust-root <file>.");
+            if (systemProxyConsent is null || systemProxyAppData is null)
+                return UsageError(error, "system-proxy restore/recover requires --system-proxy-consent and --system-proxy-app-data.");
         }
+        else if ((systemProxyConsent is null) != (systemProxyAppData is null))
+        {
+            return UsageError(error, "--system-proxy-consent and --system-proxy-app-data must be specified together.");
+        }
+        if (systemProxyService is not null && systemProxyConsent is null)
+            return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName,
-            dnsTrustRootPath);
+            dnsTrustRootPath, systemProxyConsent, systemProxyAppData, systemProxyService);
         return null;
     }
 
