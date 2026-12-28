@@ -1,21 +1,23 @@
-# Linux TUN device and platform adapter
+# TUN devices and Linux platform adapter
 
-This independent, BCL-only project supplies the operating-system boundary for the split TUN design. It is a
-library, not a daemon: it does not start a proxy, resolve DNS, allocate Fake-IP addresses, implement a policy rule
-engine, configure DNS, or forward packets to a remote server. The capture and protection decisions live in the
-separate `TsubasaSharp.V1.SplitTun` project and remain authoritative.
+This project supplies the operating-system boundary for the split TUN design. It is a library, not a daemon: it
+does not start a proxy, resolve DNS, allocate Fake-IP addresses, implement a policy rule engine, configure DNS, or
+forward packets to a remote server. The capture and protection decisions live in the separate
+`TsubasaSharp.V1.SplitTun` project and remain authoritative. Linux has a TUN device and an `iproute2` route
+backend; Windows has a TUN device only.
 
 ## Platform support
 
 | Surface | Linux | Windows | macOS |
 | --- | --- | --- | --- |
 | Planning and platform-neutral contracts | compiles | compiles | compiles |
-| Linux `/dev/net/tun` device | implemented | not implemented | not implemented |
-| Linux `iproute2` backend | implemented | not implemented | not implemented |
+| TUN device | Linux `/dev/net/tun` device | Wintun device with the official `wintun.dll` | not implemented |
+| Platform route backend | Linux `iproute2` backend | not implemented | not implemented |
 
-The TUN device and Linux route backend call `PlatformNotSupportedException` on other operating systems. There is no
-Wintun, WFP, utun, or macOS routing implementation. Shared contracts and the in-memory transaction manager are
-plain BCL code and can still be built and unit-tested on any supported .NET host.
+`LinuxTunDevice` and `LinuxTunPlatformBackend` call `PlatformNotSupportedException` off Linux; `WindowsTunDevice`
+does the same off Windows. There is no WFP, utun, or Windows/macOS routing implementation. Shared contracts and
+the in-memory transaction manager are plain BCL code and can still be built and unit-tested on any supported .NET
+host. The Windows device stays a strict single-packet boundary; it does not add TCP or UDP handling.
 
 ## TUN device contract
 
@@ -51,6 +53,59 @@ var inbound = await tun.ReadPacketAsync(cancellationToken);
 // The caller routes/decides with TsubasaSharp.V1.SplitTun before choosing an egress.
 await tun.WritePacketAsync(replyPacket, cancellationToken);
 ```
+
+## Windows Wintun device
+
+`TsubasaSharp.V1.Tun.Windows.WindowsTunDevice` is the Windows `ITunDevice`. It wraps the repository's existing
+Windows Wintun device with the strict V1 contract: one parsed packet per read, validation before one complete
+Wintun send, exclusive read and write gates, cancellation and disposal handling, and translation of Wintun failures
+to `TunDeviceException` with `Operation` and the Win32 error code in `Errno`. It does not interpret transport
+headers, split GSO batches, or reassemble packets.
+
+```csharp
+using TsubasaSharp.V1.Tun.Windows;
+
+await using var tun = WindowsTunDevice.Open(new WindowsTunOpenOptions
+{
+    InterfaceName = "ts-tun0",
+    Mode = WindowsTunAdapterMode.OpenExisting, // Create requires elevation
+    WintunDllPath = @"C:\path\to\wintun.dll", // optional absolute path
+    Mtu = 1500,
+});
+```
+
+Windows requires the official Wintun 0.14.1 DLL for the process architecture. The repository preserves unmodified
+files with provenance and checksums under `native/win-x64/wintun/` and `native/win-arm64/wintun/`. Copy the
+matching `wintun.dll` next to the executable, or pass its absolute path in `WintunDllPath`. With no path, the
+existing backend probes next to the application and then the default DLL search path. A relative path is rejected;
+a missing explicit path throws `FileNotFoundException`; an unusable or incompatible DLL throws
+`DllNotFoundException` or `EntryPointNotFoundException`. Adapter and session failures are `TunDeviceException`.
+
+`WindowsTunOpenOptions` has these defaults and limits:
+
+- `InterfaceName` defaults to `ts-tun0` (1 to 127 characters, no control characters); `TunnelType` defaults to
+  `TsubasaSharp`; `RequestedGuid` is optional.
+- `Mtu` is 576 to 65495 and defaults to 1500; `MaxPacketBytes` is `Mtu + 40`. This is the local single-packet
+  boundary, not a request to change the adapter's interface MTU.
+- `Mode` defaults to `OpenExisting`; `Create` requires an elevated process and creates an adapter with that name.
+- `RingCapacity` is a power of two from 0x20000 to 0x4000000, default 0x400000; `WintunDllPath` is null or an
+  absolute path.
+- `WriteBackpressureTimeout` defaults to 250 ms; zero makes one send attempt. Expiry raises a write
+  `TunDeviceException` with Win32 error 111 (`ERROR_BUFFER_OVERFLOW`) instead of reporting the packet as sent.
+
+The Windows `Mtu` is only the receive buffer ceiling. The device does not set the adapter MTU, addresses, routes,
+DNS or firewall policy, and there is no Windows `ITunPlatformBackend` or route transaction support. A `Create`
+adapter is removed by Wintun when its final handle is closed; `OpenExisting` never deletes the adapter. Keep one
+owner for adapter and network configuration, and finish rollback before disposing the device.
+
+Cancellation before a native operation raises `OperationCanceledException`; disposal cancels blocked reads and
+writes and surfaces `ObjectDisposedException`. `DisposeAsync` waits for any in-progress native step, then ends the
+Wintun session and closes the adapter; repeated disposal is harmless. A receive that ends with zero bytes, an
+oversized read marker, and any malformed or trailing-byte packet fail explicitly rather than returning partial bytes
+or claiming a successful packet. Each read hands the caller an owned immutable copy of exactly one packet; the
+Wintun receive ring slot is released only after that copy is made. A send reserves one Wintun send-ring slot,
+copies the fully validated packet, and always releases the slot with `WintunSendPacket`; cancellation cannot intervene
+between that allocation and send.
 
 ## Linux route adapter and transactions
 
@@ -88,12 +143,17 @@ recovery before sending traffic and reconcile a missing link; this backend does 
 claim that a journal is fully rolled back in that case. The missing-link condition remains an unresolved recovery
 journal (a rollback failure), not a successful restore.
 
-## Tests and opt-in Linux integration
+## Tests and opt-in integration
 
-The ordinary test project uses only in-memory doubles for native calls and `iproute2` commands: it starts no `ip`
+The ordinary test project uses in-memory doubles for scripted native calls and `iproute2` commands: it starts no `ip`
 process, opens no TUN device, and changes no operating-system network state. It covers native call ordering, errno and
 partial-write handling, cancellation/disposal, packet boundaries, scripted platform changes, rollback/recovery, and
 command construction.
+
+On Windows, when the official DLL is available in the repository tree (or via `TS_TUN_WINTUN_DLL`), the ordinary
+suite also loads it and attempts `WintunOpenAdapter` on a unique absent adapter name. This probe asserts the
+translated open failure; it creates and configures nothing and is skipped on other systems. Its actual error code
+depends on the host (Wintun may report "not found" or "access denied").
 
 One additional kernel round-trip test is always skipped on Windows and on Linux unless explicitly enabled. On Linux
 it additionally requires the test process to be in a different network namespace and a different user namespace
@@ -113,9 +173,29 @@ synthetic host address, applies a split route inside that isolated namespace, se
 reads the emitted packet back from TUN, injects a reply, and verifies delivery to the bound socket before rolling the
 transaction back.
 
+### Windows Wintun opt-in adapter test
+
+`WindowsWintunIntegrationTests` is skipped unless the test is on Windows, the test process is elevated, the official
+DLL can be located, and `TS_TUN_RUN_WINDOWS_INTEGRATION=1` is set. From an elevated PowerShell prompt:
+
+```powershell
+$env:TS_TUN_RUN_WINDOWS_INTEGRATION = "1"
+# $env:TS_TUN_WINTUN_DLL = "C:\path\to\wintun.dll"
+dotnet test tests/TsubasaSharp.V1.Tun.Tests/TsubasaSharp.V1.Tun.Tests.csproj `
+  --filter FullyQualifiedName~WindowsWintunIntegrationTests
+```
+
+A non-elevated process reports a skip before attempting to open or create an adapter. When run, the test creates a
+uniquely named adapter in `Create` mode with the minimum ring capacity, writes one synthetic IPv4/UDP packet using
+only documentation addresses, disposes the device, and checks that Wintun removed the created adapter. It does not
+configure addresses, routes or DNS. Do not enable it on a production machine.
+
 ## Validation status
 
-On this Windows workspace the normal suite passes and the Linux kernel test is reported as skipped; it has not been
-executed against a Linux kernel here. The Linux backend and opt-in harness therefore remain unverified on live
-applications, real route/DNS stacks, network crash recovery, and cross-platform TUN implementations. No layer in this
-project alone establishes the full tunnel/product acceptance gates.
+On the non-elevated Windows host used for validation, the default Release suite passed; it covers the strict packet
+boundaries, scripted Wintun failures/cancellation/disposal, the non-creating real-DLL probe, and the Linux route
+backend in memory. Both opt-in live tests were skipped: the Windows adapter-creation test because the process was
+not elevated, and the Linux kernel round-trip test because it was not running on Linux. Neither live path was
+executed. Real Windows adapter creation and traffic, interface configuration, route/DNS integration, abrupt-exit
+cleanup, service lifecycle, performance, the Linux backend on a live kernel, and macOS support remain unverified. No
+layer in this project alone establishes the full tunnel/product acceptance gates.

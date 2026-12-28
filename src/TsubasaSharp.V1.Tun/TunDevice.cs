@@ -2,14 +2,24 @@ using TsubasaSharp.V1.Tun.Packets;
 
 namespace TsubasaSharp.V1.Tun;
 
-/// <summary>A Linux TUN operation failed. Errno is the captured Linux errno when a native syscall failed.</summary>
+/// <summary>A TUN device operation failed. Errno is the captured Linux errno or Windows error code when a native call reported one.</summary>
 public sealed class TunDeviceException : IOException
 {
+    /// <summary>The operation that failed, such as open, read or write.</summary>
     public string Operation { get; }
+
+    /// <summary>The Linux errno or Win32 error code when available; null when no single native error code applies.</summary>
     public int? Errno { get; }
 
     public TunDeviceException(string operation, int? errno, string message)
         : base(message)
+    {
+        Operation = operation;
+        Errno = errno;
+    }
+
+    public TunDeviceException(string operation, int? errno, string message, Exception? innerException)
+        : base(message, innerException)
     {
         Operation = operation;
         Errno = errno;
