@@ -5,7 +5,7 @@
 `TsubasaSharp.HttpLane` owns the framed TS1 byte stream and the mechanics of one HTTP/2 request and response. It does not own session lifecycle, carrier selection, reconnection, flow routing or a connection pool — those stay in `TsubasaSharp.Session`. It is a transport building block, not a complete client or production qualification.
 
 > [!IMPORTANT]
-> **TLS 1.3 over HTTP/2 is the available TS1 carrier lane.** HTTP/3/QUIC is not available in this release: no .NET-native implementation with standard interoperability exists here, so that carrier is explicitly disabled and fails closed. Do not expect an H3 fallback, `--carrier h3`, or a helper process. See [Project status](../../docs/en/status.md) for the wider scope.
+> **TLS 1.3 over HTTP/2 is the available TS1 carrier lane.** HTTP/3/QUIC is not available in this release: no .NET-native implementation with standard interoperability exists here, so that carrier is explicitly disabled and fails closed. Do not expect an H3 adapter, fallback or compatibility path. See [Project status](../../docs/en/status.md) for the wider scope.
 
 ## At a glance
 
