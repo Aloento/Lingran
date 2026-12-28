@@ -1,25 +1,29 @@
 # TsubasaSharp.V1.Cli
 
 A bounded, foreground v1 client command-line host. It loads a strictly validated client
-configuration, resolves explicitly referenced operator credentials, composes the real HTTP/2
-client host, and exposes its existing loopback SOCKS5 / HTTP CONNECT listener.
-It is a development slice, not an installer, GUI or service.
+configuration, resolves explicitly referenced operator credentials, composes the real client
+host for the selected carrier (HTTP/2 by default, HTTP/3 only by explicit opt-in), and exposes
+its existing loopback SOCKS5 / HTTP CONNECT listener. It is a development slice, not an
+installer, GUI or service.
 
 ## English
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
+    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
+    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa help
 ```
 
 - `check-config` loads the explicit JSON file through `ConfigCodec` / the client host config
   loader, validates every client-host capability gate, compiles and probes the CLI default-route
-  policy, and prints an accepted plan summary. Without `--check-secrets` it does not read
-  environment variables or files. With `--check-secrets` it resolves credentials, composes the
-  real `HttpLaneClientHostComposer` host (real owned HttpLane/H2 carrier objects), disposes it,
-  and reports `secrets: resolved` and `composition: accepted`; it does not start listeners or
-  connect to a carrier.
+  policy, and prints an accepted plan summary. Without `--check-secrets` it does not resolve
+  credentials (it does validate explicitly supplied helper and trust-root inputs). With
+  `--check-secrets` it resolves credentials, composes the selected real host through
+  `HttpLaneClientHostComposer` (the default) or `H3ClientHostComposer` (with `--carrier h3`),
+  disposes it, and reports `secrets: resolved` and `composition: accepted`; it does not start
+  listeners, connect to a carrier, or launch the HTTP/3 helper.
 - `run` performs the same validation, then starts the real host and blocks in the foreground.
   It prints the bound loopback listener and exit states, and Ctrl+C stops it cleanly
   (`run: stopping`, `run: stopped`, exit 0). A rejected startup prints a sanitized diagnostic
@@ -27,12 +31,62 @@ tsubasa help
 - Diagnostics go to stderr in the form `error: <code> [<json-path>]: <message>`. Exit path and
   status lines go to stdout. Warnings, such as the policy note that an auto contender has
   unknown latency, remain visible and do not reject a valid plan.
-- `--trust-root <file>` is an optional explicit trust bundle for the HTTPS HTTP/2 lane. It
-  replaces platform trust for every configured node and must contain 1-64 PEM `CERTIFICATE`
-  blocks within a 1 MiB file. Non-certificate blocks, private keys, malformed or non-UTF-8
-  content, and unreadable or oversized files fail closed with a sanitized diagnostic before
-  secret lookup. HTTPS, HTTP/2, TLS 1.3, certificate validity and configured hostname
-  verification are not relaxed. Without this option the carrier uses platform trust.
+- `--trust-root <file>` is an optional explicit trust bundle for the HTTP/2 lane and is
+  **required** for HTTP/3. It replaces platform trust for every configured node and must
+  contain 1-64 PEM `CERTIFICATE` blocks within a 1 MiB file. Non-certificate blocks, private
+  keys, malformed or non-UTF-8 content, and unreadable or oversized files fail closed with a
+  sanitized diagnostic before secret lookup. HTTPS, TLS 1.3, certificate validity and configured
+  hostname verification are not relaxed. Without this option HTTP/2 uses platform trust; HTTP/3
+  has no platform-trust or insecure-loopback mode.
+
+### Carrier selection and HTTP/3
+
+`--carrier http2` is the default. Omitting `--carrier` and explicitly selecting `http2` produce
+the same plan summary, host composition and HTTP/2 behavior as before. There is no implicit
+carrier inference from the endpoint, helper path or availability of a helper. HTTP/3 is enabled
+only by the explicit `--carrier h3` option:
+
+- `--h3-helper <file>` is required with `--carrier h3`. It must be a fully-qualified path to an
+  existing executable regular file (a `.exe` file on Windows, with an execute bit on Unix). The
+  CLI resolves no default and does no `PATH` lookup. Invalid, missing, directory, non-executable
+  or unreadable paths fail before trust-root loading or secret lookup with a sanitized
+  `cli.h3_helper_*` diagnostic; paths are not echoed. The helper is the operator's build of the
+  separate Go module `src/TsubasaSharp.V1.H3Client.Helper`. It is not bundled, discovered or
+  installed by this repository's CLI, and there is no production single-file installer here.
+- `--h3-server-name <name>` optionally overrides the SNI and certificate hostname-validation
+  target for every node. Without it the effective name is the node's `serverName` or the
+  endpoint host, as supplied to the real H3 composer. The override and every effective node
+  name are validated using the H3 server-name rules before trust-root loading or secret lookup;
+  a name not covered by the server certificate still fails the helper's normal TLS
+  verification. This option cannot relax verification.
+- Both `--h3-helper` and `--h3-server-name` are rejected as usage errors unless `--carrier h3`
+  is selected. `--carrier h3` also requires `--trust-root <file>`. The helper path and server
+  name are never printed.
+
+With `--carrier h3`, the CLI calls `H3ClientHostComposer.CreateHost` with the operator's
+helper path and trust roots, the normal per-node bindings, `H3ClientNodeBinding` and
+`H3ClientAuthenticationGate`, and the existing client host policy context. It requests the real
+`Ts1SessionRuntime` via `PreferredCarrier = Ts1CarrierKind.QuicHttp3`. The plan's pools, default
+policy, loopback SOCKS5/HTTP CONNECT entry and TCP exit are unchanged. The H3 composer applies
+its default lane path `/api/stream`, default packet sizes and timeouts; the node endpoint is
+therefore the HTTP/3 authority and UDP port (for example `https://127.0.0.1:443/`), and must
+satisfy the existing strict HTTPS endpoint/path rules. `--h3-server-name localhost` is the
+normal way to select a certificate name that differs from a numeric endpoint host.
+
+The H3 exits contain only the single H3 carrier factory and node-bound authentication gate
+created by `H3ClientHostComposer`. There is no HTTP/2 or direct-TCP factory in that host, and
+there is no fallback: if the H3 helper, QUIC connection, TLS 1.3 or TS1 authentication fails,
+the flow fails rather than trying another carrier. HTTP/3 uses the existing standard HTTP/3
+datagram carrier over QUIC v1, TLS 1.3 and ALPN `h3`. No 0-RTT, session tickets, insecure mode
+or relaxed certificate validation is enabled by the CLI, and no performance, anti-detection or
+production-readiness claim is made.
+
+The CLI's H3 composition layer only binds the existing H3 client components. Helper processes
+are started lazily by the existing carrier on an H3 connection attempt (never by
+`check-config`), and are owned by the carrier/session; the normal `run` cancellation path stops
+the host and disposes its exits. The CLI adds no independent supervisor. The helper path and
+its local IPC channel remain operator deployment obligations; see the H3Client and
+ClientHost.H3 READMEs for those limits.
 
 ### Configuration and secrets
 
@@ -47,10 +101,19 @@ Only environment and file credential references are resolved, by the CLI itself.
 reference names the variable; a file reference names one bare file under the explicit
 `--secret-file-root`. The root must exist. Files must be regular, non-reparse owner-only files
 (4096-byte cap, UTF-8, optional trailing CR/LF removed) and are checked for group/other or broad
-\(non-owner) ACL access. Resolved values are held in memory, passed to the existing
+(non-owner) ACL access. Resolved values are held in managed memory, passed to the existing
 `ClientHostSecretLoader` as TS1 credentials, cleared on disposal, and never printed. Diagnostics
 do not include reference names, values or filesystem paths. There is no plaintext token in
 config, command line or committed fixtures.
+
+For H3, the bearer is carried to the helper only in the helper protocol's JSON HELLO on its
+redirected stdin (the existing helper/stdio seam). After the normal secret provider resolves
+environment references, H3 composition removes those credential variables from this CLI
+process's environment before any helper can be launched, so the helper child cannot inherit
+them either. `--h3-helper` never accepts a token, no bearer is added to command-line arguments
+or a helper-specific environment variable, and nothing is written to a token file or logged.
+File credential references are unchanged. The helper inherits only the CLI's remaining process
+environment, not these credential variables.
 
 ### Actual routing scope
 
@@ -65,12 +128,11 @@ multi-node retry or supervisor. The session runtime's own reconnect behavior is 
 `run` exposes the existing real `ClientHost`: a loopback-only entry listener supporting SOCKS5
 and HTTP CONNECT, only numeric-IP TCP CONNECT destinations, and the configured pool's selected
 TS1 exit. Domain targets are rejected (the CLI does not resolve DNS), as are UDP and all
-unwired features above. The HTTP/2 client carrier uses the existing composer with its default
-`HttpLaneClientHostOptions` (lane path `/api/stream`, default packet/queue bounds); the only
-CLI-level carrier setting is the explicit trust-root bundle described above. No installer,
-GUI, service, TUN/OS control, ACME or automatic proxy configuration exists. TLS / platform
-requirements are those of the existing HttpLane carrier and are not relaxed here (in
-particular, no TLS 1.2 fallback).
+unwired features above. HTTP/2 uses the existing composer with its default
+`HttpLaneClientHostOptions` (lane path `/api/stream`, default packet/queue bounds). No installer,
+GUI, service, TUN/OS control, ACME or automatic proxy configuration exists. Platform TLS
+requirements are those of the selected carrier and are not relaxed here (in particular, there is
+no TLS 1.2 fallback).
 
 ### Verify
 
@@ -79,7 +141,8 @@ particular, no TLS 1.2 fallback).
 `dotnet test tests/TsubasaSharp.V1.Cli.Tests/TsubasaSharp.V1.Cli.Tests.csproj -c Release`
 
 The tests use synthetic tokens, placeholder endpoints, temporary owner-only files and loopback
-sockets only. Unit tests exercise strict config and trust-root rejection, secret redaction,
+sockets only. Unit tests exercise strict config and trust-root rejection, H3 option/preflight
+rejection, the absence of helper launch during composition, credential/environment scrubbing,
 real composer validation, the CLI policy bridge and a test-injected real `ClientHost` over
 loopback via `CliCommandLine.ServeHostAsync`.
 
@@ -89,35 +152,103 @@ These are loopback-only child-process tests against a real `ServerHost` HTTPS/TL
 lane and TCP exit: they drive the compiled `run` command, SOCKS5 or HTTP CONNECT, environment
 or owner-only file credentials, the explicit trust root, echoed traffic and shutdown cleanup.
 They also verify that an unwired DNS configuration is rejected before listening and that the
-synthetic token is never printed. The TLS tests are skipped on platforms that cannot negotiate
-TLS 1.3 (for example Windows 10); no network access beyond loopback is used.
+synthetic token is never printed. The HTTP/2 TLS tests are skipped on platforms that cannot
+negotiate TLS 1.3 (for example Windows 10); no network access beyond loopback is used.
+
+The opt-in compiled CLI HTTP/3 fact is gated separately. Build the two Go artifacts (for example
+with `bash src/TsubasaSharp.V1.H3Client.Helper/build.sh` and
+`bash src/TsubasaSharp.V1.Edge.H3/build.sh`, with a Go toolchain matching their `go.mod`), then:
+
+```text
+TSUBASA_H3_CLI_E2E=1
+TSUBASA_H3_CLI_E2E_HELPER=<absolute path to the built h3-client>
+TSUBASA_H3_CLI_E2E_EDGE=<absolute path to the built h3-edge>
+dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliH3EndToEndTests
+```
+
+The fact starts a real `ServerHost` HTTP/3 sidecar with the operator-built `h3-edge`, composes
+the compiled CLI with `--carrier h3 --h3-helper ... --h3-server-name localhost`, and drives an
+SOCKS5 flow through the real Go `h3-client` helper, QUIC v1/TLS 1.3/ALPN `h3`, the TS1
+runtime, policy and TCP exit to a loopback echo server. It checks the reported `QuicHttp3`
+carrier, token absence from arguments/output/files, that the loopback server offers only its
+HTTP/3 sidecar (no HTTP/2 lane), and helper-process and CLI host shutdown after the flow.
+Without the three environment variables the fact is explicitly skipped with a reason; a skip
+is not passing evidence. Enabling it in CI requires building both Go modules and supplying
+those three variables to that test step. (The H3 fact uses the Go helper's own TLS stack, so
+it is not limited by Windows Schannel; the HTTP/2 facts above retain their platform TLS 1.3
+skip condition.)
 
 ## 中文
 
 这是一个边界明确的前台 v1 客户端命令行宿主：严格加载经过验证的客户端配置，显式解析操作者提供的
-凭据引用，组装真实的 HTTP/2 客户端宿主，并暴露现有的本机回环 SOCKS5 / HTTP CONNECT 监听器。
-它是开发阶段的切片，不是安装器、GUI 或系统服务。
+凭据引用，按所选 carrier 组装真实客户端宿主（默认 HTTP/2；只有显式 opt-in 才启用 HTTP/3），
+并暴露现有的本机回环 SOCKS5 / HTTP CONNECT 监听器。它是开发阶段的切片，不是安装器、GUI 或系统服务。
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
+    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
+    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa help
 ```
 
 - `check-config` 通过 `ConfigCodec` 和客户端宿主配置加载器加载显式 JSON 文件，检查客户端宿主
   能力门禁，编译并探测 CLI 默认路由策略，然后输出已接受的计划摘要。不加 `--check-secrets` 时
-  不会读取环境变量或文件；加上后还会解析凭据、用真实 `HttpLaneClientHostComposer` 组装宿主
-  并立即释放，报告 `secrets: resolved` 与 `composition: accepted`。它不会启动监听器，也不会
-  连接 carrier。
+  不解析凭据（但会校验显式给出的 helper 与信任根输入）；加上后还会解析凭据、用所选真实
+  composer（默认 `HttpLaneClientHostComposer`，`--carrier h3` 时为 `H3ClientHostComposer`）
+  组装宿主并立即释放，报告 `secrets: resolved` 与 `composition: accepted`。它不会启动监听器、
+  连接 carrier，也不会启动 HTTP/3 helper。
 - `run` 完成同样的校验后启动真实宿主，并在前台阻塞。它打印实际绑定的回环监听地址和各出口
   状态；Ctrl+C 会干净停止（`run: stopping`、`run: stopped`，退出码 0）。启动被拒绝时输出
   已脱敏诊断并退出 1；用法错误退出 2；帮助退出 0。
 - 诊断输出到 stderr，格式为 `error: <code> [<json-path>]: <message>`；退出路径与状态输出到
   stdout。警告（例如 auto 候选节点延迟未知）会显示，但不会拒绝有效计划。
-- `--trust-root <file>` 是可选的 HTTPS HTTP/2 lane 显式信任包：它会替换所有已配置节点的
-  平台信任，必须包含 1-64 个 PEM `CERTIFICATE` 块且文件不超过 1 MiB。非证书块、私钥、
-  格式错误或非 UTF-8 内容、无法读取或超限的文件都会在秘密查询之前以脱敏诊断 fail-closed。
-  该选项不放宽 HTTPS、HTTP/2、TLS 1.3、证书有效期或已配置主机名校验；不提供时沿用平台信任。
+- `--trust-root <file>` 对 HTTP/2 是可选的显式信任包，对 HTTP/3 则为**必需**。它会替换所有
+  已配置节点的平台信任，必须包含 1-64 个 PEM `CERTIFICATE` 块且文件不超过 1 MiB。非证书块、
+  私钥、格式错误或非 UTF-8 内容、无法读取或超限的文件都会在秘密查询之前以脱敏诊断
+  fail-closed。该选项不放宽 HTTPS、TLS 1.3、证书有效期或主机名校验。HTTP/2 不提供该选项时
+  沿用平台信任；HTTP/3 没有平台信任或 insecure-loopback 模式。
+
+### carrier 选择与 HTTP/3
+
+`--carrier http2` 是默认值。省略 `--carrier` 与显式写 `http2` 的计划摘要、宿主组装及
+HTTP/2 行为与之前完全一致。CLI 不会根据端点、helper 路径或 helper 是否可用推断 carrier。
+只有显式 `--carrier h3` 才启用 HTTP/3：
+
+- `--carrier h3` 必须搭配 `--h3-helper <file>`。它必须是绝对路径，指向存在的、可执行的
+  普通文件（Windows 上为 `.exe`，Unix 上须带执行位）。CLI 不查默认位置，也不搜索 `PATH`。
+  无效、缺失、目录、不可执行或不可读路径会在读取信任根或查询秘密之前以脱敏的
+  `cli.h3_helper_*` 诊断失败，路径不会被回显。helper 是独立的 Go 模块
+  `src/TsubasaSharp.V1.H3Client.Helper` 由操作者自行构建的产物；仓库的 CLI 既不捆绑也不
+  查找或安装它，且这里没有生产用的单文件安装器。
+- `--h3-server-name <name>` 可选地为所有节点覆盖 SNI 及证书主机名校验目标。不指定时沿用
+  传给真实 H3 composer 的节点 `serverName` 或端点主机名。覆盖值和每个节点的有效名称都会在
+  读取信任根或查询秘密之前按 H3 服务器名规则校验；不在服务器证书覆盖范围内的名称仍会在 helper
+  的正常 TLS 校验中失败。该选项不能放宽校验。
+- 未选 `--carrier h3` 时，`--h3-helper` 与 `--h3-server-name` 一律作为用法错误拒绝。
+  `--carrier h3` 还必须提供 `--trust-root <file>`。helper 路径与服务器名从不打印。
+
+使用 `--carrier h3` 时，CLI 以操作者的 helper 路径、信任根和现有策略上下文调用
+`H3ClientHostComposer.CreateHost`，为每个节点保留其 `H3ClientNodeBinding` 和
+`H3ClientAuthenticationGate`，并通过 `PreferredCarrier = Ts1CarrierKind.QuicHttp3` 请求
+真实的 `Ts1SessionRuntime`。计划中的 pools、默认策略、回环 SOCKS5/HTTP CONNECT 入口和 TCP
+出口都不变。H3 composer 使用默认 lane 路径 `/api/stream`、默认包大小与超时；节点 endpoint
+因此是 HTTP/3 authority 和 UDP 端口（例如 `https://127.0.0.1:443/`），并须满足现有严格的
+HTTPS 端点/路径规则。端点主机是数值 IP 但证书是域名时，通常用
+`--h3-server-name localhost` 指定证书上的名称。
+
+H3 宿主中每个出口只包含 `H3ClientHostComposer` 创建的那一个 H3 carrier 工厂和节点绑定的
+认证门禁；没有 HTTP/2 或直连 TCP 工厂，也没有回退：helper、QUIC、TLS 1.3 或 TS1 认证失败时
+该流直接失败，不会改试其他 carrier。HTTP/3 使用既有的标准 HTTP/3 datagram carrier（QUIC v1、
+TLS 1.3、ALPN `h3`）。CLI 不启用 0-RTT、session ticket、insecure 模式或放宽证书校验，也不作
+性能、抗检测或生产就绪性声明。
+
+CLI 的 H3 组合层只绑定现有 H3 客户端组件。helper 进程只在现有 carrier 发起 H3 连接时按需
+启动（`check-config` 从不启动），其归属与释放由 carrier/session 负责；`run` 正常的取消
+路径会停止宿主并释放 exits。CLI 不另加监督器。helper 路径与其本地 IPC 通道的安全部署仍由
+操作者负责；相关限制见 H3Client 与 ClientHost.H3 的 README。
+
+### 配置与凭据
 
 配置路径必须显式提供，且不会回显。解析、验证、大小与未知字段规则复用现有配置和客户端宿主模块。
 CLI 还会拒绝 `policy.ruleSetIds` 与 `SecretReferenceKind.Store`。DNS 池/模式、fake-IP、TUN、
@@ -127,8 +258,14 @@ LAN 共享、系统代理以及其他已被 `ClientHostConfigLoader` 拒绝的�
 凭据只支持环境变量与文件引用，并由 CLI 自己解析。环境引用指向环境变量名；文件引用指向
 `--secret-file-root` 下的单个裸文件名，根目录必须存在。文件必须是普通、非重解析点且仅所有者
 可访问的文件（最多 4096 字节、UTF-8，末尾 CR/LF 会被去掉），并检查组/其他用户或不符合范围的
-ACL。解析后的值仅保存在内存中，作为 TS1 凭据交给现有 `ClientHostSecretLoader`，释放时清零，
+ACL。解析后的值仅保存在托管内存中，作为 TS1 凭据交给现有 `ClientHostSecretLoader`，释放时清零，
 绝不打印。诊断不会泄露引用名、值或文件路径。配置、命令行和提交的夹具中都没有明文 token。
+
+对于 H3，bearer 只通过 helper 协议中重定向 stdin 上的 JSON HELLO 交给 helper（沿用现有
+helper/stdio 接缝）。正常的凭据提供程序解析环境变量引用后，H3 组合会在启动任何 helper
+之前把这些凭据变量从本 CLI 进程的环境中移除，因此 helper 子进程也无法从环境继承它们。
+`--h3-helper` 不接受 token；CLI 不会向命令行参数或 helper 专用环境变量加入 bearer，也不会把
+token 写入文件或打印日志。文件凭据引用不变。helper 只继承 CLI 剩余的环境，不继承这些凭据变量。
 
 ### 实际路由范围
 
@@ -142,9 +279,9 @@ CLI 只编译一条基于规则的策略：最终 match-all 规则路由到配�
 `run` 使用现有真实 `ClientHost`：仅回环入口，支持 SOCKS5 和 HTTP CONNECT，仅数值 IP 的 TCP
 CONNECT 目标，经选中池的已选 TS1 出口转发。域名目标会被拒绝（CLI 不做 DNS 解析），UDP 及以上
 未接线的功能同样被拒绝。HTTP/2 客户端 carrier 使用现有 composer 的默认
-`HttpLaneClientHostOptions`（lane 路径 `/api/stream`，默认包大小/队列上限）；CLI 唯一的
-carrier 级设置是上面所述的显式信任根包。不包含安装器、GUI、服务、TUN/系统控制、ACME 或
-自动代理配置。TLS 与平台要求沿用现有 HttpLane carrier，CLI 不会放宽（特别地，没有 TLS 1.2 回退）。
+`HttpLaneClientHostOptions`（lane 路径 `/api/stream`，默认包大小/队列上限）。不包含安装器、GUI、
+服务、TUN/系统控制、ACME 或自动代理配置。TLS 与平台要求沿用所选 carrier，CLI 不会放宽（特别地，
+没有 TLS 1.2 回退）。
 
 ### 验证
 
@@ -153,13 +290,35 @@ carrier 级设置是上面所述的显式信任根包。不包含安装器、GUI
 `dotnet test tests/TsubasaSharp.V1.Cli.Tests/TsubasaSharp.V1.Cli.Tests.csproj -c Release`
 
 测试只使用合成 token、占位端点、临时仅所有者可访问文件与回环套接字。单元测试覆盖严格配置与
-信任根拒绝、凭据脱敏、真实 composer 校验、CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync`
-注入真实 `ClientHost` 的回环交互。
+信任根拒绝、H3 选项/预检拒绝、组合期间不启动 helper、凭据/环境清理、真实 composer 校验、
+CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `ClientHost` 的回环交互。
 
 `dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests`
 
 这些是仅使用回环的编译后 CLI 子进程测试，对端是真实 `ServerHost` HTTPS/TLS 1.3 HTTP/2 lane
 与 TCP 出口：覆盖编译出的 `run` 命令、SOCKS5 或 HTTP CONNECT、环境变量或仅所有者可读文件
 凭据、显式信任根、回显流量和关闭清理；还验证未接线的 DNS 配置会在监听前被拒绝、合成 token
-绝不会被打印。TLS 测试在无法协商 TLS 1.3 的平台（例如 Windows 10）会被跳过；测试不使用
-回环以外的网络。
+绝不会被打印。HTTP/2 的 TLS 测试在无法协商 TLS 1.3 的平台（例如 Windows 10）会被跳过；
+测试不使用回环以外的网络。
+
+编译后 CLI 的真实 HTTP/3 测试单独设门禁。先构建两个 Go 产物（例如用符合其 `go.mod` 的 Go 工具链
+运行 `bash src/TsubasaSharp.V1.H3Client.Helper/build.sh` 和 `bash src/TsubasaSharp.V1.Edge.H3/build.sh`），
+然后设置：
+
+```text
+TSUBASA_H3_CLI_E2E=1
+TSUBASA_H3_CLI_E2E_HELPER=<built h3-client 的绝对路径>
+TSUBASA_H3_CLI_E2E_EDGE=<built h3-edge 的绝对路径>
+dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliH3EndToEndTests
+```
+
+该测试用操作者构建的真实 `h3-edge` 启动真实 `ServerHost` HTTP/3 sidecar，以
+`--carrier h3 --h3-helper ... --h3-server-name localhost` 启动编译后的 CLI，并经真实 Go
+`h3-client` helper、QUIC v1/TLS 1.3/ALPN `h3`、TS1 runtime、策略和 TCP 出口，把 SOCKS5 流量
+送到回环回显服务器。该测试只启动带 HTTP/3 sidecar 而不启用 HTTP/2 lane 的回环服务器；
+它会检查报告的 `QuicHttp3` carrier、token 不出现在参数/输出/文件中，以及流量结束后
+helper 进程与 CLI 宿主均关闭。只有上述三个环境变量均未设置时该事实会带原因显式 skip；
+skip 不算通过证据。该事实是显式 opt-in；在 CI 运行需要先构建这些 Go 模块，并为该测试
+步骤设置上述三个环境变量。
+（H3 事实使用 Go helper 自己的 TLS 栈，因此不受 Windows Schannel 限制；上面的 HTTP/2 事实保留
+其平台 TLS 1.3 skip 条件。）
