@@ -374,6 +374,133 @@ public sealed class ClientHost : IAsyncDisposable
         }
     }
 
+    internal async ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (State != ClientHostState.Running)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The local client host is not running.");
+        if (request.Transport != EntryTransportProtocol.Udp || request.Protocol != EntryProtocol.Socks5UdpAssociate)
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "Only SOCKS5 UDP ASSOCIATE requests are supported.");
+        if (request.TargetKind == EntryTargetKind.Domain)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Domain targets are not resolved by this client host slice.");
+        IPAddress? destinationAddress = request.DestinationAddress;
+        if (destinationAddress is null || request.DestinationPort is < 1 or > 65535)
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a valid numeric endpoint.");
+
+        PolicyDecision decision;
+        try
+        {
+            FlowFacts facts = new FlowFactsBuilder()
+                .SetDestinationAddress(destinationAddress)
+                .SetDestinationPort(request.DestinationPort)
+                .SetSourceAddress(request.SourceEndPoint.Address)
+                .SetSourcePort(request.SourceEndPoint.Port)
+                .SetTransport(TsubasaSharp.V1.Policy.TransportProtocol.Udp)
+                .Build();
+            decision = PolicyEvaluator.Evaluate(_policySnapshot, facts, _options.PolicyContext);
+        }
+        catch (Exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Policy evaluation failed closed.");
+        }
+        if (decision is null || decision.IsFailClosed || !decision.UsesPolicyExit || decision.Exit is null)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy does not select a permitted TS1 exit for this flow.");
+
+        ExitSelection exitSelection = decision.Exit;
+        string? selectedNodeId = exitSelection.SelectedNodeId;
+        string? poolId = exitSelection.PoolId;
+        if (string.IsNullOrEmpty(selectedNodeId) || string.IsNullOrEmpty(poolId))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy exit selection is incomplete.");
+        if (!_pools.TryGetValue(poolId, out ClientHostPool? pool))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selected a pool that is not mapped by the client host.");
+        if (!Enum.IsDefined(exitSelection.Selector) || (int)exitSelection.Selector - 1 != (int)pool.Selector)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selector does not match the mapped pool selector.");
+        if (!pool.Members.Contains(selectedNodeId, StringComparer.Ordinal))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selected a node outside the mapped pool.");
+        if (pool.Selector == Config.ExitSelectorKind.Manual && !string.Equals(pool.ManualNodeId, selectedNodeId, StringComparison.Ordinal))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selection does not match the configured manual node.");
+        if (!_runtimes.TryGetValue(selectedNodeId, out Ts1SessionRuntime? runtime))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected node has no injected carrier runtime.");
+        Ts1Session? session = runtime.CurrentSession;
+        if (runtime.Status.State != Ts1RuntimeState.Connected || session is null || session.IsClosed)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 exit is not connected.");
+        UdpExitRequest exitRequest;
+        try
+        {
+            exitRequest = new UdpExitRequest(destinationAddress, request.DestinationPort);
+        }
+        catch (ArgumentException)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.");
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.FlowEstablishTimeout);
+        Ts1Flow? flow = null;
+        try
+        {
+            flow = await session.OpenUnreliableMessagesAsync(cancellationToken: timeout.Token).ConfigureAwait(false);
+            await flow.WaitUntilEstablishedAsync(timeout.Token).ConfigureAwait(false);
+            if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
+            if (!await flow.TrySendMessageAsync(UdpExitProtocol.EncodeOpen(exitRequest), timeout.Token).ConfigureAwait(false))
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 UDP exit could not accept the OPEN request.");
+            await WaitForUdpOpenAsync(flow, timeout.Token).ConfigureAwait(false);
+            if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
+            return new ClientHostUdpFlow(flow, _options.RelayPollInterval);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The TS1 UDP flow could not be established in time.");
+        }
+        catch (EntryFlowDispatchException)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception)
+        {
+            await QuietResetAsync(flow).ConfigureAwait(false);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 UDP flow could not be established.");
+        }
+    }
+
+    private async ValueTask WaitForUdpOpenAsync(Ts1Flow flow, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            byte[]? response = await flow.ReceiveMessageAsync(cancellationToken).ConfigureAwait(false);
+            if (response is not null)
+            {
+                if (!UdpExitProtocol.TryDecodeServerMessage(response, out UdpExitServerMessage? message, out _) || message is null)
+                    throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 exit returned a malformed UDP response.");
+                switch (message)
+                {
+                    case UdpExitServerMessage.StatusMessage { Status: UdpExitStatus.Success }:
+                        return;
+                    case UdpExitServerMessage.StatusMessage status:
+                        throw MapUdpExitFailure(status.Status);
+                    case UdpExitServerMessage.Data:
+                        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 exit returned UDP data before confirming the flow.");
+                    default:
+                        throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 exit returned an unsupported UDP response.");
+                }
+            }
+            if (flow.IsClosed || flow.PeerFinReceived)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 UDP flow closed before the exit confirmed the destination.");
+            await Task.Delay(_options.RelayPollInterval, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+
     private static void ValidatePlan(ClientHostPlan plan)
     {
         if (plan.Nodes.Count == 0 || plan.Pools.Count == 0)
@@ -407,7 +534,7 @@ public sealed class ClientHost : IAsyncDisposable
     {
         ListenEndPoint = _localProxyEndPoint,
         AllowLan = false,
-        AllowUdpAssociate = false,
+        AllowUdpAssociate = true,
         MaxConnections = _options.MaxConnections,
         MaxConnectionsPerSource = _options.MaxConnectionsPerSource,
         HandshakeTimeout = _options.HandshakeTimeout,
@@ -535,6 +662,27 @@ public sealed class ClientHost : IAsyncDisposable
             EntryFlowFailure.Unavailable, "The TS1 exit returned an unsupported TCP exit status."),
     };
 
+    private static EntryFlowDispatchException MapUdpExitFailure(UdpExitStatus status) => status switch
+    {
+        UdpExitStatus.Denied => new EntryFlowDispatchException(
+            EntryFlowFailure.Denied, "The selected TS1 exit denied this UDP destination."),
+        UdpExitStatus.ConnectFailed => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit could not connect to the UDP destination."),
+        UdpExitStatus.Timeout => new EntryFlowDispatchException(
+            EntryFlowFailure.Timeout, "The TS1 exit timed out while opening this UDP destination."),
+        UdpExitStatus.LimitExceeded => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit cannot admit this UDP flow right now."),
+        UdpExitStatus.InvalidRequest => new EntryFlowDispatchException(
+            EntryFlowFailure.InvalidTarget, "The TS1 exit rejected this UDP destination as invalid."),
+        UdpExitStatus.Unreachable => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit reports that the UDP destination is unreachable."),
+        UdpExitStatus.SocketFailed => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit failed to open a socket for the UDP destination."),
+        _ => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit returned an unsupported UDP exit status."),
+    };
+
+
     private void ThrowIfDisposed()
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -555,6 +703,5 @@ internal sealed class ClientHostFlowDispatcher : IEntryFlowDispatcher
         _owner.DispatchTcpAsync(request, cancellationToken);
 
     public ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken) =>
-        ValueTask.FromException<IEntryUdpFlow>(new EntryFlowDispatchException(
-            EntryFlowFailure.Unavailable, "UDP relay is not supported by this client host slice."));
+        _owner.DispatchUdpAsync(request, cancellationToken);
 }

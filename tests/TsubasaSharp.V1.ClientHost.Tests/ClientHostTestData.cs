@@ -99,7 +99,7 @@ internal static class ClientHostTestData
         PingTimeoutMs = 600_000,
     };
 
-    public static Ts1SessionRuntimeOptions CreateRuntimeOptions() => new()
+    public static Ts1SessionRuntimeOptions CreateRuntimeOptions(Ts1SessionOptions? sessionOptions = null) => new()
     {
         TickIntervalMs = 10,
         NoProgressTimeoutMs = 60_000,
@@ -108,7 +108,7 @@ internal static class ClientHostTestData
         MaxBackoffMs = 400,
         MaxConnectRounds = 3,
         StableConnectionMs = 600_000,
-        SessionOptions = CreateSessionOptions(),
+        SessionOptions = sessionOptions ?? CreateSessionOptions(),
     };
 
     public static PolicyEvaluationContext HealthyContext() => new()
@@ -121,10 +121,11 @@ internal static class ClientHostTestData
     public static ClientHostOptions CreateOptions(
         PolicyEvaluationContext? context = null,
         TimeSpan? flowEstablishTimeout = null,
-        TimeSpan? handshakeTimeout = null) => new()
+        TimeSpan? handshakeTimeout = null,
+        Ts1SessionOptions? sessionOptions = null) => new()
     {
         PolicyContext = context ?? HealthyContext(),
-        RuntimeOptions = CreateRuntimeOptions(),
+        RuntimeOptions = CreateRuntimeOptions(sessionOptions),
         FlowEstablishTimeout = flowEstablishTimeout ?? TimeSpan.FromSeconds(5),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
         RelayBufferSize = 4096,

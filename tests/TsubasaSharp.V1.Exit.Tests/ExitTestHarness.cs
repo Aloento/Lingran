@@ -81,14 +81,14 @@ internal sealed class ExitTestPair : IAsyncDisposable
     public Ts1Session ClientSession { get; }
     public Ts1Session ServerSession { get; }
 
-    public static ExitTestPair Create()
+    public static ExitTestPair Create(Ts1SessionOptions? options = null, int tickIntervalMs = 5)
     {
         var clientCarrier = new TestCarrierConnection();
         var serverCarrier = new TestCarrierConnection { Peer = clientCarrier };
         clientCarrier.Peer = serverCarrier;
-        var options = new Ts1SessionOptions { PingIdleMs = 600_000, PingTimeoutMs = 600_000 };
-        var client = new Ts1Session(clientCarrier, options, tickIntervalMs: 5);
-        var server = new Ts1Session(serverCarrier, options with { IsInitiator = false }, tickIntervalMs: 5);
+        options ??= new Ts1SessionOptions { PingIdleMs = 600_000, PingTimeoutMs = 600_000 };
+        var client = new Ts1Session(clientCarrier, options, tickIntervalMs: tickIntervalMs);
+        var server = new Ts1Session(serverCarrier, options with { IsInitiator = false }, tickIntervalMs: tickIntervalMs);
         return new ExitTestPair(clientCarrier, serverCarrier, client, server);
     }
 

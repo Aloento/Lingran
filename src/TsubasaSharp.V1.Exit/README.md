@@ -5,7 +5,8 @@ reliable-bytes flows on one already admitted `Ts1Session`: it reads a small appl
 asks an injected authorizer for permission, connects through an injected connector, and only then relays
 bytes in both directions. `TsubasaSharp.V1.ClientHost` uses the same header before it returns a TCP flow
 to the local entry server. The separate UDP exit serves `UnreliableMessages` flows on an admitted
-session with the datagram protocol described below; no ClientHost or entry-server UDP wiring is included.
+session with the datagram protocol described below. ClientHost wires SOCKS5 UDP ASSOCIATE datagrams to
+those flows through the same policy gate used for TCP; this is a numeric UDP exit, not a TUN or raw-IP path.
 
 These are application-level protocols inside TS1 flows. They are not TS1 handshakes, replacements for TS1
 carrier security, or new cryptographic protocols. The TS1 session's existing admission and authenticated
@@ -75,8 +76,10 @@ var service = new TcpExitService(
 await service.RunAsync(shutdownToken);
 ```
 
-`RunAsync` is single-use and polls `PendingAcceptFlowIds`. Once `MaxConcurrentFlows` is reached, further
-pending flows are refused with TS1 `Busy`; active flows, header reads and connect attempts are bounded.
+`RunAsync` is single-use and observes `PendingAcceptFlows`, accepting only its service's `FlowKind`.
+Flows of another kind remain for the constructed owner of that kind, or are refused as `NotSupported`
+when no such owner exists (see Shared TCP and UDP sessions). Once `MaxConcurrentFlows` is reached,
+further pending flows are refused with TS1 `Busy`; active flows, header reads and connect attempts are bounded.
 Each relay uses two rented buffers of `StreamBufferSize` and awaits the flow/connection operations, so
 backpressure propagates to both peers. A clean FIN is forwarded as a half-close (`CompleteWritesAsync`
 or `flow.FinishAsync`); the other direction can continue until its own EOF. Resets, protocol errors,
@@ -147,11 +150,25 @@ socket endpoint to the service; it is not included in client status messages. A 
 becomes `ConnectFailed` (a timeout becomes `Timeout`). The service sends and receives through the
 connector without splitting, concatenating or retrying datagrams.
 
-Only `FlowKind.UnreliableMessages` flows are admitted. Another TS1 flow kind is reset with `NotSupported`,
-and a flow whose declared TS1 receive limits are too small for the wire or status is reset with
-`ParameterError`. Do not run `TcpExitService` and `UdpExitService` on the same `Ts1Session`: both poll the
-same `PendingAcceptFlowIds` queue and there is no built-in kind-aware dispatcher. Use one exit service per
-session in this slice.
+Only `FlowKind.UnreliableMessages` flows are admitted by this service. When no exit service has claimed
+another kind on the session, another TS1 flow kind is reset with `NotSupported` and counted as rejected.
+A flow whose declared TS1 receive limits are too small for the wire or status is reset with
+`ParameterError`. When both services are constructed for the same session, each kind is left to its owner.
+
+### Shared TCP and UDP sessions
+
+`TcpExitService` and `UdpExitService` may serve the same `Ts1Session`. Each service claims its
+`FlowKind` on construction. A poll skips pending flows whose kind is claimed by a different service and
+never accepts or resets another owner's flows. The session's `TryAcceptFlowAsync` atomically checks the
+pending state and kind, so two services of the same kind cannot both accept one flow. Construct all
+services that will share a session before starting them; the claim exists even before a service's
+`RunAsync` loop starts. Claims are process-local and keyed by the `Ts1Session` instance.
+
+With both services constructed, reliable-byte flows are left to `TcpExitService` and unreliable-message
+flows are left to `UdpExitService`; neither needs to accept and reject a foreign kind. When a service
+runs alone, an unclaimed foreign kind is still refused as `NotSupported` (the UDP service counts it as
+rejected). `PendingAcceptFlowIds` remains as the legacy ids-only view; `PendingAcceptFlows` exposes the
+kind alongside each id.
 
 `UdpExitServiceOptions` defaults and valid ranges:
 
@@ -213,14 +230,30 @@ flow before throwing. `EntryServer` keeps its existing SOCKS5 and HTTP CONNECT e
 A peer implementation must speak this header protocol. A legacy exit that accepts the flow but never
 replies will fail after the configured flow-establish timeout, not fall back to an unnegotiated relay.
 
+`ClientHost.DispatchUdpAsync` applies the same policy and admission ordering for SOCKS5 UDP ASSOCIATE:
+the destination must be numeric and the policy decision must explicitly use an exit. It opens an
+`UnreliableMessages` flow, sends OPEN, waits within `FlowEstablishTimeout` for a `Success` STATUS, and
+returns the `IEntryUdpFlow` only on success. Non-success statuses map to the same
+`EntryFlowDispatchException` categories as above; protocol errors, timeout, cancellation, close and
+failed sends reset the flow. It never falls back to ReliableBytes, retries, resolves DNS or sends directly.
+
+After establishment, each datagram is one UdpExit DATA message and each server DATA reply is one
+datagram. A rejected TS1 send resets and fails the flow instead of reporting success. A terminal
+STATUS ends the flow gracefully; a malformed response resets it. Disposing a client flow sends CLOSE
+best-effort and completes cleanup with bounded waits. `EntryServer` keeps its existing per-destination
+flow dispatch, including not retrying a destination whose OPEN failed.
+
+The end-to-end tests use a test-only in-process TS1 carrier seam. It is not a production TLS or
+HTTP/3 transport, and it does not complete a production carrier gate.
+
 ## Limits
 
 - Numeric destinations only. No domain targets, DNS or FakeIP.
-- TCP exit stays ReliableBytes only. UDP support is the server-side UDP exit over UnreliableMessages:
-  ClientHost and the entry server are not wired for UDP ASSOCIATE, TUN/TAP, raw IP/ICMP forwarding or a
-  generic packet relay.
-- Use one exit service per `Ts1Session`. `PendingAcceptFlowIds` is a shared queue and there is no built-in
-  kind-aware dispatcher; do not run `TcpExitService` and `UdpExitService` concurrently on one session.
+- TCP exit stays ReliableBytes only. ClientHost and the entry server wire SOCKS5 UDP ASSOCIATE to
+  UdpExitService over TS1 UnreliableMessages flows. This is not UDP to TUN/TAP, raw IP/ICMP forwarding,
+  a generic packet relay, or a production HTTP/3 carrier claim.
+- `TcpExitService` and `UdpExitService` may share a `Ts1Session` when both are constructed before use:
+  flow-kind claims and atomic kind/state acceptance keep each service from taking another service's flows.
 - Version 1 only and no negotiation/downgrade. Unknown versions, kinds, families and statuses fail closed.
 - `SocketTcpExitConnector` and `SocketUdpExitConnector` use the ambient OS routing/interface selection.
   Each UDP flow gets a fresh OS-chosen source port. No happy-eyeballs, proxy chaining, explicit
@@ -235,6 +268,7 @@ replies will fail after the configured flow-establish timeout, not fall back to 
 
 ```sh
 dotnet test tests/TsubasaSharp.V1.Exit.Tests/TsubasaSharp.V1.Exit.Tests.csproj -c Release
+dotnet test tests/TsubasaSharp.V1.ClientHost.Tests/TsubasaSharp.V1.ClientHost.Tests.csproj -c Release
 ```
 
 The tests cover exact wire bytes, malformed/truncated/oversized codec inputs, default-deny and failing
@@ -248,3 +282,11 @@ limits, payload bounds, full-queue drops without blocking client data, idle/life
 cleanup without a peer FIN, socket error mapping, reset/session-close/dispose teardown, datagram
 boundaries and cross-flow isolation, address-family/source-port selection, and real loopback UDP echo
 round trips for IPv4 and IPv6 when the host supports them.
+
+`ClientHostUdpExitTests` drives SOCKS5 UDP ASSOCIATE through `ClientHost`, a real TS1 session and flow,
+`UdpExitService`, and loopback UDP echo sockets for IPv4 and IPv6 (where supported), over a test-only
+in-process TS1 carrier seam with no TLS or HTTP/3. It covers shared-session TCP and UDP traffic,
+policy gates that fail closed before authorization or socket creation, default-deny authorization,
+connector refusal, send-backpressure exhaustion, and carrier abort plus idle cleanup. `ExitSharedSessionTests`
+covers kind-routed pending TCP and UDP flows without stealing or refusal. All test destinations are
+loopback or documentation literals; no external network is contacted.

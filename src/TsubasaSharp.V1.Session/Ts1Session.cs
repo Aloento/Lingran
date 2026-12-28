@@ -33,6 +33,7 @@ public sealed class Ts1Session : IAsyncDisposable
     private IReadOnlyDictionary<string, long> _counters =
         new Dictionary<string, long>(StringComparer.Ordinal);
     private uint[] _pendingAcceptIds = [];
+    private Ts1PendingFlow[] _pendingAcceptFlows = [];
     private long _progressSequence;
     private bool _closedByCarrier;
     private bool _closedLocally;
@@ -117,6 +118,8 @@ public sealed class Ts1Session : IAsyncDisposable
     public int Mps => _fabric.Mps;
     public bool IsClosed => Status.IsClosed;
     public IReadOnlyList<uint> PendingAcceptFlowIds => _pendingAcceptIds;
+    /// <summary>Pending inbound flows together with their TS1 flow kind, for kind-aware exit admission.</summary>
+    public IReadOnlyList<Ts1PendingFlow> PendingAcceptFlows => _pendingAcceptFlows;
     public IReadOnlyDictionary<string, long> GetCountersSnapshot() => _counters;
     public long GetCounter(string name) => _counters.TryGetValue(name, out long value) ? value : 0;
 
@@ -154,6 +157,30 @@ public sealed class Ts1Session : IAsyncDisposable
         Ts1ErrorCode reason = Ts1ErrorCode.Refused,
         CancellationToken cancellationToken = default) =>
         PostAsync(() => { _fabric.RefuseFlow(flowId, reason); return 0; }, cancellationToken);
+
+    /// <summary>
+    /// Atomically accepts a pending inbound flow only when it is still pending and has the expected TS1 kind.
+    /// Returns <see langword="null"/> when another actor already accepted it, it closed, or its kind differs.
+    /// This lets independent services share one session without one service consuming another service's flow.
+    /// </summary>
+    public Task<Ts1Flow?> TryAcceptFlowAsync(
+        uint flowId,
+        FlowKind expectedKind,
+        FlowReceiveParameters? receiveParameters = null,
+        byte? priorityGranted = null,
+        CancellationToken cancellationToken = default) =>
+        PostAsync(() =>
+        {
+            if (!Enum.IsDefined(expectedKind))
+                throw new ArgumentOutOfRangeException(nameof(expectedKind));
+            if (!_fabric.TryGetFlow(flowId, out Flow? candidate) || candidate is null ||
+                candidate.State != FlowPhase.AcceptPending || candidate.Kind != expectedKind)
+            {
+                return null;
+            }
+
+            return Wrap(_fabric.AcceptFlow(flowId, receiveParameters, priorityGranted));
+        }, cancellationToken);
 
     /// <summary>Runs timers, drains outbound work and pumps the bound carrier.</summary>
     public Task PulseAsync(CancellationToken cancellationToken = default) =>
@@ -414,6 +441,13 @@ public sealed class Ts1Session : IAsyncDisposable
     private void RefreshFromFabric()
     {
         _pendingAcceptIds = _fabric.PendingAcceptFlowIds.ToArray();
+        var pendingFlows = new List<Ts1PendingFlow>(_pendingAcceptIds.Length);
+        foreach (uint pendingId in _pendingAcceptIds)
+        {
+            if (_fabric.TryGetFlow(pendingId, out Flow? pending) && pending is not null)
+                pendingFlows.Add(new Ts1PendingFlow(pendingId, pending.Kind));
+        }
+        _pendingAcceptFlows = pendingFlows.ToArray();
         foreach (Ts1Flow flow in _flows.Values.ToArray())
         {
             flow.Refresh();

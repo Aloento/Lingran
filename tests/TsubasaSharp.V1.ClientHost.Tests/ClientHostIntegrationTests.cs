@@ -305,22 +305,19 @@ public sealed class ClientHostIntegrationTests
     }
 
     [Fact]
-    public async Task Udp_associate_is_rejected_and_never_creates_a_udp_or_ts1_flow()
+    public async Task Udp_associate_is_accepted_without_creating_a_ts1_flow_until_a_datagram_arrives()
     {
         await using HostBuild build = await ClientHostTestData.CreateHostAsync();
         await build.Host.StartAsync();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        const byte ReplyCommandNotSupported = 7;
 
-        (TcpClient client, byte reply) = await ClientHostWireClient.Socks5Async(
-            build.Port,
-            IPAddress.Any,
-            destinationPort: 0,
-            command: 3,
-            cancellationToken: timeout.Token);
-        using (client)
-            Assert.Equal(ReplyCommandNotSupported, reply);
+        using Socks5UdpTestAssociation association =
+            await Socks5UdpTestAssociation.CreateAsync(build.Port, timeout.Token);
+        Assert.True(IPAddress.IsLoopback(association.Relay.Address));
+        Assert.InRange(association.Relay.Port, 1, ushort.MaxValue);
 
+        // The legacy test carrier only handles TCP exit flows; an idle UDP association
+        // must not create a TS1 flow or reach any exit before the first datagram.
         Assert.Equal(0, build.Factory.AcceptedFlowCount);
         Assert.Equal(0, build.Factory.EchoedBytes);
         Assert.Empty(build.Factory.ServerErrors);
