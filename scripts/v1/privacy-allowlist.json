@@ -343,106 +343,6 @@
     },
     {
       "rule": "secret.assignment",
-      "path": "src/TsubasaSharp.Presentation/Localization/LocKeys.g.cs",
-      "reason": "Generated localization key catalog: literal values are resource keys, never credentials"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "scripts/release/selftest.py",
-      "reason": "Release self-test harness: hard-coded values are synthetic placeholder passwords used only as fixtures"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Crypto.Tests/Vectors/*.json",
-      "reason": "Synthetic known-answer test vectors for crypto primitives; never used outside tests"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/Vectors/*.json",
-      "reason": "Synthetic known-answer test vectors for the protocol; never used outside tests"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientSessionControllerCommandTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientSessionControllerE2ETests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientSessionControllerPasswordTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Presentation.Tests/PasswordTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Presentation.Tests/ProfileExportTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Presentation.Tests/ProfilesTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Presentation.Tests/TunCaptureTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/CliCapCarryTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/CliCapHopsTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/LatestCliObservabilityTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/LatestCliTransportExpansionTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/LatestCliUnifiedServerTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/LatestVpnGatewayBridgeTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/ServeControlSurfaceTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Protocol.Tests/V07TopologyTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.SelfUpdate.Tests/SelfUpdateCommandTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.Socks5.Tests/Socks5RobustnessTests.cs",
       "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
     },
@@ -450,21 +350,6 @@
       "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.Socks5.Tests/UdpAssociateTests.cs",
       "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Telemetry.Tests/ManagementControlSurfaceTests.cs",
-      "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"
-    },
-    {
-      "rule": "secret.auth",
-      "path": "tests/TsubasaSharp.Client.Core.Tests/ClientControlAndNavigationTests.cs",
-      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
-    },
-    {
-      "rule": "secret.auth",
-      "path": "tests/TsubasaSharp.Protocol.Tests/CliSocks5MixedProxyTests.cs",
-      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
     },
     {
       "rule": "secret.auth",
@@ -485,36 +370,6 @@
       "rule": "secret.auth",
       "path": "tests/TsubasaSharp.Socks5.Tests/ProxyConnectionTelemetryTests.cs",
       "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
-    },
-    {
-      "rule": "secret.auth",
-      "path": "tests/TsubasaSharp.Telemetry.Tests/ManagementControlSurfaceTests.cs",
-      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
-    },
-    {
-      "rule": "secret.auth",
-      "path": "tests/TsubasaSharp.Update.Tests/UpdateWorkflowTests.cs",
-      "reason": "Reviewed synthetic Authorization/Cookie fixtures in this test file only; values are dummy strings"
-    },
-    {
-      "rule": "secret.cli-arg",
-      "path": "tests/TsubasaSharp.Telemetry.Tests/ManagementControlSurfaceTests.cs",
-      "reason": "Reviewed synthetic command-line secret fixture used only to test redaction"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "scripts/bench/parity/runner.py",
-      "reason": "Bench harness builds unique synthetic test passwords at runtime from generated tags; no literal credential"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Presentation.Tests/ServerTests.cs",
-      "reason": "Reviewed synthetic shared-password fixture used only by local server/client presentation unit tests"
-    },
-    {
-      "rule": "secret.assignment",
-      "path": "tests/TsubasaSharp.Obfs.Tests/Vectors/*.json",
-      "reason": "Synthetic known-answer test vectors for legacy obfs fixtures; never used outside tests"
     },
     {
       "rule": "ip.public",

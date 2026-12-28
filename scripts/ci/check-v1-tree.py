@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -24,6 +25,19 @@ REMOVED_DIRECTORIES = (
     "src/TsubasaSharp.L3Vpn", "tests/TsubasaSharp.L3Vpn.Tests",
     "src/TsubasaSharp.Mesh", "tests/TsubasaSharp.Mesh.Tests",
     "src/TsubasaSharp.Share", "tests/TsubasaSharp.Share.Tests",
+    # Legacy application, adapter and release-facing projects were removed
+    # with the old protocol; v1 replacements must use new project names and
+    # the new module boundaries rather than restoring these trees.
+    "src/TsubasaSharp.App.Avalonia", "src/TsubasaSharp.Cli",
+    "src/TsubasaSharp.Client.Core", "src/TsubasaSharp.Presentation",
+    "src/TsubasaSharp.SelfUpdate", "src/TsubasaSharp.SystemProxy",
+    "src/TsubasaSharp.Telemetry", "src/TsubasaSharp.Tun.Runtime",
+    "src/TsubasaSharp.TunnelHost", "src/TsubasaSharp.Update",
+    "tests/TsubasaSharp.Android.Rules.Tests", "tests/TsubasaSharp.App.iOS.Tests",
+    "tests/TsubasaSharp.Client.Core.Tests", "tests/TsubasaSharp.Presentation.Tests",
+    "tests/TsubasaSharp.SelfUpdate.Tests", "tests/TsubasaSharp.SystemProxy.Tests",
+    "tests/TsubasaSharp.Telemetry.Tests", "tests/TsubasaSharp.Tun.Runtime.Tests",
+    "tests/TsubasaSharp.TunnelHost.Tests", "tests/TsubasaSharp.Update.Tests",
 )
 
 
@@ -53,6 +67,10 @@ def main() -> int:
         return fail("TsubasaSharp.Core.slnf must contain exactly the current TsubasaSharp.slnx projects")
     if not solution_projects:
         return fail("solution has no projects")
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "*.csproj"],
+                             capture_output=True, text=True, check=True).stdout.splitlines()
+    if {path.replace("\\", "/") for path in tracked} != set(solution_projects):
+        return fail("tracked csproj files must equal the current TsubasaSharp.slnx projects")
     for relative in REMOVED_DIRECTORIES:
         legacy_dir = ROOT / relative
         if next(iter_files(legacy_dir, ".cs"), None) or next(iter_files(legacy_dir, ".csproj"), None):
