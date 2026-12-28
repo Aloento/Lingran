@@ -298,12 +298,11 @@ to validate the compiled rule and pool shape; this is not runtime health and is 
 the host. At each TCP/UDP flow or resolved-address decision, ClientHost replaces the evaluation
 context's health with a fresh snapshot derived from the live TS1 session runtimes (caller-supplied
 static health cannot override it). Only a Connected runtime with an open session is Healthy;
-Unavailable, Faulted and Closed are Unhealthy; Idle, Connecting and Reconnecting are Unknown.
-No separate network probe is performed. With no eligible connected candidate, routing fails closed
+Unavailable, Faulted and Closed are Unhealthy; Idle, Connecting and Reconnecting are Unknown. A Connected runtime with a missing or closed session is also Unknown, and health is never Degraded. Health does not probe destination, latency or exit acceptance; no separate network probe is performed. `run` prints the runtime exit health; `check-config` and initial validation use a separate synthetic healthy context only for startup shape probes. With no eligible connected candidate, routing fails closed
 without direct fallback. Manual selection and LoadBalance sticky affinity are preserved while
 the chosen runtime is usable; selection changes only for a later flow/address decision. Once an
 exit accepts a flow or its payload, that flow is never silently rerouted to another node; an
-unusable selection reports failure. There is no multi-node retry or supervisor, and the session
+unusable selection reports failure; a narrow pre-dispatch race fails cleanly. There is no multi-node retry or supervisor, and the session
 runtime's own reconnect behavior is used as shipped.
 
 `run` exposes the existing real `ClientHost`: a loopback-only entry listener supporting SOCKS5
@@ -638,10 +637,10 @@ block、reject 或路由到其命名池。缺失或未知事实只会跳过依�
 （延迟未知）只用于验证规则与池的结构，不代表运行时健康，也不会安装到宿主。每个 TCP/UDP 流及每次
 解析地址决策时，ClientHost 都会以实时 TS1 会话运行时重新生成健康快照并替换求值上下文（调用方传入的
 静态健康不能覆盖它）。只有 Connected 且会话打开的运行时为 Healthy；Unavailable、Faulted、Closed 为
-Unhealthy；Idle、Connecting、Reconnecting 为 Unknown。不执行额外的网络探测。没有符合条件的已连接
+Unhealthy；Idle、Connecting、Reconnecting 为 Unknown；Connected 但会话缺失或已关闭也为 Unknown，绝不会是 Degraded。健康不探测目标、延迟或出口是否接受；不执行额外的网络探测。`run` 会打印运行时出口健康；`check-config` 与初始校验只为启动形态探针使用单独的合成健康上下文。没有符合条件的已连接
 候选时，路由 fail closed，不会回退直连。只要所选运行时仍可用，Manual 选择与 LoadBalance 粘性亲和
 保持不变；选择只会在后续流或地址决策时变化。出口一旦接受流或负载，该流绝不会被静默改路由到其他
-节点，选择不可用时会报告失败。CLI 不提供多节点重试或进程监督器；沿用已交付的会话运行时自带的重连行为。
+节点，选择不可用时会报告失败；狭窄的派发前竞态会干净失败。CLI 不提供多节点重试或进程监督器；沿用已交付的会话运行时自带的重连行为。
 
 `run` 使用现有真实 `ClientHost`：仅回环入口，支持 SOCKS5 和 HTTP CONNECT，支持数值 IP 的
 TCP CONNECT 目标，以及显式数值 IPv4/IPv6 数据报的 SOCKS5 UDP ASSOCIATE；在显式 custom DNS 下，

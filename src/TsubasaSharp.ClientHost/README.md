@@ -61,13 +61,13 @@ After resolution, a non-timeout candidate failure may advance to the next policy
 bounded `ExitObservation` values derived at read time from each TS1 session runtime's status and
 its current session. This performs no network probe and includes no credentials, endpoints or
 transport secrets. Only Connected with a non-null, open session is Healthy; Unavailable, Faulted
-and Closed are Unhealthy; Idle, Connecting and Reconnecting are Unknown. Policy evaluation receives
+and Closed are Unhealthy; Idle, Connecting and Reconnecting are Unknown; a Connected runtime with a missing or closed session is also Unknown. Health is never Degraded and does not probe the destination, latency or exit acceptance. Policy evaluation receives
 a fresh snapshot at each flow or resolved-address decision and overrides any caller-supplied
 health snapshot, observation time or max age with runtime-derived health and no fabricated
 latency. After selection, dispatch still requires the selected runtime to be Connected with an
 open session; a later loss fails that flow closed and never silently reroutes it or falls back to
 direct. Selection is repeated only for a later flow or resolved-address decision, preserving
-Manual confirmation and LoadBalance sticky state. A selected-flow retry before payload/exit
+Manual confirmation and LoadBalance sticky state. A narrow pre-dispatch race fails cleanly, without rerouting or retry. A selected-flow retry before payload/exit
 acceptance is not implemented.
 
 ## TCP exit status-header and relay accounting
