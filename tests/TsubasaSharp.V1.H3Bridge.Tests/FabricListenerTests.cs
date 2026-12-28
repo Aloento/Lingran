@@ -43,13 +43,36 @@ public sealed class FabricListenerTests
         }
     }
 
+    private static async Task AssertPeerTerminatedAsync(FabricTestPeer peer, CancellationToken cancellationToken)
+    {
+        // A listener stop can race the handler returning normally: the lane may send a best-effort
+        // CLOSE before shutdown closes the socket. Accept either that frame then EOF, or direct EOF/reset.
+        try
+        {
+            FabricWireFrame? terminal = await peer.ReadFrameAsync(cancellationToken);
+            if (terminal is null)
+            {
+                return;
+            }
+
+            AssertClose(terminal.Value);
+            Assert.True(await peer.IsClosedAsync(Patience, cancellationToken));
+        }
+        catch (IOException)
+        {
+        }
+        catch (SocketException)
+        {
+        }
+    }
+
     [Fact]
     public async Task ValidOpen_RoundTripsData_BothDirections()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         string laneId = new string('a', FabricProtocol.LaneIdLength);
-        string subject = "synthetic-subject-1";
-        string tokenId = "synthetic-token-record-1";
+        string subject = "example-subject-1";
+        string tokenId = "example-token-record-1";
         byte[] firstPayload = Enumerable.Range(1, 8).Select(i => (byte)i).ToArray();
         byte[] secondPayload = [0xAA, 0xBB, 0xCC];
         byte[] replyPayload = [9, 8, 7, 6];
@@ -555,7 +578,7 @@ public sealed class FabricListenerTests
         handler.ThrowIfFailed();
         await lane.Completion.WaitAsync(Patience);
         Assert.True(lane.Completion.IsCompletedSuccessfully);
-        Assert.True(await peer.IsClosedAsync(Patience, timeout.Token));
+        await AssertPeerTerminatedAsync(peer, timeout.Token);
         Assert.Equal(port, listener.BoundPort);
 
         using (var probe = new TcpListener(IPAddress.Loopback, port))

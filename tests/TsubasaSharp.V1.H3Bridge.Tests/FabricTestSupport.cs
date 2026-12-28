@@ -13,8 +13,8 @@ internal static class FabricTestWire
     public const byte Data = 2;
     public const byte Close = 3;
     public const string LaneId = "0123456789abcdef0123456789abcdef";
-    public const string Subject = "synthetic-subject";
-    public const string TokenId = "synthetic-token-record";
+    public const string Subject = "example-subject";
+    public const string TokenId = "example-token-record";
 
     public static byte[] OpenJson(
         string laneId = LaneId,
