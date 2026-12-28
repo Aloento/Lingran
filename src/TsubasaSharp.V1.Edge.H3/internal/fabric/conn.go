@@ -106,7 +106,17 @@ func (c *Conn) Send(payload []byte) error {
 	if c.writeClosed {
 		return net.ErrClosed
 	}
-	return WriteFrame(c.Conn, Frame{Type: FrameData, Payload: payload})
+	// A lane's invalidation fence waits for an already-entered Send to return.
+	// Bound that wait even if the local peer stops reading; the dial deadline
+	// was cleared after OPEN, so every DATA write needs its own deadline.
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(DialTimeout)); err != nil {
+		return err
+	}
+	err := WriteFrame(c.Conn, Frame{Type: FrameData, Payload: payload})
+	if clearErr := c.Conn.SetWriteDeadline(time.Time{}); err == nil {
+		err = clearErr
+	}
+	return err
 }
 
 // Recv returns the next DATA payload. A CLOSE frame yields io.EOF. Missing

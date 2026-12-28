@@ -35,7 +35,7 @@ step and does not rotate the key. The h2c bearer field is still visible to local
 ## Loopback Bearer introspection
 
 `BearerIntrospectionServer(tokens, trust, options)` hosts POST on one exact path (default
-`/introspect`) at an IPv4 loopback port. Each call performs a signed two-request exchange on one
+`/introspect`) at an IPv4 loopback port. Each admission or open-lane check performs a signed two-request exchange on one
 HTTP/2 prior-knowledge connection:
 
 1. The edge sends `X-Tsubasa-Local-Phase: challenge`, a random `X-Tsubasa-Local-Nonce` and a
@@ -43,9 +43,10 @@ HTTP/2 prior-knowledge connection:
    and returns an empty 200 with a fresh `X-Tsubasa-Local-Server-Nonce` and reply proof. The
    pending challenge is tied to the Kestrel connection, limited to one outstanding challenge per
    connection, and expires after 5 seconds (4096 pending challenges process-wide).
-2. The edge verifies the server proof before it sends the Bearer field. It then posts
-   `X-Tsubasa-Local-Phase: authenticate`, the opaque `Authorization` value, the challenge nonces,
-   a fresh nonce and a proof binding the value's SHA-256 digest. A request reaching proof
+2. The edge verifies the server proof before it sends the Bearer field. It then posts either
+   `X-Tsubasa-Local-Phase: authenticate` for a new lane or `X-Tsubasa-Local-Phase: revalidate`
+   for an already-open lane, with the opaque `Authorization` value, the challenge nonces,
+   a fresh nonce and a proof binding the value's SHA-256 digest under the phase-specific domain. A request reaching proof
    verification consumes its pending challenge, even if that proof is wrong. The server checks
    the local proof first, then delegates the credential to the existing `BearerTokenService`
    authentication handler. Revocation, expiry and store semantics stay in `TsubasaSharp.V1.Auth`.
@@ -53,11 +54,27 @@ HTTP/2 prior-knowledge connection:
 A successful 200 has `Content-Type: application/json`, `Cache-Control: no-store` and a
 `X-Tsubasa-Local-Proof` over the exact body and both request nonces. The authenticated device id
 is `sub`, the token record id is `jti`, and `fabricCapability` is a random 32-byte single-use
-capability encoded as base64url:
+capability encoded as base64url. An `authenticate` success is exactly:
 
 ```json
 {"active":true,"sub":"<authenticated subject>","jti":"<token record id>","fabricCapability":"<base64url capability>"}
 ```
+
+A `revalidate` success proves the same token is still active without issuing another capability.
+Its proof uses the separate `tsubasa-h3/local/introspect/revalidate/response/v1` domain, and its
+body has exactly three fields:
+
+```json
+{"active":true,"sub":"<authenticated subject>","jti":"<token record id>"}
+```
+
+The request proof also has its own `tsubasa-h3/local/introspect/revalidate/v1` domain. Authenticate
+and revalidate proofs are not interchangeable; a wrong-domain proof is rejected with empty 400
+and consumes the pending challenge at proof verification. Revoked, rotated-away, expired or
+unknown tokens return the same empty 401 for revalidate, token-service exceptions empty 503, and
+no capability is reserved or issued. This endpoint does not run a background poller; the Go edge
+retains the bearer per active token group in memory and polls at its configured interval, then
+closes all lanes for the token when revalidation rejects it. See edge PROTOCOL.md section 5.4.
 
 The capability is bound to that subject and token id, expires after 30 seconds by default (1
 second to 5 minutes is configurable), and is removed atomically when redeemed by the fabric
@@ -186,7 +203,9 @@ Tests use synthetic token records, ephemeral trust keys and synthetic fabric fra
 `H3LocalTrustTests` covers key parsing, proof vectors and expiry/capacity/single-use rules.
 `BearerIntrospectionServerTests` uses a real Kestrel h2c server and HttpClient over IPv4
 loopback, including wrong-key, tampered-challenge, replay, one-time capability and failure-response
-coverage. `FabricListenerTests` uses a real `FabricListener` and loopback TcpClient peers for
+coverage. It also checks the signed revalidate three-field response without a capability, uniform
+401 for revoked/rotated/expired/unknown tokens, and that authenticate/revalidate proof domains
+are separate and consume challenges. `FabricListenerTests` uses a real `FabricListener` and loopback TcpClient peers for
 handshake, missing/wrong/replayed/other-subject capability, concurrency and shutdown cases. No
 external network or real credentials are used.
 
@@ -195,7 +214,9 @@ composes these real bridge components with the Auth library and prints synthetic
 connection data on a private pipe. From `src/TsubasaSharp.V1.Edge.H3`, `./integration.sh` builds
 that host and runs the Go real HTTP/3 client test tagged `integration`, exercising ordinary
 proxying, unknown-Bearer rejection, signed introspection, capability redemption, datagrams and
-clean closure across both languages. See the edge README for the exact command and environment.
+clean closure across both languages. It also has a test that uses a private control pipe to call
+the real token service's revoke, rotate and short-lived issue operations while real HTTP/3 lanes
+are open, observing lane closure, denial of old admissions and successful new-token lanes. See the edge README for the exact command and environment.
 
 ## Known gaps
 
@@ -207,5 +228,6 @@ clean closure across both languages. See the edge README for the exact command a
   distributed replay cache exists. Run one bridge process per trust key and key epoch.
 - No production host composition, admission policy, rate limiting, or metrics are included. The
   integration host is test-only and must not be deployed as a service.
+- Open-lane revocation is detected by the Go edge polling this endpoint, not by a push message from the token service. The local endpoint always performs the current token-store check, but a closed or single validation can still have an already-admitted datagram in flight, and serialized introspection load can delay detection beyond one interval. The Go edge drops its reference to a group's retained bearer when the last lane leaves, but Go strings are immutable and are not explicitly zeroized; the .NET library contains no standalone revocation dispatcher or background poller.
 - No TLS or public listener is implemented; the HTTP introspection listener is h2c on loopback.
 - TS1 session/runtime integration and security-evidence policy remain open as described above.

@@ -27,6 +27,7 @@ type handler struct {
 	logger        *slog.Logger
 	proxy         *httputil.ReverseProxy
 	introspection *introspect.Client
+	revalidation  *revalidationRegistry
 	localTrustKey []byte
 	proxySlot     chan struct{}
 	authSlot      chan struct{}
@@ -54,6 +55,7 @@ func newHandler(cfg Config) (*handler, error) {
 		cfg:           cfg,
 		logger:        logger,
 		introspection: ic,
+		revalidation:  newRevalidationRegistry(ic, cfg.RevalidateInterval),
 		localTrustKey: localTrustKey,
 		proxySlot:     make(chan struct{}, cfg.MaxProxyRequests),
 		authSlot:      make(chan struct{}, cfg.MaxAuthRequests),
@@ -64,6 +66,7 @@ func newHandler(cfg Config) (*handler, error) {
 }
 
 func (h *handler) close() {
+	h.revalidation.close()
 	h.introspection.CloseIdleConnections()
 	if tr, ok := h.proxy.Transport.(*http.Transport); ok {
 		tr.CloseIdleConnections()

@@ -48,6 +48,7 @@ func TestConfigValidateAppliesDefaults(t *testing.T) {
 		MaxRequestBody:       1 << 20,
 		IdleTimeout:          30 * time.Second,
 		HandshakeIdleTimeout: 5 * time.Second,
+		RevalidateInterval:   time.Second,
 		Logger:               cfg.Logger,
 	}
 	if after := cfg; !reflect.DeepEqual(after, want) {
@@ -128,6 +129,9 @@ func TestConfigValidateRejectsInvalidValues(t *testing.T) {
 		{"idle timeout over cap", func(c *Config) { c.IdleTimeout = maxAllowedIdleTimeout + time.Second }},
 		{"handshake timeout too short", func(c *Config) { c.HandshakeIdleTimeout = 500 * time.Millisecond }},
 		{"handshake timeout over cap", func(c *Config) { c.HandshakeIdleTimeout = maxAllowedHandshake + time.Second }},
+		{"revalidate interval negative", func(c *Config) { c.RevalidateInterval = -time.Millisecond }},
+		{"revalidate interval too short", func(c *Config) { c.RevalidateInterval = minRevalidateInterval - time.Millisecond }},
+		{"revalidate interval over cap", func(c *Config) { c.RevalidateInterval = maxRevalidateInterval + time.Millisecond }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

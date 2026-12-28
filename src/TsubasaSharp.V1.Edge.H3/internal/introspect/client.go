@@ -142,6 +142,27 @@ type introspectionResponse struct {
 	FabricCapability string `json:"fabricCapability"`
 }
 
+type revalidationResponse struct {
+	Active  bool   `json:"active"`
+	Subject string `json:"sub"`
+	TokenID string `json:"jti"`
+}
+
+// decodeResponse accepts exactly one JSON object with no unknown fields and no
+// trailing value. It never includes the body in an error.
+func decodeResponse(body []byte, target any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(target); err != nil {
+		return fmt.Errorf("decode introspection response")
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("decode introspection response")
+	}
+	return nil
+}
+
 func validateIdentity(s string) bool {
 	if len(s) == 0 || len(s) > 128 {
 		return false
@@ -223,6 +244,26 @@ func (c *Client) preflight(ctx context.Context) (clientNonce, serverNonce []byte
 // are ErrUnauthorized; every other failure is a plain error for 503. No error
 // contains the header value, capability or response body.
 func (c *Client) Authenticate(ctx context.Context, authorization string) (Principal, error) {
+	return c.exchange(ctx, authorization, false)
+}
+
+// Revalidate performs the same locally authenticated h2c preflight and
+// forwards the complete Authorization value, but uses the domain-separated
+// revalidate phase. The endpoint must return active=true and the same
+// sub/jti; its signed body has no fabric capability. A successful result has
+// an empty Capability. HTTP 401/403 are ErrUnauthorized and every other
+// failure is a plain error. Callers must fail closed on either.
+func (c *Client) Revalidate(ctx context.Context, authorization string) (Principal, error) {
+	if authorization == "" {
+		return Principal{}, ErrUnauthorized
+	}
+	// Include queueing for the single introspection exchange in this deadline.
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	return c.exchange(ctx, authorization, true)
+}
+
+func (c *Client) exchange(ctx context.Context, authorization string, revalidate bool) (Principal, error) {
 	if authorization == "" {
 		return Principal{}, ErrUnauthorized
 	}
@@ -248,10 +289,18 @@ func (c *Client) Authenticate(ctx context.Context, authorization string) (Princi
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", authorization)
-	req.Header.Set(localtrust.HeaderPhase, localtrust.PhaseAuthenticate)
+	phase := localtrust.PhaseAuthenticate
+	if revalidate {
+		phase = localtrust.PhaseRevalidate
+	}
+	req.Header.Set(localtrust.HeaderPhase, phase)
 	req.Header.Set(localtrust.HeaderNonce, localtrust.Encode(authNonce))
 	req.Header.Set(localtrust.HeaderServerNonce, localtrust.Encode(serverNonce))
-	req.Header.Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectAuthenticateRequest(c.key, c.path, clientNonce, serverNonce, authNonce, authorization)))
+	if revalidate {
+		req.Header.Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectRevalidateRequest(c.key, c.path, clientNonce, serverNonce, authNonce, authorization)))
+	} else {
+		req.Header.Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectAuthenticateRequest(c.key, c.path, clientNonce, serverNonce, authNonce, authorization)))
+	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return Principal{}, fmt.Errorf("introspection request failed")
@@ -277,18 +326,31 @@ func (c *Client) Authenticate(ctx context.Context, authorization string) (Princi
 			return Principal{}, fmt.Errorf("introspection response missing proof")
 		}
 		proof, err := localtrust.DecodeExact(proofText, localtrust.ProofSize)
-		if err != nil || !localtrust.Equal(proof, localtrust.IntrospectResponse(c.key, c.path, clientNonce, serverNonce, authNonce, body)) {
+		var expectedProof []byte
+		if revalidate {
+			expectedProof = localtrust.IntrospectRevalidateResponse(c.key, c.path, clientNonce, serverNonce, authNonce, body)
+		} else {
+			expectedProof = localtrust.IntrospectResponse(c.key, c.path, clientNonce, serverNonce, authNonce, body)
+		}
+		if err != nil || !localtrust.Equal(proof, expectedProof) {
 			return Principal{}, fmt.Errorf("introspection response authentication failed")
 		}
-		var r introspectionResponse
-		dec := json.NewDecoder(bytes.NewReader(body))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&r); err != nil {
-			return Principal{}, fmt.Errorf("decode introspection response")
+		if revalidate {
+			var r revalidationResponse
+			if err := decodeResponse(body, &r); err != nil {
+				return Principal{}, err
+			}
+			if !r.Active {
+				return Principal{}, ErrUnauthorized
+			}
+			if !validateIdentity(r.Subject) || !validateIdentity(r.TokenID) {
+				return Principal{}, fmt.Errorf("introspection response missing verified identity")
+			}
+			return Principal{Subject: r.Subject, TokenID: r.TokenID}, nil
 		}
-		var trailing json.RawMessage
-		if err := dec.Decode(&trailing); err != io.EOF {
-			return Principal{}, fmt.Errorf("decode introspection response")
+		var r introspectionResponse
+		if err := decodeResponse(body, &r); err != nil {
+			return Principal{}, err
 		}
 		if !r.Active {
 			return Principal{}, ErrUnauthorized

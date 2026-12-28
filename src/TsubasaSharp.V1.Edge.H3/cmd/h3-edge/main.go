@@ -48,6 +48,7 @@ func run() error {
 	maxRequestBody := fs.Int64("max-request-body", 0, "maximum proxied request body bytes (0 = default 1 MiB)")
 	idleTimeout := fs.Duration("idle-timeout", 0, "QUIC idle timeout (0 = default 30s)")
 	handshakeIdleTimeout := fs.Duration("handshake-timeout", 0, "QUIC handshake idle timeout (0 = default 5s)")
+	revalidateInterval := fs.Duration("revalidate-interval", 0, "open TS1 bearer revalidation interval (0 = default 1s, range 50ms..5m)")
 	logLevel := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -81,6 +82,7 @@ func run() error {
 		MaxRequestBody:       *maxRequestBody,
 		IdleTimeout:          *idleTimeout,
 		HandshakeIdleTimeout: *handshakeIdleTimeout,
+		RevalidateInterval:   *revalidateInterval,
 		Logger:               logger,
 	}
 	srv, err := edge.New(cfg)

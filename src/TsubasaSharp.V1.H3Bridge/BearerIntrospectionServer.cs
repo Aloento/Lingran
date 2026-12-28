@@ -20,7 +20,9 @@ namespace TsubasaSharp.V1.H3Bridge;
 /// <remarks>
 /// A keyed preflight challenge is verified before the Authorization field is sent. The endpoint
 /// delegates token validation to <see cref="BearerTokenService"/> through the existing <c>Bearer</c>
-/// authentication handler, then returns a signed JSON response carrying a single-use fabric capability.
+/// authentication handler. Initial authentication returns a signed JSON response carrying a single-use
+/// fabric capability; the signed <c>revalidate</c> phase rechecks an already-open lane without issuing
+/// another capability.
 /// Local proof failures get an empty 400; every rejected token gets the same empty 401 response.
 /// The channel is authenticated, not encrypted. The server does not log request headers.
 /// </remarks>
@@ -301,7 +303,8 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
                 return;
             }
 
-            if (!string.Equals(phase, H3LocalTrust.AuthenticatePhase, StringComparison.Ordinal))
+            bool revalidate = string.Equals(phase, H3LocalTrust.RevalidatePhase, StringComparison.Ordinal);
+            if (!revalidate && !string.Equals(phase, H3LocalTrust.AuthenticatePhase, StringComparison.Ordinal))
             {
                 await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
                 return;
@@ -312,15 +315,18 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
             bool hasAuthNonce = TrySingleHeader(context.Request, H3LocalTrust.NonceHeader, out string authNonceText)
                 && H3LocalTrust.TryDecodeBase64Url32(authNonceText, out authNonce);
             if (!TrySingleHeader(context.Request, "Authorization", out string authorization)
-                || !hasProof || !hasServerNonce || !hasAuthNonce
-                || !_trust.VerifyIntrospectAuthenticate(
-                    context.Connection.Id,
-                    expectedPath,
-                    serverNonce,
-                    authNonce,
-                    authorization,
-                    proof,
-                    out clientNonce))
+                || !hasProof || !hasServerNonce || !hasAuthNonce)
+            {
+                await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                return;
+            }
+
+            bool localProofValid = revalidate
+                ? _trust.VerifyIntrospectRevalidate(
+                    context.Connection.Id, expectedPath, serverNonce, authNonce, authorization, proof, out clientNonce)
+                : _trust.VerifyIntrospectAuthenticate(
+                    context.Connection.Id, expectedPath, serverNonce, authNonce, authorization, proof, out clientNonce);
+            if (!localProofValid)
             {
                 await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
                 return;
@@ -352,14 +358,27 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
                 return;
             }
 
-            if (!_trust.TryIssueCapability(subject!, tokenId!, out string capability))
+            byte[] body;
+            byte[] responseProof;
+            if (revalidate)
             {
-                await WriteEmptyAsync(context, StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
-                return;
+                // Revalidation checks liveness only. It must not consume the bounded
+                // single-use capability table or return a reusable fabric credential.
+                body = CreateActiveIdentityPayload(subject!, tokenId!);
+                responseProof = _trust.IntrospectRevalidateResponseProof(expectedPath, clientNonce, serverNonce, authNonce, body);
+            }
+            else
+            {
+                if (!_trust.TryIssueCapability(subject!, tokenId!, out string capability))
+                {
+                    await WriteEmptyAsync(context, StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
+                    return;
+                }
+
+                body = CreateActivePayload(subject!, tokenId!, capability);
+                responseProof = _trust.IntrospectResponseProof(expectedPath, clientNonce, serverNonce, authNonce, body);
             }
 
-            byte[] body = CreateActivePayload(subject!, tokenId!, capability);
-            byte[] responseProof = _trust.IntrospectResponseProof(expectedPath, clientNonce, serverNonce, authNonce, body);
             context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "application/json";
             context.Response.ContentLength = body.Length;
@@ -417,6 +436,21 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
             writer.WriteString("sub", subject);
             writer.WriteString("jti", tokenId);
             writer.WriteString(H3LocalTrust.CapabilityProperty, capability);
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
+    }
+
+    private static byte[] CreateActiveIdentityPayload(string subject, string tokenId)
+    {
+        var buffer = new ArrayBufferWriter<byte>(96);
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteBoolean("active", true);
+            writer.WriteString("sub", subject);
+            writer.WriteString("jti", tokenId);
             writer.WriteEndObject();
         }
 

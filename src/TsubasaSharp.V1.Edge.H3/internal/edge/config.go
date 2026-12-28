@@ -15,23 +15,26 @@ import (
 )
 
 const (
-	defaultMaxConnections    = 64
-	defaultMaxProxyRequests  = 128
-	defaultMaxAuthRequests   = 32
-	defaultMaxLanes          = 32
-	defaultMaxDatagramBytes  = 1200
-	defaultMaxRequestBody    = 1 << 20
-	defaultIdleTimeout       = 30 * time.Second
-	defaultHandshakeTimeout  = 5 * time.Second
-	defaultMaxIncomingStream = 64
-	maxAllowedConnections    = 1024
-	maxAllowedProxyRequests  = 1024
-	maxAllowedAuthRequests   = 512
-	maxAllowedLanes          = 512
-	maxAllowedIncomingStream = 512
-	maxAllowedRequestBody    = 64 << 20
-	maxAllowedIdleTimeout    = 5 * time.Minute
-	maxAllowedHandshake      = 30 * time.Second
+	defaultMaxConnections     = 64
+	defaultMaxProxyRequests   = 128
+	defaultMaxAuthRequests    = 32
+	defaultMaxLanes           = 32
+	defaultMaxDatagramBytes   = 1200
+	defaultMaxRequestBody     = 1 << 20
+	defaultIdleTimeout        = 30 * time.Second
+	defaultHandshakeTimeout   = 5 * time.Second
+	defaultMaxIncomingStream  = 64
+	defaultRevalidateInterval = time.Second
+	minRevalidateInterval     = 50 * time.Millisecond
+	maxRevalidateInterval     = 5 * time.Minute
+	maxAllowedConnections     = 1024
+	maxAllowedProxyRequests   = 1024
+	maxAllowedAuthRequests    = 512
+	maxAllowedLanes           = 512
+	maxAllowedIncomingStream  = 512
+	maxAllowedRequestBody     = 64 << 20
+	maxAllowedIdleTimeout     = 5 * time.Minute
+	maxAllowedHandshake       = 30 * time.Second
 )
 
 // Config is the complete, static sidecar configuration. There is no runtime
@@ -67,6 +70,10 @@ type Config struct {
 	MaxRequestBody       int64
 	IdleTimeout          time.Duration
 	HandshakeIdleTimeout time.Duration
+	// RevalidateInterval bounds how often an open TS1 lane rechecks its
+	// bearer against the signed loopback introspection endpoint. The first
+	// check is one interval after a token group gains its first lane.
+	RevalidateInterval time.Duration
 
 	// Logger receives lifecycle and error events. It must never receive request
 	// headers, bearer credentials or query strings.
@@ -100,6 +107,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.HandshakeIdleTimeout == 0 {
 		c.HandshakeIdleTimeout = defaultHandshakeTimeout
+	}
+	if c.RevalidateInterval == 0 {
+		c.RevalidateInterval = defaultRevalidateInterval
 	}
 }
 
@@ -244,6 +254,9 @@ func (c *Config) Validate() error {
 	}
 	if c.HandshakeIdleTimeout < time.Second || c.HandshakeIdleTimeout > maxAllowedHandshake {
 		return fmt.Errorf("handshakeIdleTimeout must be in 1s..%s", maxAllowedHandshake)
+	}
+	if c.RevalidateInterval < minRevalidateInterval || c.RevalidateInterval > maxRevalidateInterval {
+		return fmt.Errorf("revalidateInterval must be in %s..%s", minRevalidateInterval, maxRevalidateInterval)
 	}
 	return nil
 }
