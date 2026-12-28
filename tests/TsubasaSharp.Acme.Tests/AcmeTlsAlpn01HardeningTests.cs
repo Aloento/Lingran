@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -16,7 +17,7 @@ public sealed class AcmeTlsAlpn01HardeningTests
     {
         using AcmeChallengeRegistry registry = CreateRegistry();
         int failuresRemaining = 3;
-        List<TimeSpan> observedDelays = [];
+        ConcurrentQueue<TimeSpan> observedDelays = new();
         AcmeTlsAlpn01ServerOptions options = CreateOptions(
             initialBackoff: TimeSpan.FromMilliseconds(25),
             maxBackoff: TimeSpan.FromMilliseconds(100));
@@ -35,17 +36,19 @@ public sealed class AcmeTlsAlpn01HardeningTests
             },
             (delay, _) =>
             {
-                observedDelays.Add(delay);
+                observedDelays.Enqueue(delay);
                 return Task.CompletedTask;
             });
 
         await server.StartAsync();
-        await WaitUntilAsync(() => server.Metrics.AcceptTransientErrors == 3, "three transient accept errors");
+        await WaitUntilAsync(
+            () => server.Metrics.AcceptTransientErrors == 3 && observedDelays.Count == 3,
+            "three transient accept errors and their backoff delays");
         Assert.True(server.IsRunning);
         Assert.Equal(
             [TimeSpan.FromMilliseconds(25), TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100)],
-            observedDelays);
-        await AssertHandshakeSucceedsAsync(registry, server.Endpoint!);
+            observedDelays.ToArray());
+        await AssertHandshakeSucceedsAsync(server, registry, server.Endpoint!);
 
         await server.StopAsync();
         AcmeTlsAlpn01ServerMetrics metrics = server.Metrics;
@@ -84,7 +87,7 @@ public sealed class AcmeTlsAlpn01HardeningTests
         await server.StartAsync();
         Assert.True(server.IsRunning);
         Assert.NotNull(server.Endpoint);
-        await AssertHandshakeSucceedsAsync(registry, server.Endpoint!);
+        await AssertHandshakeSucceedsAsync(server, registry, server.Endpoint!);
         await server.StopAsync();
         Assert.False(server.IsRunning);
         Assert.Null(server.Endpoint);
@@ -134,7 +137,7 @@ public sealed class AcmeTlsAlpn01HardeningTests
         first.Dispose();
         await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 0, "disconnected stalled handshake to release its slot");
         Assert.True(server.IsRunning);
-        await AssertHandshakeSucceedsAsync(registry, endpoint);
+        await AssertHandshakeSucceedsAsync(server, registry, endpoint);
 
         AcmeTlsAlpn01ServerMetrics metrics = server.Metrics;
         Assert.Equal(1, metrics.RejectedAtConcurrencyLimit);
@@ -171,7 +174,7 @@ public sealed class AcmeTlsAlpn01HardeningTests
         first.Dispose();
         otherSource.Dispose();
         await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 0, "both stalled handshakes to release their slots");
-        await AssertHandshakeSucceedsAsync(registry, endpoint);
+        await AssertHandshakeSucceedsAsync(server, registry, endpoint);
         AcmeTlsAlpn01ServerMetrics metrics = server.Metrics;
         Assert.Equal(1, metrics.RejectedAtPerSourceLimit);
         Assert.Equal(0, metrics.RejectedAtConcurrencyLimit);
@@ -196,7 +199,7 @@ public sealed class AcmeTlsAlpn01HardeningTests
             "handshake timeout to cancel the stalled connection and release the slot",
             timeoutMilliseconds: 5000);
         Assert.True(server.IsRunning);
-        await AssertHandshakeSucceedsAsync(registry, endpoint);
+        await AssertHandshakeSucceedsAsync(server, registry, endpoint);
         Assert.Equal(1, server.Metrics.CompletedHandshakes);
         Assert.True(server.Metrics.FailedHandshakes >= 1);
         await server.StopAsync();
@@ -251,6 +254,32 @@ public sealed class AcmeTlsAlpn01HardeningTests
     }
 
     [Fact]
+    public async Task TlsAlpn01Server_RepeatedHandshakes_AreAllAccountedForBeforeNextConnection()
+    {
+        const int HandshakeCount = 64;
+        using AcmeChallengeRegistry registry = CreateRegistry();
+        await using AcmeTlsAlpn01Server server = new(registry, IPAddress.Loopback, CreateOptions());
+        await server.StartAsync();
+        IPEndPoint endpoint = server.Endpoint!;
+
+        for (int i = 1; i <= HandshakeCount; i++)
+        {
+            await AssertHandshakeSucceedsAsync(server, registry, endpoint, expectedCompletedHandshakes: i);
+        }
+
+        AcmeTlsAlpn01ServerMetrics metrics = server.Metrics;
+        Assert.Equal(HandshakeCount, metrics.CompletedHandshakes);
+        Assert.Equal(0, metrics.ActiveHandshakes);
+        Assert.Equal(0, metrics.FailedHandshakes);
+        Assert.Equal(0, metrics.RejectedAtConcurrencyLimit);
+        Assert.Equal(0, metrics.RejectedAtPerSourceLimit);
+        Assert.Equal(HandshakeCount, metrics.AcceptedConnections);
+        await server.StopAsync();
+        Assert.Equal(HandshakeCount, server.Metrics.CompletedHandshakes);
+        Assert.Equal(0, server.Metrics.ActiveHandshakes);
+    }
+
+    [Fact]
     public void TlsAlpn01Server_Options_RejectInvalidLimitsAndTimeouts()
     {
         using AcmeChallengeRegistry registry = CreateRegistry();
@@ -282,7 +311,11 @@ public sealed class AcmeTlsAlpn01HardeningTests
             MaxAcceptErrorBackoff = maxBackoff ?? TimeSpan.FromMilliseconds(4),
         };
 
-    private static async Task AssertHandshakeSucceedsAsync(AcmeChallengeRegistry registry, IPEndPoint endpoint)
+    private static async Task AssertHandshakeSucceedsAsync(
+        AcmeTlsAlpn01Server server,
+        AcmeChallengeRegistry registry,
+        IPEndPoint endpoint,
+        int expectedCompletedHandshakes = 1)
     {
         Assert.True(registry.TryGetValidationCertificate("example.com", out X509Certificate2? expectedCertificate));
         using TcpClient tcp = new();
@@ -302,6 +335,18 @@ public sealed class AcmeTlsAlpn01HardeningTests
         Assert.NotNull(ssl.RemoteCertificate);
         using X509Certificate2 actual = X509CertificateLoader.LoadCertificate(ssl.RemoteCertificate.GetRawCertData());
         Assert.Equal(expectedCertificate!.RawData, actual.RawData);
+
+        // A client handshake can return as soon as it has processed the server Finished message,
+        // before the server-side AuthenticateAsServerAsync continuation increments
+        // CompletedHandshakes and releases its active slot. Both are server-side observations, so
+        // wait for that work to finish before callers inspect or stop the listener.
+        await WaitUntilAsync(
+            () =>
+            {
+                AcmeTlsAlpn01ServerMetrics settled = server.Metrics;
+                return settled.CompletedHandshakes == expectedCompletedHandshakes && settled.ActiveHandshakes == 0;
+            },
+            $"the server to record {expectedCompletedHandshakes} completed handshake(s) and release the active slot");
     }
 
     private static async Task<TcpClient> ConnectRawAsync(IPEndPoint endpoint, IPAddress? localAddress = null)
