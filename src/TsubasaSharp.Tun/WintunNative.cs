@@ -55,7 +55,9 @@ internal sealed unsafe class WintunNative : IDisposable
     /// <summary>
     /// Loads wintun.dll. With a null path, only a wintun.dll next to the application is considered;
     /// Windows CLI and desktop builds publish the official DLL for the build architecture there.
-    /// The current directory, PATH, and other DllImport-style search locations are never searched.
+    /// The current directory, PATH, and other DllImport-style search locations are never used to
+    /// locate wintun.dll itself. As with normal native loading, the OS resolves any transitive
+    /// imports of the loaded module using its platform loader rules; Wintun's imports are OS modules.
     /// With an explicit path, the file must exist and the path must be absolute. Failures throw a
     /// descriptive DllNotFoundException / FileNotFoundException instead of a raw native error.
     /// </summary>

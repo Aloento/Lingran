@@ -52,7 +52,7 @@ public sealed record WindowsTunOpenOptions
     /// <summary>Wintun session ring capacity: a power of two between 0x20000 and 0x4000000.</summary>
     public int RingCapacity { get; init; } = DefaultRingCapacity;
 
-    /// <summary>Absolute path to the official wintun.dll. Null loads only the wintun.dll next to the application and never searches the current directory, PATH, or other native-library search paths.</summary>
+    /// <summary>Absolute path to the official wintun.dll. Null locates wintun.dll only next to the application; the current directory, PATH, or other default search paths are not used to find it. Transitive imports, if any, use normal OS native-loader rules.</summary>
     public string? WintunDllPath { get; init; }
 
     /// <summary>How long a write may wait for Wintun send-ring space before failing; zero means one attempt. Cancellation always wins.</summary>

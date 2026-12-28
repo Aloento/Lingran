@@ -78,7 +78,11 @@ Windows requires the official Wintun 0.14.1 DLL for the process architecture. Th
 files with provenance and checksums under `native/win-x64/wintun/` and `native/win-arm64/wintun/`. Copy the
 matching `wintun.dll` next to the executable, or pass its absolute path in `WintunDllPath`. With no path, only
 the application directory is checked; the current directory, PATH, and other native-library search paths are
-never searched. A relative path is rejected; a missing explicit path throws `FileNotFoundException`; a missing,
+never used to locate `wintun.dll` itself. As with normal native loading, the operating system resolves any
+transitive imports of the loaded module using its platform loader rules; the official Wintun 0.14.1 module's
+imports are operating-system modules. This control does not pin the DLL's bytes or signature, so protect the
+application directory and any explicit path from untrusted writers. A relative path is rejected; a missing
+explicit path throws `FileNotFoundException`; a missing,
 unusable or incompatible DLL throws `DllNotFoundException` or `EntryPointNotFoundException`. Adapter and session
 failures are `TunDeviceException`.
 
