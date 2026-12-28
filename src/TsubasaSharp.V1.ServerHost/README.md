@@ -141,17 +141,26 @@ and the opaque bearer authentication services in the cover application. A reques
 `Handler` only after an HTTPS HTTP/2 lane on TLS 1.3 has passed opaque bearer authentication and
 `HttpLaneSessionServer` has created its `Ts1Session`. The handler receives that session, the lane
 identity and a cancellation token; it is the application exit. Unauthenticated requests receive a 401
-`Bearer` challenge and never invoke the handler. No h2c, 0-RTT or TLS 1.2 fallback is enabled
-by these host options.
+`Bearer` challenge and never invoke the handler. No h2c or TLS 1.2 fallback is enabled by these
+host options. The HTTP lane libraries cannot detect or disable server TLS 0-RTT; this host does
+not enforce an early-data policy, so a deployment must reject 0-RTT or not expose protected
+routes unless early data is disabled at the host or front end.
 
 The caller owns the `IBearerTokenStore` (for example an `InMemoryBearerTokenStore` issued through
 `BearerTokenService` for tests) and all bearer token lifecycle. This host never mints, persists,
 logs or prints bearer tokens; it does not expose them in status or diagnostics. Do not log
 caller-issued secrets either.
 
-Bearer authentication happens when the lane request is admitted. Revoking or disposing a token
-does not close an already-admitted lane or trigger reauthentication; the handler is responsible
-for ongoing authorization and for stopping its sessions when revocation must take effect.
+Bearer authentication happens when the lane request is admitted, and the lane's bound credential is
+revalidated while active. Built-in Auth stores signal committed local revocation, rotation and
+device revocation; every lane also polls `BearerTokenService.GetActiveAsync` at
+`TokenRevalidationInterval` (default one second, allowed from 50 milliseconds to five minutes) and
+no later than the token's expiry. A revoked, rotated, device-revoked, expired or missing credential
+hard-closes the lane with `TokenInvalidated`; the host releases its active-lane counts and the cover
+site keeps serving. Custom stores without invalidation notifications and cross-process changes are
+detected by polling rather than instantly. Store failures fail closed. A handler that blocks
+synchronous cleanup can delay teardown; the handler remains responsible for any additional
+host-owned authorization and cooperative cancellation.
 
 `HttpLaneEnabled`, `ActiveHttpLaneSessions` and `ActiveHttpLanes` expose safe composition and
 activity state. Lane exceptions are confined to that lane; they do not stop the cover site.
@@ -194,10 +203,13 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
 ## Boundaries
 
 - ACME is available only through the validated host lifecycle above (no standalone daemon or CLI
-  control). Public-trust chains and live CA/DNS behavior have not been validated by this slice; use
-  an isolated mock CA or Pebble for tests and never apply for certificates on real nodes.
-- The optional HTTP lane provides authenticated session admission and a caller-supplied handler
-  only. It is not a VPN data plane and includes no TUN, firewall modification, user/account
+  control). Host options cover persistent order/renewal state and leases, HTTP-01 and manual DNS-01
+  flows, stored-certificate adoption, a renewal loop and certificate hot reload/rollback through
+  Cover. Cloudflare DNS-01 and TLS-ALPN-01 host wiring are untested. Public-trust chains and live
+  CA/DNS behavior have not been validated by this slice; use an isolated mock CA or Pebble for
+  tests and never apply for certificates on real nodes.
+- The optional HTTP lane provides authenticated session admission, active-lane credential
+  revalidation and a caller-supplied handler only. It is not a VPN data plane and includes no TUN, firewall modification, user/account
   system, OS service/installer, GUI, tunnel integration or application exit. No real node,
   public certificate or credential is needed.
 - No configuration hot reload. Only certificate material can be reloaded; this host slice does
@@ -210,9 +222,11 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   No external service, real credential or production host is contacted.
 - The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
   Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
-  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. Local Windows 10 runs
-  therefore provide no live TLS 1.3 lane handshake evidence; that evidence requires a TLS
-  1.3-capable platform.
+  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at a28b895 passed all
+  workflow jobs; its Ubuntu job ran bounded real-host TLS 1.3 HTTP/2 tests for this lane and five
+  loopback numeric TCP exit end-to-end tests. This is limited test
+  evidence, not production qualification; local Windows 10 runs provide no live TLS 1.3 lane
+  handshake evidence.
 
 ## Verify
 
