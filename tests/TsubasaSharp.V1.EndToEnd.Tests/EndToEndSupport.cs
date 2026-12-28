@@ -353,6 +353,42 @@ internal static class EndToEndWireClient
         }
     }
 
+    public static async Task<(TcpClient Client, byte Reply)> Socks5Async(
+        int proxyPort, string domain, int destinationPort, CancellationToken cancellationToken = default)
+    {
+        TcpClient? client = null;
+        try
+        {
+            client = await ConnectSocks5Async(proxyPort, cancellationToken).ConfigureAwait(false);
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync(BuildSocks5DomainRequest(domain, destinationPort), cancellationToken).ConfigureAwait(false);
+            byte reply = await ReadSocks5ReplyAsync(stream, cancellationToken).ConfigureAwait(false);
+            return (client, reply);
+        }
+        catch
+        {
+            client?.Dispose();
+            throw;
+        }
+    }
+
+    public static byte[] BuildSocks5DomainRequest(string domain, int destinationPort)
+    {
+        if (destinationPort is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(destinationPort));
+        byte[] name = Encoding.ASCII.GetBytes(domain ?? throw new ArgumentNullException(nameof(domain)));
+        if (name.Length is 0 or > 255) throw new ArgumentException("The SOCKS5 domain name must be 1-255 ASCII bytes.", nameof(domain));
+        byte[] request = new byte[4 + 1 + name.Length + 2];
+        request[0] = 5;
+        request[1] = 1;
+        request[2] = 0;
+        request[3] = 3;
+        request[4] = (byte)name.Length;
+        name.CopyTo(request, 5);
+        request[^2] = (byte)(destinationPort >> 8);
+        request[^1] = (byte)destinationPort;
+        return request;
+    }
+
     public static async Task<TcpClient> ConnectSocks5Async(int proxyPort, CancellationToken cancellationToken)
     {
         TcpClient? client = null;

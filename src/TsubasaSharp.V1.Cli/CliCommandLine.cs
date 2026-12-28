@@ -5,6 +5,7 @@ using TsubasaSharp.V1.ClientHost;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.ClientHost.H3;
 using TsubasaSharp.V1.ClientHost.Http2;
+using TsubasaSharp.V1.Dns.Host;
 using TsubasaSharp.V1.H3Client;
 using TsubasaSharp.V1.Policy;
 using TsubasaSharp.V1.Session;
@@ -32,7 +33,8 @@ internal sealed record CliOptions(
     string? TrustRootPath,
     CliCarrier Carrier = CliCarrier.Http2,
     string? H3HelperPath = null,
-    string? H3ServerName = null);
+    string? H3ServerName = null,
+    string? DnsTrustRootPath = null);
 
 internal static class CliCommandLine
 {
@@ -41,9 +43,9 @@ TsubasaSharp v1 client CLI
 
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-      [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
+      [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
-      [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
+      [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
   tsubasa help
 
 Commands:
@@ -58,15 +60,23 @@ Options:
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
+  --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
+                               when a custom DNS configuration uses either encrypted upstream type.
   --carrier <http2|h3>         TS1 carrier. Default http2; h3 is explicit opt-in.
   --h3-helper <file>           Existing Go HTTP/3 helper executable. Required with --carrier h3.
   --h3-server-name <name>      SNI and certificate hostname override for every node (h3 only).
   -h, --help                   Show this help.
 
-Runtime scope: numeric IP TCP CONNECT destinations only, through the configured default pool.
-The loopback listener accepts SOCKS5 and HTTP CONNECT. Domain targets are not resolved by this
-slice. Direct DNS, UDP, TUN, fake-IP, LAN sharing, system proxy and rule-set references fail
-closed when configured. The CLI is a foreground host: no installer, GUI, service or supervisor.
+Runtime scope: numeric IP TCP CONNECT destinations go through the configured default pool.
+With an explicit custom DNS configuration (dns.mode custom with pools), domain-name TCP CONNECT
+targets are resolved in-process by the restricted DNS host using only the configured pools,
+then connected by the resolved IP through the same default pool. No DNS listener is started.
+Encrypted DNS upstreams (DoH/DoT) require --dns-trust-root; the platform trust store is never
+used implicitly. Hostname DoH/DoT upstreams require a bootstrap address, which this schema does
+not carry, and fail closed. Without custom DNS pools only numeric IP destinations are accepted
+and domain targets fail closed. Direct DNS, UDP destinations, TUN, fake-IP, LAN sharing, system
+proxy and rule-set references fail closed when configured. The CLI is a foreground host: no
+installer, GUI, service or supervisor.
 Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. HTTP/3 requires
 --trust-root and an operator-supplied Go helper at --h3-helper; the helper is not bundled.
 The h3 carrier uses QUIC v1 with TLS 1.3, ALPN h3, and never falls back to HTTP/2 or direct.
@@ -155,7 +165,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         CliPolicyBuild policy,
         CliOptions options,
         IReadOnlyList<X509Certificate2>? trustRoots = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IClientHostDomainResolver? domainResolver = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(policy);
@@ -204,6 +215,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 {
                     PolicyContext = policy.Context,
                     RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.QuicHttp3 },
+                    DomainResolver = domainResolver,
                 };
                 ClientHostType h3Host = H3ClientHostComposer.CreateHost(
                     h3Plan,
@@ -220,7 +232,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 policy.Snapshot,
                 secrets,
                 new HttpLaneClientHostOptions { TrustRoots = trustRoots },
-                new ClientHostOptions { PolicyContext = policy.Context });
+                new ClientHostOptions { PolicyContext = policy.Context, DomainResolver = domainResolver });
             ownershipTransferred = true;
             return (host, []);
         }
@@ -283,13 +295,21 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
     private static async Task<int> CheckConfigAsync(CliOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
-        ClientHostPlan? plan = LoadPlan(options.ConfigPath, error, "check-config");
-        if (plan is null)
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath, error, "check-config");
+        if (loaded is null)
             return 1;
+        ClientHostPlan plan = loaded.Plan;
         IReadOnlyList<CliDiagnostic> gates = CliConfigurationGate.Validate(plan);
         if (gates.Count != 0)
         {
             WriteDiagnostics(error, gates);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        IReadOnlyList<CliDiagnostic> dnsGates = CliDnsConfiguration.Validate(loaded.Dns, options.DnsTrustRootPath is not null);
+        if (dnsGates.Count != 0)
+        {
+            WriteDiagnostics(error, dnsGates);
             error.WriteLine("check-config: rejected");
             return 1;
         }
@@ -319,39 +339,78 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         }
         using CliTrustRoots? trustRoots = trustRootResult.Roots;
 
-        if (options.CheckSecrets)
+        CliTrustRootLoadResult dnsTrustRootResult = LoadDnsTrustRoots(options);
+        if (!dnsTrustRootResult.IsValid)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-                await ComposeHostAsync(plan, policy, options, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
-            if (host is null)
+            WriteDiagnostics(error, dnsTrustRootResult.Diagnostics);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
+
+        CliDnsRuntime? dnsRuntime = null;
+        if (loaded.HasCustomDns)
+        {
+            (CliDnsRuntime? runtime, CliDiagnostic? dnsDiagnostic) =
+                CliDnsRuntime.Create(loaded.Dns, dnsTrustRoots?.Certificates);
+            if (runtime is null)
             {
-                WriteDiagnostics(error, composeDiagnostics);
+                WriteDiagnostics(error, [dnsDiagnostic ?? new CliDiagnostic(
+                    CliDnsConfiguration.HostRejectedCode, "$.dns", "The explicit DNS configuration was rejected.")]);
                 error.WriteLine("check-config: rejected");
                 return 1;
             }
-            await host.DisposeAsync().ConfigureAwait(false);
+            dnsRuntime = runtime;
+        }
+        await using (dnsRuntime)
+        {
+            if (options.CheckSecrets)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
+                    await ComposeHostAsync(
+                        plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver).ConfigureAwait(false);
+                if (host is null)
+                {
+                    WriteDiagnostics(error, composeDiagnostics);
+                    error.WriteLine("check-config: rejected");
+                    return 1;
+                }
+                await host.DisposeAsync().ConfigureAwait(false);
+                output.WriteLine("check-config: accepted");
+                WritePlanSummary(output, plan, options.Carrier);
+                if (loaded.HasCustomDns)
+                    output.WriteLine("dns: custom in-process");
+                output.WriteLine("secrets: resolved");
+                output.WriteLine("composition: accepted");
+                return 0;
+            }
+
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan, options.Carrier);
-            output.WriteLine("secrets: resolved");
-            output.WriteLine("composition: accepted");
+            if (loaded.HasCustomDns)
+                output.WriteLine("dns: custom in-process");
             return 0;
         }
-
-        output.WriteLine("check-config: accepted");
-        WritePlanSummary(output, plan, options.Carrier);
-        return 0;
     }
 
     private static async Task<int> RunHostCommandAsync(CliOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
-        ClientHostPlan? plan = LoadPlan(options.ConfigPath, error, "run");
-        if (plan is null)
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath, error, "run");
+        if (loaded is null)
             return 1;
+        ClientHostPlan plan = loaded.Plan;
         IReadOnlyList<CliDiagnostic> gates = CliConfigurationGate.Validate(plan);
         if (gates.Count != 0)
         {
             WriteDiagnostics(error, gates);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        IReadOnlyList<CliDiagnostic> dnsGates = CliDnsConfiguration.Validate(loaded.Dns, options.DnsTrustRootPath is not null);
+        if (dnsGates.Count != 0)
+        {
+            WriteDiagnostics(error, dnsGates);
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -381,33 +440,64 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         }
         using CliTrustRoots? trustRoots = trustRootResult.Roots;
 
-        (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-            await ComposeHostAsync(plan, policy, options, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
-        if (host is null)
+        CliTrustRootLoadResult dnsTrustRootResult = LoadDnsTrustRoots(options);
+        if (!dnsTrustRootResult.IsValid)
         {
-            WriteDiagnostics(error, composeDiagnostics);
+            WriteDiagnostics(error, dnsTrustRootResult.Diagnostics);
             error.WriteLine("run: rejected");
             return 1;
         }
+        using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
 
-        await using (host)
+        CliDnsRuntime? dnsRuntime = null;
+        if (loaded.HasCustomDns)
         {
-            return await ServeHostAsync(host, output, error, cancellationToken).ConfigureAwait(false);
+            (CliDnsRuntime? runtime, CliDiagnostic? dnsDiagnostic) =
+                CliDnsRuntime.Create(loaded.Dns, dnsTrustRoots?.Certificates);
+            if (runtime is null)
+            {
+                WriteDiagnostics(error, [dnsDiagnostic ?? new CliDiagnostic(
+                    CliDnsConfiguration.HostRejectedCode, "$.dns", "The explicit DNS configuration was rejected.")]);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            dnsRuntime = runtime;
+        }
+        await using (dnsRuntime)
+        {
+            (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
+                await ComposeHostAsync(
+                    plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver).ConfigureAwait(false);
+            if (host is null)
+            {
+                WriteDiagnostics(error, composeDiagnostics);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+
+            await using (host)
+            {
+                return await ServeHostAsync(host, output, error, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
-    private static ClientHostPlan? LoadPlan(string configPath, TextWriter error, string command)
+    private static CliLoadedConfig? LoadConfig(string configPath, TextWriter error, string command)
     {
-        ClientHostConfigResult result = ClientHostConfigLoader.LoadFile(configPath);
+        CliConfigLoadResult result = CliConfigLoader.LoadFile(configPath);
         if (!result.IsValid)
         {
-            WriteDiagnostics(error, result.Diagnostics.Select(static diagnostic =>
-                new CliDiagnostic(diagnostic.Code, diagnostic.Path, diagnostic.Message)).ToArray());
+            WriteDiagnostics(error, result.Diagnostics);
             error.WriteLine($"{command}: rejected");
             return null;
         }
-        return result.GetPlanOrThrow();
+        return result.Config;
     }
+
+    private static CliTrustRootLoadResult LoadDnsTrustRoots(CliOptions options) =>
+        options.DnsTrustRootPath is { } path
+            ? CliTrustRoots.LoadDns(path)
+            : new CliTrustRootLoadResult(null, []);
 
     private static void WriteDiagnostics(TextWriter error, IEnumerable<CliDiagnostic> diagnostics)
     {
@@ -472,6 +562,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         string? configPath = null;
         string? secretFileRoot = null;
         string? trustRootPath = null;
+        string? dnsTrustRootPath = null;
         string? h3HelperPath = null;
         string? h3ServerName = null;
         CliCarrier carrier = CliCarrier.Http2;
@@ -513,6 +604,14 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                     if (!TryReadOptionValue(args, index, out string? trustRootValue))
                         return UsageError(error, "--trust-root requires a non-empty PEM file path.");
                     trustRootPath = trustRootValue;
+                    index++;
+                    break;
+                case "--dns-trust-root":
+                    if (dnsTrustRootPath is not null)
+                        return UsageError(error, "--dns-trust-root may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? dnsTrustRootValue))
+                        return UsageError(error, "--dns-trust-root requires a non-empty PEM file path.");
+                    dnsTrustRootPath = dnsTrustRootValue;
                     index++;
                     break;
                 case "--carrier":
@@ -567,7 +666,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 return UsageError(error, "--carrier h3 requires --trust-root <file>.");
         }
         options = new CliOptions(
-            command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName);
+            command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName,
+            dnsTrustRootPath);
         return null;
     }
 

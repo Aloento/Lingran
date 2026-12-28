@@ -281,7 +281,7 @@ public sealed class CliConfigAndSecretTests
     }
 
     [Fact]
-    public async Task Unwired_dns_tun_system_proxy_lan_and_rule_sets_fail_closed_before_run_binds()
+    public async Task Unwired_tun_system_proxy_and_lan_share_fail_closed_before_run_binds()
     {
         using var directory = new CliTempDirectory();
         int port = ClientHostTestData.ReserveLoopbackPort();
@@ -293,10 +293,9 @@ public sealed class CliConfigAndSecretTests
         Assert.Equal(1, check.ExitCode);
         Assert.Equal("", check.StandardOutput);
         Assert.Contains("error: client_host.unsupported_capability", check.StandardError);
-        Assert.Equal(7, check.StandardError.Split("client_host.unsupported_capability").Length - 1);
+        Assert.Equal(3, check.StandardError.Split("client_host.unsupported_capability").Length - 1);
         foreach (string diagnosticPath in new[]
                  {
-                     "$.dns.mode", "$.dns.pools", "$.dns.defaultPool", "$.dns.fakeIp",
                      "$.tun", "$.systemProxy.enabled", "$.lanShare.enabled",
                  })
             Assert.Contains("[" + diagnosticPath + "]", check.StandardError);

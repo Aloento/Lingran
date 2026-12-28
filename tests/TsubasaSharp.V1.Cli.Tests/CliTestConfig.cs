@@ -61,24 +61,6 @@ internal static class CliTestConfig
 
     internal static JsonObject WithUnwiredFeatures(JsonObject document)
     {
-        document["dns"] = JsonNode.Parse("""
-            {
-              "mode": "custom",
-              "pools": [
-                {
-                  "id": "secure",
-                  "upstreams": [
-                    { "type": "doh", "url": "https://dns.example.com/dns-query" },
-                    { "type": "dot", "host": "dns.example.net", "port": 8853 },
-                    { "type": "udp", "address": "192.0.2.53" },
-                    { "type": "tcp", "address": "192.0.2.54", "port": 5353 }
-                  ]
-                }
-              ],
-              "defaultPool": "secure",
-              "fakeIp": { "enabled": true, "prefixes": ["198.18.0.0/15", "fd00:198:18::/48"] }
-            }
-            """);
         document["tun"] = JsonNode.Parse("""
             { "mode": "split", "includeIpv6": true, "routes": ["10.0.0.0/8", "fd00::/8"] }
             """);
@@ -97,6 +79,51 @@ internal static class CliTestConfig
               "maxBytesPerSecond": 5000000
             }
             """);
+        return document;
+    }
+
+    /// <summary>Attaches an explicit custom DNS pool with a loopback UDP upstream.</summary>
+    internal static JsonObject WithLoopbackUdpDns(JsonObject document, int port, bool fakeIp = false)
+    {
+        document["dns"] = new JsonObject
+        {
+            ["mode"] = "custom",
+            ["pools"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "loopback-dns",
+                ["upstreams"] = new JsonArray(new JsonObject
+                {
+                    ["type"] = "udp",
+                    ["address"] = "127.0.0.1",
+                    ["port"] = port,
+                }),
+            }),
+            ["defaultPool"] = "loopback-dns",
+        };
+        if (fakeIp)
+        {
+            document["dns"]!["fakeIp"] = new JsonObject
+            {
+                ["enabled"] = true,
+                ["prefixes"] = new JsonArray("198.18.0.0/15"),
+            };
+        }
+        return document;
+    }
+
+    /// <summary>Attaches one explicit custom DNS pool whose upstreams use the supplied JSON.</summary>
+    internal static JsonObject WithCustomDnsUpstreams(JsonObject document, string upstreamsJson)
+    {
+        document["dns"] = new JsonObject
+        {
+            ["mode"] = "custom",
+            ["pools"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "explicit-dns",
+                ["upstreams"] = JsonNode.Parse(upstreamsJson),
+            }),
+            ["defaultPool"] = "explicit-dns",
+        };
         return document;
     }
 
