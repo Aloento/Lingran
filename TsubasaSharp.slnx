@@ -70,4 +70,6 @@
   <Project Path="tests/TsubasaSharp.V1.ServerHost.Tests/TsubasaSharp.V1.ServerHost.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.ClientHost/TsubasaSharp.V1.ClientHost.csproj" />
   <Project Path="tests/TsubasaSharp.V1.ClientHost.Tests/TsubasaSharp.V1.ClientHost.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.ClientHost.Http2/TsubasaSharp.V1.ClientHost.Http2.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.ClientHost.Http2.Tests/TsubasaSharp.V1.ClientHost.Http2.Tests.csproj" />
 </Solution>
