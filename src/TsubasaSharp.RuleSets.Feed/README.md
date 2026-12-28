@@ -2,7 +2,7 @@
 
 Host-driven, data-only sync for the public `MirrorGroup/airlane-rulesets` GitHub release feed. It reads GitHub's latest-release metadata and the release's JSON rule sources, converts every source through the in-repo canonical v5 pipeline, then hands the complete candidate to `TsubasaSharp.RuleSets.Update` for verification, compilation and atomic activation in a `RuleSetBundleStore`. It never downloads or loads upstream binary `.srs` files.
 
-Targets `net11.0`. It is a library: it installs no service, creates no timer and starts no background task.
+Targets `net11.0`. It is a library: it installs no service or daemon. `RuleSetFeedScheduler` is an awaitable loop the host starts and cancels; constructing it starts no task, and its waits use the supplied `TimeProvider`.
 
 ## Host usage
 
@@ -24,6 +24,18 @@ if (check is { Status: RuleSetFeedStatus.Updated })
 ```
 
 Use `CheckAndApplyAsync` to ignore the persisted next-check time. `CheckIfDueAsync` and `CheckAndApplyAsync` return a `RuleSetFeedResult` with stable `Status`, `Reason`, `Detail`, candidate hashes and the active bundle. A failed check is a returned result, not an exception. `RuleSetFeedState` persists the feed's ETag, last-successful release tag/version/source hash, failure count, last attempt and `NextEarliestCheckAt` in `feed-state.json` next to the store's `state.json`. Those last-success fields are historical: after a local rollback they can still name the rolled-back release until a newer release succeeds. The host should call `store.LoadActiveAsync()` at startup and after an update: the store also falls back to its last-good bundle if active files fail verification.
+
+For a foreground host lifecycle, start the optional `RuleSetFeedScheduler` on the same service instance and cancel it before disposing that service:
+
+```csharp
+var scheduler = new RuleSetFeedScheduler(feed, result =>
+{
+    // Log only the bounded Status/Reason/candidate hashes; never log response bodies or URLs.
+});
+await scheduler.RunAsync(cancellationToken); // completes normally after cancellation
+```
+
+`RunAsync` checks immediately only when the durable daily gate is due, otherwise waits for `NextEarliestCheckAt` on the injected clock. It calls `CheckIfDueAsync` one at a time, invokes the callback synchronously for each completed result (including failures), and never loops on a failure before the backoff gate. A second concurrent call on the same scheduler throws `InvalidOperationException`; an unexpected missing next-check time uses a one-minute guard, and waits clamp at 30 days. Cancellation ends the loop without a callback. The host owns this task; there is no OS timer, service, daemon, or thread created by the library. A host that must not accept the Update store's last-good/previous fallback can load only the persisted `Current` bundle with `ActiveBundlePolicyRuleSetCatalog.LoadAsync(store)` before its next start.
 
 The default schedule is 24 hours. Failure backoff starts at 15 minutes, doubles up to 24 hours, and has 25% downward jitter by default. State is path-free and contains no URL, response body, credential, or secret. A caller-supplied `HttpClient` is accepted, but automatic redirects must be disabled: a client-followed redirect fails `RedirectRejected`. The parameterless constructor creates its own client with cookies, decompression and automatic redirects disabled.
 
@@ -66,6 +78,6 @@ Run the unit suite from the repository root:
 dotnet test tests/TsubasaSharp.RuleSets.Feed.Tests/TsubasaSharp.RuleSets.Feed.Tests.csproj
 ```
 
-Tests use synthetic fixtures and an in-memory HTTP handler: positive JSON-to-v5 conversion/atomic switch with daily gating and ETag; manifest and source tamper; missing asset/partial release; legacy-only release and manifest; unsupported JSON condition; encoder-only format rejection; invalid option labels rejected at construction with no HTTP request; downgrade; rolled-back replay including post-rollback 304 revalidation; blocked/allowlisted redirects; plain HTTP/unknown host rejection; bounded unknown-length response; timeout through injected clock.
+Tests use synthetic fixtures and an in-memory HTTP handler: positive JSON-to-v5 conversion/atomic switch with daily gating and ETag; manifest and source tamper; missing asset/partial release; legacy-only release and manifest; unsupported JSON condition; encoder-only format rejection; invalid option labels rejected at construction with no HTTP request; downgrade; rolled-back replay including post-rollback 304 revalidation; blocked/allowlisted redirects; plain HTTP/unknown host rejection; bounded unknown-length response; timeout through injected clock. Scheduler tests cover daily gating without early checks, rejection of a concurrent loop, and prompt in-flight cancellation without a result callback.
 
 A live public-feed probe on 2026-12-28 (ignored scratch only, not part of the test suite) started from a real v20261227 source conversion and successfully installed upstream release `v20261228`: 16 sets, 38 compiled top-level rules, 1,953,399 v5 bytes, generated bundle manifest SHA-256 `b9e3acad3735eed0376a56aeb4753c9a765ded7346ee7401c3a9020235569721`, with source manifest SHA-256 `bf2582ee8e29ea01f0792a7ad2f984a644aab11d823d450eea082eee2d4b684f`. That confirms the current upstream JSON shape is supported; it does not broaden the strict schema above.

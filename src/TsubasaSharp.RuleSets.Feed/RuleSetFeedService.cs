@@ -66,6 +66,7 @@ public sealed class RuleSetFeedService : IDisposable
     /// <summary>Durable scheduling state. It contains no path, URL, response body or credential.</summary>
     public RuleSetFeedState State => _stateStore.State;
     public DateTimeOffset? NextEarliestCheckAt => State.NextEarliestCheckAt;
+    internal TimeProvider Clock => _time;
 
     /// <summary>Returns null when the persisted next-check time has not arrived. The host calls this from its own timer or startup.</summary>
     public Task<RuleSetFeedResult?> CheckIfDueAsync(CancellationToken cancellationToken = default) =>

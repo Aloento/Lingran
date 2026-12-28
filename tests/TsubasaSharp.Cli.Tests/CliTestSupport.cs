@@ -16,11 +16,12 @@ internal static class CliHarness
     internal static async Task<CliHarnessResult> RunAsync(
         string[] args,
         CancellationToken cancellationToken = default,
-        CliSystemProxyRuntime? systemProxyRuntime = null)
+        CliSystemProxyRuntime? systemProxyRuntime = null,
+        CliRuleSetRuntime? ruleSetRuntime = null)
     {
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         using var error = new StringWriter(CultureInfo.InvariantCulture);
-        int exitCode = await CliCommandLine.RunAsync(args, output, error, cancellationToken, systemProxyRuntime).ConfigureAwait(false);
+        int exitCode = await CliCommandLine.RunAsync(args, output, error, cancellationToken, systemProxyRuntime, ruleSetRuntime).ConfigureAwait(false);
         return new CliHarnessResult(exitCode, output.ToString(), error.ToString());
     }
 }

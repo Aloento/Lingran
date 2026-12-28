@@ -44,6 +44,35 @@ and reusable; `Entries` is an immutable snapshot.
 The embedded sets are compiled by the Builtin project with `RuleSetLimits.Default`, so
 provisional AdGuard behavior remains disabled. This adapter adds no switch to enable it.
 
+## Store-backed active bundle
+
+`ActiveBundlePolicyRuleSetCatalog.LoadAsync(store)` compiles exactly the `Current` bundle
+persisted by `RuleSetBundleStore`, without calling `LoadActiveAsync` or mutating store state.
+It never falls back to `Previous`, the built-in catalog, or the embedded release. This is the
+adapter used by an explicit CLI `--rule-set-store`.
+
+```csharp
+RuleSetBundleStore store = new(appOwnedStoreRoot);
+ActiveBundlePolicyRuleSetCatalog catalog = await ActiveBundlePolicyRuleSetCatalog.LoadAsync(store);
+PolicyCompilationResult compiled = PolicyCompiler.Compile(document, new PolicyCompileOptions
+{
+    RuleSets = catalog,
+});
+```
+
+This adapter validates the state descriptor against the manifest and the files under
+`bundles/<bundleId>/`: manifest SHA-256, the fixed 16 ids and file names, each set's size,
+SHA-256, `SrsV5` decode under the store limits, non-zero rule counts and manifest totals. All
+16 sets must compile to available entries. Missing, corrupt, inconsistent, or unsupported data
+throws `RuleSetBundleException` with reason `BundleInvalid`; there is no partial catalog.
+`Version` is `v` plus the bundle version and is used as every set's matcher version.
+`Descriptor` and `Entries` describe this loaded snapshot.
+
+Loading is a fixed snapshot: later feed updates may atomically change the store, but do not
+change this catalog or a `PolicySnapshot` compiled from it. Reload the catalog and recompile
+the policy for the next host start to adopt a new store bundle. This adapter does not watch
+files, schedule checks, download data, roll back the store, or hot-reload live policy.
+
 ## Caller-supplied SRS v5 assets
 
 Callers with already-encoded SRS v5 payloads use `RuleSetAsset` and `RuleSetCatalog`. The
@@ -129,7 +158,9 @@ provisional behavior and does not claim AdGuard compatibility.
   validated as semantic versions. The built-in path has one release id for all 16 sets and
   no per-set version to report.
 - The built-in adapter exposes only the fixed embedded release and takes an already opened
-  `BuiltinRuleSetCatalog`; a dynamic asset loader is not included.
+  `BuiltinRuleSetCatalog`. `ActiveBundlePolicyRuleSetCatalog` is a strict one-shot snapshot
+  loader for an already-persisted update-store bundle, not a directory scanner, downloader,
+  watcher, or hot-reload mechanism.
 
 ## Verification
 

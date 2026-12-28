@@ -8,6 +8,9 @@ using TsubasaSharp.ClientHost.Http2;
 using TsubasaSharp.Dns.Host;
 using TsubasaSharp.H3Client;
 using TsubasaSharp.Policy;
+using TsubasaSharp.Policy.RuleSets;
+using TsubasaSharp.RuleSets.Feed;
+using TsubasaSharp.RuleSets.Update;
 using TsubasaSharp.Session;
 using TsubasaSharp.SystemProxy.Host;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
@@ -40,7 +43,8 @@ internal sealed record CliOptions(
     string? DnsTrustRootPath = null,
     CliSystemProxyConsent? SystemProxyConsent = null,
     string? SystemProxyAppData = null,
-    string? SystemProxyService = null);
+    string? SystemProxyService = null,
+    string? RuleSetStorePath = null);
 
 internal static class CliCommandLine
 {
@@ -51,9 +55,11 @@ Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
       [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+      [--rule-set-store <directory>]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
       [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+      [--rule-set-store <directory>]
   tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
   tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -85,6 +91,10 @@ Options:
   --system-proxy-app-data <directory>
                                Existing absolute non-reparse directory for the system-proxy journal.
   --system-proxy-service <name> macOS networksetup service name; valid only with macos consent.
+  --rule-set-store <directory> Compile the active bundle of an initialized local update store instead of
+                               the embedded rule sets. check-config validates it without network access.
+                               run also checks the authorized public GitHub feed when due; a successful
+                               update is compiled into the store for the next run (restart), not hot reloaded.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -121,7 +131,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken = default,
-        CliSystemProxyRuntime? systemProxyRuntime = null)
+        CliSystemProxyRuntime? systemProxyRuntime = null,
+        CliRuleSetRuntime? ruleSetRuntime = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -130,12 +141,13 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (parseExitCode is int earlyExit)
             return earlyExit;
         CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
+        CliRuleSetRuntime feedRuntime = ruleSetRuntime ?? CliRuleSetRuntime.Live;
         try
         {
             return options!.Command switch
             {
-                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
@@ -170,7 +182,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         TextWriter output,
         TextWriter error,
         CliSystemProxySession? systemProxy,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        RuleSetFeedScheduler? ruleSetScheduler = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(output);
@@ -239,14 +252,39 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             }
         }
 
+        Task? schedulerTask = null;
+        bool schedulerObserved = false;
+        if (ruleSetScheduler is not null)
+            schedulerTask = ruleSetScheduler.RunAsync(cancellationToken);
         try
         {
-            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            if (schedulerTask is null)
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                Task waitTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                Task completed = await Task.WhenAny(waitTask, schedulerTask).ConfigureAwait(false);
+                if (ReferenceEquals(completed, schedulerTask))
+                {
+                    schedulerObserved = true;
+                    await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
+                    if (!cancellationToken.IsCancellationRequested)
+                        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await waitTask.ConfigureAwait(false);
+                }
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         output.WriteLine("run: stopping");
+        if (schedulerTask is not null && !schedulerObserved)
+            await ObserveRuleSetSchedulerAsync(schedulerTask, error, cancellationToken).ConfigureAwait(false);
         bool restoreSucceeded = true;
         if (systemProxy is not null)
         {
@@ -280,6 +318,24 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         output.WriteLine("run: stopping");
         await host.StopAsync().ConfigureAwait(false);
         output.WriteLine("run: stopped");
+    }
+
+    private static async Task ObserveRuleSetSchedulerAsync(
+        Task schedulerTask,
+        TextWriter error,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await schedulerTask.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            error.WriteLine($"error: cli.rule_set_feed_scheduler [$]: The rule-set feed scheduler stopped unexpectedly ({exception.GetType().Name}); the host remains active on its last validated policy snapshot.");
+        }
     }
 
     /// <summary>Resolves the declared secrets, then composes the selected real carrier host.</summary>
@@ -421,7 +477,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
-        CliSystemProxyRuntime systemProxyRuntime)
+        CliSystemProxyRuntime systemProxyRuntime,
+        CliRuleSetRuntime ruleSetRuntime)
     {
         CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "check-config");
         if (loaded is null)
@@ -448,7 +505,19 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             error.WriteLine("check-config: rejected");
             return 1;
         }
-        CliPolicyBuild policy = CliPolicyBridge.Build(plan);
+        CliRuleSetActivation? ruleSetActivation = null;
+        if (options.RuleSetStorePath is not null)
+        {
+            (ruleSetActivation, CliDiagnostic? ruleSetDiagnostic) =
+                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, cancellationToken).ConfigureAwait(false);
+            if (ruleSetDiagnostic is not null)
+            {
+                WriteDiagnostics(error, [ruleSetDiagnostic]);
+                error.WriteLine("check-config: rejected");
+                return 1;
+            }
+        }
+        CliPolicyBuild policy = CliPolicyBridge.Build(plan, ruleSetActivation?.Catalog);
         WriteWarnings(error, policy.Warnings);
         if (!policy.IsValid)
         {
@@ -514,6 +583,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan, options.Carrier);
+                if (ruleSetActivation is not null)
+                    WriteRuleSetActivation(output, ruleSetActivation);
                 if (systemProxy.Session is not null)
                     output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
                 if (loaded.HasCustomDns)
@@ -525,6 +596,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan, options.Carrier);
+            if (ruleSetActivation is not null)
+                WriteRuleSetActivation(output, ruleSetActivation);
             if (systemProxy.Session is not null)
                 output.WriteLine($"system-proxy: configured consent={CliSystemProxy.ConsentName(systemProxy.Session.Consent)}");
             if (loaded.HasCustomDns)
@@ -538,7 +611,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken,
-        CliSystemProxyRuntime systemProxyRuntime)
+        CliSystemProxyRuntime systemProxyRuntime,
+        CliRuleSetRuntime ruleSetRuntime)
     {
         CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run");
         if (loaded is null)
@@ -565,7 +639,19 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             error.WriteLine("run: rejected");
             return 1;
         }
-        CliPolicyBuild policy = CliPolicyBridge.Build(plan);
+        CliRuleSetActivation? ruleSetActivation = null;
+        if (options.RuleSetStorePath is not null)
+        {
+            (ruleSetActivation, CliDiagnostic? ruleSetDiagnostic) =
+                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, cancellationToken).ConfigureAwait(false);
+            if (ruleSetDiagnostic is not null)
+            {
+                WriteDiagnostics(error, [ruleSetDiagnostic]);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+        }
+        CliPolicyBuild policy = CliPolicyBridge.Build(plan, ruleSetActivation?.Catalog);
         WriteWarnings(error, policy.Warnings);
         if (!policy.IsValid)
         {
@@ -628,8 +714,60 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
             await using (host)
             {
-                return await ServeHostAsync(host, output, error, systemProxy.Session, cancellationToken).ConfigureAwait(false);
+                return await ServeComposedHostAsync(
+                    host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken).ConfigureAwait(false);
             }
+        }
+    }
+
+    /// <summary>
+    /// Owns the optional rule-set feed scheduler for one already-composed host: prints the startup
+    /// snapshot, wires due checks and their result callback, then disposes the service after the host
+    /// has stopped and the scheduler has been observed. The host's live policy remains the startup
+    /// snapshot; a successful store update is reported as requiring a restart.
+    /// </summary>
+    internal static async Task<int> ServeComposedHostAsync(
+        ClientHostType host,
+        CliRuleSetActivation? ruleSetActivation,
+        CliRuleSetRuntime ruleSetRuntime,
+        CliSystemProxySession? systemProxy,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken = default)
+    {
+        RuleSetFeedService? feedService = null;
+        RuleSetFeedScheduler? scheduler = null;
+        if (ruleSetActivation is not null)
+        {
+            WriteRuleSetActivation(output, ruleSetActivation);
+            string startupVersion = ruleSetActivation.Catalog.Version;
+            try
+            {
+                feedService = new RuleSetFeedService(
+                    ruleSetActivation.Store,
+                    ruleSetRuntime.FeedOptions,
+                    ruleSetRuntime.TimeProvider,
+                    ruleSetRuntime.HttpMessageHandler,
+                    ruleSetRuntime.Random);
+                scheduler = new RuleSetFeedScheduler(
+                    feedService,
+                    result => WriteRuleSetFeedResult(output, error, result, startupVersion));
+            }
+            catch (RuleSetFeedException exception)
+            {
+                feedService?.Dispose();
+                feedService = null;
+                error.WriteLine($"error: cli.rule_set_feed_unavailable [$]: The rule-set feed scheduler is disabled because persisted feed state could not be read ({exception.Reason}). The configured active bundle remains in use; no update was attempted.");
+            }
+        }
+        try
+        {
+            return await ServeHostAsync(
+                host, output, error, systemProxy, cancellationToken, scheduler).ConfigureAwait(false);
+        }
+        finally
+        {
+            feedService?.Dispose();
         }
     }
 
@@ -682,6 +820,47 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             ? CliTrustRoots.LoadDns(path)
             : new CliTrustRootLoadResult(null, []);
 
+    private static async Task<(CliRuleSetActivation? Activation, CliDiagnostic? Diagnostic)> LoadRuleSetActivationAsync(
+        string path,
+        CliRuleSetRuntime runtime,
+        CancellationToken cancellationToken)
+    {
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return (null, RuleSetStoreInvalid("The configured rule-set store path is invalid."));
+        }
+
+        if (!File.Exists(Path.Combine(fullPath, "state.json")))
+            return (null, RuleSetStoreInvalid("The configured rule-set store has no initialized state."));
+
+        try
+        {
+            var store = new RuleSetBundleStore(fullPath, runtime.FeedOptions.RuleSetLimits);
+            var catalog = await ActiveBundlePolicyRuleSetCatalog.LoadAsync(store, cancellationToken).ConfigureAwait(false);
+            return (new CliRuleSetActivation(store, catalog), null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RuleSetBundleException exception)
+        {
+            return (null, RuleSetStoreInvalid("The configured rule-set store's active bundle is invalid (" + exception.Reason + ")."));
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return (null, RuleSetStoreInvalid("The configured rule-set store could not be loaded."));
+        }
+    }
+
+    private static CliDiagnostic RuleSetStoreInvalid(string message) =>
+        new("cli.policy_rule_set_store_invalid", "$.ruleSetStore", message);
+
     private static void WriteDiagnostics(TextWriter error, IEnumerable<CliDiagnostic> diagnostics)
     {
         foreach (CliDiagnostic diagnostic in diagnostics)
@@ -702,6 +881,41 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         output.WriteLine($"default-pool: {plan.DefaultPoolId}");
         if (carrier == CliCarrier.H3)
             output.WriteLine("carrier: h3");
+    }
+
+    private static void WriteRuleSetActivation(TextWriter output, CliRuleSetActivation activation)
+    {
+        output.WriteLine($"rule-sets: active {activation.Catalog.Version} sets={activation.Catalog.Entries.Count.ToString(CultureInfo.InvariantCulture)} bundle={activation.Catalog.Descriptor.BundleId}");
+    }
+
+    private static void WriteRuleSetFeedResult(
+        TextWriter output,
+        TextWriter error,
+        RuleSetFeedResult result,
+        string startupVersion)
+    {
+        string activeBundle = result.ActiveBundle?.BundleId ?? "none";
+        switch (result.Status)
+        {
+            case RuleSetFeedStatus.Updated:
+                string setCount = result.ActiveBundle is { } bundle
+                    ? bundle.SetCount.ToString(CultureInfo.InvariantCulture)
+                    : "unknown";
+                output.WriteLine($"rule-sets: updated {result.ReleaseTag ?? "unknown"} bundle={activeBundle} sets={setCount}; restart required, live policy remains {startupVersion}.");
+                break;
+            case RuleSetFeedStatus.NoUpdate:
+                output.WriteLine($"rule-sets: checked reason={result.Reason} bundle={activeBundle}; live policy remains {startupVersion}.");
+                break;
+            case RuleSetFeedStatus.Failed:
+                output.WriteLine($"rule-sets: failed reason={result.Reason} active-bundle={activeBundle}; live policy remains {startupVersion}.");
+                error.WriteLine($"error: cli.rule_set_feed_failed [$]: The rule-set feed check failed ({result.Reason}); the active store bundle and live policy remain in use.");
+                break;
+            case RuleSetFeedStatus.Cancelled:
+                output.WriteLine("rule-sets: check cancelled");
+                break;
+            default:
+                throw new InvalidOperationException("The rule-set feed result status is not supported.");
+        }
     }
 
     private static CliTrustRootLoadResult LoadTrustRoots(CliOptions options) =>
@@ -763,6 +977,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         CliSystemProxyConsent? systemProxyConsent = null;
         string? systemProxyAppData = null;
         string? systemProxyService = null;
+        string? ruleSetStorePath = null;
         for (int index = 1; index < args.Length; index++)
         {
             string argument = args[index];
@@ -865,13 +1080,21 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                     systemProxyService = serviceValue;
                     index++;
                     break;
+                case "--rule-set-store":
+                    if (ruleSetStorePath is not null)
+                        return UsageError(error, "--rule-set-store may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? storeValue))
+                        return UsageError(error, "--rule-set-store requires a non-empty directory path.");
+                    ruleSetStorePath = storeValue;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
         }
 
         if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
-            dnsTrustRootPath is not null || h3HelperPath is not null || h3ServerName is not null || carrierSpecified || checkSecrets))
+            dnsTrustRootPath is not null || h3HelperPath is not null || h3ServerName is not null || carrierSpecified || checkSecrets || ruleSetStorePath is not null))
             return UsageError(error, "unknown option for this command.");
         if (!maintenance)
         {
@@ -903,7 +1126,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName,
-            dnsTrustRootPath, systemProxyConsent, systemProxyAppData, systemProxyService);
+            dnsTrustRootPath, systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath);
         return null;
     }
 
