@@ -230,7 +230,7 @@ it arrives.
 `ClientHost.DispatchTcpAsync` keeps its existing policy evaluation and numeric-only check. After it
 opens and establishes a ReliableBytes flow, it now writes `TcpExitProtocol.EncodeRequest(...)`, waits
 for the two-byte response within `ClientHostOptions.FlowEstablishTimeout`, and returns the flow to
-`EntryServer` only for `Success`. The response bytes are counted when detecting later upstream EOF.
+`EntryServer` only for `Success`. The response bytes are counted when detecting later upstream EOF. The response-byte accounting fix and its deterministic peer-FIN ordering regression are described in the [V1.ClientHost README](../TsubasaSharp.V1.ClientHost/README.md).
 
 Exit statuses are mapped to `EntryFlowDispatchException`: `Denied` becomes `EntryFlowFailure.Denied`,
 `Timeout` becomes `Timeout`, `InvalidRequest` becomes `InvalidTarget`, and the remaining connection or

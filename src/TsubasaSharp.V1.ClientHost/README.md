@@ -39,3 +39,7 @@ IPv6 answers use the same numeric address path as literal IPv6 targets when the 
 - The adapter uses the validated `DnsConfig` and `DnsHostOptions` supplied by the caller. Encrypted and plaintext upstream types remain governed by their existing DNS-host configuration; this slice adds no plaintext fallback, trust-root bypass or implicit upstream selection.
 - Custom `IClientHostDomainResolver` implementations must resolve only from their caller-supplied configuration, return every address they obtained for policy evaluation, and must not use the operating-system resolver or dial the destination. The host treats failures, cancellations and malformed results as denials.
 - This module does not implement a DNS codec, cache, circuit breaker, DoH/DoT transport or policy engine of its own; it reuses the existing DNS, Policy and Session modules.
+
+## TCP exit status-header and relay accounting
+
+`ClientHost` counts only response bytes actually read from the exit when detecting upstream EOF in the TCP exit status-header path and relay. A valid status delivered after the peer FIN is therefore not treated as a truncated status, and relay EOF accounting excludes the encoded request bytes. A deterministic regression uses the test-only carrier delivery seam to deliver FLOW_FINISH before the status DATA packet; it exercises the ordering rather than reproducing an earlier intermittent failure naturally. See the [V1.Exit README](../TsubasaSharp.V1.Exit/README.md).
