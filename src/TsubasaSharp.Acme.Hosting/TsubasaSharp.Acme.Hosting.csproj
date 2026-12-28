@@ -4,6 +4,9 @@
     <AssemblyName>TsubasaSharp.Acme.Hosting</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.Acme.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
   </ItemGroup>
