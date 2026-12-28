@@ -106,3 +106,28 @@ jobs:
 
       - name: Format, vet and test sidecar
         run: bash ./check.sh
+
+  h3-client:
+    name: HTTP/3 client integration checks
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Go (client helper module)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/TsubasaSharp.V1.H3Client.Helper/go.mod
+          cache-dependency-path: src/TsubasaSharp.V1.H3Client.Helper/go.sum
+
+      - name: Run real Go helper and .NET loopback integration
+        run: bash src/TsubasaSharp.V1.H3Client.Helper/integration.sh
