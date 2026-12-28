@@ -16,6 +16,13 @@ public sealed class AcmeHostWiringTests
     private const string AccountSecretName = "ACME_HOST_TEST_ACCOUNT";
     private const string CloudflareTokenSecretName = "ACME_HOST_TEST_CLOUDFLARE_TOKEN";
 
+    // The mock CA mints its root and intermediate at real system time. Keep the validation/scheduling
+    // clock near that time so Linux X509Chain accepts every certificate at both timestamps. A 5-hour
+    // leaf backdated 30 minutes is due for renewal in 3 minutes, and the renewed leaf's NotBefore stays
+    // in the past even after a 120-second Retry-After delay, so Cover's system-time check also accepts it.
+    private static readonly TimeSpan SyntheticLeafLifetime = TimeSpan.FromHours(5);
+    private static readonly TimeSpan SyntheticLeafNotBeforeSkew = TimeSpan.FromMinutes(30);
+
     private static int FreePort()
     {
         using TcpListener listener = new(IPAddress.Loopback, 0);
@@ -82,6 +89,25 @@ public sealed class AcmeHostWiringTests
         Assert.Equal(expectedFingerprint, served);
     }
 
+    private static async Task AssertStoredCertificateTimeValidAsync(
+        string stateDirectory, X509Certificate2 root, DateTimeOffset validationTime)
+    {
+        AcmeStoredCertificate? stored = await new FileCertificateStore(stateDirectory).LoadAsync();
+        Assert.NotNull(stored);
+        using TlsCertificateBundle bundle = stored!.CreateBundle(validationTime, new X509Certificate2Collection { root });
+        DateTimeOffset systemNow = DateTimeOffset.UtcNow;
+        List<X509Certificate2> chain = [bundle.LeafCertificate, .. bundle.IntermediateCertificates, root];
+        foreach (X509Certificate2 certificate in chain)
+        {
+            DateTimeOffset notBefore = new(certificate.NotBefore.ToUniversalTime(), TimeSpan.Zero);
+            DateTimeOffset notAfter = new(certificate.NotAfter.ToUniversalTime(), TimeSpan.Zero);
+            Assert.True(notBefore <= validationTime && validationTime < notAfter,
+                $"Certificate '{certificate.Subject}' ({notBefore:O}..{notAfter:O}) is not valid at the injected validation time {validationTime:O}.");
+            Assert.True(notBefore <= systemNow && systemNow < notAfter,
+                $"Certificate '{certificate.Subject}' ({notBefore:O}..{notAfter:O}) is not valid at the operating system time {systemNow:O}.");
+        }
+    }
+
     [Fact]
     public async Task Host_TlsAlpn01_UsesConfiguredLoopbackListener_AndServesIssuedCertificate()
     {
@@ -135,9 +161,13 @@ public sealed class AcmeHostWiringTests
     public async Task Host_TlsAlpn01_RenewalFailureKeepsServingOldCertificate_ThenRecovers()
     {
         using var directory = new TestDirectory();
-        DateTimeOffset systemNow = DateTimeOffset.UtcNow;
-        var clock = new TestClock(systemNow - TimeSpan.FromDays(30));
-        using var server = new MockAcmeServer { TimeProvider = clock };
+        var clock = new TestClock(DateTimeOffset.UtcNow);
+        using var server = new MockAcmeServer
+        {
+            TimeProvider = clock,
+            LeafLifetime = SyntheticLeafLifetime,
+            LeafNotBeforeSkew = SyntheticLeafNotBeforeSkew,
+        };
         int port = FreePort();
         int handshakes = 0;
         server.ExternalTlsAlpnCertificate = identifier =>
@@ -185,6 +215,7 @@ public sealed class AcmeHostWiringTests
             Assert.Equal("Installed", host.AcmeStatus!.LastAction);
             string oldFingerprint = host.CertificateStatus.Sha256Fingerprint!;
             await AssertCoverCertificateAsync(host, oldFingerprint);
+            await AssertStoredCertificateTimeValidAsync(certificateConfig.StateDirectory, server.RootCertificate, clock.GetUtcNow());
             DateTimeOffset dueAt = host.AcmeStatus.NextAttemptAt!.Value;
             Assert.Equal(RenewalSchedule.GetRenewalStart(
                 host.CertificateStatus.NotBefore!.Value, host.CertificateStatus.NotAfter!.Value, 0.9), dueAt);
@@ -216,6 +247,7 @@ public sealed class AcmeHostWiringTests
             string renewedFingerprint = host.CertificateStatus.Sha256Fingerprint!;
             Assert.NotEqual(oldFingerprint, renewedFingerprint);
             await AssertCoverCertificateAsync(host, renewedFingerprint);
+            await AssertStoredCertificateTimeValidAsync(certificateConfig.StateDirectory, server.RootCertificate, clock.GetUtcNow());
             Assert.Equal(2, handshakes);
             Assert.Equal("Installed", host.AcmeStatus.LastAction);
             Assert.Equal(0, host.AcmeStatus.ConsecutiveFailures);
@@ -290,9 +322,13 @@ public sealed class AcmeHostWiringTests
     public async Task Host_CloudflareDns01_ProvisionsAndCleansTxt_ThenRetainsOldCertificateOnFailureAndRecovers()
     {
         using var directory = new TestDirectory();
-        DateTimeOffset systemNow = DateTimeOffset.UtcNow;
-        var clock = new TestClock(systemNow - TimeSpan.FromDays(30));
-        using var server = new MockAcmeServer { TimeProvider = clock };
+        var clock = new TestClock(DateTimeOffset.UtcNow);
+        using var server = new MockAcmeServer
+        {
+            TimeProvider = clock,
+            LeafLifetime = SyntheticLeafLifetime,
+            LeafNotBeforeSkew = SyntheticLeafNotBeforeSkew,
+        };
         var fake = new FakeCloudflareDnsApi(
             (host, value, _) =>
             {
@@ -370,6 +406,7 @@ public sealed class AcmeHostWiringTests
             Assert.Empty(server.Stores.GetDnsTxt("_acme-challenge.example.com"));
             Assert.Empty(server.Stores.GetDnsTxt("_acme-challenge.www.example.com"));
             await AssertCoverCertificateAsync(host, oldFingerprint, "example.com");
+            await AssertStoredCertificateTimeValidAsync(certificate.StateDirectory, server.RootCertificate, clock.GetUtcNow());
             DateTimeOffset dueAt = host.AcmeStatus!.NextAttemptAt!.Value;
             Assert.Equal(RenewalSchedule.GetRenewalStart(
                 host.CertificateStatus.NotBefore!.Value, host.CertificateStatus.NotAfter!.Value, 0.9), dueAt);
@@ -406,6 +443,7 @@ public sealed class AcmeHostWiringTests
             string newFingerprint = host.CertificateStatus.Sha256Fingerprint!;
             Assert.NotEqual(oldFingerprint, newFingerprint);
             await AssertCoverCertificateAsync(host, newFingerprint, "example.com");
+            await AssertStoredCertificateTimeValidAsync(certificate.StateDirectory, server.RootCertificate, clock.GetUtcNow());
             Assert.Equal(4, fake.CreateRequests);
             Assert.Equal(4, fake.DeleteRequests);
             Assert.Equal(0, fake.RecordCount);
@@ -679,9 +717,13 @@ public sealed class AcmeHostWiringTests
     public async Task Host_RenewalBackoffAndLease_SurviveRestart_AndLeaseContentionRetainsOldCertificate()
     {
         using var directory = new TestDirectory();
-        DateTimeOffset systemNow = DateTimeOffset.UtcNow;
-        var clock = new TestClock(systemNow - TimeSpan.FromDays(30));
-        using var server = new MockAcmeServer { TimeProvider = clock };
+        var clock = new TestClock(DateTimeOffset.UtcNow);
+        using var server = new MockAcmeServer
+        {
+            TimeProvider = clock,
+            LeafLifetime = SyntheticLeafLifetime,
+            LeafNotBeforeSkew = SyntheticLeafNotBeforeSkew,
+        };
         int port = FreePort();
         server.ExternalHttp01Response = token =>
         {
@@ -751,6 +793,7 @@ public sealed class AcmeHostWiringTests
             Assert.Contains("rateLimited", failedStatus.LastFailure);
             Assert.Equal(oldFingerprint, first.CertificateStatus.Sha256Fingerprint);
             await AssertCoverCertificateAsync(first, oldFingerprint);
+            await AssertStoredCertificateTimeValidAsync(certificate.StateDirectory, server.RootCertificate, clock.GetUtcNow());
             Assert.Equal(1, server.CertificateDownloads);
         }
         finally
@@ -821,6 +864,7 @@ public sealed class AcmeHostWiringTests
             Assert.Equal(0, second.AcmeStatus.ConsecutiveFailures);
             Assert.True(second.AcmeStatus.NextAttemptAt > clock.GetUtcNow());
             await AssertCoverCertificateAsync(second, renewedFingerprint);
+            await AssertStoredCertificateTimeValidAsync(certificate.StateDirectory, server.RootCertificate, clock.GetUtcNow());
             AcmeRenewalState? completed = await new FileRenewalStateStore(certificate.StateDirectory).LoadAsync();
             Assert.NotNull(completed);
             Assert.Equal(0, completed!.ConsecutiveFailures);
