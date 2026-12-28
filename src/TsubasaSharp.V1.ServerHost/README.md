@@ -2,7 +2,8 @@
 
 A bounded development host slice that turns an explicit, strictly validated `ServerConfig` into a real
 Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material policy, secret
-resolver seams and a `serve` / `check-config` executable; it is not a complete product host.
+resolver seams and a `serve` / `check-config` executable; it is not a complete product host. It can
+also compose one explicit, opt-in authenticated HTTP lane on the same public HTTPS listener.
 
 ## Commands
 
@@ -91,7 +92,62 @@ handshake result instead of claiming a successful TLS 1.3 connection.
   `ServerHost` properties. There are no raw tokens in `ServerConfig`.
 - `ICertificateMaterialProvider` receives a validated certificate config, domains, the opt-in
   bit and the host secret dispatcher. A custom provider can supply any Cover `ICertificateSource`;
-  the returned source's kind must match the configured kind. The host owns and disposes the source.
+the returned source's kind must match the configured kind. The host owns and disposes the source.
+
+## HTTP lane hosting
+
+Set `ServerHostOptions.HttpLane` to explicitly host one TS1 HTTP lane beside the cover site. The
+default (`null`) is cover-only. The lane is not configured by `ServerConfig` or the command-line
+options; it is a library composition point.
+
+```csharp
+var created = await ServerHost.CreateAsync(config, new ServerHostOptions
+{
+    HttpLane = new ServerHostHttpLaneOptions
+    {
+        Handler = applicationHandler,
+        BearerTokenStore = callerOwnedStore,
+        LaneOptions = new HttpLaneServerOptions { Path = "/api/stream" },
+    },
+});
+```
+
+`Handler` and `BearerTokenStore` are required. `LaneOptions` defaults to the lane defaults
+(path `/api/stream`, packet size 16384, up to 4 concurrent lanes and outbound queue capacity 32).
+The host copies the path, packet-size, concurrency and queue settings. `RequireHttps` must be
+true and `OnLaneStartedAsync` must be null: `HttpLaneSessionServer` owns that callback. Setting
+`AllowTls12Compatibility` together with `HttpLane` is rejected; omit `HttpLane` to use the
+cover-only TLS 1.2 compatibility opt-in.
+
+The host creates one `HttpLaneSessionServer` and passes its `Lane.TryHandleAsync` to Cover as the
+request preprocessor. It registers the supplied store instance as the singleton `IBearerTokenStore`
+and the opaque bearer authentication services in the cover application. A request reaches
+`Handler` only after an HTTPS HTTP/2 lane on TLS 1.3 has passed opaque bearer authentication and
+`HttpLaneSessionServer` has created its `Ts1Session`. The handler receives that session, the lane
+identity and a cancellation token; it is the application exit. Unauthenticated requests receive a 401
+`Bearer` challenge and never invoke the handler. No h2c, 0-RTT or TLS 1.2 fallback is enabled
+by these host options.
+
+The caller owns the `IBearerTokenStore` (for example an `InMemoryBearerTokenStore` issued through
+`BearerTokenService` for tests) and all bearer token lifecycle. This host never mints, persists,
+logs or prints bearer tokens; it does not expose them in status or diagnostics. Do not log
+caller-issued secrets either.
+
+Bearer authentication happens when the lane request is admitted. Revoking or disposing a token
+does not close an already-admitted lane or trigger reauthentication; the handler is responsible
+for ongoing authorization and for stopping its sessions when revocation must take effect.
+
+`HttpLaneEnabled`, `ActiveHttpLaneSessions` and `ActiveHttpLanes` expose safe composition and
+activity state. Lane exceptions are confined to that lane; they do not stop the cover site.
+`StopAsync` and disposal stop and dispose the lane sessions before Kestrel, and a failed listener
+start disposes the lane server as part of rollback. The host has no application-level traffic
+shutdown semantics beyond that disposal and the handler cancellation token. ACME is not wired
+to the lane, and the handler does not create a TUN device, firewall rule or VPN data plane.
+
+Invalid opt-in settings fail closed before certificate material is requested or a listener is
+bound, with `host.http_lane_handler_required`, `host.http_lane_bearer_token_store_required`,
+`host.http_lane_options_invalid` (field paths identify the rejected setting) or
+`host.http_lane_tls12_conflict`. `ServerHostCheck.CheckAsync` applies the same validation.
 
 ## Library entry points
 
@@ -110,8 +166,9 @@ await host.StopAsync();
 `ServerHostCommandLine.RunAsync(args, stdout, stderr, ct)` is the testable command composition.
 `ServerHostConfigurationLoader.LoadAsync(path, ct)` validates an explicit file before creation.
 `ServerHostPlanBuilder`, `CertificateMaterialPolicy` and the default material provider implement
-the fail-closed policy: validated config -> ACME rejection -> external-file opt-in ->
-certificate material -> Cover option mapping. Errors carry `HostDiagnostic(Code, Path, Message)`
+the fail-closed policy: validated config -> HTTP lane opt-in validation -> ACME rejection ->
+external-file opt-in -> certificate material -> Cover option mapping. Errors carry
+`HostDiagnostic(Code, Path, Message)`
 and the stable `HostErrorCodes` constants; exception messages include only the exception type
 name, not OS text or input values.
 
@@ -122,8 +179,10 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
 ## Boundaries
 
 - No ACME issuance, account handling, DNS or HTTP-01/TLS-ALPN challenges or renewal daemon.
-- No VPN data plane, TUN, firewall modification, user/account system, OS service/installer, GUI,
-  authentication or tunnel integration. No real node, public certificate or secret is needed.
+- The optional HTTP lane provides authenticated session admission and a caller-supplied handler
+  only. It is not a VPN data plane and includes no TUN, firewall modification, user/account
+  system, OS service/installer, GUI, tunnel integration or application exit. No real node,
+  public certificate or secret is needed.
 - No configuration hot reload. Only certificate material can be reloaded; this host slice does
   not build a full certificate-reload control protocol beyond Cover's status/source API.
 - The management HTTP status listener from Cover is not enabled; public mode handlers are wired
@@ -132,6 +191,11 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   directories only. They cover config policy, secret seams, real Kestrel TLS loopback through
   host APIs and through a child CLI process, reload, failure diagnostics and port release.
   No external service, real credential or production host is contacted.
+- The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
+  Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
+  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. Local Windows 10 runs
+  therefore provide no live TLS 1.3 lane handshake evidence; that evidence requires a TLS
+  1.3-capable platform.
 
 ## Verify
 

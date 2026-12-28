@@ -1,8 +1,12 @@
 using System.Net;
 using System.Security.Authentication;
+using Microsoft.Extensions.DependencyInjection;
+using TsubasaSharp.V1.Auth;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Cover;
 using TsubasaSharp.V1.Cover.Certificates;
+using TsubasaSharp.V1.HttpLane;
+using TsubasaSharp.V1.HttpLane.Hosting;
 
 namespace TsubasaSharp.V1.ServerHost;
 
@@ -10,6 +14,7 @@ internal sealed class ServerHostPlan
 {
     public ServerConfig? Configuration { get; init; }
     public CoverServerOptions? CoverOptions { get; init; }
+    public HttpLaneSessionServer? HttpLaneSessions { get; init; }
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
     public bool Succeeded => CoverOptions is not null && Diagnostics.Count == 0;
 }
@@ -29,6 +34,9 @@ internal static class ServerHostPlanBuilder
         {
             return Failure(validation.Select(MapConfigDiagnostic).ToArray());
         }
+
+        var httpLaneDiagnostic = ValidateHttpLaneOptions(options);
+        if (httpLaneDiagnostic is not null) return Failure(httpLaneDiagnostic);
 
         if (configuration.Certificate is AcmeCertificateConfig)
         {
@@ -93,24 +101,41 @@ internal static class ServerHostPlanBuilder
                 "The certificate material source kind does not match the configured certificate kind."));
         }
 
+        HttpLaneSessionServer? httpLaneSessions = null;
+        if (options.HttpLane is not null)
+        {
+            try
+            {
+                httpLaneSessions = CreateHttpLaneSessionServer(options.HttpLane);
+            }
+            catch (Exception exception)
+            {
+                await DisposeQuietlyAsync(source).ConfigureAwait(false);
+                return Failure(new HostDiagnostic(HostErrorCodes.HttpLaneOptionsInvalid, "$.httpLane.laneOptions",
+                    "The HTTP lane options were rejected (" + exception.GetType().Name + ")."));
+            }
+        }
+
         CoverServerOptions coverOptions;
         try
         {
-            coverOptions = CreateCoverOptions(configuration, options, source);
+            coverOptions = CreateCoverOptions(configuration, options, source, httpLaneSessions);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await DisposeQuietlyAsync(source).ConfigureAwait(false);
+            if (httpLaneSessions is not null) await DisposeQuietlyAsync(httpLaneSessions).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
             await DisposeQuietlyAsync(source).ConfigureAwait(false);
+            if (httpLaneSessions is not null) await DisposeQuietlyAsync(httpLaneSessions).ConfigureAwait(false);
             return Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
         }
 
-        return new ServerHostPlan { Configuration = configuration, CoverOptions = coverOptions };
+        return new ServerHostPlan { Configuration = configuration, CoverOptions = coverOptions, HttpLaneSessions = httpLaneSessions };
     }
 
     internal static HostDiagnostic MapConfigDiagnostic(ConfigDiagnostic diagnostic)
@@ -150,7 +175,8 @@ internal static class ServerHostPlanBuilder
     }
 
     private static CoverServerOptions CreateCoverOptions(
-        ServerConfig configuration, ServerHostOptions options, ICertificateSource source)
+        ServerConfig configuration, ServerHostOptions options, ICertificateSource source,
+        HttpLaneSessionServer? httpLaneSessions)
     {
         var mode = configuration.Cover.Mode switch
         {
@@ -229,12 +255,88 @@ internal static class ServerHostPlanBuilder
                 ExplicitlyAllowSelfSigned = configuration.Certificate is SelfSignedCertificateConfig { AcknowledgeRisk: true },
             },
             ManagementPort = null,
+            Preprocessor = httpLaneSessions is null ? null : httpLaneSessions.Lane.TryHandleAsync,
+            ConfigureServices = httpLaneSessions is null
+                ? null
+                : services => ConfigureHttpLaneServices(services, options.HttpLane!),
         };
     }
+
+    private static void ConfigureHttpLaneServices(IServiceCollection services, ServerHostHttpLaneOptions httpLane)
+    {
+        services.AddSingleton<IBearerTokenStore>(httpLane.BearerTokenStore!);
+        services.AddOpaqueBearerToken();
+    }
+
+    private static HttpLaneSessionServer CreateHttpLaneSessionServer(ServerHostHttpLaneOptions httpLane)
+    {
+        var configured = httpLane.LaneOptions!;
+        var laneOptions = new HttpLaneServerOptions
+        {
+            Path = configured.Path,
+            MaxPacketSize = configured.MaxPacketSize,
+            MaxConcurrentLanes = configured.MaxConcurrentLanes,
+            OutboundQueueCapacity = configured.OutboundQueueCapacity,
+            RequireHttps = true,
+            OnLaneStartedAsync = null,
+        };
+        return new HttpLaneSessionServer(laneOptions, httpLane.Handler!);
+    }
+
+    private static HostDiagnostic? ValidateHttpLaneOptions(ServerHostOptions options)
+    {
+        if (options.HttpLane is not { } httpLane) return null;
+
+        if (httpLane.Handler is null)
+            return new HostDiagnostic(HostErrorCodes.HttpLaneHandlerRequired, "$.httpLane.handler",
+                "HTTP lane hosting requires a session handler. Omit HttpLane to run cover only.");
+        if (httpLane.BearerTokenStore is null)
+            return new HostDiagnostic(HostErrorCodes.HttpLaneBearerTokenStoreRequired, "$.httpLane.bearerTokenStore",
+                "HTTP lane hosting requires a caller-owned bearer token store.");
+        if (httpLane.LaneOptions is not { } laneOptions)
+            return InvalidHttpLaneOption("$.httpLane.laneOptions", "The HTTP lane options are required when HttpLane is configured.");
+        if (laneOptions.OnLaneStartedAsync is not null)
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.onLaneStartedAsync",
+                "OnLaneStartedAsync is owned by HttpLaneSessionServer; configure a session handler instead.");
+        if (!laneOptions.RequireHttps)
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.requireHttps",
+                "HTTP lane hosting requires HTTPS with TLS 1.3 admission; RequireHttps cannot be disabled.");
+        if (options.AllowTls12Compatibility)
+            return new HostDiagnostic(HostErrorCodes.HttpLaneTls12Conflict, "$.httpLane",
+                "HTTP lane hosting requires a TLS 1.3-only listener; disable AllowTls12Compatibility or omit HttpLane.");
+
+        var path = laneOptions.Path;
+        if (string.IsNullOrEmpty(path) || path[0] != '/' || path.Length > 2048
+            || path.Contains('?', StringComparison.Ordinal) || path.Contains('#', StringComparison.Ordinal)
+            || path.Any(char.IsControl))
+        {
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.path",
+                "The HTTP lane path must be an absolute origin-form path (start with '/', at most 2048 characters, with no query, fragment, or control characters).");
+        }
+        if (laneOptions.MaxPacketSize is < Ts1FrameCodec.MinimumMaxPacketSize or > Ts1FrameCodec.MaximumMaxPacketSize)
+        {
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.maxPacketSize",
+                "MaxPacketSize must be between " + Ts1FrameCodec.MinimumMaxPacketSize + " and " + Ts1FrameCodec.MaximumMaxPacketSize + " bytes.");
+        }
+        if (laneOptions.MaxConcurrentLanes is < 1 or > 1024)
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.maxConcurrentLanes", "MaxConcurrentLanes must be between 1 and 1024.");
+        if (laneOptions.OutboundQueueCapacity is < 1 or > 1024)
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.outboundQueueCapacity", "OutboundQueueCapacity must be between 1 and 1024.");
+        return null;
+    }
+
+    private static HostDiagnostic InvalidHttpLaneOption(string path, string message)
+        => new(HostErrorCodes.HttpLaneOptionsInvalid, path, message);
 
     internal static async ValueTask DisposeQuietlyAsync(ICertificateSource source)
     {
         try { await source.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception) { /* Best-effort cleanup; do not mask the primary diagnostic. */ }
+    }
+
+    internal static async ValueTask DisposeQuietlyAsync(HttpLaneSessionServer httpLaneSessions)
+    {
+        try { await httpLaneSessions.DisposeAsync().ConfigureAwait(false); }
         catch (Exception) { /* Best-effort cleanup; do not mask the primary diagnostic. */ }
     }
 
