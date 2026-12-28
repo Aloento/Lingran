@@ -1,6 +1,8 @@
+using System.Runtime.ExceptionServices;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Cover;
 using TsubasaSharp.V1.Cover.Certificates;
+using TsubasaSharp.V1.HttpLane.Hosting;
 
 namespace TsubasaSharp.V1.ServerHost;
 
@@ -39,11 +41,16 @@ public sealed class ServerHostStartException : Exception
 /// </summary>
 public sealed class ServerHost : IAsyncDisposable
 {
-    private ServerHost(ServerConfig configuration, ServerHostOptions options, CoverServer coverServer)
+    private readonly HttpLaneSessionServer? _httpLaneSessions;
+
+    private ServerHost(
+        ServerConfig configuration, ServerHostOptions options, CoverServer coverServer,
+        HttpLaneSessionServer? httpLaneSessions)
     {
         Configuration = configuration;
         Options = options;
         CoverServer = coverServer;
+        _httpLaneSessions = httpLaneSessions;
     }
 
     public ServerConfig Configuration { get; }
@@ -53,6 +60,17 @@ public sealed class ServerHost : IAsyncDisposable
     public int? BoundManagementPort => CoverServer.BoundManagementPort;
     public IReadOnlyList<CoverListenerStatus> BoundListeners => CoverServer.BoundListeners;
     public CertificateStatus CertificateStatus => CoverServer.CertificateStatus;
+
+    /// <summary>True when this host was composed with the explicit opt-in HTTP lane beside cover.</summary>
+    public bool HttpLaneEnabled => _httpLaneSessions is not null;
+
+    /// <summary>Number of admitted HTTP lane sessions whose handler has not finished cleanup.</summary>
+    public int ActiveHttpLaneSessions => _httpLaneSessions?.ActiveSessions ?? 0;
+
+    /// <summary>Number of in-flight authenticated HTTP lane requests.</summary>
+    public int ActiveHttpLanes => _httpLaneSessions?.Lane.ActiveLaneCount ?? 0;
+
+    internal HttpLaneSessionServer? HttpLaneSessions => _httpLaneSessions;
 
     /// <summary>Validates and composes, but does not start, a host. Diagnostics are value-free.</summary>
     public static async Task<ServerHostCreateResult> CreateAsync(
@@ -66,18 +84,21 @@ public sealed class ServerHost : IAsyncDisposable
         try
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
-            return ServerHostCreateResult.Success(new ServerHost(plan.Configuration!, options, coverServer));
+            return ServerHostCreateResult.Success(
+                new ServerHost(plan.Configuration!, options, coverServer, plan.HttpLaneSessions));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
+            if (plan.HttpLaneSessions is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(plan.HttpLaneSessions).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
+            if (plan.HttpLaneSessions is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(plan.HttpLaneSessions).ConfigureAwait(false);
             return ServerHostCreateResult.Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration was rejected by the cover server (" + exception.GetType().Name + ")."));
         }
@@ -101,28 +122,83 @@ public sealed class ServerHost : IAsyncDisposable
             await CoverServer.StartAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        { throw; }
+        {
+            await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
+            throw;
+        }
         catch (CoverServerStartupException exception)
         {
+            await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
             throw new ServerHostStartException(
                 new HostDiagnostic(HostErrorCodes.HttpsStartupFailed, "$.certificate", exception.Message), exception);
         }
         catch (Exception exception)
         {
+            await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
             throw new ServerHostStartException(
                 new HostDiagnostic(HostErrorCodes.ListenerBindFailed, "$.listeners",
                     "The HTTPS listener could not be started (" + exception.GetType().Name + ")."), exception);
         }
     }
 
+    private async ValueTask DisposeHttpLaneSessionsAfterFailedStartAsync()
+    {
+        // A failed first start has already cleaned Kestrel and the certificate material. Do not
+        // disturb lanes when the failure is only a repeated or concurrent StartAsync call.
+        if (_httpLaneSessions is not null && !CoverServer.GetStatus().Running)
+            await ServerHostPlanBuilder.DisposeQuietlyAsync(_httpLaneSessions).ConfigureAwait(false);
+    }
+
     /// <summary>Requests an immediate certificate reload from the configured source.</summary>
     public Task<CertificateStatus> ReloadCertificateAsync(CancellationToken cancellationToken = default)
         => CoverServer.ReloadCertificateAsync(cancellationToken);
 
-    public Task StopAsync(CancellationToken cancellationToken = default) => CoverServer.StopAsync(cancellationToken);
+    /// <summary>
+    /// Stops and disposes any hosted HTTP lane sessions before stopping Kestrel and the certificate
+    /// material. Safe to call more than once.
+    /// </summary>
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
+        Exception? coverFailure = null;
+        try { await CoverServer.StopAsync(cancellationToken).ConfigureAwait(false); }
+        catch (Exception exception) { coverFailure = exception; }
+        ThrowIfStopFailed(laneFailure, coverFailure);
+    }
 
     public CoverServerStatus GetStatus() => CoverServer.GetStatus();
 
-    public ValueTask DisposeAsync() => CoverServer.DisposeAsync();
-}
+    public async ValueTask DisposeAsync()
+    {
+        var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
+        Exception? coverFailure = null;
+        try { await CoverServer.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception exception) { coverFailure = exception; }
+        ThrowIfStopFailed(laneFailure, coverFailure);
+    }
 
+    private async Task<Exception?> DisposeHttpLaneSessionsCapturingFailureAsync()
+    {
+        if (_httpLaneSessions is null) return null;
+        try
+        {
+            await _httpLaneSessions.DisposeAsync().ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            return exception;
+        }
+    }
+
+    private static void ThrowIfStopFailed(Exception? laneFailure, Exception? coverFailure)
+    {
+        if (laneFailure is null)
+        {
+            if (coverFailure is not null) ExceptionDispatchInfo.Capture(coverFailure).Throw();
+            return;
+        }
+        if (coverFailure is null) ExceptionDispatchInfo.Capture(laneFailure).Throw();
+        throw new AggregateException("Stopping the server host failed.", laneFailure, coverFailure);
+    }
+}

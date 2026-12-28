@@ -1,6 +1,9 @@
 using Microsoft.Extensions.Logging;
+using TsubasaSharp.V1.Auth;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Cover.Certificates;
+using TsubasaSharp.V1.HttpLane;
+using TsubasaSharp.V1.HttpLane.Hosting;
 
 namespace TsubasaSharp.V1.ServerHost;
 
@@ -27,6 +30,38 @@ public sealed class ServerHostOptions
 
     /// <summary>Optional logging for Cover certificate warnings and lifecycle events.</summary>
     public ILoggerFactory? LoggerFactory { get; init; }
+
+    /// <summary>
+    /// Explicit opt-in to host TS1 over an authenticated HTTP/2 lane on the existing public HTTPS
+    /// listener, beside the cover site. Null (the default) keeps the host cover-only. When set, both
+    /// the session handler and the caller-owned bearer token store are required. The host never mints,
+    /// persists, logs, or prints bearer tokens.
+    /// </summary>
+    public ServerHostHttpLaneOptions? HttpLane { get; init; }
+}
+
+/// <summary>
+/// Explicit opt-in settings for the HTTP lane hosted beside cover. The handler is the application
+/// exit for an admitted TS1 session; bearer tokens are owned and supplied by the caller.
+/// </summary>
+public sealed class ServerHostHttpLaneOptions
+{
+    /// <summary>Application handler for each authenticated, TLS 1.3-admitted TS1 session. Required.</summary>
+    public HttpLaneSessionHandler? Handler { get; init; }
+
+    /// <summary>
+    /// Caller-owned opaque bearer token store, registered in the cover host's private container.
+    /// The host never issues, persists, logs, or prints bearer tokens. Required.
+    /// </summary>
+    public IBearerTokenStore? BearerTokenStore { get; init; }
+
+    /// <summary>
+    /// HTTP lane admission, path and framing settings. Defaults to the lane defaults (path
+    /// <c>/api/stream</c>, HTTPS required). This host requires <see cref="HttpLaneServerOptions.RequireHttps"/>
+    /// to remain true and <see cref="HttpLaneServerOptions.OnLaneStartedAsync"/> to be null; the session
+    /// server owns that callback.
+    /// </summary>
+    public HttpLaneServerOptions? LaneOptions { get; init; } = new();
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

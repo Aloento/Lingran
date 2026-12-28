@@ -24,6 +24,11 @@ public static class HostErrorCodes
     public const string CertificatePreflightFailed = "host.certificate_preflight_failed";
     public const string SelfSignedNotAcknowledged = "host.self_signed_not_acknowledged";
     public const string CoverOptionsRejected = "host.cover_options_rejected";
+    public const string HttpLaneHandlerRequired = "host.http_lane_handler_required";
+    // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
+    public const string HttpLaneBearerTokenStoreRequired = "host.http_lane_bearer_token_store_required";
+    public const string HttpLaneOptionsInvalid = "host.http_lane_options_invalid";
+    public const string HttpLaneTls12Conflict = "host.http_lane_tls12_conflict";
     public const string HttpsStartupFailed = "host.https_startup_failed";
     public const string ListenerBindFailed = "host.listener_bind_failed";
     public const string StopFailed = "host.stop_failed";
