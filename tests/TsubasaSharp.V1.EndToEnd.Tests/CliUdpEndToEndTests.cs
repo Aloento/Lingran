@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using TsubasaSharp.V1.Dns;
 using TsubasaSharp.V1.Exit;
 
 namespace TsubasaSharp.V1.EndToEnd.Tests;
@@ -119,14 +120,78 @@ public sealed partial class CliEndToEndTests
     }
 
     [Tls13PlatformFact]
-    public async Task Compiled_cli_rejects_domain_udp_without_dns_query_even_when_custom_dns_is_configured()
+    public async Task Compiled_cli_rejects_domain_udp_without_custom_dns_without_direct_fallback()
     {
         await using CliEndToEndServer server = await CliEndToEndServer.StartAsync();
-        await using var dns = new CliEndToEndDnsServer(TcpExitEndToEndHost.RoutedDestination);
         using var workspace = new CliEndToEndWorkspace();
         using var timeout = new CancellationTokenSource(NetworkTimeout);
         CancellationToken cancellationToken = timeout.Token;
-        const string tokenEnvironmentName = "TSUBASA_V1_CLI_E2E_UDP_DNS_TOKEN";
+        const string tokenEnvironmentName = "TSUBASA_V1_CLI_E2E_UDP_DNS_OFF_TOKEN";
+
+        int proxyPort = ReserveLoopbackPort();
+        string configPath = workspace.WriteText("client.json",
+            CreateClientConfiguration(proxyPort, server.ServerPort, "environment", tokenEnvironmentName).ToJsonString());
+        string trustRootPath = workspace.WriteText("trust.pem", server.TrustRoot.ExportCertificatePem() + Environment.NewLine);
+        var childEnvironment = new Dictionary<string, string> { [tokenEnvironmentName] = server.Token };
+        await using CliChildProcess child = CliChildProcess.Start(configPath, trustRootPath, environment: childEnvironment);
+
+        int announcedPort = await child.WaitForListeningAsync(NetworkTimeout, cancellationToken);
+        Assert.Equal(proxyPort, announcedPort);
+
+        using (CliSocks5UdpAssociation association = await CliSocks5UdpAssociation.CreateAsync(proxyPort, cancellationToken))
+        {
+            // No custom DNS resolver is composed. This reserved name must not trigger an OS lookup,
+            // a direct echo, or a policy-exit dispatch.
+            await association.SendDomainAsync(
+                CliEndToEndDnsServer.SocksDomain, server.UdpEchoV4.Port,
+                EndToEndWireClient.CreatePayload(193), cancellationToken);
+            Assert.Null(await association.TryReceiveAsync(TimeSpan.FromMilliseconds(800), cancellationToken));
+            Assert.Equal(0, server.UdpAuthorizer.Calls);
+            Assert.Equal(0, server.UdpConnector.Calls);
+            Assert.Equal(0, server.UdpEchoV4.ReceivedDatagrams);
+
+            // The same association remains usable for an explicit numeric destination.
+            byte[] numericPayload = EndToEndWireClient.CreatePayload(257);
+            await association.SendAsync(CliUdpTargets.Ipv4, server.UdpEchoV4.Port, numericPayload, cancellationToken);
+            CliSocks5UdpReply numericReply = await association.ReceiveAsync(cancellationToken);
+            Assert.Equal(CliUdpTargets.Ipv4, numericReply.Address);
+            Assert.Null(numericReply.Domain);
+            Assert.Equal(server.UdpEchoV4.Port, numericReply.Port);
+            Assert.Equal(numericPayload, numericReply.Payload);
+            await TestWait.AssertEventuallyAsync(
+                () => server.UdpConnector.Calls == 1 && server.UdpAuthorizer.Calls == 1,
+                "A numeric UDP destination did not use the configured exit after domain UDP failed closed.",
+                cancellationToken: cancellationToken);
+        }
+
+        await TestWait.AssertEventuallyAsync(
+            () => server.UdpConnector.Connections.Count == 1
+                && server.UdpConnector.OpenConnections == 0
+                && server.UdpConnector.DisposedConnections == 1,
+            "The numeric UDP exit flow was not disposed when its association closed.",
+            cancellationToken: cancellationToken);
+        Assert.False(child.HasExited, "The compiled CLI exited after rejecting a domain UDP destination.");
+        AssertTokenNotLeaked(child, server.Token);
+        int exitCode = await child.StopAsync(TimeSpan.FromSeconds(20));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(0, exitCode);
+            Assert.Contains("run: stopping", child.StandardOutput);
+            Assert.Contains("run: stopped", child.StandardOutput);
+        }
+        Assert.Contains("exit: edge-a state=Connected carrier=T1TlsHttp2", child.StandardOutput);
+        AssertTokenNotLeaked(child, server.Token);
+    }
+
+    [Tls13PlatformFact]
+    public async Task Compiled_cli_resolves_domain_udp_with_custom_dns_and_preserves_the_domain_reply_header()
+    {
+        await using CliEndToEndServer server = await CliEndToEndServer.StartAsync();
+        await using var dns = new CliEndToEndDnsServer(CliUdpTargets.Ipv4);
+        using var workspace = new CliEndToEndWorkspace();
+        using var timeout = new CancellationTokenSource(NetworkTimeout);
+        CancellationToken cancellationToken = timeout.Token;
+        const string tokenEnvironmentName = "TSUBASA_V1_CLI_E2E_UDP_DOMAIN_TOKEN";
 
         int proxyPort = ReserveLoopbackPort();
         JsonObject document = CreateClientConfiguration(
@@ -143,32 +208,53 @@ public sealed partial class CliEndToEndTests
 
         using (CliSocks5UdpAssociation association = await CliSocks5UdpAssociation.CreateAsync(proxyPort, cancellationToken))
         {
+            byte[] domainPayload = EndToEndWireClient.CreatePayload(389);
             await association.SendDomainAsync(
-                CliEndToEndDnsServer.SocksDomain, server.UdpEchoV4.Port,
-                EndToEndWireClient.CreatePayload(193), cancellationToken);
-            Assert.Null(await association.TryReceiveAsync(TimeSpan.FromMilliseconds(800), cancellationToken));
-            Assert.Equal(0, dns.QueryCount);
-            Assert.Equal(0, server.UdpAuthorizer.Calls);
-            Assert.Equal(0, server.UdpConnector.Calls);
-            Assert.Equal(0, server.UdpEchoV4.ReceivedDatagrams);
+                CliEndToEndDnsServer.SocksDomain, server.UdpEchoV4.Port, domainPayload, cancellationToken);
+            CliSocks5UdpReply reply = await association.ReceiveAsync(cancellationToken);
+            Assert.Null(reply.Address);
+            Assert.Equal(CliEndToEndDnsServer.SocksDomain, reply.Domain);
+            Assert.Equal(server.UdpEchoV4.Port, reply.Port);
+            Assert.Equal(domainPayload, reply.Payload);
+            await TestWait.AssertEventuallyAsync(
+                () => dns.QueryCount >= 2 && server.UdpConnector.Calls == 1
+                    && server.UdpAuthorizer.Calls == 1 && server.UdpConnector.Connections.Count == 1,
+                "The domain UDP flow did not resolve through custom DNS and reach the real exit.",
+                cancellationToken: cancellationToken);
+            Assert.Contains(DnsRecordType.A, dns.QueryTypes);
+            Assert.Contains(DnsRecordType.AAAA, dns.QueryTypes);
+            Assert.Empty(dns.ServerErrors);
+            UdpExitRequest domainRequest = Assert.Single(server.UdpConnector.Requests);
+            Assert.Equal(CliUdpTargets.Ipv4, domainRequest.DestinationAddress);
+            Assert.Equal(server.UdpEchoV4.Port, domainRequest.DestinationPort);
+            Assert.Equal(CliUdpTargets.Ipv4, Assert.Single(server.UdpAuthorizer.CallLog).Request.DestinationAddress);
+            Assert.Equal(1, server.UdpEchoV4.ReceivedDatagrams);
 
+            // With custom DNS present, a numeric datagram still takes the numeric path without a query.
+            int queriesAfterDomain = dns.QueryCount;
             byte[] numericPayload = EndToEndWireClient.CreatePayload(257);
             await association.SendAsync(CliUdpTargets.Ipv4, server.UdpEchoV4.Port, numericPayload, cancellationToken);
             CliSocks5UdpReply numericReply = await association.ReceiveAsync(cancellationToken);
             Assert.Equal(CliUdpTargets.Ipv4, numericReply.Address);
+            Assert.Null(numericReply.Domain);
             Assert.Equal(server.UdpEchoV4.Port, numericReply.Port);
             Assert.Equal(numericPayload, numericReply.Payload);
+            Assert.Equal(queriesAfterDomain, dns.QueryCount);
             await TestWait.AssertEventuallyAsync(
-                () => server.UdpConnector.Calls == 1 && server.UdpAuthorizer.Calls == 1,
-                "A numeric UDP destination did not use the configured exit while custom DNS was present.",
+                () => server.UdpConnector.Calls == 2 && server.UdpAuthorizer.Calls == 2
+                    && server.UdpConnector.Connections.Count == 2 && server.UdpEchoV4.ReceivedDatagrams == 2,
+                "The numeric UDP flow did not share the association with the domain flow.",
                 cancellationToken: cancellationToken);
-            Assert.Equal(0, dns.QueryCount);
+            Assert.Null(server.UdpEchoV4.UnexpectedError);
         }
 
         await TestWait.AssertEventuallyAsync(
-            () => server.UdpConnector.Connections.Count == 1 && server.UdpConnector.OpenConnections == 0,
-            "The numeric UDP exit flow was not disposed when its association closed.",
+            () => server.UdpConnector.Connections.Count == 2
+                && server.UdpConnector.OpenConnections == 0
+                && server.UdpConnector.DisposedConnections == 2,
+            "Closing the SOCKS5 UDP association did not dispose both the domain and numeric exit flows.",
             cancellationToken: cancellationToken);
+        Assert.False(child.HasExited, "The compiled CLI exited after handling a domain UDP flow.");
         AssertTokenNotLeaked(child, server.Token);
         int exitCode = await child.StopAsync(TimeSpan.FromSeconds(20));
         if (!OperatingSystem.IsWindows())
@@ -182,17 +268,33 @@ public sealed partial class CliEndToEndTests
     }
 
     [Tls13PlatformFact]
-    public async Task Compiled_cli_fail_closes_protected_udp_destinations_without_bypass_or_authorization()
+    public async Task Compiled_cli_blocks_domain_udp_answered_with_loopback_before_exit_authorization()
+    {
+        await AssertProtectedDomainUdpAnswerIsBlockedAsync(
+            IPAddress.Loopback, "TSUBASA_V1_CLI_E2E_UDP_LOOPBACK_DNS_TOKEN");
+    }
+
+    [Tls13PlatformFact]
+    public async Task Compiled_cli_blocks_domain_udp_answered_with_private_address_before_exit_authorization()
+    {
+        await AssertProtectedDomainUdpAnswerIsBlockedAsync(
+            IPAddress.Parse("10.0.0.7"), "TSUBASA_V1_CLI_E2E_UDP_PRIVATE_DNS_TOKEN");
+    }
+
+    private static async Task AssertProtectedDomainUdpAnswerIsBlockedAsync(
+        IPAddress answer, string tokenEnvironmentName)
     {
         await using CliEndToEndServer server = await CliEndToEndServer.StartAsync();
+        await using var dns = new CliEndToEndDnsServer(answer);
         using var workspace = new CliEndToEndWorkspace();
         using var timeout = new CancellationTokenSource(NetworkTimeout);
         CancellationToken cancellationToken = timeout.Token;
-        const string tokenEnvironmentName = "TSUBASA_V1_CLI_E2E_UDP_PROTECTED_TOKEN";
 
         int proxyPort = ReserveLoopbackPort();
-        string configPath = workspace.WriteText("client.json",
-            CreateClientConfiguration(proxyPort, server.ServerPort, "environment", tokenEnvironmentName).ToJsonString());
+        JsonObject document = CreateClientConfiguration(
+            proxyPort, server.ServerPort, "environment", tokenEnvironmentName);
+        AddCustomUdpDns(document, dns.Port);
+        string configPath = workspace.WriteText("client.json", document.ToJsonString());
         string trustRootPath = workspace.WriteText("trust.pem", server.TrustRoot.ExportCertificatePem() + Environment.NewLine);
         var childEnvironment = new Dictionary<string, string> { [tokenEnvironmentName] = server.Token };
         await using CliChildProcess child = CliChildProcess.Start(configPath, trustRootPath, environment: childEnvironment);
@@ -201,39 +303,47 @@ public sealed partial class CliEndToEndTests
 
         using (CliSocks5UdpAssociation association = await CliSocks5UdpAssociation.CreateAsync(proxyPort, cancellationToken))
         {
-            // These loopback echoes would answer immediately if the protected destination were sent directly.
-            await association.SendAsync(IPAddress.Loopback, server.UdpEchoV4.Port,
-                EndToEndWireClient.CreatePayload(129), cancellationToken);
+            await association.SendDomainAsync(
+                CliEndToEndDnsServer.SocksDomain, server.UdpEchoV4.Port,
+                EndToEndWireClient.CreatePayload(211), cancellationToken);
+            await TestWait.AssertEventuallyAsync(
+                () => dns.QueryCount >= 2,
+                "The protected domain UDP target was not resolved through the configured custom DNS server.",
+                cancellationToken: cancellationToken);
+            Assert.Contains(DnsRecordType.A, dns.QueryTypes);
+            Assert.Contains(DnsRecordType.AAAA, dns.QueryTypes);
             Assert.Null(await association.TryReceiveAsync(TimeSpan.FromMilliseconds(800), cancellationToken));
-            if (server.UdpEchoV6 is not null)
-            {
-                await association.SendAsync(IPAddress.IPv6Loopback, server.UdpEchoV6.Port,
-                    EndToEndWireClient.CreatePayload(77), cancellationToken);
-                Assert.Null(await association.TryReceiveAsync(TimeSpan.FromMilliseconds(800), cancellationToken));
-            }
+
+            // The DNS answer is re-evaluated by the real policy. A protected answer must not reach
+            // the exit authorizer, connector, echo, or any direct fallback.
             Assert.Equal(0, server.UdpAuthorizer.Calls);
             Assert.Equal(0, server.UdpConnector.Calls);
             Assert.Equal(0, server.UdpEchoV4.ReceivedDatagrams);
-            Assert.True(server.UdpEchoV6 is null || server.UdpEchoV6.ReceivedDatagrams == 0);
+            Assert.False(child.HasExited, "The compiled CLI exited after rejecting a protected DNS answer for UDP.");
 
-            // The same association still works for a public numeric destination permitted by policy.
-            byte[] allowedPayload = EndToEndWireClient.CreatePayload(211);
+            // The association and its other destinations remain usable after the denial.
+            byte[] allowedPayload = EndToEndWireClient.CreatePayload(277);
             await association.SendAsync(CliUdpTargets.Ipv4, server.UdpEchoV4.Port, allowedPayload, cancellationToken);
             CliSocks5UdpReply reply = await association.ReceiveAsync(cancellationToken);
             Assert.Equal(CliUdpTargets.Ipv4, reply.Address);
+            Assert.Null(reply.Domain);
             Assert.Equal(allowedPayload, reply.Payload);
             await TestWait.AssertEventuallyAsync(
-                () => server.UdpConnector.Calls == 1 && server.UdpAuthorizer.Calls == 1,
-                "The allowed numeric UDP destination did not reach the exit after the protected destinations were rejected.",
+                () => server.UdpConnector.Calls == 1 && server.UdpAuthorizer.Calls == 1
+                    && server.UdpConnector.Connections.Count == 1 && server.UdpEchoV4.ReceivedDatagrams == 1,
+                "A public numeric UDP destination did not reach the exit after the protected DNS answer was rejected.",
                 cancellationToken: cancellationToken);
+            Assert.DoesNotContain(server.UdpAuthorizer.CallLog, call => call.Request.DestinationAddress.Equals(answer));
+            Assert.Empty(dns.ServerErrors);
         }
 
         await TestWait.AssertEventuallyAsync(
-            () => server.UdpConnector.Connections.Count == 1 && server.UdpConnector.OpenConnections == 0,
+            () => server.UdpConnector.Connections.Count == 1
+                && server.UdpConnector.OpenConnections == 0
+                && server.UdpConnector.DisposedConnections == 1,
             "The allowed UDP flow was not cleaned up when its association closed.",
             cancellationToken: cancellationToken);
-        Assert.False(child.HasExited, "The compiled CLI crashed after a protected UDP destination was rejected.");
-        Assert.Contains("exit: edge-a state=Connected carrier=T1TlsHttp2", child.StandardOutput);
+        AssertTokenNotLeaked(child, server.Token);
         int exitCode = await child.StopAsync(TimeSpan.FromSeconds(20));
         if (!OperatingSystem.IsWindows())
         {
@@ -241,6 +351,7 @@ public sealed partial class CliEndToEndTests
             Assert.Contains("run: stopping", child.StandardOutput);
             Assert.Contains("run: stopped", child.StandardOutput);
         }
+        Assert.Contains("exit: edge-a state=Connected carrier=T1TlsHttp2", child.StandardOutput);
         AssertTokenNotLeaked(child, server.Token);
     }
 }

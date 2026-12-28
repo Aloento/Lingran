@@ -5,7 +5,7 @@ using ConfigExitSelectorKind = TsubasaSharp.V1.Config.ExitSelectorKind;
 
 namespace TsubasaSharp.V1.Cli;
 
-/// <summary>The result of mapping validated exit pools to a compiled numeric TCP/UDP policy.</summary>
+/// <summary>The result of mapping validated exit pools to a compiled TCP/UDP policy.</summary>
 internal sealed class CliPolicyBuild
 {
     internal CompiledPolicySnapshot? Snapshot { get; init; }
@@ -20,7 +20,7 @@ internal sealed class CliPolicyBuild
 
 /// <summary>
 /// Small strict bridge from a validated ClientHostPlan to the existing Policy compiler and
-/// evaluator. It is intentionally all-or-nothing for numeric TCP and UDP traffic: one terminal
+/// evaluator. It is intentionally all-or-nothing for TCP and UDP traffic: one terminal
 /// MATCH rule routes every destination to the configured default pool. The evaluator still
 /// receives the real transport and source/destination facts for each flow, so its protection
 /// decisions apply unchanged. Rule-set IDs and the rule-set catalog are not consumed here,

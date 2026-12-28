@@ -184,7 +184,7 @@ internal sealed class ObservedUdpExitConnection : IUdpExitConnection
     }
 }
 
-internal sealed record CliSocks5UdpReply(IPAddress Address, int Port, byte[] Payload);
+internal sealed record CliSocks5UdpReply(IPAddress? Address, int Port, byte[] Payload, string? Domain = null);
 
 /// <summary>Test-only SOCKS5 UDP ASSOCIATE client using a real loopback control TCP connection and UDP socket.</summary>
 internal sealed class CliSocks5UdpAssociation : IDisposable
@@ -318,7 +318,8 @@ internal sealed class CliSocks5UdpAssociation : IDisposable
         if (datagram.Length < 4 || datagram[0] != 0 || datagram[1] != 0 || datagram[2] != 0)
             throw new InvalidDataException("The SOCKS5 UDP reply header was malformed.");
         int offset;
-        IPAddress address;
+        IPAddress? address = null;
+        string? domain = null;
         switch (datagram[3])
         {
             case 1:
@@ -331,11 +332,19 @@ internal sealed class CliSocks5UdpAssociation : IDisposable
                 address = new IPAddress(datagram.Slice(4, 16));
                 offset = 20;
                 break;
+            case 3:
+                if (datagram.Length < 5) throw new InvalidDataException("The SOCKS5 UDP domain reply was truncated.");
+                int nameLength = datagram[4];
+                if (nameLength < 1 || datagram.Length < 5 + nameLength + 2)
+                    throw new InvalidDataException("The SOCKS5 UDP domain reply was truncated.");
+                domain = System.Text.Encoding.ASCII.GetString(datagram.Slice(5, nameLength));
+                offset = 5 + nameLength;
+                break;
             default:
-                throw new InvalidDataException($"Unexpected SOCKS5 UDP reply address type: {datagram[3]}.");
+                throw new InvalidDataException("Unexpected SOCKS5 UDP reply address type: " + datagram[3] + ".");
         }
         int port = (datagram[offset] << 8) | datagram[offset + 1];
-        return new CliSocks5UdpReply(address, port, datagram[(offset + 2)..].ToArray());
+        return new CliSocks5UdpReply(address, port, datagram[(offset + 2)..].ToArray(), domain);
     }
 
     public void Dispose()

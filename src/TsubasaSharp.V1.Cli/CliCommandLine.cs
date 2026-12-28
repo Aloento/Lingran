@@ -67,20 +67,22 @@ Options:
   --h3-server-name <name>      SNI and certificate hostname override for every node (h3 only).
   -h, --help                   Show this help.
 
-Runtime scope: numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations go through
-the configured default pool and its selected TS1 exit. With an explicit custom DNS configuration
-(dns.mode custom with pools), domain-name TCP CONNECT targets are resolved in-process by the
-restricted DNS host using only the configured pools, then connected by the resolved IP through
-the same default pool. No DNS listener is started. Encrypted DNS upstreams (DoH/DoT) require
---dns-trust-root; the platform trust store is never used implicitly. Hostname DoH/DoT upstreams
-require a bootstrap address, which this schema does not carry, and fail closed. Without custom
-DNS pools, domain-name TCP CONNECT targets fail closed.
+Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
+go through the configured default pool and its selected TS1 exit. With an explicit custom DNS
+configuration (dns.mode custom with pools), domain-name TCP CONNECT and SOCKS5 UDP targets are
+resolved in-process by the restricted DNS host using only the configured pools. Each resolved
+address is re-evaluated by the real compiled policy; only an address routed to a policy exit is
+dispatched through the selected TS1 exit. No DNS listener is started. Encrypted DNS upstreams
+(DoH/DoT) require --dns-trust-root; the platform trust store is never used implicitly. Hostname
+DoH/DoT upstreams require a bootstrap address, which this schema does not carry, and fail
+closed. Without custom DNS pools, domain-name TCP CONNECT and UDP targets fail closed.
 
-UDP ASSOCIATE accepts only explicit numeric destinations. Domain-name UDP is rejected without
-DNS resolution even with custom DNS. UDP/53 is not a DNS proxy: a numeric datagram to port 53
-is only an ordinary policy-routed payload and never goes to the system resolver or direct.
-Loopback/private UDP follows the same built-in policy protection and is not sent direct.
-Oversized datagrams are dropped. Direct DNS, TUN, fake-IP, LAN sharing, system proxy,
+UDP ASSOCIATE replies for a resolved domain preserve the original domain name in the SOCKS5 UDP
+response header. Domain UDP is resolved only through custom DNS; without it no OS-resolver
+fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is only an ordinary
+policy-routed payload and never goes to the system resolver or direct. Loopback/private UDP,
+including a resolved DNS answer, follows the same built-in policy protection and is not sent
+direct. Oversized datagrams are dropped. Direct DNS, TUN, fake-IP, LAN sharing, system proxy,
 rule-set references and other unwired features fail closed when configured. The CLI is a
 foreground host: no installer, GUI, service or supervisor.
 Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. HTTP/3 requires
