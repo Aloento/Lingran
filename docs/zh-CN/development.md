@@ -33,7 +33,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 
 部分 ACME 测试是选择启用的，需要本地 ACME 测试服务器与挑战服务器；默认测试套件使用模拟实现。参见 [ACME README](../../src/TsubasaSharp.Acme/README.md)。不要把这类测试指向公共基础设施。
 
-在较早的一次本地 Windows Release 快照中，.NET 解决方案运行通过，有部分跳过且没有失败。这是某一时点的开发观测，不是提交入库的测试日志、跨平台结论或生产证据。后来一次已记录的 Windows Release 运行中，V1.Tun 的普通测试通过并跳过了两项需显式启用的实时测试；本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。Go 边缘有独立的检查。V1.H3Bridge 项目在本地记录了 31 个通过测试；独立的 Go 边缘检查通过，可选的本地 .NET 到 quic-go 集成检查也通过了回显以及活动通道的撤销、轮换与过期场景。6a8889e 的 push 与 pull-request 工作流所有任务均通过，包括新增的 Ubuntu `HTTP/3 client integration checks` 任务；两项隐私闸门运行也都通过。Ubuntu 任务运行了真实宿主 TLS 1.3 HTTP/2 测试、五条回环数字 TCP 出口端到端测试和全部三项编译后的 CLI 子进程端到端测试。默认套件还运行了使用现有 TS1 运行时的合成探针 ServerHost HTTP/3 边车组合，Go 边缘检查与新增 HTTP/3 客户端集成任务也在 CI 中通过。依赖辅助程序的 V1.H3Client 集成事实同样需显式启用，并使用回环合成数据；未启用时跳过七项。可选的本地 Go sidecar 集成脚本和需显式启用的 Pebble ACME 测试不在 CI 中。这些是开发观测，不是生产证据。6a8889e 的本地 Windows Release 运行退出码为 0，跳过 32 项依赖环境的测试，无失败。
+在较早的一次本地 Windows Release 快照中，.NET 解决方案运行通过，有部分跳过且没有失败。这是某一时点的开发观测，不是提交入库的测试日志、跨平台结论或生产证据。后来一次已记录的 Windows Release 运行中，V1.Tun 的普通测试通过并跳过了两项需显式启用的实时测试；本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。Go 边缘有独立的检查。V1.H3Bridge 项目在本地记录了 31 个通过测试；独立的 Go 边缘检查通过，可选的本地 .NET 到 quic-go 集成检查也通过了回显以及活动通道的撤销、轮换与过期场景。ce2eadc 的 push 与 pull-request 工作流所有任务均通过，包括新增的 Ubuntu `HTTP/3 client integration checks` 任务；两项隐私闸门运行也都通过。默认套件包含一项确定性的 HTTP/2 客户端完成回归测试：本地请求体尚未完成时，有效响应帧之后紧跟响应 EOF，应得到 `TransportError` 与 `IOException`，而不是 `Completed`。Ubuntu 任务运行了真实宿主 TLS 1.3 HTTP/2 测试、五条回环数字 TCP 出口端到端测试和全部三项编译后的 CLI 子进程端到端测试。默认套件还运行了使用现有 TS1 运行时的合成探针 ServerHost HTTP/3 边车组合，Go 边缘检查与新增 HTTP/3 客户端集成任务也在 CI 中通过。依赖辅助程序的 V1.H3Client 集成事实同样需显式启用，并使用回环合成数据；未启用时跳过七项。可选的本地 Go sidecar 集成脚本和需显式启用的 Pebble ACME 测试不在 CI 中。这些是开发观测，不是生产证据。6a8889e 的本地 Windows Release 运行退出码为 0，跳过 32 项依赖环境的测试，无失败。
 
 ## 测试证明了什么——以及没有证明什么
 
@@ -43,7 +43,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 
 ## 持续集成
 
-GitHub Actions 工作流运行仓库检查。`.github/workflows/ci.yml` 运行隐私、文档链接与解决方案图检查；在 Windows 和 Ubuntu 上以 Release 构建并测试 `TsubasaSharp.slnx`；并在 Ubuntu 上运行 Go 边缘的 `./check.sh`。`.github/workflows/v1-privacy.yml` 运行隐私扫描器测试、已跟踪文件扫描及差异/提交检查。在 6a8889e，push 与 pull-request 工作流所有任务均成功，两项隐私闸门运行也都成功。这些任务覆盖仓库检查、两个构建/测试任务与 HTTP/3 边车检查。Ubuntu 任务为可选 ServerHost 通道运行了有界真实宿主 TLS 1.3 HTTP/2 测试，运行全部五条回环数字 TCP 出口端到端测试及全部三项编译后的 CLI 子进程端到端测试。默认测试套件还包括合成探针 ServerHost HTTP/3 边车组合；Go 边缘检查通过。可选的本地 Go sidecar 集成脚本和需显式启用的 Pebble ACME 测试不在 CI 中。本地 Windows 10 因 Schannel 缺少 TLS 1.3 仍跳过这些测试；本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。这些是源码级检查，不是生产验收测试：不能证明吞吐、抗检测、六平台支持、可用性或互操作，也不产生可安装产物。
+GitHub Actions 工作流运行仓库检查。`.github/workflows/ci.yml` 运行隐私、文档链接与解决方案图检查；在 Windows 和 Ubuntu 上以 Release 构建并测试 `TsubasaSharp.slnx`；并在 Ubuntu 上运行 Go 边缘的 `./check.sh`。`.github/workflows/v1-privacy.yml` 运行隐私扫描器测试、已跟踪文件扫描及差异/提交检查。在 ce2eadc，push 与 pull-request 工作流所有任务均成功，两项隐私闸门运行也都成功。这些任务覆盖仓库检查、两个构建/测试任务、HTTP/3 边车检查以及新增的 Ubuntu HTTP/3 客户端集成任务。Ubuntu 任务为可选 ServerHost 通道运行了有界真实宿主 TLS 1.3 HTTP/2 测试，运行全部五条回环数字 TCP 出口端到端测试及全部三项编译后的 CLI 子进程端到端测试。默认测试套件还包括合成探针 ServerHost HTTP/3 边车组合；Go 边缘检查通过。可选的本地 Go sidecar 集成脚本和需显式启用的 Pebble ACME 测试不在 CI 中。本地 Windows 10 因 Schannel 缺少 TLS 1.3 仍跳过这些测试；本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。这些是源码级检查，不是生产验收测试：不能证明吞吐、抗检测、六平台支持、可用性或互操作，也不产生可安装产物。
 
 ## 运行开发切片
 

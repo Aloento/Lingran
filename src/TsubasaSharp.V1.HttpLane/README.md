@@ -144,6 +144,12 @@ and the first `TS1_PACKET` frame. A non-2xx response, wrong version, or wrong me
 `HttpLaneRejectedException` and never creates lane callbacks or sends a frame. Register early-packet and
 close callbacks in `HttpLaneClientOptions`, before connecting, to avoid missing an immediate server packet.
 
+### Clean completion and early response EOF
+
+`HttpLaneClient` reports `Completed` only when the response reaches a clean end and the local request body has also completed its frame sequence: the outbound channel was drained and every frame was written and flushed successfully. A response EOF after valid response frames while the local request body is still unfinished is classified as `TransportError` with an `IOException`, not `Completed`; the lane is closed and later sends throw `HttpLaneClosedException`. This prevents an early response EOF that some HTTP/2 stacks use to surface a server-side stream reset or hard invalidation from being mistaken for graceful duplex completion. It does not make the layer able to detect every hard close: after both directions have genuinely finished cleanly, a later zero-byte EOF from a malicious or abortive remote close is indistinguishable here, and detection depends on the HTTP stack reporting a reset.
+
+A deterministic synthetic regression feeds one valid response frame followed by response EOF while the local request-body channel is still open and observes `TransportError` with an `IOException`, not `Completed`; the previous client observed `Completed` for the same sequence.
+
 ### Explicit trust roots for the owned transport
 
 `HttpLaneClientOptions.TrustRoots` lets an owned HTTPS lane use a specific private trust store instead of the platform
@@ -220,9 +226,11 @@ Implemented and locally executed on Windows 10 with .NET SDK 11.0.101 (net11.0, 
   connection. A real Kestrel + HttpClient + Session runtime h2c test confirms that revocation faults the
   established session and its flows without creating a second server lane.
 
+- Deterministic early-EOF completion: a valid response frame followed by response EOF while the local request-body channel remains open is classified `TransportError` with an `IOException`; the lane closes, later sends throw `HttpLaneClosedException`, and the closure is not `Completed`. The check uses an injected synthetic HTTP response, not a live server failure.
+
 **No successful TLS 1.3 handshake was executed on the recorded local Windows 10 host.** Its Schannel lacks TLS 1.3.
 The HTTPS Cover composition tests there explicitly negotiate TLS 1.2 and disable only the test-only guard; they are
-functional composition evidence and do not verify the TLS 1.3 path. CI at 6a8889e passed all jobs in both push and pull-request workflows, including the new Ubuntu `HTTP/3 client integration checks` job and a bounded Ubuntu
+functional composition evidence and do not verify the TLS 1.3 path. CI at ce2eadc passed all jobs in both push and pull-request workflows, including the new Ubuntu `HTTP/3 client integration checks` job and a bounded Ubuntu
 real-host TLS 1.3 HTTP/2 test for the opt-in ServerHost lane, five loopback numeric TCP exit end-to-end tests and three compiled CLI child-process end-to-end tests. That
 limited evidence does not qualify this adapter or a production carrier. Production defaults enforce TLS 1.3 on both
 ends, but a trusted chain and hostname, an explicit 0-RTT rejection check, and real session/loss scenarios remain

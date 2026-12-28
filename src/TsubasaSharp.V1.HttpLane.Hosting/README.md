@@ -142,6 +142,8 @@ Lane closure reasons map as follows:
 | `TokenInvalidated` | `AuthenticationFailed` |
 | unknown | `Unknown` |
 
+`Completed` therefore requires a clean duplex completion: a response EOF after valid frames with the local request body still unfinished is classified as `TransportError` and reaches the runtime as `TransportFailure`, not `PeerClose`. After both directions have genuinely finished cleanly, a later zero-byte EOF from a malicious or abortive remote close is indistinguishable at the lane layer; detecting that case depends on the HTTP stack reporting a reset. Not every hard close is detectable.
+
 On `TokenInvalidated`, queued inbound packets are dropped and the adapter reports `AuthenticationFailed` with a
 fixed detail (never the token). The runtime treats that carrier failure as fatal and does not switch to another
 carrier. The raw client sees the server reset its HTTP/2 stream, which can look like a transport loss and cause
@@ -229,7 +231,7 @@ the internal functional seam):
 
 - **No successful TLS 1.3 handshake was run locally.** This Windows 10 19045 Schannel host lacks TLS 1.3
   (`0x80090331`). Loopback h2c tests are functional protocol/adapter evidence only; they are not production TLS
-  1.3, authentication-product, performance, or anti-detection evidence. CI at 6a8889e passed all jobs in both push and pull-request workflows, including the new Ubuntu `HTTP/3 client integration checks` job and bounded Ubuntu
+  1.3, authentication-product, performance, or anti-detection evidence. CI at ce2eadc passed all jobs in both push and pull-request workflows, including the new Ubuntu `HTTP/3 client integration checks` job and bounded Ubuntu
   real-host TLS 1.3 HTTP/2 tests for the opt-in ServerHost lane, five loopback numeric TCP exit end-to-end tests and three compiled CLI child-process end-to-end tests. That limited result does not qualify this adapter or a production carrier. Real TLS 1.3 with a trusted
   controlled CA, hostname and expiry validation, the server handshake guard, and no-0-RTT must still be validated on
   a capable Linux/Windows 11 runner; the existing Cover public-port TLS 1.2 tests are not a substitute.
