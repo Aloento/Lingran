@@ -11,7 +11,7 @@ src/TsubasaSharp.V1.Config/
 tests/TsubasaSharp.V1.Config.Tests/
 ```
 
-The library targets `net11.0` with C# `LangVersion 15`, nullable enabled and warnings treated as errors. Its only dependencies are the base class libraries. Tests use xUnit and reference the library directly. The projects are standalone and are not wired into a host or a solution filter yet.
+The library targets `net11.0` with C# `LangVersion 15`, nullable enabled and warnings treated as errors. Its only dependencies are the base class libraries. Tests use xUnit and reference the library directly. The library and test project are included in the repository solution and the core solution filter, but are not wired into a host yet.
 
 ```sh
 dotnet build src/TsubasaSharp.V1.Config/TsubasaSharp.V1.Config.csproj --nologo

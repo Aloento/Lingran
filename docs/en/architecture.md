@@ -26,6 +26,8 @@ The v1 direction is a session-oriented transport foundation for carrying applica
 
 On the public-facing side, Cover would provide HTTPS listeners, with Auth for bearer-token access and ACME as a certificate source; Nodes would supply node, credential and subscription data. None of this is assembled yet.
 
+The configuration contract (**V1.Config**) defines versioned server and client documents for future hosts. **V1.Gateway** and **KernelGateway** add partial gateway building blocks, including Linux-specific code. No composed host loads the configuration or drives those gateway components yet.
+
 ## Current boundaries
 
 ### Local intake and capture
@@ -38,7 +40,13 @@ On the public-facing side, Cover would provide HTTPS listeners, with Auth for be
 - **V1.Dns** provides encrypted DNS client building blocks (DoH POST, DoT), bootstrapping, per-pool caches, Fake-IP mappings and loopback UDP/TCP DNS listeners. It is not an OS resolver, a DNSSEC validator or an enforcement mechanism.
 - **V1.RuleSets** compiles and matches its own rule-set profile; **V1.Policy** evaluates flow facts into decisions (Direct, Block, Reject, Dns, Route) and exit selection. Both are pure in-memory components. The policy engine does not allocate DNS answers, probe health or enforce anything.
 - **V1.Nodes** defines the node manifest, credential and configuration documents, one-shot subscription reads, checksummed local snapshots and share URIs. It has no scheduler, runtime switch or host integration.
-- These decisions need a host to apply them; no host applies them to packets or sockets today.
+- No composed host applies these decisions to traffic today.
+
+### Configuration and gateway foundations
+
+- **V1.Config** defines the versioned server and client configuration contract for future hosts: strict schema version 1 parsing and validation, deterministic serialization, redacted output and pure local-data path planning. It does not load files, resolve secrets, load certificates, listen or change host state; no host consumes it yet.
+- **V1.Gateway** contains partial gateway building blocks: IPv4/IPv6 packet validation and binding of pending inbound TS1 reliable-IP-packet flows (TCP only) to an injected packet sink, with replies routed back into the owning flow; listener declaration parsing; and a Linux-only nftables listener-firewall plan and executor driven through an injected command runner with table-ownership checks. It is not a carrier factory and has no complete routing/NAT or TCP termination; its tests use in-memory sessions and fake runners.
+- **KernelGateway** is a Linux-specific forwarding backend library: capability probing and activation choice, private routing, firewall and sysctl planning, and a runtime that can open TUN and manage a private route table and rules plus an nftables table with an artifact journal and cleanup. It is not wired to V1.Gateway or V1.Session, has no recorded privileged end-to-end validation and is not a supported host.
 
 ### Transport core and carriers
 
@@ -55,11 +63,11 @@ On the public-facing side, Cover would provide HTTPS listeners, with Auth for be
 
 ## What is not connected
 
-- No executable host composes the libraries. There is no Entry→Policy→TS1 path, no TS1 session over an actual carrier, no TUN capture or system-wide DNS enforcement, no Cover listener with Auth and ACME, no admin UI, service supervisor, installer, updater, telemetry export or packaged release.
-- Planned next steps include carrier adapters (including an HTTP/3 QUIC path using the Go edge through H3Bridge), composition into a runnable host, host-side probe implementations and platform adapters, and production validation. These are plans, not delivered capabilities; see [Project status](status.md).
+- No executable host composes the libraries. There is no Entry→Policy→TS1 path, no TS1 session over an actual carrier, no composed TUN capture path or system-wide DNS enforcement, no Cover listener with Auth and ACME, no admin UI, service supervisor, installer, updater, telemetry export or packaged release. The configuration, gateway and Linux kernel-runtime libraries are not wired into that missing host.
+- Planned next steps include carrier adapters (including an HTTP/3 QUIC path using the Go edge through H3Bridge), a composed host that consumes V1.Config and drives the partial gateway components, host-side probe implementations and further platform adapters, and production validation. These are plans, not delivered capabilities; see [Project status](status.md).
 
 ## Design principles
 
 - **Fail closed.** A missing policy snapshot or no eligible exit fails closed rather than silently going direct. A carrier that is unavailable or does not meet the security requirement is not selected.
-- **I/O at the boundary.** Decision and parsing components are in-memory and do no network I/O; a host is responsible for sockets, clocks, platform changes and enforcement.
+- **I/O at the boundary.** Decision and parsing components are in-memory and do no network I/O. Gateway components accept injected packet sinks or command runners; a host remains responsible for composition, sockets, clocks, platform changes and enforcement, and no composed host exists.
 - **No implicit legacy support.** There is no old-protocol fallback, old configuration import or compatibility switch.

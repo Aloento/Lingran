@@ -8,7 +8,7 @@ Tsubasa-Sharp is a codebase for a v1 network transport and routing foundation. *
 
 ## Project status
 
-The current development line centres on the TS1 protocol core and independent modules including Cover, Auth, ACME, Policy, DNS, Nodes, Identity, Entry, H3Bridge, Diagnostics and Session. They are not yet composed into a complete runnable host.
+The current development line centres on the TS1 protocol core, the versioned V1.Config contract, and independent modules including Cover, Auth, ACME, Policy, DNS, Nodes, Identity, Entry, H3Bridge, Diagnostics and Session. V1.Gateway and KernelGateway add partial gateway building blocks. They are not yet composed into a complete runnable host.
 
 No production QUIC or TCP throughput target, anti-detection property, six-platform support or usability acceptance has been demonstrated. Some modules are experimental and have been tested only over loopback or with synthetic data. See [Project status](docs/en/status.md) for the detailed boundary.
 
@@ -25,7 +25,7 @@ v1 is a new design: it does not offer compatibility with earlier Tsubasa-Sharp s
 
 ## Build the source
 
-The .NET SDK pinned by `global.json` (11.0.101) is required. `TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` list the same 53 projects: 28 source projects and 25 test projects, including the v1 libraries, shared supporting libraries and tests. From the repository root:
+The .NET SDK pinned by `global.json` (11.0.101) is required. `TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` list the same 59 projects: 31 source projects and 28 test projects, including the v1 libraries, shared supporting libraries and tests. From the repository root:
 
 ```sh
 dotnet restore TsubasaSharp.slnx

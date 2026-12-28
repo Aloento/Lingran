@@ -2,9 +2,8 @@
 
 Independent, deterministic, in-process SRS version 5 rule compiler and matcher. The project
 targets `net11.0`, has no third-party runtime dependency, performs no network/DNS/file I/O,
-and does not invoke a compiler CLI. It is independent of the legacy DNS project; the root
-solution is intentionally unchanged. Callers reference
-`src/TsubasaSharp.V1.RuleSets/TsubasaSharp.V1.RuleSets.csproj` directly.
+and does not invoke a compiler CLI. It is independent of `TsubasaSharp.Dns`. The project and
+its test project are included in the repository solution and its core solution filter.
 
 ## Evidence status: read this before integration
 
@@ -347,11 +346,9 @@ publish a returned `CompiledRuleSet` atomically.
 
 ## Verification and known gaps
 
-Run the dedicated test project only (the root solution is intentionally untouched):
+Run the dedicated test project only:
 
 ```bash
-export DOTNET_ROOT=/c/Users/Aloento/.dotnet
-export PATH=$DOTNET_ROOT:$PATH
 dotnet test tests/TsubasaSharp.V1.RuleSets.Tests/TsubasaSharp.V1.RuleSets.Tests.csproj --nologo
 ```
 

@@ -5,7 +5,7 @@
 ## Status and boundary
 
 - **Target framework:** `net11.0`, C# `LangVersion 15`, nullable enabled, warnings treated as errors. No runtime package dependencies.
-- **What a `Route` decision means:** the evaluator has chosen an exit node from a caller-declared exit pool. It does not connect to that node. The host must carry the flow to that node over **TS1 only** and enforce the returned policy. This repository does not yet contain that host/TS1 adapter, so no selector here should be described as a live network implementation.
+- **What a `Route` decision means:** the evaluator has chosen an exit node from a caller-declared exit pool. It does not connect to that node. The host must carry the flow to that node over **TS1 only** and enforce the returned policy. The repository contains partial gateway building blocks, but no composed host applies these decisions to live traffic or connects them to TS1. No selector here should be described as a live network implementation.
 - **What this library does not do:** probe node health, measure latency, resolve domains, populate DNS or Fake-IP tables, send packets, parse rule-set binaries, or provide client accounts/cloud sync. Health, observations, sticky storage and domain evidence are explicit inputs or side tables.
 - Exit identifiers are opaque configured names. The policy model has no alternative proxy protocol, cloud gateway or hidden-node type.
 

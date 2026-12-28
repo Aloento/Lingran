@@ -20,7 +20,7 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 ```
 
-`TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 列出相同的 53 个项目：28 个源代码项目与 25 个测试项目。解决方案包含 v1 库、共享支撑库与测试，不包含 Go 边缘。该边缘是独立 Go 模块；参见[其 README](../../src/TsubasaSharp.V1.Edge.H3/README.md) 及其自带的构建与检查脚本。在其目录中运行：
+`TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 列出相同的 59 个项目：31 个源代码项目与 28 个测试项目。解决方案包含 v1 库、共享支撑库与测试，不包含 Go 边缘。该边缘是独立 Go 模块；参见[其 README](../../src/TsubasaSharp.V1.Edge.H3/README.md) 及其自带的构建与检查脚本。在其目录中运行：
 
 ```sh
 ./build.sh
@@ -31,13 +31,17 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 
 ## 测试能证明什么，不能证明什么
 
-测试套件是单元与回环测试，使用生成的密钥与证书、合成数据，以及回环或文档专用地址。它们在隔离环境中验证库行为，不能证明生产部署、公共 CA 签发、成功的 TLS 1.3 通道握手、端到端宿主集成或外部协议互操作。
+测试套件是单元与回环测试，使用生成的密钥与证书、合成数据，以及回环或文档专用地址。网关测试使用内存会话、注入的数据包接收器以及模拟或注入的命令运行器。它们在隔离环境中验证库行为，不能证明生产部署、公共 CA 签发、成功的 TLS 1.3 通道握手、端到端宿主集成或外部协议互操作。
 
 基准工具（`NetemBench` 与 `UdpIoBench`）是工具，不是生产吞吐证据。没有六平台验证。
 
+## 持续集成
+
+GitHub Actions 工作流运行仓库检查。`.github/workflows/ci.yml` 运行隐私、文档链接与解决方案关系图检查；在 Windows 与 Ubuntu 上以 Release 构建并测试 `TsubasaSharp.slnx`；并在 Ubuntu 上运行 Go 边缘的 `./check.sh`。`.github/workflows/v1-privacy.yml` 运行隐私扫描器测试、已跟踪文件扫描以及 diff/提交检查。这些是源码级检查，不是生产验收测试：不能证明吞吐、抗检测、六平台支持、可用性或互操作性，也不会生成可安装产物。
+
 ## 运行
 
-没有可启动的受支持运行时。本树没有 CLI 产品、桌面应用、服务、安装器、配置模式或打包发布。这些库需要一个尚不存在的宿主。
+没有可启动的受支持运行时。V1.Config 提供库级的配置契约，但没有宿主加载它，也没有 CLI 产品、桌面应用、服务、安装器或打包发布。这些库需要一个尚不存在的宿主。
 
 ## 文档与贡献
 

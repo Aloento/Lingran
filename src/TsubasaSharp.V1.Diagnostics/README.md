@@ -63,7 +63,7 @@ Network checks (`DiagnosticCatalog.Network`, 14):
 - `net.webrtc-stun` — WebRTC and STUN
 - `net.tcp-tls` — TCP, TLS certificate and clock
 - `net.quic-udp` — QUIC and UDP
-- `net.udp-blocked-t1` — T1 path when UDP is blocked
+- `net.udp-blocked-t1` — fallback path when UDP is blocked
 - `net.mtu-fragment` — MTU and fragmentation
 - `net.latency-loss-jitter` — latency, loss and jitter
 - `net.local-proxy` — local SOCKS and HTTP proxy
