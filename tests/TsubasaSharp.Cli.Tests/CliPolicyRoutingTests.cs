@@ -269,6 +269,41 @@ public sealed class CliPolicyRoutingTests
         return port;
     }
 
+    private static async Task<RuleHost> StartRuleHostAsync(
+        JsonObject document,
+        IClientHostDomainResolver? resolver = null)
+    {
+        // ReserveLoopbackPort releases its probe socket before ClientHost binds the same
+        // ephemeral port. Another parallel test process can take that port in between, so
+        // retry with a fresh configuration for this startup-only collision. A real start
+        // failure is rethrown after the bounded attempts.
+        for (int attempt = 1; attempt <= 8; attempt++)
+        {
+            SetEphemeralPort(document);
+            ClientHostPlan plan = Plan(document);
+            CliPolicyBuild build = CliPolicyBridge.Build(plan);
+            RuleHost host = await CreateRuleHostAsync(plan, build, resolver);
+            try
+            {
+                await host.Host.StartAsync();
+                return host;
+            }
+            catch (ClientHostStartException ex) when (
+                ex.Code == "client_host.entry_start_failed" && attempt < 8)
+            {
+                await host.DisposeAsync();
+                await Task.Delay(10 * attempt);
+            }
+            catch
+            {
+                await host.DisposeAsync();
+                throw;
+            }
+        }
+
+        throw new InvalidOperationException("The bounded fresh-port startup attempts were exhausted.");
+    }
+
     private static async Task<RuleHost> CreateRuleHostAsync(
         ClientHostPlan plan,
         CliPolicyBuild build,
@@ -317,12 +352,9 @@ public sealed class CliPolicyRoutingTests
     public async Task Client_host_routes_an_ordered_builtin_rule_set_domain_through_the_named_pool()
     {
         JsonObject document = PolicyDocument();
-        int port = SetEphemeralPort(document);
-        ClientHostPlan plan = Plan(document);
-        CliPolicyBuild build = CliPolicyBridge.Build(plan);
         await using DomainDnsFixture dns = DnsFixtureForProbe();
-        await using RuleHost host = await CreateRuleHostAsync(plan, build, dns.Resolver);
-        await host.Host.StartAsync();
+        await using RuleHost host = await StartRuleHostAsync(document, dns.Resolver);
+        int port = host.Port;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
         (TcpClient client, byte reply) = await ClientHostWireClient.Socks5Async(
@@ -360,16 +392,12 @@ public sealed class CliPolicyRoutingTests
                 ["transport"] = "tcp",
                 ["destinationPorts"] = new JsonArray(443),
             }, "block"));
-        int port = SetEphemeralPort(document);
-        ClientHostPlan plan = Plan(document);
-        CliPolicyBuild build = CliPolicyBridge.Build(plan);
         await using DomainDnsFixture dns = DomainDnsFixture.Create((query, type) => DomainDns.Answer(query, type));
-        await using RuleHost host = await CreateRuleHostAsync(plan, build, dns.Resolver);
-        await host.Host.StartAsync();
+        await using RuleHost host = await StartRuleHostAsync(document, dns.Resolver);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
 
         (TcpClient client, byte reply) = await ClientHostWireClient.Socks5Async(
-            port, domain: DomainNames.Dual, destinationPort: 443, cancellationToken: timeout.Token);
+            host.Port, domain: DomainNames.Dual, destinationPort: 443, cancellationToken: timeout.Token);
         using (client)
             Assert.Equal(2, reply);
 
