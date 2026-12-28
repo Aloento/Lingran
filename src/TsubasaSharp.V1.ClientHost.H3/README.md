@@ -2,7 +2,7 @@
 
 Safe composition between a validated `TsubasaSharp.V1.ClientHost` plan and the owned standard-HTTP/3 datagram carrier in [`TsubasaSharp.V1.H3Client`](../TsubasaSharp.V1.H3Client/README.md). It supplies one `ClientHostExit` per plan node containing exactly one `H3ClientCarrierFactory` and one explicit `ITs1AuthenticationGate`. It creates no alternate transport, accepts no caller-supplied network implementation, and performs no network I/O, helper launch or session start while binding.
 
-This is local composition, not carrier or security qualification. The production projects do not reference the test-only `H3Bridge.IntegrationHost`. The default CLI/configuration path is not wired to this composer; applications must call it explicitly.
+This is local composition, not carrier or security qualification. The production projects do not reference the test-only `H3Bridge.IntegrationHost`. The CLI uses this composer only with explicit `--carrier h3`; HTTP/2 is the default and configuration files cannot select a carrier. Applications may also call it explicitly; see [`TsubasaSharp.V1.Cli`](../TsubasaSharp.V1.Cli/README.md).
 
 ## Usage
 
@@ -69,4 +69,4 @@ The gate checks point-in-time presence and freshness. They do not lock the crede
 
 The Release test project [`tests/TsubasaSharp.V1.H3Client.Tests`](../../tests/TsubasaSharp.V1.H3Client.Tests) runs unit tests without network or processes, and seven opt-in loopback facts when started by the helper's `integration.sh`. Those facts use `H3ClientHostComposer.Bind`, its real credential gate, the real Go helper and `h3-edge`, the real .NET TS1 server runtime in the test-only integration host, and the production public `Ts1SessionRuntime`. They exercise a valid bearer opening a real TS1 session with reliable flow echo/reset/close, wrong/missing/expired/revoked bearer refusal, established-lane revocation, bad trust root/hostname failure, datagram boundary behaviour, helper/process/port/slot cleanup and startup failure handling. See the H3Client README for details and the exact command.
 
-Those are loopback integration facts with synthetic certificates and tokens, not a performance, active-directory or security qualification. Explicit endpoint wiring, manual helper deployment, local-IPC residual trust and fixed (non-PMTU-discovery) datagram bounds remain deployment obligations. No default CLI/config selection is claimed.
+Those are loopback integration facts with synthetic certificates and tokens, not a performance, active-directory or security qualification. Explicit endpoint wiring, manual helper deployment, local-IPC residual trust and fixed (non-PMTU-discovery) datagram bounds remain deployment obligations. CLI selection is explicit-only (`--carrier h3`); HTTP/2 is the default and configuration files cannot choose this carrier.

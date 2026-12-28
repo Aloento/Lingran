@@ -1,6 +1,6 @@
 # TsubasaSharp.V1.H3Client
 
-This library exposes a production-composable, client-side TS1 carrier over standard HTTP/3 Datagrams. It implements the existing `ITs1CarrierFactory` / `ITs1CarrierConnection` seam used by `Ts1SessionRuntime`. The network endpoint is a small Go helper process in [`../TsubasaSharp.V1.H3Client.Helper`](../TsubasaSharp.V1.H3Client.Helper/README.md); the helper uses `quic-go` for TLS 1.3, QUIC v1 and HTTP/3. No default CLI command or compiled client-host configuration selects this carrier yet: applications compose it explicitly.
+This library exposes a production-composable, client-side TS1 carrier over standard HTTP/3 Datagrams. It implements the existing `ITs1CarrierFactory` / `ITs1CarrierConnection` seam used by `Ts1SessionRuntime`. The network endpoint is a small Go helper process in [`../TsubasaSharp.V1.H3Client.Helper`](../TsubasaSharp.V1.H3Client.Helper/README.md); the helper uses `quic-go` for TLS 1.3, QUIC v1 and HTTP/3. The CLI selects this carrier only with explicit `--carrier h3`; HTTP/2 is the default and configuration files cannot select a carrier. Applications may also compose it explicitly; see [`TsubasaSharp.V1.Cli`](../TsubasaSharp.V1.Cli/README.md).
 
 ## Public API and direct use
 
@@ -55,4 +55,4 @@ Use [`TsubasaSharp.V1.ClientHost.H3`](../TsubasaSharp.V1.ClientHost.H3/README.md
 ./integration.sh
 ```
 
-These are integration evidence on a loopback test setup, not performance, active-directory or security qualification; they do not cover a real network, deployment trust store, production edge configuration or MTU discovery. The unconnected default CLI/config, manual helper provisioning and the local-IPC residual trust described above are current limitations.
+These are integration evidence on a loopback test setup, not performance, active-directory or security qualification; they do not cover a real network, deployment trust store, production edge configuration or MTU discovery. The CLI's explicit-only `--carrier h3` selection, inability to choose a carrier from configuration files, manual helper provisioning and the local-IPC residual trust described above are current limitations.
