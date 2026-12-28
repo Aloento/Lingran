@@ -14,7 +14,15 @@ reference the legacy protocol or transport projects and defines no wire protocol
   `ToString()` redacts it and `Dispose()` zeroes the in-memory byte buffer.
 - **Lifecycle**: expiry is exclusive (invalid at and after `ExpiresAt`, UTC instants, no clock skew), one
   active token per device, rotation atomically revokes the old token and issues a successor with the same
-  `DeviceId`, revocation is immediate because every request reads the store and no negative-result cache exists.
+  `DeviceId`, revocation is immediate for new requests because every request reads the store and no negative-result cache exists.
+- **Post-commit invalidation notifications**: `InMemoryBearerTokenStore` and `JsonFileBearerTokenStore`
+  implement the optional `IBearerTokenInvalidationSource`. After a successful revocation, device revocation or
+  rotation commits, they synchronously publish a `BearerTokenInvalidation` containing only the token id, device
+  id, reason and recorded timestamp — no token secret or digest. Publication happens outside the store lock or
+  file lease; failed or no-op mutations publish nothing. A subscriber runs on the mutating caller's thread and
+  must return promptly without throwing or blocking. Subscriber exceptions are isolated: they cannot change the
+  successful store result or prevent other subscribers from being called. Notifications are in-process only and
+  are not a durable queue or a cross-process signal.
 - **Constant-time digest comparison**: authentication hashes the presented token, scans the whole store
   snapshot without an early exit and compares digests with `CryptographicOperations.FixedTimeEquals`.
   Overall request timing still depends on the store implementation and snapshot size; the library does not
@@ -65,6 +73,15 @@ its `AuthenticationBuilder`; that overload does not change the default scheme.
 The handler adds claims: `ClaimTypes.NameIdentifier` (device id), `ClaimTypes.Name` (label),
 `bearer_token_id`, `bearer_device_id` and `bearer_device_label`. `BearerTokenAuthenticationOptions.Realm`
 optionally adds `realm="..."` to the challenge (printable ASCII, no quotes or backslashes, at most 128 characters).
+For an already-authenticated credential, `BearerTokenService.GetActiveAsync(Guid tokenId, CancellationToken)`
+re-reads the current store snapshot and returns a `BearerTokenDescriptor` only while the record exists, is
+structurally valid, is neither revoked nor rotated, and the configured clock is within its issue-to-expiry window.
+A missing, empty-id, revoked, expired or future-issued record returns `null`; store failures propagate, so a caller
+enforcing a credential lease must fail closed. This lookup needs no token secret and does not authenticate a new
+request. The bundled stores' invalidation event can wake an active owner immediately; combine it with a bounded
+`GetActiveAsync` interval to cover custom stores, deletion, clock expiry, and changes committed by another process
+or store instance. The .NET HTTP/2 lane does this automatically (see `TsubasaSharp.V1.HttpLane`); this library
+ships no background scheduler or cross-process notification transport.
 
 Register the transport guard in front of a pipeline dedicated to authenticated routes:
 
@@ -221,7 +238,10 @@ success. `TryRotateAsync` must verify that the current token is active, not expi
 belongs to the same device as the replacement, and that the replacement has a new token id and an unused digest.
 `InMemoryBearerTokenStore` is thread-safe but process-local and not durable; it is intended for tests and
 single-process prototypes. `JsonFileBearerTokenStore` is the bundled durable single-host implementation
-described above. `BearerTokenDigest` has a JSON converter and serializes as 64 hexadecimal characters.
+described above. `IBearerTokenInvalidationSource` is an optional fast-path notification interface, not part of
+the required store contract: a custom store need not implement it and can still be queried through
+`GetActiveAsync` on a bounded interval. The bundled event cannot observe another process or independent store
+instance writing the JSON file. `BearerTokenDigest` has a JSON converter and serializes as 64 hexadecimal characters.
 
 ## Defaults and limits
 
@@ -254,7 +274,10 @@ dotnet test tests/TsubasaSharp.V1.Auth.Tests/TsubasaSharp.V1.Auth.Tests.csproj
 
 The suite covers token format and randomness smoke checks, digest-only records, expiry boundaries, rotation,
 revocation, concurrent issue/rotate/revoke, in-memory and JSON round-trip persistence contracts, and end-to-end
-Kestrel requests over loopback with real HTTP 401/200/403 responses. For `JsonFileBearerTokenStore` it also
+Kestrel requests over loopback with real HTTP 401/200/403 responses. Invalidation coverage includes committed
+revoke, device-revoke and rotate event identities/reasons/timestamps, no event for a failed/no-op mutation,
+isolated faulty subscribers, publication after the JSON file lease is released and visibility to an independent
+store instance, and `GetActiveAsync` returning only currently active records. For `JsonFileBearerTokenStore` it also
 covers restart and cross-instance visibility, concurrent issue/rotate/revoke across store instances, lock
 timeout, corrupt and invariant-violating snapshots failing closed, injected and real commit failures preserving
 the previous snapshot, and owner-only directory and file permissions. Store tests use isolated directories under

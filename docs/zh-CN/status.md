@@ -25,10 +25,10 @@
 | 领域 | 本树已有 | 缺失或尚未验证 |
 | --- | --- | --- |
 | TS1 与会话 | TS1 协议核心；带安全证据与切换规则的载体无关会话运行时；V1.HttpLane.Hosting HTTP/2 通道适配器与载体工厂 | 无 HTTP/3 载体适配器；无拥塞控制；无完整的用户态可靠传输；无生产级 QUIC 或 TCP 吞吐；没有记录成功的 TLS 1.3 握手 |
-| HTTP 通道 | HTTP/2 通道库与接入会话的 HTTP/2 宿主适配器；Go HTTP/3 边缘与回环桥接原型 | Go 边缘未接入 .NET 会话运行时；无生产 QUIC 载体；无跨厂商或负载验证；HTTP/2 宿主测试使用仅测试用 h2c 证据接缝 |
-| 边缘与前门 | Cover HTTPS 监听器库（欢迎、静态、镜像）；带 `serve` 与 `check-config` 的 V1.ServerHost 可执行文件；Auth 令牌生命周期；实验性 ACME 客户端与辅助 | ServerHost 仅暴露 Cover：无 TS1、Auth、ACME、网关或 TUN；ACME 配置会被拒绝；Auth 与 Identity 未接入；没有用公共 CA 验证 ACME 签发；Cover 不支持 HTTP/3；无宿主级限速 |
+| HTTP 通道 | HTTP/2 通道库、接入会话的 HTTP/2 宿主适配器，以及活动通道凭据自动复查；Go HTTP/3 边缘与回环桥接原型 | Go 边缘未接入 .NET 会话运行时，且仍只在开启时检查 bearer；无生产 QUIC 载体；无跨厂商或负载验证；HTTP/2 宿主适配器的运行时测试使用仅测试用 h2c 证据接缝，生产 TLS 1.3 通道测试不在本地 Windows 10 宿主上运行 |
+| 边缘与前门 | Cover HTTPS 监听器库（欢迎、静态、镜像）；带 `serve`、`check-config` 及可选已认证 HTTP/2 TS1 通道的 V1.ServerHost 可执行文件；Auth 令牌生命周期；实验性 ACME 客户端与辅助 | ServerHost 无配置时只暴露 Cover，且不含 ACME、网关或 TUN；ACME 配置会被拒绝；Identity 未接入；没有用公共 CA 验证 ACME 签发；Cover 不支持 HTTP/3；无宿主级限速；可选通道要求 TLS 1.3，尚不能在本地 Windows 10 上端到端运行 |
 | 配置 | 第 1 版服务器/客户端配置契约；严格解析与校验；确定性与脱敏序列化；类型化密钥引用；纯本地数据路径规划；ServerHost 与 ClientHost 中的有界加载器 | 契约库自身不做文件、密钥、证书、网络或执行操作；无完整宿主或热重载；不支持的设置会被拒绝 |
-| 开发宿主 | ServerHost：带证书策略、密钥解析器接缝与预检的 Kestrel HTTPS Cover 可执行切片。ClientHost：库形态，支持 ClientConfig 规划、显式密钥、注入的按节点工厂与准入闸门、真正的 TS1 运行时、Policy 评估及 Entry 回环 SOCKS5/HTTP CONNECT | ClientHost 没有可执行文件、CLI 或自带载体，且仅支持数字 IPv4/IPv6 TCP CONNECT；无 DNS、UDP、TUN、系统代理、局域网共享或 HTTP/3；无直连回退；两个宿主尚未接入彼此 |
+| 开发宿主 | ServerHost：带证书策略、密钥解析器接缝、预检及可选已认证 HTTP/2 TS1 通道（含凭据自动复查）的 Kestrel HTTPS Cover 可执行切片。ClientHost：库形态，支持 ClientConfig 规划、显式密钥、注入的按节点工厂与准入闸门、真正的 TS1 运行时、Policy 评估及 Entry 回环 SOCKS5/HTTP CONNECT | ClientHost 没有可执行文件、CLI 或自带载体，且仅支持数字 IPv4/IPv6 TCP CONNECT；无 DNS、UDP、TUN、系统代理、局域网共享或 HTTP/3；无直连回退；两个宿主尚未接入彼此；本地 HTTP 通道运行时测试使用 h2c，不是 TLS 1.3 或完整生产网络的验证 |
 | 网关组件 | 局部 TS1 可靠 IP 包网关适配器；监听器声明与 Linux nftables 监听器防火墙方案/执行器；带产物日志的 Linux 内核网关 TUN、路由与防火墙辅助 | 未接入宿主或有界 HTTP/2 路径；无完整路由/NAT 或 TCP 终止；无已记录的特权端到端验证；无完整网关 |
 | 策略与规则 | 内存内 Policy 引擎与编译快照；Policy.RuleSets 适配器；内嵌的 16 集 Builtin 目录；带严格 v5 清单、全 16 集校验、原子切换、回退、回滚及可选固定 ECDSA 的 RuleSets.Update | ClientHost 仅为其有界数字 TCP 流查询策略；内置目录与更新服务未接入两个宿主；无真实 feed、签名密钥或 PKI，也无后台调度器；规则集线格式未证明互操作；无一般性策略执行 |
 | DNS | DoH POST、DoT、缓存、Fake-IP、回环服务器 | 无宿主、操作系统解析器集成、DNSSEC 或 DNS-over-QUIC；ClientHost 不执行 DNS 查询 |
