@@ -1,14 +1,15 @@
 # TsubasaSharp.V1.Exit
 
-`TsubasaSharp.V1.Exit` is the numeric TCP exit side of the v1 TS1 proxy path. It serves reliable-bytes
-flows on one already admitted `Ts1Session`, reads a small application request header, asks an injected
-authorizer for permission, connects through an injected connector, and only then relays bytes in both
-directions. `TsubasaSharp.V1.ClientHost` uses the same header before it returns a TCP flow to the local
-entry server.
+`TsubasaSharp.V1.Exit` is the numeric TCP and UDP exit side of the v1 TS1 proxy path. The TCP exit serves
+reliable-bytes flows on one already admitted `Ts1Session`: it reads a small application request header,
+asks an injected authorizer for permission, connects through an injected connector, and only then relays
+bytes in both directions. `TsubasaSharp.V1.ClientHost` uses the same header before it returns a TCP flow
+to the local entry server. The separate UDP exit serves `UnreliableMessages` flows on an admitted
+session with the datagram protocol described below; no ClientHost or entry-server UDP wiring is included.
 
-This is an application-level request/response protocol inside TS1 ReliableBytes. It is not a TS1
-handshake, a replacement for TS1 carrier security, or a new cryptographic protocol. The TS1 session's
-existing admission and authenticated carrier remain the trust boundary.
+These are application-level protocols inside TS1 flows. They are not TS1 handshakes, replacements for TS1
+carrier security, or new cryptographic protocols. The TS1 session's existing admission and authenticated
+carrier remain the trust boundary.
 
 ## Wire header
 
@@ -85,6 +86,118 @@ cancellation and `DisposeAsync` cancel all active handlers and wait a bounded cl
 Pooling, routing policy, NAT, firewalls, per-user quotas and multi-tenant attribution are not supplied
 here; deployers must decide which admitted sessions and destinations their authorizer permits.
 
+## UDP exit
+
+The UDP exit serves `FlowKind.UnreliableMessages` flows only. It is a separate service and codec from TCP:
+it never reads the TCP request header and never falls back to ReliableBytes. One TS1 unreliable message
+contains exactly one UdpExit message, and its DATA payload is one whole UDP datagram. Messages are never
+concatenated or split. TS1 supplies session authentication and unreliable delivery; UdpExit adds no
+handshake, cryptography, acknowledgement or retransmission. A lost DATA or STATUS message is not retried.
+
+### UDP wire
+
+All multi-byte integers are big-endian. The version is 1 and the kind selects the complete message shape:
+
+```text
+client -> server
+OPEN    [1][1][family 4|6][port_hi][port_lo][address 4|16]   9 (IPv4) or 21 (IPv6) bytes
+DATA    [1][2][payload]                                     payload length 0..payload bound
+CLOSE   [1][3]                                               exactly 2 bytes
+
+server -> client
+DATA    [1][2][payload]                                     payload length 0..payload bound
+STATUS  [1][0x81][UdpExitStatus]                            exactly 3 bytes
+```
+
+`UdpExitStatus` is one byte: 0 `Success`, 1 `Denied`, 2 `ConnectFailed`, 3 `Timeout`, 4
+`LimitExceeded`, 5 `InvalidRequest`, 6 `Unreachable` or 7 `SocketFailed`. `Success` is the opening
+acknowledgement and is sent only after the connector succeeds. Every other status is terminal: `Denied`
+means the authorizer returned false, failed or exceeded its deadline; `ConnectFailed` means the connector
+failed for another reason; `Timeout` covers the open, connect, idle or lifetime deadline and socket
+timeouts; `LimitExceeded` covers a DATA or destination datagram over its payload bound; `InvalidRequest`
+covers malformed or out-of-phase messages; `Unreachable` covers a reset/refused socket (for example, ICMP
+port unreachable); and `SocketFailed` covers another fatal upstream socket or I/O error.
+
+Messages must be exactly one of those shapes. The codec rejects empty, truncated, oversized and
+trailing-byte messages, unsupported versions, kinds or families, unknown statuses, port zero and invalid
+destinations. The only destination syntax is an exact numeric IPv4 or IPv6 literal and a port in
+1..65535: IPv4 wildcard/unspecified (0.0.0.0/8), IPv4 multicast and reserved/broadcast (224.0.0.0/3),
+IPv6 unspecified, multicast and link-local, IPv4-mapped IPv6 and IPv6 addresses with a nonzero scope ID
+are rejected. Loopback literals are valid; domain names and DNS lookup are not involved. DATA payloads
+are at most 65507 bytes on the wire (65509 including the prefix); larger messages are rejected. Service
+limits and TS1 receive parameters may impose a lower payload bound.
+
+The first client message must be OPEN. The server does not accept DATA or CLOSE before a successful OPEN,
+and a second OPEN is `InvalidRequest`. After `Success`, client DATA and CLOSE are valid; DATA keeps its
+boundary through the TS1 message and the upstream UDP datagram. CLOSE is an orderly client end and gets
+no terminal STATUS.
+
+### UDP server
+
+`UdpExitService` takes a `Ts1Session`, a mandatory `IUdpExitAuthorizer`, a mandatory `IUdpExitConnector`
+and optional `UdpExitServiceOptions`. There is no open-relay fallback: only an explicit true decision from
+the authorizer permits a connector call. `DenyAllUdpExitAuthorizer.Instance` is the built-in fail-closed
+authorizer. `UdpExitAuthorizationContext` supplies the TS1 flow ID, decoded destination and session. A
+false result, exception or authorization deadline expiry returns `Denied`.
+
+`SocketUdpExitConnector` creates a fresh UDP socket per flow in exactly the requested address family
+(IPv6 dual mode is disabled), binds wildcard:0 so the OS chooses an ephemeral source port, then connects
+the socket to the authorized destination. `IUdpExitConnection.LocalEndPoint` exposes that server-side
+socket endpoint to the service; it is not included in client status messages. A connector socket failure
+becomes `ConnectFailed` (a timeout becomes `Timeout`). The service sends and receives through the
+connector without splitting, concatenating or retrying datagrams.
+
+Only `FlowKind.UnreliableMessages` flows are admitted. Another TS1 flow kind is reset with `NotSupported`,
+and a flow whose declared TS1 receive limits are too small for the wire or status is reset with
+`ParameterError`. Do not run `TcpExitService` and `UdpExitService` on the same `Ts1Session`: both poll the
+same `PendingAcceptFlowIds` queue and there is no built-in kind-aware dispatcher. Use one exit service per
+session in this slice.
+
+`UdpExitServiceOptions` defaults and valid ranges:
+
+- `MaxConcurrentFlows` is 64 (1..4096). At the cap, pending flows are refused with TS1 `Busy`.
+- `MaxDatagramPayloadBytes` is 65507 (1..65507).
+- `MaxPendingDatagramsPerFlow` is 16 (1..1024).
+- `OpenTimeout` is 5 s, `AuthorizationTimeout` is 5 s and `ConnectTimeout` is 10 s.
+- `IdleTimeout` is 1 minute, `MaxFlowLifetime` is 5 minutes and `CleanupTimeout` is 5 s.
+- `PollInterval` is 5 ms (at most 1 s).
+
+After connector success, the server queues exactly one `Success` STATUS. If `TrySendMessageAsync` returns
+false, the association is disposed and closed without entering the relay; a queued message is not claimed
+as delivered. During the relay, each valid client DATA message becomes one `SendAsync` call, and each
+received destination datagram becomes one DATA message through `TrySendMessageAsync`. The inbound payload
+bound is the smaller of `MaxDatagramPayloadBytes` and the local TS1 maximum message size minus the
+two-byte prefix; the outbound bound is the smaller of the option and the peer's advertised TS1 maximum
+minus the prefix. A DATA over its bound, or an oversized destination datagram, ends the flow with
+`LimitExceeded`.
+
+Destination-to-client DATA passes through one bounded queue per flow. When it is full, the newly received
+datagram is dropped and counted; this does not wait and does not block client-to-destination DATA or the
+session. A false result from `TrySendMessageAsync` also drops that datagram and counts it, with no retry
+or blocking wait. `UdpExitService.Statistics` exposes snapshots of accepted, refused, rejected, completed
+and active flows and of dropped datagrams. `DatagramsToDestination` counts completed upstream `SendAsync`
+calls, `DatagramsFromDestination` counts messages accepted by `TrySendMessageAsync`, and `DroppedDatagrams`
+counts queue drops and rejected sends. These counters are observability, not delivery guarantees.
+`LastError` records the most recent unexpected handler exception; expected denials and remote failures are
+typed terminal statuses.
+
+The first valid OPEN must arrive within `OpenTimeout`; relay timeouts are `IdleTimeout` (no valid DATA in
+either direction) and the total `MaxFlowLifetime`. Timeouts, size violations, protocol errors and socket
+failures produce a terminal STATUS. A connected flow socket reporting `SocketError.ConnectionReset` or
+`ConnectionRefused` (for example, an ICMP port-unreachable notification) maps to `Unreachable`;
+`SocketError.TimedOut` maps to `Timeout`; other `SocketException` or `IOException` failures map to
+`SocketFailed`. Expected socket errors end only that flow and do not escape `RunAsync` as a crash.
+
+For a non-orderly terminal outcome, the server makes one best-effort terminal STATUS send through
+`TrySendMessageAsync`, without retransmission. It then gives the client at most `CleanupTimeout` to send
+its TS1 FIN and resets the flow with `Cancelled` if it remains open. A client should finish its TS1 flow
+after reading a terminal STATUS or after sending CLOSE. The UDP service does not send a TS1 FIN itself;
+it resets TS1 state that remains open. `RunAsync` is single-use and ends on cancellation, session close or
+`DisposeAsync`; active relays are cancelled, connections disposed, flow state reset and pump tasks awaited
+boundedly and observed. Connector and authorizer hooks must honor their cancellation tokens for prompt
+cleanup; a connector that ignores cancellation can be abandoned but its late connection is disposed when
+it arrives.
+
 ## ClientHost integration
 
 `ClientHost.DispatchTcpAsync` keeps its existing policy evaluation and numeric-only check. After it
@@ -102,13 +215,19 @@ replies will fail after the configured flow-establish timeout, not fall back to 
 
 ## Limits
 
-- Numeric TCP only. No domain targets or DNS, UDP, UDP ASSOCIATE relay, TUN/TAP, ICMP or generic
-  bidirectional byte streams without this header.
+- Numeric destinations only. No domain targets, DNS or FakeIP.
+- TCP exit stays ReliableBytes only. UDP support is the server-side UDP exit over UnreliableMessages:
+  ClientHost and the entry server are not wired for UDP ASSOCIATE, TUN/TAP, raw IP/ICMP forwarding or a
+  generic packet relay.
+- Use one exit service per `Ts1Session`. `PendingAcceptFlowIds` is a shared queue and there is no built-in
+  kind-aware dispatcher; do not run `TcpExitService` and `UdpExitService` concurrently on one session.
 - Version 1 only and no negotiation/downgrade. Unknown versions, kinds, families and statuses fail closed.
-- `SocketTcpExitConnector` uses the ambient OS routing/interface selection. No happy-eyeballs,
-  proxy chaining, source binding, reconnect or DNS fallback is implemented.
+- `SocketTcpExitConnector` and `SocketUdpExitConnector` use the ambient OS routing/interface selection.
+  Each UDP flow gets a fresh OS-chosen source port. No happy-eyeballs, proxy chaining, explicit
+  source-address selection, reconnect, DNS fallback or retransmission layer is implemented.
 - The service uses cancellation/polling rather than a zero-copy pipeline; no final performance or
-  carrier claim is made by this slice. Deadlines bound header read and connect, not an idle relay.
+  carrier claim is made by this slice. TCP deadlines bound the header read and connect, not an idle relay;
+  UDP also has the idle and total-lifetime bounds above.
 - No user authentication, ACL syntax, NAT/firewall control, traffic accounting or multi-tenant quota
   enforcement is included. Those remain explicit caller responsibilities.
 
@@ -122,3 +241,10 @@ The tests cover exact wire bytes, malformed/truncated/oversized codec inputs, de
 authorizers, connector error/timeout mapping, a flow limit with TS1 refusal, cancellation teardown,
 pipelined payload ordering, and a real loopback `Socket` echo with a clean half-close. All test
 destinations use loopback or documentation addresses; no external network is contacted.
+
+The UDP tests cover the exact datagram wire and every negative codec category, destination restrictions,
+denial/failure/authorization timeout without a connector call, connector error/timeout mapping, flow
+limits, payload bounds, full-queue drops without blocking client data, idle/lifetime timeout, bounded
+cleanup without a peer FIN, socket error mapping, reset/session-close/dispose teardown, datagram
+boundaries and cross-flow isolation, address-family/source-port selection, and real loopback UDP echo
+round trips for IPv4 and IPv6 when the host supports them.
