@@ -27,6 +27,12 @@ public sealed class EntryServerOptions
     public bool AllowLan { get; init; }
 
     /// <summary>
+    /// When false, SOCKS5 UDP ASSOCIATE is answered with command-not-supported and no UDP socket is bound.
+    /// TCP CONNECT and HTTP CONNECT are unaffected. Defaults to true to preserve the entry server contract.
+    /// </summary>
+    public bool AllowUdpAssociate { get; init; } = true;
+
+    /// <summary>
     /// Verifier for offered SOCKS5 RFC 1929 and HTTP Basic credentials. With a verifier set,
     /// authentication is mandatory for every connection. Without one, only loopback listeners
     /// are allowed because <see cref="AllowLan"/> cannot be true.
