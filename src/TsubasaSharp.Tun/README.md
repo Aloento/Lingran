@@ -184,9 +184,11 @@ Safety and rollback behavior:
 - Every snapshot cmdlet runs with terminating error handling. A failed query surfaces as
   `snapshot.read` rather than looking like empty state. MTU validity (`1..65535`) is enforced for
   the chosen TUN interface only, so a large unrelated interface MTU does not break parsing.
-- The target path must be Up and Connected before a desired write or idempotent desired-state
-  acceptance. Writes that restore an original scalar or remove an owned route or address remain
-  allowed while inactive, so rollback and recovery can clean up owned state.
+- The target path must be Up and Connected before an actual desired-state mutation. A scalar
+  write whose current and target values are already equal is a no-op permitted even while the
+  interface is inactive (including during rollback), because no new state is installed. Writes
+  that restore an original scalar or remove an owned route or address also remain allowed while
+  inactive, so rollback and recovery can clean up owned state.
 - Resource keys encode the observed baseline and desired values (MTU and interface metric) or the
   exact route or address. A write may move only between the two allowed sides of that prepared
   resource and reads live state first. A concurrent foreign MTU, metric, route or address value is
