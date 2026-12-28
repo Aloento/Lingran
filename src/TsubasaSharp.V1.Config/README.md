@@ -68,6 +68,16 @@ An **external reference** has exactly one of `path` (an absolute path string; fi
 - `static`: absolute `rootDirectory` path.
 - `mirror`: `upstreamUrl`, which must be an HTTPS URL without userinfo, query or fragment and must not target a loopback, private, link-local, documentation, multicast or cloud-metadata-style host. It is an allow-list check on the literal URL, not DNS resolution or a fetch at validation time. The host must still enforce egress protections when it connects.
 
+
+### Optional server lane sections
+
+After `cover`, a server document may include optional `httpLane` and `h3` sections. Their absence leaves the default cover-only behavior. Config validates their shape and references only; it does not bind listeners, read token stores, start helpers, contact nodes or authorize destinations.
+
+- `httpLane`: optional `path` (default `/api/stream`, must start with `/`), required `tokenStoreDirectory` (absolute path) and required `allow`. Each `allow` rule has a canonical numeric `cidr` and a non-empty `ports` list of distinct TCP ports. The allowlist is required and default-deny, with no wildcard, hostname or implicit permit.
+- `h3`: required absolute `edgeExecutablePath`, required `listenerId` referencing a configured listener, optional `port` (0 reuses the listener TCP port; otherwise 1–65535), required `tokenStoreDirectory` and required `allow` with the same shape as `httpLane`.
+
+Both sections are opt-in server configuration, not CLI flags; configured `httpLane` and `h3` can coexist. At run time their host-side rules and conflicts are enforced by V1.ServerHost.
+
 ## Client document (`version: 1`)
 
 Top-level fields, in canonical order: `version`, `localProxy`, `nodes`, `pools`, `policy`, `dns`, `tun`, `systemProxy`, `lanShare`. `nodes`, `pools` and `policy` are required on the wire; the other sections use the defaults below when omitted.

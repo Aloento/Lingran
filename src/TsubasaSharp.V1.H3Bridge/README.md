@@ -176,7 +176,7 @@ accepted connection to finish; `DisposeAsync` is final. Stop releases the listen
 
 ### TS1 session-runtime seam
 
-An integration adapter outside this assembly should register an `IFabricLaneHandler` and pump each
+An integration adapter outside this assembly (the opt-in ServerHost H3 path supplies one) registers an `IFabricLaneHandler` and pump each
 `OpenedLane.ReceiveAsync` result into the session-runtime observer/connection contract (for
 example, the separately developed `ITs1CarrierConnection` / `ITs1CarrierObserver`).
 `OpenedLane.SendAsync` maps to the adapter send operation and `Completion`/exception state maps to
@@ -188,8 +188,7 @@ carrier contract at the time of writing accepts only TLS 1.3 verified evidence f
 has no fabric carrier kind. A fabric lane is a locally authenticated loopback hop without TLS, so
 an adapter must not claim `VerifiedTls13` evidence. Adding an honest fabric evidence/kind (or an
 explicit local-trust gate) is required in session-runtime integration work before this lane can
-be treated as production TS1 transport. This bridge supplies no client-side connection factory or
-TS1 runtime.
+be treated as production TS1 transport. This bridge itself supplies no client-side connection factory or TS1 runtime. ServerHost can compose it only through an explicit configured `h3` section or `ServerHostOptions.H3`; that bounded opt-in path is not production qualification.
 
 ## Tests
 
@@ -226,8 +225,7 @@ are open, observing lane closure, denial of old admissions and successful new-to
   secure erasure are not implemented.
 - Capabilities and challenges are in-process state: no persistence, cross-process sharing or
   distributed replay cache exists. Run one bridge process per trust key and key epoch.
-- No production host composition, admission policy, rate limiting, or metrics are included. The
-  integration host is test-only and must not be deployed as a service.
+- This library includes no admission policy, rate limiting or metrics. The integration host is test-only and must not be deployed as a service; the explicit ServerHost H3 composition remains a bounded development slice, not production qualification.
 - Open-lane revocation is detected by the Go edge polling this endpoint, not by a push message from the token service. The local endpoint always performs the current token-store check, but a closed or single validation can still have an already-admitted datagram in flight, and serialized introspection load can delay detection beyond one interval. The Go edge drops its reference to a group's retained bearer when the last lane leaves, but Go strings are immutable and are not explicitly zeroized; the .NET library contains no standalone revocation dispatcher or background poller.
 - No TLS or public listener is implemented; the HTTP introspection listener is h2c on loopback.
-- TS1 session/runtime integration and security-evidence policy remain open as described above.
+- ServerHost supplies bounded TS1 runtime integration for this bridge through its opt-in H3 path. Broader host integration, production admission policy and production qualification remain open.
