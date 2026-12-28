@@ -91,6 +91,7 @@ public sealed class WindowsWintunIntegrationTests
         WindowsTunOpenOptions reopen = create with { Mode = WindowsTunAdapterMode.OpenExisting };
         TunDeviceException gone = Assert.Throws<TunDeviceException>(() => WindowsTunDevice.Open(reopen));
         Assert.Equal("open", gone.Operation);
-        Assert.Equal(2, gone.Errno);
+        // Wintun reports either "not found" or "access denied" for a missing adapter, depending on the host.
+        Assert.True(gone.Errno is 2 or 5, $"Expected Wintun's missing-adapter error after disposal, observed {gone.Errno}: {gone.Message}");
     }
 }
