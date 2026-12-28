@@ -129,7 +129,12 @@ public sealed class TcpExitEndToEndTests
             host.ProxyPort, TcpExitEndToEndHost.RoutedDestination, host.UpstreamPort, cancellationToken);
         using (denied)
         {
-            Assert.Equal(2, reply);
+            if (reply != 2)
+            {
+                Assert.Fail($"Expected SOCKS5 not-allowed (2) for a denied destination but got {reply}. " +
+                    $"Authorizer calls={host.Authorizer.Calls}; connector calls={host.Connector.Calls}; " +
+                    $"client diagnostic: {host.Client.LastTcpDispatchDiagnostic ?? "<none>"}");
+            }
         }
 
         Assert.Equal(1, host.Authorizer.Calls);
