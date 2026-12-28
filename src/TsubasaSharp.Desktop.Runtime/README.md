@@ -1,0 +1,112 @@
+# TsubasaSharp.Desktop.Runtime
+
+Desktop-facing service layer for the real TsubasaSharp client. It owns configuration preflight and the real
+loopback entry lifecycle. The only production carrier is `TsubasaSharp.ClientHost.Http2` (TLS 1.3 HTTP/2 TS1);
+there is no fake carrier, H3 dependency, Go host, test seam or system proxy/TUN integration in this project.
+
+Reference `src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj` (namespace
+`TsubasaSharp.Desktop.Runtime`). The controller is `DesktopClientRuntime`, `IAsyncDisposable`, with immutable
+`DesktopRuntimeSnapshot` observations. All public operations are safe to call from different threads.
+
+## Minimal wiring for the desktop UI
+
+```csharp
+using TsubasaSharp.Desktop.Runtime;
+
+DesktopClientRuntime runtime = new();
+runtime.Changed += snapshot =>
+{
+    // The callback runs on a worker/controller thread. Marshal before touching UI state, for example:
+    // Dispatcher.UIThread.Post(() => viewModel.Apply(snapshot));
+};
+
+DesktopRuntimeLoadOptions options = new()
+{
+    TrustRootPath = explicitHttpTrustRootPem, // optional explicit PEM; null keeps platform trust
+    DnsTrustRootPath = explicitDnsTrustRootPem, // required by DoH/DoT upstreams
+    SecretFileRoot = explicitSecretDirectory, // only for credential kind "file"
+    RuleSetStorePath = explicitRuleSetStore, // optional active bundle store (state.json required)
+    SecretEnvironment = explicitEnvironmentDictionary, // optional; null reads process environment
+};
+DesktopRuntimeOperationResult loaded = await runtime.LoadFileAsync(configPath, options);
+if (!loaded.Succeeded)
+{
+    // loaded.Error.Kind / Code / Message (and loaded.Diagnostics) are safe to show.
+    // loaded.Error.Path points to a field path when available. Messages never contain resolved secrets.
+}
+
+DesktopRuntimeValidationReport preflight = await runtime.ValidateAsync();
+if (!preflight.IsValid)
+{
+    // Full non-connecting preflight: policy rules, secrets, trust roots, DNS host and HTTP/2 host composition.
+    // preflight.Error and Diagnostics describe what failed. preflight.NotEvaluated explains what was not checked.
+}
+
+DesktopRuntimeOperationResult connected = await runtime.ConnectAsync();
+DesktopRuntimeSnapshot now = runtime.Snapshot; // bind State, Error, Diagnostics, Carrier, LocalProxy, Exits, ...
+// On success now.State == Connected and now.LocalProxy is the real bound loopback endpoint (for example
+// 127.0.0.1:7890). now.Carrier is http2 + tls1.3. Check connected.Succeeded as well as State.
+
+// Queries use only loaded state and do not connect or change the controller:
+DesktopRuntimeNodesSnapshot nodes = runtime.GetNodesSnapshot(); // real exits; otherwise Unknown
+DesktopRuntimeRulesSnapshot rules = await runtime.GetRulesSnapshotAsync(); // compiled policy summary
+DesktopRuntimeDiagnosticsSnapshot diagnostics = await runtime.RunDiagnosticsAsync(); // config-derived probes
+
+// Call periodically if the UI wants to pick up new exit health/active connection count; no timer is built in.
+runtime.Refresh();
+
+DesktopRuntimeOperationResult disconnected = await runtime.DisconnectAsync();
+await runtime.DisposeAsync(); // idempotent; cancel/dispose from a window closing handler
+```
+
+`LoadAsync(configurationJson, options, cancellationToken)` accepts an in-memory document; `LoadFileAsync` takes a path.
+For a one-shot check without a controller use `DesktopClientRuntime.CheckAsync(...)` or `CheckFileAsync(...)`.
+Manage one `DesktopClientRuntime` per app/window scope. `Changed` fires after a meaningful snapshot change (state,
+configuration, error, exit health, local active count, logs) and not for uptime alone. Read `Snapshot` (or call
+`Refresh` when Connected) instead of polling `CaptureExitHealth` yourself; uptime/CapturedAtUtc on Connected are
+refreshed on read without raising `Changed`. The snapshot is immutable and contains a redacted configuration summary,
+not the raw document, credentials or resolved secrets.
+
+## Lifecycle and errors
+
+States: `Idle`, `Loading`, `Connecting`, `Connected`, `Disconnecting`, `Failed`, `Stopped`.
+`LoadAsync`/`LoadFileAsync` are accepted from Idle, Failed and Stopped. `ConnectAsync` requires a loaded
+configuration and is accepted from Idle, Failed and Stopped; it is a no-op success when already Connected.
+`DisconnectAsync` is idempotent. Expected failures do not throw: inspect `Succeeded` and `Error`, and bind
+`Snapshot.State` plus `Snapshot.Error`/`Diagnostics`. `DesktopRuntimeErrorKind` classifies errors as `Validation`,
+`UnsupportedCapability`, `Credential`, `TrustRoot`, `Dns`, `Policy`, `RuleSet`, `Cancelled`, `InvalidState`,
+`Disposed`, `Startup`, `Cleanup` or `Unexpected`.
+
+`RequestCancel()` cancels the current Load/Validate/Connect operation and is safe when idle/disposed. The same
+operation's `CancellationToken` is honored. A cancelled connect/load ends in `Stopped` with `Error.Kind == Cancelled`
+and has already released any entry/runtimes it created. `DisposeAsync()` is idempotent, cancels pending work,
+waits for the ordered cleanup (ClientHost stops its loopback entry before carrier runtimes and secrets), and never
+throws observer/cleanup failures. It leaves state `Stopped`. The runtime never reads or modifies system proxy,
+TUN, LAN-share, Fake-IP or relay settings; `Snapshot.Features` is the explicit supported/unavailable list.
+
+## Validation and snapshots
+
+- `ValidateAsync()` performs policy compilation, secret resolution, trust-root loading, explicit DNS host creation
+  and real HTTP/2 client-host composition, then disposes it. It binds no listener, opens no connection and does not
+  change `State` or `Revision`; `NotEvaluated` lists network reachability, health probes and unsupported OS features.
+- `GetRulesSnapshotAsync()` returns the compiled snapshot metadata and rule summaries. It does not evaluate a flow.
+- `RunDiagnosticsAsync()` runs the registered config-derived diagnostic probes (including `config.rules-snapshot`).
+  `Report.Results` contains the whole catalog; checks without a registered probe are explicitly `Unavailable`, as are
+  the IDs in `UnavailableCheckIds`. Do not render those as healthy; this call performs no network measurement.
+- `GetNodesSnapshot()` joins configured nodes with real `ClientHost.CaptureExitHealth`/status observations from the
+  controller. Before a real connected exit, State and Health are `Unknown` (not healthy). Exit health uses only the
+  real local observation; no latency, throughput, success rate or carrier connection count is ever fabricated.
+  `LocalProxyActiveConnections` is the real ClientHost loopback-entry active connection count, not a carrier count.
+- `ConfigSource` is `memory` or `file` (with path); `Configuration` is a summary only. `LocalProxy` arrives only
+  from a bound real entry; `Carrier` only from a verified real connected exit. `Uptime` is null when not Connected.
+- Logs are a bounded ring (last 200 entries) of codes plus fixed/safe messages. They never contain tokens, secret
+  values, raw config documents or exception text.
+
+## Tests
+
+`tests/TsubasaSharp.Desktop.Runtime.Tests` (xunit) covers strict configuration fields/unsupported gates, validation
+and secret canaries, lifecycle races/cancellation/dispose, snapshot and exit mapping contracts, query availability,
+and startup failure cleanup/retry against a real composed host with a refused localhost endpoint. No successful
+real TLS 1.3 connection E2E has been run on this Windows host; a GUI must still surface a real connect failure
+rather than claim connectivity. Build/test commands and the latest counts are in the run's shared `decisions/ui-runtime.md` integration report
+(outside this branch).
