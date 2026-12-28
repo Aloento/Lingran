@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.ClientHost</RootNamespace>
+    <AssemblyName>TsubasaSharp.ClientHost</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Dns.Host\TsubasaSharp.Dns.Host.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Entry\TsubasaSharp.Entry.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Exit\TsubasaSharp.Exit.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Nodes\TsubasaSharp.Nodes.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Policy\TsubasaSharp.Policy.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.ClientHost.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.EndToEnd.Tests" />
+  </ItemGroup>
+</Project>

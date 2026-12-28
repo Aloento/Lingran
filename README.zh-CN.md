@@ -35,7 +35,7 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 ```
 
-`src/TsubasaSharp.V1.Edge.H3` 下独立的 Go HTTP/3 边缘不属于 .NET 解决方案。环境要求、Go 模块以及测试不能证明什么，见[开发与测试](docs/zh-CN/development.md)。
+`src/TsubasaSharp.Edge.H3` 下独立的 Go HTTP/3 边缘不属于 .NET 解决方案。环境要求、Go 模块以及测试不能证明什么，见[开发与测试](docs/zh-CN/development.md)。
 
 构建或测试此源码不会产生可安装产物或生产验证结果。
 

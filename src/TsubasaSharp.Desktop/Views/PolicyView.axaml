@@ -1,0 +1,43 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:TsubasaSharp.Desktop.Core.ViewModels"
+             x:Class="TsubasaSharp.Desktop.Views.PolicyView"
+             x:DataType="vm:PolicyPageViewModel">
+    <StackPanel Spacing="18">
+        <Border Classes="card">
+            <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0" Classes="h2" Text="{Binding EngineTitle}" />
+                    <Border Grid.Column="1" Classes="badgeWarn" VerticalAlignment="Top" Margin="12,0,0,0">
+                        <TextBlock Classes="badgeText" Text="{Binding EngineBadge}" />
+                    </Border>
+                </Grid>
+                <TextBlock Classes="body" Text="{Binding EngineBody}" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <TextBlock Classes="h2" Text="{Binding ConfigTitle}" />
+                <StackPanel IsVisible="{Binding HasValidatedConfiguration}" Spacing="8">
+                    <Border Classes="subcard">
+                        <StackPanel Spacing="5">
+                            <TextBlock Classes="h3" Text="{Binding DefaultPoolText}" />
+                            <TextBlock Classes="body" Text="{Binding RuleSetsText}" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Classes="small" Text="{Binding ConfigNote}" />
+                </StackPanel>
+                <TextBlock Classes="muted" Text="{Binding ConfigEmpty}"
+                           IsVisible="{Binding HasNoValidatedConfiguration}" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="8">
+                <TextBlock Classes="h2" Text="{Binding MissingTitle}" />
+                <TextBlock Classes="body" Text="{Binding MissingBody}" />
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

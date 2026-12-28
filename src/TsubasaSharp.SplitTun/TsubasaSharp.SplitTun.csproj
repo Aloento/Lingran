@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.SplitTun</RootNamespace>
+    <AssemblyName>TsubasaSharp.SplitTun</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.SplitTun.Tests" />
+  </ItemGroup>
+</Project>

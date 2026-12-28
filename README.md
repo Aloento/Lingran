@@ -35,7 +35,7 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 ```
 
-The separate Go HTTP/3 edge under `src/TsubasaSharp.V1.Edge.H3` is not part of the .NET solution. See [Development and testing](docs/en/development.md) for requirements, the Go module and what the tests do not establish.
+The separate Go HTTP/3 edge under `src/TsubasaSharp.Edge.H3` is not part of the .NET solution. See [Development and testing](docs/en/development.md) for requirements, the Go module and what the tests do not establish.
 
 Building or testing this source does not produce an installable product or a production validation result.
 

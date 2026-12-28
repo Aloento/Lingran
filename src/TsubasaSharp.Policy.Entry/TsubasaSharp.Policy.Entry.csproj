@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Policy.Entry</RootNamespace>
+    <AssemblyName>TsubasaSharp.Policy.Entry</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Entry\TsubasaSharp.Entry.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Policy\TsubasaSharp.Policy.csproj" />
+  </ItemGroup>
+</Project>

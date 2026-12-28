@@ -2,14 +2,12 @@
   <PropertyGroup>
     <RootNamespace>TsubasaSharp.Tun</RootNamespace>
     <AssemblyName>TsubasaSharp.Tun</AssemblyName>
-    <IsAotCompatible>true</IsAotCompatible>
-    <IsTrimmable>true</IsTrimmable>
-    <EnableAotAnalyzer>true</EnableAotAnalyzer>
-    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <IsPackable>false</IsPackable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.SplitTun\TsubasaSharp.SplitTun.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Tun.Primitives\TsubasaSharp.Tun.Primitives.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Tun.Tests" />

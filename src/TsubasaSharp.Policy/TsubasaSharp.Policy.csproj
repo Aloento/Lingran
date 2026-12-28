@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Policy</RootNamespace>
+    <AssemblyName>TsubasaSharp.Policy</AssemblyName>
+  </PropertyGroup>
+</Project>

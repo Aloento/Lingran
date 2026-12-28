@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>TsubasaSharp.Policy.Entry.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/TsubasaSharp.Policy.Entry/TsubasaSharp.Policy.Entry.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.Policy.RuleSets/TsubasaSharp.Policy.RuleSets.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.RuleSets.Builtin/TsubasaSharp.RuleSets.Builtin.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Tun.Tests</RootNamespace>
+    <AssemblyName>TsubasaSharp.Tun.Tests</AssemblyName>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
@@ -9,6 +11,9 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Tun\TsubasaSharp.Tun.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
   </ItemGroup>
 </Project>

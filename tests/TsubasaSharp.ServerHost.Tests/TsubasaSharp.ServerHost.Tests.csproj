@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.ServerHost.Tests</RootNamespace>
+    <AssemblyName>TsubasaSharp.ServerHost.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TsubasaSharp.ServerHost\TsubasaSharp.ServerHost.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Cover\TsubasaSharp.Cover.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Auth\TsubasaSharp.Auth.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane\TsubasaSharp.HttpLane.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane.Hosting\TsubasaSharp.HttpLane.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Acme.Tests\TsubasaSharp.Acme.Tests.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

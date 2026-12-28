@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Exit</RootNamespace>
+    <AssemblyName>TsubasaSharp.Exit</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
+  </ItemGroup>
+</Project>

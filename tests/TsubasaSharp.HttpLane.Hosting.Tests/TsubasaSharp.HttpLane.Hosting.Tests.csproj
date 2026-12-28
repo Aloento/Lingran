@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.HttpLane.Hosting.Tests</RootNamespace>
+    <AssemblyName>TsubasaSharp.HttpLane.Hosting.Tests</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/TsubasaSharp.HttpLane.Hosting/TsubasaSharp.HttpLane.Hosting.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.HttpLane/TsubasaSharp.HttpLane.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

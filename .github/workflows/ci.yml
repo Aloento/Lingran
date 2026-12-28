@@ -91,7 +91,7 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: src/TsubasaSharp.V1.Edge.H3
+        working-directory: src/TsubasaSharp.Edge.H3
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,8 +101,8 @@ jobs:
       - name: Setup Go (module version)
         uses: actions/setup-go@v5
         with:
-          go-version-file: src/TsubasaSharp.V1.Edge.H3/go.mod
-          cache-dependency-path: src/TsubasaSharp.V1.Edge.H3/go.sum
+          go-version-file: src/TsubasaSharp.Edge.H3/go.mod
+          cache-dependency-path: src/TsubasaSharp.Edge.H3/go.sum
 
       - name: Format, vet and test sidecar
         run: bash ./check.sh
@@ -126,15 +126,15 @@ jobs:
       - name: Setup Go (client helper module)
         uses: actions/setup-go@v5
         with:
-          go-version-file: src/TsubasaSharp.V1.H3Client.Helper/go.mod
-          cache-dependency-path: src/TsubasaSharp.V1.H3Client.Helper/go.sum
+          go-version-file: src/TsubasaSharp.H3Client.Helper/go.mod
+          cache-dependency-path: src/TsubasaSharp.H3Client.Helper/go.sum
 
       - name: Run real Go helper and .NET loopback integration
-        run: bash src/TsubasaSharp.V1.H3Client.Helper/integration.sh
+        run: bash src/TsubasaSharp.H3Client.Helper/integration.sh
 
       - name: Run compiled CLI HTTP/3 end-to-end check
         env:
           TSUBASA_H3_CLI_E2E: "1"
-          TSUBASA_H3_CLI_E2E_HELPER: ${{ github.workspace }}/src/TsubasaSharp.V1.H3Client.Helper/bin/h3-client
-          TSUBASA_H3_CLI_E2E_EDGE: ${{ github.workspace }}/src/TsubasaSharp.V1.Edge.H3/bin/h3-edge
-        run: dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --nologo --filter "FullyQualifiedName~CliH3EndToEndTests" --logger "console;verbosity=normal"
+          TSUBASA_H3_CLI_E2E_HELPER: ${{ github.workspace }}/src/TsubasaSharp.H3Client.Helper/bin/h3-client
+          TSUBASA_H3_CLI_E2E_EDGE: ${{ github.workspace }}/src/TsubasaSharp.Edge.H3/bin/h3-edge
+        run: dotnet test tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj -c Release --nologo --filter "FullyQualifiedName~CliH3EndToEndTests" --logger "console;verbosity=normal"

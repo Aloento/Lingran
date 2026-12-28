@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using TsubasaSharp.Client.Net;
-using TsubasaSharp.Tun;
+using TsubasaSharp.Tun.Primitives;
 using TsubasaSharp.KernelGateway;
 
 namespace TsubasaSharp.KernelGateway;

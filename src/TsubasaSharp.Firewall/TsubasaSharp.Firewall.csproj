@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Firewall.Tests" />
-    <InternalsVisibleTo Include="TsubasaSharp.V1.Gateway" />
-    <InternalsVisibleTo Include="TsubasaSharp.V1.Gateway.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.Gateway" />
+    <InternalsVisibleTo Include="TsubasaSharp.Gateway.Tests" />
   </ItemGroup>
 </Project>

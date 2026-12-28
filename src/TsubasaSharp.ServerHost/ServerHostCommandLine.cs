@@ -1,0 +1,316 @@
+using System.Globalization;
+using System.Security;
+using TsubasaSharp.Config;
+using TsubasaSharp.Cover.Certificates;
+
+namespace TsubasaSharp.ServerHost;
+
+/// <summary>
+/// Command-line composition for the host. It accepts only an explicit --config path, never searches
+/// for a default configuration, and never prints secret values or certificate file locations.
+/// </summary>
+public static class ServerHostCommandLine
+{
+    public const string Usage =
+        "Usage:\n" +
+        "  TsubasaSharp.ServerHost serve --config <file> [options]\n" +
+        "  TsubasaSharp.ServerHost check-config --config <file> [options]\n" +
+        "  TsubasaSharp.ServerHost token <issue|list|revoke|rotate> --store <directory> [options]\n" +
+        "\n" +
+        "Options:\n" +
+        "  --config <file>                     Explicit ServerConfig JSON file (required)\n" +
+        "  --allow-external-certificate-files  Allow manual PEM/PFX material from paths or secrets\n" +
+        "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
+        "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
+        "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --help, -h                          Show this help\n" +
+        "\n" +
+        "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
+        "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n";
+
+    public static async Task<int> RunAsync(
+        string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(error);
+
+        if (args.Length == 0)
+        {
+            error.WriteLine("error: a command is required.");
+            WriteUsage(error);
+            return 2;
+        }
+        if (IsHelp(args[0]))
+        {
+            output.Write(Usage);
+            output.Flush();
+            return 0;
+        }
+
+        var command = args[0];
+        if (command == "token")
+        {
+            return await ServerHostTokenCommandLine.RunAsync(args, output, error, cancellationToken).ConfigureAwait(false);
+        }
+        if (command is not ("serve" or "check-config"))
+        {
+            error.WriteLine("error: unknown command.");
+            WriteUsage(error);
+            return 2;
+        }
+
+        var parsed = new ParsedCommandLine();
+        if (!TryParseOptions(args.AsSpan(1), parsed, out var parseError))
+        {
+            error.WriteLine("error: " + parseError);
+            WriteUsage(error);
+            return 2;
+        }
+        if (parsed.HelpRequested)
+        {
+            output.Write(Usage);
+            output.Flush();
+            return 0;
+        }
+        if (parsed.ConfigPath is null)
+        {
+            error.WriteLine("error: --config <file> is required.");
+            WriteUsage(error);
+            return 2;
+        }
+
+        ServerHostOptions options;
+        try
+        {
+            options = new ServerHostOptions
+            {
+                AllowExternalCertificateFiles = parsed.AllowExternalCertificateFiles,
+                AllowTls12Compatibility = parsed.Tls12Compatibility,
+                UseEphemeralPortsForTesting = parsed.EphemeralPortsForTesting,
+                FileSecretResolver = parsed.SecretFileRoot is null ? null : new FileSecretResolver(parsed.SecretFileRoot),
+            };
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException or SecurityException)
+        {
+            error.WriteLine("error: --secret-file-root is invalid.");
+            return 2;
+        }
+
+        var loaded = await ServerHostConfigurationLoader.LoadAsync(parsed.ConfigPath, cancellationToken).ConfigureAwait(false);
+        if (!loaded.IsValid)
+        {
+            WriteDiagnostics(error, loaded.Diagnostics);
+            output.WriteLine(command + ": rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        return command == "serve"
+            ? await RunServeAsync(loaded.Configuration!, options, output, error, cancellationToken).ConfigureAwait(false)
+            : await RunCheckConfigAsync(loaded.Configuration!, options, output, error, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<int> RunCheckConfigAsync(
+        ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        var result = await ServerHostCheck.CheckAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        if (!result.Succeeded)
+        {
+            WriteDiagnostics(error, result.Diagnostics);
+            output.WriteLine("check-config: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        output.WriteLine("check-config: accepted");
+        output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
+        output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
+        foreach (var listener in result.Listeners)
+        {
+            output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
+                " port=" + listener.ListenPort.ToString(CultureInfo.InvariantCulture) +
+                " http=" + string.Join(",", listener.HttpProtocols));
+        }
+        WriteCertificateLine(output, result.Certificate!, result.AntiDetectionEligible);
+        foreach (var warning in result.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        Flush(output, error);
+        return 0;
+    }
+
+    private static async Task<int> RunServeAsync(
+        ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        var created = await ServerHost.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        if (!created.Succeeded)
+        {
+            WriteDiagnostics(error, created.Diagnostics);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        await using var host = created.Host!;
+        try
+        {
+            await host.StartAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerHostStartException exception)
+        {
+            WriteDiagnostics(error, [exception.Diagnostic]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        var status = host.GetStatus();
+        output.WriteLine("serve: listening");
+        foreach (var listener in status.Listeners)
+        {
+            output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
+                " port=" + listener.ListenPort.ToString(CultureInfo.InvariantCulture) +
+                " http=" + string.Join(",", listener.HttpProtocols));
+        }
+        output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
+        output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
+        WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        Flush(output, error);
+
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            output.WriteLine("serve: stopping");
+            Flush(output, error);
+        }
+
+        try
+        {
+            await host.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.listeners",
+                "The HTTPS server could not be stopped (" + exception.GetType().Name + ").");
+            WriteDiagnostics(error, [diagnostic]);
+            Flush(output, error);
+            return 1;
+        }
+
+        output.WriteLine("serve: stopped");
+        Flush(output, error);
+        return 0;
+    }
+
+    private static void WriteCertificateLine(TextWriter output, CertificateStatus certificate, bool antiDetectionEligible)
+    {
+        output.WriteLine("certificate: source=" + SingleLine(certificate.SourceName) +
+            " trust=" + (certificate.TrustLevel?.ToString() ?? "unknown") +
+            " highRiskSelfSigned=" + (certificate.HighRiskSelfSignedInUse ? "true" : "false") +
+            " antiDetectionEligible=" + (antiDetectionEligible ? "true" : "false"));
+    }
+
+    private static void WriteDiagnostics(TextWriter error, IReadOnlyList<HostDiagnostic> diagnostics)
+    {
+        foreach (var diagnostic in diagnostics)
+        {
+            error.WriteLine("error: " + diagnostic.Code + " [" + SingleLine(diagnostic.Path) + "]: " + SingleLine(diagnostic.Message));
+        }
+    }
+
+    private static string SingleLine(string? value)
+        => (value ?? string.Empty).Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+
+    private static bool IsHelp(string value) => value is "--help" or "-h";
+
+    private static void WriteUsage(TextWriter error)
+    {
+        error.Write(Usage);
+        error.Flush();
+    }
+
+    private static void Flush(TextWriter output, TextWriter error)
+    {
+        output.Flush();
+        error.Flush();
+    }
+
+    private static bool TryParseOptions(ReadOnlySpan<string> args, ParsedCommandLine parsed, out string error)
+    {
+        error = string.Empty;
+        for (var index = 0; index < args.Length; index++)
+        {
+            var argument = args[index];
+            switch (argument)
+            {
+                case "--help":
+                case "-h":
+                    parsed.HelpRequested = true;
+                    return true;
+                case "--config":
+                    if (!TryTakeValue(args, ref index, "--config", out var configPath))
+                    {
+                        error = "--config requires a non-empty file path.";
+                        return false;
+                    }
+                    if (parsed.ConfigPath is not null)
+                    {
+                        error = "--config may be specified only once.";
+                        return false;
+                    }
+                    parsed.ConfigPath = configPath;
+                    break;
+                case "--secret-file-root":
+                    if (!TryTakeValue(args, ref index, "--secret-file-root", out var root))
+                    {
+                        error = "--secret-file-root requires a non-empty directory.";
+                        return false;
+                    }
+                    if (parsed.SecretFileRoot is not null)
+                    {
+                        error = "--secret-file-root may be specified only once.";
+                        return false;
+                    }
+                    parsed.SecretFileRoot = root;
+                    break;
+                case "--allow-external-certificate-files":
+                    parsed.AllowExternalCertificateFiles = true;
+                    break;
+                case "--tls12-compatibility":
+                    parsed.Tls12Compatibility = true;
+                    break;
+                case "--ephemeral-ports-for-testing":
+                    parsed.EphemeralPortsForTesting = true;
+                    break;
+                default:
+                    error = "unknown option.";
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool TryTakeValue(ReadOnlySpan<string> args, ref int index, string option, out string value)
+    {
+        value = string.Empty;
+        if (index + 1 >= args.Length) return false;
+        var candidate = args[index + 1];
+        if (string.IsNullOrWhiteSpace(candidate)) return false;
+        value = candidate;
+        index++;
+        return true;
+    }
+
+    private sealed class ParsedCommandLine
+    {
+        public string? ConfigPath { get; set; }
+        public string? SecretFileRoot { get; set; }
+        public bool AllowExternalCertificateFiles { get; set; }
+        public bool Tls12Compatibility { get; set; }
+        public bool EphemeralPortsForTesting { get; set; }
+        public bool HelpRequested { get; set; }
+    }
+}

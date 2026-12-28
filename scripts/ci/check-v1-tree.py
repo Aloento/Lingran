@@ -28,7 +28,9 @@ REMOVED_DIRECTORIES = (
     # Legacy application, adapter and release-facing projects were removed
     # with the old protocol; v1 replacements must use new project names and
     # the new module boundaries rather than restoring these trees.
-    "src/TsubasaSharp.App.Avalonia", "src/TsubasaSharp.Cli",
+    "src/TsubasaSharp.App.Avalonia",
+    # The removed legacy CLI path is now occupied by the independent
+    # TsubasaSharp.Cli project, so it is validated as a live solution member.
     "src/TsubasaSharp.Client.Core", "src/TsubasaSharp.Presentation",
     "src/TsubasaSharp.SelfUpdate", "src/TsubasaSharp.SystemProxy",
     "src/TsubasaSharp.Telemetry", "src/TsubasaSharp.Tun.Runtime",

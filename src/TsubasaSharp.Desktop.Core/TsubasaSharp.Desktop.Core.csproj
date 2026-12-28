@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Desktop.Core</RootNamespace>
+    <AssemblyName>TsubasaSharp.Desktop.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Diagnostics\TsubasaSharp.Diagnostics.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Nodes\TsubasaSharp.Nodes.csproj" />
+  </ItemGroup>
+</Project>

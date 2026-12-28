@@ -1,7 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>TsubasaSharp.V1.Config</RootNamespace>
-    <AssemblyName>TsubasaSharp.V1.Config</AssemblyName>
-    <IsPackable>false</IsPackable>
-  </PropertyGroup>
-</Project>

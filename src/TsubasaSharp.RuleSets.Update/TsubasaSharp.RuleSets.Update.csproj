@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.RuleSets.Update</RootNamespace>
+    <AssemblyName>TsubasaSharp.RuleSets.Update</AssemblyName>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.RuleSets\TsubasaSharp.RuleSets.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.RuleSets.Update.Tests" />
+  </ItemGroup>
+</Project>

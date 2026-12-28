@@ -8,6 +8,6 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Tun.Primitives/TsubasaSharp.Tun.Primitives.csproj" />
   </ItemGroup>
 </Project>

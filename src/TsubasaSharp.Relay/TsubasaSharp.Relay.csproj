@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Relay</RootNamespace>
+    <AssemblyName>TsubasaSharp.Relay</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Identity\TsubasaSharp.Identity.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
+  </ItemGroup>
+</Project>

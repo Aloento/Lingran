@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TsubasaSharp.Cli</RootNamespace>
+    <AssemblyName>tsubasa</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.ClientHost\TsubasaSharp.ClientHost.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.ClientHost.Http2\TsubasaSharp.ClientHost.Http2.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.ClientHost.H3\TsubasaSharp.ClientHost.H3.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Dns.Host\TsubasaSharp.Dns.Host.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Policy\TsubasaSharp.Policy.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.SystemProxy.Host\TsubasaSharp.SystemProxy.Host.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.Cli.Tests" />
+  </ItemGroup>
+
+</Project>

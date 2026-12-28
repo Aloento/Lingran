@@ -1,0 +1,134 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "bom-ref": "tsubasa.example/v1/h3client/helper@v1.0.0-dev",
+      "name": "TsubasaSharp.H3Client.Helper",
+      "version": "v1.0.0-dev",
+      "description": "Standards HTTP/3 client helper for the .NET TS1 carrier; stdio datagram relay only.",
+      "purl": "pkg:golang/tsubasa.example/v1/h3client/helper@v1.0.0-dev",
+      "licenses": [
+        {
+          "license": {
+            "id": "AGPL-3.0-only"
+          }
+        }
+      ]
+    },
+    "licenses": [
+      {
+        "license": {
+          "id": "AGPL-3.0-only"
+        }
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "github.com/quic-go/quic-go@v0.67.0",
+      "name": "github.com/quic-go/quic-go",
+      "version": "v0.67.0",
+      "scope": "required",
+      "purl": "pkg:golang/github.com/quic-go/quic-go@v0.67.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "github.com/quic-go/qpack@v0.6.0",
+      "name": "github.com/quic-go/qpack",
+      "version": "v0.6.0",
+      "scope": "required",
+      "purl": "pkg:golang/github.com/quic-go/qpack@v0.6.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "golang.org/x/crypto@v0.60.0",
+      "name": "golang.org/x/crypto",
+      "version": "v0.60.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/crypto@v0.60.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "golang.org/x/net@v0.64.0",
+      "name": "golang.org/x/net",
+      "version": "v0.64.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/net@v0.64.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "golang.org/x/sys@v0.50.0",
+      "name": "golang.org/x/sys",
+      "version": "v0.50.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/sys@v0.50.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "golang.org/x/text@v0.44.0",
+      "name": "golang.org/x/text",
+      "version": "v0.44.0",
+      "scope": "required",
+      "purl": "pkg:golang/golang.org/x/text@v0.44.0",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-3-Clause"
+          }
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "tsubasa.example/v1/h3client/helper@v1.0.0-dev",
+      "dependsOn": [
+        "github.com/quic-go/quic-go@v0.67.0",
+        "github.com/quic-go/qpack@v0.6.0",
+        "golang.org/x/crypto@v0.60.0",
+        "golang.org/x/net@v0.64.0",
+        "golang.org/x/sys@v0.50.0",
+        "golang.org/x/text@v0.44.0"
+      ]
+    }
+  ]
+}
