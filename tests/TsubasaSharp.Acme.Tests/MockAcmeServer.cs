@@ -151,14 +151,18 @@ public sealed class MockAcmeServer : HttpMessageHandler
         _stores = stores ?? new FakeChallengeStores();
         DateTimeOffset now = DateTimeOffset.UtcNow;
         _rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        CertificateRequest rootRequest = new("CN=Mock ACME Test Root", _rootKey, HashAlgorithmName.SHA256);
+        // Each mock server mints a fresh CA key. Observed on Windows: reusing subject names for a
+        // new mock CA key could make chain building validate against an earlier same-named CA and
+        // fail with NotSignatureValid. Distinct names per instance avoid that test-artifact collision.
+        string caSuffix = Guid.NewGuid().ToString("N");
+        CertificateRequest rootRequest = new("CN=Mock ACME Test Root " + caSuffix, _rootKey, HashAlgorithmName.SHA256);
         rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 1, true));
         rootRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
         rootRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey, false));
         _rootCertificate = rootRequest.CreateSelfSigned(now.AddDays(-1), now.AddYears(5));
 
         _intermediateKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        CertificateRequest intermediateRequest = new("CN=Mock ACME Test Intermediate", _intermediateKey, HashAlgorithmName.SHA256);
+        CertificateRequest intermediateRequest = new("CN=Mock ACME Test Intermediate " + caSuffix, _intermediateKey, HashAlgorithmName.SHA256);
         intermediateRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
         intermediateRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
         intermediateRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(intermediateRequest.PublicKey, false));
@@ -191,6 +195,12 @@ public sealed class MockAcmeServer : HttpMessageHandler
 
     /// <summary>Clock used for issued certificates, authorization expiry and timestamps; defaults to the system clock.</summary>
     public TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+
+    /// <summary>Backdating applied to issued leaves. Override with <see cref="LeafLifetime"/> for short-lived real-time tests.</summary>
+    public TimeSpan LeafNotBeforeSkew { get; set; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Validity span for newly issued leaves; defaults to 90 days.</summary>
+    public TimeSpan LeafLifetime { get; set; } = TimeSpan.FromDays(90);
 
     // Counters for assertions.
     public int RequestsTotal { get; private set; }
@@ -560,7 +570,7 @@ public sealed class MockAcmeServer : HttpMessageHandler
                 CertificateRequest request = CertificateRequest.LoadSigningRequest(csrDer, HashAlgorithmName.SHA256, CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
                 DateTimeOffset now = TimeProvider.GetUtcNow();
                 X509SignatureGenerator generator = X509SignatureGenerator.CreateForECDsa(_intermediateKey);
-                leaf = request.Create(_intermediateCertificate.SubjectName, generator, now.AddMinutes(-5), now.AddDays(90), NewSerial());
+                leaf = request.Create(_intermediateCertificate.SubjectName, generator, now.Subtract(LeafNotBeforeSkew), now.Add(LeafLifetime), NewSerial());
             }
             catch (Exception ex) when (ex is CryptographicException or ArgumentException or FormatException)
             {

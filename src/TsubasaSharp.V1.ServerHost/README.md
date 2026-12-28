@@ -65,6 +65,14 @@ a host diagnostic; the partially started server is stopped and a listener is not
   exposed yet. The state directory contains plaintext private key material: keep it private to the
   service account. Renewal checks run after the HTTPS listener is serving and use the persistent
   renewal runner and lease; a rejected reload rolls back to the previous certificate.
+  The host wiring tests cover configured loopback HTTP-01 and TLS-ALPN-01 challenge responders,
+  manual DNS-01 continuation across new host instances, explicit discard of stale pending state,
+  and the Cloudflare DNS-01 path through the real host provider with a fake Cloudflare HTTP API
+  that feeds the local mock CA. They also cover real-time background renewal of a short-lived
+  synthetic certificate, shutdown of the renewal loop and challenge listeners, and persistence of
+  rate-limit backoff and failure counts across a new host instance. Lease contention keeps the
+  old certificate, leaves the durable state unchanged, and reports `AlreadyRunning` without erasing the host's last attempt or retry schedule. A throwaway local Pebble validates the
+  configured TLS-ALPN-01 responder; all other coverage uses in-memory synthetic certificates.
 - An unsupported or unmappable configuration is rejected; there is no fallback to old upstream
   protocols, plaintext HTTP, a default certificate or a default site.
 
@@ -300,9 +308,12 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
 ## Boundaries
 
 - ACME is available only through the validated host lifecycle above (no standalone daemon or CLI
-  control). Host options cover persistent order/renewal state and leases, HTTP-01 and manual DNS-01
-  flows, stored-certificate adoption, a renewal loop and certificate hot reload/rollback through
-  Cover. Cloudflare DNS-01 and TLS-ALPN-01 host wiring are untested. Public-trust chains and live
+  control). Host options cover persistent order/renewal state and leases, HTTP-01, TLS-ALPN-01,
+  manual and Cloudflare DNS-01 flows, stored-certificate adoption, a renewal loop and certificate
+  hot reload/rollback through Cover. Loopback host tests validate TLS-ALPN-01 through the configured
+  port against both the in-process mock CA and a throwaway local Pebble. Cloudflare DNS-01 uses a
+  synthetic token and a fake Cloudflare HTTPS handler wired to the local challenge store; there is
+  no live Cloudflare, public DNS, public CA or public-port evidence. Public-trust chains and live
   CA/DNS behavior have not been validated by this slice; use an isolated mock CA or Pebble for
   tests and never apply for certificates on real nodes.
 - The optional HTTP lane and HTTP/3 sidecar provide authenticated session admission,
