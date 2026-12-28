@@ -59,6 +59,7 @@ public sealed class HttpLaneSessionServer : IAsyncDisposable
             MaxPacketSize = options.MaxPacketSize,
             MaxConcurrentLanes = options.MaxConcurrentLanes,
             OutboundQueueCapacity = options.OutboundQueueCapacity,
+            TokenRevalidationInterval = options.TokenRevalidationInterval,
             RequireHttps = options.RequireHttps,
             OnLaneStartedAsync = OnLaneStartedAsync,
         };

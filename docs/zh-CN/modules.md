@@ -26,9 +26,9 @@
 
 ## 传输、入口与边缘
 
-**[TsubasaSharp.V1.HttpLane](../../src/TsubasaSharp.V1.HttpLane/README.md)** — 服务器中间件与客户端：一条 HTTP/2 通道以长度前缀承载 TS1 包并使用 Bearer 令牌。默认强制 HTTPS 与 TLS 1.3，拒绝错误的方法或协议以及同一连接上的第二条通道，并提供队列背压与半关闭语义。客户端传输安全区分自行校验的 TLS 1.3 处理器、调用方声明的未知安全性以及回环明文测试。限制：无连接池、重传、拥塞控制、自动重连或替换；宿主必须在令牌撤销或轮换时中止活动通道并禁用 0-RTT。已记录的测试使用回环明文或 TLS 1.2 组合，不是成功的 TLS 1.3 握手。
+**[TsubasaSharp.V1.HttpLane](../../src/TsubasaSharp.V1.HttpLane/README.md)** — 服务器中间件与客户端：一条 HTTP/2 通道以长度前缀承载 TS1 包并使用 Bearer 令牌。默认强制 HTTPS 与 TLS 1.3，拒绝错误的方法或协议以及同一连接上的第二条通道，并提供队列背压与半关闭语义。客户端传输安全区分自行校验的 TLS 1.3 处理器、调用方声明的未知安全性以及回环明文测试。服务端在撤销、轮换、设备撤销或过期时强制关闭已建立的通道：内置 Auth 存储对本地已提交的失效发出信号，每条通道还按有界间隔（默认一秒，且不晚于到期时间）轮询有效状态；自定义存储或跨进程变更在轮询间隔内收敛。限制：无连接池、重传、拥塞控制、自动重连或替换；宿主必须禁用 0-RTT。已记录的测试使用回环明文或 TLS 1.2 组合，不是成功的 TLS 1.3 握手。
 
-**[TsubasaSharp.V1.HttpLane.Hosting](../../src/TsubasaSharp.V1.HttpLane.Hosting/README.md)** — 将 HTTP/2 通道接入 V1.Session 的适配器与会话宿主：服务端通道接纳（`HttpLaneSessionServer`）与面向 `T1TlsHttp2` 的 `HttpLaneCarrierFactory`。其自有的 HTTPS 客户端要求 HTTP/2、TLS 1.3 与平台证书校验，并报告已认证、未使用 0-RTT 的证据；由调用方提供的客户端或回环 h2c 不具备这些证据，会被生产闸门拒绝。功能测试通过仅测试用安全接缝，在实际的回环 Kestrel HTTP/2 宿主上运行，覆盖并发流、新通道重连、背压以及排空一条 1.5 MB 流。限制：本地没有记录成功的 TLS 1.3 握手；没有自动中止受影响活动通道的令牌撤销监视器；没有连接池、丢包、公平性证明或长时间运行测试；未接入 ServerHost。
+**[TsubasaSharp.V1.HttpLane.Hosting](../../src/TsubasaSharp.V1.HttpLane.Hosting/README.md)** — 将 HTTP/2 通道接入 V1.Session 的适配器与会话宿主：服务端通道接纳（`HttpLaneSessionServer`）与面向 `T1TlsHttp2` 的 `HttpLaneCarrierFactory`。其自有的 HTTPS 客户端要求 HTTP/2、TLS 1.3 与平台证书校验，并报告已认证、未使用 0-RTT 的证据；由调用方提供的客户端或回环 h2c 不具备这些证据，会被生产闸门拒绝。功能测试通过仅测试用安全接缝，在实际的回环 Kestrel HTTP/2 宿主上运行，覆盖并发流、新通道重连、背压、排空一条 1.5 MB 流，以及凭据失效使已建立的运行时会话进入故障态。ServerHost 可通过其仅限 TLS 1.3 的通道准入选择性启用该适配器。限制：本地没有记录成功的 TLS 1.3 握手（相关 ServerHost 测试在 Windows 10 宿主上跳过）；没有连接池、丢包、公平性证明或长时间运行测试。
 
 **[TsubasaSharp.V1.H3Bridge](../../src/TsubasaSharp.V1.H3Bridge/README.md)** — 仅供 Go HTTP/3 边缘使用的回环桥接组件：h2c Bearer introspection 服务器（`POST /introspect`）以及带帧的回环 TCP 监听器（`OPEN`/`DATA`/`CLOSE`）。它是传输接缝，不是 TS1 握手或会话；没有 TLS、没有公网监听，其回环 fabric 监听器也没有认证。范围限制：无宿主组合、指标、限速或客户端工厂；不引用 V1.Session，也不执行 TS1 握手。
 
@@ -60,7 +60,7 @@
 
 ## 安全、身份与诊断
 
-**[TsubasaSharp.V1.Auth](../../src/TsubasaSharp.V1.Auth/README.md)** — ASP.NET Core 的不透明 Bearer 令牌生命周期库（签发、过期、轮换、按令牌/设备撤销）：256 位令牌仅存 SHA-256 摘要、常量时间比较、统一的空 401 响应、文件与内存存储、Cover 前门集成、HTTPS/TLS 1.3 传输守卫，以及可选的仅回环管理 API。限制：不终止 TLS，不管理证书或 ACME，没有限速器、审计、OAuth/OIDC/DPoP/mTLS 或多主机存储。未接入 ServerHost。宿主必须禁用 0-RTT。撤销会立即影响新请求，但活动通道必须由宿主中止（见[安全模型](security.md)）。
+**[TsubasaSharp.V1.Auth](../../src/TsubasaSharp.V1.Auth/README.md)** — ASP.NET Core 的不透明 Bearer 令牌生命周期库（签发、过期、轮换、按令牌/设备撤销）：256 位令牌仅存 SHA-256 摘要、常量时间比较、统一的空 401 响应、文件与内存存储、提交后的失效通知、活动令牌查询、Cover 前门集成、HTTPS/TLS 1.3 传输守卫，以及可选的仅回环管理 API。配置选择性启用的 HTTP 通道时，ServerHost 使用 Auth 完成 Bearer 准入与活动通道复查。限制：不终止 TLS，不管理证书或 ACME，没有限速器、审计、OAuth/OIDC/DPoP/mTLS 或多主机存储。宿主必须禁用 0-RTT。撤销会立即影响新请求，并通过内置失效信号与有界轮询强制关闭活动的 .NET HTTP/2 通道；H3 边缘通道仍仅在开启时检查（见[安全模型](security.md)）。
 
 **TsubasaSharp.V1.Identity** — P-256 节点/成员密钥及由公钥派生的 ID、签名辅助、文件密钥存储、邀请令牌（静态仅存摘要）、签名成员日志 reducer 与进程内分享授权台账。限制：不是账户系统；无登录/注册、界面、网络传输或宿主集成。除非附加调用方提供的可选保护器，文件密钥存储以未加密 PKCS#8 保存；当前没有附带保护器。成员与分享权限只覆盖本库的控制操作，不是操作系统或传输权限。
 

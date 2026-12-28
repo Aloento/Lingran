@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
 using TsubasaSharp.V1.Auth;
@@ -124,6 +125,8 @@ public sealed class ServerHostHttpLaneTests
             ("concurrency over 1024", new HttpLaneServerOptions { MaxConcurrentLanes = 1025 }, "maxConcurrentLanes"),
             ("queue zero", new HttpLaneServerOptions { OutboundQueueCapacity = 0 }, "outboundQueueCapacity"),
             ("queue over 1024", new HttpLaneServerOptions { OutboundQueueCapacity = 1025 }, "outboundQueueCapacity"),
+            ("revalidation below 50 ms", new HttpLaneServerOptions { TokenRevalidationInterval = TimeSpan.FromMilliseconds(49) }, "tokenRevalidationInterval"),
+            ("revalidation over five minutes", new HttpLaneServerOptions { TokenRevalidationInterval = TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1) }, "tokenRevalidationInterval"),
         };
 
         foreach (var (name, laneOptions, field) in cases)
@@ -223,6 +226,7 @@ public sealed class ServerHostHttpLaneTests
             MaxPacketSize = 4096,
             MaxConcurrentLanes = 2,
             OutboundQueueCapacity = 3,
+            TokenRevalidationInterval = TimeSpan.FromMilliseconds(750),
             RequireHttps = true,
         };
         var result = await ServerHost.CreateAsync(Config(), new ServerHostOptions
@@ -243,6 +247,7 @@ public sealed class ServerHostHttpLaneTests
         Assert.Equal(configured.MaxPacketSize, actual.MaxPacketSize);
         Assert.Equal(configured.MaxConcurrentLanes, actual.MaxConcurrentLanes);
         Assert.Equal(configured.OutboundQueueCapacity, actual.OutboundQueueCapacity);
+        Assert.Equal(configured.TokenRevalidationInterval, actual.TokenRevalidationInterval);
         Assert.True(actual.RequireHttps);
         Assert.NotNull(actual.OnLaneStartedAsync);
     }
@@ -654,5 +659,196 @@ public sealed class ServerHostHttpLaneTests
         Assert.Equal(SslProtocols.Tls13, tls.SslProtocol);
         Assert.Equal("h2", tls.NegotiatedApplicationProtocol.ToString());
         await host.StopAsync();
+    }
+
+    private enum LaneCredentialEnding
+    {
+        Revoked,
+        Rotated,
+        Expired,
+    }
+
+    [Tls13PlatformFact]
+    public Task HttpLane_RevokedBearer_HardClosesEstablishedLaneAndReleasesServerHostCounts()
+        => AssertEstablishedLaneIsHardClosedAsync(LaneCredentialEnding.Revoked);
+
+    [Tls13PlatformFact]
+    public Task HttpLane_RotatedBearer_HardClosesEstablishedLaneAndSuccessorOpensFreshLane()
+        => AssertEstablishedLaneIsHardClosedAsync(LaneCredentialEnding.Rotated);
+
+    [Tls13PlatformFact]
+    public Task HttpLane_ExpiredBearer_HardClosesEstablishedLaneAndReleasesServerHostCounts()
+        => AssertEstablishedLaneIsHardClosedAsync(LaneCredentialEnding.Expired);
+
+    private static async Task AssertEstablishedLaneIsHardClosedAsync(LaneCredentialEnding ending)
+    {
+        var store = new InMemoryBearerTokenStore();
+        var admitted = new TaskCompletionSource<HttpLaneServerLane>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serverClosed = new TaskCompletionSource<HttpLaneClosure>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Channel<byte[]> serverReceived = Channel.CreateUnbounded<byte[]>();
+        Channel<byte[]> clientReceived = Channel.CreateUnbounded<byte[]>();
+        var clientClosed = new TaskCompletionSource<HttpLaneClosure>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int handlerCalls = 0;
+        HttpLaneSessionHandler handler = async (_, lane, cancellationToken) =>
+        {
+            Interlocked.Increment(ref handlerCalls);
+            lane.PacketReceived += (_, packet) => serverReceived.Writer.TryWrite(packet.ToArray());
+            lane.Closed += (_, closure) => serverClosed.TrySetResult(closure);
+            admitted.TrySetResult(lane);
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        };
+        var created = await ServerHost.CreateAsync(Config(), new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            HttpLane = new ServerHostHttpLaneOptions
+            {
+                Handler = handler,
+                BearerTokenStore = store,
+                LaneOptions = new HttpLaneServerOptions
+                {
+                    TokenRevalidationInterval = TimeSpan.FromMilliseconds(50),
+                },
+            },
+        });
+        Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
+        await using var host = created.Host!;
+        await host.StartAsync();
+        int port = host.BoundPort;
+        Uri endpoint = ServerLaneEndpoint(port);
+        var tokenService = new BearerTokenService(store);
+        using IssuedBearerToken issued = await tokenService.IssueAsync(
+            "server-host-credential-ending",
+            ending == LaneCredentialEnding.Expired ? TimeSpan.FromSeconds(5) : null);
+
+        using HttpClient httpClient = CreateTls13PinnedHttpClient(host);
+        await using HttpLaneClient client = await HttpLaneClient.ConnectAsync(new HttpLaneClientOptions
+        {
+            Endpoint = endpoint,
+            BearerToken = issued.RevealSecret(),
+            OnPacketReceived = (_, packet) => clientReceived.Writer.TryWrite(packet.ToArray()),
+            OnClosed = (_, closure) => clientClosed.TrySetResult(closure),
+        }, httpClient).AsTask().WaitAsync(TestTimeout);
+
+        HttpLaneServerLane lane = await admitted.Task.WaitAsync(TestTimeout);
+        Assert.Equal(1, Volatile.Read(ref handlerCalls));
+        Assert.Equal(1, host.ActiveHttpLaneSessions);
+        Assert.Equal(1, host.ActiveHttpLanes);
+        Assert.True(lane.IsOpen);
+        await client.SendPacketAsync("before credential ending"u8.ToArray()).AsTask().WaitAsync(TestTimeout);
+        Assert.Equal("before credential ending"u8.ToArray(),
+            await serverReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout));
+        await lane.SendPacketAsync("reply before credential ending"u8.ToArray()).AsTask().WaitAsync(TestTimeout);
+        Assert.Equal("reply before credential ending"u8.ToArray(),
+            await clientReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout));
+
+        IssuedBearerToken? successor = null;
+        try
+        {
+            switch (ending)
+            {
+                case LaneCredentialEnding.Revoked:
+                    Assert.True(await tokenService.RevokeAsync(issued.TokenId));
+                    break;
+                case LaneCredentialEnding.Rotated:
+                    BearerTokenRotationResult rotation = await tokenService.RotateAsync(issued.TokenId);
+                    Assert.True(rotation.Succeeded);
+                    successor = rotation.Issued ?? throw new InvalidOperationException("Successful rotation did not return a successor.");
+                    break;
+                case LaneCredentialEnding.Expired:
+                    Assert.False(serverClosed.Task.IsCompleted, "The lane closed before the credential's lifetime elapsed.");
+                    TimeSpan untilExpiry = issued.ExpiresAt - DateTimeOffset.UtcNow;
+                    if (untilExpiry > TimeSpan.Zero)
+                    {
+                        await Task.Delay(untilExpiry + TimeSpan.FromMilliseconds(25)).WaitAsync(TestTimeout);
+                    }
+                    break;
+                default:
+                    throw new InvalidOperationException("Unknown credential ending.");
+            }
+
+            HttpLaneClosure serverClosure = await serverClosed.Task.WaitAsync(TestTimeout);
+            HttpLaneClosure clientClosure = await clientClosed.Task.WaitAsync(TestTimeout);
+            Assert.Equal(HttpLaneCloseReason.TokenInvalidated, serverClosure.Reason);
+            Assert.NotEqual(HttpLaneCloseReason.Completed, clientClosure.Reason);
+            Assert.False(lane.IsOpen);
+            await WaitUntilAsync(
+                () => host.ActiveHttpLanes == 0 && host.ActiveHttpLaneSessions == 0,
+                "The invalidated lane did not release its active counts.");
+            Assert.Equal(1, Volatile.Read(ref handlerCalls));
+
+            HttpLaneClosedException serverSend = await Assert.ThrowsAsync<HttpLaneClosedException>(async () =>
+                await lane.SendPacketAsync("server send after ending"u8.ToArray()).AsTask().WaitAsync(TestTimeout));
+            Assert.Equal(HttpLaneCloseReason.TokenInvalidated, serverSend.Reason);
+            await Assert.ThrowsAsync<HttpLaneClosedException>(async () =>
+                await client.SendPacketAsync("client send after ending"u8.ToArray()).AsTask().WaitAsync(TestTimeout));
+            Assert.Equal(0, serverReceived.Reader.Count);
+            Assert.Equal(0, clientReceived.Reader.Count);
+
+            HttpLaneRejectedException rejection = await AssertLaneRejectedAsync(host, port, issued.RevealSecret());
+            Assert.Equal(401, rejection.StatusCode);
+            Assert.Equal(1, Volatile.Read(ref handlerCalls));
+            Assert.Equal(0, host.ActiveHttpLanes);
+            Assert.Equal(0, host.ActiveHttpLaneSessions);
+
+            if (successor is not null)
+            {
+                using HttpClient successorHttpClient = CreateTls13PinnedHttpClient(host);
+                await using (HttpLaneClient successorClient = await HttpLaneClient.ConnectAsync(new HttpLaneClientOptions
+                {
+                    Endpoint = endpoint,
+                    BearerToken = successor.RevealSecret(),
+                }, successorHttpClient).AsTask().WaitAsync(TestTimeout))
+                {
+                    await successorClient.SendPacketAsync("successor opens a new lane"u8.ToArray()).AsTask().WaitAsync(TestTimeout);
+                    Assert.Equal("successor opens a new lane"u8.ToArray(),
+                        await serverReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout));
+                    await WaitUntilAsync(
+                        () => Volatile.Read(ref handlerCalls) == 2 && host.ActiveHttpLanes == 1 && host.ActiveHttpLaneSessions == 1,
+                        "The rotated successor did not open exactly one replacement lane.");
+                }
+                await WaitUntilAsync(
+                    () => host.ActiveHttpLanes == 0 && host.ActiveHttpLaneSessions == 0,
+                    "The successor lane did not release its active counts.");
+                Assert.Equal(2, Volatile.Read(ref handlerCalls));
+            }
+        }
+        finally
+        {
+            successor?.Dispose();
+        }
+
+        await host.StopAsync();
+    }
+
+    private static Uri ServerLaneEndpoint(int port)
+        => new("https://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + LanePath, UriKind.Absolute);
+
+    private static async Task<HttpLaneRejectedException> AssertLaneRejectedAsync(ServerHost host, int port, string token)
+    {
+        using HttpClient httpClient = CreateTls13PinnedHttpClient(host);
+        HttpLaneClient? unexpected = null;
+        try
+        {
+            unexpected = await HttpLaneClient.ConnectAsync(new HttpLaneClientOptions
+            {
+                Endpoint = ServerLaneEndpoint(port),
+                BearerToken = token,
+            }, httpClient).AsTask().WaitAsync(TestTimeout);
+            throw new InvalidOperationException("The server admitted a lane for an ended credential.");
+        }
+        catch (HttpLaneRejectedException exception)
+        {
+            return exception;
+        }
+        finally
+        {
+            if (unexpected is not null) await unexpected.DisposeAsync();
+        }
     }
 }

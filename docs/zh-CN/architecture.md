@@ -53,7 +53,7 @@ v1 的方向是一套面向会话的传输基础，用于在本地入口与远�
 
 - **TsubasaSharp.TS1** 定义会话与流的协议核心：可靠字节流、可靠 IP 包流、不可靠消息、流的建立与接受、窗口、生命周期、ping/pong 以及可选的修复记录。拥塞控制与字节额度归载体所有。它没有套接字、TLS、拥塞控制或宿主。
 - **V1.Session** 是与载体无关的运行时，只有两种载体类型：QUIC 上的 HTTP/3，以及 TLS 1.3 上的 HTTP/2。它选择已注册且健康的工厂，先认证，并且只接受具备生产可用安全证据的载体。替换连接总是新建 TS1 会话，不转移流状态。**V1.HttpLane.Hosting** 提供 HTTP/2 通道适配器与载体工厂；没有任何 HTTP/3 适配器接线，H3Bridge 也不是 Session 载体。
-- **V1.HttpLane** 为 TS1 数据包帧提供 HTTP/2 通道，默认强制 TLS 1.3。**V1.HttpLane.Hosting** 把该通道接入 V1.Session：`HttpLaneSessionServer` 接纳服务端通道，`HttpLaneCarrierFactory` 创建 HTTP/2 客户端载体。其自有的 HTTPS 客户端要求 HTTP/2、TLS 1.3 与平台证书校验；由调用方提供的客户端或回环 h2c 不具备这些证据，会被生产闸门拒绝。回环 HTTPS/HTTP/2 适配器测试使用内部的仅测试接缝，并未完成 TLS 1.3 握手。没有自动监视令牌撤销并中止活动通道的执行器，也没有连接池、丢包、公平性或长时间运行证据。
+- **V1.HttpLane** 为 TS1 数据包帧提供 HTTP/2 通道，默认强制 TLS 1.3。**V1.HttpLane.Hosting** 把该通道接入 V1.Session：`HttpLaneSessionServer` 接纳服务端通道，`HttpLaneCarrierFactory` 创建 HTTP/2 客户端载体。其自有的 HTTPS 客户端要求 HTTP/2、TLS 1.3 与平台证书校验；由调用方提供的客户端或回环 h2c 不具备这些证据，会被生产闸门拒绝。服务端会复查每条通道绑定的 bearer 凭据：内置 Auth 存储对本地已提交的失效发出通知，每条通道还按有界间隔（默认一秒，且不晚于到期时间）轮询有效状态，失效时以 `TokenInvalidated` 强制关闭，宿主适配器将其映射为致命的 `AuthenticationFailed`。不发出通知的自定义存储和跨进程变更在轮询间隔内收敛。回环 HTTPS/HTTP/2 适配器测试使用内部的仅测试接缝，并未完成 TLS 1.3 握手。没有连接池、丢包、公平性或长时间运行证据。
 - **V1.Edge.H3** 是独立的 Go 边缘进程，在同一 UDP 套接字上结合 HTTP/3 反向代理与经认证的 TS1 数据报通道，接到回环桥 **V1.H3Bridge**。H3Bridge 只是回环传输接缝，不做 TS1 握手，Session 运行时也没有对应它的载体类型。因此经 QUIC 的 HTTP/3 不是已接线的载体。
 - 加密传输应当证明 TLS 1.3、已完成认证且未使用 0-RTT。已记录的 HTTP 通道、HTTP/2 宿主与 Cover 测试使用回环明文或 TLS 1.2，并未完成 TLS 1.3 握手；参见[安全模型](security.md)。
 

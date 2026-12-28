@@ -17,6 +17,7 @@ public sealed class HttpLaneServerLane
     private CancellationTokenSource? _lifetimeCts;
     private Action? _abortHttp;
     private int _closed;
+    private int _tokenInvalidated;
     private HttpLaneClosure? _closure;
     private int _requestedAbortReason = -1;
     private Exception? _requestedAbortError;
@@ -78,12 +79,16 @@ public sealed class HttpLaneServerLane
     /// </summary>
     public async ValueTask SendPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
     {
-        ThrowIfClosed();
+        ThrowIfUnavailable();
         byte[] frame = _codec.EncodePacket(packet.Span);
-        ThrowIfClosed();
+        ThrowIfUnavailable();
         try
         {
             await _outbound.Writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException exception) when (IsTokenInvalidated)
+        {
+            throw new HttpLaneClosedException(HttpLaneCloseReason.TokenInvalidated, "The lane's bearer credential is no longer active.", exception);
         }
         catch (ChannelClosedException exception)
         {
@@ -92,7 +97,7 @@ public sealed class HttpLaneServerLane
     }
 
     /// <summary>
-    /// Requests prompt closure of this lane from the host application (for example after token revocation). The lane
+    /// Requests prompt closure of this lane from the host application (for example host shutdown or policy eviction). The lane
     /// resets the HTTP stream if still active and its Closed event fires with LocalAbort after cleanup.
     /// </summary>
     public void Abort()
@@ -108,8 +113,10 @@ public sealed class HttpLaneServerLane
             throw new InvalidOperationException("The lane runtime has not been attached yet.");
         }
 
-        Interlocked.CompareExchange(ref _requestedAbortReason, (int)HttpLaneCloseReason.LocalAbort, -1);
-        Volatile.Write(ref _requestedAbortError, new OperationCanceledException("The HTTP lane was aborted by the host application."));
+        if (Interlocked.CompareExchange(ref _requestedAbortReason, (int)HttpLaneCloseReason.LocalAbort, -1) == -1)
+        {
+            Volatile.Write(ref _requestedAbortError, new OperationCanceledException("The HTTP lane was aborted by the host application."));
+        }
         try
         {
             lifetime.Cancel();
@@ -140,15 +147,68 @@ public sealed class HttpLaneServerLane
 
     internal Exception? RequestedAbortError => Volatile.Read(ref _requestedAbortError);
 
+    internal bool IsTokenInvalidated => Volatile.Read(ref _tokenInvalidated) != 0;
+
     internal void AttachRuntime(CancellationTokenSource lifetimeCts, Action abortHttp)
     {
         Volatile.Write(ref _abortHttp, abortHttp);
         Volatile.Write(ref _lifetimeCts, lifetimeCts);
+        if (IsTokenInvalidated)
+        {
+            CancelAndAbort(lifetimeCts, abortHttp);
+        }
     }
 
     internal void PublishPacket(ReadOnlyMemory<byte> packet)
     {
+        if (IsTokenInvalidated || Volatile.Read(ref _closed) != 0)
+        {
+            return;
+        }
+
         PacketReceived?.Invoke(this, packet);
+    }
+
+    /// <summary>
+    /// Hard-invalidates the lane after a committed credential revocation, rotation, device revocation or expiry.
+    /// This is non-throwing before runtime attachment (the attached runtime observes the recorded reason), stops
+    /// further sends/queued frame delivery, cancels the lane loops and resets the carrier stream. The final Closed
+    /// notification uses <see cref="HttpLaneCloseReason.TokenInvalidated"/>.
+    /// </summary>
+    internal void InvalidateToken()
+    {
+        if (Volatile.Read(ref _closed) != 0)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _tokenInvalidated, 1);
+        var error = new OperationCanceledException("The lane's bearer credential is no longer active.");
+        if (Interlocked.CompareExchange(ref _requestedAbortReason, (int)HttpLaneCloseReason.TokenInvalidated, -1) == -1)
+        {
+            Volatile.Write(ref _requestedAbortError, error);
+        }
+
+        _outbound.Writer.TryComplete(error);
+        CancellationTokenSource? lifetime = Volatile.Read(ref _lifetimeCts);
+        if (lifetime is not null)
+        {
+            try
+            {
+                lifetime.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        try
+        {
+            Volatile.Read(ref _abortHttp)?.Invoke();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     internal void CompleteOutbound()
@@ -189,8 +249,32 @@ public sealed class HttpLaneServerLane
         }
     }
 
-    private void ThrowIfClosed()
+    private static void CancelAndAbort(CancellationTokenSource lifetime, Action abortHttp)
     {
+        try
+        {
+            lifetime.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        try
+        {
+            abortHttp();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void ThrowIfUnavailable()
+    {
+        if (IsTokenInvalidated)
+        {
+            throw new HttpLaneClosedException(HttpLaneCloseReason.TokenInvalidated, "The lane's bearer credential is no longer active.");
+        }
+
         if (Volatile.Read(ref _closed) != 0)
         {
             throw new HttpLaneClosedException(Closure?.Reason, "The HTTP lane is closed.");

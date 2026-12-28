@@ -26,6 +26,8 @@ internal sealed class HostingTestHost : IAsyncDisposable
     private int _disposed;
 
     public HttpLaneSessionServer Sessions { get; }
+    public InMemoryBearerTokenStore Store { get; }
+    public BearerTokenService Tokens { get; }
     public Uri Endpoint { get; }
     public string Token { get; }
     public Guid TokenId { get; }
@@ -36,11 +38,15 @@ internal sealed class HostingTestHost : IAsyncDisposable
         WebApplication application,
         IssuedBearerToken issued,
         HttpLaneSessionServer sessions,
-        Uri endpoint)
+        Uri endpoint,
+        InMemoryBearerTokenStore store,
+        BearerTokenService tokens)
     {
         _application = application;
         _issued = issued;
         Sessions = sessions;
+        Store = store;
+        Tokens = tokens;
         Endpoint = endpoint;
         Token = issued.RevealSecret();
         TokenId = issued.TokenId;
@@ -56,7 +62,10 @@ internal sealed class HostingTestHost : IAsyncDisposable
         int outboundQueueCapacity = 32,
         int maxConcurrentLanes = 4,
         bool requireHttps = false,
-        Action<KestrelServerOptions>? configureKestrel = null)
+        Action<KestrelServerOptions>? configureKestrel = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? tokenRevalidationInterval = null,
+        BearerTokenServiceOptions? tokenServiceOptions = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         var builder = WebApplication.CreateSlimBuilder();
@@ -69,8 +78,9 @@ internal sealed class HostingTestHost : IAsyncDisposable
         });
 
         var store = new InMemoryBearerTokenStore();
-        var tokens = new BearerTokenService(store);
+        var tokens = new BearerTokenService(store, timeProvider, tokenServiceOptions);
         builder.Services.AddSingleton<IBearerTokenStore>(store);
+        if (timeProvider is not null) builder.Services.AddSingleton<TimeProvider>(timeProvider);
         builder.Services.AddOpaqueBearerToken();
 
         var options = new HttpLaneServerOptions
@@ -80,6 +90,7 @@ internal sealed class HostingTestHost : IAsyncDisposable
             OutboundQueueCapacity = outboundQueueCapacity,
             MaxConcurrentLanes = maxConcurrentLanes,
             RequireHttps = requireHttps,
+            TokenRevalidationInterval = tokenRevalidationInterval ?? TimeSpan.FromSeconds(1),
         };
         HttpLaneSessionServer sessions = productionSessionFactory
             ? new HttpLaneSessionServer(options, handler)
@@ -102,7 +113,7 @@ internal sealed class HostingTestHost : IAsyncDisposable
                 .Get<IServerAddressesFeature>()!.Addresses.Single();
             var baseUri = new Uri(address, UriKind.Absolute);
             var endpoint = new UriBuilder(baseUri.Scheme, baseUri.Host, baseUri.Port, "/api/stream").Uri;
-            return new HostingTestHost(application, issued, sessions, endpoint);
+            return new HostingTestHost(application, issued, sessions, endpoint, store, tokens);
         }
         catch
         {

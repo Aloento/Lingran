@@ -139,7 +139,15 @@ Lane closure reasons map as follows:
 | `LocalAbort`, `Disposed` | `LocalClose` |
 | `ProtocolError`, `CallbackError` | `ProtocolError` |
 | `Canceled`, `TransportError` | `TransportFailure` |
+| `TokenInvalidated` | `AuthenticationFailed` |
 | unknown | `Unknown` |
+
+On `TokenInvalidated`, queued inbound packets are dropped and the adapter reports `AuthenticationFailed` with a
+fixed detail (never the token). The runtime treats that carrier failure as fatal and does not switch to another
+carrier. The raw client sees the server reset its HTTP/2 stream, which can look like a transport loss and cause
+one reconnect attempt with the same token. The server refuses that token with 401; the factory maps it to a fatal
+`AuthenticationFailed` result, no second lane or handler is created, and the runtime becomes `Faulted`. This is
+the observed bounded h2c behavior, not an automatic retry loop.
 
 Only the envelope's `TS1_PACKET` kind is carried. A malformed envelope closes with `ProtocolError` before the
 adapter receives a payload, so it cannot become an observer packet. `CODED_BLOCK` remains unsupported. Transport
@@ -178,7 +186,7 @@ dotnet test tests/TsubasaSharp.V1.HttpLane.Hosting.Tests/TsubasaSharp.V1.HttpLan
   --blame-hang-timeout 60s --nologo -v:minimal
 ```
 
-The nine tests use a real loopback Kestrel HTTP/2 host with opaque bearer issuance/verification, the real
+The ten tests use a real loopback Kestrel HTTP/2 host with opaque bearer issuance/verification, the real
 `HttpLaneClient`/`HttpLaneServer`, the public adapter classes, and `Ts1SessionRuntime` (the h2c sessions only through
 the internal functional seam):
 
@@ -188,6 +196,11 @@ the internal functional seam):
 - `Runtime_ReconnectsThroughANewRealLaneAfterCarrierLoss_AndOpensUsableFlowsAgain`: after the first real server lane
   is aborted, runtime generation 2 connects through a new lane/session/connection with the same token identity and
   exchanges a usable flow. This is a new-lane reconnect path, not a test of packet-loss expansion or pooling.
+- `Runtime_RevokedBearer_HardClosesEstablishedLaneAndFlows_FaultsSession_AndRejectsOldToken`: after an established
+  flow exchanges data both ways, a local token revoke hard-closes the real lane and flow (not a normal half-close),
+  the runtime becomes `Faulted` with no current session/carrier, server active lane/session counts return to zero,
+  and the single transport-triggered reconnect attempt with the revoked token is refused fatally without invoking
+  the handler a second time.
 - `FactoryOverRealH2c...`: with Kestrel's HTTP/2 stream/connection windows reduced to 64 KiB and server reads
   gated, `GetTxAllowanceBytes` reaches zero and sends wait until the peer drains; accepted data arrives in order,
   allowance returns, a canceled wait leaves the lane healthy, and abort/dispose releases the real lane and
@@ -214,9 +227,13 @@ the internal functional seam):
   1.3, authentication-product, performance, or anti-detection evidence. Real TLS 1.3 with a trusted controlled CA,
   hostname and expiry validation, the server handshake guard, and no-0-RTT must run on a capable Linux/Windows 11
   runner. The existing Cover public-port TLS 1.2 tests are not a substitute for that validation.
-- **Active-lane token revocation is still not automatic.** Auth checks the token only at admission. The Auth store
-  has no subscription exposed here; the host can retain each server lane from the handler (with its `TokenId` and
-  `Closed` event) and call `Abort()` on revocation. That watcher is a host responsibility.
+- **Active-lane credential invalidation is bounded by revalidation.** Built-in Auth stores publish a post-commit
+  notification for local revoke, device revoke and rotation, and `HttpLaneServer` subscribes for the bound token.
+  Every lane also polls `BearerTokenService.GetActiveAsync` at `TokenRevalidationInterval` (default one second) and
+  no later than the token's expiry. Custom stores without `IBearerTokenInvalidationSource` and changes committed
+  in other processes are detected by polling, not instantly. Store failures and missing records fail closed.
+  The lane resets its HTTP/2 stream; a handler or callback that ignores cancellation can delay session cleanup.
+  The Go HTTP/3 edge remains outside this guarantee.
 - **Pool policy is outside this project.** The runtime owns carrier selection, backoff, stable-connection and
   switch policy and the no-single-loss-expansion requirement. This adapter only reports slot/queue/closure facts.
   There is no independent cwnd, retransmission, fairness, loss-shaping, or connection-count-under-loss proof here.

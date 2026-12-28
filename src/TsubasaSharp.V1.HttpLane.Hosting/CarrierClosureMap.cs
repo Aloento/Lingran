@@ -13,6 +13,7 @@ internal static class CarrierClosureMap
         HttpLaneCloseReason.Disposed => new(Ts1CarrierCloseReason.LocalClose, "The local owner disposed the HTTP lane."),
         HttpLaneCloseReason.Canceled => new(Ts1CarrierCloseReason.TransportFailure, "The HTTP lane transport was canceled."),
         HttpLaneCloseReason.TransportError => new(Ts1CarrierCloseReason.TransportFailure, "The HTTP lane transport failed."),
+        HttpLaneCloseReason.TokenInvalidated => new(Ts1CarrierCloseReason.AuthenticationFailed, "The HTTP lane credential was revoked, rotated, device-revoked or expired."),
         _ => new(Ts1CarrierCloseReason.Unknown, "The HTTP lane closed with an unknown reason."),
     };
 }

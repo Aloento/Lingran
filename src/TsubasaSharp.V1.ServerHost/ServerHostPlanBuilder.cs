@@ -277,6 +277,7 @@ internal static class ServerHostPlanBuilder
             MaxPacketSize = configured.MaxPacketSize,
             MaxConcurrentLanes = configured.MaxConcurrentLanes,
             OutboundQueueCapacity = configured.OutboundQueueCapacity,
+            TokenRevalidationInterval = configured.TokenRevalidationInterval,
             RequireHttps = true,
             OnLaneStartedAsync = null,
         };
@@ -322,6 +323,12 @@ internal static class ServerHostPlanBuilder
             return InvalidHttpLaneOption("$.httpLane.laneOptions.maxConcurrentLanes", "MaxConcurrentLanes must be between 1 and 1024.");
         if (laneOptions.OutboundQueueCapacity is < 1 or > 1024)
             return InvalidHttpLaneOption("$.httpLane.laneOptions.outboundQueueCapacity", "OutboundQueueCapacity must be between 1 and 1024.");
+        if (laneOptions.TokenRevalidationInterval < TimeSpan.FromMilliseconds(50)
+            || laneOptions.TokenRevalidationInterval > TimeSpan.FromMinutes(5))
+        {
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.tokenRevalidationInterval",
+                "TokenRevalidationInterval must be between 50 milliseconds and five minutes.");
+        }
         return null;
     }
 

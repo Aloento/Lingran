@@ -139,6 +139,44 @@ public sealed class BearerTokenService
     }
 
     /// <summary>
+    /// Looks up the current validity of an already-authenticated token identifier without presenting its secret.
+    /// Returns a metadata snapshot only while the record exists, is structurally valid, is not revoked or rotated, and
+    /// the configured clock is within its inclusive issue/exclusive expiry window. Missing, revoked, expired and
+    /// future-issued records all return null. Throws if the store fails; callers enforcing a lease must fail closed.
+    /// </summary>
+    /// <param name="tokenId">The non-secret token identifier from the authenticated principal.</param>
+    /// <param name="cancellationToken">Cancels store access.</param>
+    public async ValueTask<BearerTokenDescriptor?> GetActiveAsync(Guid tokenId, CancellationToken cancellationToken = default)
+    {
+        if (tokenId == Guid.Empty)
+        {
+            return null;
+        }
+
+        IReadOnlyList<BearerTokenRecord> records = await LoadRecordsAsync(cancellationToken).ConfigureAwait(false);
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        foreach (BearerTokenRecord? record in records)
+        {
+            if (record is null || record.TokenId != tokenId)
+            {
+                continue;
+            }
+
+            if (!BearerTokenStoreRules.IsValidRecord(record)
+                || record.RevokedAt is not null
+                || now >= record.ExpiresAt
+                || now < record.IssuedAt)
+            {
+                return null;
+            }
+
+            return new BearerTokenDescriptor(record.TokenId, record.DeviceId, record.Label, record.IssuedAt, record.ExpiresAt, null, null);
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Atomically revokes an active token and issues its successor for the same device. The previous token is
     /// rejected immediately and cannot be rotated twice; a rotation that loses a concurrent race returns
     /// <see cref="BearerTokenFailureReason.Conflict"/>. Expired, revoked and rotated tokens cannot be rotated;

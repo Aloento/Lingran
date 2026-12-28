@@ -41,6 +41,25 @@ Request and response body loops run independently. A clean half-close lets the o
 protocol error, callback failure, abort, or transport cancellation closes both directions and reports the
 classified `HttpLaneClosure` exactly once.
 
+### Active bearer revalidation
+
+Each lane holds a credential lease for the `TokenId` authenticated at admission. The bundled
+`InMemoryBearerTokenStore` and `JsonFileBearerTokenStore` implement `IBearerTokenInvalidationSource`: after a
+local revoke, device revoke or rotation commits, they publish a notification outside the store lock or file lease.
+`HttpLaneServer` watches only its lease's token and invalidates the lane when a matching notification arrives.
+Independently, every admitted lane calls `BearerTokenService.GetActiveAsync(tokenId)` immediately, then rechecks
+at `TokenRevalidationInterval` (default one second; allowed 50 milliseconds through five minutes). A check is
+shortened to run no later than the token's expiry. Polling covers custom stores without notifications, record
+deletion and changes committed by another process; detection of those changes is bounded by the interval.
+Duplicate notifications and checks are idempotent. A missing record or a store read failure fails closed.
+
+Invalidation is a hard close, not a half-close or drain: the lane stops accepting outbound work and publishing
+inbound packets, cancels request processing, and resets the HTTP/2 stream. The server's `Closed` callback observes
+`TokenInvalidated`; subsequent sends throw `HttpLaneClosedException` with that reason. Cover and other connections
+on the same listener remain available, and the invalid token is refused on new connections. No host lane registry
+or manual `Abort()` is required for revocation, rotation, device revocation or expiry. A handler that ignores
+cancellation can delay its session's cleanup after the lane closes, so handlers must return promptly.
+
 `HttpLaneServerOptions.RequireHttps` defaults to `true` and requires both an HTTPS request and a negotiated
 TLS 1.3 handshake (`ITlsHandshakeFeature.Protocol == SslProtocols.Tls13`). The test hosts set it to `false`
 only for synthetic loopback h2c and the Windows 10 TLS 1.2 composition case. The library cannot detect
@@ -68,7 +87,7 @@ var lane = new HttpLaneServer(new HttpLaneServerOptions
     OnLaneStartedAsync = async (connection, cancellationToken) =>
     {
         // Register handlers before returning, then hand `connection` to the session runtime.
-        // Retaining the lane also lets the host call connection.Abort() after token revocation.
+        // The server hard-closes this lane automatically when its bearer credential becomes invalid.
     },
 });
 var store = new InMemoryBearerTokenStore(); // replace with a durable IBearerTokenStore in production
@@ -163,10 +182,10 @@ a real asynchronous wait, buffers bounded inbound packets until the single obser
 outcomes. The lane never reconnects on its own. `CloseAsync` remains a graceful half-close; the adapter's hard
 teardown uses `Abort()`/`DisposeAsync()` and observes `Closed`.
 
-Server-side active-lane token revocation is **not automatic**. The Auth store has no change subscription.
-`HttpLaneServerLane` exposes `TokenId`, `DeviceId`, `DeviceLabel`, `User`, and `Abort()`. The host must retain
-live server lane handles (with `OnLaneStartedAsync` and detach on `Closed`) and call `Abort()` when the bound
-token is revoked or rotated. New connections with revoked tokens already receive 401.
+Server-side bearer revalidation is automatic in `HttpLaneServer`, as described above. The built-in stores publish
+post-commit invalidation notifications and every lane also polls `GetActiveAsync` on a bounded interval. Hosts
+do not need a lane registry or a manual `Abort()` for revocation, rotation, device revocation or expiry.
+`HttpLaneServerLane.Abort()` remains available for host-owned authorization or shutdown decisions.
 
 ## Verification status and limits
 
@@ -181,6 +200,12 @@ Implemented and locally executed on Windows 10 with .NET SDK 11.0.101 (net11.0, 
   bearer success and rejection (missing, invalid, wrong scheme, revoked), five maximum-size frames beyond
   Cover's ordinary 64 KiB request cap, duplex echo, Cover site fallback, and standard platform certificate
   validation rejecting Cover's untrusted self-signed leaf without lane state.
+- Active credential ending on a real lane: immediate post-commit revocation and rotation hard-close an established
+  lane (with revalidation polling set to one minute to isolate the notification path); expiry is detected after
+  the injected clock crosses the boundary; a store without invalidation events is closed by 50 ms polling.
+  Revocation on the real Cover HTTPS port leaves the Cover site serving and refuses the old token on a fresh
+  connection. A real Kestrel + HttpClient + Session runtime h2c test confirms that revocation faults the
+  established session and its flows without creating a second server lane.
 
 **A successful TLS 1.3 handshake was not executed here.** Windows 10 Schannel lacks TLS 1.3. The HTTPS Cover
 composition tests explicitly negotiate TLS 1.2 and disable only the test-only guard; they are functional
