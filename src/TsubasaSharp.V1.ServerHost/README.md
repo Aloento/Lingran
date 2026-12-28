@@ -5,8 +5,9 @@ Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material
 resolver seams and a `serve` / `check-config` executable; it is not a complete product host. It can
 also compose one explicit, authenticated HTTP lane on the same public HTTPS listener. A strict optional
 `httpLane` section wires that lane to a bounded authenticated TCP exit and an operator-managed token
-file; the default remains cover-only. A separate opt-in library setting can compose a Go quic-go HTTP/3
-sidecar and its authenticated TS1 runtime seam; it is never enabled by the CLI or configuration file.
+file; the default remains cover-only. An optional `h3` section, or the library-only `ServerHostOptions.H3`
+setting, can compose a Go quic-go HTTP/3 sidecar with its own token store and bounded TCP exit policy.
+The CLI has no H3 switch, but `serve` and `check-config` honor an explicit `h3` section in the file.
 
 ## Commands
 
@@ -207,7 +208,8 @@ upstream connection. It uses the service defaults: at most 64 concurrent exit fl
 lane, 5 seconds to read a request header, 10 seconds for the upstream connect, 5 seconds for cleanup and
 16 KiB relay buffers. Existing cancellation and bounded-teardown behavior applies. `httpLane` wires
 TCP exit only. It does not configure UDP exit or HTTP/3, and it does not put H3 lanes behind this
-allowlist; `ServerHostOptions.H3` remains the separate library-only contract described below.
+allowlist or path. H3 is independently selected by its own `h3` section or `ServerHostOptions.H3`;
+its bearer store and TCP exit allowlist are separate and are never inherited from `httpLane`.
 
 Startup validation is fail-closed, with no handler, store or permission fallback. In addition to the
 ordinary config diagnostics, a rejected configured lane reports `host.http_lane_credential_store_unavailable`
@@ -284,11 +286,51 @@ lane's unusable store. `ServerHostCheck.CheckAsync` applies the same validation.
 
 ## HTTP/3 sidecar hosting
 
-`ServerHostOptions.H3` (default `null`) is an explicit library-only opt-in. There is no config-file
-or command-line switch for it. It starts the externally built `TsubasaSharp.V1.Edge.H3` executable as
-a child and exposes a second public transport for the same cover content plus the authenticated TS1
+HTTP/3 is off by default. An optional `h3` section in `ServerConfig`, or the library
+`ServerHostOptions.H3` setting, starts the externally built `TsubasaSharp.V1.Edge.H3` executable as a
+child and exposes a second public transport for the same cover content plus the authenticated TS1
 endpoint. The child owns the only HTTP/3 UDP socket. Kestrel's experimental HTTP/3 Datagram API is
-not used. This is integration evidence, not a production or security qualification.
+not used. The CLI has no separate H3 flag: `serve` and `check-config` honor an explicit `h3` section in
+the supplied file. This is integration evidence, not a production or security qualification.
+
+### Configured HTTP/3 TS1/TCP exit
+
+Add an optional `h3` member with an operator-built executable and an explicit TCP exit allowlist:
+
+```json
+"h3": {
+  "edgeExecutablePath": "/absolute/path/to/h3-edge",
+  "listenerId": "primary",
+  "port": 0,
+  "tokenStoreDirectory": "/srv/tsubasa/example-h3-tokens",
+  "allow": [
+    { "cidr": "127.0.0.1/32", "ports": [8443] }
+  ]
+}
+```
+
+`edgeExecutablePath`, `listenerId`, `tokenStoreDirectory` and `allow` are required; `port` is optional
+and defaults to `0`. Zero reuses the selected listener's numeric TCP port on UDP; `1..65535` selects
+that fixed UDP port. `listenerId` must name a configured listener whose bind is a literal IP address.
+`edgeExecutablePath` must be an existing fully qualified file path; the host never searches `PATH`,
+downloads or bundles the helper. `tokenStoreDirectory` must already exist and contain a readable
+`JsonFileBearerTokenStore` snapshot; a missing, unreadable or corrupt store fails before certificate
+material is requested or a socket is bound. `check-config` runs the same plan and store read without
+binding.
+
+The `allow` member uses the same strict rules as `httpLane.allow`: 1–32 numeric canonical CIDRs,
+each with 1–64 distinct destination TCP ports in 1..65535, default-deny, no wildcard or domain name.
+The configured `h3` path runs the existing `TcpExitHttpLaneSessionHandler` with
+`HttpLaneTcpExitAllowlistAuthorizer` and `SocketTcpExitConnector`; only after the H3 signed local
+authentication and TS1 session admission can a numeric TCP flow reach that handler. It has no UDP
+exit adapter, no application echo and no built-in VPN policy. `httpLane` and `h3` may both appear,
+but each has its own token store object, allowlist, transport and credential instance. Selecting the
+same existing `tokenStoreDirectory` is the explicit way to use the same persisted token records on
+both paths; each path applies its own allowlist, and neither allowlist is shared or inherited. Omit
+`h3` for the previous cover-only default. Supplying both `h3` in the file and `ServerHostOptions.H3`
+is rejected with `host.h3_options_invalid`.
+
+### Library-composed HTTP/3
 
 ```csharp
 var created = await ServerHost.CreateAsync(config, new ServerHostOptions
@@ -358,6 +400,28 @@ are written with best-effort restricted permissions on Unix; on Windows they inh
 user's temporary-directory ACL. Teardown tries to delete them, but a crash or deletion failure can
 leave the private-key file in the operating-system temporary directory. Do not place the temp path
 on a shared or untrusted volume.
+
+The config-driven path additionally reports `host.h3_credential_store_unavailable` for an unusable
+store directory. Its settings are strict: unknown or duplicate members and wrong types fail config
+parsing. The config schema does not expose connection/lane/datagram/revalidation tuning; it uses the
+documented defaults, and `port` is the only optional tuning field. This slice does not validate a
+helper executable by running it before startup; a missing executable, early child exit or listener
+collision is reported as `host.h3_startup_failed` with best-effort rollback of the started host; a
+missing or non-file helper path instead fails planning with `host.h3_options_invalid`.
+Configuration is loaded once per process; use a new host to pick up changed H3 settings. The same
+TLS 1.3 snapshot, no-0-RTT, ACME exclusion and private-key temporary-file residuals described here
+apply to configured H3.
+
+Config-driven tests are `ServerH3ConfigTests` (strict model, round-trip and validation),
+`ServerHostH3ConfigurationTests` (real handler/store mapping, plan propagation and conflicts) and
+`TestServerHostH3ConfigRealProcessIntegration` via `./integration-config.sh` from the Edge.H3
+directory. The tagged test drives `ServerHost.H3Probe config <file>` and the real CLI `check-config`
+with an actual `ServerConfig` file, the real Go `h3-edge` child, real bearer-token store/service,
+real TCP exit allowlist and connector, and a real quic-go client. It covers configured cover GET,
+unknown-token 401, valid bearer TS1 flows echoing over real loopback TCP exit connections, real
+revocation closing lanes and sockets and denying re-admission, stop cleanup and TCP/UDP port release,
+and CLI acceptance plus TLS-1.2 conflict rejection. These are bounded local checks, not UDP exit,
+throughput, public-network, ACME or production qualification.
 
 On a sidecar startup/listener collision failure, the host disposes the H3 services and origin,
 stops any ACME/HTTP-lane work started by this attempt, and stops the Cover listener, then throws a

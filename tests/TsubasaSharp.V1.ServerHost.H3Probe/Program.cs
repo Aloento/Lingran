@@ -24,6 +24,11 @@ internal static class Program
                 int udpPort = ParsePort("H3_PROBE_UDP_PORT");
                 return await RunCollisionAsync(tcpPort, udpPort, edge).ConfigureAwait(false);
             }
+            if (mode == "config")
+            {
+                if (args.Length != 2) throw new ArgumentException("config probe requires one file path");
+                return await RunConfigAsync(args[1]).ConfigureAwait(false);
+            }
             if (mode != "normal") throw new ArgumentException("unknown probe mode");
             return await RunNormalAsync(edge).ConfigureAwait(false);
         }
@@ -151,6 +156,68 @@ internal static class Program
                     {
                         ["command"] = "stats", ["ok"] = true,
                         ["started"] = handler.Started, ["active"] = handler.Active, ["closed"] = handler.Closed,
+                        ["port"] = host.BoundPort, ["h3Port"] = host.BoundH3Port,
+                    });
+                }
+                else WriteLine(new Dictionary<string, object?> { ["command"] = "unknown", ["ok"] = false });
+            }
+            return 0;
+        }
+        finally
+        {
+            if (host is not null) await host.DisposeAsync().ConfigureAwait(false);
+            issued?.Dispose();
+        }
+    }
+
+    private static async Task<int> RunConfigAsync(string configPath)
+    {
+        string json = await File.ReadAllTextAsync(configPath).ConfigureAwait(false);
+        ServerConfig config = ConfigCodec.ParseServer(json).GetDocumentOrThrow();
+        if (config.H3 is null) throw new InvalidOperationException("probe configuration has no h3 section");
+        var store = new JsonFileBearerTokenStore(config.H3.TokenStoreDirectory);
+        var tokens = new BearerTokenService(store);
+        IssuedBearerToken? issued = null;
+        ServerHost? host = null;
+        try
+        {
+            issued = await tokens.IssueAsync("synthetic-h3-config-probe").ConfigureAwait(false);
+            ServerHostCreateResult created = await ServerHost.CreateAsync(config, new ServerHostOptions
+            {
+                UseEphemeralPortsForTesting = true,
+            }).ConfigureAwait(false);
+            if (!created.Succeeded || created.Host is null)
+            {
+                throw new InvalidOperationException("probe config host planning failed: " + string.Join(";", created.Diagnostics.Select(d => d.ToString())));
+            }
+            host = created.Host;
+            await host.StartAsync().ConfigureAwait(false);
+            if (!host.H3Enabled || host.BoundPort is <= 0 || host.BoundH3Port is not > 0)
+                throw new InvalidOperationException("probe config host did not report its listeners");
+            // Private pipe only: all values are ephemeral loopback synthetic fixtures.
+            WriteLine(new Dictionary<string, object?>
+            {
+                ["port"] = host.BoundPort,
+                ["h3Port"] = host.BoundH3Port,
+                ["sha256"] = host.CertificateStatus.Sha256Fingerprint ?? throw new InvalidOperationException("probe certificate fingerprint is unavailable"),
+                ["bearer"] = issued.RevealSecret(),
+                ["subject"] = issued.DeviceId.ToString("D"),
+                ["tokenId"] = issued.TokenId.ToString("D"),
+            });
+            while (true)
+            {
+                string? line = await Console.In.ReadLineAsync().ConfigureAwait(false);
+                if (line is null || string.Equals(line, "stop", StringComparison.Ordinal)) break;
+                if (string.Equals(line, "revoke", StringComparison.Ordinal))
+                {
+                    bool revoked = await tokens.RevokeAsync(issued.TokenId).ConfigureAwait(false);
+                    WriteLine(new Dictionary<string, object?> { ["command"] = "revoke", ["ok"] = revoked });
+                }
+                else if (string.Equals(line, "stats", StringComparison.Ordinal))
+                {
+                    WriteLine(new Dictionary<string, object?>
+                    {
+                        ["command"] = "stats", ["ok"] = true, ["started"] = 0, ["active"] = 0, ["closed"] = 0,
                         ["port"] = host.BoundPort, ["h3Port"] = host.BoundH3Port,
                     });
                 }

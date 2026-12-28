@@ -45,6 +45,19 @@ internal static class ConfigJsonWriter
                 WriteHttpLane(writer, config.HttpLane);
             }
 
+            if (config.H3 is not null)
+            {
+                writer.WritePropertyName("h3");
+                writer.WriteStartObject();
+                writer.WriteString("edgeExecutablePath", config.H3.EdgeExecutablePath);
+                writer.WriteString("listenerId", config.H3.ListenerId);
+                writer.WriteNumber("port", config.H3.Port);
+                writer.WriteString("tokenStoreDirectory", config.H3.TokenStoreDirectory);
+                writer.WritePropertyName("allow");
+                WriteAllowRules(writer, config.H3.Allow);
+                writer.WriteEndObject();
+            }
+
             writer.WriteEndObject();
         }
 
@@ -137,8 +150,14 @@ internal static class ConfigJsonWriter
 
         writer.WriteString("tokenStoreDirectory", httpLane.TokenStoreDirectory);
         writer.WritePropertyName("allow");
+        WriteAllowRules(writer, httpLane.Allow);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<HttpLaneAllowRuleConfig> allow)
+    {
         writer.WriteStartArray();
-        foreach (var rule in Enumerate(httpLane.Allow))
+        foreach (var rule in Enumerate(allow))
         {
             writer.WriteStartObject();
             writer.WriteString("cidr", rule.Cidr);
@@ -154,7 +173,6 @@ internal static class ConfigJsonWriter
         }
 
         writer.WriteEndArray();
-        writer.WriteEndObject();
     }
 
     private static void WriteCertificate(Utf8JsonWriter writer, CertificateConfig? certificate, bool redacted)
