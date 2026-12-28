@@ -187,17 +187,20 @@ public sealed class AcmeTlsAlpn01HardeningTests
     public async Task TlsAlpn01Server_HandshakeTimeout_ReleasesStalledConnectionSlot()
     {
         using AcmeChallengeRegistry registry = CreateRegistry();
-        AcmeTlsAlpn01ServerOptions options = CreateOptions(maxConcurrent: 1, maxPerSource: 1, handshakeTimeout: TimeSpan.FromMilliseconds(200));
+        // The active slot is a short-lived observation. Keep the handshake lease long enough
+        // that a loaded runner can observe it before the timeout releases the slot, while still
+        // waiting on the real server timeout rather than a test-controlled cancellation.
+        AcmeTlsAlpn01ServerOptions options = CreateOptions(maxConcurrent: 1, maxPerSource: 1, handshakeTimeout: TimeSpan.FromSeconds(2));
         await using AcmeTlsAlpn01Server server = new(registry, IPAddress.Loopback, options);
         await server.StartAsync();
         IPEndPoint endpoint = server.Endpoint!;
 
         using TcpClient stalled = await ConnectRawAsync(endpoint);
-        await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 1, "stalled handshake to occupy the slot");
+        await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 1, "stalled handshake to occupy the slot", timeoutMilliseconds: 10000);
         await WaitUntilAsync(
             () => server.Metrics.ActiveHandshakes == 0 && server.Metrics.FailedHandshakes >= 1,
             "handshake timeout to cancel the stalled connection and release the slot",
-            timeoutMilliseconds: 5000);
+            timeoutMilliseconds: 10000);
         Assert.True(server.IsRunning);
         await AssertHandshakeSucceedsAsync(server, registry, endpoint);
         Assert.Equal(1, server.Metrics.CompletedHandshakes);
