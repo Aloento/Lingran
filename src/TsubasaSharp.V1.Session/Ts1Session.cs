@@ -47,6 +47,17 @@ public sealed class Ts1Session : IAsyncDisposable
         Ts1SessionOptions? options = null,
         ITs1Clock? clock = null,
         int tickIntervalMs = 25)
+        : this(connection, options, clock, tickIntervalMs, allowUnverifiedCarrierTest: false)
+    {
+    }
+
+    /// <summary>Test-only overload. The flag is internal and never part of configuration or production entry points.</summary>
+    internal Ts1Session(
+        ITs1CarrierConnection connection,
+        Ts1SessionOptions? options,
+        ITs1Clock? clock,
+        int tickIntervalMs,
+        bool allowUnverifiedCarrierTest)
     {
         ArgumentNullException.ThrowIfNull(connection);
         if (tickIntervalMs < 0)
@@ -54,7 +65,7 @@ public sealed class Ts1Session : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(tickIntervalMs));
         }
 
-        if (!connection.Security.IsProductionReady)
+        if (!Ts1CarrierSecurityPolicy.IsAllowed(connection.Security, allowUnverifiedCarrierTest))
         {
             throw new Ts1SessionException(
                 Ts1SessionErrorKind.SecurityPolicy,

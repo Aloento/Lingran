@@ -18,6 +18,15 @@ public enum Ts1TransportSecurity
     VerifiedTls13 = 1,
 }
 
+/// <summary>Internal evidence gate; the functional-test overload is reachable only by the named test assembly.</summary>
+internal static class Ts1CarrierSecurityPolicy
+{
+    public static bool IsAllowed(Ts1CarrierSecurityEvidence evidence, bool allowUnverifiedFunctionalTest) =>
+        evidence.IsProductionReady ||
+        (allowUnverifiedFunctionalTest &&
+         evidence is { Transport: Ts1TransportSecurity.Unknown, Authenticated: true, UsedZeroRtt: false });
+}
+
 /// <summary>Security facts claimed by a carrier adapter and checked before any TS1 packet is sent.</summary>
 public readonly record struct Ts1CarrierSecurityEvidence(
     Ts1TransportSecurity Transport,
