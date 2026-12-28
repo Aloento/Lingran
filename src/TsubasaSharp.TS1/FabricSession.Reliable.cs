@@ -970,7 +970,7 @@ public sealed partial class FabricSession
         foreach (KeyValuePair<ulong, SendUnit> pair in flow._txUnits)
         {
             SendUnit unit = pair.Value;
-            if (unit.Acked || !unit.Sent || unit.RetransmitQueued)
+            if (unit.Acked || !unit.Sent || unit.RetransmitQueued || unit.GapRetransmitUsed)
             {
                 continue;
             }
@@ -1002,11 +1002,11 @@ public sealed partial class FabricSession
                 break;
             }
 
-            TryQueueRetransmit(flow, seq, now);
+            TryQueueRetransmit(flow, seq, now, gapInferred: true);
         }
     }
 
-    private void TryQueueRetransmit(Flow flow, ulong seq, long now)
+    private void TryQueueRetransmit(Flow flow, ulong seq, long now, bool gapInferred = false)
     {
         if (flow._state != FlowPhase.Established)
         {
@@ -1028,6 +1028,20 @@ public sealed partial class FabricSession
         var record = new DataReliableRecord(flow.FlowId, seq, unit.Data) { HeaderFlags = 1 };
         flow._dataQueue.Enqueue(record);
         unit.RetransmitQueued = true;
+        if (gapInferred)
+        {
+            // Hold this signal until an RTO starts a new recovery cycle. A
+            // retransmission that is itself lost must use backoff instead of
+            // being promoted by every subsequent (including duplicate) SACK.
+            unit.GapRetransmitUsed = true;
+        }
+        else
+        {
+            // An RTO-triggered retransmission is a new send attempt. Once it
+            // is actually handed to the carrier, one further gap report may
+            // expedite its recovery without waiting for another full RTO.
+            unit.GapRetransmitUsed = false;
+        }
         Count("retransmits_queued");
     }
 

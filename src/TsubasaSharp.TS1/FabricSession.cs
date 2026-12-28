@@ -2163,6 +2163,7 @@ public sealed partial class FabricSession
                             unit.FirstSentAtMs = now;
                             unit.LastSentAtMs = now;
                             unit.Transmissions = 1;
+                            unit.GapRetransmitUsed = false;
                             Count("data_units_sent");
                             Count("data_bytes_sent", data.Data.Length);
                         }

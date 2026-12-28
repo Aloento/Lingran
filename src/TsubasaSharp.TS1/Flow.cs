@@ -22,6 +22,10 @@ internal sealed class SendUnit
     public int Transmissions;
     public bool Acked;
     public bool RetransmitQueued;
+    // A gap report can expedite one retransmission per RTO cycle. Only the
+    // RTO path re-arms it; repeating the same SACK must not consume the
+    // retransmission budget once per report.
+    public bool GapRetransmitUsed;
 }
 
 internal sealed class MessageAssembly

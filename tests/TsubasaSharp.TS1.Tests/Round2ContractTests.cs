@@ -84,6 +84,113 @@ public sealed class Round2ContractTests
         Assert.Equal(0L, a.PendingSendBytes);
     }
 
+
+    [Fact]
+    public async Task ReliableBytes_RepeatedSackWithLostRetransmissions_UsesOneGapExpeditePerRtoCycle()
+    {
+        var h = new Harness();
+        (ReliableBytesFlow a, ReliableBytesFlow b) = await h.OpenReliableBytesAsync();
+        await h.PumpAsync();
+        byte[] payload = new byte[512];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)(i * 29 + 3);
+        Assert.Equal(512, a.Write(payload));
+
+        // A first send, then a gap report: units 0..2 are reported missing while
+        // units 3..7 were received. The report expedites exactly those three units.
+        await h.A.PumpAsync();
+        byte[] first = h.CarrierB.Inbox.Dequeue();
+        Assert.NotEmpty(first);
+        Assert.True(h.CarrierB.DeliverTo(h.B) >= 2);
+        await h.B.PumpAsync();
+        h.CarrierA.DeliverTo(h.A);
+        await h.A.PumpAsync();
+        long firstGapBytes = h.A.GetCounter("data_bytes_retransmitted");
+        long firstGapUnits = h.A.GetCounter("data_units_retransmitted");
+        Assert.True(firstGapUnits > 0);
+        Assert.Equal(0, h.A.GetCounter("unit_retransmit_limit"));
+        h.CarrierB.ClearInbox();
+
+        FlowReportRecord observed = RawTestHelpers.SentRecords(h.CarrierB, h.Mps)
+            .OfType<FlowReportRecord>().Last(r => r.FlowId == 0);
+        uint nextReportSeq = observed.ReportSeq;
+        FlowReportRecord NextReport()
+        {
+            nextReportSeq = unchecked(nextReportSeq + 1);
+            return new FlowReportRecord(observed.FlowId, nextReportSeq, observed.ReportFlags,
+                observed.Reserved, observed.AckUnit, observed.CreditUnit, observed.CreditBytes,
+                observed.WindowBytes, observed.WindowUnits, observed.Ranges);
+        }
+
+        // The expedited retransmission was lost too. More SACKs (one per 50 ms)
+        // must neither re-expedite it nor consume MaxUnitRetransmits: backoff,
+        // and only backoff, owns recovery after the single gap expedite.
+        long queuedAfterFirstGap = h.A.GetCounter("retransmits_queued");
+        for (int i = 0; i < 24; i++)
+        {
+            h.Clock.Advance(50);
+            RawTestHelpers.DeliverRecords(h.A, h.Mps, NextReport());
+            await h.A.PumpAsync();
+            Assert.Equal(firstGapUnits, h.A.GetCounter("data_units_retransmitted"));
+            Assert.Equal(firstGapBytes, h.A.GetCounter("data_bytes_retransmitted"));
+            Assert.Equal(queuedAfterFirstGap, h.A.GetCounter("retransmits_queued"));
+        }
+        Assert.Equal(FlowPhase.Established, a.State);
+        Assert.Equal(0, h.A.GetCounter("unit_retransmit_limit"));
+        Assert.Empty(h.CarrierB.Inbox);
+
+        // RTO is still live. It is the only path that re-arms the gap expedite.
+        h.A.Tick();
+        await h.A.PumpAsync();
+        long afterRto = h.A.GetCounter("data_units_retransmitted");
+        Assert.True(afterRto > firstGapUnits);
+        h.CarrierB.ClearInbox();
+
+        // The RTO transmission is lost as well; the next report may expedite it
+        // once, not on every subsequent report.
+        h.Clock.Advance(50);
+        RawTestHelpers.DeliverRecords(h.A, h.Mps, NextReport());
+        await h.A.PumpAsync();
+        long secondGap = h.A.GetCounter("data_units_retransmitted");
+        Assert.True(secondGap > afterRto);
+        Assert.Equal(afterRto + firstGapUnits, secondGap);
+        long queuedAfterSecondGap = h.A.GetCounter("retransmits_queued");
+        h.CarrierB.ClearInbox();
+        for (int i = 0; i < 3; i++)
+        {
+            h.Clock.Advance(50);
+            RawTestHelpers.DeliverRecords(h.A, h.Mps, NextReport());
+            await h.A.PumpAsync();
+            Assert.Equal(secondGap, h.A.GetCounter("data_units_retransmitted"));
+            Assert.Equal(queuedAfterSecondGap, h.A.GetCounter("retransmits_queued"));
+        }
+        Assert.Equal(FlowPhase.Established, a.State);
+
+        // Backoff eventually delivers the missing prefix without any more gap
+        // reports. The receiver then has every byte exactly once, in order.
+        h.Clock.Advance(6000);
+        h.A.Tick();
+        await h.A.PumpAsync();
+        Assert.True(h.A.GetCounter("data_units_retransmitted") > secondGap);
+        Assert.Equal(0, h.A.GetCounter("unit_retransmit_limit"));
+        h.CarrierB.DeliverTo(h.B);
+        byte[] received = new byte[512];
+        Assert.Equal(512, b.Read(received));
+        Assert.Equal(payload, received);
+        // The synthetic loop advanced the report sequence beyond the real
+        // receiver's next counter. Report its known fully delivered state
+        // with the next valid sequence to check the sender's ack/credit
+        // accounting without depending on an actual retransmitted report.
+        nextReportSeq = unchecked(nextReportSeq + 1);
+        RawTestHelpers.DeliverRecords(h.A, h.Mps, new FlowReportRecord(observed.FlowId, nextReportSeq, observed.ReportFlags,
+            observed.Reserved, 8, 8, 512, observed.WindowBytes, observed.WindowUnits, Array.Empty<UnitRange>()));
+        await h.A.PumpAsync();
+        Assert.Equal(8, h.A.GetCounter("units_acked"));
+        Assert.Equal(512, h.A.GetCounter("bytes_credited"));
+        Assert.Equal(0, a.PendingSendUnits);
+        Assert.Equal(0, h.A.GetCounter("unit_retransmit_limit"));
+        Assert.Equal(FlowPhase.Established, a.State);
+    }
+
     [Fact]
     public async Task Scheduler_HighPriorityLargeRecord_IsSentWithoutStarvation()
     {
