@@ -51,6 +51,7 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     private int _disposeCount;
     private int _allowance = int.MaxValue;
     private int _allowanceWaitCalls;
+    private int _sendGateWaits;
 
     public MemoryCarrierConnection(Ts1CarrierKind kind, int mps = 256)
     {
@@ -79,6 +80,8 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
     public int DisposeCount => Volatile.Read(ref _disposeCount);
     public int AllowanceWaitCalls => Volatile.Read(ref _allowanceWaitCalls);
     public bool IsTransportClosed => Volatile.Read(ref _transportClosed) != 0;
+    public int SendGateWaits => Volatile.Read(ref _sendGateWaits);
+    public TaskCompletionSource<bool>? SendGate { get; set; }
 
     public void Attach(ITs1CarrierObserver observer)
     {
@@ -91,40 +94,50 @@ internal sealed class MemoryCarrierConnection : ITs1CarrierConnection
 
     public int GetTxAllowanceBytes() => Math.Max(0, Allowance);
 
-    public ValueTask<Ts1CarrierSendResult> SendPacketAsync(
+    public async ValueTask<Ts1CarrierSendResult> SendPacketAsync(
         ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsTransportClosed || Volatile.Read(ref _aborted) != 0)
         {
-            return ValueTask.FromResult(Ts1CarrierSendResult.Closed);
+            return Ts1CarrierSendResult.Closed;
         }
         if (packet.Length > GetTxAllowanceBytes())
         {
             throw new InvalidOperationException("TS1 sent a packet larger than the carrier allowance.");
         }
+        if (SendGate is { } gate)
+        {
+            Interlocked.Increment(ref _sendGateWaits);
+            await gate.Task.ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsTransportClosed || Volatile.Read(ref _aborted) != 0)
+            {
+                return Ts1CarrierSendResult.Closed;
+            }
+        }
         if (DropAllOutbound)
         {
             Interlocked.Increment(ref _dropCount);
-            return ValueTask.FromResult(Ts1CarrierSendResult.Accepted);
+            return Ts1CarrierSendResult.Accepted;
         }
         if (DropNextSends > 0)
         {
             DropNextSends--;
             Interlocked.Increment(ref _dropCount);
-            return ValueTask.FromResult(Ts1CarrierSendResult.Accepted);
+            return Ts1CarrierSendResult.Accepted;
         }
 
         byte[] copy = packet.ToArray();
         MemoryCarrierConnection? peer = Peer;
-        if (peer is null) return ValueTask.FromResult(Ts1CarrierSendResult.Closed);
+        if (peer is null) return Ts1CarrierSendResult.Closed;
         if (peer.IsTransportClosed || Volatile.Read(ref peer._aborted) != 0)
         {
-            return ValueTask.FromResult(Ts1CarrierSendResult.Closed);
+            return Ts1CarrierSendResult.Closed;
         }
         peer.EnqueueInbound(copy);
         Interlocked.Increment(ref _sendCount);
-        return ValueTask.FromResult(Ts1CarrierSendResult.Accepted);
+        return Ts1CarrierSendResult.Accepted;
     }
 
     public async ValueTask WaitForTxAllowanceAsync(CancellationToken cancellationToken = default)
