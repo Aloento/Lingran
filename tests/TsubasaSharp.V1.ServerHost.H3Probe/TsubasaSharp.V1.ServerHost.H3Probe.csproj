@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TsubasaSharp.V1.ServerHost.H3Probe</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.ServerHost.H3Probe</AssemblyName>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.ServerHost\TsubasaSharp.V1.ServerHost.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.Config\TsubasaSharp.V1.Config.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.Auth\TsubasaSharp.V1.Auth.csproj" />
+  </ItemGroup>
+</Project>

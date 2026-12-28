@@ -119,6 +119,11 @@ public sealed class CoverServer : IAsyncDisposable
     /// <summary>Latest certificate health snapshot. Self-signed warnings persist in this status.</summary>
     public CertificateStatus CertificateStatus => _certificates.Status;
 
+    // Borrowed manager-owned snapshot and options for the host's opt-in HTTP/3 sidecar.
+    // Callers must not dispose the snapshot; it remains valid for the snapshot grace period.
+    internal CertificateSnapshot? CurrentCertificateSnapshot => _certificates.Current;
+    internal CoverServerOptions Options => _options;
+
     /// <summary>Starts the certificate source watcher and the Kestrel listeners. Can be called once.</summary>
     /// <exception cref="CoverServerStartupException">No valid certificate is available; nothing was started.</exception>
     public async Task StartAsync(CancellationToken cancellationToken = default)

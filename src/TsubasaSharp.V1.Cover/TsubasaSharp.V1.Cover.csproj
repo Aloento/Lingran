@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.V1.Cover.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.V1.ServerHost" />
   </ItemGroup>
   <ItemGroup>
     <!-- Pinned locally with VersionOverride so this library can adopt YARP without editing the shared central package file. -->

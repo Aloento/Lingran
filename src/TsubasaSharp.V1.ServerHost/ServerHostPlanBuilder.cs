@@ -36,6 +36,9 @@ internal static class ServerHostPlanBuilder
             return Failure(validation.Select(MapConfigDiagnostic).ToArray());
         }
 
+        var h3Diagnostic = ValidateH3Options(configuration, options);
+        if (h3Diagnostic is not null) return Failure(h3Diagnostic);
+
         var httpLaneDiagnostic = ValidateHttpLaneOptions(options);
         if (httpLaneDiagnostic is not null) return Failure(httpLaneDiagnostic);
 
@@ -394,6 +397,53 @@ internal static class ServerHostPlanBuilder
         }
         return null;
     }
+
+    private static HostDiagnostic? ValidateH3Options(ServerConfig configuration, ServerHostOptions options)
+    {
+        if (options.H3 is not { } h3) return null;
+        if (h3.Handler is null)
+            return new HostDiagnostic(HostErrorCodes.H3HandlerRequired, "$.h3.handler",
+                "HTTP/3 TS1 hosting requires a session handler. Omit H3 to run cover only.");
+        if (h3.BearerTokenStore is null)
+            return new HostDiagnostic(HostErrorCodes.H3BearerTokenStoreRequired, "$.h3.bearerTokenStore",
+                "HTTP/3 TS1 hosting requires a caller-owned bearer token store.");
+        if (options.AllowTls12Compatibility)
+            return new HostDiagnostic(HostErrorCodes.H3Tls12Conflict, "$.h3",
+                "HTTP/3 hosting requires TLS 1.3; disable AllowTls12Compatibility or omit H3.");
+        if (configuration.Certificate is AcmeCertificateConfig)
+            return new HostDiagnostic(HostErrorCodes.H3AcmeConflict, "$.h3",
+                "HTTP/3 hosting currently uses a certificate snapshot and cannot be combined with ACME certificate rotation.");
+        if (string.IsNullOrWhiteSpace(h3.EdgeExecutablePath) || !Path.IsPathFullyQualified(h3.EdgeExecutablePath))
+            return InvalidH3Option("$.h3.edgeExecutablePath", "EdgeExecutablePath must be a fully qualified path to the installed h3-edge executable.");
+        try
+        {
+            if (!File.Exists(h3.EdgeExecutablePath))
+                return InvalidH3Option("$.h3.edgeExecutablePath", "The configured h3-edge executable does not exist.");
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return InvalidH3Option("$.h3.edgeExecutablePath", "The configured h3-edge executable path is invalid.");
+        }
+        if (string.IsNullOrWhiteSpace(h3.ListenerId) || configuration.Listeners.Count(listener => listener.Id == h3.ListenerId) != 1)
+            return InvalidH3Option("$.h3.listenerId", "ListenerId must identify exactly one configured TLS listener.");
+        ListenerConfig selected = configuration.Listeners.Single(listener => listener.Id == h3.ListenerId);
+        if (string.IsNullOrWhiteSpace(selected.Bind) || selected.Bind.Contains('%', StringComparison.Ordinal) || !IPAddress.TryParse(selected.Bind, out _))
+            return InvalidH3Option("$.h3.listenerId", "The selected listener must bind an IP literal without a scope identifier for HTTP/3.");
+        if (h3.Port is < 0 or > 65535)
+            return InvalidH3Option("$.h3.port", "The HTTP/3 UDP port must be zero (reuse the selected TCP port number) or between 1 and 65535.");
+        if (h3.MaxConnections is < 1 or > 1024)
+            return InvalidH3Option("$.h3.maxConnections", "MaxConnections must be between 1 and 1024.");
+        if (h3.MaxConcurrentLanes is < 1 or > 512)
+            return InvalidH3Option("$.h3.maxConcurrentLanes", "MaxConcurrentLanes must be between 1 and 512.");
+        if (h3.MaxDatagramPayload is < 1200 or > 2048)
+            return InvalidH3Option("$.h3.maxDatagramPayload", "MaxDatagramPayload must be between 1200 and 2048 bytes.");
+        if (h3.RevalidateInterval < TimeSpan.FromMilliseconds(50) || h3.RevalidateInterval > TimeSpan.FromMinutes(5))
+            return InvalidH3Option("$.h3.revalidateInterval", "RevalidateInterval must be between 50 milliseconds and five minutes.");
+        return null;
+    }
+
+    private static HostDiagnostic InvalidH3Option(string path, string message)
+        => new(HostErrorCodes.H3OptionsInvalid, path, message);
 
     private static HostDiagnostic InvalidHttpLaneOption(string path, string message)
         => new(HostErrorCodes.HttpLaneOptionsInvalid, path, message);

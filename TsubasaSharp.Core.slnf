@@ -60,6 +60,7 @@
       "src/TsubasaSharp.V1.H3Bridge/TsubasaSharp.V1.H3Bridge.csproj",
       "tests/TsubasaSharp.V1.H3Bridge.Tests/TsubasaSharp.V1.H3Bridge.Tests.csproj",
       "tests/TsubasaSharp.V1.H3Bridge.IntegrationHost/TsubasaSharp.V1.H3Bridge.IntegrationHost.csproj",
+      "tests/TsubasaSharp.V1.ServerHost.H3Probe/TsubasaSharp.V1.ServerHost.H3Probe.csproj",
       "src/TsubasaSharp.V1.Session/TsubasaSharp.V1.Session.csproj",
       "tests/TsubasaSharp.V1.Session.Tests/TsubasaSharp.V1.Session.Tests.csproj",
       "src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj",

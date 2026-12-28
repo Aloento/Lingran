@@ -15,7 +15,7 @@ The .NET 11 experimental Kestrel HTTP/3 Datagram/WebTransport path was evaluated
 - After authentication, TS1 application payloads are opaque datagrams. quic-go handles the RFC 9297 quarter-stream-id variable-length integer; this sidecar neither constructs nor parses it and forwards only the application payload: HTTP/3 DATAGRAM payload to Fabric DATA frames, and Fabric DATA frames to `SendDatagram`. The sidecar never interprets TS1 bytes.
 - All listeners are deliberately narrow: the public side is one UDP socket and the three dependencies (origin, introspection, Fabric) are literal loopback addresses validated at startup. The binary is a foreground process with static configuration and graceful SIGINT/SIGTERM shutdown.
 
-The .NET bridge components are now in [`TsubasaSharp.V1.H3Bridge`](../TsubasaSharp.V1.H3Bridge/README.md), which implements the signed introspection endpoint, shared `H3LocalTrust` state and Fabric listener over the existing bearer-token service. A test-only `TsubasaSharp.V1.H3Bridge.IntegrationHost` composes them without real credentials or network access. Production host composition and a TS1 session-runtime adapter are still separate work. This Go module contains no HTTP/2 or HTTP/1.1 public cover listener, certificate issuance or ACME client.
+The .NET bridge components are in [`TsubasaSharp.V1.H3Bridge`](../TsubasaSharp.V1.H3Bridge/README.md), which implements the signed introspection endpoint, shared `H3LocalTrust` state and Fabric listener over the existing bearer-token service. `TsubasaSharp.V1.H3Bridge.IntegrationHost` is the small test-only bridge fixture. The opt-in `ServerHostOptions.H3` composition in [`TsubasaSharp.V1.ServerHost`](../TsubasaSharp.V1.ServerHost/README.md) now launches this real child with a fresh trust key, a controlled loopback origin serving configured cover handlers, real Auth services and an adapter into the existing `Ts1Session` runtime. It remains a bounded integration candidate, not a production default or a completed application data plane. This Go module itself contains no certificate issuance, ACME client or .NET runtime implementation.
 
 ## Build and check
 
@@ -35,6 +35,28 @@ With .NET SDK 11.0.101 available, `./integration.sh` builds the test-only `Tsuba
 
 `TestDotnetHostTS1DatagramIntegration` covers an ordinary HTTP/3 GET, an unknown Bearer receiving the uniform 401 after signed introspection, a valid Bearer opening TS1 and echoing 1, 8, 1000 and 1200-byte datagrams through HTTP/3 -> Go -> Fabric -> the C# `OpenedLane` handler -> back, two simultaneous lanes with the same validated token using distinct single-use capabilities, and clean stream closure. `TestDotnetHostRevalidationRevokesRotatesAndExpiresActiveLane` runs at a 100 ms interval and drives the real .NET `BearerTokenService` over the host's private control pipe: `RevokeAsync` closes two open lanes and denies a new admission with 401; `RotateAsync` closes the old lane and rejects the old bearer while the new bearer opens and echoes; a short-lived token opens and echoes until its real expiry closes the lane and denies re-admission. Both are real TLS 1.3/QUIC/HTTP/3 quic-go clients against the real Go sidecar and C# introspection/Fabric components. They do not replace the unit suites, a security audit or production readiness.
 
+### Real ServerHost composition check
+
+With Go 1.27.5 and .NET SDK 11 available, run `./integration-serverhost.sh` from this directory.
+It builds `h3-edge` and the synthetic `tests/TsubasaSharp.V1.ServerHost.H3Probe` Release executable,
+then runs `go test -tags integration ./internal/edge -run '^TestServerHostH3RealProcessIntegration$' -count=1 -v`.
+The probe is a child process driving the actual `ServerHost.CreateAsync`/`StartAsync`/dispose path
+with the real `BearerTokenService`, `InMemoryBearerTokenStore`, signed introspection/Fabric
+services, an injected handler and the existing TS1 server session runtime. Its ephemeral loopback
+bearer is passed only over its private stdin/stdout pipe so the test can call the real
+`BearerTokenService.RevokeAsync`/`RotateAsync` and issue a short-lived token. It is not a tracked
+credential or production fixture. The test's real quic-go client verifies the exact leaf pin from
+`ServerHost.CertificateStatus`, ALPN `h3`, TLS 1.3 with no 0-RTT, QUIC datagrams and an RFC-only
+SETTINGS set. It reads the configured Welcome cover through ordinary HTTP/3, receives the uniform
+401 for an unknown token, and opens two valid TS1 lanes whose PING datagrams produce matching
+PONGs from the existing .NET runtime. It observes revocation closing both lanes, rotation closing
+the old lane while its successor reconnects, and real time-based expiry closing another lane,
+with re-admission denied by the real token service. It also checks handler counts and cleanup,
+graceful child/host stop with TCP and UDP ports rebindable, and an occupied-UDP start failure
+rolling back the already started TCP listener. `DOTNET`/`GO` override tool lookup and
+`H3_DOTNET` overrides the .NET executable passed to the Go test. See the ServerHost README for
+the exact launcher settings, bounds and residual risks.
+
 ## Run
 
 ```sh
@@ -50,9 +72,9 @@ export H3_EDGE_LOCAL_TRUST_KEY='<43-character canonical base64url of a fresh 32-
 
 `H3_EDGE_LOCAL_TRUST_KEY` is required in the environment: 43 characters of canonical unpadded base64url encoding of 32 non-zero random bytes. There is no default or flag for it. Generate one fresh key per launch and deliver the same key to the .NET introspection endpoint and Fabric listener (`.NET H3LocalTrust.FromBase64Url` or byte constructor). Do not put a real key in shell history, scripts, logs or repository files. A missing, padded or malformed key fails startup. `-h` names the environment requirement.
 
-The certificate, key and the origin, introspection and Fabric addresses are required. Use a test/operator-issued certificate valid for the names/IPs clients dial; the binary never generates a certificate. `-listen 0.0.0.0:4433` or `[::]:4433` binds one wildcard UDP socket for a public endpoint; an empty host such as `:4433` is also accepted. The address must be an IP literal. This process never listens on TCP, so any TCP HTTP/1.1 or HTTP/2 cover is a separate service on another socket. Do not bind another QUIC stack to the same UDP port: this process is the only owner of that port.
+The certificate, key and the origin, introspection and Fabric addresses are required. Direct CLI invocation is for diagnostics and isolated experiments; `ServerHostOptions.H3` is the supported .NET composition that supplies scoped loopback services, a fresh per-launch key and these files. Use a test/operator-issued certificate valid for the names/IPs clients dial; the binary never generates a certificate. `-listen 0.0.0.0:4433` or `[::]:4433` binds one wildcard UDP socket for a public endpoint; an empty host such as `:4433` is also accepted. The address must be an IP literal. This process never listens on TCP, so any TCP HTTP/1.1 or HTTP/2 cover is a separate service on another socket. Do not bind another QUIC stack to the same UDP port: this process is the only owner of that port.
 
-The origin must be a controlled literal-loopback HTTP endpoint (127.0.0.0/8 or ::1); the introspection endpoint and Fabric must also be on literal loopback addresses. They are plaintext local interfaces. The local trust key authenticates the edge to the two .NET endpoints and authorizes single-use Fabric capabilities, but does not encrypt these hops: a local principal able to read the key, environment or process memory, or capture loopback traffic, is inside the residual trust boundary. Keep these interfaces off public networks and do not share the host with untrusted users. The certificate and key are read once at startup; replace and restart to rotate. SIGINT or SIGTERM stops admission, closes tracked QUIC connections with `H3_NO_ERROR`, joins lane goroutines, releases the UDP socket and closes idle origin/auth connections. Startup failures are printed without secrets and exit with status 1.
+The origin must be a controlled literal-loopback HTTP endpoint (127.0.0.0/8 or ::1); the introspection endpoint and Fabric must also be on literal loopback addresses. They are plaintext local interfaces. The local trust key authenticates the edge to the two .NET endpoints and authorizes single-use Fabric capabilities, but does not encrypt these hops: a local principal able to read the key, environment or process memory, or capture loopback traffic, is inside the residual trust boundary. Keep these interfaces off public networks and do not share the host with untrusted users. The certificate and key are read once at startup; replace and restart to rotate. SIGINT or SIGTERM stops admission, closes tracked QUIC connections with `H3_NO_ERROR`, joins lane goroutines, releases the UDP socket and closes idle origin/auth connections. With `-shutdown-on-eof`, closing stdin requests the same graceful shutdown; EOF after the supervisor has died releases the socket rather than leaving an orphan. Startup failures are printed without secrets and exit with status 1.
 
 ### Flags and environment
 
@@ -70,6 +92,7 @@ The origin must be a controlled literal-loopback HTTP endpoint (127.0.0.0/8 or :
 | `-max-auth-requests` | 32 | Concurrent bearer introspection requests. |
 | `-max-lanes` | 32 | Concurrent authenticated TS1 lanes. |
 | `-revalidate-interval` | 1s | Polling interval for revalidating every open TS1 lane's bearer. Zero selects 1s; accepted range 50ms..5min. |
+| `-shutdown-on-eof` | false | Close stdin to request the same graceful shutdown as SIGINT/SIGTERM. Used by the ServerHost launcher; manual runs keep running until a signal. |
 | `-max-incoming-streams` | 64 | Client-initiated bidirectional streams allowed per connection by QUIC transport parameters. |
 | `-max-datagram-payload` | 1200 | TS1 application payload bound in bytes; also placed in the Fabric OPEN record. |
 | `-max-request-body` | 1 MiB (1048576) | Ordinary request body bound in bytes. |
@@ -99,14 +122,15 @@ Go tests also cover open-lane revalidation: four lanes of one token are all clos
 - qlog is **off**: no `Tracer` is installed on the QUIC configuration, so no qlog files are produced or written. The quic-go `http3.Server` logger is explicitly discarded, so library-side diagnostics do not go to stderr; only this module's own `slog` logger is configured. There is no capture toggle, log redaction pipeline or packet-capture feature in this slice. If capture is added later it must remain opt-in and redacted; that is not implemented or tested here.
 - Bearer values are held in request memory and sent over h2c on loopback only after the edge has verified the endpoint's keyed challenge reply. The sidecar checks `Bearer` syntax but never parses the token and never writes a bearer value into Fabric. Authenticated Fabric OPEN carries the introspected `sub`/`jti`, a random lane id, the payload limit and a single-use 32-byte capability; the capability is authorization for one lane, not a bearer token. Loopback links and environment-delivered keys are not encrypted and are not an OS process identity; local principals with the key or process access stay inside the residual trust boundary. Q-009 is mitigated, not fully closed.
 - Admission authentication happens once per TS1 stream before Fabric capability redemption and HTTP 200. There is no per-datagram re-authentication, token cache or capability persistence; open lanes are instead polled by bounded signed revalidation (section 5.4 of PROTOCOL.md). The bearer value is retained only in the active per-token group, cleared when the last lane leaves, and never logged or sent to Fabric. Closing the lane, closing the connection, the idle timeout or server shutdown ends it. A failed or timed-out introspection exchange never falls back to the old unauthenticated contract and revalidation fails closed. This polling is not proof of instantaneous revocation: an already-admitted datagram may still be delivered near detection, and serialized introspection load can extend detection beyond one interval.
-- Not implemented in this module: production host composition or a TS1 session-runtime adapter (the bridge library and test-only integration host exist separately); HTTP/1.1 or HTTP/2 cover traffic; ACME/certificate reload; multiple origins, introspection endpoints or Fabric targets; public-origin reverse proxy; UDP proxying other than authenticated TS1; connection migration controls beyond library defaults; metrics/tracing; load shedding beyond the listed slots; a cross-platform release build; or a performance/anti-detection evaluation. The static listener is one UDP port only.
+- The opt-in ServerHost composition is now implemented and tested as described above; it is not the default CLI host and has no post-start child liveness watchdog or automatic restart. The Go module itself does not implement HTTP/1.1 or HTTP/2 cover traffic, ACME or certificate hot reload into a running child; multiple origins, introspection endpoints or Fabric targets; public-origin reverse proxy; UDP proxying other than authenticated TS1; connection migration controls beyond library defaults; metrics/tracing; load shedding beyond the listed slots; a cross-platform release build; or a performance/anti-detection evaluation. The static listener is one UDP port only.
 - A Fabric peer that violates the frame contract may get a TCP reset instead of an orderly CLOSE, because the connection can be closed with unread bytes. This fails the lane and does not affect other lanes.
 
 ## Layout and governance
 
 | Path | Contents |
 | --- | --- |
-| `cmd/h3-edge/main.go` | Flag parsing, required trust-key environment loading, logger, signal handling and process lifecycle. |
+| `cmd/h3-edge/main.go` | Flag parsing, required trust-key environment loading, logger, signal/stdin-EOF handling and process lifecycle. |
+| `integration-serverhost.sh` | Optional real ServerHost probe plus real Go child/client integration check. |
 | `internal/edge/` | Single-socket `Server`, HTTP/3 handler, cover reverse proxy, TS1 auth/lane code, limits, integration tests. |
 | `internal/introspect/` | Sidecar h2c signed-challenge introspection client with single-use capability handling. |
 | `internal/localtrust/` | Domain-separated HMAC-SHA256 proofs, strict nonce/proof/capability encoding and synthetic vectors. |
