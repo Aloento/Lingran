@@ -53,26 +53,6 @@ internal static class ServerHostPlanBuilder
             options = WithHttpLane(options, configured.Options!);
         }
 
-        if (configuration.H3 is { } configuredH3)
-        {
-            if (options.H3 is not null)
-                return Failure(InvalidH3Option("$.h3",
-                    "HTTP/3 is configured both in the server configuration and in host options; specify only one."));
-            if (options.AllowTls12Compatibility)
-                return Failure(new HostDiagnostic(HostErrorCodes.H3Tls12Conflict, "$.h3",
-                    "HTTP/3 hosting requires TLS 1.3; disable AllowTls12Compatibility or omit H3."));
-            if (configuration.Certificate is AcmeCertificateConfig)
-                return Failure(new HostDiagnostic(HostErrorCodes.H3AcmeConflict, "$.h3",
-                    "HTTP/3 hosting currently uses a certificate snapshot and cannot be combined with ACME certificate rotation."));
-
-            var configured = await CreateConfiguredH3Async(configuredH3, cancellationToken).ConfigureAwait(false);
-            if (configured.Diagnostic is not null) return Failure(configured.Diagnostic);
-            options = WithH3(options, configured.Options!);
-        }
-
-        var h3Diagnostic = ValidateH3Options(configuration, options);
-        if (h3Diagnostic is not null) return Failure(h3Diagnostic);
-
         var httpLaneDiagnostic = ValidateHttpLaneOptions(options);
         if (httpLaneDiagnostic is not null) return Failure(httpLaneDiagnostic);
 
@@ -211,10 +191,9 @@ internal static class ServerHostPlanBuilder
         var httpExitPolicyPath = configured.UdpExit is null ? "$.httpLane.allow" : "$.httpLane.udpExit";
         try
         {
-            var exitHandlers = CreateConfiguredExitHandlers(configured.Allow, configured.UdpExit);
             httpLane = new ServerHostHttpLaneOptions
             {
-                Handler = exitHandlers.Http,
+                Handler = CreateConfiguredExitHandlers(configured.Allow, configured.UdpExit),
                 BearerTokenStore = store,
                 LaneOptions = new HttpLaneServerOptions
                 {
@@ -248,61 +227,10 @@ internal static class ServerHostPlanBuilder
             CertificateMaterialProvider = options.CertificateMaterialProvider,
             LoggerFactory = options.LoggerFactory,
             HttpLane = httpLane,
-            H3 = options.H3,
             Acme = options.Acme,
         };
 
-    private static async ValueTask<(ServerHostH3Options? Options, HostDiagnostic? Diagnostic)>
-        CreateConfiguredH3Async(ServerH3Config configured, CancellationToken cancellationToken)
-    {
-        var storeDirectory = configured.TokenStoreDirectory;
-        try
-        {
-            if (!Path.IsPathFullyQualified(storeDirectory) || !Directory.Exists(storeDirectory))
-            {
-                return (null, new HostDiagnostic(HostErrorCodes.H3CredentialStoreUnavailable,
-                    "$.h3.tokenStoreDirectory",
-                    "The configured bearer credential store directory must already exist; no directory was created."));
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception exception) { return (null, H3StoreUnavailable(exception)); }
-
-        JsonFileBearerTokenStore store;
-        try
-        {
-            store = new JsonFileBearerTokenStore(storeDirectory);
-            await store.ListAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception exception) { return (null, H3StoreUnavailable(exception)); }
-
-        var h3ExitPolicyPath = configured.UdpExit is null ? "$.h3.allow" : "$.h3.udpExit";
-        try
-        {
-            var exitHandlers = CreateConfiguredExitHandlers(configured.Allow, configured.UdpExit);
-            return (new ServerHostH3Options
-            {
-                EdgeExecutablePath = configured.EdgeExecutablePath,
-                ListenerId = configured.ListenerId,
-                Port = configured.Port,
-                Handler = exitHandlers.H3,
-                BearerTokenStore = store,
-            }, null);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-        catch (Exception exception)
-        {
-            return (null, new HostDiagnostic(HostErrorCodes.H3OptionsInvalid, h3ExitPolicyPath,
-                "The HTTP/3 lane TCP/UDP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
-        }
-    }
-
-    private static HostDiagnostic H3StoreUnavailable(Exception exception)
-        => new(HostErrorCodes.H3CredentialStoreUnavailable, "$.h3.tokenStoreDirectory",
-            "The configured bearer credential store could not be opened or read (" + exception.GetType().Name + ").");
-
-    private static (HttpLaneSessionHandler Http, ServerHostH3SessionHandler H3) CreateConfiguredExitHandlers(
+    private static HttpLaneSessionHandler CreateConfiguredExitHandlers(
         IReadOnlyList<HttpLaneAllowRuleConfig> allow, HttpLaneUdpExitConfig? udpExit)
     {
         var tcpAuthorizer = new HttpLaneTcpExitAllowlistAuthorizer(allow);
@@ -310,10 +238,7 @@ internal static class ServerHostPlanBuilder
         if (udpExit is null)
         {
             var tcpOnly = new TcpExitHttpLaneSessionHandler(tcpAuthorizer, tcpConnector);
-            HttpLaneSessionHandler tcpHttpHandler = tcpOnly.HandleAsync;
-            ServerHostH3SessionHandler tcpH3Handler =
-                (session, _, cancellationToken) => tcpOnly.RunAsync(session, cancellationToken);
-            return (tcpHttpHandler, tcpH3Handler);
+            return tcpOnly.HandleAsync;
         }
 
         // Construct the one composite handler that owns both services for each admitted session. Its
@@ -322,26 +247,8 @@ internal static class ServerHostPlanBuilder
         var udpAuthorizer = new HttpLaneUdpExitAllowlistAuthorizer(udpExit.Allow);
         var tcpAndUdp = new TcpUdpExitHttpLaneSessionHandler(
             tcpAuthorizer, tcpConnector, udpAuthorizer, new SocketUdpExitConnector());
-        HttpLaneSessionHandler httpHandler = tcpAndUdp.HandleAsync;
-        ServerHostH3SessionHandler h3Handler =
-            (session, _, cancellationToken) => tcpAndUdp.RunAsync(session, cancellationToken);
-        return (httpHandler, h3Handler);
+        return tcpAndUdp.HandleAsync;
     }
-
-    private static ServerHostOptions WithH3(ServerHostOptions options, ServerHostH3Options h3)
-        => new()
-        {
-            AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
-            AllowTls12Compatibility = options.AllowTls12Compatibility,
-            UseEphemeralPortsForTesting = options.UseEphemeralPortsForTesting,
-            EnvironmentSecretResolver = options.EnvironmentSecretResolver,
-            FileSecretResolver = options.FileSecretResolver,
-            CertificateMaterialProvider = options.CertificateMaterialProvider,
-            LoggerFactory = options.LoggerFactory,
-            HttpLane = options.HttpLane,
-            H3 = h3,
-            Acme = options.Acme,
-        };
 
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
         ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig, CancellationToken cancellationToken)
@@ -599,53 +506,6 @@ internal static class ServerHostPlanBuilder
         }
         return null;
     }
-
-    private static HostDiagnostic? ValidateH3Options(ServerConfig configuration, ServerHostOptions options)
-    {
-        if (options.H3 is not { } h3) return null;
-        if (h3.Handler is null)
-            return new HostDiagnostic(HostErrorCodes.H3HandlerRequired, "$.h3.handler",
-                "HTTP/3 TS1 hosting requires a session handler. Omit H3 to run cover only.");
-        if (h3.BearerTokenStore is null)
-            return new HostDiagnostic(HostErrorCodes.H3BearerTokenStoreRequired, "$.h3.bearerTokenStore",
-                "HTTP/3 TS1 hosting requires a caller-owned bearer token store.");
-        if (options.AllowTls12Compatibility)
-            return new HostDiagnostic(HostErrorCodes.H3Tls12Conflict, "$.h3",
-                "HTTP/3 hosting requires TLS 1.3; disable AllowTls12Compatibility or omit H3.");
-        if (configuration.Certificate is AcmeCertificateConfig)
-            return new HostDiagnostic(HostErrorCodes.H3AcmeConflict, "$.h3",
-                "HTTP/3 hosting currently uses a certificate snapshot and cannot be combined with ACME certificate rotation.");
-        if (string.IsNullOrWhiteSpace(h3.EdgeExecutablePath) || !Path.IsPathFullyQualified(h3.EdgeExecutablePath))
-            return InvalidH3Option("$.h3.edgeExecutablePath", "EdgeExecutablePath must be a fully qualified path to the installed h3-edge executable.");
-        try
-        {
-            if (!File.Exists(h3.EdgeExecutablePath))
-                return InvalidH3Option("$.h3.edgeExecutablePath", "The configured h3-edge executable does not exist.");
-        }
-        catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
-        {
-            return InvalidH3Option("$.h3.edgeExecutablePath", "The configured h3-edge executable path is invalid.");
-        }
-        if (string.IsNullOrWhiteSpace(h3.ListenerId) || configuration.Listeners.Count(listener => listener.Id == h3.ListenerId) != 1)
-            return InvalidH3Option("$.h3.listenerId", "ListenerId must identify exactly one configured TLS listener.");
-        ListenerConfig selected = configuration.Listeners.Single(listener => listener.Id == h3.ListenerId);
-        if (string.IsNullOrWhiteSpace(selected.Bind) || selected.Bind.Contains('%', StringComparison.Ordinal) || !IPAddress.TryParse(selected.Bind, out _))
-            return InvalidH3Option("$.h3.listenerId", "The selected listener must bind an IP literal without a scope identifier for HTTP/3.");
-        if (h3.Port is < 0 or > 65535)
-            return InvalidH3Option("$.h3.port", "The HTTP/3 UDP port must be zero (reuse the selected TCP port number) or between 1 and 65535.");
-        if (h3.MaxConnections is < 1 or > 1024)
-            return InvalidH3Option("$.h3.maxConnections", "MaxConnections must be between 1 and 1024.");
-        if (h3.MaxConcurrentLanes is < 1 or > 512)
-            return InvalidH3Option("$.h3.maxConcurrentLanes", "MaxConcurrentLanes must be between 1 and 512.");
-        if (h3.MaxDatagramPayload is < 1200 or > 2048)
-            return InvalidH3Option("$.h3.maxDatagramPayload", "MaxDatagramPayload must be between 1200 and 2048 bytes.");
-        if (h3.RevalidateInterval < TimeSpan.FromMilliseconds(50) || h3.RevalidateInterval > TimeSpan.FromMinutes(5))
-            return InvalidH3Option("$.h3.revalidateInterval", "RevalidateInterval must be between 50 milliseconds and five minutes.");
-        return null;
-    }
-
-    private static HostDiagnostic InvalidH3Option(string path, string message)
-        => new(HostErrorCodes.H3OptionsInvalid, path, message);
 
     private static HostDiagnostic InvalidHttpLaneOption(string path, string message)
         => new(HostErrorCodes.HttpLaneOptionsInvalid, path, message);
