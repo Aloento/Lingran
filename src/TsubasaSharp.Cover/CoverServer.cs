@@ -278,6 +278,12 @@ public sealed class CoverServer : IAsyncDisposable
             builder.Logging.ClearProviders();
             builder.Logging.AddProvider(new ForwardingLoggerProvider(_loggerFactory));
         }
+        // UseHttps(Action<...>) validates ServerCertificate/ServerCertificateSelector during
+        // configuration, before OnAuthenticate ever runs. Seed it from the accepted snapshot so
+        // startup never depends on Kestrel finding a developer certificate. OnAuthenticate replaces
+        // both fields from the live snapshot for every handshake, including after certificate reload.
+        var initialCertificate = _certificates.Current?.Certificate
+            ?? throw new InvalidOperationException("HTTPS cannot start without a currently accepted certificate.");
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
@@ -295,15 +301,18 @@ public sealed class CoverServer : IAsyncDisposable
                     listen.Protocols = GetHttpProtocols(listener);
                     listen.UseHttps(https =>
                     {
-                        // Certificate selection happens per TLS handshake through OnAuthenticate so the
-                        // SslStreamCertificateContext can carry intermediates to clients. Do not also set
-                        // ServerCertificateSelector: Kestrel would install a competing selection callback.
+                        // Passes Kestrel's configuration-time certificate requirement without invoking its
+                        // development-certificate fallback. OnAuthenticate below is the sole per-handshake
+                        // selector; ServerCertificateSelector would install a competing selection callback.
+                        https.ServerCertificate = initialCertificate;
                         https.OnAuthenticate = (_, sslOptions) =>
                         {
                             var snapshot = _certificates.Current;
                             if (snapshot is null) return;
-                            if (snapshot.ServerCertificateContext is not null) sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
-                            else sslOptions.ServerCertificate = snapshot.Certificate;
+                            // Always replace both values: Kestrel seeds both from initialCertificate, and
+                            // reloads must switch cleanly between context-backed and leaf-only certificates.
+                            sslOptions.ServerCertificate = snapshot.Certificate;
+                            sslOptions.ServerCertificateContext = snapshot.ServerCertificateContext;
                         };
                         https.SslProtocols = _options.TlsProtocols;
                         https.ClientCertificateMode = ClientCertificateMode.NoCertificate;
