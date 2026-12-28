@@ -16,8 +16,10 @@ internal sealed class H3HelperSession : IDisposable
     private H3HelperSession(Process process)
     {
         _process = process;
-        Input = process.StandardInput.BaseStream;
-        Output = process.StandardOutput.BaseStream;
+        // The local IPC carries one bounded authenticated frame per datagram. A 64 KiB buffer amortizes
+        // the many small pipe reads and lets the helper's bounded egress queue drain promptly.
+        Input = new BufferedStream(process.StandardInput.BaseStream, 64 * 1024);
+        Output = new BufferedStream(process.StandardOutput.BaseStream, 64 * 1024);
         _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null).ContinueWith(
             static task => _ = task.Exception,
             CancellationToken.None,
