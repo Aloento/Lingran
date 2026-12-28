@@ -6,13 +6,15 @@ namespace TsubasaSharp.V1.H3Bridge;
 /// <summary>Accepts loopback fabric lanes and hands validated lanes to a <see cref="IFabricLaneHandler"/>.</summary>
 /// <remarks>
 /// The listener binds IPv4 loopback only, enforces an accepted-connection limit, and requires every
-/// connection to start with a complete, valid v1 OPEN within the configured timeout. It implements no
-/// authentication or cryptography: the edge authenticates the subject before opening the lane, and OPEN
-/// never carries bearer material. Rejected or malformed connections are closed with no response body.
+/// connection to complete the H3LocalTrust HELLO/CHALLENGE handshake and present a single-use
+/// capability bound to the OPEN subject and token record within the configured timeout. The channel
+/// is authenticated but not encrypted; OPEN never carries bearer material. Rejected connections are
+/// closed without invoking a handler.
 /// </remarks>
 public sealed class FabricListener : IAsyncDisposable
 {
     private readonly IFabricLaneHandler _handler;
+    private readonly H3LocalTrust _trust;
     private readonly FabricListenerOptions _options;
     private readonly object _gate = new();
     private readonly HashSet<ConnectionRecord> _connections = new();
@@ -26,11 +28,14 @@ public sealed class FabricListener : IAsyncDisposable
 
     /// <summary>Creates a listener that has not yet bound its loopback port.</summary>
     /// <param name="handler">The per-lane handler. It must not be null.</param>
+    /// <param name="trust">The per-launch local trust state shared with the edge and introspection endpoint.</param>
     /// <param name="options">Optional limits and timeouts; defaults are used when omitted.</param>
-    public FabricListener(IFabricLaneHandler handler, FabricListenerOptions? options = null)
+    public FabricListener(IFabricLaneHandler handler, H3LocalTrust trust, FabricListenerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
+        ArgumentNullException.ThrowIfNull(trust);
         _handler = handler;
+        _trust = trust;
         _options = options ?? new FabricListenerOptions();
         ValidateOptions(_options);
     }
@@ -334,13 +339,31 @@ public sealed class FabricListener : IAsyncDisposable
         try
         {
             stream = new NetworkStream(socket, ownsSocket: false);
-            FabricFrame openFrame;
+            FabricOpen? open;
             using (var openCts = CancellationTokenSource.CreateLinkedTokenSource(stopping))
             {
                 openCts.CancelAfter(_options.OpenTimeout);
                 try
                 {
-                    openFrame = await FabricFrameCodec.ReadOpenAsync(stream, openCts.Token).ConfigureAwait(false);
+                    FabricFrame helloFrame = await FabricFrameCodec.ReadHelloAsync(stream, openCts.Token).ConfigureAwait(false);
+                    if (!_trust.VerifyFabricHello(helloFrame.Payload.Span, out byte[] clientNonce))
+                    {
+                        return;
+                    }
+
+                    byte[] challengePayload = _trust.CreateFabricChallenge(clientNonce, out _);
+                    byte[] challengeFrame = FabricFrameCodec.Encode(FabricFrameType.Challenge, challengePayload);
+                    await stream.WriteAsync(challengeFrame, openCts.Token).ConfigureAwait(false);
+
+                    FabricFrame openFrame = await FabricFrameCodec.ReadAuthenticatedOpenAsync(stream, openCts.Token).ConfigureAwait(false);
+                    ReadOnlySpan<byte> payload = openFrame.Payload.Span;
+                    ReadOnlySpan<byte> capability = payload[..H3LocalTrust.CapabilitySize];
+                    if (!FabricOpen.TryParse(openFrame.Payload.Slice(H3LocalTrust.CapabilitySize), out open, out _)
+                        || open is null
+                        || !_trust.TryRedeemCapability(capability, open.Subject, open.TokenId))
+                    {
+                        open = null;
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -356,7 +379,7 @@ public sealed class FabricListener : IAsyncDisposable
                 }
             }
 
-            if (!FabricOpen.TryParse(openFrame.Payload, out FabricOpen? open, out _) || open is null)
+            if (open is null)
             {
                 return;
             }

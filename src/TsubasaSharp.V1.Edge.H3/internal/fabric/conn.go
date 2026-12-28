@@ -8,9 +8,12 @@ import (
 	"net"
 	"sync"
 	"time"
+
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
-// DialTimeout bounds the TCP connect and the initial OPEN frame write.
+// DialTimeout bounds the TCP connect, and separately the post-connect
+// HELLO/CHALLENGE/authenticated-OPEN exchange until its deadline is cleared.
 const DialTimeout = 3 * time.Second
 
 // Conn is an edge-side local fabric connection for exactly one lane.
@@ -28,16 +31,30 @@ type Conn struct {
 	closeErr  error
 }
 
-// Dial connects to the configured local Fabric endpoint and sends OPEN as the
-// first frame. The address is validated by the edge configuration.
-func Dial(ctx context.Context, address string, open Open, maxPayload int) (*Conn, error) {
+// Dial connects to the configured local Fabric endpoint, authenticates both
+// peers with the per-launch key, then sends OPEN carrying the one-time subject
+// capability. The address is validated by the edge configuration.
+func Dial(ctx context.Context, address string, open Open, maxPayload int, key, capability []byte) (*Conn, error) {
 	if maxPayload < 1 || maxPayload > MaxFramePayload {
 		return nil, fmt.Errorf("invalid max payload %d", maxPayload)
 	}
 	if open.MaxDatagramPayload != maxPayload {
 		return nil, fmt.Errorf("OPEN maxDatagramPayload does not match lane limit")
 	}
-	payload, err := open.Marshal()
+	if !localtrust.ValidKey(key) {
+		return nil, fmt.Errorf("invalid local trust key")
+	}
+	if len(capability) != localtrust.CapabilitySize {
+		return nil, fmt.Errorf("invalid fabric capability")
+	}
+	openJSON, err := open.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	payload := make([]byte, 0, len(capability)+len(openJSON))
+	payload = append(payload, capability...)
+	payload = append(payload, openJSON...)
+	clientNonce, err := localtrust.Random(localtrust.NonceSize)
 	if err != nil {
 		return nil, err
 	}
@@ -46,13 +63,36 @@ func Dial(ctx context.Context, address string, open Open, maxPayload int) (*Conn
 	if err != nil {
 		return nil, fmt.Errorf("dial fabric: %w", err)
 	}
-	_ = raw.SetWriteDeadline(time.Now().Add(DialTimeout))
-	err = WriteFrame(raw, Frame{Type: FrameOpen, Payload: payload})
-	_ = raw.SetWriteDeadline(time.Time{})
-	if err != nil {
+	fail := func() {
 		_ = raw.Close()
+	}
+	_ = raw.SetDeadline(time.Now().Add(DialTimeout))
+	hello := append(append([]byte{}, clientNonce...), localtrust.FabricHello(key, clientNonce)...)
+	if err := WriteFrame(raw, Frame{Type: FrameHello, Payload: hello}); err != nil {
+		fail()
+		return nil, fmt.Errorf("write fabric HELLO: %w", err)
+	}
+	challenge, err := ReadFrame(raw, MaxFramePayload)
+	if err != nil {
+		fail()
+		return nil, fmt.Errorf("read fabric CHALLENGE: %w", err)
+	}
+	if challenge.Type != FrameChallenge || len(challenge.Payload) != HandshakePayload {
+		fail()
+		return nil, protocolError("fabric peer did not send CHALLENGE")
+	}
+	serverNonce := challenge.Payload[:localtrust.NonceSize]
+	serverProof := challenge.Payload[localtrust.NonceSize:]
+	want := localtrust.FabricChallenge(key, clientNonce, serverNonce)
+	if !localtrust.Equal(serverProof, want) {
+		fail()
+		return nil, errors.New("fabric peer authentication failed")
+	}
+	if err := WriteFrame(raw, Frame{Type: FrameOpen, Payload: payload}); err != nil {
+		fail()
 		return nil, fmt.Errorf("write OPEN: %w", err)
 	}
+	_ = raw.SetDeadline(time.Time{})
 	return &Conn{Conn: raw, maxPayload: maxPayload}, nil
 }
 

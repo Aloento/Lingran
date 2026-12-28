@@ -29,6 +29,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 
 	"tsubasa.example/v1/edge/h3/internal/fabric"
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 const (
@@ -125,14 +126,26 @@ func (l *fabricLane) recv(timeout time.Duration) (fabric.Frame, error) {
 	return fabric.ReadFrame(l.conn, fabric.MaxFramePayload)
 }
 
-// fabricHarness accepts loopback fabric connections and decodes OPEN.
+// fabricHarness is a synthetic fabric implementation of the authenticated
+// handshake and one-time capability redemption. It is a test double, not the
+// .NET bridge.
 type fabricHarness struct {
 	t        *testing.T
 	ln       net.Listener
 	lanes    chan *fabricLane
 	accepted atomic.Int64
+	opened   atomic.Int64
+	rejected atomic.Int64
+	key      []byte
 	mu       sync.Mutex
 	conns    map[net.Conn]struct{}
+	issued   map[string]fabricCapability
+}
+
+type fabricCapability struct {
+	subject string
+	tokenID string
+	expires time.Time
 }
 
 func newFabricHarness(t *testing.T) *fabricHarness {
@@ -141,7 +154,11 @@ func newFabricHarness(t *testing.T) *fabricHarness {
 	if err != nil {
 		t.Fatalf("listen fabric: %v", err)
 	}
-	f := &fabricHarness{t: t, ln: ln, lanes: make(chan *fabricLane, 64), conns: make(map[net.Conn]struct{})}
+	key, err := localtrust.NewKey()
+	if err != nil {
+		t.Fatalf("generate fabric test key: %v", err)
+	}
+	f := &fabricHarness{t: t, ln: ln, lanes: make(chan *fabricLane, 64), key: key, conns: make(map[net.Conn]struct{}), issued: make(map[string]fabricCapability)}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -155,22 +172,76 @@ func newFabricHarness(t *testing.T) *fabricHarness {
 	return f
 }
 
+// issueCapability mimics the .NET bridge issuing a short-lived, subject-bound
+// capability after delegated bearer authentication succeeds.
+func (f *fabricHarness) issueCapability(subject, tokenID string) (string, error) {
+	raw, err := localtrust.Random(localtrust.CapabilitySize)
+	if err != nil {
+		return "", err
+	}
+	capability := localtrust.Encode(raw)
+	f.mu.Lock()
+	f.issued[capability] = fabricCapability{subject: subject, tokenID: tokenID, expires: time.Now().Add(30 * time.Second)}
+	f.mu.Unlock()
+	return capability, nil
+}
+
+// redeemCapability removes a capability before checking its binding, modeling
+// the bridge's single-use semantics even when the binding does not match.
+func (f *fabricHarness) redeemCapability(capability []byte, open fabric.Open) bool {
+	if len(capability) != localtrust.CapabilitySize {
+		return false
+	}
+	f.mu.Lock()
+	text := localtrust.Encode(capability)
+	issued, ok := f.issued[text]
+	delete(f.issued, text)
+	f.mu.Unlock()
+	return ok && time.Now().Before(issued.expires) && open.Subject == issued.subject && open.TokenID == issued.tokenID
+}
+
 func (f *fabricHarness) readOpen(c net.Conn) {
-	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	fr, err := fabric.ReadFrame(c, fabric.MaxFramePayload)
-	if err != nil || fr.Type != fabric.FrameOpen {
+	fail := func() {
+		f.rejected.Add(1)
 		_ = c.Close()
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	hello, err := fabric.ReadFrame(c, fabric.MaxFramePayload)
+	if err != nil || hello.Type != fabric.FrameHello || len(hello.Payload) != fabric.HandshakePayload {
+		fail()
 		return
 	}
-	open, err := fabric.ParseOpen(fr.Payload)
+	clientNonce := hello.Payload[:localtrust.NonceSize]
+	clientProof := hello.Payload[localtrust.NonceSize:]
+	if !localtrust.Equal(clientProof, localtrust.FabricHello(f.key, clientNonce)) {
+		fail()
+		return
+	}
+	serverNonce, err := localtrust.Random(localtrust.NonceSize)
 	if err != nil {
-		_ = c.Close()
+		fail()
+		return
+	}
+	challenge := append(append([]byte{}, serverNonce...), localtrust.FabricChallenge(f.key, clientNonce, serverNonce)...)
+	if err := fabric.WriteFrame(c, fabric.Frame{Type: fabric.FrameChallenge, Payload: challenge}); err != nil {
+		fail()
+		return
+	}
+	fr, err := fabric.ReadFrame(c, fabric.MaxFramePayload)
+	if err != nil || fr.Type != fabric.FrameOpen || len(fr.Payload) < localtrust.CapabilitySize+1 || len(fr.Payload) > localtrust.CapabilitySize+fabric.MaxOpenPayload {
+		fail()
+		return
+	}
+	open, err := fabric.ParseOpen(fr.Payload[localtrust.CapabilitySize:])
+	if err != nil || !f.redeemCapability(fr.Payload[:localtrust.CapabilitySize], open) {
+		fail()
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	f.mu.Lock()
 	f.conns[c] = struct{}{}
 	f.mu.Unlock()
+	f.opened.Add(1)
 	f.lanes <- &fabricLane{conn: c, open: open}
 }
 
@@ -196,23 +267,34 @@ func (f *fabricHarness) close() {
 
 // introspectionServer is an h2c-only mock of the delegated .NET check.
 type introspectionServer struct {
-	t          *testing.T
-	ln         net.Listener
-	srv        *http.Server
-	calls      atomic.Int64
-	violations atomic.Int64
-	delay      atomic.Int64
-	mu         sync.Mutex
-	lastAuth   string
+	t           *testing.T
+	ln          net.Listener
+	srv         *http.Server
+	fabric      *fabricHarness
+	key         []byte
+	calls       atomic.Int64
+	challenges  atomic.Int64
+	localReject atomic.Int64
+	violations  atomic.Int64
+	delay       atomic.Int64
+	mu          sync.Mutex
+	lastAuth    string
+	pending     map[string]introspectionChallenge
 }
 
-func newIntrospectionServer(t *testing.T) *introspectionServer {
+type introspectionChallenge struct {
+	clientNonce []byte
+	serverNonce []byte
+	expires     time.Time
+}
+
+func newIntrospectionServer(t *testing.T, f *fabricHarness) *introspectionServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen introspection: %v", err)
 	}
-	s := &introspectionServer{t: t, ln: ln}
+	s := &introspectionServer{t: t, ln: ln, fabric: f, key: append([]byte(nil), f.key...), pending: make(map[string]introspectionChallenge)}
 	var protocols http.Protocols
 	protocols.SetUnencryptedHTTP2(true)
 	s.srv = &http.Server{Handler: http.HandlerFunc(s.handle), Protocols: &protocols, ReadHeaderTimeout: 5 * time.Second}
@@ -244,33 +326,122 @@ func (s *introspectionServer) handle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	s.calls.Add(1)
-	auth := r.Header.Get("Authorization")
-	s.mu.Lock()
-	s.lastAuth = auth
-	s.mu.Unlock()
 	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1024))
-	if d := s.delay.Load(); d > 0 {
-		select {
-		case <-time.After(time.Duration(d)):
-		case <-r.Context().Done():
+	rejectLocal := func() {
+		s.localReject.Add(1)
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusBadRequest)
+	}
+	single := func(name string) (string, bool) {
+		values := r.Header.Values(name)
+		if len(values) != 1 {
+			return "", false
+		}
+		return values[0], true
+	}
+	decode := func(name string) ([]byte, bool) {
+		text, ok := single(name)
+		if !ok {
+			return nil, false
+		}
+		value, err := localtrust.DecodeExact(text, localtrust.NonceSize)
+		return value, err == nil
+	}
+	phase, ok := single(localtrust.HeaderPhase)
+	if !ok {
+		rejectLocal()
+		return
+	}
+	switch phase {
+	case localtrust.PhaseChallenge:
+		clientNonce, hasNonce := decode(localtrust.HeaderNonce)
+		proofText, hasProof := single(localtrust.HeaderProof)
+		if !hasNonce || !hasProof || len(r.Header.Values("Authorization")) != 0 || string(proofText) == "" {
+			rejectLocal()
 			return
 		}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	switch auth {
-	case testValidAuthorization, testValidLowerAuthorization:
-		_, _ = io.WriteString(w, `{"active":true,"sub":"subject-1","jti":"token-1"}`)
-	case testInactiveAuthorization:
-		_, _ = io.WriteString(w, `{"active":false}`)
-	case testUnavailableAuthorization:
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = io.WriteString(w, `{"active":false}`)
-	case testGarbageAuthorization:
-		_, _ = io.WriteString(w, `not json`)
+		proof, err := localtrust.DecodeExact(proofText, localtrust.ProofSize)
+		if err != nil || !localtrust.Equal(proof, localtrust.IntrospectChallengeRequest(s.key, "/introspect", clientNonce)) {
+			rejectLocal()
+			return
+		}
+		serverNonce, err := localtrust.Random(localtrust.NonceSize)
+		if err != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		s.mu.Lock()
+		s.pending[r.RemoteAddr] = introspectionChallenge{clientNonce: clientNonce, serverNonce: serverNonce, expires: time.Now().Add(time.Duration(localtrust.ChallengeTTL) * time.Second)}
+		s.mu.Unlock()
+		s.challenges.Add(1)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(localtrust.HeaderServerNonce, localtrust.Encode(serverNonce))
+		w.Header().Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectChallengeReply(s.key, "/introspect", clientNonce, serverNonce)))
+		w.WriteHeader(http.StatusOK)
+		return
+	case localtrust.PhaseAuthenticate:
+		auth, hasAuth := single("Authorization")
+		authNonceText, hasAuthNonce := single(localtrust.HeaderNonce)
+		serverNonceText, hasServerNonce := single(localtrust.HeaderServerNonce)
+		proofText, hasProof := single(localtrust.HeaderProof)
+		s.mu.Lock()
+		pending, exists := s.pending[r.RemoteAddr]
+		delete(s.pending, r.RemoteAddr)
+		s.mu.Unlock()
+		if !hasAuth || !hasAuthNonce || !hasServerNonce || !hasProof || !exists || time.Now().After(pending.expires) {
+			rejectLocal()
+			return
+		}
+		authNonce, authNonceErr := localtrust.DecodeExact(authNonceText, localtrust.NonceSize)
+		serverNonce, serverNonceErr := localtrust.DecodeExact(serverNonceText, localtrust.NonceSize)
+		proof, proofErr := localtrust.DecodeExact(proofText, localtrust.ProofSize)
+		if authNonceErr != nil || serverNonceErr != nil || proofErr != nil || !localtrust.Equal(serverNonce, pending.serverNonce) {
+			rejectLocal()
+			return
+		}
+		want := localtrust.IntrospectAuthenticateRequest(s.key, "/introspect", pending.clientNonce, pending.serverNonce, authNonce, auth)
+		if !localtrust.Equal(proof, want) {
+			rejectLocal()
+			return
+		}
+		s.calls.Add(1)
+		s.mu.Lock()
+		s.lastAuth = auth
+		s.mu.Unlock()
+		if d := s.delay.Load(); d > 0 {
+			select {
+			case <-time.After(time.Duration(d)):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		signedJSON := func(body []byte) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectResponse(s.key, "/introspect", pending.clientNonce, pending.serverNonce, authNonce, body)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+		}
+		switch auth {
+		case testValidAuthorization, testValidLowerAuthorization:
+			capability, err := s.fabric.issueCapability("subject-1", "token-1")
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			signedJSON([]byte(fmt.Sprintf("{\"active\":true,\"sub\":\"subject-1\",\"jti\":\"token-1\",\"fabricCapability\":%q}", capability)))
+		case testGarbageAuthorization:
+			signedJSON([]byte("not json"))
+		case testUnavailableAuthorization:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+		return
 	default:
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"active":false}`)
+		rejectLocal()
+		return
 	}
 }
 
@@ -360,7 +531,7 @@ func newTestEnv(t *testing.T, mutate func(*Config)) *testEnv {
 	}
 	e.fabric = newFabricHarness(t)
 	t.Cleanup(e.fabric.close)
-	e.intro = newIntrospectionServer(t)
+	e.intro = newIntrospectionServer(t, e.fabric)
 	t.Cleanup(e.intro.close)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/echo", e.handleEcho)
@@ -378,6 +549,7 @@ func newTestEnv(t *testing.T, mutate func(*Config)) *testEnv {
 		Origin:           e.origin.URL,
 		IntrospectionURL: e.intro.url(),
 		FabricAddress:    e.fabric.ln.Addr().String(),
+		LocalTrustKey:    append([]byte(nil), e.fabric.key...),
 		Logger:           slog.New(slog.NewTextHandler(e.logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	if mutate != nil {

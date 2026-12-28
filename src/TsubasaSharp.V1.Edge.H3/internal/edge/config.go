@@ -11,6 +11,7 @@ import (
 
 	"tsubasa.example/v1/edge/h3/internal/fabric"
 	"tsubasa.example/v1/edge/h3/internal/introspect"
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 const (
@@ -35,8 +36,9 @@ const (
 
 // Config is the complete, static sidecar configuration. There is no runtime
 // control API. Zero-valued numeric limits select the documented defaults;
-// negative values are rejected. Secrets are read only from the certificate and
-// key files; bearer tokens exist only in request memory.
+// negative values are rejected. TLS secrets are read from the certificate and
+// key files. The per-launch local trust key is supplied by the host process;
+// bearer tokens, capabilities and nonces exist only in memory.
 type Config struct {
 	// Listen is the single UDP socket, e.g. "0.0.0.0:4433" or "127.0.0.1:4433".
 	Listen string
@@ -51,6 +53,10 @@ type Config struct {
 	IntrospectionURL string
 	// FabricAddress is the loopback TCP endpoint for authenticated lane frames.
 	FabricAddress string
+	// LocalTrustKey is the 32-byte random key shared with the local .NET
+	// introspection endpoint and fabric listener. There is no default. The CLI
+	// reads it from localtrust.EnvKey instead of argv. It is never logged.
+	LocalTrustKey []byte
 
 	MaxConnections       int
 	MaxProxyRequests     int
@@ -199,6 +205,9 @@ func (c *Config) Validate() error {
 	}
 	if c.CertFile == "" || c.KeyFile == "" {
 		return fmt.Errorf("certificate and key files are required")
+	}
+	if !localtrust.ValidKey(c.LocalTrustKey) {
+		return fmt.Errorf("local trust key must be 32 non-zero bytes")
 	}
 	if _, err := parseLoopbackOrigin(c.Origin); err != nil {
 		return err

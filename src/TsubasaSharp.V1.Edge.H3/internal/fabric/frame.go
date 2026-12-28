@@ -26,13 +26,21 @@ const (
 type FrameType uint8
 
 const (
-	// FrameOpen is sent exactly once by the edge, as the first frame.
+	// FrameOpen is sent exactly once by the edge after HELLO and CHALLENGE,
+	// before any DATA. Its payload begins with the raw 32-byte capability.
 	FrameOpen FrameType = 1
 	// FrameData carries one opaque TS1 datagram payload in either direction.
 	FrameData FrameType = 2
 	// FrameClose is the terminal frame in either direction; payload must be empty.
 	FrameClose FrameType = 3
+	// FrameHello carries clientNonce || HMAC for the local fabric handshake.
+	FrameHello FrameType = 4
+	// FrameChallenge carries serverNonce || HMAC for the local fabric handshake.
+	FrameChallenge FrameType = 5
 )
+
+// HandshakePayload is the fixed nonce-plus-proof payload of HELLO and CHALLENGE.
+const HandshakePayload = 32 + 32
 
 // ErrProtocol marks a malformed or out-of-order fabric frame.
 var ErrProtocol = errors.New("fabric protocol error")
@@ -81,6 +89,10 @@ func ReadFrame(r io.Reader, maxPayload int) (Frame, error) {
 		if n != 0 {
 			return Frame{}, protocolError("CLOSE must have an empty payload")
 		}
+	case FrameHello, FrameChallenge:
+		if n != HandshakePayload {
+			return Frame{}, protocolError("handshake payload length %d out of range", n)
+		}
 	default:
 		return Frame{}, protocolError("unknown frame type %d", typ)
 	}
@@ -108,6 +120,11 @@ func WriteFrame(w io.Writer, f Frame) error {
 	case FrameClose:
 		if len(f.Payload) != 0 {
 			return protocolError("CLOSE must have an empty payload")
+		}
+	case FrameHello, FrameChallenge:
+		n = len(f.Payload)
+		if n != HandshakePayload {
+			return protocolError("handshake payload length %d out of range", n)
 		}
 	default:
 		return protocolError("unknown frame type %d", f.Type)

@@ -1,13 +1,20 @@
 package edge
 
 import (
+	"bytes"
+	"reflect"
 	"testing"
 	"time"
 
 	"tsubasa.example/v1/edge/h3/internal/fabric"
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 func validTestConfig() Config {
+	key, err := localtrust.NewKey()
+	if err != nil {
+		panic(err)
+	}
 	return Config{
 		Listen:           "127.0.0.1:0",
 		CertFile:         "cert.pem",
@@ -15,6 +22,7 @@ func validTestConfig() Config {
 		Origin:           "http://127.0.0.1:8080",
 		IntrospectionURL: "http://127.0.0.1:8081/introspect",
 		FabricAddress:    "127.0.0.1:9000",
+		LocalTrustKey:    key,
 	}
 }
 
@@ -30,6 +38,7 @@ func TestConfigValidateAppliesDefaults(t *testing.T) {
 		Origin:               cfg.Origin,
 		IntrospectionURL:     cfg.IntrospectionURL,
 		FabricAddress:        cfg.FabricAddress,
+		LocalTrustKey:        cfg.LocalTrustKey,
 		MaxConnections:       64,
 		MaxProxyRequests:     128,
 		MaxAuthRequests:      32,
@@ -41,7 +50,7 @@ func TestConfigValidateAppliesDefaults(t *testing.T) {
 		HandshakeIdleTimeout: 5 * time.Second,
 		Logger:               cfg.Logger,
 	}
-	if after := cfg; after != want {
+	if after := cfg; !reflect.DeepEqual(after, want) {
 		t.Fatalf("defaults mismatch:\n got %+v\nwant %+v", after, want)
 	}
 	if cfg.Logger == nil {
@@ -51,7 +60,7 @@ func TestConfigValidateAppliesDefaults(t *testing.T) {
 	if err := again.Validate(); err != nil {
 		t.Fatalf("second Validate: %v", err)
 	}
-	if again != cfg {
+	if !reflect.DeepEqual(again, cfg) {
 		t.Fatal("Validate is not idempotent")
 	}
 }
@@ -97,6 +106,10 @@ func TestConfigValidateRejectsInvalidValues(t *testing.T) {
 		{"fabric non-loopback", func(c *Config) { c.FabricAddress = "192.0.2.10:9000" }},
 		{"fabric port zero", func(c *Config) { c.FabricAddress = "127.0.0.1:0" }},
 		{"fabric missing port", func(c *Config) { c.FabricAddress = "127.0.0.1" }},
+		{"missing local trust key", func(c *Config) { c.LocalTrustKey = nil }},
+		{"short local trust key", func(c *Config) { c.LocalTrustKey = []byte{1, 2, 3} }},
+		{"long local trust key", func(c *Config) { c.LocalTrustKey = bytes.Repeat([]byte{1}, localtrust.KeySize+1) }},
+		{"all-zero local trust key", func(c *Config) { c.LocalTrustKey = make([]byte, localtrust.KeySize) }},
 		{"max connections negative", func(c *Config) { c.MaxConnections = -1 }},
 		{"max connections over cap", func(c *Config) { c.MaxConnections = maxAllowedConnections + 1 }},
 		{"max proxy requests negative", func(c *Config) { c.MaxProxyRequests = -1 }},

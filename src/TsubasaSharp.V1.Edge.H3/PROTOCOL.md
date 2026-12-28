@@ -53,13 +53,13 @@ The checks below happen in order before any TS1 data is accepted:
 1. **Peer HTTP/3 datagram setting.** The handler waits for the peer's SETTINGS through the `http3.Settingser` interface and requires `EnableDatagrams == true` (the peer sent `SETTINGS_H3_DATAGRAM` `0x33=1`). If the setting is absent or false, the response is `404 not found`, with no `WWW-Authenticate`, no introspection call and no Fabric connection. A client that negotiates QUIC datagrams but omits the HTTP/3 setting, or omits both, is rejected. The gate applies even to a request carrying a valid-looking bearer.
 2. **Authorization syntax.** Exactly one `Authorization` header field must be present. Its value is accepted only if the scheme is `Bearer` compared case-insensitively, followed by one literal space (extra leading spaces before the token are allowed, tabs are not), then a token of 1 to 8192 characters from `ALPHA / DIGIT / "-" / "." / "_" / "~" / "+" / "/"`, optionally followed by trailing `=` padding. Missing, wrong-scheme, malformed, empty, over-long or duplicate fields receive a uniform `401 unauthorized` with `WWW-Authenticate: Bearer`; introspection and Fabric are not contacted. This syntax check is not authentication and the token bytes are never interpreted by the sidecar.
 3. **Auth concurrency slot.** At most `MaxAuthRequests` introspection calls run concurrently. If no slot is free, return the uniform `503 service unavailable` with `Retry-After: 1`; do not call introspection or Fabric.
-4. **Delegated introspection.** The complete original `Authorization` field value is forwarded verbatim in a single h2c POST to the configured URL (section 5). The call has a 3 s timeout and is not retried or cached. An explicit negative decision (introspection 401/403, or 200 with `active=false`) produces `401 unauthorized` with `WWW-Authenticate: Bearer`. Any other failure (transport, timeout, 3xx or other status, malformed/oversized body, 200 with `active=true` but missing or invalid identity) fails closed with `503 service unavailable` and `Retry-After: 1`. Neither outcome reaches the Fabric lane slot or dials Fabric. A cancelled request context ends handling without a response.
+4. **Delegated signed introspection.** The client first proves the per-launch local key and verifies the server's challenge reply (section 5). It then sends the complete original `Authorization` field value verbatim on a second h2c POST. The exchange has a 3 s combined timeout and is not retried or cached. An explicit negative decision (introspection 401/403, or signed 200 with `active=false`) produces `401 unauthorized` with `WWW-Authenticate: Bearer`. Any other failure (local key/proof/challenge failure, transport or timeout failure, 3xx or other status, malformed/oversized or unsigned body, 200 with `active=true` but missing or invalid identity or capability) fails closed with `503 service unavailable` and `Retry-After: 1`. A wrong key or failed server challenge means the credential is never sent. Neither outcome reaches the Fabric lane slot or dials Fabric. A cancelled request context ends handling without a response.
 5. **Lane concurrency slot.** At most `MaxLanes` authenticated lanes exist concurrently. If no slot is free, return `503` with `Retry-After: 1`; no Fabric connection is made.
-6. **Fabric open.** A random lane id is generated and a Fabric OPEN record is built from the introspected identity. One loopback TCP connection is dialled and its first frame is OPEN (section 6). Dial or OPEN-write failure yields `503` with `Retry-After: 1` after the lane slot is released. Only after the OPEN write succeeds does the handler commit the lane.
+6. **Authenticated Fabric open.** A random lane id is generated and a Fabric OPEN JSON record is built from the introspected identity. One loopback TCP connection is dialled; the edge sends keyed HELLO, verifies the peer's CHALLENGE, then sends one OPEN carrying the 32-byte single-use capability from authentication followed by the JSON record (section 6). Dial, handshake or OPEN-write failure yields `503` with `Retry-After: 1` after the lane slot is released. Only after the OPEN write succeeds does the edge commit the lane. The .NET listener independently parses the record and atomically redeems the capability against its bound subject/token before invoking its handler; a rejection there ends the lane after the HTTP 200 rather than changing the status.
 
 On success the response is `:status 200` with `Content-Type: application/ts1`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and no body framing headers. The header block is flushed before the lane begins. There is no 1xx and no response-stream payload. The 200 commits the lane even if Fabric closes immediately afterwards; closures after that point are normal or abnormal stream termination as in section 4.5, not HTTP error statuses.
 
-Authenticated success requires a positive introspection result; syntactically valid but unknown, inactive or unverifiable credentials never open a lane. The response after an introspection result never reveals whether a token exists, is inactive or is expired beyond the uniform 401/503 distinction (backend unavailable is 503).
+Authenticated success requires a signed positive introspection result with a valid capability; syntactically valid but unknown, inactive or unverifiable credentials never open a lane. The response after an introspection result never reveals whether a token exists, is inactive or is expired beyond the uniform 401/503 distinction (backend unavailable or local authentication failure is 503). Local authentication failures are not authentication-policy decisions.
 
 ## 4. TS1 payloads, datagrams and closure
 
@@ -87,69 +87,113 @@ If the HTTP/3 request context is cancelled (client sends STOP_SENDING/RESET_STRE
 
 ### 4.5 Lane failure (abnormal)
 
-The lane fails if any bytes arrive on the TS1 stream, the Fabric peer sends a malformed frame, an oversized/zero DATA frame, an unexpected OPEN, or EOF without CLOSE, a goroutine gets an unexpected Fabric or receive error, or the parent context is cancelled. On a still-live stream the server cancels both stream directions with `H3_REQUEST_CANCELLED` (`0x10c`); the client sees a response-body error rather than clean EOF. It closes the Fabric connection with best-effort CLOSE and releases the lane slot. Other streams and lanes are unaffected. The connection remains usable for new lanes after the failed stream terminates, subject to the connection and stream limits.
+The lane fails if any bytes arrive on the TS1 stream, the Fabric peer sends a malformed frame, an oversized/zero DATA frame, an unexpected HELLO/CHALLENGE/OPEN after the lane opened, or EOF without CLOSE, a goroutine gets an unexpected Fabric or receive error, or the parent context is cancelled. On a still-live stream the server cancels both stream directions with `H3_REQUEST_CANCELLED` (`0x10c`); the client sees a response-body error rather than clean EOF. It closes the Fabric connection with best-effort CLOSE and releases the lane slot. Other streams and lanes are unaffected. The connection remains usable for new lanes after the failed stream terminates, subject to the connection and stream limits.
 
 An abrupt Fabric transport reset can mean a preceding best-effort CLOSE was lost when unread bytes caused a TCP reset; the peer must still treat loss of the TCP connection without CLOSE as abnormal. The exact HTTP/3 application error observed at the client can be affected by library error wrapping; tests assert the `H3_REQUEST_CANCELLED` outcome on the loopback stream-reset path and `H3_NO_ERROR` on server shutdown.
 
-## 5. Introspection contract (h2c, loopback only)
+## 5. Local trust and signed introspection contract
 
-The configured `-introspect` URL must be `http` with a literal loopback host (127.0.0.0/8 or ::1), an optional port, a non-empty path, and no user info, query, fragment, whitespace or control bytes. DNS names such as `localhost` are rejected, so no resolution can redirect the call. There is no TLS on this local hop: the operator must keep it on the trusted host/loopback boundary. The Go client uses HTTP/2 over cleartext with prior knowledge (`SetUnencryptedHTTP2(true)`), disables environment proxies, does not follow redirects, uses a dedicated connection pool with 16-connection and 30 s idle limits, caps response headers at 8 KiB (library client bound) and allows at most 16 KiB of response body. The client timeout is 3 s, including connecting.
+### 5.1 Per-launch key and trust boundary
 
-Request:
+Both loopback hops use HMAC-SHA256 under one per-launch 256-bit key K. This is symmetric local authentication between cooperating processes, not TLS, encryption, an OS-mediated peer identity or process isolation. The launcher generates K once per launch and gives each local component the raw 32 bytes or its canonical unpadded base64url text (43 characters). `H3_EDGE_LOCAL_TRUST_KEY` is the only Go input for K (environment, not a flag); it is read at startup and must be canonical base64url of 32 non-zero bytes. .NET `H3LocalTrust.FromBase64Url` / the span constructor applies the same validation. Invalid or missing K rejects startup. K is retained in managed memory for the process lifetime; there is no rotation or automatic erasure. No key, nonce, proof, authorization value or capability is written to logs, response bodies, errors or repository files. A local principal that can read the key/environment or process memory, debug either process, or influence the launcher is inside the residual trust boundary; the links and environment are not confidential from that principal.
 
-```http
-POST {configured path} HTTP/2
-Host: {configured loopback host:port}
-Authorization: {complete original field value, verbatim}
-Accept: application/json
+Wire values that are 32 bytes are encoded as 43-character canonical unpadded base64url in HTTP headers and as raw 32 bytes in the Fabric handshake/OPEN. Each peer generates fresh 32-byte nonces. `HMAC(K, label || parts...)` hashes the ASCII domain label followed directly by the fixed binary fields below, with no separators:
+
+```text
+D    = SHA256(UTF8("POST\n" || configured URL path))
+C    = client nonce; S = server nonce; A = authenticate nonce
+Lc   = "tsubasa-h3/local/introspect/challenge/v1"
+Lr   = "tsubasa-h3/local/introspect/reply/v1"
+La   = "tsubasa-h3/local/introspect/authenticate/v1"
+Lres = "tsubasa-h3/local/introspect/response/v1"
+
+challenge proof = HMAC(K, Lc || D || C)
+reply proof     = HMAC(K, Lr || D || C || S)
+auth proof      = HMAC(K, La || D || C || S || A || SHA256(UTF8(authorization_value)))
+response proof  = HMAC(K, Lres || D || C || S || A || SHA256(response_body))
 ```
 
-No request body is sent. The endpoint must accept HTTP/2 prior-knowledge cleartext and a POST with the original `Authorization` value. The sidecar does not parse the token, check revocation locally, add another header, retry, cache or persist a result. HTTP/2 protocol errors or connection failures fail closed. Concurrent calls are bounded by the auth slots (default 32); the transport's connection pool is also bounded independently at 16 connections per host.
+Comparisons are constant-time. The authorization digest binds the complete header value without interpreting it. The configured path is the validated URL path (`u.Path` in Go), not its query, fragment or host. The .NET endpoint checks the decoded request path against its configured path with ordinal comparison. Both implementations use the same labels and field ordering; the shared synthetic vectors in the Go and .NET tests are the interoperability check.
 
-Response contract:
+### 5.2 h2c exchange and wire contract
 
-| Introspection response | Sidecar meaning | TS1 result |
+The configured `-introspect` URL must be `http` with a literal loopback host (127.0.0.0/8 or ::1), an optional port, a non-empty path, and no user info, query, fragment, whitespace or control bytes. DNS names such as `localhost` are rejected, so resolution cannot redirect the call. There is no TLS on this hop. The Go client uses HTTP/2 cleartext with prior knowledge (`SetUnencryptedHTTP2(true)`), disables proxies and redirects, requests a single pooled connection per host (`MaxConnsPerHost=1`), caps response headers at 8 KiB and response body at 16 KiB, and uses a 3 s overall timeout including connect. A per-client gate serializes whole exchanges because the server allows one outstanding challenge per Kestrel connection; `-max-auth-requests` is an admission bound, not parallel exchange throughput. A dropped/redialled connection changes `Connection.Id`, so its challenge cannot be redeemed and the attempt fails closed.
+
+Both requests are `POST {configured path} HTTP/2` with `Host` for the configured loopback endpoint, `Accept: application/json` and no body. Header names from section 5.1 use the constants `X-Tsubasa-Local-Phase`, `X-Tsubasa-Local-Nonce`, `X-Tsubasa-Local-Server-Nonce` and `X-Tsubasa-Local-Proof`.
+
+1. **Challenge.** The request has `X-Tsubasa-Local-Phase: challenge`, `X-Tsubasa-Local-Nonce: C`, `X-Tsubasa-Local-Proof: challenge proof`, and **no** `Authorization` field. A valid reply is an empty `200`, `Cache-Control: no-store`, server nonce `S` in `X-Tsubasa-Local-Server-Nonce`, and `reply proof` in `X-Tsubasa-Local-Proof`. The server binds the pending `(C,S)` to the Kestrel `Connection.Id`. The client verifies status, HTTP/2, the canonical fields and the reply proof before proceeding. If any check fails, the original credential is never sent.
+2. **Authenticate.** The request has `X-Tsubasa-Local-Phase: authenticate`, the original `Authorization` value verbatim, `X-Tsubasa-Local-Nonce: A`, `X-Tsubasa-Local-Server-Nonce: S`, and `auth proof` in `X-Tsubasa-Local-Proof`. The server locates the outstanding challenge by connection, checks `S`, then consumes the pending challenge and verifies the proof against `C,S,A` and the credential digest. Once an authenticate request reaches proof verification, its challenge is removed even if that proof or nonce is wrong. An attempt rejected before that (for example a missing or duplicate field) does not authorize anything; the challenge expires after 5 s. Local proof/precondition failure returns an empty `400` without calling the Bearer handler.
+3. **Token validation.** Only after the local proof succeeds, the endpoint calls the existing `Bearer` authentication handler / `BearerTokenService`. Invalid, expired or revoked tokens and authentication failures are then mapped to the uniform empty responses below. Store exceptions are caught and return empty `503`. Valid claims supply the authenticated `sub` (device id) and `jti` (token record id); they must each be 1..128 printable ASCII bytes `0x21..0x7e`. The endpoint issues a capability bound to both and returns the signed success.
+
+The Go client requires HTTP/2 with no redirect and checks each response itself. A `200` success must carry a valid response proof, one JSON object with exactly the four members below (unknown members, wrong types or trailing data are rejected), `active: true`, valid `sub`/`jti` and a canonical 32-byte capability. The response body is capped at 16 KiB.
+
+```json
+{"active":true,"sub":"subject-1","jti":"sample-token","fabricCapability":"<43-character base64url capability>"}
+```
+
+The endpoint's response mapping is exhaustive:
+
+| Endpoint condition | Endpoint response | Sidecar / TS1 result |
 | --- | --- | --- |
-| `200` JSON object with `"active": true` and valid `"sub"` and `"jti"` strings | Authenticated principal: `Subject = sub`, `TokenID = jti` | Continue to lane slot and Fabric OPEN |
-| `200` with `"active": false` | Explicit negative | 401, no lane |
-| `401` or `403` | Negative decision | 401, no lane |
-| Other 2xx/3xx/4xx/5xx status, transport or timeout failure, non-JSON body, body over 16 KiB, `active` not a JSON boolean | Backend unavailable/invalid | 503 with `Retry-After: 1`, fail closed, no lane |
-| `200` with `"active": true` but missing/invalid `sub` or `jti` | Invalid backend response | 503, fail closed, no lane |
+| Non-loopback peer or decoded path does not exactly equal the configured path | empty `404`, no-store | Not expected on the loopback binding; client fails closed |
+| Not POST, missing/duplicate/unknown local phase, missing connection id, malformed/duplicate local fields | empty `400`, no-store | Fail closed before token validation (503 at TS1) |
+| Challenge with any `Authorization`, bad proof, missing/invalid fields, or capacity unavailable | empty `400`; capacity exhaustion is empty `503` | Fail closed; credential was not sent (503 at TS1) |
+| Valid challenge | empty `200`, server-nonce and reply-proof headers, no-store | Client proceeds only after verifying them |
+| Authenticate with missing/duplicate `Authorization`, bad/missing nonces or proof, unknown/replayed/expired/wrong-connection challenge | empty `400`, no-store | No token handler call; client sees 503 at TS1 |
+| After verified local proof: token handler rejects/returns failure | empty `401`, no-store | Client `401`/`403`/signed `active=false` -> TS1 `401`; no lane |
+| After verified local proof: store exception, missing/invalid claims, capability capacity exhausted, or unexpected handler exception before the response starts | empty `503`, no-store | Client other status/response failure -> TS1 `503`; no lane |
+| After verified local proof: success | `200`, `Content-Type: application/json`, body above, response-proof header, no-store | Client requires valid proof/body/capability, then continues to the lane slot and authenticated Fabric open |
 
-The body is decoded as one JSON object with fields `active` (boolean), `sub` (string) and `jti` (string). Unknown object members are ignored by Go's JSON decoder; trailing non-whitespace data, malformed JSON or wrong field types fail the response. Each identity string must be 1..128 bytes of printable ASCII `0x21..0x7e` (no spaces or controls). The TS1 Authorization value must itself satisfy section 3, but the endpoint is authoritative for whether it maps to an active principal. The endpoint should return the exact field names above and must not echo the credential. `sub` and `jti` are placed in the local Fabric OPEN record; the bearer value never is.
+All failure responses are empty. A `200` without a valid proof is a failure; redirects are never followed. `sub` and `jti` are passed to the authenticated Fabric OPEN record; the bearer value never is. The endpoint must not echo credentials, nonces or proofs in an error. Local authentication failure is not an authentication-policy decision and never maps to TS1 `401`; the client reports it as a generic backend failure (`503` at TS1). All responses in this contract are produced by the .NET `BearerIntrospectionServer`; this module ships the Go client and the shared trust implementation is in `TsubasaSharp.V1.H3Bridge`.
 
-This module ships only the Go client. The controlled .NET endpoint that shares the bearer-token store is a separate workstream; this document is its interoperability contract. The tests use an in-process h2c server that rejects non-HTTP/2 or non-POST requests and synthetic placeholder tokens.
+### 5.3 Challenge and capability bounds
 
-## 6. Fabric local IPC contract, version 1
+`H3LocalTrust` is the issuing/validating state for both local hops. It permits one outstanding challenge per Kestrel connection id, with a 5 s challenge lifetime and at most 4096 pending challenges. Capability issuance creates 32 random bytes, default lifetime 30 s (configurable from 1 s to 5 minutes), and at most 1024 unredeemed capabilities per `H3LocalTrust`. Expired entries are pruned during operations. Reaching a capacity bound fails closed with an empty `503` before the capability is returned. The capability is stored keyed by a digest of its canonical base64url text, is bound to the exact subject/token id strings, and is removed atomically on the first successful redemption. Expired, replayed, wrong-subject/token or malformed capabilities do not authorize a lane. Capabilities are local secrets: they must not be logged, persisted or reused as bearer tokens. Their raw 32 bytes are sent only as the prefix of the authenticated Fabric OPEN frame (section 6.3).
 
-Fabric is a loopback TCP service configured by `-fabric`. It is a strict, per-lane IPC transport to the .NET Fabric session adapter, not a network protocol and not a datagram transport. Each authenticated TS1 lane opens its own TCP connection; there is no connection reuse, multiplexing, TLS or authentication on this hop—the loopback boundary and OPEN identity are the trust basis. The sidecar dials with a 3 s timeout and 15 s keepalive, sets a 3 s write deadline only for the initial OPEN write, and clears it before returning. One Fabric connection maps to one lane; closing it ends that lane only.
+## 6. Authenticated Fabric local IPC contract, version 1
 
-### 6.1 Frame encoding
+Fabric is a loopback TCP service configured by `-fabric`. It is a strict per-lane IPC transport to the .NET Fabric session adapter, not a network protocol or datagram transport. Each authenticated TS1 lane opens its own TCP connection; there is no connection reuse, multiplexing or TLS. Loopback alone is not a trust basis: the peers perform a fresh HMAC-SHA256 HELLO/CHALLENGE handshake under K (section 5.1), then the edge presents the single-use capability issued by introspection as part of OPEN. The channel is authenticated but not encrypted, and DATA frames do not carry per-frame MACs. The .NET listener binds IPv4 loopback only and accepts connections only from a loopback peer; the Go dialer also bounds its local timeout. A local principal with K or access to process memory is still inside the trust boundary.
+
+The sidecar uses a 3 s TCP connect timeout and a 15 s keepalive, then sets one 3 s deadline covering HELLO, CHALLENGE verification and the authenticated OPEN write; it clears that deadline before returning the lane. The .NET listener applies `FabricListenerOptions.OpenTimeout` (default 3 s, valid 1 ms..24 h) to the same whole HELLO → CHALLENGE → OPEN exchange. One Fabric connection maps to one lane; closing it ends that lane only.
+
+### 6.1 Handshake and authenticated OPEN
+
+Before ordinary frame reading, the connection has a fixed three-message sequence. Nonce and proof fields are raw 32-byte values in Fabric (not base64url). The handshake labels are defined in section 5.1.
+
+1. **HELLO (type 4, edge → listener).** This must be the first frame. Its 64-byte payload is `C || HMAC(K, Lhello || C)`, where `C` is a fresh 32-byte client nonce and `Lhello = "tsubasa-h3/local/fabric/hello/v1"`. The .NET listener checks the type, exact length and proof before replying. A missing, malformed or unauthorised HELLO closes the connection without invoking a handler.
+2. **CHALLENGE (type 5, listener → edge).** After a valid HELLO the listener replies with a 64-byte payload `S || HMAC(K, Lchallenge || C || S)`, where `S` is a fresh 32-byte server nonce and `Lchallenge = "tsubasa-h3/local/fabric/challenge/v1"`. The Go client accepts only a correctly sized, authenticated CHALLENGE. If verification fails it closes the connection without sending OPEN or disclosing the capability.
+3. **Authenticated OPEN (type 1, edge → listener).** Only after a verified CHALLENGE the edge sends one OPEN whose payload is the raw 32-byte capability followed immediately by the UTF-8 OPEN JSON record of section 6.3. The total payload is 33..1056 bytes. The listener validates the frame and JSON, then atomically redeems the capability against the OPEN's exact `subject` and `tokenId`. Only a successful redemption creates the opened lane and invokes the handler. A malformed record, missing/wrong/replayed/expired capability, subject/token mismatch, timeout or replayed handshake closes the connection without invoking the handler.
+
+After this sequence, the same connection carries only DATA and CLOSE frames until it ends. Peer authentication protects the association, but confidentiality requires a protected transport outside this contract; the loopback hop does not provide it.
+
+### 6.2 Frame encoding
 
 Every frame is an 8-byte header followed by a payload, all integers big-endian:
 
 ```text
 offset  size  field
 0       1     version = 1
-1       1     type: 1 = OPEN, 2 = DATA, 3 = CLOSE
+1       1     type
 2       2     reserved = 0 (u16)
 4       4     payload length (u32, big-endian)
 8       N     payload bytes
 ```
 
-The header is always 8 bytes. `length` counts payload bytes only. Reject a frame before allocating its payload when the version is not 1, reserved is non-zero, type is unknown, or length violates the type bounds below. Frames are written with one `Write` of header plus payload. TCP is a byte stream: a reader must use full reads for the header and payload rather than assume one read equals one frame.
+The header is always 8 bytes. `length` counts payload bytes only. Reject a frame before allocating its payload when the version is not 1, reserved is non-zero, type is unknown, or length violates the state and bounds below. TCP is a byte stream: a reader must use full reads for the header and payload rather than assume one read equals one frame. The Go writer submits header plus payload in one `Write`; framing, not read/write boundaries, is the contract.
 
-| Type | Name | Payload bound | Direction and semantics |
+| Type | Name | Payload bound | Direction and state |
 | --- | --- | --- | --- |
-| 1 | OPEN | 1..1024 bytes of JSON | Exactly once, first frame, edge to Fabric only. A second OPEN or a Fabric-sent OPEN is a protocol violation. |
-| 2 | DATA | 1..`maxDatagramPayload` from that lane's OPEN, and never over 2048 absolute | Either direction; one frame carries one opaque TS1 payload. A zero-length or over-limit frame is a protocol violation. There is no coalescing. |
-| 3 | CLOSE | length 0 | Terminal in either direction; carries no reason code. The receiver treats it as clean end-of-lane for that direction. |
+| 4 | HELLO | exactly 64 bytes | Edge → listener; valid only as the first frame. |
+| 5 | CHALLENGE | exactly 64 bytes | Listener → edge; valid only once in reply to a valid HELLO, before OPEN. |
+| 1 | OPEN | 33..1056 bytes (32-byte capability prefix plus 1..1024 bytes of JSON) | Edge → listener; exactly once, after a verified CHALLENGE and before DATA. The standalone JSON-only OPEN is no longer accepted. |
+| 2 | DATA | 1..`maxDatagramPayload` from that lane's OPEN, and never over 2048 absolute | Either direction only after the lane is opened; one frame carries one opaque TS1 payload. Zero-length or over-limit is a protocol violation. There is no coalescing. |
+| 3 | CLOSE | length 0 | Terminal in either direction after the lane is opened; carries no reason code. The receiver treats it as clean end-of-lane for that direction. |
 
-The generic codec's write helper permits DATA up to the absolute 2048-byte frame maximum; the per-lane connection enforces the lane's smaller OPEN bound on both send and receive. `MaxDatagramPayload` is configurable 1..2048 (default 1200) and must equal the OPEN field. Quic-level payloads can be dropped before a Fabric frame is written (section 4.1), but Fabric must never emit a zero-length or over-OPEN-limit frame.
+Any second OPEN/HELLO/CHALLENGE or any other unexpected type at the opened state is a protocol violation. The generic Go codec accepts the handshake types for wire validation, while the dialer and listener enforce the state machine above. The codec's write helper permits DATA up to the absolute 2048-byte frame maximum; the per-lane connection enforces the lane's smaller OPEN bound on both send and receive. `MaxDatagramPayload` is configurable 1..2048 (default 1200) and must equal the OPEN field. QUIC-level payloads can be dropped before a Fabric frame is written (section 4.1), but Fabric must never emit a zero-length or over-OPEN-limit frame.
 
-### 6.2 OPEN record
+### 6.3 OPEN record
 
-The edge sends OPEN immediately after TCP connect and before any DATA. It is compact UTF-8 JSON with exactly these five members (field order as emitted; parsers must accept object member order, reject unknown members and reject trailing data):
+The edge sends the authenticated OPEN record after the handshake and before any DATA. After removing the 32-byte capability prefix, the record is compact UTF-8 JSON with exactly these five members (field order as emitted; parsers must accept object member order, reject unknown members and reject trailing data):
 
 ```json
 {"version":1,"laneId":"00112233445566778899aabbccddeeff","subject":"subject-1","tokenId":"sample-token","maxDatagramPayload":1200}
@@ -163,19 +207,19 @@ The example values are synthetic. Validation rules (mirrored by the Go `fabric.O
 - `tokenId`: the validated introspection `jti`, same grammar and length bounds. It identifies the token record, not the token secret.
 - `maxDatagramPayload`: integer 1..2048, equal to the OPEN's lane bound and the configured sidecar value. It bounds DATA payloads in both directions for this connection.
 
-OPEN must not contain the bearer token, token label/secret, peer IP address or request headers. The sidecar's identity mapping is `Subject = sub` and `TokenID = jti`; the Fabric adapter is responsible for binding the OPEN identity to the .NET Fabric session, policy and any routing state. A failed OPEN write at the edge produces a 503 before any 200 is sent; a peer that reads OPEN and rejects it should close TCP and the resulting lane fails normally (after the edge's 200) with `H3_REQUEST_CANCELLED`. The adapter should not treat the mere receipt of OPEN as proof of successful session admission unless its own validation succeeded.
+The capability prefix is not part of that JSON object. It must be the unredeemed value issued for exactly this `subject` and `tokenId`; the listener redeems it atomically during its successful validation. OPEN must not contain the bearer token, token label/secret, peer IP address or request headers. The sidecar's identity mapping is `Subject = sub` and `TokenID = jti`; the Fabric adapter is responsible for binding the OPEN identity to the .NET Fabric session, policy and any routing state. A failed connect, handshake or OPEN write at the edge produces a 503 before any 200 is sent. A listener that receives a syntactically valid OPEN and closes after rejecting session admission may do so after the edge has sent 200; that is then an abnormal lane failure rather than an HTTP status. The adapter must not treat mere receipt of OPEN as proof of session admission: successful capability redemption and its own handler validation are required.
 
-### 6.3 Ordering, close and errors
+### 6.4 Ordering, close and errors
 
-After OPEN, DATA frames flow independently in both directions and preserve the order written on each TCP direction; there is no cross-direction ordering guarantee. The following states are well-defined:
+After the authenticated OPEN, DATA frames flow independently in both directions and preserve the order written on each TCP direction; there is no cross-direction ordering guarantee. The following states are well-defined:
 
 - **Clean edge-side end (client FIN or Fabric CLOSE):** the edge attempts to send CLOSE once (best effort) before closing TCP. For client FIN the edge closes its HTTP response direction with FIN; for Fabric CLOSE it also half-closes its response with FIN. The Fabric adapter should send CLOSE on clean shutdown and then close TCP, and should treat edge CLOSE or FIN after its own CLOSE as normal.
 - **Fabric sends CLOSE:** the edge returns clean EOF to the HTTP/3 client, ends the lane and releases its slot. Any subsequent bytes on that TCP connection are ignored because the connection is being closed.
 - **TCP EOF without a CLOSE:** the edge's `Recv` returns an error distinguishing `EOF without CLOSE`; the lane fails (section 4.5). A read reset or timeout also fails the lane. The edge attempts a best-effort CLOSE before closing in these abnormal paths.
-- **Protocol violation from Fabric** (bad version/reserved/type/length, zero/oversize DATA, unexpected OPEN, malformed JSON or invalid OPEN field values): the lane fails as above and the TCP connection is closed. Unread inbound bytes can turn the final close into a TCP reset, which can cause the peer to miss the edge's best-effort CLOSE.
-- **Dial/write OPEN failure or busy Fabric:** the sidecar returns 503 before committing the lane; no Fabric connection exists or the failed one is closed. Fabric has no separate status frame; a peer that wants to reject a session can close the connection (after 200 that becomes an abnormal lane failure rather than an HTTP status).
+- **Protocol violation from Fabric** (bad version/reserved/type/length, zero/oversize DATA, unexpected OPEN/HELLO/CHALLENGE, malformed JSON or invalid OPEN field values): the lane fails as above and the TCP connection is closed. Unread inbound bytes can turn the final close into a TCP reset, which can cause the peer to miss the edge's best-effort CLOSE.
+- **Dial, handshake, OPEN-write failure or busy Fabric during admission:** the sidecar returns 503 before committing the lane; no Fabric connection exists or the failed one is closed. Fabric has no separate status frame; a peer that wants to reject a session can close the connection (after 200 that becomes an abnormal lane failure rather than an HTTP status). A listener handshake failure never invokes the lane handler.
 
-The Go implementation treats `Recv` as yielding `io.EOF` for a clean CLOSE and a distinct error for transport EOF without CLOSE. It reads at most one frame per call and rejects oversized frames from the header length before allocating the payload. The .NET adapter must enforce the same limits and semantics; sharing a parser with permissive defaults (for example allocating a payload based on an unchecked 32-bit length, accepting unknown OPEN fields, or treating TCP EOF as clean) does not satisfy this contract.
+The Go implementation treats `Recv` as yielding `io.EOF` for a clean CLOSE and a distinct error for transport EOF without CLOSE. It reads at most one frame per call and rejects oversized frames from the header length before allocating the payload. The .NET implementation enforces the same limits and semantics for authenticated lanes. Sharing a parser with permissive defaults (for example allocating a payload based on an unchecked 32-bit length, accepting unknown OPEN fields, or treating TCP EOF as clean) does not satisfy this contract.
 
 ## 7. Limits, saturation and shutdown
 
@@ -187,6 +231,12 @@ All limits are static per process. Counts are acquired without blocking and rele
 | Concurrent ordinary proxy requests | 128 | 1..1024 | Handler slot; exhaustion returns 503 with `Retry-After: 1` before proxying. |
 | Concurrent introspection calls | 32 | 1..512 | Handler slot; exhaustion returns 503 with `Retry-After: 1` before the backend call. |
 | Concurrent TS1 lanes | 32 | 1..512 | Slot after successful introspection, held for the lane lifetime; exhaustion returns 503 with `Retry-After: 1` before Fabric dial. |
+| Concurrent local introspection exchanges | 1 per sidecar client | fixed | Go `introspect.Client` serializes each complete two-POST exchange through a one-entry gate; the .NET server permits one pending challenge per Kestrel connection. Admitted TS1 auth attempts beyond that wait behind the gate, bounded by the auth handler slots and request cancellation. |
+| Local introspection HTTP/2 connections | 1 pooled per host | fixed | Go `MaxConnsPerHost=1`, 30 s idle timeout; a redial changes the Kestrel connection id, so its challenge cannot be redeemed and the attempt fails closed. |
+| Pending local introspection challenges | 4096 | fixed | Per `H3LocalTrust`, one per Kestrel connection id, 5 s lifetime; capacity fails closed and returns no challenge. |
+| Unredeemed local Fabric capabilities | 1024 | fixed | Per `H3LocalTrust`, 32 random bytes, default 30 s lifetime configurable 1 s..5 min; expiry is pruned on operations and capacity fails closed before issuance. |
+| Accepted .NET Fabric connections, including handshakes | 64 | 1..4096 | `FabricListenerOptions.MaxConcurrentLanes`; excess accepted connections are closed immediately without a handler. The listener uses IPv4 loopback and checks the remote address. |
+| Local trust key | 32 non-zero bytes (256-bit) | fixed | Required `H3_EDGE_LOCAL_TRUST_KEY` in the Go sidecar; .NET `H3LocalTrust` applies the same validation. Missing/invalid key fails startup; there is no default or auto-rotation. |
 | Incoming client bidirectional streams per connection | 64 | 1..512 | QUIC transport parameter `max_incoming_streams` from `MaxIncomingStreams`; enforced by quic-go, not an application semaphore. A client exceeding it is flow-controlled/rejected by the QUIC stack. |
 | Incoming unidirectional streams per connection | 16 | fixed | QUIC transport parameter; only the library's control/QPACK streams use this. |
 | Datagram payload | 1200 bytes | 1..2048 | `MaxDatagramPayload`, also OPEN `maxDatagramPayload`. Client inbound empty/oversize dropped; Fabric DATA above it fails the lane; a payload above the QUIC layer's current limit but within the configured bound is dropped by `SendDatagram` and the lane continues. |
@@ -198,13 +248,17 @@ All limits are static per process. Counts are acquired without blocking and rele
 | Origin response headers | 32 KiB | fixed | Reverse-proxy transport bound; origin header timeout 10 s maps to 504. |
 | QUIC stream receive window | 64 KiB initial, 256 KiB max | fixed | QUIC transport parameters for every stream. |
 | QUIC connection receive window | 256 KiB initial, 1 MiB max | fixed | QUIC transport parameter. |
-| Auth/introspection timeout | 3 s | internal | A timeout is a generic backend error: 503 after authentication begins. |
-| Fabric dial and OPEN write | 3 s | internal | Failure yields 503 before the lane is committed. |
+| Auth/introspection timeout | 3 s | internal | Go HTTP client timeout for the complete signed exchange (both POSTs); a timeout/failure is a generic backend error: 503 after authentication begins. Waiting for the serialization gate is bounded by handler slots and request cancellation. |
+| Fabric timeout | 3 s connect and 3 s post-connect deadline on the Go side; .NET `OpenTimeout` defaults to 3 s | .NET option 1 ms..24 h | The Go connect timeout is separate from the post-connect deadline covering HELLO, CHALLENGE verification and authenticated OPEN. .NET's timeout covers the complete HELLO → CHALLENGE → OPEN exchange. Failure yields 503 before the lane is committed when it is detected before commit. |
 
 Zero numeric configuration values request the documented defaults; negative or over-range values and timeouts below one second are rejected at startup. These are count/time/size guards, not a guarantee against every resource-exhaustion pattern; no connection-level CPU or heap quota, per-subject quota or rate limit exists in this slice.
+
+The Go introspection client serializes complete exchanges through a one-entry gate. An admitted TS1 request that is waiting for this gate is still holding an auth slot, so at most the configured 32 auth slots can wait here by default; the gate is not a queue and does not add concurrency. The challenge and capability limits in section 5.3 are independent `H3LocalTrust` bounds. Reaching either bound, or a key/proof failure, never authorizes work.
 
 `Server.Close` stops accepting, closes all tracked QUIC connections with HTTP/3 `H3_NO_ERROR` (`0x100`) and reason `server closing`, waits for connection and lane goroutines, closes the HTTP/3 server, releases the UDP socket and closes idle origin/introspection clients. It is idempotent; the UDP port can be rebound afterwards if no other process took it. In-flight Fabric peers see CLOSE or connection loss. New work is refused after closure begins.
 
 ## 8. Configuration validation summary
 
 `-listen` accepts only an optional IP literal host plus a port (0..65535), with port 0 requesting an ephemeral port; hostnames and IPv6 zones are rejected. An empty host or wildcard literal binds all addresses for that family. `-origin` is exactly `http`, a literal loopback IP, an optional port 1..65535, and path empty or `/`; no userinfo, query or fragment. `-introspect` follows section 5. `-fabric` is a literal loopback IP and port 1..65535. `-cert` and `-key` must be nonempty and loadable as a PEM certificate/key pair. Logging level is validated by the CLI; invalid configuration prints an error without secrets and exits nonzero. There is no runtime configuration API or hot reload.
+
+Every local component must use the same 32-byte non-zero trust key: the sidecar reads only `H3_EDGE_LOCAL_TRUST_KEY` (canonical unpadded base64url of 32 bytes) from its environment at startup, never from a command-line flag or file inside the sidecar. The .NET host creates `H3LocalTrust` from the same key and gives that instance to both `BearerIntrospectionServer` and `FabricListener`. Instances with different keys or separate trust state cannot verify each other's challenges or redeem capabilities and fail closed. Missing, malformed, all-zero or wrongly sized key material is rejected before serving. Key generation, secure delivery and process-lifecycle cleanup belong to the launcher/operator; this slice provides no automatic rotation. The key is not encrypted, and process-memory access or a launcher compromise is outside the protection this protocol can provide.

@@ -16,15 +16,18 @@ using TsubasaSharp.V1.Auth;
 
 namespace TsubasaSharp.V1.H3Bridge;
 
-/// <summary>Hosts a loopback-only, cleartext HTTP/2 POST endpoint that introspects existing bearer tokens.</summary>
+/// <summary>Hosts a loopback-only, authenticated h2c POST endpoint that introspects existing bearer tokens.</summary>
 /// <remarks>
-/// The endpoint delegates token validation to <see cref="BearerTokenService"/> through the existing
-/// <c>Bearer</c> authentication handler. Only a successful authentication reaches the JSON response.
-/// Every rejected token gets the same empty 401 response. The server does not log request headers.
+/// A keyed preflight challenge is verified before the Authorization field is sent. The endpoint
+/// delegates token validation to <see cref="BearerTokenService"/> through the existing <c>Bearer</c>
+/// authentication handler, then returns a signed JSON response carrying a single-use fabric capability.
+/// Local proof failures get an empty 400; every rejected token gets the same empty 401 response.
+/// The channel is authenticated, not encrypted. The server does not log request headers.
 /// </remarks>
 public sealed class BearerIntrospectionServer : IAsyncDisposable
 {
     private readonly BearerTokenService _tokens;
+    private readonly H3LocalTrust _trust;
     private readonly BearerIntrospectionServerOptions _options;
     private readonly object _sync = new();
     private WebApplication? _app;
@@ -35,11 +38,14 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
 
     /// <summary>Creates a server that has not yet bound a port.</summary>
     /// <param name="tokens">The existing bearer token service used for all token validation.</param>
+    /// <param name="trust">The per-launch local trust state shared with the edge and fabric listener.</param>
     /// <param name="options">Optional listener and path settings; defaults are used when omitted.</param>
-    public BearerIntrospectionServer(BearerTokenService tokens, BearerIntrospectionServerOptions? options = null)
+    public BearerIntrospectionServer(BearerTokenService tokens, H3LocalTrust trust, BearerIntrospectionServerOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(tokens);
+        ArgumentNullException.ThrowIfNull(trust);
         _tokens = tokens;
+        _trust = trust;
         _options = options ?? new BearerIntrospectionServerOptions();
         ValidateOptions(_options);
     }
@@ -238,14 +244,15 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
         // the terminal handler. Suppress that insertion: this handler owns the authentication call so
         // that a token-service failure is caught and mapped to an empty fail-closed response.
         ((IApplicationBuilder)app).Properties["__AuthenticationMiddlewareSet"] = true;
-        app.Run(context => HandleRequestAsync(context, _options.Path));
+        app.Run(HandleRequestAsync);
         return app;
     }
 
-    private static async Task HandleRequestAsync(HttpContext context, string expectedPath)
+    private async Task HandleRequestAsync(HttpContext context)
     {
         try
         {
+            string expectedPath = _options.Path;
             IPAddress? remote = context.Connection.RemoteIpAddress;
             if (remote is null || !IPAddress.IsLoopback(remote)
                 || !string.Equals(context.Request.Path.Value, expectedPath, StringComparison.Ordinal))
@@ -256,8 +263,66 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
 
             if (!HttpMethods.IsPost(context.Request.Method))
             {
-                context.Response.Headers.Allow = "POST";
-                await WriteEmptyAsync(context, StatusCodes.Status405MethodNotAllowed).ConfigureAwait(false);
+                await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                return;
+            }
+
+            if (!TrySingleHeader(context.Request, H3LocalTrust.PhaseHeader, out string phase)
+                || string.IsNullOrEmpty(context.Connection.Id))
+            {
+                await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                return;
+            }
+
+            byte[] clientNonce = [];
+            byte[] proof = [];
+            byte[] serverNonce = [];
+            byte[] authNonce = [];
+            bool hasProof = TrySingleHeader(context.Request, H3LocalTrust.ProofHeader, out string proofText)
+                && H3LocalTrust.TryDecodeBase64Url32(proofText, out proof);
+            if (string.Equals(phase, H3LocalTrust.ChallengePhase, StringComparison.Ordinal))
+            {
+                bool hasClientNonce = TrySingleHeader(context.Request, H3LocalTrust.NonceHeader, out string clientNonceText)
+                    && H3LocalTrust.TryDecodeBase64Url32(clientNonceText, out clientNonce);
+                if (!hasClientNonce || !hasProof
+                    || context.Request.Headers.ContainsKey("Authorization")
+                    || !_trust.VerifyIntrospectChallengeRequest(expectedPath, clientNonce, proof))
+                {
+                    await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                    return;
+                }
+
+                (byte[] challengeNonce, byte[] challengeProof) = _trust.BeginIntrospectChallenge(context.Connection.Id, expectedPath, clientNonce);
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                context.Response.ContentLength = 0;
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.Headers[H3LocalTrust.ServerNonceHeader] = H3LocalTrust.EncodeBase64Url(challengeNonce);
+                context.Response.Headers[H3LocalTrust.ProofHeader] = H3LocalTrust.EncodeBase64Url(challengeProof);
+                return;
+            }
+
+            if (!string.Equals(phase, H3LocalTrust.AuthenticatePhase, StringComparison.Ordinal))
+            {
+                await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                return;
+            }
+
+            bool hasServerNonce = TrySingleHeader(context.Request, H3LocalTrust.ServerNonceHeader, out string serverNonceText)
+                && H3LocalTrust.TryDecodeBase64Url32(serverNonceText, out serverNonce);
+            bool hasAuthNonce = TrySingleHeader(context.Request, H3LocalTrust.NonceHeader, out string authNonceText)
+                && H3LocalTrust.TryDecodeBase64Url32(authNonceText, out authNonce);
+            if (!TrySingleHeader(context.Request, "Authorization", out string authorization)
+                || !hasProof || !hasServerNonce || !hasAuthNonce
+                || !_trust.VerifyIntrospectAuthenticate(
+                    context.Connection.Id,
+                    expectedPath,
+                    serverNonce,
+                    authNonce,
+                    authorization,
+                    proof,
+                    out clientNonce))
+            {
+                await WriteEmptyAsync(context, StatusCodes.Status400BadRequest).ConfigureAwait(false);
                 return;
             }
 
@@ -287,11 +352,19 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
                 return;
             }
 
-            byte[] body = CreateActivePayload(subject!, tokenId!);
+            if (!_trust.TryIssueCapability(subject!, tokenId!, out string capability))
+            {
+                await WriteEmptyAsync(context, StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
+                return;
+            }
+
+            byte[] body = CreateActivePayload(subject!, tokenId!, capability);
+            byte[] responseProof = _trust.IntrospectResponseProof(expectedPath, clientNonce, serverNonce, authNonce, body);
             context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "application/json";
             context.Response.ContentLength = body.Length;
             context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers[H3LocalTrust.ProofHeader] = H3LocalTrust.EncodeBase64Url(responseProof);
             await context.Response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
         }
         catch (Exception) when (!context.Response.HasStarted)
@@ -322,7 +395,19 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    private static byte[] CreateActivePayload(string subject, string tokenId)
+    private static bool TrySingleHeader(HttpRequest request, string name, out string value)
+    {
+        value = string.Empty;
+        if (!request.Headers.TryGetValue(name, out Microsoft.Extensions.Primitives.StringValues values) || values.Count != 1)
+        {
+            return false;
+        }
+
+        value = values[0] ?? string.Empty;
+        return true;
+    }
+
+    private static byte[] CreateActivePayload(string subject, string tokenId, string capability)
     {
         var buffer = new ArrayBufferWriter<byte>(128);
         using (var writer = new Utf8JsonWriter(buffer))
@@ -331,6 +416,7 @@ public sealed class BearerIntrospectionServer : IAsyncDisposable
             writer.WriteBoolean("active", true);
             writer.WriteString("sub", subject);
             writer.WriteString("jti", tokenId);
+            writer.WriteString(H3LocalTrust.CapabilityProperty, capability);
             writer.WriteEndObject();
         }
 

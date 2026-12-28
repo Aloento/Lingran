@@ -7,6 +7,8 @@ internal enum FabricFrameType : byte
     Open = 1,
     Data = 2,
     Close = 3,
+    Hello = 4,
+    Challenge = 5,
 }
 
 internal readonly struct FabricFrame
@@ -25,14 +27,70 @@ internal readonly struct FabricFrame
 /// <summary>Reads and writes the fixed-header fabric frames. Internal; the public surface is the lane.</summary>
 internal static class FabricFrameCodec
 {
-    public static ValueTask<FabricFrame> ReadOpenAsync(Stream stream, CancellationToken cancellationToken)
+    public static async ValueTask<FabricFrame> ReadHelloAsync(Stream stream, CancellationToken cancellationToken)
     {
-        return ReadFrameAsync(stream, firstFrame: true, maxDatagramPayload: 0, cancellationToken);
+        (FabricFrameType type, int length) = await ReadHeaderAsync(stream, cancellationToken).ConfigureAwait(false);
+        if (type != FabricFrameType.Hello || length != FabricProtocol.HandshakePayloadSize)
+        {
+            throw new FabricProtocolException("The first fabric frame must be a correctly sized HELLO.");
+        }
+
+        return new FabricFrame(type, await ReadPayloadAsync(stream, length, cancellationToken).ConfigureAwait(false));
     }
 
-    public static ValueTask<FabricFrame> ReadNextAsync(Stream stream, int maxDatagramPayload, CancellationToken cancellationToken)
+    public static async ValueTask<FabricFrame> ReadAuthenticatedOpenAsync(Stream stream, CancellationToken cancellationToken)
     {
-        return ReadFrameAsync(stream, firstFrame: false, maxDatagramPayload, cancellationToken);
+        (FabricFrameType type, int length) = await ReadHeaderAsync(stream, cancellationToken).ConfigureAwait(false);
+        if (type != FabricFrameType.Open
+            || length < FabricProtocol.AuthenticatedOpenMinimumSize
+            || length > FabricProtocol.MaxAuthenticatedOpenPayloadSize)
+        {
+            throw new FabricProtocolException("The authenticated OPEN frame is missing or has an invalid length.");
+        }
+
+        return new FabricFrame(type, await ReadPayloadAsync(stream, length, cancellationToken).ConfigureAwait(false));
+    }
+
+    public static async ValueTask<FabricFrame> ReadOpenAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        (FabricFrameType type, int length) = await ReadHeaderAsync(stream, cancellationToken).ConfigureAwait(false);
+        if (type != FabricFrameType.Open || length < 1 || length > FabricProtocol.MaxOpenPayloadSize)
+        {
+            throw new FabricProtocolException("The first fabric frame must be a correctly sized OPEN.");
+        }
+
+        return new FabricFrame(type, await ReadPayloadAsync(stream, length, cancellationToken).ConfigureAwait(false));
+    }
+
+    public static async ValueTask<FabricFrame> ReadNextAsync(Stream stream, int maxDatagramPayload, CancellationToken cancellationToken)
+    {
+        (FabricFrameType type, int length) = await ReadHeaderAsync(stream, cancellationToken).ConfigureAwait(false);
+        switch (type)
+        {
+            case FabricFrameType.Data:
+                if (length == 0)
+                {
+                    throw new FabricProtocolException("A DATA frame must not be empty.");
+                }
+
+                if (length > maxDatagramPayload)
+                {
+                    throw new FabricProtocolException("The DATA payload exceeds the lane limit.");
+                }
+
+                return new FabricFrame(type, await ReadPayloadAsync(stream, length, cancellationToken).ConfigureAwait(false));
+            case FabricFrameType.Close:
+                if (length != 0)
+                {
+                    throw new FabricProtocolException("A CLOSE frame must not carry a payload.");
+                }
+
+                return new FabricFrame(type, ReadOnlyMemory<byte>.Empty);
+            case FabricFrameType.Open:
+                throw new FabricProtocolException("A second OPEN frame is not allowed.");
+            default:
+                throw new FabricProtocolException("The fabric frame type is not known at this lane state.");
+        }
     }
 
     public static byte[] Encode(FabricFrameType type, ReadOnlyMemory<byte> payload)
@@ -45,19 +103,13 @@ internal static class FabricFrameCodec
         return frame;
     }
 
-    private static async ValueTask<FabricFrame> ReadFrameAsync(
-        Stream stream,
-        bool firstFrame,
-        int maxDatagramPayload,
-        CancellationToken cancellationToken)
+    private static async ValueTask<(FabricFrameType Type, int Length)> ReadHeaderAsync(Stream stream, CancellationToken cancellationToken)
     {
         byte[] header = new byte[FabricProtocol.FrameHeaderSize];
         int headerBytes = await stream.ReadAtLeastAsync(header, header.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
         if (headerBytes == 0)
         {
-            throw new FabricLaneClosedException(firstFrame
-                ? "The fabric peer closed before sending OPEN."
-                : "The fabric peer closed the transport before CLOSE.");
+            throw new FabricLaneClosedException("The fabric peer closed the transport before completing the handshake or frame.");
         }
 
         if (headerBytes != header.Length)
@@ -75,52 +127,13 @@ internal static class FabricFrameCodec
             throw new FabricProtocolException("The fabric frame reserved field must be zero.");
         }
 
-        FabricFrameType type = (FabricFrameType)header[1];
         uint length = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(4, 4));
-
-        if (firstFrame)
+        if (length > int.MaxValue)
         {
-            if (type != FabricFrameType.Open)
-            {
-                throw new FabricProtocolException("The first fabric frame must be OPEN.");
-            }
-
-            if (length is < 1 or > FabricProtocol.MaxOpenPayloadSize)
-            {
-                throw new FabricProtocolException("The OPEN payload length is out of range.");
-            }
-
-            ReadOnlyMemory<byte> openPayload = await ReadPayloadAsync(stream, (int)length, cancellationToken).ConfigureAwait(false);
-            return new FabricFrame(type, openPayload);
+            throw new FabricProtocolException("The fabric frame length is out of range.");
         }
 
-        switch (type)
-        {
-            case FabricFrameType.Data:
-                if (length == 0)
-                {
-                    throw new FabricProtocolException("A DATA frame must not be empty.");
-                }
-
-                if (length > (uint)maxDatagramPayload)
-                {
-                    throw new FabricProtocolException("The DATA payload exceeds the lane limit.");
-                }
-
-                ReadOnlyMemory<byte> payload = await ReadPayloadAsync(stream, (int)length, cancellationToken).ConfigureAwait(false);
-                return new FabricFrame(type, payload);
-            case FabricFrameType.Close:
-                if (length != 0)
-                {
-                    throw new FabricProtocolException("A CLOSE frame must not carry a payload.");
-                }
-
-                return new FabricFrame(type, ReadOnlyMemory<byte>.Empty);
-            case FabricFrameType.Open:
-                throw new FabricProtocolException("A second OPEN frame is not allowed.");
-            default:
-                throw new FabricProtocolException("The fabric frame type is not known.");
-        }
+        return ((FabricFrameType)header[1], (int)length);
     }
 
     private static async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(Stream stream, int length, CancellationToken cancellationToken)

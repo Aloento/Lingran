@@ -6,8 +6,11 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
+
+	"tsubasa.example/v1/edge/h3/internal/localtrust"
 )
 
 func tcpPair(t *testing.T) (net.Listener, string) {
@@ -40,41 +43,95 @@ func acceptOne(t *testing.T, ln net.Listener) net.Conn {
 	}
 }
 
+func newTrust(t *testing.T) (key, capability []byte) {
+	t.Helper()
+	key, err := localtrust.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	capability, err = localtrust.Random(localtrust.CapabilitySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, capability
+}
+
+type dialResult struct {
+	c   *Conn
+	err error
+}
+
+func dialAsync(addr string, open Open, maxPayload int, key, capability []byte) <-chan dialResult {
+	ch := make(chan dialResult, 1)
+	go func() {
+		c, err := Dial(context.Background(), addr, open, maxPayload, key, capability)
+		ch <- dialResult{c: c, err: err}
+	}()
+	return ch
+}
+
+func waitDial(t *testing.T, ch <-chan dialResult) dialResult {
+	t.Helper()
+	select {
+	case r := <-ch:
+		return r
+	case <-time.After(8 * time.Second):
+		t.Fatal("Dial did not return")
+		return dialResult{}
+	}
+}
+
+// serverHandshake is the fabric test peer's half of HELLO -> CHALLENGE -> OPEN.
+func serverHandshake(t *testing.T, srv net.Conn, key, capability []byte, open Open) {
+	t.Helper()
+	hello, err := ReadFrame(srv, MaxFramePayload)
+	if err != nil || hello.Type != FrameHello || len(hello.Payload) != HandshakePayload {
+		t.Fatalf("want HELLO, got %+v err=%v", hello, err)
+	}
+	clientNonce := hello.Payload[:localtrust.NonceSize]
+	if !localtrust.Equal(hello.Payload[localtrust.NonceSize:], localtrust.FabricHello(key, clientNonce)) {
+		t.Fatal("client HELLO proof did not verify")
+	}
+	serverNonce, err := localtrust.Random(localtrust.NonceSize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge := append(append([]byte{}, serverNonce...), localtrust.FabricChallenge(key, clientNonce, serverNonce)...)
+	if err := WriteFrame(srv, Frame{Type: FrameChallenge, Payload: challenge}); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := ReadFrame(srv, MaxFramePayload)
+	if err != nil || opened.Type != FrameOpen || len(opened.Payload) <= localtrust.CapabilitySize {
+		t.Fatalf("want authenticated OPEN, got %+v err=%v", opened, err)
+	}
+	if !localtrust.Equal(opened.Payload[:localtrust.CapabilitySize], capability) {
+		t.Fatal("OPEN capability did not match the issued one")
+	}
+	gotOpen, err := ParseOpen(opened.Payload[localtrust.CapabilitySize:])
+	if err != nil || gotOpen != open {
+		t.Fatalf("OPEN mismatch: got %+v err=%v want %+v", gotOpen, err, open)
+	}
+}
+
 func TestConnDialSendRecvClose(t *testing.T) {
 	ln, addr := tcpPair(t)
+	key, capability := newTrust(t)
 	open, _ := NewOpen("sub-1", "jti-1", 1200)
-	type dialRes struct {
-		c   *Conn
-		err error
-	}
-	res := make(chan dialRes, 1)
-	go func() {
-		c, err := Dial(context.Background(), addr, open, 1200)
-		res <- dialRes{c, err}
-	}()
+	res := dialAsync(addr, open, 1200, key, capability)
 	srv := acceptOne(t, ln)
-	f, err := ReadFrame(srv, 1200)
-	if err != nil || f.Type != FrameOpen {
-		t.Fatalf("want OPEN, got %+v %v", f, err)
-	}
-	gotOpen, err := ParseOpen(f.Payload)
-	if err != nil || gotOpen != open {
-		t.Fatalf("OPEN mismatch: %v %+v", err, gotOpen)
-	}
-	dr := <-res
+	serverHandshake(t, srv, key, capability, open)
+	dr := waitDial(t, res)
 	if dr.err != nil {
 		t.Fatal(dr.err)
 	}
 	defer dr.c.Close()
-	// edge -> fabric
 	if err := dr.c.Send([]byte("hello")); err != nil {
 		t.Fatal(err)
 	}
-	f, err = ReadFrame(srv, 1200)
+	f, err := ReadFrame(srv, 1200)
 	if err != nil || f.Type != FrameData || string(f.Payload) != "hello" {
 		t.Fatalf("want DATA hello, got %+v %v", f, err)
 	}
-	// fabric -> edge
 	if err := WriteFrame(srv, Frame{Type: FrameData, Payload: bytes.Repeat([]byte{7}, 1200)}); err != nil {
 		t.Fatal(err)
 	}
@@ -104,91 +161,119 @@ func TestConnDialSendRecvClose(t *testing.T) {
 
 func TestConnUncleanEOFAndViolations(t *testing.T) {
 	ln, addr := tcpPair(t)
+	key, capability := newTrust(t)
 	open, _ := NewOpen("sub-2", "jti-2", 1200)
-	errCh := make(chan error, 1)
-	go func() {
-		_, err := Dial(context.Background(), addr, open, 1200)
-		errCh <- err
-	}()
+	res := dialAsync(addr, open, 1200, key, capability)
 	srv := acceptOne(t, ln)
-	if _, err := ReadFrame(srv, 1200); err != nil {
-		t.Fatal(err)
+	serverHandshake(t, srv, key, capability, open)
+	dr := waitDial(t, res)
+	if dr.err != nil {
+		t.Fatal(dr.err)
 	}
-	if err := <-errCh; err != nil {
-		t.Fatal(err)
-	}
+	defer dr.c.Close()
 	_ = srv.Close()
-	// Re-establish a connection object to inspect Recv after transport EOF.
-	ln2, addr2 := tcpPair(t)
-	open2, _ := NewOpen("sub-3", "jti-3", 1200)
-	var c *Conn
-	res := make(chan struct{})
-	go func() {
-		defer close(res)
-		var err error
-		c, err = Dial(context.Background(), addr2, open2, 1200)
-		if err != nil {
-			t.Errorf("dial: %v", err)
-		}
-	}()
-	srv2 := acceptOne(t, ln2)
-	if _, err := ReadFrame(srv2, 1200); err != nil {
-		t.Fatal(err)
-	}
-	<-res
-	if c == nil {
-		t.Fatal("no Conn")
-	}
-	defer c.Close()
-	_ = srv2.Close()
-	if _, err := c.Recv(); !errors.Is(err, ErrEOFWithoutClose) {
+	if _, err := dr.c.Recv(); !errors.Is(err, ErrEOFWithoutClose) {
 		t.Fatalf("want ErrEOFWithoutClose, got %v", err)
 	}
 
-	// Fabric must not send OPEN or resend OPEN.
-	ln3, addr3 := tcpPair(t)
-	open3, _ := NewOpen("sub-4", "jti-4", 1200)
-	var c3 *Conn
-	res3 := make(chan struct{})
-	go func() {
-		defer close(res3)
-		c3, _ = Dial(context.Background(), addr3, open3, 1200)
-	}()
-	srv3 := acceptOne(t, ln3)
-	if _, err := ReadFrame(srv3, 1200); err != nil {
+	ln2, addr2 := tcpPair(t)
+	open2, _ := NewOpen("sub-3", "jti-3", 1200)
+	res2 := dialAsync(addr2, open2, 1200, key, capability)
+	srv2 := acceptOne(t, ln2)
+	serverHandshake(t, srv2, key, capability, open2)
+	dr2 := waitDial(t, res2)
+	if dr2.err != nil {
+		t.Fatal(dr2.err)
+	}
+	defer dr2.c.Close()
+	if err := WriteFrame(srv2, Frame{Type: FrameOpen, Payload: []byte("{}")}); err != nil {
 		t.Fatal(err)
 	}
-	<-res3
-	defer c3.Close()
-	_ = WriteFrame(srv3, Frame{Type: FrameOpen, Payload: []byte("{}")})
-	if _, err := c3.Recv(); !errors.Is(err, ErrProtocol) {
+	if _, err := dr2.c.Recv(); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("want ErrProtocol, got %v", err)
 	}
-	// Oversize relative to lane limit.
-	ln4, addr4 := tcpPair(t)
-	open4, _ := NewOpen("sub-5", "jti-5", 4)
-	errCh4 := make(chan error, 1)
-	go func() {
-		_, err := Dial(context.Background(), addr4, open4, 4)
-		errCh4 <- err
-	}()
-	srv4 := acceptOne(t, ln4)
-	if _, err := ReadFrame(srv4, 4); err != nil {
+
+	// A frame within the wire maximum but above the lane limit is rejected.
+	ln3, addr3 := tcpPair(t)
+	open3, _ := NewOpen("sub-4", "jti-4", 4)
+	res3 := dialAsync(addr3, open3, 4, key, capability)
+	srv3 := acceptOne(t, ln3)
+	serverHandshake(t, srv3, key, capability, open3)
+	dr3 := waitDial(t, res3)
+	if dr3.err != nil {
+		t.Fatal(dr3.err)
+	}
+	defer dr3.c.Close()
+	if err := WriteFrame(srv3, Frame{Type: FrameData, Payload: []byte("12345")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-errCh4; err != nil {
-		t.Fatal(err)
+	if _, err := dr3.c.Recv(); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("want ErrProtocol for lane-oversize DATA, got %v", err)
 	}
 }
 
-func TestConnDialRejectsMismatchedOpen(t *testing.T) {
+func TestConnDialRejectsMismatchedOrMissingTrust(t *testing.T) {
+	key, capability := newTrust(t)
 	open, _ := NewOpen("sub", "jti", 1200)
-	if _, err := Dial(context.Background(), "127.0.0.1:1", open, 1000); err == nil {
-		t.Fatal("want mismatch error")
+	if _, err := Dial(context.Background(), "127.0.0.1:1", open, 1000, key, capability); err == nil {
+		t.Fatal("want mismatched max payload error")
 	}
-	// Invalid OPEN is rejected before any dial is attempted.
 	open.MaxDatagramPayload = 0
-	if _, err := Dial(context.Background(), "127.0.0.1:1", open, 0); err == nil {
+	if _, err := Dial(context.Background(), "127.0.0.1:1", open, 0, key, capability); err == nil {
 		t.Fatal("want invalid OPEN error")
+	}
+	validOpen, _ := NewOpen("sub", "jti", 1200)
+	for i, c := range []struct {
+		name string
+		key  []byte
+		cap  []byte
+	}{
+		{"missing key", nil, capability},
+		{"short key", []byte{1}, capability},
+		{"zero key", make([]byte, localtrust.KeySize), capability},
+		{"missing capability", key, nil},
+		{"short capability", key, []byte{1}},
+		{"long capability", key, make([]byte, localtrust.CapabilitySize+1)},
+	} {
+		if _, err := Dial(context.Background(), "127.0.0.1:1", validOpen, 1200, c.key, c.cap); err == nil {
+			t.Fatalf("case %d (%s): want validation error", i, c.name)
+		}
+	}
+}
+
+func TestConnDialRejectsWrongServerProofWithoutSendingOpen(t *testing.T) {
+	ln, addr := tcpPair(t)
+	key, capability := newTrust(t)
+	open, _ := NewOpen("sub-proof", "jti-proof", 1200)
+	res := dialAsync(addr, open, 1200, key, capability)
+	srv := acceptOne(t, ln)
+	hello, err := ReadFrame(srv, MaxFramePayload)
+	if err != nil || hello.Type != FrameHello {
+		t.Fatalf("want HELLO: %+v %v", hello, err)
+	}
+	clientNonce := hello.Payload[:localtrust.NonceSize]
+	if !localtrust.Equal(hello.Payload[localtrust.NonceSize:], localtrust.FabricHello(key, clientNonce)) {
+		t.Fatal("client HELLO proof did not verify")
+	}
+	serverNonce, _ := localtrust.Random(localtrust.NonceSize)
+	badProof := localtrust.FabricChallenge(key, clientNonce, serverNonce)
+	badProof[0] ^= 0x01
+	challenge := append(append([]byte{}, serverNonce...), badProof...)
+	if err := WriteFrame(srv, Frame{Type: FrameChallenge, Payload: challenge}); err != nil {
+		t.Fatal(err)
+	}
+	_ = srv.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if next, err := ReadFrame(srv, MaxFramePayload); err == nil {
+		t.Fatalf("client sent frame after an invalid server proof: type=%d len=%d", next.Type, len(next.Payload))
+	}
+	dr := waitDial(t, res)
+	if dr.err == nil {
+		t.Fatal("Dial accepted an invalid server proof")
+	}
+	if dr.c != nil {
+		t.Fatal("Dial returned a connection after an invalid server proof")
+	}
+	if strings.Contains(dr.err.Error(), localtrust.Encode(capability)) || strings.Contains(dr.err.Error(), localtrust.Encode(key)) {
+		t.Fatal("Dial error leaked local key or capability")
 	}
 }

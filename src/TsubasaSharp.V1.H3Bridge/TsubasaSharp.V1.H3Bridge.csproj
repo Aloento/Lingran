@@ -8,6 +8,9 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.H3Bridge.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.V1.Auth/TsubasaSharp.V1.Auth.csproj" />
   </ItemGroup>
 </Project>

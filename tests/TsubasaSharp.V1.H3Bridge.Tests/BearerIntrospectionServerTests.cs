@@ -7,14 +7,43 @@ public sealed class BearerIntrospectionServerTests
 {
     private static readonly DateTimeOffset Start = new(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
 
+    private static (H3LocalTrust Trust, byte[] Key) NewTrust(TimeProvider? time = null)
+    {
+        byte[] key = H3LocalTrust.GenerateKey();
+        return (new H3LocalTrust(key, time), key);
+    }
+
+    private static Uri RequireEndpoint(BearerIntrospectionServer server)
+        => server.Endpoint ?? throw new InvalidOperationException("The introspection server has no endpoint.");
+
+    private static void AddHeader(HttpRequestMessage request, string name, string value)
+    {
+        if (!request.Headers.TryAddWithoutValidation(name, value))
+        {
+            throw new InvalidOperationException("The synthetic request header could not be added.");
+        }
+    }
+
+    private static HttpRequestMessage CreateChallengeRequest(Uri endpoint, byte[] key, byte[] clientNonce, Action<HttpRequestMessage>? mutate = null)
+    {
+        HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post);
+        AddHeader(request, H3LocalTrust.PhaseHeader, H3LocalTrust.ChallengePhase);
+        AddHeader(request, H3LocalTrust.NonceHeader, H3LocalTrust.EncodeBase64Url(clientNonce));
+        AddHeader(request, H3LocalTrust.ProofHeader, H3LocalTrust.EncodeBase64Url(
+            LocalTrustTestCrypto.IntrospectChallengeRequest(key, endpoint.AbsolutePath, clientNonce)));
+        mutate?.Invoke(request);
+        return request;
+    }
+
     [Fact]
-    public async Task ActiveToken_ReturnsExactGoContract()
+    public async Task ActiveToken_ReturnsSignedFourFieldContractAndSingleUseCapability()
     {
         var time = new ManualTimeProvider(Start);
         var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
-        await using var server = new BearerIntrospectionServer(tokens);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust);
         await server.StartAsync();
-        Uri endpoint = server.Endpoint ?? throw new InvalidOperationException("The introspection server has no endpoint.");
+        Uri endpoint = RequireEndpoint(server);
         Assert.Equal("127.0.0.1", endpoint.Host);
         Assert.Equal("http", endpoint.Scheme);
         Assert.Equal("/introspect", endpoint.AbsolutePath);
@@ -22,9 +51,8 @@ public sealed class BearerIntrospectionServerTests
 
         using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-laptop");
         string secret = issued.RevealSecret();
-        using HttpClient client = IntrospectionTestHttp.CreateClient();
-        using HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post, "Bearer " + secret);
-        using HttpResponseMessage response = await client.SendAsync(request);
+        using var peer = new LocalTrustHttpPeer(endpoint, key);
+        using HttpResponseMessage response = await peer.AuthenticateAsync("Bearer " + secret);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(HttpVersion.Version20, response.Version);
@@ -38,23 +66,44 @@ public sealed class BearerIntrospectionServerTests
         Assert.False(body.Contains(secret, StringComparison.Ordinal));
         Assert.False(response.Headers.ToString().Contains(secret, StringComparison.Ordinal));
         Assert.Equal((long)bodyBytes.Length, response.Content.Headers.ContentLength);
+        Assert.True(peer.VerifyResponseProof(response, bodyBytes));
         using JsonDocument document = JsonDocument.Parse(bodyBytes);
         JsonElement root = document.RootElement;
         Assert.Equal(JsonValueKind.Object, root.ValueKind);
-        Assert.Equal(3, root.EnumerateObject().Count());
+        Assert.Equal(4, root.EnumerateObject().Count());
         Assert.True(root.GetProperty("active").GetBoolean());
-        Assert.Equal(issued.DeviceId.ToString("D"), root.GetProperty("sub").GetString());
-        Assert.Equal(issued.TokenId.ToString("D"), root.GetProperty("jti").GetString());
+        string expectedSubject = issued.DeviceId.ToString("D");
+        string expectedTokenId = issued.TokenId.ToString("D");
+        Assert.Equal(expectedSubject, root.GetProperty("sub").GetString());
+        Assert.Equal(expectedTokenId, root.GetProperty("jti").GetString());
+        string capability = root.GetProperty(H3LocalTrust.CapabilityProperty).GetString()
+            ?? throw new InvalidOperationException("The active response has no fabric capability.");
+        Assert.True(H3LocalTrust.TryDecodeBase64Url32(capability, out byte[] rawCapability));
+        Assert.Contains(rawCapability, value => value != 0);
+        Assert.True(trust.TryRedeemCapability(rawCapability, expectedSubject, expectedTokenId));
+        Assert.False(trust.TryRedeemCapability(rawCapability, expectedSubject, expectedTokenId));
+
+        using HttpResponseMessage secondResponse = await peer.AuthenticateAsync("Bearer " + secret);
+        Assert.Equal(HttpStatusCode.OK, secondResponse.StatusCode);
+        byte[] secondBody = await secondResponse.Content.ReadAsByteArrayAsync();
+        Assert.True(peer.VerifyResponseProof(secondResponse, secondBody));
+        using JsonDocument secondDocument = JsonDocument.Parse(secondBody);
+        string secondCapability = secondDocument.RootElement.GetProperty(H3LocalTrust.CapabilityProperty).GetString()
+            ?? throw new InvalidOperationException("The second active response has no fabric capability.");
+        Assert.NotEqual(capability, secondCapability);
+        Assert.True(H3LocalTrust.TryDecodeBase64Url32(secondCapability, out byte[] secondRaw));
+        Assert.True(trust.TryRedeemCapability(secondRaw, expectedSubject, expectedTokenId));
     }
 
     [Fact]
-    public async Task InvalidAuthorization_ReturnsUniformEmpty401()
+    public async Task InvalidAuthorization_ReturnsUniformEmpty401AfterVerifiedChallenge()
     {
         var time = new ManualTimeProvider(Start);
         var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
-        await using var server = new BearerIntrospectionServer(tokens);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust);
         await server.StartAsync();
-        Uri endpoint = server.Endpoint ?? throw new InvalidOperationException("The introspection server has no endpoint.");
+        Uri endpoint = RequireEndpoint(server);
 
         using IssuedBearerToken valid = await tokens.IssueAsync("valid-synthetic");
         string validSecret = valid.RevealSecret();
@@ -67,29 +116,24 @@ public sealed class BearerIntrospectionServerTests
 
         string unknownSecret = new('A', 43);
         string[] secrets = [validSecret, expiredSecret, revokedSecret];
-        (string Name, string[] Headers)[] cases =
+        (string Name, string Header)[] cases =
         [
-            ("missing", []),
-            ("other-scheme", ["Basic " + validSecret]),
-            ("wrong-scheme", ["Token " + validSecret]),
-            ("empty-bearer", ["Bearer"]),
-            ("missing-separator", ["Bearer" + validSecret]),
-            ("short-token", ["Bearer abc"]),
-            ("noncanonical-token", ["Bearer " + new string('!', 43)]),
-            ("unknown-token", ["Bearer " + unknownSecret]),
-            ("expired-token", ["Bearer " + expiredSecret]),
-            ("revoked-token", ["Bearer " + revokedSecret]),
-            ("duplicate-valid", ["Bearer " + validSecret, "Bearer " + validSecret]),
-            ("valid-and-garbage", ["Bearer " + validSecret, "Bearer garbage"]),
-            ("garbage-and-valid", ["Bearer garbage", "Bearer " + validSecret]),
-            ("oversized-header", ["Bearer " + new string('A', 2000)]),
+            ("other-scheme", "Basic " + validSecret),
+            ("wrong-scheme", "Token " + validSecret),
+            ("empty-bearer", "Bearer"),
+            ("missing-separator", "Bearer" + validSecret),
+            ("short-token", "Bearer abc"),
+            ("noncanonical-token", "Bearer " + new string('!', 43)),
+            ("unknown-token", "Bearer " + unknownSecret),
+            ("expired-token", "Bearer " + expiredSecret),
+            ("revoked-token", "Bearer " + revokedSecret),
+            ("oversized-header", "Bearer " + new string('A', 2000)),
         ];
 
-        using var client = IntrospectionTestHttp.CreateClient();
-        foreach ((string name, string[] headers) in cases)
+        foreach ((string name, string header) in cases)
         {
-            using HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post, headers);
-            using HttpResponseMessage response = await client.SendAsync(request);
+            using var peer = new LocalTrustHttpPeer(endpoint, key);
+            using HttpResponseMessage response = await peer.AuthenticateAsync(header);
             Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.Unauthorized));
             foreach (string secret in secrets)
             {
@@ -97,18 +141,149 @@ public sealed class BearerIntrospectionServerTests
             }
         }
 
-        using (HttpRequestMessage queryRequest = IntrospectionTestHttp.CreateRequest(new Uri(endpoint.AbsoluteUri + "?access_token=" + validSecret), HttpMethod.Post))
+        using (var validPeer = new LocalTrustHttpPeer(endpoint, key))
         {
-            using HttpResponseMessage response = await client.SendAsync(queryRequest);
-            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.Unauthorized));
+            using HttpResponseMessage response = await validPeer.AuthenticateAsync("Bearer " + validSecret);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task LocalTrustFailures_AreRejectedWithEmpty400()
+    {
+        var time = new ManualTimeProvider(Start);
+        var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust);
+        await server.StartAsync();
+        Uri endpoint = RequireEndpoint(server);
+        using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-local-trust");
+        string secret = issued.RevealSecret();
+
+        using (var client = IntrospectionTestHttp.CreateClient())
+        {
+            using HttpRequestMessage legacy = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post, "Bearer " + secret);
+            using HttpResponseMessage response = await client.SendAsync(legacy);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
         }
 
-        using (HttpRequestMessage headerRequest = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post))
+        byte[] c1 = LocalTrustHttpPeer.NewNonce();
+        byte[] wrongKey = H3LocalTrust.GenerateKey();
+        using (var client = IntrospectionTestHttp.CreateClient())
         {
-            Assert.True(headerRequest.Headers.TryAddWithoutValidation("X-Authorization", "Bearer " + validSecret));
-            using HttpResponseMessage response = await client.SendAsync(headerRequest);
-            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.Unauthorized));
+            using HttpRequestMessage wrongKeyRequest = CreateChallengeRequest(endpoint, wrongKey, c1);
+            using HttpResponseMessage response = await client.SendAsync(wrongKeyRequest);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+            Assert.False(response.Headers.Contains(H3LocalTrust.ServerNonceHeader));
+            Assert.False(response.Headers.Contains(H3LocalTrust.ProofHeader));
         }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpRequestMessage challengeWithToken = CreateChallengeRequest(
+                endpoint, key, c1, request => AddHeader(request, "Authorization", "Bearer " + secret));
+            using HttpResponseMessage response = await peer.Client.SendAsync(challengeWithToken);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await peer.BeginChallengeAsync();
+            using HttpRequestMessage tamperedProof = peer.CreateAuthenticateRequest(["Bearer " + secret], mutate: request =>
+            {
+                request.Headers.Remove(H3LocalTrust.ProofHeader);
+                AddHeader(request, H3LocalTrust.ProofHeader, H3LocalTrust.EncodeBase64Url(new byte[H3LocalTrust.ValueSize]));
+            });
+            using HttpResponseMessage response = await peer.Client.SendAsync(tamperedProof);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await peer.BeginChallengeAsync();
+            using HttpRequestMessage tamperedNonce = peer.CreateAuthenticateRequest(["Bearer " + secret], mutate: request =>
+            {
+                request.Headers.Remove(H3LocalTrust.ServerNonceHeader);
+                AddHeader(request, H3LocalTrust.ServerNonceHeader, H3LocalTrust.EncodeBase64Url(LocalTrustHttpPeer.NewNonce()));
+            });
+            using HttpResponseMessage response = await peer.Client.SendAsync(tamperedNonce);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await peer.BeginChallengeAsync();
+            using HttpRequestMessage tamperedAuthorization = peer.CreateAuthenticateRequest(["Bearer " + secret], mutate: request =>
+            {
+                request.Headers.Remove("Authorization");
+                AddHeader(request, "Authorization", "Bearer " + new string('Z', 43));
+            });
+            using HttpResponseMessage response = await peer.Client.SendAsync(tamperedAuthorization);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await peer.BeginChallengeAsync();
+            using HttpRequestMessage missingAuthorization = peer.CreateAuthenticateRequest([]);
+            using HttpResponseMessage response = await peer.Client.SendAsync(missingAuthorization);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await peer.BeginChallengeAsync();
+            using HttpRequestMessage duplicateAuthorization = peer.CreateAuthenticateRequest(["Bearer " + secret, "Bearer " + secret]);
+            using HttpResponseMessage response = await peer.Client.SendAsync(duplicateAuthorization);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var first = new LocalTrustHttpPeer(endpoint, key))
+        using (var second = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await first.BeginChallengeAsync();
+            using HttpRequestMessage crossConnection = first.CreateAuthenticateRequest(["Bearer " + secret]);
+            using HttpResponseMessage response = await second.Client.SendAsync(crossConnection);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage challenge = await peer.BeginChallengeAsync();
+            byte[] authNonce = LocalTrustHttpPeer.NewNonce();
+            using (HttpRequestMessage firstUse = peer.CreateAuthenticateRequest(["Bearer " + secret], authNonce))
+            using (HttpResponseMessage firstResponse = await peer.Client.SendAsync(firstUse))
+            {
+                Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+                byte[] body = await firstResponse.Content.ReadAsByteArrayAsync();
+                Assert.True(peer.VerifyResponseProof(firstResponse, body));
+            }
+
+            using HttpRequestMessage replay = peer.CreateAuthenticateRequest(["Bearer " + secret], authNonce);
+            using HttpResponseMessage replayResponse = await peer.Client.SendAsync(replay);
+            Assert.Empty(await AssertEmptyAsync(replayResponse, HttpStatusCode.BadRequest));
+        }
+    }
+
+    [Fact]
+    public async Task ChallengeExpiresUsingLocalTrustClock()
+    {
+        var time = new ManualTimeProvider(Start);
+        var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
+        var (trust, key) = NewTrust(time);
+        await using var server = new BearerIntrospectionServer(tokens, trust);
+        await server.StartAsync();
+        Uri endpoint = RequireEndpoint(server);
+        using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-expiry");
+        using var peer = new LocalTrustHttpPeer(endpoint, key);
+        using (HttpResponseMessage challenge = await peer.BeginChallengeAsync())
+        {
+        }
+
+        time.Advance(TimeSpan.FromSeconds(5));
+        using HttpRequestMessage request = peer.CreateAuthenticateRequest(["Bearer " + issued.RevealSecret()]);
+        using HttpResponseMessage response = await peer.Client.SendAsync(request);
+        Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
     }
 
     [Fact]
@@ -116,19 +291,20 @@ public sealed class BearerIntrospectionServerTests
     {
         var time = new ManualTimeProvider(Start);
         var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
-        await using var server = new BearerIntrospectionServer(tokens, new BearerIntrospectionServerOptions { Path = "/v1/custom-introspect" });
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust, new BearerIntrospectionServerOptions { Path = "/v1/custom-introspect" });
         await server.StartAsync();
-        Uri endpoint = server.Endpoint ?? throw new InvalidOperationException("The introspection server has no endpoint.");
+        Uri endpoint = RequireEndpoint(server);
         using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-method-test");
         string secret = issued.RevealSecret();
-
         using var client = IntrospectionTestHttp.CreateClient();
+
         foreach (HttpMethod method in new[] { HttpMethod.Get, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Patch })
         {
             using HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(endpoint, method, "Bearer " + secret);
             using HttpResponseMessage response = await client.SendAsync(request);
-            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.MethodNotAllowed));
-            Assert.Equal("POST", Assert.Single(response.Content.Headers.GetValues("Allow")));
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+            Assert.False(response.Content.Headers.Contains("Allow"));
         }
 
         Uri[] wrongPaths = [new(endpoint, "/introspect"), new(endpoint.AbsoluteUri + "/")];
@@ -137,6 +313,14 @@ public sealed class BearerIntrospectionServerTests
             using HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(wrongPath, HttpMethod.Post, "Bearer " + secret);
             using HttpResponseMessage response = await client.SendAsync(request);
             Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.NotFound));
+        }
+
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
+        {
+            using HttpResponseMessage response = await peer.AuthenticateAsync("Bearer " + secret);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            byte[] body = await response.Content.ReadAsByteArrayAsync();
+            Assert.True(peer.VerifyResponseProof(response, body));
         }
     }
 
@@ -149,16 +333,16 @@ public sealed class BearerIntrospectionServerTests
         using IssuedBearerToken issued = await issuingService.IssueAsync("synthetic-failure");
         string secret = issued.RevealSecret();
         var failingService = new BearerTokenService(new ThrowingBearerTokenStore(store), time);
-        await using var server = new BearerIntrospectionServer(failingService);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(failingService, trust);
         await server.StartAsync();
-        Uri endpoint = server.Endpoint ?? throw new InvalidOperationException("The introspection server has no endpoint.");
+        Uri endpoint = RequireEndpoint(server);
 
-        using HttpClient client = IntrospectionTestHttp.CreateClient();
-        using HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post, "Bearer " + secret);
-        using HttpResponseMessage response = await client.SendAsync(request);
-        byte[] body = await AssertEmptyAsync(response, HttpStatusCode.ServiceUnavailable);
-        Assert.Empty(body);
+        using var peer = new LocalTrustHttpPeer(endpoint, key);
+        using HttpResponseMessage response = await peer.AuthenticateAsync("Bearer " + secret);
+        Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.ServiceUnavailable));
         Assert.False(response.Headers.ToString().Contains("Synthetic", StringComparison.Ordinal));
+        Assert.False(response.Headers.Contains(H3LocalTrust.ProofHeader));
     }
 
     [Fact]
@@ -166,22 +350,24 @@ public sealed class BearerIntrospectionServerTests
     {
         var time = new ManualTimeProvider(Start);
         var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
-        await using var server = new BearerIntrospectionServer(tokens, new BearerIntrospectionServerOptions { Path = "/v1/custom-introspect" });
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust, new BearerIntrospectionServerOptions { Path = "/v1/custom-introspect" });
         Assert.Null(server.Endpoint);
         Assert.Equal(0, server.BoundPort);
         await server.StartAsync();
-        Uri endpoint = server.Endpoint ?? throw new InvalidOperationException("The introspection server has no endpoint.");
+        Uri endpoint = RequireEndpoint(server);
         int port = server.BoundPort;
         Assert.Equal(port, endpoint.Port);
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await server.StartAsync());
 
         using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-lifecycle");
-        using (HttpClient client = IntrospectionTestHttp.CreateClient())
+        using (var peer = new LocalTrustHttpPeer(endpoint, key))
         {
-            using HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(endpoint, HttpMethod.Post, "Bearer " + issued.RevealSecret());
-            using HttpResponseMessage response = await client.SendAsync(request);
+            using HttpResponseMessage response = await peer.AuthenticateAsync("Bearer " + issued.RevealSecret());
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync());
+            byte[] body = await response.Content.ReadAsByteArrayAsync();
+            Assert.NotEmpty(body);
+            Assert.True(peer.VerifyResponseProof(response, body));
         }
 
         await server.StopAsync();
