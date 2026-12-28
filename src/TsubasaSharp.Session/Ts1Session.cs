@@ -17,13 +17,15 @@ public sealed class Ts1Session : IAsyncDisposable
         "units_acked", "units_credited", "bytes_credited", "units_delivered", "bytes_delivered",
         "repaired_units_recovered", "reports_applied", "flows_established", "flows_accepted",
     ];
+    // At most this many consecutive inbound packets share one Tick/Pump/Refresh cycle.
+    private const int PacketBatchLimit = 64;
 
     private readonly long _sessionId;
     private readonly ITs1Clock _clock;
     private readonly ITs1CarrierConnection _connection;
     private readonly CarrierAdapter _adapter;
     private readonly FabricSession _fabric;
-    private readonly Channel<Func<Task>> _inbox;
+    private readonly Channel<ActorWork> _inbox;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<uint, Ts1Flow> _flows = new();
     private readonly int _tickIntervalMs;
@@ -41,6 +43,8 @@ public sealed class Ts1Session : IAsyncDisposable
     private int _disposed;
     private int _allowanceWaiterArmed;
     private Task? _allowanceWaiterTask;
+    private int _inboundBatchCount;
+    private int _maxInboundBatchSize;
 
     /// <summary>Binds a client (or independently accepted responder) to one authenticated carrier connection.</summary>
     public Ts1Session(
@@ -78,7 +82,7 @@ public sealed class Ts1Session : IAsyncDisposable
         _tickIntervalMs = tickIntervalMs;
         _sessionId = Interlocked.Increment(ref s_nextSessionId);
         _adapter = new CarrierAdapter(this, connection);
-        _inbox = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions
+        _inbox = Channel.CreateUnbounded<ActorWork>(new UnboundedChannelOptions
         {
             SingleReader = true,
             SingleWriter = false,
@@ -122,6 +126,9 @@ public sealed class Ts1Session : IAsyncDisposable
     public IReadOnlyList<Ts1PendingFlow> PendingAcceptFlows => _pendingAcceptFlows;
     public IReadOnlyDictionary<string, long> GetCountersSnapshot() => _counters;
     public long GetCounter(string name) => _counters.TryGetValue(name, out long value) ? value : 0;
+    // Test-visible observation only; callers cannot rely on scheduler details as a public contract.
+    internal int InboundBatchCount => Volatile.Read(ref _inboundBatchCount);
+    internal int MaxInboundBatchSize => Volatile.Read(ref _maxInboundBatchSize);
 
     /// <summary>Opens a reliable byte flow. The returned handle completes once the peer accepts it.</summary>
     public Task<Ts1Flow> OpenReliableBytesAsync(
@@ -396,7 +403,7 @@ public sealed class Ts1Session : IAsyncDisposable
             });
         }
 
-        bool written = _inbox.Writer.TryWrite(async () =>
+        bool written = _inbox.Writer.TryWrite(ActorWork.FromAction(async () =>
         {
             lock (startGate)
             {
@@ -448,7 +455,7 @@ public sealed class Ts1Session : IAsyncDisposable
             {
                 completion.TrySetException(TranslateException(error));
             }
-        });
+        }));
 
         if (!written)
         {
@@ -600,35 +607,7 @@ public sealed class Ts1Session : IAsyncDisposable
         }
 
         byte[] copy = packet.ToArray();
-        _inbox.Writer.TryWrite(async () =>
-        {
-            if (Volatile.Read(ref _disposed) != 0)
-            {
-                return;
-            }
-
-            try
-            {
-                _fabric.OnPacketReceived(copy);
-            }
-            catch
-            {
-                // OnPacketReceived owns protocol-error handling; an unexpected failure still must not kill the actor.
-                _closedByCarrier = true;
-                if (!_fabric.IsClosed)
-                {
-                    _fabric.OnCarrierClosed(Ts1ErrorCode.ProtocolError);
-                }
-            }
-
-            try
-            {
-                await DriveCoreAsync().ConfigureAwait(false);
-            }
-            catch
-            {
-            }
-        });
+        _inbox.Writer.TryWrite(ActorWork.FromPacket(copy));
     }
 
     private void OnClosedObserved(Ts1CarrierClosure closure)
@@ -638,7 +617,7 @@ public sealed class Ts1Session : IAsyncDisposable
             return;
         }
 
-        _inbox.Writer.TryWrite(async () =>
+        _inbox.Writer.TryWrite(ActorWork.FromAction(async () =>
         {
             if (Volatile.Read(ref _disposed) != 0 || _carrierClosure is not null)
             {
@@ -664,7 +643,7 @@ public sealed class Ts1Session : IAsyncDisposable
             catch
             {
             }
-        });
+        }));
     }
 
     private static bool IsProtocolClose(ushort? code) => code is
@@ -675,11 +654,43 @@ public sealed class Ts1Session : IAsyncDisposable
     {
         while (await _inbox.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            while (_inbox.Reader.TryRead(out Func<Task>? work))
+            while (_inbox.Reader.TryRead(out ActorWork work))
             {
+                if (work.IsPacket)
+                {
+                    int processed = 0;
+                    ProcessInboundPacket(work.Packet!);
+                    processed++;
+                    while (processed < PacketBatchLimit && _inbox.Reader.TryPeek(out ActorWork next) && next.IsPacket)
+                    {
+                        if (!_inbox.Reader.TryRead(out ActorWork consumed) || !consumed.IsPacket)
+                        {
+                            break;
+                        }
+
+                        ProcessInboundPacket(consumed.Packet!);
+                        processed++;
+                    }
+
+                    _inboundBatchCount++;
+                    if (processed > _maxInboundBatchSize) _maxInboundBatchSize = processed;
+
+                    if (Volatile.Read(ref _disposed) == 0)
+                    {
+                        try
+                        {
+                            await DriveCoreAsync().ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                        }
+                    }
+                    continue;
+                }
+
                 try
                 {
-                    await work().ConfigureAwait(false);
+                    await work.Action!().ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
                 {
@@ -690,6 +701,52 @@ public sealed class Ts1Session : IAsyncDisposable
                 }
             }
         }
+    }
+
+    private void ProcessInboundPacket(byte[] packet)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _fabric.OnPacketReceived(packet);
+        }
+        catch
+        {
+            // OnPacketReceived owns protocol-error handling; an unexpected failure still must not kill the actor.
+            _closedByCarrier = true;
+            if (!_fabric.IsClosed)
+            {
+                _fabric.OnCarrierClosed(Ts1ErrorCode.ProtocolError);
+            }
+        }
+    }
+
+    private enum ActorWorkKind : byte
+    {
+        Action,
+        Packet,
+    }
+
+    private readonly struct ActorWork
+    {
+        private ActorWork(ActorWorkKind kind, Func<Task>? action, byte[]? packet)
+        {
+            Kind = kind;
+            Action = action;
+            Packet = packet;
+        }
+
+        public ActorWorkKind Kind { get; }
+        public Func<Task>? Action { get; }
+        public byte[]? Packet { get; }
+        public bool IsPacket => Kind == ActorWorkKind.Packet;
+
+        public static ActorWork FromAction(Func<Task> action) => new(ActorWorkKind.Action, action, null);
+        public static ActorWork FromPacket(byte[] packet) => new(ActorWorkKind.Packet, null, packet);
     }
 
     private async Task TimerLoopAsync(TimeSpan interval)
@@ -762,7 +819,7 @@ public sealed class Ts1Session : IAsyncDisposable
 
         if (wake)
         {
-            _inbox.Writer.TryWrite(() => DriveCoreAsync());
+            _inbox.Writer.TryWrite(ActorWork.FromAction(() => DriveCoreAsync()));
         }
     }
 
