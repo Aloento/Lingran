@@ -1,0 +1,79 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:TsubasaSharp.V1.Desktop.Core.ViewModels"
+             xmlns:pres="using:TsubasaSharp.V1.Desktop.Core.Presentation"
+             xmlns:views="using:TsubasaSharp.V1.Desktop.Views"
+             x:Class="TsubasaSharp.V1.Desktop.App"
+             RequestedThemeVariant="Light">
+    <Application.Styles>
+        <FluentTheme />
+        <StyleInclude Source="avares://TsubasaSharp.V1.Desktop/Styles/AppStyles.axaml" />
+    </Application.Styles>
+    <Application.DataTemplates>
+        <DataTemplate DataType="{x:Type vm:DashboardPageViewModel}">
+            <views:DashboardView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:NetworkPageViewModel}">
+            <views:NetworkView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:NodesPageViewModel}">
+            <views:NodesView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:PolicyPageViewModel}">
+            <views:PolicyView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:InsightsPageViewModel}">
+            <views:InsightsView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:ToolsPageViewModel}">
+            <views:ToolsView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SettingsPageViewModel}">
+            <views:SettingsView />
+        </DataTemplate>
+    </Application.DataTemplates>
+    <Application.Resources>
+        <DataTemplate x:Key="TextSectionTemplate" x:DataType="pres:TextSection">
+            <Border Classes="subcard" Margin="0,8,0,0">
+                <StackPanel Spacing="4">
+                    <TextBlock Classes="h3" Text="{Binding Title}" />
+                    <TextBlock Classes="muted" Text="{Binding Body}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="NodeRowTemplate" x:DataType="vm:NodeRowViewModel">
+            <Border Classes="subcard" Margin="0,8,0,0">
+                <StackPanel Spacing="4">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Classes="h3" Text="{Binding DisplayName}" />
+                        <Border Grid.Column="1" Classes="badge" Margin="12,0,0,0" VerticalAlignment="Top">
+                            <TextBlock Classes="badgeText" Text="{Binding RegionText}" />
+                        </Border>
+                    </Grid>
+                    <TextBlock Classes="caption mono" Text="{Binding IdText}" />
+                    <TextBlock Classes="body" Text="{Binding EndpointText}" />
+                    <TextBlock Classes="body" Text="{Binding ServerNameText}" IsVisible="{Binding HasServerName}" />
+                    <TextBlock Classes="body" Text="{Binding CarriersText}" IsVisible="{Binding HasCarriers}" />
+                    <TextBlock Classes="caption" Text="{Binding CredentialText}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+        <DataTemplate x:Key="SnapshotDetailTemplate" x:DataType="vm:SnapshotDetailViewModel">
+            <StackPanel Spacing="8">
+                <TextBlock Classes="h2" Text="{Binding Title}" />
+                <TextBlock Classes="body" Text="{Binding Summary}" />
+                <TextBlock Classes="caption" Text="{Binding CreatedText}" />
+                <TextBlock Classes="caption" Text="{Binding PreviousText}" />
+                <Border Classes="subcard" Margin="0,6,0,0">
+                    <StackPanel Spacing="5">
+                        <TextBlock Classes="caption" Text="{Binding NoteText}" />
+                        <TextBlock Classes="caption mono" Text="{Binding ChecksumText}" />
+                        <TextBlock Classes="caption" Text="{Binding RollbackText}" />
+                        <TextBlock Classes="caption" Text="{Binding PolicyText}" />
+                    </StackPanel>
+                </Border>
+                <ItemsControl ItemsSource="{Binding Nodes}" ItemTemplate="{StaticResource NodeRowTemplate}" />
+            </StackPanel>
+        </DataTemplate>
+    </Application.Resources>
+</Application>

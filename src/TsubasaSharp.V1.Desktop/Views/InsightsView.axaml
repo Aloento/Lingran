@@ -1,0 +1,25 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:TsubasaSharp.V1.Desktop.Core.ViewModels"
+             x:Class="TsubasaSharp.V1.Desktop.Views.InsightsView"
+             x:DataType="vm:InsightsPageViewModel">
+    <StackPanel Spacing="18">
+        <Border Classes="card">
+            <TextBlock Classes="body" Text="{Binding Intro}" />
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="6">
+                <TextBlock Classes="h2" Text="{Binding SourcesTitle}" />
+                <ItemsControl ItemsSource="{Binding Sources}" ItemTemplate="{StaticResource TextSectionTemplate}" Margin="0,4,0,8" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="notice">
+            <TextBlock Classes="body" Text="{Binding Privacy}" />
+        </Border>
+        <Border Classes="noticeSuccess">
+            <TextBlock Classes="body" Text="{Binding NoFake}" />
+        </Border>
+    </StackPanel>
+</UserControl>

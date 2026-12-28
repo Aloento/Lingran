@@ -1,0 +1,93 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:TsubasaSharp.V1.Desktop.Core.ViewModels"
+             x:Class="TsubasaSharp.V1.Desktop.Views.SettingsView"
+             x:DataType="vm:SettingsPageViewModel">
+    <StackPanel Spacing="18">
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <TextBlock Classes="eyebrow" Text="{Binding Eyebrow}" />
+                <TextBlock Classes="h2" Text="{Binding EditorTitle}" />
+                <TextBlock Classes="muted" Text="{Binding EditorHelp}" />
+                <TextBlock Classes="h4" Text="{Binding EditorLabel}" Margin="0,4,0,0" />
+                <TextBox Classes="json" Text="{Binding EditorText, Mode=TwoWay}"
+                         PlaceholderText="{Binding EditorWatermark}" AcceptsReturn="True"
+                         TextWrapping="Wrap" MinHeight="210" MaxHeight="360" />
+                <WrapPanel Orientation="Horizontal">
+                    <Button Classes="action accent" Content="{Binding ValidateText}"
+                            Command="{Binding ValidateCommand}" Margin="0,0,8,8" />
+                    <Button Classes="action" Content="{Binding OpenFileText}"
+                            Click="OnOpenFileClick" Margin="0,0,8,8" />
+                    <Button Classes="action" Content="{Binding ClearText}"
+                            Command="{Binding ClearCommand}" Margin="0,0,8,8" />
+                </WrapPanel>
+                <Border Classes="notice" IsVisible="{Binding HasFileNotice}">
+                    <TextBlock Classes="body" Text="{Binding FileNoticeText}" />
+                </Border>
+                <Border Classes="noticeError" IsVisible="{Binding HasFileError}">
+                    <TextBlock Classes="body" Text="{Binding FileErrorText}" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card">
+            <StackPanel Spacing="10">
+                <TextBlock Classes="h2" Text="{Binding ResultTitle}" />
+                <TextBlock Classes="muted" Text="{Binding ResultBody}" />
+                <TextBlock Classes="small" Text="{Binding DiagnosticsEmpty}"
+                           IsVisible="{Binding IsValidResult}" Margin="0,2,0,0" />
+                <StackPanel IsVisible="{Binding HasDiagnostics}" Spacing="8" Margin="0,4,0,0">
+                    <TextBlock Classes="h4" Text="{Binding DiagnosticsTitle}" />
+                    <Grid ColumnDefinitions="1.5*,1.1*,2.6*" Margin="12,0,12,0">
+                        <TextBlock Grid.Column="0" Classes="small" Text="{Binding CodeLabel}" />
+                        <TextBlock Grid.Column="1" Classes="small" Text="{Binding PathLabel}" />
+                        <TextBlock Grid.Column="2" Classes="small" Text="{Binding MessageLabel}" />
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding DiagnosticRows}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate x:DataType="vm:SettingsDiagnosticRow">
+                                <Border Classes="subcard" Padding="12,9" Margin="0,0,0,6">
+                                    <Grid ColumnDefinitions="1.5*,1.1*,2.6*">
+                                        <TextBlock Grid.Column="0" Classes="caption mono" Text="{Binding Code}"
+                                                   TextWrapping="Wrap" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding Path}"
+                                                   TextWrapping="Wrap" Margin="0,0,10,0" />
+                                        <TextBlock Grid.Column="2" Classes="caption" Text="{Binding Message}"
+                                                   TextWrapping="Wrap" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasValidatedConfiguration}">
+            <StackPanel Spacing="10">
+                <TextBlock Classes="h2" Text="{Binding SummaryTitle}" />
+                <TextBlock Classes="muted" Text="{Binding SummaryNote}" />
+                <Border Classes="subcard">
+                    <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <SelectableTextBlock Text="{Binding SummaryBody}" FontSize="13" LineHeight="21"
+                                             TextWrapping="Wrap" Foreground="#27384D" />
+                    </ScrollViewer>
+                </Border>
+                <TextBlock Classes="small" Text="{Binding WorkspaceNote}" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="card" IsVisible="{Binding HasRedactedJson}">
+            <StackPanel Spacing="10">
+                <TextBlock Classes="h2" Text="{Binding RedactedTitle}" />
+                <TextBlock Classes="muted" Text="{Binding RedactedNote}" />
+                <Border Classes="subcard">
+                    <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <SelectableTextBlock Text="{Binding RedactedJson}" FontFamily="Consolas, Courier New"
+                                             FontSize="12" LineHeight="19" TextWrapping="Wrap" Foreground="#27384D" />
+                    </ScrollViewer>
+                </Border>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>
