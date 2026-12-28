@@ -27,7 +27,8 @@ public class ReleaseCatalogTests
         Assert.Equal("canonical-srs-v5", root["stage"]!.GetValue<string>());
 
         JsonObject generator = root["generator"]!.AsObject();
-        Assert.Equal("TsubasaSharp.RuleSets.Tool", generator["name"]!.GetValue<string>());
+        // The immutable v20261227 manifest records the generator's historical identity.
+        Assert.Equal("TsubasaSharp.V1.RuleSets.Tool", generator["name"]!.GetValue<string>());
         Assert.Equal("0.2.0", generator["version"]!.GetValue<string>());
         Assert.Equal(ReleaseContract.EncodingProfile, generator["encodingProfile"]!.GetValue<string>());
 

@@ -324,11 +324,14 @@ internal static class BuiltinRuleSetLoader
         Require(manifest.Stage == "canonical-srs-v5", "stage", "unexpected manifest stage.");
 
         GeneratorDocument generator = Required(manifest.Generator, "generator");
-        Require(generator.Name == "TsubasaSharp.RuleSets.Tool", "generator.name", "unexpected generator name.");
+        // Immutable provenance in the v20261227 canonical manifest records the
+        // generator's historical package identity; keep the pinned bytes intact.
+        const string canonicalGenerator = "TsubasaSharp.V1.RuleSets.Tool";
+        Require(generator.Name == canonicalGenerator, "generator.name", "unexpected generator name.");
         Require(generator.Version == "0.2.0", "generator.version", "unexpected generator version.");
         Require(generator.EncodingProfile == EncodingProfile, "generator.encodingProfile", "unexpected encoding profile.");
         Require(
-            generator.CodeIdentity == "TsubasaSharp.RuleSets.Tool/0.2.0:tsubasa.rules-v5-canonical/1",
+            generator.CodeIdentity == canonicalGenerator + "/0.2.0:tsubasa.rules-v5-canonical/1",
             "generator.codeIdentity",
             "unexpected generator code identity.");
 
