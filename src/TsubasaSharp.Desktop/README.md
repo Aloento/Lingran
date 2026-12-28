@@ -23,7 +23,7 @@ Automated palette, luminance and contrast checks cover text, navigation, hover, 
 
 The recorded local Windows Release Desktop.Tests run at 26262250 passed all 63 tests with none skipped. Headless Skia offscreen renders of the real Avalonia application and main window at the declared default 1360×880 client area were inspected for all seven Chinese pages and the English dashboard. These are headless renders, not native desktop screenshots.
 
-A renewed native app-access attempt timed out. The native desktop walkthrough remains incomplete, and no live native screenshot, keyboard-navigation or screen-reader validation is claimed. Automated checks and headless renders are not a production usability or accessibility qualification.
+A later native app-access attempt succeeded on the recorded Windows 10 host: the real Avalonia window was launched at its default size, all seven Chinese pages were opened through native accessibility actions, the language was switched to English and back, and the resulting screens were inspected. The CUA screenshot call still failed with a window-size-changed error, so native window-bounded Windows PrintWindow captures were used instead of the headless renderer. This is bounded native layout and action verification, not full keyboard-navigation or screen-reader validation. The native desktop walkthrough remains incomplete, and no live native screenshot, keyboard-navigation or screen-reader validation is claimed. Automated checks and headless renders are not a production usability or accessibility qualification.
 
 ## Related documentation
 
