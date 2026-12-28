@@ -236,7 +236,10 @@ public sealed class Ts1Session : IAsyncDisposable
     internal Task ResetFlowAsync(Ts1Flow flow, Ts1ErrorCode reason, CancellationToken cancellationToken) =>
         PostAsync(() => { flow.Core.Reset(reason); return 0; }, cancellationToken, flow.CreateClosedException);
 
-    /// <summary>Hard local teardown. Use CloseAsync first for a graceful TS1 close.</summary>
+    /// <summary>
+    /// Hard local teardown. Use CloseAsync first for a graceful TS1 close. Dispose aborts the carrier
+    /// without sending a terminal record and publishes a closed local snapshot after its work stops.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -296,7 +299,33 @@ public sealed class Ts1Session : IAsyncDisposable
             }
         }
 
+        FinalizeDisposedState();
+
         _lifetime.Dispose();
+    }
+
+    /// <summary>
+    /// A hard dispose is still a terminal local close. Publish that fact after the actor has stopped,
+    /// close any live flows and wake their waiters without putting a terminal record on the wire.
+    /// </summary>
+    private void FinalizeDisposedState()
+    {
+        if (!_fabric.IsClosed)
+        {
+            _closedLocally = true;
+            _fabric.Close(Ts1ErrorCode.NoError);
+        }
+
+        RefreshFromFabric();
+        _status = _status with
+        {
+            IsClosed = true,
+            PendingSendBytes = 0,
+            PendingSendUnits = 0,
+            HasOutboundBacklog = false,
+            PendingAcceptCount = 0,
+            TxAllowanceBytes = 0,
+        };
     }
 
     private Ts1Flow Wrap(Flow flow)

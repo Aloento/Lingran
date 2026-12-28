@@ -103,4 +103,74 @@ public sealed class RuntimeAuditTests
         Assert.Equal(0, quic.HealthCalls);
         Assert.Equal(0, quic.ConnectCalls);
     }
+
+    [Fact]
+    public async Task Hard_dispose_publishes_closed_status_and_closes_live_flows()
+    {
+        var clock = new TestClock();
+        var quic = new MemoryCarrierFactory(Ts1CarrierKind.QuicHttp3, clock);
+        await using var runtime = SessionTestOps.CreateRuntime(
+            clock, new TestAuthenticationGate(), SessionTestOps.FastNoProgressOptions(5_000), quic);
+        await runtime.StartAsync();
+
+        Ts1Flow flow = await runtime.OpenReliableBytesAsync();
+        await SessionTestOps.PumpAsync(runtime, quic);
+        await quic.LatestServerSession.AcceptFlowAsync(flow.FlowId);
+        await SessionTestOps.PumpAsync(runtime, quic);
+        await flow.WaitUntilEstablishedAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Ts1Session session = runtime.CurrentSession!;
+        int sendsBefore = quic.LatestClientConnection.SendCount;
+
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        // A hard dispose is local and terminal, even though it deliberately sends no terminal record.
+        Ts1SessionStatus status = session.Status;
+        Assert.True(status.IsClosed);
+        Assert.True(session.IsClosed);
+        Assert.True(status.ClosedLocally);
+        Assert.False(status.ClosedByCarrier);
+        Assert.False(status.ClosedByPeer);
+        Assert.Null(status.CarrierClosure);
+        Assert.Equal(0, status.PendingSendBytes);
+        Assert.Equal(0, status.PendingSendUnits);
+        Assert.False(status.HasOutboundBacklog);
+        Assert.Equal(0, status.PendingAcceptCount);
+        Assert.Equal(0, status.TxAllowanceBytes);
+        Assert.Equal(sendsBefore, quic.LatestClientConnection.SendCount);
+
+        Assert.True(flow.IsClosed);
+        Assert.Equal((ushort)Ts1ErrorCode.SessionClosed, flow.CloseReason);
+        Ts1SessionException error = await Assert.ThrowsAsync<Ts1SessionException>(
+            () => flow.WriteAsync(new byte[] { 0x42 }));
+        Assert.Equal(Ts1SessionErrorKind.Closed, error.Kind);
+        Assert.Equal((ushort)Ts1ErrorCode.SessionClosed, error.Ts1Code);
+        Assert.Equal(flow.FlowId, error.FlowId);
+
+        // Repeated hard disposal is idempotent and leaves the terminal snapshot intact.
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(session.IsClosed);
+        Assert.True(session.Status.ClosedLocally);
+    }
+
+    [Fact]
+    public async Task Hard_dispose_faults_flow_establishment_waiters()
+    {
+        var clock = new TestClock();
+        var quic = new MemoryCarrierFactory(Ts1CarrierKind.QuicHttp3, clock);
+        await using var runtime = SessionTestOps.CreateRuntime(
+            clock, new TestAuthenticationGate(), SessionTestOps.FastNoProgressOptions(5_000), quic);
+        await runtime.StartAsync();
+        Ts1Flow flow = await runtime.OpenReliableBytesAsync();
+        Ts1Session session = runtime.CurrentSession!;
+
+        await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        Ts1SessionException error = await Assert.ThrowsAsync<Ts1SessionException>(
+            () => flow.WaitUntilEstablishedAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(Ts1SessionErrorKind.Closed, error.Kind);
+        Assert.Equal((ushort)Ts1ErrorCode.SessionClosed, error.Ts1Code);
+        Assert.Equal(flow.FlowId, error.FlowId);
+        Assert.True(flow.IsClosed);
+        await flow.WaitUntilClosedAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
 }
