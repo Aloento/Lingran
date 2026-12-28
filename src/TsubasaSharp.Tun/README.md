@@ -130,7 +130,7 @@ Supported plan subset and ownership:
   IPv4 `NetIPInterface`. Preparation only reads; it never creates, enables or repairs an adapter.
 - `Interface.Mtu` is applied to that adapter through `Set-NetIPInterface -NlMtuBytes`. An IPv4 capture plan also
   lowers the adapter interface metric to the lesser of its observed value and `WindowsPlatformOptions.TunInterfaceMetric`.
-  A capture-free plan changes neither MTU nor metric.
+  A capture-free plan leaves the interface metric unchanged; its requested MTU is still applied.
 - An optional `Interface.IPv4Address` is added as an explicitly journaled `/32` address only when the owned adapter
   has no IPv4 address at all. The adapter's address addition side effects (including any route Windows creates) are
   not modeled by the fake runner.
@@ -149,7 +149,7 @@ Supported plan subset and ownership:
 
 Safety and rollback behavior:
 
-- Preparation refuses an existing IPv4 address on the adapter, a capture prefix already present on the Wintun
+- Preparation refuses to add a requested IPv4 address when the Wintun adapter already has any IPv4 address, a capture prefix already present on the Wintun
   adapter, a route on the Wintun adapter overlapping a bypass prefix, the same bypass prefix already on the selected
   physical interface, and any competing route for a planned prefix whose effective metric is less than or equal to
   the planned route. Missing interface records or inconsistent snapshots fail closed.
