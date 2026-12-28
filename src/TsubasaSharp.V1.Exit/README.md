@@ -202,10 +202,15 @@ typed terminal statuses.
 
 The first valid OPEN must arrive within `OpenTimeout`; relay timeouts are `IdleTimeout` (no valid DATA in
 either direction) and the total `MaxFlowLifetime`. When the deadline expires, the service makes one
-final immediate receive check before choosing `Timeout`: if that check already finds a queued client
-message (for example, because a busy session actor was starved while it waited), the message is
-processed instead. This is one queue check, not a poll, a new wait, or a retry; a first message sent
-only after the deadline still receives `Timeout`. Timeouts, size violations, protocol errors and socket
+final receive check before choosing `Timeout`: if that check finds a queued client message (for
+example, because a busy session actor was starved while it waited), the message is processed instead.
+That check calls the queued `Ts1Session.ReceiveMessageAsync` operation rather than reading a queue
+immediately; it can wait behind the actor for at most `CleanupTimeout`. Its own deadline cancels the
+queued receive if the actor has not started it, so cancellation does not leave a later operation that
+can consume a message. If that deadline cancels the check while it is still queued, or the check
+returns no message, the outcome is `Timeout`. If the actor started the check before the deadline, its
+committed result is awaited and processed like any other accepted flow. When the actor is available,
+a first message sent only after the deadline receives `Timeout`. Timeouts, size violations, protocol errors and socket
 failures produce a terminal STATUS. A connected flow socket reporting `SocketError.ConnectionReset` or
 `ConnectionRefused` (for example, an ICMP port-unreachable notification) maps to `Unreachable`;
 `SocketError.TimedOut` maps to `Timeout`; other `SocketException` or `IOException` failures map to

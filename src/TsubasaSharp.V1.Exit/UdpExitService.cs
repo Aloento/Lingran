@@ -349,10 +349,22 @@ public sealed class UdpExitService : IAsyncDisposable
             {
                 // The deadline can expire before the actor has delivered an already-queued client
                 // message to this receive (for example, while the actor is busy or starved).
-                // Make one immediate receive check from the deadline handler; if it already finds
-                // a message, process it rather than reporting Timeout. ReceiveMessageAsync checks
-                // the session queue once and returns null if empty: this is not a wait, poll, or retry.
-                firstData = await TryReceiveClientMessageOnceAsync(flow, lifetime).ConfigureAwait(false);
+                // Make one final receive check from the deadline handler; if it already finds a
+                // queued message, process it rather than reporting Timeout. ReceiveMessageAsync is
+                // a queued Ts1Session operation, not an immediate peek, so bound this final check.
+                // Canceling its token before the actor starts the operation drops the queued receive;
+                // it cannot wake later and consume a message. Once started, the operation preserves
+                // its committed result and is awaited without a caller-side timeout.
+                using var drainDeadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+                drainDeadline.CancelAfter(_options.CleanupTimeout);
+                try
+                {
+                    firstData = await TryReceiveClientMessageOnceAsync(flow, drainDeadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+                {
+                    return FlowOutcome.Timeout;
+                }
                 if (firstData is null)
                     return FlowOutcome.Timeout;
             }
