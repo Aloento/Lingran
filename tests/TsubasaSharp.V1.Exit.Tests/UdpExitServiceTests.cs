@@ -65,7 +65,14 @@ public sealed class UdpExitServiceTests
         var pair = ExitTestPair.Create();
         var authorizer = new RecordingUdpExitAuthorizer();
         var connector = new FakeUdpExitConnector();
-        await using var run = UdpExitTestRun.Start(pair, authorizer, connector, UdpExitTestHelpers.FastOptions());
+        // These sequential malformed opens all exercise protocol validation, not OpenTimeout.
+        // Keep the deadline generous under concurrent test-host scheduling; the dedicated
+        // deadline tests cover short timeouts and the already-queued-message boundary.
+        UdpExitServiceOptions options = UdpExitTestHelpers.FastOptions(builder =>
+        {
+            builder.OpenTimeout = TimeSpan.FromSeconds(2);
+        });
+        await using var run = UdpExitTestRun.Start(pair, authorizer, connector, options);
 
         for (int index = 0; index < invalid.Length; index++)
         {
