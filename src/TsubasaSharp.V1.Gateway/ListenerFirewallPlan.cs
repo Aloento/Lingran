@@ -177,7 +177,7 @@ public static class ListenerFirewallPlanBuilder
         if (lease is null) throw new GatewayListenerSchemaException("the ACME lease list contains a null entry.");
         try
         {
-            GatewayListenerManifest.ValidateId(lease.Id, "lease.id");
+            GatewayListenerManifest.ValidateId(lease.Id, "lease-id");
             if (lease.BindAddress is null && lease.InterfaceName is null)
             {
                 throw new GatewayListenerSchemaException("lease must declare bind or interface.");
