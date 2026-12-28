@@ -3,7 +3,7 @@ using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.Tun;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 
 namespace TsubasaSharp.KernelGateway;
 

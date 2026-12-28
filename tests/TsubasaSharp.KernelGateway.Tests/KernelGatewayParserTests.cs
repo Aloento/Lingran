@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 using Xunit;
 
 namespace TsubasaSharp.KernelGateway.Tests;
@@ -35,7 +35,7 @@ public sealed class KernelGatewayParserTests
         Assert.False(KernelGatewayParsers.RuleMatches(rules[1], exact with { Family = AddressFamily.InterNetworkV6 }));
         Assert.False(KernelGatewayParsers.RuleMatches(rules[1], exact with { Destination = "10.111.223.0/24" }));
         Assert.False(KernelGatewayParsers.RuleMatches(rules[4], exact));
-        Assert.True(KernelGatewayParsers.TryGetRuleDestination(rules[4], out L3VpnCidr? defaultCidr));
+        Assert.True(KernelGatewayParsers.TryGetRuleDestination(rules[4], out KernelGatewayCidr? defaultCidr));
         Assert.Equal("0.0.0.0/0", defaultCidr!.ToString());
     }
 
@@ -52,7 +52,7 @@ public sealed class KernelGatewayParserTests
         Assert.Equal(64, rules[0].DestinationPrefixLength);
         Assert.True(KernelGatewayParsers.RuleMatches(rules[0], new KernelGatewayRuleSpec(AddressFamily.InterNetworkV6, "fd00:1::/64", 100, 65000)));
         Assert.False(KernelGatewayParsers.RuleMatches(rules[0], new KernelGatewayRuleSpec(AddressFamily.InterNetwork, "0.0.0.0/0", 100, 65000)));
-        Assert.True(KernelGatewayParsers.TryGetRuleDestination(rules[1], out L3VpnCidr? defaultCidr));
+        Assert.True(KernelGatewayParsers.TryGetRuleDestination(rules[1], out KernelGatewayCidr? defaultCidr));
         Assert.Equal("::/0", defaultCidr!.ToString());
     }
 

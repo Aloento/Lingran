@@ -1,6 +1,6 @@
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 using Xunit;
 
 namespace TsubasaSharp.KernelGateway.Tests;

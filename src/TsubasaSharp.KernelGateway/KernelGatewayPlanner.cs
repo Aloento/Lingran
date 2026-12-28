@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
-using TsubasaSharp.L3Vpn;
+using TsubasaSharp.KernelGateway;
 
 namespace TsubasaSharp.KernelGateway;
 
@@ -87,14 +87,14 @@ public static class KernelGatewayPlanner
         settings.Validate();
         networks.Validate();
 
-        List<L3VpnCidr> clients4 = EnabledCidrs(networks.ClientNetworks, AddressFamily.InterNetwork, networks.EnableIpv6);
-        List<L3VpnCidr> clients6 = EnabledCidrs(networks.ClientNetworks, AddressFamily.InterNetworkV6, networks.EnableIpv6);
-        List<L3VpnCidr> allowed4 = EnabledCidrs(networks.AllowedNetworks, AddressFamily.InterNetwork, networks.EnableIpv6);
-        List<L3VpnCidr> allowed6 = EnabledCidrs(networks.AllowedNetworks, AddressFamily.InterNetworkV6, networks.EnableIpv6);
+        List<KernelGatewayCidr> clients4 = EnabledCidrs(networks.ClientNetworks, AddressFamily.InterNetwork, networks.EnableIpv6);
+        List<KernelGatewayCidr> clients6 = EnabledCidrs(networks.ClientNetworks, AddressFamily.InterNetworkV6, networks.EnableIpv6);
+        List<KernelGatewayCidr> allowed4 = EnabledCidrs(networks.AllowedNetworks, AddressFamily.InterNetwork, networks.EnableIpv6);
+        List<KernelGatewayCidr> allowed6 = EnabledCidrs(networks.AllowedNetworks, AddressFamily.InterNetworkV6, networks.EnableIpv6);
 
         var rules = new List<KernelGatewayRuleSpec>();
         var routes = new List<KernelGatewayRouteSpec>();
-        foreach (L3VpnCidr cidr in clients4.Concat(clients6))
+        foreach (KernelGatewayCidr cidr in clients4.Concat(clients6))
         {
             rules.Add(new KernelGatewayRuleSpec(cidr.AddressFamily, cidr.ToString(), settings.RulePriority, settings.RouteTable));
             routes.Add(new KernelGatewayRouteSpec(cidr.AddressFamily, cidr.ToString(), settings.RouteTable));
@@ -119,11 +119,11 @@ public static class KernelGatewayPlanner
             fullCone, networks.EnableIpv6, rules, routes, sysctls, firewallRules, script);
     }
 
-    private static List<L3VpnCidr> EnabledCidrs(IReadOnlyList<L3VpnCidr> networks, AddressFamily family, bool enableIpv6)
+    private static List<KernelGatewayCidr> EnabledCidrs(IReadOnlyList<KernelGatewayCidr> networks, AddressFamily family, bool enableIpv6)
     {
-        var result = new List<L3VpnCidr>();
+        var result = new List<KernelGatewayCidr>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (L3VpnCidr cidr in networks)
+        foreach (KernelGatewayCidr cidr in networks)
         {
             if (cidr.AddressFamily != family) continue;
             if (family == AddressFamily.InterNetworkV6 && !enableIpv6) continue;
@@ -133,12 +133,12 @@ public static class KernelGatewayPlanner
         return result;
     }
 
-    private static string FormatSet(IEnumerable<L3VpnCidr> cidrs) => "{ " + string.Join(", ", cidrs.Select(cidr => cidr.ToString())) + " }";
+    private static string FormatSet(IEnumerable<KernelGatewayCidr> cidrs) => "{ " + string.Join(", ", cidrs.Select(cidr => cidr.ToString())) + " }";
 
     private static void AppendLine(StringBuilder builder, string line) => builder.Append(line).Append('\n');
 
     private static string BuildNftScript(string interfaceName, string table, string marker, KernelGatewayNetworks networks,
-        List<L3VpnCidr> clients4, List<L3VpnCidr> clients6, List<L3VpnCidr> allowed4, List<L3VpnCidr> allowed6, bool fullCone)
+        List<KernelGatewayCidr> clients4, List<KernelGatewayCidr> clients6, List<KernelGatewayCidr> allowed4, List<KernelGatewayCidr> allowed6, bool fullCone)
     {
         string iface = interfaceName;
         var builder = new StringBuilder();
