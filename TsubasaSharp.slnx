@@ -44,4 +44,6 @@
   <Project Path="tests/TsubasaSharp.V1.Identity.Tests/TsubasaSharp.V1.Identity.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.Diagnostics/TsubasaSharp.V1.Diagnostics.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Diagnostics.Tests/TsubasaSharp.V1.Diagnostics.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.Nodes/TsubasaSharp.V1.Nodes.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.Nodes.Tests/TsubasaSharp.V1.Nodes.Tests.csproj" />
 </Solution>
