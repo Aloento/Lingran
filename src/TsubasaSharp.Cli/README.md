@@ -253,8 +253,11 @@ the real policy before dispatch; a denied or protected answer never reaches the 
 path. Domain UDP replies from the exit preserve the original domain header. The CLI policy bridge
 validates a numeric UDP probe alongside the TCP probe against the same compiled rules and
 protection policy. Only a route to a policy exit is dispatched. An explicit rule may route
-private destinations to a pool; platform-protected and local-address destinations keep their
-built-in protection decision, and an unmatched private destination that reaches the terminal
+private destinations to a pool; destinations classified as platform-protected or local by the
+available facts keep their built-in protection decision. The current ClientHost supplies domain,
+IP, port and transport facts but not interface-address sets, so local classification is limited
+to the facts it actually has (for example, equal source and destination addresses). An unmatched
+private destination that reaches the terminal
 route keeps its protection decision instead of selecting the default pool. Direct decisions
 never authorize CLI egress, and policy or server denial never falls back to direct. UDP/53 is
 not treated as a DNS shortcut; it is routed only as an ordinary
