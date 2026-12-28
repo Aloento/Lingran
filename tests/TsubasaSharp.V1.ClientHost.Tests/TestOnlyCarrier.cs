@@ -32,6 +32,9 @@ internal sealed class TestOnlyCarrierConnection : ITs1CarrierConnection
     public Ts1CarrierSecurityEvidence Security { get; set; } = Ts1CarrierSecurityEvidence.Tls13Authenticated;
     public TestOnlyCarrierConnection? Peer { get; set; }
 
+    /// <summary>Test-only delivery filter: returning false holds the packet for a later <see cref="Deliver"/>.</summary>
+    public Func<ReadOnlyMemory<byte>, bool>? InterceptDelivery { get; set; }
+
     public int Allowance
     {
         get => Volatile.Read(ref _allowance);
@@ -69,7 +72,15 @@ internal sealed class TestOnlyCarrierConnection : ITs1CarrierConnection
         if (IsClosed)
             return Ts1CarrierSendResult.Closed;
         TestOnlyCarrierConnection? peer = Peer;
-        if (peer is null || peer.IsClosed || !peer.TryDeliver(packet))
+        if (peer is null || peer.IsClosed)
+            return Ts1CarrierSendResult.Closed;
+        Func<ReadOnlyMemory<byte>, bool>? intercept = InterceptDelivery;
+        if (intercept is not null && !intercept(packet))
+        {
+            Interlocked.Increment(ref _sendCount);
+            return Ts1CarrierSendResult.Accepted;
+        }
+        if (!peer.TryDeliver(packet))
             return Ts1CarrierSendResult.Closed;
         Interlocked.Increment(ref _sendCount);
         return Ts1CarrierSendResult.Accepted;
@@ -95,6 +106,8 @@ internal sealed class TestOnlyCarrierConnection : ITs1CarrierConnection
         Interlocked.Exchange(ref _disposed, 1);
         return ValueTask.CompletedTask;
     }
+
+    public bool Deliver(ReadOnlyMemory<byte> packet) => TryDeliver(packet);
 
     private bool TryDeliver(ReadOnlyMemory<byte> packet)
     {

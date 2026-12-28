@@ -780,7 +780,7 @@ public sealed class ClientHost : IAsyncDisposable
 
         byte[] response = new byte[TcpExitProtocol.ResponseLength];
         int got = 0;
-        long consumed = encoded.Length;
+        long consumed = 0;
         while (got < response.Length)
         {
             int read = await flow.ReadAsync(response.AsMemory(got), cancellationToken).ConfigureAwait(false);
