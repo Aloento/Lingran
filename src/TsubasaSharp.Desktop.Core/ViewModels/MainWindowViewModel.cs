@@ -207,14 +207,35 @@ public sealed class MainWindowViewModel : ObservableObject
     /// <summary>Dark appearance label.</summary>
     public string ThemeDarkText => _text["appearance.dark"];
 
-    /// <summary>Whether appearance follows the operating system.</summary>
-    public bool IsSystemTheme => Appearance.Preference == AppThemePreference.System;
+    /// <summary>Whether appearance follows the operating system. Assigning true selects it.</summary>
+    public bool IsSystemTheme
+    {
+        get => Appearance.Preference == AppThemePreference.System;
+        set
+        {
+            if (value) Appearance.SetPreference(AppThemePreference.System);
+        }
+    }
 
-    /// <summary>Whether the light appearance is selected.</summary>
-    public bool IsLightTheme => Appearance.Preference == AppThemePreference.Light;
+    /// <summary>Whether the light appearance is selected. Assigning true selects it.</summary>
+    public bool IsLightTheme
+    {
+        get => Appearance.Preference == AppThemePreference.Light;
+        set
+        {
+            if (value) Appearance.SetPreference(AppThemePreference.Light);
+        }
+    }
 
-    /// <summary>Whether the dark appearance is selected.</summary>
-    public bool IsDarkTheme => Appearance.Preference == AppThemePreference.Dark;
+    /// <summary>Whether the dark appearance is selected. Assigning true selects it.</summary>
+    public bool IsDarkTheme
+    {
+        get => Appearance.Preference == AppThemePreference.Dark;
+        set
+        {
+            if (value) Appearance.SetPreference(AppThemePreference.Dark);
+        }
+    }
 
     /// <summary>Whether the navigation pane is collapsed to icons.</summary>
     public bool IsNavCollapsed => _isNavCollapsed;

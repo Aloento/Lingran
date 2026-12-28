@@ -543,6 +543,21 @@ public sealed class AccessibilityResourceTests
     }
 
     [Fact]
+    public void Appearance_segments_push_native_selection_changes_back_to_the_view_model()
+    {
+        XDocument main = LoadUi("MainWindow.axaml");
+        XElement appearance = ControlByAutomationId(main, "shell.appearance");
+        string?[] bindings = appearance.Descendants()
+            .Where(element => element.Name.LocalName == "RadioButton")
+            .Select(element => (string?)element.Attribute("IsChecked"))
+            .ToArray();
+        Assert.Equal(3, bindings.Length);
+        Assert.Contains("{Binding IsSystemTheme, Mode=TwoWay}", bindings);
+        Assert.Contains("{Binding IsLightTheme, Mode=TwoWay}", bindings);
+        Assert.Contains("{Binding IsDarkTheme, Mode=TwoWay}", bindings);
+    }
+
+    [Fact]
     public void Settings_file_picker_uses_a_localized_json_filter()
     {
         string path = Path.Combine(AppContext.BaseDirectory, "UiSource", "Views", "SettingsView.axaml.cs");

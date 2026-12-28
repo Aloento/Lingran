@@ -66,6 +66,32 @@ public sealed class ShellAppearanceTests
     }
 
     [Fact]
+    public void Radio_selection_properties_accept_accessibility_updates_without_changing_other_choices()
+    {
+        ShellHarness shell = DesktopFixtures.CreateShell();
+        MainWindowViewModel viewModel = shell.ViewModel;
+        List<string> changed = [];
+        ((INotifyPropertyChanged)viewModel).PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is not null) changed.Add(args.PropertyName);
+        };
+
+        viewModel.IsDarkTheme = true;
+        Assert.Equal(AppThemePreference.Dark, viewModel.Appearance.Preference);
+        Assert.True(viewModel.IsDarkTheme);
+        Assert.False(viewModel.IsLightTheme);
+        Assert.False(viewModel.IsSystemTheme);
+        Assert.Contains(nameof(MainWindowViewModel.IsDarkTheme), changed);
+
+        viewModel.IsDarkTheme = false;
+        Assert.Equal(AppThemePreference.Dark, viewModel.Appearance.Preference);
+        viewModel.IsLightTheme = true;
+        Assert.Equal(AppThemePreference.Light, viewModel.Appearance.Preference);
+        viewModel.IsSystemTheme = true;
+        Assert.Equal(AppThemePreference.System, viewModel.Appearance.Preference);
+    }
+
+    [Fact]
     public void Theme_labels_follow_a_language_switch_in_place()
     {
         ShellHarness shell = DesktopFixtures.CreateShell();
