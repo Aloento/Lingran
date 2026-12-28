@@ -43,6 +43,7 @@
       "src/TsubasaSharp.V1.RuleSets.Update/TsubasaSharp.V1.RuleSets.Update.csproj",
       "tests/TsubasaSharp.V1.RuleSets.Tests/TsubasaSharp.V1.RuleSets.Tests.csproj",
       "tests/TsubasaSharp.V1.RuleSets.Tool.Tests/TsubasaSharp.V1.RuleSets.Tool.Tests.csproj",
+      "tests/TsubasaSharp.V1.RuleSets.Update.Tests/TsubasaSharp.V1.RuleSets.Update.Tests.csproj",
       "src/TsubasaSharp.Acme.Hosting/TsubasaSharp.Acme.Hosting.csproj",
       "src/TsubasaSharp.V1.Identity/TsubasaSharp.V1.Identity.csproj",
       "tests/TsubasaSharp.V1.Identity.Tests/TsubasaSharp.V1.Identity.Tests.csproj",
