@@ -54,8 +54,8 @@ public sealed class MainWindowViewModelTests
         MainWindowViewModel viewModel = shell.ViewModel;
 
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
-        Assert.Contains("Host runtime not attached", viewModel.HostBanner);
-        Assert.Contains("Not a complete v1.0.0 client", viewModel.SliceNote);
+        Assert.Contains("Desktop runtime not attached", viewModel.HostBanner);
+        Assert.Contains("not a complete v1.0.0 client", viewModel.SliceNote);
         Assert.Equal("Not connected", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["dashboard.connection.detail"], viewModel.Dashboard.ConnectionDetail);
         Assert.DoesNotContain("Connected", viewModel.Dashboard.ConnectionState.Replace("Not connected", string.Empty, StringComparison.Ordinal));
@@ -82,7 +82,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(shell.Text["nav.dashboard.title"], viewModel.CurrentTitle);
         Assert.Equal(shell.Text["app.hostBanner"], viewModel.HostBanner);
         Assert.Equal("English", viewModel.LanguageToggleText);
-        Assert.Contains("宿主运行时未接入", viewModel.HostBanner);
+        Assert.Contains("桌面运行时尚未接入", viewModel.HostBanner);
         Assert.Equal("未连接", viewModel.Dashboard.ConnectionState);
         Assert.Equal(shell.Text["common.notMeasured"], viewModel.Dashboard.Metrics[0].Value);
 

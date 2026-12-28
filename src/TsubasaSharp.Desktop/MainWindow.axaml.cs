@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using TsubasaSharp.Desktop.Core.ViewModels;
 
@@ -11,6 +12,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Opened += OnOpened;
+        SizeChanged += OnSizeChanged;
     }
 
     private async void OnOpened(object? sender, EventArgs e)
@@ -23,7 +25,16 @@ public partial class MainWindow : Window
         _initialized = true;
         if (DataContext is MainWindowViewModel viewModel)
         {
+            viewModel.UpdateWindowWidth(ClientSize.Width);
             await viewModel.InitializeAsync();
+        }
+    }
+
+    private void OnSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.UpdateWindowWidth(e.NewSize.Width);
         }
     }
 }

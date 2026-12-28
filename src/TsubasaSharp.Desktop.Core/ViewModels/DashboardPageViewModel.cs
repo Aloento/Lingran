@@ -87,4 +87,13 @@ public sealed class DashboardPageViewModel : PageViewModel
         "\u2022 " + Text["dashboard.required.item2"] + "\n" +
         "\u2022 " + Text["dashboard.required.item3"] + "\n" +
         "\u2022 " + Text["dashboard.required.item4"];
+
+    /// <summary>The same requirements as individual rows for the layout.</summary>
+    public IReadOnlyList<string> RequiredItems =>
+    [
+        Text["dashboard.required.item1"],
+        Text["dashboard.required.item2"],
+        Text["dashboard.required.item3"],
+        Text["dashboard.required.item4"],
+    ];
 }

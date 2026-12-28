@@ -1,33 +1,54 @@
 <Styles xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Style Selector="Window">
-        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Background" Value="{DynamicResource FluentCanvasBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="FontFamily" Value="Inter, Segoe UI, Microsoft YaHei UI, Noto Sans CJK SC, sans-serif" />
+        <Setter Property="FontSize" Value="13" />
     </Style>
 
     <Style Selector="TextBlock.eyebrow">
         <Setter Property="FontSize" Value="11" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="LetterSpacing" Value="1.0" />
+        <Setter Property="LetterSpacing" Value="1.2" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextTertiaryBrush}" />
     </Style>
     <Style Selector="TextBlock.eyebrowBrand">
         <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
     </Style>
+    <Style Selector="TextBlock.heroTitle">
+        <Setter Property="FontSize" Value="30" />
+        <Setter Property="LineHeight" Value="38" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="LetterSpacing" Value="-0.3" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.pageTitle">
+        <Setter Property="FontSize" Value="27" />
+        <Setter Property="LineHeight" Value="34" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="LetterSpacing" Value="-0.2" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
     <Style Selector="TextBlock.h2">
-        <Setter Property="FontSize" Value="20" />
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="LineHeight" Value="24" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.h3">
-        <Setter Property="FontSize" Value="14" />
+        <Setter Property="FontSize" Value="14.5" />
+        <Setter Property="LineHeight" Value="20" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.h4">
         <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="LineHeight" Value="18" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
         <Setter Property="TextWrapping" Value="Wrap" />
@@ -57,51 +78,98 @@
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.mono">
-        <Setter Property="FontFamily" Value="Consolas, Courier New" />
+        <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace" />
     </Style>
     <Style Selector="TextBlock.metricValue">
-        <Setter Property="FontSize" Value="20" />
+        <Setter Property="FontSize" Value="22" />
+        <Setter Property="LineHeight" Value="28" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="TextBlock.metricLabel">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="LineHeight" Value="18" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextSecondaryBrush}" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.badgeText">
         <Setter Property="FontSize" Value="11.5" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.badgeTextWarn">
         <Setter Property="Foreground" Value="{DynamicResource FluentWarningForegroundBrush}" />
     </Style>
+    <Style Selector="TextBlock.badgeTextSuccess">
+        <Setter Property="Foreground" Value="{DynamicResource FluentSuccessForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.badgeTextError">
+        <Setter Property="Foreground" Value="{DynamicResource FluentErrorForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.badgeTextNeutral">
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextSecondaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.brandText">
+        <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+    <Style Selector="TextBlock.warningText">
+        <Setter Property="Foreground" Value="{DynamicResource FluentWarningForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.errorText">
+        <Setter Property="Foreground" Value="{DynamicResource FluentErrorForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.successText">
+        <Setter Property="Foreground" Value="{DynamicResource FluentSuccessForegroundBrush}" />
+    </Style>
+    <Style Selector="TextBlock.navTitle">
+        <Setter Property="FontSize" Value="13.5" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.navSubtitle">
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextTertiaryBrush}" />
+        <Setter Property="TextWrapping" Value="NoWrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="TextBlock.navIndex">
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextTertiaryBrush}" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
 
     <Style Selector="Border.card">
         <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="22" />
+        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="Padding" Value="20" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="BoxShadow" Value="0 2 4 0 #14000000" />
+        <Setter Property="BoxShadow" Value="0 2 4 0 #0F000000" />
     </Style>
     <Style Selector="Border.subcard">
-        <Setter Property="Background" Value="{DynamicResource FluentSubtleBrush}" />
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="12" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.tile">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="14" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
     </Style>
-    <Style Selector="Border.tile">
-        <Setter Property="Background" Value="{DynamicResource FluentSubtleBrush}" />
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="16" />
-        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-    </Style>
     <Style Selector="Border.hero">
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="28" />
+        <Setter Property="Background" Value="{DynamicResource FluentHeroBackgroundBrush}" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="26" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="BoxShadow" Value="0 2 4 0 #14000000" />
+        <Setter Property="BoxShadow" Value="0 4 10 0 #10000000" />
     </Style>
     <Style Selector="Border.divider">
         <Setter Property="Height" Value="1" />
@@ -110,28 +178,28 @@
     </Style>
     <Style Selector="Border.notice">
         <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="13,11" />
+        <Setter Property="Padding" Value="14,11" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Background" Value="{DynamicResource FluentSubtleBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
     </Style>
     <Style Selector="Border.noticeWarn">
         <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="13,11" />
+        <Setter Property="Padding" Value="14,11" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Background" Value="{DynamicResource FluentWarningBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentWarningBorderBrush}" />
     </Style>
     <Style Selector="Border.noticeError">
         <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="13,11" />
+        <Setter Property="Padding" Value="14,11" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Background" Value="{DynamicResource FluentErrorBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentErrorBorderBrush}" />
     </Style>
     <Style Selector="Border.noticeSuccess">
         <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="13,11" />
+        <Setter Property="Padding" Value="14,11" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Background" Value="{DynamicResource FluentSuccessBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentSuccessBorderBrush}" />
@@ -140,63 +208,409 @@
         <Setter Property="Background" Value="{DynamicResource FluentBrandSubtleBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="10,3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Border.badgeWarn">
         <Setter Property="Background" Value="{DynamicResource FluentWarningBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentWarningBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="10,3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
     <Style Selector="Border.badgeSuccess">
         <Setter Property="Background" Value="{DynamicResource FluentSuccessBackgroundBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentSuccessBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="10,3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.badgeError">
+        <Setter Property="Background" Value="{DynamicResource FluentErrorBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentErrorBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="10,3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.badgeNeutral">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="10,3" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.iconBadge">
+        <Setter Property="Width" Value="38" />
+        <Setter Property="Height" Value="38" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Background" Value="{DynamicResource FluentBrandSubtleBrush}" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="VerticalAlignment" Value="Top" />
+    </Style>
+    <Style Selector="Border.iconBadgeMuted">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.iconBadgeWarn">
+        <Setter Property="Background" Value="{DynamicResource FluentWarningBackgroundBrush}" />
+    </Style>
+    <Style Selector="Border.iconBadgeSuccess">
+        <Setter Property="Background" Value="{DynamicResource FluentSuccessBackgroundBrush}" />
+    </Style>
+    <Style Selector="Border.iconBadgeError">
+        <Setter Property="Background" Value="{DynamicResource FluentErrorBackgroundBrush}" />
+    </Style>
+    <Style Selector="Border.segmented">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="2" />
+    </Style>
+    <Style Selector="Border.statusPill">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="Padding" Value="10,4" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Border.codeBlock">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="12" />
+    </Style>
+    <Style Selector="Border.sidebar">
+        <Setter Property="Background" Value="{DynamicResource FluentSidebarBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,1,0" />
+    </Style>
+    <Style Selector="Border.topBar">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="0,0,0,1" />
     </Style>
 
-    <Style Selector="Button.action">
-        <Setter Property="Padding" Value="18,9" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="MinHeight" Value="36" />
+    <Style Selector="Path.icon">
+        <Setter Property="Width" Value="16" />
+        <Setter Property="Height" Value="16" />
+        <Setter Property="Stretch" Value="Uniform" />
+        <Setter Property="Stroke" Value="{DynamicResource FluentTextSecondaryBrush}" />
+        <Setter Property="StrokeThickness" Value="1.6" />
+        <Setter Property="StrokeLineCap" Value="Round" />
+        <Setter Property="StrokeJoin" Value="Round" />
+        <Setter Property="Fill" Value="{x:Null}" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
-    <Style Selector="Button.compact">
-        <Setter Property="Padding" Value="14,7" />
-        <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="MinHeight" Value="32" />
+    <Style Selector="Path.iconLarge">
+        <Setter Property="Width" Value="19" />
+        <Setter Property="Height" Value="19" />
     </Style>
-    <Style Selector="Button.quiet">
+    <Style Selector="Path.iconOnBrand">
+        <Setter Property="Stroke" Value="{DynamicResource FluentTextOnBrandBrush}" />
+    </Style>
+    <Style Selector="Path.iconBrand">
+        <Setter Property="Stroke" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+    <Style Selector="Path.iconMuted">
+        <Setter Property="Stroke" Value="{DynamicResource FluentTextTertiaryBrush}" />
+    </Style>
+    <Style Selector="Path.iconSuccess">
+        <Setter Property="Stroke" Value="{DynamicResource FluentSuccessAccentBrush}" />
+    </Style>
+    <Style Selector="Path.iconError">
+        <Setter Property="Stroke" Value="{DynamicResource FluentErrorAccentBrush}" />
+    </Style>
+    <Style Selector="Path.iconWarning">
+        <Setter Property="Stroke" Value="{DynamicResource FluentWarningAccentBrush}" />
+    </Style>
+
+    <Style Selector="Button.app">
         <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeStrongBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="4" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Padding" Value="14,0" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Left" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
-    <Style Selector="Button.quiet:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+    <Style Selector="Button.app:pointerover /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource FluentSurfaceHoverBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeStrongBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
     </Style>
-    <Style Selector="Button.quiet:pressed /template/ ContentPresenter#PART_ContentPresenter">
+    <Style Selector="Button.app:pressed /template/ ContentPresenter#PART_ContentPresenter">
         <Setter Property="Background" Value="{DynamicResource FluentSurfacePressedBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeStrongBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
     </Style>
-    <Style Selector="Button.quiet:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
-        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandBrush}" />
+    <Style Selector="Button.app:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="Button.app:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Opacity" Value="0.45" />
     </Style>
 
-    <Style Selector="TextBox.json">
-        <Setter Property="FontFamily" Value="Consolas, Courier New" />
+    <Style Selector="Button.primary">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandFillBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandFillBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextOnBrandBrush}" />
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandFillHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandFillHoverBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextOnBrandBrush}" />
+    </Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandFillPressedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandFillPressedBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextOnBrandBrush}" />
+    </Style>
+    <Style Selector="Button.primary:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusInvertedBrush}" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+    <Style Selector="Button.primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandFillBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandFillBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextOnBrandBrush}" />
+        <Setter Property="Opacity" Value="0.45" />
+    </Style>
+
+    <Style Selector="Button.subtle">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentSurfaceHoverBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.subtle:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentSurfacePressedBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.subtle:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+
+    <Style Selector="Button.danger">
+        <Setter Property="Background" Value="{DynamicResource FluentErrorBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentErrorBorderBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentErrorForegroundBrush}" />
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentErrorBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentErrorForegroundBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentErrorForegroundBrush}" />
+    </Style>
+    <Style Selector="Button.danger:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource FluentErrorBackgroundBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentErrorForegroundBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentErrorForegroundBrush}" />
+        <Setter Property="Opacity" Value="0.8" />
+    </Style>
+    <Style Selector="Button.danger:focus-visible /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+
+    <Style Selector="Button.iconButton">
+        <Setter Property="Width" Value="34" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.compact">
+        <Setter Property="Height" Value="28" />
+        <Setter Property="Padding" Value="10,0" />
+        <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="Button.action">
+        <Setter Property="Height" Value="38" />
+        <Setter Property="Padding" Value="16,0" />
+        <Setter Property="FontSize" Value="13.5" />
+    </Style>
+
+    <Style Selector="TextBox.editor">
+        <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="Padding" Value="12" />
         <Setter Property="CornerRadius" Value="4" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
+        <Setter Property="Background" Value="{DynamicResource FluentLayerAltBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource FluentStrokeStrongBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+        <Setter Property="AcceptsReturn" Value="True" />
+        <Setter Property="AcceptsTab" Value="True" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="VerticalContentAlignment" Value="Top" />
+    </Style>
+    <Style Selector="TextBox.editor:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentTextTertiaryBrush}" />
+    </Style>
+    <Style Selector="TextBox.editor:focus">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+        <Setter Property="BorderThickness" Value="2" />
+    </Style>
+
+    <Style Selector="ListBox.nav">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem">
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Margin" Value="8,1" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Name="NavRoot" Background="Transparent" CornerRadius="6" BorderBrush="Transparent" BorderThickness="2">
+                        <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="Stretch"
+                                          VerticalContentAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:pointerover /template/ Border#NavRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentSidebarHoverBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:pressed /template/ Border#NavRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentSurfacePressedBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected /template/ Border#NavRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentSidebarSelectedBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected:pointerover /template/ Border#NavRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentSidebarSelectedHoverBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:focus-visible /template/ Border#NavRoot">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected TextBlock.navTitle">
+        <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected TextBlock.navSubtitle">
+        <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected TextBlock.navIndex">
+        <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+    <Style Selector="ListBox.nav ListBoxItem:selected Path.icon">
+        <Setter Property="Stroke" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+
+    <Style Selector="ListBox.snapshots">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem">
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Margin" Value="0,2" />
+        <Setter Property="MinHeight" Value="0" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Name="RowRoot" Background="Transparent" CornerRadius="6" BorderBrush="Transparent" BorderThickness="2">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          HorizontalContentAlignment="Stretch"
+                                          VerticalContentAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem:pointerover /template/ Border#RowRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentSurfaceHoverBrush}" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem:selected /template/ Border#RowRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandSubtleBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandStrokeBrush}" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem:selected:pointerover /template/ Border#RowRoot">
+        <Setter Property="Background" Value="{DynamicResource FluentBrandSubtleHoverBrush}" />
+    </Style>
+    <Style Selector="ListBox.snapshots ListBoxItem:focus-visible /template/ Border#RowRoot">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+    </Style>
+
+    <Style Selector="RadioButton.segment">
+        <Setter Property="Height" Value="26" />
+        <Setter Property="Padding" Value="11,0" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextSecondaryBrush}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Name="SegmentRoot" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style Selector="RadioButton.segment:pointerover">
+        <Setter Property="Background" Value="{DynamicResource FluentSurfaceHoverBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextPrimaryBrush}" />
+    </Style>
+    <Style Selector="RadioButton.segment:checked">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentBrandStrokeBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource FluentBrandTextBrush}" />
+    </Style>
+    <Style Selector="RadioButton.segment:checked:pointerover">
+        <Setter Property="Background" Value="{DynamicResource FluentLayerBrush}" />
+    </Style>
+    <Style Selector="RadioButton.segment:focus-visible">
+        <Setter Property="BorderBrush" Value="{DynamicResource FluentFocusBrush}" />
+    </Style>
+
+    <Style Selector="SelectableTextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource FluentTextSecondaryBrush}" />
+        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="LineHeight" Value="20" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="SelectableTextBlock.mono">
+        <Setter Property="FontFamily" Value="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="LineHeight" Value="19" />
     </Style>
 </Styles>

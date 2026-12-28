@@ -1,44 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:TsubasaSharp.Desktop.Core.ViewModels"
+             xmlns:pres="using:TsubasaSharp.Desktop.Core.Presentation"
              x:Class="TsubasaSharp.Desktop.Views.NetworkView"
              x:DataType="vm:NetworkPageViewModel">
-    <StackPanel Spacing="18">
+    <UserControl.Resources>
+        <DataTemplate x:Key="TextSectionCard" x:DataType="pres:TextSection">
+            <Border Classes="subcard" Padding="14">
+                <StackPanel Spacing="4">
+                    <TextBlock Classes="h3" Text="{Binding Title}" />
+                    <TextBlock Classes="body" Text="{Binding Body}" />
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <StackPanel Spacing="16">
         <Border Classes="card">
-            <StackPanel Spacing="8">
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Grid.Column="0" Classes="h2" Text="{Binding RuntimeTitle}" />
-                    <Border Grid.Column="1" Classes="badgeWarn" VerticalAlignment="Top" Margin="12,0,0,0">
-                        <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding RuntimeBadge}" />
-                    </Border>
-                </Grid>
-                <TextBlock Classes="body" Text="{Binding RuntimeBody}" />
-            </StackPanel>
+            <Grid ColumnDefinitions="Auto,*">
+                <Border Classes="iconBadge iconBadgeWarn">
+                    <Path Classes="icon iconWarning" Data="{StaticResource IconWarning}" />
+                </Border>
+                <StackPanel Grid.Column="1" Margin="14,0,0,0" Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Classes="h2" Text="{Binding RuntimeTitle}" />
+                        <Border Grid.Column="1" Classes="badgeWarn" Margin="12,0,0,0">
+                            <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding RuntimeBadge}" />
+                        </Border>
+                    </Grid>
+                    <TextBlock Classes="body" Text="{Binding RuntimeBody}" />
+                </StackPanel>
+            </Grid>
         </Border>
 
         <Border Classes="card">
-            <StackPanel Spacing="8">
-                <TextBlock Classes="h2" Text="{Binding ConfigTitle}" />
-                <TextBlock Classes="muted" Text="{Binding ConfigNote}" />
-                <TextBlock Classes="body" Text="{Binding EmptyText}" IsVisible="{Binding HasNoValidatedConfiguration}" Margin="0,6,0,0" />
+            <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,12,0">
+                        <TextBlock Classes="h2" Text="{Binding ConfigTitle}" />
+                        <TextBlock Classes="muted" Text="{Binding ConfigNote}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Classes="app" Command="{Binding OpenSettingsCommand}"
+                            IsVisible="{Binding CanOpenSettings}" VerticalAlignment="Top">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Path Classes="icon" Data="{StaticResource IconSettings}" />
+                            <TextBlock Text="{Binding OpenSettingsText}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <Border Classes="subcard" IsVisible="{Binding HasNoValidatedConfiguration}" Margin="0,4,0,0">
+                    <Grid ColumnDefinitions="Auto,*">
+                        <Path Classes="icon iconMuted" Data="{StaticResource IconInbox}" Width="20" Height="20"
+                              VerticalAlignment="Top" Margin="0,2,10,0" />
+                        <TextBlock Grid.Column="1" Classes="body" Text="{Binding EmptyText}" />
+                    </Grid>
+                </Border>
+
                 <StackPanel IsVisible="{Binding HasValidatedConfiguration}" Spacing="8" Margin="0,4,0,0">
-                    <ItemsControl ItemsSource="{Binding ConfigSections}" ItemTemplate="{StaticResource TextSectionTemplate}" />
-                    <StackPanel Spacing="6" Margin="0,12,0,0">
-                        <TextBlock Classes="h2" Text="{Binding PoolsTitle}" />
+                    <ItemsControl ItemsSource="{Binding ConfigSections}" ItemTemplate="{StaticResource TextSectionCard}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="12" />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                    </ItemsControl>
+
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <TextBlock Classes="h3" Text="{Binding PoolsTitle}" />
                         <TextBlock Classes="caption" Text="{Binding PoolsNote}" />
-                        <TextBlock Classes="muted" Text="{Binding PoolsEmpty}" IsVisible="{Binding HasNoPools}" Margin="0,4,0,0" />
-                        <ItemsControl ItemsSource="{Binding Pools}" ItemTemplate="{StaticResource TextSectionTemplate}"
-                                      IsVisible="{Binding HasPools}" />
+                        <Border Classes="subcard" IsVisible="{Binding HasNoPools}">
+                            <TextBlock Classes="muted" Text="{Binding PoolsEmpty}" />
+                        </Border>
+                        <ItemsControl ItemsSource="{Binding Pools}" ItemTemplate="{StaticResource TextSectionCard}"
+                                      IsVisible="{Binding HasPools}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="2" ColumnSpacing="12" RowSpacing="12" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                        </ItemsControl>
                     </StackPanel>
                 </StackPanel>
             </StackPanel>
         </Border>
 
-        <Border Classes="card">
-            <StackPanel Spacing="8">
-                <TextBlock Classes="h2" Text="{Binding EvidenceTitle}" />
-                <TextBlock Classes="body" Text="{Binding EvidenceBody}" />
-            </StackPanel>
+        <Border Classes="subcard" Padding="16">
+            <Grid ColumnDefinitions="Auto,*">
+                <Path Classes="icon iconMuted" Data="{StaticResource IconInfo}" VerticalAlignment="Top"
+                      Margin="0,2,10,0" />
+                <StackPanel Grid.Column="1" Spacing="3">
+                    <TextBlock Classes="h3" Text="{Binding EvidenceTitle}" />
+                    <TextBlock Classes="body" Text="{Binding EvidenceBody}" />
+                </StackPanel>
+            </Grid>
         </Border>
     </StackPanel>
 </UserControl>

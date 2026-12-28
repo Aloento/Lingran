@@ -203,6 +203,9 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Shared-summary note.</summary>
     public string SummaryNote => Text["settings.summary.note"];
 
+    /// <summary>Explains how to obtain a summary when no configuration has been validated.</summary>
+    public string SummaryEmpty => Text["settings.summary.empty"];
+
     /// <summary>All safe summary lines for the last validated document.</summary>
     public string SummaryBody => _workspace.ValidatedSummary is { } summary
         ? ConfigSummaryText.SettingsSummaryBody(Text, summary)

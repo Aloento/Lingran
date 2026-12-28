@@ -14,6 +14,9 @@ public sealed class InsightsPageViewModel : PageViewModel
     /// <summary>Intro explaining that no local measurement source is attached.</summary>
     public string Intro => Text["insights.intro"];
 
+    /// <summary>Short badge stating that no measurement source is attached yet.</summary>
+    public string AwaitingText => Text["insights.awaiting"];
+
     /// <summary>Heading of the required-sources card.</summary>
     public string SourcesTitle => Text["insights.sources.title"];
 

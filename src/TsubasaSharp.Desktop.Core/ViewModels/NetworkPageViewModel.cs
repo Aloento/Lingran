@@ -1,3 +1,4 @@
+using TsubasaSharp.Desktop.Core.Infrastructure;
 using TsubasaSharp.Desktop.Core.Localization;
 using TsubasaSharp.Desktop.Core.Presentation;
 using TsubasaSharp.Desktop.Core.Services;
@@ -11,11 +12,23 @@ public sealed class NetworkPageViewModel : PageViewModel
     private readonly WorkspaceState _workspace;
 
     /// <summary>Creates the network page.</summary>
-    public NetworkPageViewModel(AppLocalizer text, WorkspaceState workspace) : base(text)
+    public NetworkPageViewModel(AppLocalizer text, WorkspaceState workspace, NavigationService? navigation = null) : base(text)
     {
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _workspace.PropertyChanged += (_, _) => OnAllPropertiesChanged();
+        OpenSettingsCommand = navigation is null
+            ? null
+            : new RelayCommand(() => navigation.Navigate(AppSection.Settings));
     }
+
+    /// <summary>Navigates to settings to validate a configuration, when navigation is available.</summary>
+    public RelayCommand? OpenSettingsCommand { get; }
+
+    /// <summary>Whether the settings shortcut is available for this page instance.</summary>
+    public bool CanOpenSettings => OpenSettingsCommand is not null;
+
+    /// <summary>Label for the settings shortcut.</summary>
+    public string OpenSettingsText => Text["common.openSettings"];
 
     /// <summary>Runtime-listeners card heading.</summary>
     public string RuntimeTitle => Text["network.runtime.title"];
