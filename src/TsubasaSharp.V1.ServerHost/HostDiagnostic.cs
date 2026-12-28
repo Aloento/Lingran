@@ -28,11 +28,11 @@ public static class HostErrorCodes
     public const string ListenerBindFailed = "host.listener_bind_failed";
     public const string StopFailed = "host.stop_failed";
     public const string InternalError = "host.internal_error";
-    public const string SecretNotFound = "host.secret_not_found";
-    public const string SecretInvalid = "host.secret_invalid";
-    public const string SecretUnavailable = "host.secret_unavailable";
-    public const string SecretKindUnsupported = "host.secret_kind_unsupported";
-    public const string SecretResolverNotConfigured = "host.secret_resolver_not_configured";
+    public const string ResolverNotFound = "host.secret_not_found";
+    public const string ResolverInvalid = "host.secret_invalid";
+    public const string ResolverUnavailable = "host.secret_unavailable";
+    public const string ResolverKindUnsupported = "host.secret_kind_unsupported";
+    public const string ResolverNotConfigured = "host.secret_resolver_not_configured";
 }
 
 internal static class HostWarnings

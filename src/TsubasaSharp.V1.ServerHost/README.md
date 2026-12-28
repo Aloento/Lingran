@@ -1,0 +1,141 @@
+# TsubasaSharp.V1.ServerHost
+
+A bounded v1.0.0 host slice that turns an explicit, strictly validated `ServerConfig` into a real
+Kestrel HTTPS `CoverServer`. It adds configuration loading, certificate-material policy, secret
+resolver seams and a `serve` / `check-config` executable; it is not a complete product host.
+
+## Commands
+
+```text
+TsubasaSharp.V1.ServerHost serve --config <server.json> [host options]
+TsubasaSharp.V1.ServerHost check-config --config <server.json> [host options]
+```
+
+There is no implicit config discovery and no plaintext or upstream fallback. The config path is
+required and is never echoed in diagnostics.
+
+| Host option | Effect |
+|---|---|
+| `--allow-external-certificate-files` | Explicit opt-in for `manualPem`/`manualPfx` certificate material, whether referenced by path or by secret. Required even when a secret resolver would return a path. |
+| `--secret-file-root <directory>` | Enables `SecretReferenceKind.File` with a resolver rooted at this directory. Without it the file resolver is not configured. |
+| `--tls12-compatibility` | Adds TLS 1.2 to the otherwise TLS 1.3-only public transport for legacy/test use. It is reported as a warning and is not anti-detection eligible. |
+| `--ephemeral-ports-for-testing` | Maps every configured listener port to 0 for loopback tests. Not for deployment. |
+
+`check-config` validates the schema, host policy and certificate material without binding any
+listener. It reports planned effective listeners (including port 0 when overridden) and the
+certificate preflight status. Acceptance does not reserve ports, guarantee later bind success,
+or mean production readiness; warnings (including self-signed and TLS 1.2 warnings) remain
+visible. On failure both subcommands print sanitized diagnostics to stderr and a rejected line
+to stdout, then exit 1. Usage errors exit 2; help exits 0.
+
+`serve` starts the real `CoverServer`, prints the actual bound listener(s), TLS protocol set,
+mode and certificate status, and blocks until cancellation. On Ctrl+C it stops Kestrel, prints
+`serve: stopping` / `serve: stopped`, and returns 0. A startup or bind failure is reported with
+a host diagnostic; the partially started server is stopped and a listener is not left bound.
+
+## Config-to-cover mapping
+
+- Loads at most `ConfigLimits.MaxDocumentBytes` (262,144 bytes) from the explicit file, parses
+  with `ConfigCodec.ParseServer`, and runs `ConfigValidator.Validate` again before host policy.
+  Unknown, duplicate, malformed or out-of-range input, invalid UTF-8 and oversize files fail closed.
+- Maps the three configured cover modes directly to the existing `CoverServer`: `welcome`
+  (configured brand/tagline/description/contact/language, remaining welcome defaults), `static`
+  (configured root directory), and `mirror` (configured absolute HTTPS upstream). It never
+  substitutes a different mode or upstream content.
+- Every configured listener is explicit (address and port, including non-default ports). Both
+  HTTP/1.1 and HTTP/2 are enabled. Listener port 0 in the config is rejected by the schema;
+  port 0 is produced only by the explicit testing override.
+- The management status port is not exposed by this host slice (`ManagementPort = null`).
+- `acme` configuration is rejected immediately with `host.acme_unsupported`. No ACME account
+  lookup, challenge, order, certificate request, renewal worker or issuance is implemented.
+- An unsupported or unmappable configuration is rejected; there is no fallback to old upstream
+  protocols, plaintext HTTP, a default certificate or a default site.
+
+## Certificate material
+
+`manualPem` and `manualPfx` require the host opt-in above. By default the provider resolves
+`path` or `secret` references and optional password/passphrase secret references into Cover's
+existing `ManualCertificateSource`; it never logs, formats or diagnoses resolved values or
+resolved paths. Paths must be fully qualified; control characters and invalid paths are
+rejected. The Cover source keeps its private-file permission checks and its validation of
+certificate/key pairs, SANs and validity. The source is configured with file-change watching
+enabled; a failed background reload keeps the previous active certificate. The host also exposes
+explicit `ReloadCertificateAsync`, which requires a running server.
+
+`selfSigned` is accepted only with config `acknowledgeRisk: true` (otherwise
+`host.self_signed_not_acknowledged`) and uses Cover's existing in-memory self-signed source.
+It remains HIGH RISK and is not a publicly trusted or anti-detection certificate. Acceptance
+always prints the Cover warning. This is a local-development placeholder, not production TLS.
+
+The default public transport is TLS 1.3 only. TLS 1.2 exists only behind the explicit
+compatibility flag, which adds a warning and marks `AntiDetectionEligible` false. On the
+Windows 10 19045 validation machine Schannel rejected TLS 1.3 with native error 0x80090331;
+loopback and child-process tests there use TLS 1.2 in compatibility mode as a functional
+smoke test only and are not evidence of TLS 1.3 support or production readiness. The default
+TLS 1.3-only path is still exercised by tests that accept a platform TLS 1.3-unsupported
+handshake result instead of claiming a successful TLS 1.3 connection.
+
+### Resolver seams
+
+- `IEnvironmentSecretResolver` / `EnvironmentSecretResolver` reads the environment variable
+  named by an environment reference. `InMemorySecretResolver` implements both environment and
+  file seams for tests and embedding.
+- `IFileSecretResolver` / `FileSecretResolver(rootDirectory)` accepts only a bare file name
+  under its root, rejects traversal, separators, reparse points, oversized files (4096 bytes)
+  and invalid UTF-8, and refuses files accessible to group/other (Unix) or to non-owner
+  principals other than SYSTEM, Built-in Administrators and CREATOR OWNER (Windows).
+- `SecretReferenceKind.Store` is not implemented and reports unsupported. Missing or unconfigured
+  resolvers report distinct `host.secret_*` diagnostics without echoing names or values.
+- `SecretValue.Reveal()` is used only when a resolver needs the handle name or a password is
+  passed to Cover at load time. Resolved values never appear in diagnostics, output, logging or
+  `ServerHost` properties. There are no raw tokens in `ServerConfig`.
+- `ICertificateMaterialProvider` receives a validated certificate config, domains, the opt-in
+  bit and the host secret dispatcher. A custom provider can supply any Cover `ICertificateSource`;
+  the returned source's kind must match the configured kind. The host owns and disposes the source.
+
+## Library entry points
+
+```csharp
+var created = await ServerHost.CreateFromFileAsync(
+    explicitConfigPath, new ServerHostOptions { AllowExternalCertificateFiles = true });
+if (!created.Succeeded) { /* inspect created.Diagnostics; messages are value-free */ }
+await using var host = created.Host!;
+await host.StartAsync(); // ServerHostStartException carries a sanitized HostDiagnostic
+// host.BoundPort, host.BoundListeners, host.GetStatus(), host.CertificateStatus
+var status = await host.ReloadCertificateAsync();
+await host.StopAsync();
+```
+
+`ServerHostCheck.CheckAsync(config, options)` is the read-only preflight used by `check-config`.
+`ServerHostCommandLine.RunAsync(args, stdout, stderr, ct)` is the testable command composition.
+`ServerHostConfigurationLoader.LoadAsync(path, ct)` validates an explicit file before creation.
+`ServerHostPlanBuilder`, `CertificateMaterialPolicy` and the default material provider implement
+the fail-closed policy: validated config -> ACME rejection -> external-file opt-in ->
+certificate material -> Cover option mapping. Errors carry `HostDiagnostic(Code, Path, Message)`
+and the stable `HostErrorCodes` constants; exception messages include only the exception type
+name, not OS text or input values.
+
+Certificate status, fingerprint, trust level, HIGH RISK state, warnings and reload failures come
+from Cover and remain visible through `host.CertificateStatus` and `GetStatus()`. Kestrel logs
+and Cover console warnings go through the optional `LoggerFactory` / default stderr logger.
+
+## Boundaries
+
+- No ACME issuance, account handling, DNS or HTTP-01/TLS-ALPN challenges or renewal daemon.
+- No VPN data plane, TUN, firewall modification, user/account system, OS service/installer, GUI,
+  authentication or tunnel integration. No real node, public certificate or secret is needed.
+- No configuration hot reload. Only certificate material can be reloaded; this host slice does
+  not build a full certificate-reload control protocol beyond Cover's status/source API.
+- The management HTTP status listener from Cover is not enabled; public mode handlers are wired
+  exactly through the validated cover section.
+- Tests use synthetic certificates, loopback sockets, RFC 2606/5737 placeholders and temporary
+  directories only. They cover config policy, secret seams, real Kestrel TLS loopback through
+  host APIs and through a child CLI process, reload, failure diagnostics and port release.
+  No external service, real credential or production host is contacted.
+
+## Verify
+
+```sh
+dotnet build src/TsubasaSharp.V1.ServerHost/TsubasaSharp.V1.ServerHost.csproj -c Release
+dotnet test tests/TsubasaSharp.V1.ServerHost.Tests/TsubasaSharp.V1.ServerHost.Tests.csproj -c Release
+```

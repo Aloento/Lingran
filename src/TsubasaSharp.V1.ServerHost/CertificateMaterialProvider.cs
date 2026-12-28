@@ -154,7 +154,7 @@ public sealed class DefaultCertificateMaterialProvider : ICertificateMaterialPro
         try { value = resolved.Value.Reveal(); }
         catch (InvalidOperationException)
         {
-            return (null, new HostDiagnostic(HostErrorCodes.SecretInvalid, path, "The referenced secret is invalid."));
+            return (null, new HostDiagnostic(HostErrorCodes.ResolverInvalid, path, "The referenced secret is invalid."));
         }
         return NormalizePath(value, path);
     }
@@ -191,30 +191,29 @@ public sealed class DefaultCertificateMaterialProvider : ICertificateMaterialPro
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception)
         {
-            return (default, new HostDiagnostic(HostErrorCodes.SecretUnavailable, path, "The referenced secret is unavailable."));
+            return (default, new HostDiagnostic(HostErrorCodes.ResolverUnavailable, path, "The referenced secret is unavailable."));
         }
         if (!resolution.IsResolved)
             return (default, SecretFailure(resolution.Failure, path));
         try
         {
             if (!resolution.Value.HasValue)
-                return (default, new HostDiagnostic(HostErrorCodes.SecretInvalid, path, "The referenced secret is invalid."));
+                return (default, new HostDiagnostic(HostErrorCodes.ResolverInvalid, path, "The referenced secret is invalid."));
             return (resolution.Value, null);
         }
         catch (Exception)
         {
-            return (default, new HostDiagnostic(HostErrorCodes.SecretInvalid, path, "The referenced secret is invalid."));
+            return (default, new HostDiagnostic(HostErrorCodes.ResolverInvalid, path, "The referenced secret is invalid."));
         }
     }
 
     private static HostDiagnostic SecretFailure(SecretResolutionFailure failure, string path)
         => failure switch
         {
-            SecretResolutionFailure.NotFound => new HostDiagnostic(HostErrorCodes.SecretNotFound, path, "The referenced secret was not found."),
-            SecretResolutionFailure.Invalid => new HostDiagnostic(HostErrorCodes.SecretInvalid, path, "The referenced secret is invalid."),
-            SecretResolutionFailure.UnsupportedKind => new HostDiagnostic(HostErrorCodes.SecretKindUnsupported, path, "The referenced secret kind is not supported by this host."),
-            SecretResolutionFailure.ResolverNotConfigured => new HostDiagnostic(HostErrorCodes.SecretResolverNotConfigured, path, "No resolver is configured for the referenced secret kind."),
-            _ => new HostDiagnostic(HostErrorCodes.SecretUnavailable, path, "The referenced secret is unavailable."),
+            SecretResolutionFailure.NotFound => new HostDiagnostic(HostErrorCodes.ResolverNotFound, path, "The referenced secret was not found."),
+            SecretResolutionFailure.Invalid => new HostDiagnostic(HostErrorCodes.ResolverInvalid, path, "The referenced secret is invalid."),
+            SecretResolutionFailure.UnsupportedKind => new HostDiagnostic(HostErrorCodes.ResolverKindUnsupported, path, "The referenced secret kind is not supported by this host."),
+            SecretResolutionFailure.ResolverNotConfigured => new HostDiagnostic(HostErrorCodes.ResolverNotConfigured, path, "No resolver is configured for the referenced secret kind."),
+            _ => new HostDiagnostic(HostErrorCodes.ResolverUnavailable, path, "The referenced secret is unavailable."),
         };
 }
-
