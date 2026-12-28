@@ -494,6 +494,14 @@ public sealed class Ts1Session : IAsyncDisposable
                 _fabric.Tick();
                 Interlocked.Increment(ref _tickCount);
             }
+            // While an allowance wait is armed, Pump would only repeat the same blocked check:
+            // the previous Pump already built the pending packet and waits for the carrier wake.
+            // Leave it queued; the wake drives the next Pump. This avoids no-op pumps after
+            // inbound batches while the carrier has no allowance.
+            if (Volatile.Read(ref _allowanceWaiterArmed) != 0)
+            {
+                return;
+            }
             await _fabric.PumpAsync(_lifetime.Token).ConfigureAwait(false);
         }
         finally
