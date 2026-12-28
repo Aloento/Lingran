@@ -130,7 +130,7 @@ public sealed class ServerHostCliProcessTests
         var outcome = await HostProcess.RunAsync(["check-config", "--config", path]);
         Assert.Equal(1, outcome.ExitCode);
         Assert.Contains("check-config: rejected", outcome.StandardOutput, StringComparison.Ordinal);
-        Assert.Contains(HostErrorCodes.AcmeUnsupported, outcome.StandardError, StringComparison.Ordinal);
+        Assert.Contains(HostErrorCodes.AcmeAccountSecretUnavailable, outcome.StandardError, StringComparison.Ordinal);
         Assert.DoesNotContain("PROCESS_ACME_ACCOUNT_SECRET_SENTINEL", outcome.StandardError, StringComparison.Ordinal);
         Assert.DoesNotContain(directory.Root, outcome.StandardError, StringComparison.Ordinal);
     }

@@ -68,7 +68,8 @@ public readonly record struct AcmeTlsAlpn01ServerMetrics(
     long FatalAcceptErrors);
 
 /// <summary>
-/// Minimal TLS-ALPN-01 responder (RFC 8737). It accepts TCP on a loopback address and ephemeral port,
+/// Minimal TLS-ALPN-01 responder (RFC 8737). It accepts TCP on a loopback address and the supplied port
+/// (default 0 = ephemeral),
 /// negotiates only ALPN 'acme-tls/1', and selects the short-lived validation certificate for the SNI
 /// name from <see cref="AcmeChallengeRegistry"/>. It does not serve application data and does not
 /// log. Kestrel cannot negotiate this ALPN protocol, so this server wraps TcpListener + SslStream.
@@ -83,6 +84,7 @@ public sealed class AcmeTlsAlpn01Server : IAsyncDisposable
     private static readonly SslApplicationProtocol s_acmeTls = new(AcmeTlsAlpn01.AlpnProtocol);
     private readonly AcmeChallengeRegistry _challenges;
     private readonly IPAddress _listenAddress;
+    private readonly int _port;
     private readonly AcmeTlsAlpn01ServerOptions _options;
     private readonly Func<TcpListener, CancellationToken, ValueTask<TcpClient>> _acceptClient;
     private readonly Func<TimeSpan, CancellationToken, Task> _acceptErrorDelay;
@@ -98,13 +100,14 @@ public sealed class AcmeTlsAlpn01Server : IAsyncDisposable
     private long _acceptTransientErrors;
     private long _fatalAcceptErrors;
 
-    public AcmeTlsAlpn01Server(AcmeChallengeRegistry challenges, IPAddress? listenAddress = null, AcmeTlsAlpn01ServerOptions? options = null)
+    public AcmeTlsAlpn01Server(AcmeChallengeRegistry challenges, IPAddress? listenAddress = null, AcmeTlsAlpn01ServerOptions? options = null, int port = 0)
         : this(
             challenges,
             listenAddress,
             options ?? new AcmeTlsAlpn01ServerOptions(),
             static (listener, token) => listener.AcceptTcpClientAsync(token),
-            static (delay, token) => Task.Delay(delay, token))
+            static (delay, token) => Task.Delay(delay, token),
+            port)
     {
     }
 
@@ -114,15 +117,19 @@ public sealed class AcmeTlsAlpn01Server : IAsyncDisposable
         IPAddress? listenAddress,
         AcmeTlsAlpn01ServerOptions options,
         Func<TcpListener, CancellationToken, ValueTask<TcpClient>> acceptClient,
-        Func<TimeSpan, CancellationToken, Task> acceptErrorDelay)
+        Func<TimeSpan, CancellationToken, Task> acceptErrorDelay,
+        int port = 0)
     {
         ArgumentNullException.ThrowIfNull(challenges);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(acceptClient);
         ArgumentNullException.ThrowIfNull(acceptErrorDelay);
+        ArgumentOutOfRangeException.ThrowIfNegative(port);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65535);
         options.Validate();
         _challenges = challenges;
         _listenAddress = listenAddress ?? IPAddress.Loopback;
+        _port = port;
         _options = options;
         _acceptClient = acceptClient;
         _acceptErrorDelay = acceptErrorDelay;
@@ -186,7 +193,7 @@ public sealed class AcmeTlsAlpn01Server : IAsyncDisposable
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        TcpListener listener = new(_listenAddress, 0);
+        TcpListener listener = new(_listenAddress, _port);
         ServerRun run;
         try
         {

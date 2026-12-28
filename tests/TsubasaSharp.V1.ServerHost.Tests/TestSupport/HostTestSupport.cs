@@ -84,7 +84,19 @@ internal static class HostConfigJson
         return value;
     }
 
-    public static JsonObject Acme(JsonObject account) => new() { ["kind"] = "acme", ["account"] = account };
+
+    public static JsonObject Acme(JsonObject account) => new()
+    {
+        ["kind"] = "acme",
+        ["account"] = account,
+        ["directoryUrl"] = "https://acme.invalid/acme/directory",
+        ["termsOfServiceAgreed"] = true,
+        ["allowIssuance"] = true,
+        ["stateDirectory"] = Path.Combine(Path.GetTempPath(), "tsubasa-acme-tests", "state"),
+        ["challenges"] = new JsonObject { ["http01"] = new JsonObject { ["bind"] = "127.0.0.1", ["port"] = 5002 } },
+        ["renewal"] = new JsonObject { ["checkIntervalSeconds"] = 3600 },
+    };
+
 
     public static JsonObject WithCertificate(JsonObject document, JsonObject certificate)
     {

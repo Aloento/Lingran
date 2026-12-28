@@ -213,18 +213,143 @@ public static class ConfigValidator
                 }
                 break;
             case AcmeCertificateConfig acme:
-                if (acme.Account is null)
-                {
-                    bag.Add(ConfigErrorCodes.RequiredField, path + ".account");
-                }
-                else
-                {
-                    ValidateSecretReference(acme.Account, path + ".account", bag);
-                }
+                ValidateAcmeCertificate(acme, path, bag);
                 break;
             default:
                 bag.Add(ConfigErrorCodes.InvalidEnum, path + ".kind");
                 break;
+        }
+    }
+
+    private static void ValidateAcmeCertificate(AcmeCertificateConfig acme, string path, DiagnosticBag bag)
+    {
+        if (acme.Account is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path + ".account");
+        }
+        else
+        {
+            ValidateSecretReference(acme.Account, path + ".account", bag);
+        }
+
+        if (acme.DirectoryUrl is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path + ".directoryUrl");
+        }
+        else
+        {
+            AddIfError(ConfigRules.CheckHttpsUrl(acme.DirectoryUrl), path + ".directoryUrl", bag);
+        }
+
+        if (acme.ContactEmail is not null && !ConfigRules.IsValidEmail(acme.ContactEmail))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEmail, path + ".contactEmail");
+        }
+
+        if (!acme.TermsOfServiceAgreed)
+        {
+            bag.Add(ConfigErrorCodes.AcmeTermsNotAgreed, path + ".termsOfServiceAgreed");
+        }
+
+        if (!acme.AllowIssuance)
+        {
+            bag.Add(ConfigErrorCodes.AcmeIssuanceNotEnabled, path + ".allowIssuance");
+        }
+
+        if (acme.StateDirectory is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path + ".stateDirectory");
+        }
+        else
+        {
+            ValidatePath(acme.StateDirectory, path + ".stateDirectory", bag);
+        }
+
+        if (acme.Challenges is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path + ".challenges");
+        }
+        else
+        {
+            ValidateAcmeChallenges(acme.Challenges, path + ".challenges", bag);
+        }
+
+        if (acme.Renewal is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path + ".renewal");
+        }
+        else
+        {
+            ValidateAcmeRenewal(acme.Renewal, path + ".renewal", bag);
+        }
+    }
+
+    private static void ValidateAcmeChallenges(AcmeChallengeConfig challenges, string path, DiagnosticBag bag)
+    {
+        if (challenges.Http01 is null && challenges.TlsAlpn01 is null && challenges.Dns01 is null)
+        {
+            bag.Add(ConfigErrorCodes.AcmeChallengeRequired, path);
+        }
+
+        if (challenges.Http01 is not null)
+        {
+            ValidateAcmePortBinding(challenges.Http01.Bind, challenges.Http01.Port, path + ".http01", bag);
+        }
+
+        if (challenges.TlsAlpn01 is not null)
+        {
+            ValidateAcmePortBinding(challenges.TlsAlpn01.Bind, challenges.TlsAlpn01.Port, path + ".tlsAlpn01", bag);
+        }
+
+        if (challenges.Dns01 is not null)
+        {
+            var dnsPath = path + ".dns01";
+            if (!Enum.IsDefined(challenges.Dns01.Provider))
+            {
+                bag.Add(ConfigErrorCodes.InvalidEnum, dnsPath + ".provider");
+            }
+            else if (challenges.Dns01.Provider == AcmeDnsProviderKind.Cloudflare)
+            {
+                if (challenges.Dns01.Credential is null)
+                {
+                    bag.Add(ConfigErrorCodes.AcmeDnsCredentialRequired, dnsPath + ".credential");
+                }
+                else
+                {
+                    ValidateSecretReference(challenges.Dns01.Credential, dnsPath + ".credential", bag);
+                }
+            }
+            else if (challenges.Dns01.Credential is not null)
+            {
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, dnsPath + ".credential");
+            }
+        }
+    }
+
+    private static void ValidateAcmePortBinding(string? bind, int port, string path, DiagnosticBag bag)
+    {
+        if (bind is null || !ConfigRules.TryParseIp(bind, out _))
+        {
+            bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".bind");
+        }
+
+        if (port is < 1 or > 65535)
+        {
+            bag.Add(ConfigErrorCodes.InvalidPort, path + ".port");
+        }
+    }
+
+    private static void ValidateAcmeRenewal(AcmeRenewalConfig renewal, string path, DiagnosticBag bag)
+    {
+        if (renewal.CheckIntervalSeconds is < 1 or > 86_400)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".checkIntervalSeconds");
+        }
+
+        if (!double.IsFinite(renewal.RenewBeforeFraction)
+            || renewal.RenewBeforeFraction is < 0.05 or > 0.9)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".renewBeforeFraction");
         }
     }
 

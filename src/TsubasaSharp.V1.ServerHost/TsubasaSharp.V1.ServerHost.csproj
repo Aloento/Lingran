@@ -14,6 +14,8 @@
     <ProjectReference Include="..\TsubasaSharp.V1.Auth\TsubasaSharp.V1.Auth.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.HttpLane\TsubasaSharp.V1.HttpLane.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.HttpLane.Hosting\TsubasaSharp.V1.HttpLane.Hosting.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.V1.ServerHost.Tests" />

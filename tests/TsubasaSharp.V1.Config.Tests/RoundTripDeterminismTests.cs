@@ -94,7 +94,7 @@ public sealed class RoundTripDeterminismTests
         [
             server.Certificate,
             new SelfSignedCertificateConfig { AcknowledgeRisk = true },
-            new AcmeCertificateConfig { Account = Fixtures.Env("ACME_ACCOUNT") },
+            Fixtures.Acme(Fixtures.Env("ACME_ACCOUNT")),
             new ManualPfxCertificateConfig
             {
                 File = new ExternalReference { Secret = Fixtures.Env("P12_FILE") },

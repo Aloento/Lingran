@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using TsubasaSharp.Acme;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.Cover;
 using TsubasaSharp.V1.Cover.Certificates;
@@ -42,15 +43,17 @@ public sealed class ServerHostStartException : Exception
 public sealed class ServerHost : IAsyncDisposable
 {
     private readonly HttpLaneSessionServer? _httpLaneSessions;
+    private readonly AcmeHostCertificateCoordinator? _acme;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer,
-        HttpLaneSessionServer? httpLaneSessions)
+        HttpLaneSessionServer? httpLaneSessions, AcmeHostCertificateCoordinator? acme)
     {
         Configuration = configuration;
         Options = options;
         CoverServer = coverServer;
         _httpLaneSessions = httpLaneSessions;
+        _acme = acme;
     }
 
     public ServerConfig Configuration { get; }
@@ -63,6 +66,31 @@ public sealed class ServerHost : IAsyncDisposable
 
     /// <summary>True when this host was composed with the explicit opt-in HTTP lane beside cover.</summary>
     public bool HttpLaneEnabled => _httpLaneSessions is not null;
+
+    /// <summary>True when this host owns the configured ACME certificate lifecycle.</summary>
+    public bool AcmeEnabled => _acme is not null;
+
+    /// <summary>Value-free snapshot of the last ACME lifecycle state, or null for non-ACME hosts.</summary>
+    public ServerHostAcmeStatus? AcmeStatus => _acme?.Snapshot();
+
+    /// <summary>Runs one explicit renewal check/attempt (honours the durable retry and manual-DNS gates).</summary>
+    public Task<AcmePersistentRenewalOutcome> RunAcmeRenewalAsync(CancellationToken cancellationToken = default)
+        => (_acme ?? throw AcmeNotConfigured()).RunRenewalAsync(cancellationToken);
+
+    /// <summary>Starts an immediate new ACME order (returns AwaitingManualDns for a manual DNS-01 order).</summary>
+    public Task<AcmeOrderWorkflowResult> RenewAcmeNowAsync(CancellationToken cancellationToken = default)
+        => (_acme ?? throw AcmeNotConfigured()).BeginNowAsync(cancellationToken);
+
+    /// <summary>Explicitly confirms that the operator added the requested manual DNS TXT records.</summary>
+    public Task<AcmeOrderWorkflowResult> ResumeAcmeManualDnsAsync(CancellationToken cancellationToken = default)
+        => (_acme ?? throw AcmeNotConfigured()).ResumeManualAsync(cancellationToken);
+
+    /// <summary>Discards the persisted pending ACME order and exposes any manual TXT cleanup notices in AcmeStatus.</summary>
+    public Task<bool> DiscardAcmePendingOrderAsync(CancellationToken cancellationToken = default)
+        => (_acme ?? throw AcmeNotConfigured()).DiscardPendingAsync(cancellationToken);
+
+    private static InvalidOperationException AcmeNotConfigured()
+        => new("This ServerHost does not use an ACME certificate.");
 
     /// <summary>Number of admitted HTTP lane sessions whose handler has not finished cleanup.</summary>
     public int ActiveHttpLaneSessions => _httpLaneSessions?.ActiveSessions ?? 0;
@@ -85,7 +113,7 @@ public sealed class ServerHost : IAsyncDisposable
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
             return ServerHostCreateResult.Success(
-                new ServerHost(plan.Configuration!, options, coverServer, plan.HttpLaneSessions));
+                new ServerHost(plan.Configuration!, options, coverServer, plan.HttpLaneSessions, plan.Acme));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -117,28 +145,57 @@ public sealed class ServerHost : IAsyncDisposable
     /// <exception cref="ServerHostStartException">Startup failed for a TLS or listener reason; the diagnostic is sanitized.</exception>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
+        if (_acme is not null)
+        {
+            try
+            {
+                await _acme.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (AcmeHostDiagnosticException exception)
+            {
+                throw new ServerHostStartException(exception.Diagnostic, exception);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new ServerHostStartException(
+                    new HostDiagnostic(HostErrorCodes.AcmeInitializationFailed, "$.certificate",
+                        "The ACME certificate source could not be prepared (" + exception.GetType().Name + ")."), exception);
+            }
+        }
+
         try
         {
             await CoverServer.StartAsync(cancellationToken).ConfigureAwait(false);
+            _acme?.BeginServing(ReloadCertificateAsync);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
+            await CleanupAfterFailedStartAsync().ConfigureAwait(false);
             throw;
         }
         catch (CoverServerStartupException exception)
         {
-            await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
+            await CleanupAfterFailedStartAsync().ConfigureAwait(false);
             throw new ServerHostStartException(
                 new HostDiagnostic(HostErrorCodes.HttpsStartupFailed, "$.certificate", exception.Message), exception);
         }
         catch (Exception exception)
         {
-            await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
+            await CleanupAfterFailedStartAsync().ConfigureAwait(false);
             throw new ServerHostStartException(
                 new HostDiagnostic(HostErrorCodes.ListenerBindFailed, "$.listeners",
                     "The HTTPS listener could not be started (" + exception.GetType().Name + ")."), exception);
         }
+    }
+
+    private async ValueTask CleanupAfterFailedStartAsync()
+    {
+        if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
+        await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
     }
 
     private async ValueTask DisposeHttpLaneSessionsAfterFailedStartAsync()
@@ -159,6 +216,7 @@ public sealed class ServerHost : IAsyncDisposable
     /// </summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
+        if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
         var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
         Exception? coverFailure = null;
         try { await CoverServer.StopAsync(cancellationToken).ConfigureAwait(false); }
@@ -170,6 +228,7 @@ public sealed class ServerHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
         var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
         Exception? coverFailure = null;
         try { await CoverServer.DisposeAsync().ConfigureAwait(false); }

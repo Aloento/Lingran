@@ -47,8 +47,24 @@ a host diagnostic; the partially started server is stopped and a listener is not
   HTTP/1.1 and HTTP/2 are enabled. Listener port 0 in the config is rejected by the schema;
   port 0 is produced only by the explicit testing override.
 - The management status port is not exposed by this host slice (`ManagementPort = null`).
-- `acme` configuration is rejected immediately with `host.acme_unsupported`. No ACME account
-  lookup, challenge, order, certificate request, renewal worker or issuance is implemented.
+- `acme` configuration is accepted only with explicit consent: an HTTPS directory URL, a
+  SecretReference to an ES256 (P-256) PKCS#8 account key, `termsOfServiceAgreed: true`,
+  `allowIssuance: true`, an absolute private state directory, at least one challenge method and a
+  renewal interval. Nothing contacts a CA or binds a challenge listener during `CreateAsync` or
+  `check-config`. Missing flags, invalid URLs, bad bind/port values and missing Cloudflare
+  credentials fail closed with host diagnostics. The account key is never generated or logged.
+- An ACME host reads a previously issued certificate from its state directory on check/start.
+  Startup performs one renewal check only when explicitly started; a valid stored certificate starts
+  without contacting the CA. Near-expiry/expired or missing certificates cause an explicit renewal
+  attempt. Missing state, unresolved keys, unreachable CAs or failed challenges leave the listener
+  stopped with a sanitized diagnostic and never fall back to plaintext or a self-signed certificate.
+  Use `host.AcmeStatus`, `RunAcmeRenewalAsync`, `RenewAcmeNowAsync`,
+  `ResumeAcmeManualDnsAsync` and `DiscardAcmePendingOrderAsync` for typed status and manual DNS-01
+  continuation. A resumed order needs an explicit confirmation after adding the displayed TXT record;
+  cleanup notices are retained in `AcmeStatus.ManualDnsCleanups`. No ACME command-line control is
+  exposed yet. The state directory contains plaintext private key material: keep it private to the
+  service account. Renewal checks run after the HTTPS listener is serving and use the persistent
+  renewal runner and lease; a rejected reload rolls back to the previous certificate.
 - An unsupported or unmappable configuration is rejected; there is no fallback to old upstream
   protocols, plaintext HTTP, a default certificate or a default site.
 
@@ -141,8 +157,7 @@ for ongoing authorization and for stopping its sessions when revocation must tak
 activity state. Lane exceptions are confined to that lane; they do not stop the cover site.
 `StopAsync` and disposal stop and dispose the lane sessions before Kestrel, and a failed listener
 start disposes the lane server as part of rollback. The host has no application-level traffic
-shutdown semantics beyond that disposal and the handler cancellation token. ACME is not wired
-to the lane, and the handler does not create a TUN device, firewall rule or VPN data plane.
+shutdown semantics beyond that disposal and the handler cancellation token. ACME is independent of the HTTP lane and the handler does not create a TUN device, firewall rule or VPN data plane.
 
 Invalid opt-in settings fail closed before certificate material is requested or a listener is
 bound, with `host.http_lane_handler_required`, `host.http_lane_bearer_token_store_required`,
@@ -166,8 +181,8 @@ await host.StopAsync();
 `ServerHostCommandLine.RunAsync(args, stdout, stderr, ct)` is the testable command composition.
 `ServerHostConfigurationLoader.LoadAsync(path, ct)` validates an explicit file before creation.
 `ServerHostPlanBuilder`, `CertificateMaterialPolicy` and the default material provider implement
-the fail-closed policy: validated config -> HTTP lane opt-in validation -> ACME rejection ->
-external-file opt-in -> certificate material -> Cover option mapping. Errors carry
+the fail-closed policy: validated config -> HTTP lane opt-in validation -> ACME or external-file
+certificate material -> Cover option mapping. Errors carry
 `HostDiagnostic(Code, Path, Message)`
 and the stable `HostErrorCodes` constants; exception messages include only the exception type
 name, not OS text or input values.
@@ -178,11 +193,13 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
 
 ## Boundaries
 
-- No ACME issuance, account handling, DNS or HTTP-01/TLS-ALPN challenges or renewal daemon.
+- ACME is available only through the validated host lifecycle above (no standalone daemon or CLI
+  control). Public-trust chains and live CA/DNS behavior have not been validated by this slice; use
+  an isolated mock CA or Pebble for tests and never apply for certificates on real nodes.
 - The optional HTTP lane provides authenticated session admission and a caller-supplied handler
   only. It is not a VPN data plane and includes no TUN, firewall modification, user/account
   system, OS service/installer, GUI, tunnel integration or application exit. No real node,
-  public certificate or secret is needed.
+  public certificate or credential is needed.
 - No configuration hot reload. Only certificate material can be reloaded; this host slice does
   not build a full certificate-reload control protocol beyond Cover's status/source API.
 - The management HTTP status listener from Cover is not enabled; public mode handlers are wired

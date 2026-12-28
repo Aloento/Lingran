@@ -170,5 +170,16 @@ internal static class Fixtures
 
     public static SecretReference Env(string name) => new(SecretReferenceKind.Environment, new SecretValue(name));
 
+    public static AcmeCertificateConfig Acme(SecretReference? account) => new()
+    {
+        Account = account!,
+        DirectoryUrl = "https://acme.invalid/acme/directory",
+        TermsOfServiceAgreed = true,
+        AllowIssuance = true,
+        StateDirectory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "tsubasa-acme-config-tests"),
+        Challenges = new AcmeChallengeConfig { Dns01 = new AcmeDns01ChallengeConfig { Provider = AcmeDnsProviderKind.Manual } },
+        Renewal = new AcmeRenewalConfig { CheckIntervalSeconds = 3600 },
+    };
+
     public static ExternalReference PathRef(string path) => new() { Path = path };
 }

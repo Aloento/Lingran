@@ -38,6 +38,12 @@ public sealed class ServerHostOptions
     /// persists, logs, or prints bearer tokens.
     /// </summary>
     public ServerHostHttpLaneOptions? HttpLane { get; init; }
+
+    /// <summary>
+    /// Optional test seams and process-local collaborators for an ACME certificate source. Configuration
+    /// alone (including allowIssuance) opts in; this object never contains credentials.
+    /// </summary>
+    public ServerHostAcmeOptions? Acme { get; init; }
 }
 
 /// <summary>

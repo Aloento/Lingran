@@ -62,14 +62,79 @@ public sealed record SelfSignedCertificateConfig : CertificateConfig
 }
 
 /// <summary>
-/// ACME certificate issuance. Only a handle to an account configuration is
-/// stored; credentials, account keys and contact data stay outside this document.
+/// ACME v2 certificate lifecycle. The account private key is an external secret
+/// reference; this document carries only public configuration and the explicit
+/// consent flags. Directory URL, contact and state path are never inferred.
 /// </summary>
 public sealed record AcmeCertificateConfig : CertificateConfig
 {
     public override CertificateKind Kind => CertificateKind.Acme;
 
+    /// <summary>Secret reference to the ES256 account private key (PKCS#8 PEM or base64).</summary>
     public required SecretReference Account { get; init; }
+
+    public required string DirectoryUrl { get; init; }
+
+    public string? ContactEmail { get; init; }
+
+    public bool TermsOfServiceAgreed { get; init; }
+
+    /// <summary>Explicitly permits this host to contact the configured CA and request certificates.</summary>
+    public bool AllowIssuance { get; init; }
+
+    /// <summary>Absolute path to a host-private directory for pending-order and certificate state.</summary>
+    public required string StateDirectory { get; init; }
+
+    public required AcmeChallengeConfig Challenges { get; init; }
+
+    public required AcmeRenewalConfig Renewal { get; init; }
+}
+
+/// <summary>ACME challenge listeners and DNS provider. At least one section is required.</summary>
+public sealed record AcmeChallengeConfig
+{
+    public AcmeHttp01ChallengeConfig? Http01 { get; init; }
+
+    public AcmeTlsAlpn01ChallengeConfig? TlsAlpn01 { get; init; }
+
+    public AcmeDns01ChallengeConfig? Dns01 { get; init; }
+}
+
+public sealed record AcmeHttp01ChallengeConfig
+{
+    public required string Bind { get; init; }
+
+    public int Port { get; init; }
+}
+
+public sealed record AcmeTlsAlpn01ChallengeConfig
+{
+    public required string Bind { get; init; }
+
+    public int Port { get; init; }
+}
+
+public enum AcmeDnsProviderKind
+{
+    Manual,
+    Cloudflare,
+}
+
+public sealed record AcmeDns01ChallengeConfig
+{
+    public AcmeDnsProviderKind Provider { get; init; }
+
+    /// <summary>Credential secret for provider-backed DNS. Required for Cloudflare; forbidden for Manual.</summary>
+    public SecretReference? Credential { get; init; }
+}
+
+public sealed record AcmeRenewalConfig
+{
+    /// <summary>Seconds between renewal checks (1–86400).</summary>
+    public int CheckIntervalSeconds { get; init; }
+
+    /// <summary>Begin renewal when this fraction of the certificate lifetime remains. Default one third.</summary>
+    public double RenewBeforeFraction { get; init; } = 1.0 / 3.0;
 }
 
 /// <summary>

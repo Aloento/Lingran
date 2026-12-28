@@ -168,7 +168,7 @@ public sealed class ServerHostCommandLineTests
         var exit = await ServerHostCommandLine.RunAsync(["check-config", "--config", path], output, error);
         Assert.Equal(1, exit);
         Assert.Contains("check-config: rejected", output.ToString(), StringComparison.Ordinal);
-        Assert.Contains(HostErrorCodes.AcmeUnsupported, error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(HostErrorCodes.AcmeAccountSecretUnavailable, error.ToString(), StringComparison.Ordinal);
         Assert.Contains("$.certificate", error.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("ACMECLI_ACCOUNT_SECRET_SENTINEL", error.ToString(), StringComparison.Ordinal);
         Assert.Equal(string.Empty, error.ToString().Contains("warning:", StringComparison.Ordinal) ? "unexpected" : string.Empty);
