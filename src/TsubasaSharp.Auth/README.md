@@ -1,290 +1,232 @@
 # TsubasaSharp.Auth
 
-Independent authentication library for ASP.NET Core / Kestrel. It implements opaque HTTP Bearer credentials
-(RFC 6750) and their lifecycle: issuance, expiry, rotation, per-token and per-device revocation. It does not
-reference the legacy protocol or transport projects and defines no wire protocol of its own.
+**Opaque bearer authentication for ASP.NET Core endpoints, with digest-only storage and active revalidation.**
 
-## Security properties
+`TsubasaSharp.Auth` issues, verifies, rotates and revokes private opaque bearer tokens for an application's own authenticated endpoints. It follows RFC 6750 bearer presentation, stores only SHA-256 digests, and provides in-memory or JSON-file persistence, a Cover front-door adapter, a transport guard and an opt-in loopback admin API.
 
-- **256-bit secrets from the OS CSPRNG**: `RandomNumberGenerator.GetBytes(32)`, encoded as 43 canonical
-  unpadded Base64url characters (RFC 4648 section 5). Only this exact shape is accepted; padding, standard
-  Base64 characters, whitespace and non-canonical trailing bits are rejected.
-- **Digest-only storage**: the persistent record (`BearerTokenRecord`) contains the SHA-256 digest of the
-  encoded token, never the token. `IssuedBearerToken.RevealSecret()` returns the plaintext once at issuance;
-  `ToString()` redacts it and `Dispose()` zeroes the in-memory byte buffer.
-- **Lifecycle**: expiry is exclusive (invalid at and after `ExpiresAt`, UTC instants, no clock skew), one
-  active token per device, rotation atomically revokes the old token and issues a successor with the same
-  `DeviceId`, revocation is immediate for new requests because every request reads the store and no negative-result cache exists.
-- **Post-commit invalidation notifications**: `InMemoryBearerTokenStore` and `JsonFileBearerTokenStore`
-  implement the optional `IBearerTokenInvalidationSource`. After a successful revocation, device revocation or
-  rotation commits, they synchronously publish a `BearerTokenInvalidation` containing only the token id, device
-  id, reason and recorded timestamp — no token secret or digest. Publication happens outside the store lock or
-  file lease; failed or no-op mutations publish nothing. A subscriber runs on the mutating caller's thread and
-  must return promptly without throwing or blocking. Subscriber exceptions are isolated: they cannot change the
-  successful store result or prevent other subscribers from being called. Notifications are in-process only and
-  are not a durable queue or a cross-process signal.
-- **Constant-time digest comparison**: authentication hashes the presented token, scans the whole store
-  snapshot without an early exit and compares digests with `CryptographicOperations.FixedTimeEquals`.
-  Overall request timing still depends on the store implementation and snapshot size; the library does not
-  claim globally constant-time execution or ship a timing benchmark.
-- **Uniform remote failures**: missing, malformed, unknown, expired, revoked and rotated credentials all
-  produce the same empty `401` with `WWW-Authenticate: Bearer` (plus an optional configured realm) and
-  `Cache-Control: no-store`. Failure reasons exist only in-process for administration. Unknown routes remain
-  404 and anonymous routes remain reachable without credentials.
-- **Narrow input surface**: only a single `Authorization: Bearer` header with a strict token is accepted;
-  query-string, form, cookie and other-header tokens are ignored. Header arguments are bounded, labels are
-  1-128 non-control characters, and lifetimes are bounded by configuration.
-- **No token logging**: the library writes no logs containing credentials, headers, digests or failure reasons;
-  challenge bodies and headers never echo credentials or failure details.
-- **Store failures fail closed**: if the token store throws while authenticating, the handler logs only the
-  exception type at Error level and returns the same generic 401 as any invalid credential. Exception messages,
-  tokens, digests and failure reasons are not logged or returned. Request cancellation is rethrown.
+> [!IMPORTANT]
+> **Current status — an in-application credential library, not an identity provider.** There is no OAuth/OIDC flow, password login, MFA, DPoP, mTLS or production IAM. The host must configure HTTPS with TLS 1.3 and disable early data; the guard is defense in depth. The admin API is a loopback-local control surface, not a remote management interface.
 
-## Host integration
+## At a glance
+
+| | |
+| --- | --- |
+| Scheme | `Bearer`, opaque token per RFC 6750 |
+| Secret | 256-bit OS random value, canonical unpadded base64url, 43 characters |
+| Stored form | SHA-256 digest only, 64 hexadecimal characters in JSON |
+| Lifetime | 30 days default, 90 days default maximum, 3,650-day hard ceiling |
+| Rotation | Atomic: the old token is revoked and a successor is issued for the same device |
+| Revocation | Per token or per device; immediate for newly verified requests |
+| Built-in stores | `InMemoryBearerTokenStore`, `JsonFileBearerTokenStore` |
+| Long-lived links | Post-commit invalidation notification plus bounded `GetActiveAsync` polling |
+| Host adapters | ASP.NET Core authentication handler, Cover `Preprocessor` front door, loopback admin API |
+
+## Capabilities
+
+- **Token issuance and verification.** Cryptographically random opaque secrets, constant-shape validation and SHA-256 digest storage. Existing tokens are never parsed as structured data.
+- **Rotation and revocation.** `RotateAsync` atomically replaces an active token for the same device; `RevokeAsync` and `RevokeDeviceAsync` end access for a token or every token of a device.
+- **Durable state.** `JsonFileBearerTokenStore` keeps only digest records, reloads from disk on every operation, serializes writers and fails closed on corruption or unexpected file contents.
+- **Continued authorization.** Built-in stores publish in-process invalidation notifications after a commit, and every store can be asked to re-check a token with `GetActiveAsync`.
+- **HTTP integration.** `AddOpaqueBearerToken()` registers the default authentication scheme and claims mapping. A transport guard rejects non-TLS 1.3 requests and `Early-Data`; a front door applies the same policy to exact Cover routes.
+- **Local administration.** An optional loopback-only API lists token metadata, issues, rotates and revokes tokens, and never displays a token twice.
+
+## Quick start
 
 ```csharp
 using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
 using TsubasaSharp.Auth;
 
 var builder = WebApplication.CreateBuilder(args);
-// Register a durable IBearerTokenStore here before the extension in production.
-builder.Services.AddOpaqueBearerToken(); // in-memory store + BearerTokenService + "Bearer" scheme
+
+// Optional: keep token digests in a private directory instead of process memory.
+builder.Services.AddSingleton<IBearerTokenStore>(_ => new JsonFileBearerTokenStore("/var/lib/example/tokens"));
+builder.Services.AddSingleton(new BearerTokenServiceOptions
+{
+    DefaultLifetime = TimeSpan.FromDays(30),
+    MaximumLifetime = TimeSpan.FromDays(90),
+});
+builder.Services.AddOpaqueBearerToken();
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
+app.UseOpaqueBearerTokenTransportGuard(); // before authentication; rejects non-TLS 1.3 and Early-Data
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapGet("/api/device", (ClaimsPrincipal user) => Results.Ok(new { name = user.Identity?.Name }))
-    .RequireAuthorization();
+
+app.MapGet("/api/session", (ClaimsPrincipal user) =>
+    Results.Ok(new { deviceId = user.FindFirstValue(ClaimTypes.NameIdentifier) }))
+   .RequireAuthorization();
 
 var tokens = app.Services.GetRequiredService<BearerTokenService>();
 using IssuedBearerToken issued = await tokens.IssueAsync("My phone");
-string secret = issued.RevealSecret(); // deliver to the client once; never persist or log this value
+string secret = issued.RevealSecret(); // show once; never log it
 ```
 
-`AddOpaqueBearerToken()` registers the default `InMemoryBearerTokenStore`, a `TimeProvider` (if absent), a
-`BearerTokenService`, and the `Bearer` authentication scheme as the default scheme. Existing registrations for
-the store, `TimeProvider`, `BearerTokenService` or `BearerTokenServiceOptions` are preserved. Register a custom
-`BearerTokenServiceOptions` singleton before calling it to change lifetime defaults; register a custom
-`IBearerTokenStore` (such as `JsonFileBearerTokenStore`, below) before it for durable persistence. If the host
-already configures authentication, register the service and store itself and call `AddOpaqueBearerToken()` on
-its `AuthenticationBuilder`; that overload does not change the default scheme.
+`AddOpaqueBearerToken()` registers the default `Bearer` scheme, `BearerTokenService`, `TimeProvider.System` if none is registered, and an in-memory store if no `IBearerTokenStore` is present. It preserves existing registrations: register a custom store, `BearerTokenServiceOptions` or `TimeProvider` before calling it. If the host already configures authentication, use the `AddOpaqueBearerToken(this AuthenticationBuilder, ...)` overload; it adds the scheme without changing which scheme is the default.
 
-The handler adds claims: `ClaimTypes.NameIdentifier` (device id), `ClaimTypes.Name` (label),
-`bearer_token_id`, `bearer_device_id` and `bearer_device_label`. `BearerTokenAuthenticationOptions.Realm`
-optionally adds `realm="..."` to the challenge (printable ASCII, no quotes or backslashes, at most 128 characters).
-For an already-authenticated credential, `BearerTokenService.GetActiveAsync(Guid tokenId, CancellationToken)`
-re-reads the current store snapshot and returns a `BearerTokenDescriptor` only while the record exists, is
-structurally valid, is neither revoked nor rotated, and the configured clock is within its issue-to-expiry window.
-A missing, empty-id, revoked, expired or future-issued record returns `null`; store failures propagate, so a caller
-enforcing a credential lease must fail closed. This lookup needs no token secret and does not authenticate a new
-request. The bundled stores' invalidation event can wake an active owner immediately; combine it with a bounded
-`GetActiveAsync` interval to cover custom stores, deletion, clock expiry, and changes committed by another process
-or store instance. The .NET HTTP/2 lane does this automatically (see `TsubasaSharp.HttpLane`); this library
-ships no background scheduler or cross-process notification transport.
+## Token format and lifecycle
 
-Register the transport guard in front of a pipeline dedicated to authenticated routes:
+| Item | Contract |
+| --- | --- |
+| Entropy | 32 random bytes from the operating-system CSPRNG (256 bits) |
+| Text form | Canonical unpadded base64url, exactly 43 characters; padding, standard base64, whitespace and non-canonical trailing bits are rejected |
+| Stored value | SHA-256 digest; `BearerTokenDigest` serializes as 64 lowercase hex characters |
+| Expiry | Exclusive: a token is expired at and after `ExpiresAt`; all times are UTC; no clock skew is allowed |
+| Device | One active token per `DeviceId`; rotation reuses the device and atomically revokes the predecessor |
+| Metadata | `TokenId`, `DeviceId`, `Label`, `IssuedAt`, `ExpiresAt`, optional `RevokedAt` and `ReplacedByTokenId` |
+| Defaults | 30-day default lifetime, 90-day configurable maximum; the implementation enforces a 3,650-day ceiling |
+
+`BearerTokenService` exposes `IssueAsync(label, lifetime?)`, `AuthenticateAsync(token?)`, `GetActiveAsync(tokenId)`, `RotateAsync(tokenId, lifetime?)`, `RevokeAsync(tokenId)`, `RevokeDeviceAsync(deviceId)` and `ListAsync()`.
+
+- `IssuedBearerToken.RevealSecret()` returns the ephemeral permission value. Call it only to deliver the token, then dispose the object; `Dispose()` zeroes its secret buffer and `ToString()` is redacted. A token is never recoverable from the store.
+- `RotateAsync` issues a new token with a fresh id and digest only if the old record is active and unexpired; it leaves the old record revoked with `ReplacedByTokenId` set.
+- `AuthenticateAsync` returns a `BearerTokenAuthenticationResult` with an identity or a `BearerTokenFailureReason`. Only a single syntactically valid `Authorization: Bearer <token>` header is considered; query strings, form values, cookies and other headers are ignored.
+- Labels are 1–128 non-blank UTF-16 characters with no control characters. The authorization header is limited to 1,024 characters, the scheme is matched case-insensitively, one or more ASCII spaces are accepted before the token, and the token must be exactly 43 characters.
+
+### Claims
+
+A successful authentication produces these claims, which hosts may authorize against:
+
+| Claim | Value |
+| --- | --- |
+| `ClaimTypes.NameIdentifier` | Device id |
+| `ClaimTypes.Name` | Token label |
+| `bearer_token_id` | Token record id |
+| `bearer_device_id` | Device id |
+| `bearer_device_label` | Label |
+
+## Challenge and error behaviour
+
+Missing, malformed, unknown, expired, revoked and rotated-away credentials receive the same empty `401` response with `WWW-Authenticate: Bearer` (plus a realm only when configured) and `Cache-Control: no-store`. There are no detailed failure reasons in the response, and no token value is logged. Unknown routes return `404`; routes that do not require authentication are unaffected.
+
+`BearerTokenAuthenticationOptions.Realm` may add a realm to the challenge. It must be printable ASCII without quotes or backslashes and at most 128 characters. The default `PropagateStoreFailures = false` maps an unexpected store exception to that same generic challenge. Set it to `true` only on a local introspection endpoint that catches the exception and returns `503`, where distinguishing a storage outage is intentional.
+
+Failures verifying a digest use `CryptographicOperations.FixedTimeEquals` across the whole candidate snapshot. This is a per-verification property, not a claim that the library is constant-time end to end.
+
+## Continued authorization and revalidation
+
+An opaque bearer token is checked against the store on every authentication; there is no negative cache. Authentication alone is a point-in-time decision. A host that keeps a long-lived resource (for example an HTTP/2 lane) after authentication must re-check the credential.
+
+- `BearerTokenService.GetActiveAsync(tokenId, cancellationToken)` reloads from the store and returns a descriptor only if the record exists, is not revoked, is within its issue-to-expiry window and still names the same device. Missing, expired, revoked or rotated records return `null`; store exceptions propagate. It needs no secret and does not authenticate a new request.
+- Both built-in stores implement `IBearerTokenInvalidationSource`. After a local revoke, device revoke or rotation commits, they publish a `BearerTokenInvalidation` containing the token id, device id, reason and timestamp. Notifications are synchronous and in-process, fire outside the store lock, and isolate subscriber exceptions. They are not persisted or delivered to other processes.
+- Combine the notification with a bounded revalidation poll (for example every second). Polling also observes record deletion and changes committed by another process; the bound is the poll interval plus store latency.
+- Store failures fail closed. A host callback that ignores cancellation can delay cleanup after invalidation.
+
+`TsubasaSharp.HttpLane` uses both mechanisms for its authenticated lanes: it watches notifications for the admission token and polls `GetActiveAsync` at `TokenRevalidationInterval` (default 1 s, 50 ms to 5 min), shortened to the token's expiry. A matching invalidation hard-closes the lane, including its HTTP/2 stream.
+
+## Transport guard and TLS requirements
+
+Call `app.UseOpaqueBearerTokenTransportGuard()` before authentication and authorization:
 
 ```csharp
-app.UseOpaqueBearerTokenTransportGuard(); // empty 403 unless HTTPS + TLS 1.3; empty 425 on Early-Data
+app.UseOpaqueBearerTokenTransportGuard();
 app.UseAuthentication();
 app.UseAuthorization();
 ```
 
-The guard is an application-layer check, not a TLS or QUIC configuration switch. See the transport section
-below before relying on it. Its checks run before authentication and apply to every request that reaches it.
+The guard applies to every request on that pipeline and returns an empty response before authentication when:
 
-## Durable single-host store
+| Condition | Response |
+| --- | --- |
+| No HTTPS, or the negotiated TLS protocol is not TLS 1.3 | `403 Forbidden` |
+| TLS `Early-Data` request header is present | `425 Too Early` |
 
-`JsonFileBearerTokenStore` is the bundled durable `IBearerTokenStore` for one host using a local filesystem.
-Give it a dedicated directory that is not served to clients and that you back up with the host's credential data:
+Rejections are empty and carry `Cache-Control: no-store`. A TLS 1.3 handshake that accepts 0-RTT sessions can still deliver early data without the `Early-Data` header; the guard cannot detect that. **The host must disable or reject TLS/QUIC 0-RTT on every listener reaching these routes.** No supported Kestrel switch for this was identified by the library, so deployment configuration and review are required.
 
-```csharp
-using TsubasaSharp.Auth;
+## Durable JSON file store
 
-string storeDirectory = Path.Combine(builder.Environment.ContentRootPath, "data", "bearer-tokens");
-builder.Services.AddSingleton<IBearerTokenStore>(_ => new JsonFileBearerTokenStore(storeDirectory));
-builder.Services.AddOpaqueBearerToken();
-```
+`JsonFileBearerTokenStore(stateDirectory)` persists digest records in two files: `bearer-tokens.json` (schema version 1) and `bearer-tokens.lock`. The directory is private library state and must not be served to clients or shared with other applications.
 
-The directory is created if missing and tightened to owner-only access (mode 0700 on Unix; on Windows a
-protected ACL for the current user, built-in Administrators and LocalSystem). An existing snapshot is tightened
-to 0600 or an equivalent protected ACL at construction. Do not share the directory with unrelated files or put
-it under a client-served static path.
+- The directory is created and tightened to the current user only: Unix mode `0700`; Windows a protected DACL for the current user, Administrators and LocalSystem. Snapshot files are tightened to owner-only access (Unix `0600`).
+- Every operation takes an in-process gate and an exclusive OS file lock (`FileShare.None`, plus a byte-range lock where supported), reloads from disk, performs one atomic transition and writes a unique temporary file which is flushed with `flushToDisk: true` and renamed. There is no in-memory cache and no stale read. Directory-entry durability after rename is not fsynced.
+- Corruption, unknown fields or versions, duplicate ids, duplicate digests, or more than one active token per device raise `BearerTokenStoreCorruptException` on every operation. The store never repairs or overwrites such a file.
+- `JsonFileBearerTokenStoreOptions.LockTimeout` defaults to 10 seconds; failing to acquire the lock raises `TimeoutException`.
+- Supported deployment: one host process, a local file system and a trusted parent directory. Network or shared file systems and multi-host writers are unsupported. Windows and Linux use `FileStream.Lock`; macOS relies on `FileShare.None` alone. Operations are serialized rather than concurrent.
+- Only digests are stored. Back up the directory as sensitive state; it is not encrypted at rest by this library.
 
-- Files: `bearer-tokens.json` (schema version 1, digest-only records) and `bearer-tokens.lock` (empty lock file).
-  The snapshot is created on the first successful mutation.
-- Every operation takes an in-process gate and an exclusive OS file lock (`FileShare.None` plus a byte-range lock
-  where supported), then reloads the snapshot from disk. Committed changes made by other store instances or
-  processes on the same host are therefore visible immediately; there is no in-memory cache.
-- Mutations validate the snapshot, write a uniquely named temporary file in the same directory, flush it to disk
-  with `Flush(flushToDisk: true)`, then rename it over `bearer-tokens.json`. A failure before the rename leaves
-  the previous snapshot intact and deletes the temporary file. Directory-entry durability is not separately
-  fsynced; filesystem, storage-device and backup guarantees remain the host's responsibility.
-- Malformed JSON, unknown fields, unsupported schema versions, duplicate token ids or digests, multiple active
-  tokens for one device and other invariant violations throw `BearerTokenStoreCorruptException` on every
-  operation. The store never clears, repairs or overwrites a corrupt snapshot. Treat this as an operational
-  failure: alert, then restore a known-good backup or repair the file explicitly. Never fall back to an empty
-  store.
-- `JsonFileBearerTokenStoreOptions.LockTimeout` (default 10 seconds) bounds waiting for the exclusive lock.
-  Timeout throws `TimeoutException` without changing the snapshot.
-- Scope limits: one host, local filesystem, trusted parent directory. Multi-host active/active access, shared or
-  network filesystems and cross-platform file locking are not supported. Windows and Linux take `FileStream.Lock`
-  in addition to `FileShare.None`; macOS skips `FileStream.Lock` (unsupported there) and relies on the advisory
-  `FileShare.None` lock. This store is not a database: throughput is bounded by serialized file I/O and a full
-  snapshot rewrite per mutation.
-- The snapshot contains token digests and device metadata, never plaintext tokens. Protect backups accordingly.
-  Permissions and ACLs do not protect against an attacker who already runs as the host user or an administrator.
+`InMemoryBearerTokenStore` is process-local, thread-safe and appropriate for single-process prototypes and tests. State disappears when the process ends.
 
-## Cover preprocessor front door
+## Cover front door
 
-`BearerTokenFrontDoor` adapts the standard ASP.NET Core `Bearer` scheme to host dispatch loops that do not use
-endpoint routing, including the Cover server's `CoverRequestPreprocessor` hook (`CoverServerOptions.Preprocessor`).
-It owns only the exact paths and methods registered in its immutable route table. Unregistered paths return
-`false` without changing the response, so Cover and other anonymous routes are unaffected.
+`BearerTokenFrontDoor` composes authentication into a site that has no endpoint-routing stack, such as Cover. It handles only exact registered path/method pairs:
 
 ```csharp
 using TsubasaSharp.Auth;
 using TsubasaSharp.Cover;
 
-BearerTokenFrontDoor frontDoor = BearerTokenFrontDoor.Create(app.Services, routes =>
-{
-    routes.AddGet("/api/session", static context =>
-        context.Response.WriteAsync("protected"));
-});
+BearerTokenFrontDoor frontDoor = BearerTokenFrontDoor.Create(
+    app.Services,
+    routes => routes.AddGet("/api/session", sessionHandler));
 
-CoverServerOptions coverOptions = new() { Preprocessor = frontDoor.HandleAsync };
+var cover = new CoverServer(new CoverServerOptions
+{
+    // certificates, listeners and site mode...
+    Preprocessor = frontDoor.HandleAsync,
+});
 ```
 
-For a registered exact path, `HandleAsync` first applies the transport policy (TLS 1.3 without `Early-Data`),
-then authenticates the single bearer header and invokes the route handler. Every credential failure produces
-the same empty 401 challenge; authentication happens before the method check, so unauthenticated probes cannot
-distinguish methods. An authenticated request with an unregistered method receives an empty, no-store 405 with
-`Allow`. Paths are capped at 1024 characters, methods must be uppercase ASCII tokens, and duplicate
-path-and-method entries are rejected at construction. The front door can be used directly as a middleware
-dispatcher or assigned to `CoverServerOptions.Preprocessor`; it requires the bearer authentication scheme in DI.
-The front-door transport checks do not cover paths handled by the host's own Cover logic; apply the host's
-transport policy to any other sensitive routes.
+For a registered route the door applies the TLS 1.3 and `Early-Data` checks, authenticates the bearer header, runs the handler and supplies uniform errors. A missing, invalid or revoked token gets the Auth challenge before any method check; an authenticated request with the wrong method gets `405` with `Allow` and `Cache-Control: no-store`; valid requests run the handler. Unregistered path/method pairs return `false` without touching the response. Route paths are limited to 1,024 characters, methods are uppercase ASCII and duplicate pairs are rejected at construction.
 
-## Local administration API
+The front door requires the bearer scheme in the service provider (`AddOpaqueBearerToken()`); it does not challenge Cover's own site routes. It also does not replace the host's transport guard on other endpoints.
 
-`BearerTokenLocalAdminApi` (middleware helper: `UseOpaqueBearerTokenLocalAdmin`) is an optional management
-surface for issuing, listing, rotating, revoking and device-revoking tokens. It uses an administrative key that
-is independent of every data-plane bearer token. Supply a canonical 43-character Base64url key representing
-256 random bits (`BearerTokenAdminKey.FromBase64Url`), generated once with a CSPRNG and held by the host at
-runtime from an OS secret store or protected environment; the library never generates, persists or returns
-the key. Never commit it, reuse a data-plane token as it, or expose it to clients. The key is kept as a digest
-and checked with `CryptographicOperations.FixedTimeEquals`; its string form is redacted.
+## Loopback admin API
 
-Place the middleware on a separate listener bound to loopback only, before authentication and endpoints, and
-never on the public Cover/data listener or behind a reverse proxy:
+`BearerTokenLocalAdminApi` is an opt-in administrative surface for a single operator or local tool. Generate a fresh 256-bit admin key outside the library, encode it as canonical unpadded base64url (43 characters) and create it with `BearerTokenAdminKey.FromBase64Url`:
 
 ```csharp
-app.UseOpaqueBearerTokenLocalAdmin(adminKey); // adminKey comes from protected host configuration
+BearerTokenAdminKey adminKey = BearerTokenAdminKey.FromBase64Url(operatorSuppliedKey);
+app.UseOpaqueBearerTokenLocalAdmin(adminKey); // mount on a separate loopback-only listener before auth/endpoints
 ```
 
-Only the real TCP peer address (`Connection.RemoteIpAddress`) is considered; forwarded headers are ignored.
-Non-loopback callers receive an empty 404 before key verification for every path under `/v1/admin`. Every
-missing, malformed or wrong administrative key receives an identical empty, no-store 401 with
-`WWW-Authenticate: Bearer`. A local reverse proxy could make remote callers appear loopback, so do not put
-this API behind one. Routes:
+Mount it only on a dedicated Kestrel listener bound to loopback, before authentication and endpoints, with no other routes. Do not expose it publicly, publish it through a reverse proxy or put the admin key in configuration that is served to clients. The library holds only a digest of the key, compares with `FixedTimeEquals`, and its `ToString()` is redacted. It never generates, persists or returns the key.
 
-| Method and path | Purpose |
-| --- | --- |
-| `GET /v1/admin/tokens` | List token metadata; never returns digests or secrets. |
-| `POST /v1/admin/tokens` | Issue from `{"label":"...","lifetimeSeconds":N}`; `lifetimeSeconds` is optional. Returns 201 with `token` (shown once) and `descriptor`. |
-| `POST /v1/admin/tokens/{tokenId}/rotate` | Rotate with an empty body, `{}` or `{"lifetimeSeconds":N}`. Returns 200 with the new `token` and `descriptor`. |
-| `DELETE /v1/admin/tokens/{tokenId}` | Revoke one token; returns `{"revoked":0}` or `{"revoked":1}`. |
-| `POST /v1/admin/devices/{deviceId}/revoke` | Revoke every unrevoked token for the device; returns `{"revoked":N}`. |
+The remote address check uses the real `Connection.RemoteIpAddress` and ignores forwarding headers. A non-loopback peer gets an empty `404` for every `/v1/admin` path before the key is checked. A missing or wrong key gets a uniform empty `401` with `WWW-Authenticate: Bearer` and `Cache-Control: no-store`. Admin routes are evaluated only after that check.
 
-Request bodies are limited to 4096 bytes (413 if larger, including unknown-length bodies) and non-empty bodies
-must be `application/json` (415 otherwise). JSON is strict: duplicate properties, unknown properties, trailing
-commas, comments, excessive depth or wrong value types are rejected with 400 `invalid_request`. Rotation of an
-unknown, expired, revoked or already-rotated token returns 404 `not_found`; losing a concurrent rotation race
-returns 409 `conflict`. Errors use the body `{"error":"code"}`. All admin responses carry `Cache-Control: no-store`;
-JSON responses also carry `X-Content-Type-Options: nosniff`. Route and method errors are returned only after
-successful key verification. An unexpected store failure returns 500 `server_error` and logs only the exception
-type, never the exception message, administrative key or token. The returned `token` in issue/rotate responses
-is the only time the secret is available; the API never logs it. There is no built-in rate limiting; the loopback
-boundary and independent key are the protection for this local administration surface.
+| Method and path | Request | Success response |
+| --- | --- | --- |
+| `GET /v1/admin/tokens` | — | `200`, token descriptors only (never secrets) |
+| `POST /v1/admin/tokens` | JSON `{"label":"...","lifetimeSeconds":N}` (lifetime optional) | `201`, new token shown once plus descriptor |
+| `POST /v1/admin/tokens/{tokenId}/rotate` | empty, `{}`, or optional `lifetimeSeconds` | `200`, replacement token shown once |
+| `DELETE /v1/admin/tokens/{tokenId}` | — | `200` `{"revoked":0\|1}` |
+| `POST /v1/admin/devices/{deviceId}/revoke` | — | `200` `{"revoked":N}` |
 
-## Transport requirements (host responsibility)
-
-This library provides authentication only, not transport security. The host MUST terminate TLS 1.3 on every
-listener that serves authenticated routes, and MUST disable or reject TLS 1.3 / QUIC 0-RTT early data for
-token-bearing requests, session establishment, and configuration or credential changes. Bearer tokens are
-replayable by anyone who steals them; this basic mode is not a proof of possession. mTLS or DPoP, if required,
-belong in separate standard layers.
-
-For Kestrel over TLS, configure the HTTPS listener to allow only TLS 1.3, for example by setting
-`HttpsConnectionAdapterOptions.SslProtocols = SslProtocols.Tls13` in the listener's `UseHttps` callback.
-`UseOpaqueBearerTokenTransportGuard()` and the front door additionally reject any request carrying the
-`Early-Data` header with an empty 425 and require the negotiated `ITlsHandshakeFeature.Protocol` to be TLS 1.3
-(otherwise an empty 403), before authentication or route work. This application-layer guard is defense in
-depth: it cannot detect or disable 0-RTT that a server stack has accepted without sending an `Early-Data`
-indication, and it does not change Kestrel or QUIC configuration. No supported public switch for disabling
-0-RTT was identified in the inspected .NET 11 Kestrel/QUIC option types. The host and QUIC stack owner must
-verify that 0-RTT is disabled for HTTP/3 and for any other transport used by these routes, using a stack that
-provides such control; if it cannot, those routes MUST NOT be served over that transport. HTTP/3 and QUIC
-behavior are not verified by this library's tests.
+Request bodies are limited to 4,096 bytes (`413`); non-empty bodies must be `application/json` (`415`) and strict JSON (`400 invalid_request`). Unknown tokens or devices give `404 not_found`; a concurrent state change gives `409 conflict`. Error bodies are `{"error":"<stable code>"}`, with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Unexpected store failures return `500 server_error` and log only the exception type. Route and method errors occur only after key verification. There is no rate limiting; restrict and monitor the loopback host accordingly.
 
 ## Persistence contract
 
-`IBearerTokenStore` is the persistence boundary. Records contain only `TokenId`, `DeviceId`, `Label`,
-`BearerTokenDigest`, timestamps and revocation metadata. Implementations must store only those records, must be
-safe for concurrent callers, and must make `TryIssueAsync`, `TryRevokeAsync`, `TryRevokeDeviceAsync` and
-`TryRotateAsync` atomic (for example a transaction or a lock); a durable store must persist before returning
-success. `TryRotateAsync` must verify that the current token is active, not expired at the rotation instant,
-belongs to the same device as the replacement, and that the replacement has a new token id and an unused digest.
-`InMemoryBearerTokenStore` is thread-safe but process-local and not durable; it is intended for tests and
-single-process prototypes. `JsonFileBearerTokenStore` is the bundled durable single-host implementation
-described above. `IBearerTokenInvalidationSource` is an optional fast-path notification interface, not part of
-the required store contract: a custom store need not implement it and can still be queried through
-`GetActiveAsync` on a bounded interval. The bundled event cannot observe another process or independent store
-instance writing the JSON file. `BearerTokenDigest` has a JSON converter and serializes as 64 hexadecimal characters.
+Custom stores implement `IBearerTokenStore` for token records (token id, device id, label, digest, issued/expiry timestamps and revocation/replacement metadata):
 
-## Defaults and limits
+| Operation | Required atomic behavior |
+| --- | --- |
+| `TryIssueAsync` | Insert a new token only if its id and digest are unused and the device has no other active token |
+| `TryRevokeAsync` | Mark an active token revoked once; report whether this call changed state |
+| `TryRevokeDeviceAsync` | Revoke all active tokens for the device and return the changed count |
+| `TryRotateAsync` | Verify the old token is active and unexpired; atomically revoke it and insert a new id/digest for the same device |
 
-- Default lifetime: 30 days. Maximum lifetime: 90 days by default; both are configurable, with a hard ceiling
-  of 3650 days. Token ids are GUIDs; a rotation issues a new token id and keeps the device id.
-- Labels: 1-128 UTF-16 characters, not blank, no control characters.
-- Authorization header: at most 1024 characters, scheme `Bearer` compared case-insensitively, one or more
-  ASCII spaces before the token, token exactly 43 Base64url characters. HTTP parsers trim optional whitespace
-  around header values before the handler sees them.
-- No clock skew is allowed. Clock and store consistency errors fail closed.
+The store is called on every authentication. It may optionally implement `IBearerTokenInvalidationSource` to notify the process of committed changes; hosts that use long-lived authorization should not rely on that optimization alone. `BearerTokenDigest` is serialized as 64 hex characters. A custom store must return consistent snapshots and report corruption rather than guessing.
 
-## Non-goals and current gaps
+## Security and boundaries
 
-No TLS/ACME/certificate handling, no rate limiter, no audit log or metrics, no OAuth 2.0/OIDC/DPoP/mTLS, no
-token import/export UI, no multi-host or network-filesystem store, and no automatic backup or rotation
-scheduling are included. Server-secret storage, listener configuration and host-level 0-RTT configuration
-remain integration work. The local admin API is optional and has no rate limiter; it must remain loopback-only
-and independently keyed. Transport guard behavior is verified with an application-layer TLS 1.3 feature double
-and with real TLS 1.2 rejection; a native TLS 1.3 handshake could not be exercised on the Windows 10 test host
-that lacks Schannel TLS 1.3 support. Bearer credentials are intentionally not encrypted at rest beyond the
-standard SHA-256 digest required by the design.
+- The library is an opaque-token mechanism for an application origin, not a full IAM platform: no OAuth/OIDC, password or MFA flow, DPoP, mTLS, token introspection endpoint, audit log or metrics. It does not manage TLS certificates or ACME.
+- There is no built-in rate limiter for the admin API or authentication endpoint, no automatic rotation scheduler, no token import/export UI and no backup automation. The host owns policy, scheduling, monitoring and retention.
+- The JSON store is deliberately digest-only but is still sensitive state and not encrypted at rest. Store corruption is terminal until an operator inspects it.
+- The in-memory store and invalidation events are per process. Cross-process state changes become visible through a fresh store read, bounded by the host's revalidation interval.
+- The transport guard and `BearerTokenFrontDoor` reject non-TLS 1.3 and `Early-Data`, but only the listener owner can disable 0-RTT admission.
 
-## Tests
+## Verification
 
-From the repository root:
-
-```text
-dotnet test tests/TsubasaSharp.Auth.Tests/TsubasaSharp.Auth.Tests.csproj
+```sh
+dotnet test tests/TsubasaSharp.Auth.Tests/TsubasaSharp.Auth.Tests.csproj -c Release
 ```
 
-The suite covers token format and randomness smoke checks, digest-only records, expiry boundaries, rotation,
-revocation, concurrent issue/rotate/revoke, in-memory and JSON round-trip persistence contracts, and end-to-end
-Kestrel requests over loopback with real HTTP 401/200/403 responses. Invalidation coverage includes committed
-revoke, device-revoke and rotate event identities/reasons/timestamps, no event for a failed/no-op mutation,
-isolated faulty subscribers, publication after the JSON file lease is released and visibility to an independent
-store instance, and `GetActiveAsync` returning only currently active records. For `JsonFileBearerTokenStore` it also
-covers restart and cross-instance visibility, concurrent issue/rotate/revoke across store instances, lock
-timeout, corrupt and invariant-violating snapshots failing closed, injected and real commit failures preserving
-the previous snapshot, and owner-only directory and file permissions. Store tests use isolated directories under
-the system temporary directory and remove them on cleanup.
+The suite covers token format and entropy bounds, digest-only persistence, expiry boundary, rotation and revocation, atomic store concurrency, file locking and corruption, HTTP challenge and claims behaviour, invalidation notifications, the Cover front door, the loopback admin API and transport-guard status codes. Tests use loopback, synthetic records and generated keys, with no real credentials.
 
-Additional v2 coverage includes fail-closed store errors with type-only logging, transport-guard rejections
-(real TLS 1.2 rejection, synthetic TLS 1.3 feature acceptance, `Early-Data` 425), the Cover
-`CoverRequestPreprocessor` contract and front-door routing/method/concurrency behavior, and the local admin
-API's independent key, loopback enforcement, uniform 401 challenges, lifecycle, strict bounded JSON, store
-failure handling, log redaction and concurrent atomic issuance/rotation/revocation.
+On the recorded Windows 10 host the operating system TLS stack lacks TLS 1.3, so a native TLS 1.3 handshake through Kestrel was not exercised there. The transport guard's protocol branch is unit-tested with a TLS handshake feature; real TLS 1.3 admission must be validated on a capable host before relying on it for a deployment.
+
+## Related documentation
+
+- [TsubasaSharp.Cover](../TsubasaSharp.Cover/README.md) — HTTPS listener and `Preprocessor` seam.
+- [TsubasaSharp.HttpLane](../TsubasaSharp.HttpLane/README.md) — authenticated HTTP/2 lane with built-in active revalidation.
+- [Security model](../../docs/en/security.md) — repository-wide trust boundaries.
+- [Module reference](../../docs/en/modules.md) — all modules at a glance.

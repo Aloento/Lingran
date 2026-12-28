@@ -587,6 +587,27 @@ public sealed class WindowsTunPlatformBackendTests
     }
 
     [Fact]
+    public async Task Rollback_WithUnchangedMtuAndMetric_SucceedsAfterTheTunAndPhysicalPathBecomeInactive()
+    {
+        FakeWindowsPowerShellRunner runner = new();
+        string[] baselineRoutes = RouteLines(runner);
+        PlatformTunPlan plan = Plan(iface: new TunInterfaceRequest("ts-tun0", TunnelAddress, null, 1400));
+        WindowsPlatformOptions options = new() { TunInterfaceMetric = 9999 };
+        PlatformTunTransactionManager manager = new(Backend(runner, options), new InMemoryPlatformJournalStore());
+        PlatformTunTransaction prepared = await manager.PrepareAsync(plan);
+        PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        Assert.Equal(1400, runner.Mtu("ts-tun0"));
+        Assert.Equal(75, runner.Metric("ts-tun0"));
+
+        // Both scalar entries were no-ops, so rollback must not require the interface to be active.
+        runner.TunInterface.ConnectionState = "Disconnected";
+        runner.Adapters.Single(adapter => adapter.Name == "Ethernet").Status = "Disconnected";
+        PlatformTransactionJournal rolledBack = await manager.RollbackAsync(applied);
+        Assert.Equal(PlatformTransactionStatus.RolledBack, rolledBack.Status);
+        AssertBaseline(runner, baselineRoutes);
+    }
+
+    [Fact]
     public async Task CommandSurface_UsesInjectedAbsolutePowerShellAndEncodedRequestsOnly()
     {
         FakeWindowsPowerShellRunner runner = new();
@@ -601,7 +622,6 @@ public sealed class WindowsTunPlatformBackendTests
         Assert.DoesNotContain("-ErrorAction SilentlyContinue", script, StringComparison.Ordinal);
         Assert.Contains("Select-Object InterfaceIndex, InterfaceAlias, NlMtu, InterfaceMetric", script, StringComparison.Ordinal);
         Assert.Contains("Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop", script, StringComparison.Ordinal);
-        Assert.True(Path.IsPathFullyQualified(request.ExecutablePath));
         Assert.Throws<ArgumentException>(() => new CommandRequest("powershell.exe", ["-NoLogo"]));
         CommandRequest windowsPath = new(@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", ["-NoLogo"]);
         Assert.Equal(@"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", windowsPath.ExecutablePath);

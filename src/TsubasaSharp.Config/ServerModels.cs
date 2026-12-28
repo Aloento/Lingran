@@ -224,13 +224,6 @@ public sealed record ServerConfig
     /// </summary>
     public ServerHttpLaneConfig? HttpLane { get; init; }
 
-    /// <summary>
-    /// Opt-in HTTP/3 TS1 sidecar over the same UDP port as the cover site. When null,
-    /// the host remains cover-only; the sidecar requires an installed edge executable,
-    /// a bearer store and a default-deny TCP exit allowlist.
-    /// </summary>
-    public ServerH3Config? H3 { get; init; }
-
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForServer(this);
 
@@ -241,8 +234,7 @@ public sealed record ServerConfig
         && ConfigModelEquality.SequenceEqual(Listeners, other.Listeners)
         && Equals(Certificate, other.Certificate)
         && Equals(Cover, other.Cover)
-        && Equals(HttpLane, other.HttpLane)
-        && Equals(H3, other.H3);
+        && Equals(HttpLane, other.HttpLane);
 
     public override int GetHashCode()
     {
@@ -253,7 +245,6 @@ public sealed record ServerConfig
         hash.Add(Certificate);
         hash.Add(Cover);
         hash.Add(HttpLane);
-        hash.Add(H3);
         return hash.ToHashCode();
     }
 }

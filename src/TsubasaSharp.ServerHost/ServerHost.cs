@@ -44,7 +44,6 @@ public sealed class ServerHost : IAsyncDisposable
 {
     private readonly HttpLaneSessionServer? _httpLaneSessions;
     private readonly AcmeHostCertificateCoordinator? _acme;
-    private readonly H3SidecarHost? _h3;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer, CoverServerOptions coverOptions,
@@ -55,7 +54,6 @@ public sealed class ServerHost : IAsyncDisposable
         CoverServer = coverServer;
         _httpLaneSessions = httpLaneSessions;
         _acme = acme;
-        _h3 = options.H3 is not null ? new H3SidecarHost(coverServer, configuration, options, options.H3) : null;
     }
 
     public ServerConfig Configuration { get; }
@@ -68,14 +66,6 @@ public sealed class ServerHost : IAsyncDisposable
 
     /// <summary>True when this host was composed with the explicit opt-in HTTP lane beside cover.</summary>
     public bool HttpLaneEnabled => _httpLaneSessions is not null;
-
-    /// <summary>True when this host was composed with the explicit opt-in HTTP/3 TS1 sidecar.</summary>
-    public bool H3Enabled => _h3 is not null;
-
-    /// <summary>The bound UDP port of the opted-in HTTP/3 sidecar, or null when it is not started.</summary>
-    public int? BoundH3Port => _h3 is { BoundPort: > 0 } ? _h3.BoundPort : null;
-
-    internal H3SidecarHost? H3Sidecar => _h3;
 
     /// <summary>True when this host owns the configured ACME certificate lifecycle.</summary>
     public bool AcmeEnabled => _acme is not null;
@@ -200,40 +190,6 @@ public sealed class ServerHost : IAsyncDisposable
                 new HostDiagnostic(HostErrorCodes.ListenerBindFailed, "$.listeners",
                     "The HTTPS listener could not be started (" + exception.GetType().Name + ")."), exception);
         }
-
-        if (_h3 is not null)
-        {
-            try
-            {
-                CoverListenerStatus? selected = BoundListeners.FirstOrDefault(listener => listener.Id == Options.H3!.ListenerId);
-                if (selected is null || selected.ListenPort <= 0)
-                    throw new InvalidOperationException("The selected HTTPS listener did not report a bound port.");
-                await _h3.StartAsync(selected.ListenPort, cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await CleanupAfterH3StartFailureAsync().ConfigureAwait(false);
-                throw;
-            }
-            catch (Exception exception)
-            {
-                await CleanupAfterH3StartFailureAsync().ConfigureAwait(false);
-                throw new ServerHostStartException(
-                    new HostDiagnostic(HostErrorCodes.H3StartupFailed, "$.h3",
-                        "The HTTP/3 sidecar could not be started (" + exception.GetType().Name + ")."), exception);
-            }
-        }
-    }
-
-    private async ValueTask CleanupAfterH3StartFailureAsync()
-    {
-        if (_h3 is not null)
-        {
-            try { await _h3.DisposeAsync().ConfigureAwait(false); } catch { }
-        }
-        if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
-        await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
-        try { await CoverServer.StopAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
     }
 
     private async ValueTask CleanupAfterFailedStartAsync()
@@ -261,12 +217,11 @@ public sealed class ServerHost : IAsyncDisposable
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
-        var h3Failure = await DisposeH3CapturingFailureAsync().ConfigureAwait(false);
         var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
         Exception? coverFailure = null;
         try { await CoverServer.StopAsync(cancellationToken).ConfigureAwait(false); }
         catch (Exception exception) { coverFailure = exception; }
-        ThrowIfStopFailed([h3Failure, laneFailure], coverFailure);
+        ThrowIfStopFailed([laneFailure], coverFailure);
     }
 
     public CoverServerStatus GetStatus() => CoverServer.GetStatus();
@@ -274,19 +229,11 @@ public sealed class ServerHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
-        var h3Failure = await DisposeH3CapturingFailureAsync().ConfigureAwait(false);
         var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
         Exception? coverFailure = null;
         try { await CoverServer.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception) { coverFailure = exception; }
-        ThrowIfStopFailed([h3Failure, laneFailure], coverFailure);
-    }
-
-    private async Task<Exception?> DisposeH3CapturingFailureAsync()
-    {
-        if (_h3 is null) return null;
-        try { await _h3.DisposeAsync().ConfigureAwait(false); return null; }
-        catch (Exception exception) { return exception; }
+        ThrowIfStopFailed([laneFailure], coverFailure);
     }
 
     private async Task<Exception?> DisposeHttpLaneSessionsCapturingFailureAsync()

@@ -18,19 +18,7 @@ public sealed class ServerUdpExitConfigTests
         UdpExit = udpExit,
     };
 
-    private static ServerH3Config H3(HttpLaneUdpExitConfig? udpExit = null) => new()
-    {
-        EdgeExecutablePath = "/opt/tsubasa/bin/h3-edge",
-        ListenerId = "tls",
-        Port = 0,
-        TokenStoreDirectory = "/var/lib/tsubasa/example-h3-tokens",
-        Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [18443] }],
-        UdpExit = udpExit,
-    };
-
     private static ServerConfig WithHttp(ServerHttpLaneConfig? lane) => Fixtures.Server() with { HttpLane = lane };
-
-    private static ServerConfig WithH3(ServerH3Config? h3) => Fixtures.Server() with { H3 = h3 };
 
     [Fact]
     public void Http_lane_udp_exit_is_opt_in_roundtrips_and_redaction_keeps_policy()
@@ -58,24 +46,7 @@ public sealed class ServerUdpExitConfigTests
     }
 
     [Fact]
-    public void H3_udp_exit_is_opt_in_roundtrips_and_redaction_keeps_policy()
-    {
-        var tcpOnly = WithH3(H3());
-        Fixtures.AssertValid(tcpOnly);
-        Assert.DoesNotContain("udpExit", ConfigCodec.Serialize(tcpOnly), StringComparison.Ordinal);
-
-        var withUdp = WithH3(H3(UdpExit()));
-        Fixtures.AssertValid(withUdp);
-        var json = ConfigCodec.Serialize(withUdp);
-        var reparsed = Fixtures.Parse(ConfigCodec.ParseServer(json));
-        Assert.Equal(withUdp, reparsed);
-        Assert.Equal(json, ConfigCodec.Serialize(reparsed));
-        Assert.Equal(withUdp.H3!.Allow.ToArray(), reparsed.H3!.Allow.ToArray());
-        Assert.Contains("\"udpExit\"", ConfigCodec.SerializeRedacted(withUdp), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Strict_document_parses_http_lane_and_h3_udp_exit_and_rejects_unknown_or_missing_fields()
+    public void Strict_document_parses_http_lane_udp_exit_and_rejects_unknown_or_missing_fields()
     {
         var validHttp = Fixtures.WithServerField(Fixtures.ServerJson, """
           "httpLane": {
@@ -117,20 +88,6 @@ public sealed class ServerUdpExitConfigTests
         Assert.Contains(ConfigCodec.ParseServer(wrongHttp).Diagnostics,
             d => d.Code == ConfigErrorCodes.InvalidType && d.Path == "$.httpLane.udpExit.allow[0].ports[0]");
 
-        var validH3 = Fixtures.WithServerField(Fixtures.ServerJson, """
-          "h3": {
-            "edgeExecutablePath": "/opt/tsubasa/bin/h3-edge",
-            "listenerId": "tls",
-            "tokenStoreDirectory": "/var/lib/tsubasa/example-h3-tokens",
-            "allow": [{ "cidr": "127.0.0.1/32", "ports": [18443] }],
-            "udpExit": { "allow": [{ "cidr": "127.0.0.1/32", "ports": [18444] }] }
-          }
-          """);
-        Assert.Equal([18444], Fixtures.Parse(ConfigCodec.ParseServer(validH3)).H3!.UdpExit!.Allow.Single().Ports.ToArray());
-
-        var unknownH3 = validH3.Replace("18444] }] }", "18444] }], \"unexpected\": true }", StringComparison.Ordinal);
-        Assert.Contains(ConfigCodec.ParseServer(unknownH3).Diagnostics,
-            d => d.Code == ConfigErrorCodes.UnknownField && d.Path == "$.h3.udpExit.unexpected");
     }
 
     [Fact]
@@ -151,14 +108,5 @@ public sealed class ServerUdpExitConfigTests
                 Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }],
             })),
             ConfigErrorCodes.InvalidPort, "$.httpLane.udpExit.allow[0].ports[0]");
-        Fixtures.AssertSingle(
-            WithH3(H3(new HttpLaneUdpExitConfig { Allow = [] })),
-            ConfigErrorCodes.ListTooShort, "$.h3.udpExit.allow");
-        Fixtures.AssertSingle(
-            WithH3(H3(new HttpLaneUdpExitConfig
-            {
-                Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }],
-            })),
-            ConfigErrorCodes.ListTooShort, "$.h3.udpExit.allow[0].ports");
     }
 }

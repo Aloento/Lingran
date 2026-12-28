@@ -60,13 +60,6 @@
   <Project Path="tests/TsubasaSharp.Nodes.Tests/TsubasaSharp.Nodes.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Entry/TsubasaSharp.Entry.csproj" />
   <Project Path="tests/TsubasaSharp.Entry.Tests/TsubasaSharp.Entry.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.H3Bridge/TsubasaSharp.H3Bridge.csproj" />
-  <Project Path="tests/TsubasaSharp.H3Bridge.Tests/TsubasaSharp.H3Bridge.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.H3Bridge.IntegrationHost/TsubasaSharp.H3Bridge.IntegrationHost.csproj" />
-  <Project Path="src/TsubasaSharp.H3Client/TsubasaSharp.H3Client.csproj" />
-  <Project Path="src/TsubasaSharp.ClientHost.H3/TsubasaSharp.ClientHost.H3.csproj" />
-  <Project Path="tests/TsubasaSharp.H3Client.Tests/TsubasaSharp.H3Client.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.ServerHost.H3Probe/TsubasaSharp.ServerHost.H3Probe.csproj" />
   <Project Path="src/TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
   <Project Path="tests/TsubasaSharp.Session.Tests/TsubasaSharp.Session.Tests.csproj" />
   <Project Path="src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
@@ -96,6 +89,7 @@
   <Project Path="src/TsubasaSharp.SystemProxy.Host/TsubasaSharp.SystemProxy.Host.csproj" />
   <Project Path="tests/TsubasaSharp.SystemProxy.Host.Tests/TsubasaSharp.SystemProxy.Host.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj" />
+  <Project Path="src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj" />
   <Project Path="src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj" />
   <Project Path="tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj" />
 </Solution>

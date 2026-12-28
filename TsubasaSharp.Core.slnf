@@ -63,13 +63,6 @@
       "tests/TsubasaSharp.Nodes.Tests/TsubasaSharp.Nodes.Tests.csproj",
       "src/TsubasaSharp.Entry/TsubasaSharp.Entry.csproj",
       "tests/TsubasaSharp.Entry.Tests/TsubasaSharp.Entry.Tests.csproj",
-      "src/TsubasaSharp.H3Bridge/TsubasaSharp.H3Bridge.csproj",
-      "tests/TsubasaSharp.H3Bridge.Tests/TsubasaSharp.H3Bridge.Tests.csproj",
-      "tests/TsubasaSharp.H3Bridge.IntegrationHost/TsubasaSharp.H3Bridge.IntegrationHost.csproj",
-      "src/TsubasaSharp.H3Client/TsubasaSharp.H3Client.csproj",
-      "src/TsubasaSharp.ClientHost.H3/TsubasaSharp.ClientHost.H3.csproj",
-      "tests/TsubasaSharp.H3Client.Tests/TsubasaSharp.H3Client.Tests.csproj",
-      "tests/TsubasaSharp.ServerHost.H3Probe/TsubasaSharp.ServerHost.H3Probe.csproj",
       "src/TsubasaSharp.Session/TsubasaSharp.Session.csproj",
       "tests/TsubasaSharp.Session.Tests/TsubasaSharp.Session.Tests.csproj",
       "src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj",
@@ -99,6 +92,7 @@
       "src/TsubasaSharp.SystemProxy.Host/TsubasaSharp.SystemProxy.Host.csproj",
       "tests/TsubasaSharp.SystemProxy.Host.Tests/TsubasaSharp.SystemProxy.Host.Tests.csproj",
       "src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj",
+      "src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj",
       "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
       "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj"
     ]

@@ -1,0 +1,299 @@
+using System.Globalization;
+using System.Net;
+using TsubasaSharp.Config;
+using TsubasaSharp.Session;
+
+namespace TsubasaSharp.Desktop.Runtime;
+
+/// <summary>Lifecycle state of the desktop client runtime controller.</summary>
+public enum DesktopRuntimeState
+{
+    Idle,
+    Loading,
+    Connecting,
+    Connected,
+    Disconnecting,
+    Failed,
+    Stopped,
+}
+
+/// <summary>Stable classification of a sanitized runtime error.</summary>
+public enum DesktopRuntimeErrorKind
+{
+    Validation,
+    UnsupportedCapability,
+    Credential,
+    TrustRoot,
+    Dns,
+    Policy,
+    RuleSet,
+    Cancelled,
+    InvalidState,
+    Disposed,
+    Startup,
+    Cleanup,
+    Unexpected,
+}
+
+public enum DesktopRuntimeDiagnosticSeverity
+{
+    Error,
+    Warning,
+    Information,
+}
+
+public enum DesktopRuntimeLogLevel
+{
+    Information,
+    Warning,
+    Error,
+}
+
+public enum DesktopRuntimeValidationState
+{
+    Unknown,
+    Healthy,
+    Degraded,
+    Unhealthy,
+}
+
+public enum DesktopRuntimeExitState
+{
+    Unknown,
+    Idle,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Unavailable,
+    Faulted,
+    Closed,
+}
+
+/// <summary>A configuration, policy, credential or composition diagnostic. Messages are fixed or config-validator text and never include resolved secrets.</summary>
+public sealed record DesktopRuntimeDiagnostic
+{
+    public DesktopRuntimeDiagnostic() { }
+
+    [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+    public DesktopRuntimeDiagnostic(string code, string? path, string message, DesktopRuntimeDiagnosticSeverity severity = DesktopRuntimeDiagnosticSeverity.Error)
+    {
+        Code = code;
+        Path = path;
+        Message = message;
+        Severity = severity;
+    }
+
+    public required string Code { get; init; }
+    public string? Path { get; init; }
+    public required string Message { get; init; }
+    public DesktopRuntimeDiagnosticSeverity Severity { get; init; } = DesktopRuntimeDiagnosticSeverity.Error;
+
+    public override string ToString() => Code + (Path is null ? "" : " [" + Path + "]") + ": " + Message;
+}
+
+/// <summary>A typed, already-sanitized error. It never carries an exception, raw carrier error, credential name or configuration body.</summary>
+public sealed record DesktopRuntimeError
+{
+    public required DesktopRuntimeErrorKind Kind { get; init; }
+    public required string Code { get; init; }
+    public required string Message { get; init; }
+    public string? Path { get; init; }
+
+    public override string ToString() => Code + (Path is null ? "" : " [" + Path + "]") + ": " + Message;
+}
+
+public sealed record DesktopRuntimeOperationResult
+{
+    public bool Succeeded { get; init; }
+    public DesktopRuntimeError? Error { get; init; }
+    public IReadOnlyList<DesktopRuntimeDiagnostic> Diagnostics { get; init; } = [];
+
+    public override string ToString() => Succeeded ? "Succeeded" : "Failed: " + Error;
+}
+
+/// <summary>Where the currently loaded configuration came from. Only the source location is stored; the document body is never in the snapshot.</summary>
+public sealed record DesktopRuntimeConfigSource
+{
+    public required string Kind { get; init; }
+    public string? Location { get; init; }
+
+    public override string ToString() => Location is null ? Kind : Kind + ":" + Location;
+}
+
+/// <summary>Non-secret summary of the validated configuration. Endpoints, credential reference names and document bodies are intentionally omitted.</summary>
+public sealed record DesktopRuntimeConfigSummary
+{
+    public required int NodeCount { get; init; }
+    public required int PoolCount { get; init; }
+    public string? DefaultPoolId { get; init; }
+    public IReadOnlyList<string> RuleSetIds { get; init; } = [];
+    public IReadOnlyList<DesktopRuntimeConfiguredNode> Nodes { get; init; } = [];
+    public required int LocalProxyPort { get; init; }
+    public required bool UsesCustomDns { get; init; }
+    public bool HasPolicyRules { get; init; }
+
+    public override string ToString() => "nodes=" + NodeCount.ToString(CultureInfo.InvariantCulture)
+        + " pools=" + PoolCount.ToString(CultureInfo.InvariantCulture)
+        + " rules=" + (HasPolicyRules ? "yes" : "no");
+}
+
+public sealed record DesktopRuntimeConfiguredNode(string Id, string? Name);
+
+/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT, SOCKS5 UDP ASSOCIATE and HTTP CONNECT share this endpoint.</summary>
+public sealed record DesktopRuntimeLocalProxy
+{
+    public required string Address { get; init; }
+    public required int Port { get; init; }
+    public bool Socks5Connect => true;
+    public bool Socks5UdpAssociate => true;
+    public bool HttpConnect => true;
+    public bool IsLoopback => IPAddress.TryParse(Address, out IPAddress? address) && IPAddress.IsLoopback(address);
+    public string Authority => (Address.Contains(':', StringComparison.Ordinal) ? "[" + Address + "]" : Address) + ":" + Port.ToString(CultureInfo.InvariantCulture);
+
+    public override string ToString() => Authority;
+}
+
+/// <summary>The carrier actually in use by a connected exit. Name is "http2" and TlsVersion is "tls1.3" only for the composed, verified HTTP lane.</summary>
+public sealed record DesktopRuntimeCarrier
+{
+    public required string Name { get; init; }
+    public required string TlsVersion { get; init; }
+
+    public override string ToString() => Name + " + " + TlsVersion;
+}
+
+/// <summary>One configured node as observed from the real ClientHost runtime. No latency, throughput or success rate is invented.</summary>
+public sealed record DesktopRuntimeExitSnapshot
+{
+    public required string NodeId { get; init; }
+    public DesktopRuntimeExitState State { get; init; } = DesktopRuntimeExitState.Unknown;
+    public DesktopRuntimeValidationState Health { get; init; } = DesktopRuntimeValidationState.Unknown;
+    public DesktopRuntimeCarrier? Carrier { get; init; }
+    public DateTimeOffset? ObservedAtUtc { get; init; }
+
+    public override string ToString() => NodeId + " " + State + " " + Health + (Carrier is null ? "" : " " + Carrier);
+}
+
+public sealed record DesktopRuntimeLogEntry
+{
+    public required long Sequence { get; init; }
+    public required DateTimeOffset TimestampUtc { get; init; }
+    public required DesktopRuntimeLogLevel Level { get; init; }
+    public required string Code { get; init; }
+    public required string Message { get; init; }
+
+    public override string ToString() => TimestampUtc.ToString("O", CultureInfo.InvariantCulture) + " " + Level + " " + Code + ": " + Message;
+}
+
+public sealed record DesktopRuntimeFeature
+{
+    public required string Id { get; init; }
+    public required string Name { get; init; }
+    public required bool Available { get; init; }
+    public required string Detail { get; init; }
+}
+
+/// <summary>The compile-time product boundary of this runtime. Unavailable entries are explicit and never silently attempted.</summary>
+public static class DesktopRuntimeCapabilities
+{
+    public static IReadOnlyList<DesktopRuntimeFeature> All { get; } =
+    [
+        new() { Id = "transport.http2-tls13", Name = "HTTP/2 over TLS 1.3 TS1 carrier", Available = true, Detail = "Composed through TsubasaSharp.ClientHost.Http2 and the owned SocketsHttpHandler with normal certificate validation." },
+        new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
+        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = true, Detail = "Served on the same loopback entry endpoint; flows follow the compiled UDP policy." },
+        new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
+        new() { Id = "dns.custom", Name = "Explicit DNS host", Available = true, Detail = "Custom DNS pools run in-process and require explicit trust roots for DoH/DoT; UDP/TCP upstreams are explicit." },
+        new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },
+        new() { Id = "diagnostics.config-derived", Name = "Config-derived diagnostic checks", Available = true, Detail = "DiagnosticEngine checks backed by registered config probes and the rule-set snapshot probe; no network measurement is implied." },
+        new() { Id = "system-proxy", Name = "System proxy", Available = false, Detail = "Not supported. System proxy settings are never read, changed or restored." },
+        new() { Id = "tun", Name = "TUN / system routing", Available = false, Detail = "Not wired to an end-to-end runtime. Tun fields fail closed when enabled." },
+        new() { Id = "fake-ip", Name = "Fake-IP DNS", Available = false, Detail = "Not supported. Fake-IP fields fail closed; no implicit DNS fallback exists." },
+        new() { Id = "lan-share", Name = "LAN sharing", Available = false, Detail = "Not supported. The entry listens on loopback only." },
+        new() { Id = "relay", Name = "Relay", Available = false, Detail = "Not exposed by this runtime or its configuration." },
+        new() { Id = "http3", Name = "HTTP/3 carrier", Available = false, Detail = "H3 is disabled and absent from this runtime composition." },
+        new() { Id = "traffic-metrics", Name = "Latency / throughput / carrier connections", Available = false, Detail = "Not measured. Values are omitted rather than fabricated; only the local entry connection count is reported from ClientHost." },
+    ];
+}
+
+/// <summary>Explicit, non-secret options for one configuration load. The same options remain attached to that configuration for ValidateAsync/ConnectAsync.</summary>
+public sealed record DesktopRuntimeLoadOptions
+{
+    /// <summary>Optional PEM file of public trust anchors for the HTTP lane. Null keeps the platform trust store and normal hostname validation.</summary>
+    public string? TrustRootPath { get; init; }
+    /// <summary>Optional PEM file of public trust anchors for encrypted DNS upstreams. Required when a DoH or DoT upstream is configured.</summary>
+    public string? DnsTrustRootPath { get; init; }
+    /// <summary>Directory that bounds file credential references. Required only when a node credential reference uses kind "file".</summary>
+    public string? SecretFileRoot { get; init; }
+    /// <summary>Optional active rule-set bundle store directory (state.json is required). Null uses BuiltinPolicyRuleSetCatalog only.</summary>
+    public string? RuleSetStorePath { get; init; }
+    /// <summary>Explicit environment for credential lookups. Null uses the process environment. The dictionary values are secrets and never appear in ToString.</summary>
+    public IReadOnlyDictionary<string, string?>? SecretEnvironment { get; init; }
+    /// <summary>Optional caller tuning of the existing Ts1SessionRuntimeOptions. Null uses the product defaults; carriers and policy composition cannot be replaced.</summary>
+    public Ts1SessionRuntimeOptions? RuntimeOptions { get; init; }
+
+    public override string ToString() => "DesktopRuntimeLoadOptions { TrustRootPath = " + (TrustRootPath is null ? "none" : "set")
+        + ", DnsTrustRootPath = " + (DnsTrustRootPath is null ? "none" : "set")
+        + ", SecretFileRoot = " + (SecretFileRoot is null ? "none" : "set")
+        + ", RuleSetStorePath = " + (RuleSetStorePath is null ? "none" : "set")
+        + ", SecretEnvironment = " + (SecretEnvironment is null ? "process" : "explicit-redacted")
+        + ", RuntimeOptions = " + (RuntimeOptions is null ? "default" : "explicit") + " }";
+}
+
+/// <summary>Result of a non-connecting full preflight of the loaded configuration. Nothing is bound and no network request is sent.</summary>
+public sealed record DesktopRuntimeValidationReport
+{
+    public bool IsValid { get; init; }
+    public DateTimeOffset CheckedAtUtc { get; init; }
+    public IReadOnlyList<DesktopRuntimeDiagnostic> Diagnostics { get; init; } = [];
+    public DesktopRuntimeError? Error { get; init; }
+    public bool CheckedPolicy { get; init; }
+    public bool ResolvedSecrets { get; init; }
+    public bool LoadedTrustRoots { get; init; }
+    public bool CreatedDnsHost { get; init; }
+    public bool ComposedHost { get; init; }
+    public IReadOnlyList<string> NotEvaluated { get; init; } = DesktopRuntimeValidationNotEvaluated.All;
+
+    public override string ToString() => (IsValid ? "Valid" : "Invalid: " + Error) + " (no network or listener was opened)";
+}
+
+/// <summary>The preflight boundary: validation composes but never starts a host, and never claims network or OS checks.</summary>
+public static class DesktopRuntimeValidationNotEvaluated
+{
+    public static IReadOnlyList<string> All { get; } =
+    [
+        "server-reachability: ValidateAsync does not open a connection; ConnectAsync performs the real TLS 1.3 HTTP/2 handshake.",
+        "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
+        "tun, system-proxy, fake-ip, lan-share, relay, http3: unsupported and fail closed; no system setting is read or changed.",
+        "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",
+    ];
+}
+
+/// <summary>Immutable point-in-time projection of the controller. Time-dependent Uptime is refreshed by Snapshot/Refresh; no worker or polling timer is created.</summary>
+public sealed record DesktopRuntimeSnapshot
+{
+    public DesktopRuntimeState State { get; init; } = DesktopRuntimeState.Idle;
+    public long Revision { get; init; }
+    public DateTimeOffset StateChangedAtUtc { get; init; }
+    public DateTimeOffset CapturedAtUtc { get; init; }
+    public DateTimeOffset? ConnectedAtUtc { get; init; }
+    public TimeSpan? Uptime { get; init; }
+    public DesktopRuntimeConfigSource? ConfigSource { get; init; }
+    public DesktopRuntimeConfigSummary? Configuration { get; init; }
+    public IReadOnlyList<DesktopRuntimeDiagnostic> Diagnostics { get; init; } = [];
+    public DesktopRuntimeError? Error { get; init; }
+    public DesktopRuntimeCarrier? Carrier { get; init; }
+    public DesktopRuntimeLocalProxy? LocalProxy { get; init; }
+    public IReadOnlyList<DesktopRuntimeExitSnapshot> Exits { get; init; } = [];
+    /// <summary>Real ClientHostStatus.ActiveConnections of the loopback entry server. This is not a TS1 carrier connection count.</summary>
+    public int? LocalProxyActiveConnections { get; init; }
+    public IReadOnlyList<DesktopRuntimeLogEntry> LogEntries { get; init; } = [];
+    public IReadOnlyList<DesktopRuntimeFeature> Features { get; init; } = DesktopRuntimeCapabilities.All;
+
+    public bool HasConfiguration => Configuration is not null;
+
+    public override string ToString() => "DesktopRuntimeSnapshot { State = " + State + ", Revision = " + Revision.ToString(CultureInfo.InvariantCulture)
+        + ", Configuration = " + (Configuration is null ? "none" : Configuration.ToString())
+        + ", Carrier = " + (Carrier?.ToString() ?? "none")
+        + ", LocalProxy = " + (LocalProxy?.ToString() ?? "none")
+        + ", Error = " + (Error?.ToString() ?? "none") + " }";
+}

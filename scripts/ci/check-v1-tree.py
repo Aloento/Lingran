@@ -18,6 +18,11 @@ REMOVED_PROJECTS = ("Protocol", "Carrier", "DatagramCarrier", "Transport", "Clie
     "Streams", "UpstreamStreams", "Obfs", "Look", "FakeTcp", "Client.Relay",
     "RelayPaths", "RelayRuntime", "Benchmarks", "L3Vpn", "Mesh", "Share")
 
+# The Go HTTP/3 sidecar/client-helper stack and its managed adapters were
+# removed under the single-language rule. Their module names stay retired.
+REMOVED_H3_PROJECTS = ("H3Bridge", "H3Client", "ClientHost.H3", "ServerHost.H3Probe")
+REMOVED_PROJECTS = REMOVED_PROJECTS + REMOVED_H3_PROJECTS
+
 # These modules were removed entirely after the provenance audit, not merely
 # excluded from the solution: their old wire/profile designs must not be
 # migrated or revived by copying source from this tree.
@@ -40,6 +45,14 @@ REMOVED_DIRECTORIES = (
     "tests/TsubasaSharp.SelfUpdate.Tests", "tests/TsubasaSharp.SystemProxy.Tests",
     "tests/TsubasaSharp.Telemetry.Tests", "tests/TsubasaSharp.Tun.Runtime.Tests",
     "tests/TsubasaSharp.TunnelHost.Tests", "tests/TsubasaSharp.Update.Tests",
+    # Go sidecar/helper product trees and H3-only managed adapters removed
+    # under the single-language rule; do not restore these module trees.
+    "src/TsubasaSharp.Edge.H3", "src/TsubasaSharp.H3Client." "Helper",
+    "src/TsubasaSharp.H3Bridge", "src/TsubasaSharp.H3Client",
+    "src/TsubasaSharp.ClientHost.H3",
+    "tests/TsubasaSharp.H3Client.Tests", "tests/TsubasaSharp.H3Bridge.Tests",
+    "tests/TsubasaSharp.H3Bridge.IntegrationHost",
+    "tests/TsubasaSharp.ServerHost.H3Probe",
 )
 
 

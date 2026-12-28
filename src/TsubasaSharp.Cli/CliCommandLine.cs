@@ -1,17 +1,13 @@
 using System.Globalization;
-using System.Security;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Config;
-using TsubasaSharp.ClientHost.H3;
 using TsubasaSharp.ClientHost.Http2;
 using TsubasaSharp.Dns.Host;
-using TsubasaSharp.H3Client;
 using TsubasaSharp.Policy;
 using TsubasaSharp.Policy.RuleSets;
 using TsubasaSharp.RuleSets.Feed;
 using TsubasaSharp.RuleSets.Update;
-using TsubasaSharp.Session;
 using TsubasaSharp.SystemProxy.Host;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
 
@@ -26,21 +22,12 @@ internal enum CliCommandKind
     RuleSetsBootstrap,
 }
 
-internal enum CliCarrier
-{
-    Http2,
-    H3,
-}
-
 internal sealed record CliOptions(
     CliCommandKind Command,
     string? ConfigPath,
     string? SecretFileRoot,
     bool CheckSecrets,
     string? TrustRootPath,
-    CliCarrier Carrier = CliCarrier.Http2,
-    string? H3HelperPath = null,
-    string? H3ServerName = null,
     string? DnsTrustRootPath = null,
     CliSystemProxyConsent? SystemProxyConsent = null,
     string? SystemProxyAppData = null,
@@ -55,11 +42,11 @@ TsubasaSharp v1 client CLI
 
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-      [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
+      [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
-      [--dns-trust-root <file>] [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
+      [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -72,7 +59,7 @@ Usage:
 Commands:
   check-config  Parse, validate and probe the default route policy. With --check-secrets,
                 also resolve credentials and validate host composition without opening sockets.
-  run           Compose the real client host for the selected carrier, start the loopback
+  run           Compose the real client host for the HTTP/2 lane, start the loopback
                 SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
@@ -87,9 +74,6 @@ Options:
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
-  --carrier <http2|h3>         TS1 carrier. Default http2; h3 is explicit opt-in.
-  --h3-helper <file>           Existing Go HTTP/3 helper executable. Required with --carrier h3.
-  --h3-server-name <name>      SNI and certificate hostname override for every node (h3 only).
   --system-proxy-consent <windows|linux-gnome|macos>
                                Explicit per-run consent for managed OS proxy changes. Required
                                together with systemProxy.enabled=true; never implied by config.
@@ -128,10 +112,8 @@ before releasing the listener; failure retains the journal and exits nonzero, an
 crash auto-restore, watchdog, service or WinINet broadcast. Use system-proxy-restore and
 system-proxy-recover explicitly. The CLI is a foreground host: no installer, GUI, service or
 supervisor.
-Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. HTTP/3 requires
---trust-root and an operator-supplied Go helper at --h3-helper; the helper is not bundled.
-The h3 carrier uses QUIC v1 with TLS 1.3, ALPN h3, and never falls back to HTTP/2 or direct.
-HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without --carrier h3.
+Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. The TS1 carrier is
+the default HTTP/2 lane over TLS 1.3 only.
 """;
 
     internal static async Task<int> RunAsync(
@@ -347,7 +329,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         }
     }
 
-    /// <summary>Resolves the declared secrets, then composes the selected real carrier host.</summary>
+    /// <summary>Resolves the declared secrets, then composes the real HTTP/2 lane client host.</summary>
     internal static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeHostAsync(
         ClientHostPlan plan,
         CliPolicyBuild policy,
@@ -384,37 +366,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         bool ownershipTransferred = false;
         try
         {
-            if (options.Carrier == CliCarrier.H3)
-            {
-                if (!TryScrubH3EnvironmentCredentials(plan))
-                {
-                    return (null, [new CliDiagnostic(
-                        "cli.h3_environment_scrub_failed",
-                        "$",
-                        "The HTTP/3 helper process could not be isolated from ambient credential variables.")]);
-                }
-                ClientHostPlan h3Plan = ApplyH3ServerNameOverride(plan, options.H3ServerName);
-                H3ClientHostOptions h3Options = new()
-                {
-                    HelperExecutablePath = options.H3HelperPath,
-                    TrustRoots = trustRoots,
-                };
-                var h3HostOptions = new ClientHostOptions
-                {
-                    PolicyContext = policy.RuntimeContext,
-                    RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.QuicHttp3 },
-                    DomainResolver = domainResolver,
-                };
-                ClientHostType h3Host = H3ClientHostComposer.CreateHost(
-                    h3Plan,
-                    policy.Snapshot,
-                    secrets,
-                    h3Options,
-                    h3HostOptions);
-                ownershipTransferred = true;
-                return (h3Host, []);
-            }
-
             ClientHostType host = HttpLaneClientHostComposer.CreateHost(
                 plan,
                 policy.Snapshot,
@@ -423,14 +374,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 new ClientHostOptions { PolicyContext = policy.RuntimeContext, DomainResolver = domainResolver });
             ownershipTransferred = true;
             return (host, []);
-        }
-        catch (H3ClientBindingException exception)
-        {
-            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
-        }
-        catch (H3ClientConfigurationException exception)
-        {
-            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
         }
         catch (HttpLaneBindingException exception)
         {
@@ -445,40 +388,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             if (!ownershipTransferred)
                 secrets.Dispose();
         }
-    }
-
-    private static bool TryScrubH3EnvironmentCredentials(ClientHostPlan plan)
-    {
-        // The helper receives its bearer only in the authenticated stdin HELLO. Remove environment-
-        // credential variables after the existing provider has resolved them so a child process
-        // cannot inherit the operator's bearer through the ambient environment block.
-        foreach (ClientHostNode node in plan.Nodes)
-        {
-            if (node.Credential is not { Kind: SecretReferenceKind.Environment } reference)
-                continue;
-            try
-            {
-                Environment.SetEnvironmentVariable(reference.Name.Reveal(), null);
-            }
-            catch (Exception exception) when (exception is SecurityException or PlatformNotSupportedException)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static ClientHostPlan ApplyH3ServerNameOverride(ClientHostPlan plan, string? serverName)
-    {
-        if (serverName is null)
-            return plan;
-        ClientHostNode[] nodes = new ClientHostNode[plan.Nodes.Count];
-        for (int index = 0; index < nodes.Length; index++)
-        {
-            ClientHostNode node = plan.Nodes[index];
-            nodes[index] = new ClientHostNode(node.Id, node.Name, node.Endpoint, serverName, node.Credential);
-        }
-        return new ClientHostPlan(plan.LocalProxyEndPoint, nodes, plan.Pools, plan.DefaultPoolId, plan.RuleSetIds, plan.Rules);
     }
 
     private static async Task<int> CheckConfigAsync(
@@ -535,14 +444,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             return 1;
         }
 
-        IReadOnlyList<CliDiagnostic> carrierGates = CliH3Preflight.Validate(plan, options);
-        if (carrierGates.Count != 0)
-        {
-            WriteDiagnostics(error, carrierGates);
-            error.WriteLine("check-config: rejected");
-            return 1;
-        }
-
         CliTrustRootLoadResult trustRootResult = LoadTrustRoots(options);
         if (!trustRootResult.IsValid)
         {
@@ -591,7 +492,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                 }
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
-                WritePlanSummary(output, plan, options.Carrier);
+                WritePlanSummary(output, plan);
                 if (ruleSetActivation is not null)
                     WriteRuleSetActivation(output, ruleSetActivation);
                 if (systemProxy.Session is not null)
@@ -604,7 +505,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             }
 
             output.WriteLine("check-config: accepted");
-            WritePlanSummary(output, plan, options.Carrier);
+            WritePlanSummary(output, plan);
             if (ruleSetActivation is not null)
                 WriteRuleSetActivation(output, ruleSetActivation);
             if (systemProxy.Session is not null)
@@ -665,14 +566,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (!policy.IsValid)
         {
             WriteDiagnostics(error, policy.Errors);
-            error.WriteLine("run: rejected");
-            return 1;
-        }
-
-        IReadOnlyList<CliDiagnostic> carrierGates = CliH3Preflight.Validate(plan, options);
-        if (carrierGates.Count != 0)
-        {
-            WriteDiagnostics(error, carrierGates);
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -939,14 +832,12 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             CliOutput.Warning(error, warning.Code, warning.Path, warning.Message);
     }
 
-    private static void WritePlanSummary(TextWriter output, ClientHostPlan plan, CliCarrier carrier)
+    private static void WritePlanSummary(TextWriter output, ClientHostPlan plan)
     {
         output.WriteLine($"local-proxy: {plan.LocalProxyEndPoint}");
         output.WriteLine($"nodes: {plan.Nodes.Count.ToString(CultureInfo.InvariantCulture)}");
         output.WriteLine($"pools: {plan.Pools.Count.ToString(CultureInfo.InvariantCulture)}");
         output.WriteLine($"default-pool: {plan.DefaultPoolId}");
-        if (carrier == CliCarrier.H3)
-            output.WriteLine("carrier: h3");
     }
 
     private static void WriteRuleSetActivation(TextWriter output, CliRuleSetActivation activation)
@@ -1037,12 +928,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         string? secretFileRoot = null;
         string? trustRootPath = null;
         string? dnsTrustRootPath = null;
-        string? h3HelperPath = null;
-        string? h3ServerName = null;
-        CliCarrier carrier = CliCarrier.Http2;
-        bool carrierSpecified = false;
-        bool h3HelperSpecified = false;
-        bool h3ServerNameSpecified = false;
         bool checkSecrets = false;
         CliSystemProxyConsent? systemProxyConsent = null;
         string? systemProxyAppData = null;
@@ -1091,38 +976,6 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                     if (!TryReadOptionValue(args, index, out string? dnsTrustRootValue))
                         return UsageError(error, "--dns-trust-root requires a non-empty PEM file path.");
                     dnsTrustRootPath = dnsTrustRootValue;
-                    index++;
-                    break;
-                case "--carrier":
-                    if (carrierSpecified)
-                        return UsageError(error, "--carrier may be specified only once.");
-                    if (!TryReadOptionValue(args, index, out string? carrierValue))
-                        return UsageError(error, "--carrier requires a value: http2 or h3.");
-                    if (carrierValue is "http2")
-                        carrier = CliCarrier.Http2;
-                    else if (carrierValue is "h3")
-                        carrier = CliCarrier.H3;
-                    else
-                        return UsageError(error, "--carrier must be http2 or h3.");
-                    carrierSpecified = true;
-                    index++;
-                    break;
-                case "--h3-helper":
-                    if (h3HelperSpecified)
-                        return UsageError(error, "--h3-helper may be specified only once.");
-                    if (!TryReadOptionValue(args, index, out string? h3HelperValue))
-                        return UsageError(error, "--h3-helper requires a non-empty file path.");
-                    h3HelperPath = h3HelperValue;
-                    h3HelperSpecified = true;
-                    index++;
-                    break;
-                case "--h3-server-name":
-                    if (h3ServerNameSpecified)
-                        return UsageError(error, "--h3-server-name may be specified only once.");
-                    if (!TryReadOptionValue(args, index, out string? h3ServerNameValue))
-                        return UsageError(error, "--h3-server-name requires a non-empty server name.");
-                    h3ServerName = h3ServerNameValue;
-                    h3ServerNameSpecified = true;
                     index++;
                     break;
                 case "--system-proxy-consent":
@@ -1177,36 +1030,24 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (bootstrap)
         {
             if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
-                h3HelperPath is not null || h3ServerName is not null || dnsTrustRootPath is not null || carrierSpecified ||
+                dnsTrustRootPath is not null ||
                 systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
                 ruleSetStorePath is not null)
                 return UsageError(error, "unknown option for this command.");
             if (bootstrapStorePath is null)
                 return UsageError(error, "rule-sets-bootstrap requires --store <directory>.");
             options = new CliOptions(
-                command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName,
-                dnsTrustRootPath, systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath, bootstrapStorePath);
+                command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
+                systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath, bootstrapStorePath);
             return null;
         }
         if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
-            dnsTrustRootPath is not null || h3HelperPath is not null || h3ServerName is not null || carrierSpecified || checkSecrets || ruleSetStorePath is not null))
+            dnsTrustRootPath is not null || checkSecrets || ruleSetStorePath is not null))
             return UsageError(error, "unknown option for this command.");
         if (!maintenance)
         {
             if (configPath is null)
                 return UsageError(error, "--config <file> is required.");
-            if (carrier != CliCarrier.H3)
-            {
-                if (h3HelperSpecified || h3ServerNameSpecified)
-                    return UsageError(error, "HTTP/3 options require --carrier h3.");
-            }
-            else
-            {
-                if (!h3HelperSpecified)
-                    return UsageError(error, "--carrier h3 requires --h3-helper <file>.");
-                if (trustRootPath is null)
-                    return UsageError(error, "--carrier h3 requires --trust-root <file>.");
-            }
         }
         if (maintenance)
         {
@@ -1220,8 +1061,8 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (systemProxyService is not null && systemProxyConsent is null)
             return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
         options = new CliOptions(
-            command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName,
-            dnsTrustRootPath, systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath);
+            command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
+            systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath);
         return null;
     }
 

@@ -2,78 +2,98 @@
 
 **简体中文** | [English](../en/development.md) · [文档索引](index.md)
 
-> 本页说明如何构建源代码树并试用其有界开发宿主切片。这不是安装或部署指南：不存在可安装产品、完整受支持宿主或最终用户配置。
+> [!NOTE]
+> Tsubasa-Sharp 以源码为先，仍处于预发布阶段。以下命令用于构建和测试仓库；它们都不会产生可安装的 v1.0.0 包或受支持的部署。
+
+## 概览
+
+仓库是一个 .NET 解决方案，包含组件库、两个开发宿主（`tsubasa` CLI 与 `ServerHost`）、仅本地运行的 Avalonia 桌面壳及其测试项目。所有产品代码均为 C#/.NET。不存在辅助语言进程，也不依赖 Go 工具链。
+
+开发围绕边界清晰的切片进行。改动应把一项小约定讲清楚、为它补上测试，并说明测试实际覆盖了什么、没有覆盖什么。文档遵循同样的原则：结论的强度不应超过证据。
 
 ## 环境要求
 
-- .NET SDK **11.0.101**，由 `global.json` 固定。解决方案目标为 `net11.0` 和 C# 15，启用可空引用类型，并把警告视为错误。
-- Go **1.27.5**，用于 `src/TsubasaSharp.Edge.H3` 下的独立 HTTP/3 边缘模块，以及 `src/TsubasaSharp.H3Client.Helper` 下的 HTTP/3 客户端辅助程序。
-- 平台专用模块需要相应的操作系统能力。完整的六平台支持矩阵尚未验证。
+- **.NET SDK 11.0.101**，由 `global.json` 固定（`rollForward: latestFeature`）。解决方案面向 `net11.0`。
+- **Python 3**，用于文档、隐私与解决方案边界检查；它不是产品的运行时依赖。
+- 只有在启动 Avalonia 桌面壳时才需要桌面会话。普通的库、CLI 或 ServerHost 构建不需要桌面。
+- 默认的回环测试套件不需要外部服务、数据库或网络账户。
 
-## 构建并运行测试
+## 构建与测试
 
-在仓库根目录执行：
-
-```sh
+```bash
 dotnet restore TsubasaSharp.slnx
 dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 ```
 
-`TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 列出相同的 99 个项目：51 个源代码项目和 48 个测试项目。解决方案包含组件库、有界宿主切片、部分桌面项目、共享支撑库及测试；不包含 Go 边缘。该边缘是独立 Go 模块；参见[其 README](../../src/TsubasaSharp.Edge.H3/README.md) 及自身的构建与检查脚本。在该目录中执行：
+部分平台或权限相关检查属于可选项，缺少前提条件时会跳过。常规套件使用回环套接字、本地夹具和伪实现。请阅读测试输出，不要假设被跳过的测试运行过。
 
-```sh
-./build.sh
-./check.sh
+要从源码调用 CLI，把参数放在 `--` 之后：
+
+```bash
+dotnet run --project src/TsubasaSharp.Cli -- check-config --config client.json
+dotnet run --project src/TsubasaSharp.Cli -- run --config client.json
 ```
 
-同一目录下的可选跨语言回环检查使用 `./integration.sh`：它构建仅测试用的 `TsubasaSharp.H3Bridge.IntegrationHost`，并运行带标签的 Go 测试，对真实 Kestrel introspection 与 .NET 监听器代码验证经签名的 introspection、已认证的 TS1 回显数据报与活动通道复查。它仅使用临时信任密钥、合成凭据与回环；参见[边缘 README](../../src/TsubasaSharp.Edge.H3/README.md)。
+构建出的程序集名为 `tsubasa`。服务器配置也可用同样方式验证：
 
-同一目录下的另一个可选检查 `./integration-serverhost.sh` 通过回环驱动 ServerHost H3 组合（配置 h3 或 ServerHostOptions.H3）、真正的 Go HTTP/3 子进程和仅使用标准协议的 quic-go 客户端。它是一项本地检查，不属于 CI；参见[宿主 README](../../src/TsubasaSharp.ServerHost/README.md)。
+```bash
+dotnet run --project src/TsubasaSharp.ServerHost -- check-config --config server.json
+dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
+```
 
-部分 ACME 测试是选择启用的，需要本地 ACME 测试服务器与挑战服务器；默认测试套件使用模拟实现。参见 [ACME README](../../src/TsubasaSharp.Acme/README.md)。不要把这类测试指向公共基础设施。
+在具备桌面能力的环境中，可用 `dotnet run --project src/TsubasaSharp.Desktop` 启动桌面壳。它是本地预览：现有切片可校验配置、显示 TS1 节点快照、预览导入并浏览诊断目录，但没有接入运行时连接。
 
-在较早的一次本地 Windows Release 快照中，.NET 解决方案运行通过，有部分跳过且没有失败。这是某一时点的开发观测，不是提交入库的测试日志、跨平台结论或生产证据。后来一次已记录的 Windows Release 运行中，TsubasaSharp.Tun 的普通测试通过并跳过了两项需显式启用的实时测试；本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。Go 边缘有独立的检查。TsubasaSharp.H3Bridge 项目在本地记录了 31 个通过测试；独立的 Go 边缘检查通过，可选的本地 .NET 到 quic-go 集成检查也通过了回显以及活动通道的撤销、轮换与过期场景。此前 9fce9527 的 push 与 pull-request 工作流全部五个任务均通过，包括 Ubuntu `HTTP/3 client integration checks` 任务；两项隐私闸门运行也都通过。默认套件包含一项确定性的 HTTP/2 客户端完成回归测试：本地请求体尚未完成时，有效响应帧之后紧跟响应 EOF，应得到 `TransportError` 与 `IOException`，而不是 `Completed`。Ubuntu 任务运行了真实宿主 TLS 1.3 HTTP/2 测试、五条回环数字 TCP 出口端到端测试和编译后的 CLI HTTP/2 子进程端到端测试。该 HTTP/3 客户端集成任务还运行了编译后的 CLI → Go 辅助程序 → Go 边缘 → TLS 1.3/QUIC HTTP/3 → TS1 → TCP 出口回环测试；H3Client 相关测试也已运行。默认套件还运行了使用现有 TS1 运行时的合成探针 ServerHost HTTP/3 边车组合，Go 边缘检查也在 CI 中通过。依赖辅助程序的 TsubasaSharp.H3Client 集成事实同样需显式启用，并使用回环合成数据；未启用时跳过七项。可选的本地 Go sidecar 集成脚本和需显式启用的 Pebble ACME 测试不在 CI 中。这些是开发观测，不是生产证据。6a8889e 的本地 Windows Release 运行退出码为 0，跳过依赖环境的测试，无失败。
+## 仓库布局
 
-## 测试证明了什么——以及没有证明什么
+| 路径 | 内容 |
+| :--- | :--- |
+| `src/` | 组件库、CLI、`ServerHost`、桌面壳与支撑项目。每个项目的 README 是其工程说明。 |
+| `tests/` | 测试项目，包括回环与组合测试。 |
+| `docs/en/`、`docs/zh-CN/` | 本手册的成对英文与简体中文页面。 |
+| `scripts/ci/`、`scripts/v1/` | 文档、隐私与解决方案边界检查。 |
+| `.github/workflows/` | 持续集成定义。 |
+| `assets/` | README 使用的品牌资源。 |
 
-测试套件是使用生成密钥与证书、合成数据以及回环或文档用地址的单元测试与回环测试。宿主测试覆盖有界切片：TsubasaSharp.ClientHost 用仅测试用载体与闸门驱动其真正的 TS1 运行时、Policy 与 Entry 回环路径，包括数字 TCP 出口请求/应答，以及使用回环及合成输入、通过调用方自有 DnsHost 进行的可选显式域名解析；TsubasaSharp.ClientHost.Http2 组合测试不做网络 I/O。TsubasaSharp.H3Client 单元测试覆盖载体与辅助程序协议；七项依赖辅助程序的回环集成事实需显式启用。TsubasaSharp.ServerHost 用生成的证书与回环监听器测试其 Kestrel Cover 切片、可选的已认证 HTTP/2 TS1 通道，以及使用现有 TS1 运行时的合成探针 ServerHost HTTP/3 边车组合；真实宿主 TLS 1.3 测试在已记录的 Windows 10 主机上被跳过，并在 Ubuntu CI 中运行。Cover 测试夹具为新生成的根证书与中间证书分配唯一 subject 名，避免 Windows 离线链缓存冲突影响重复运行；已记录的重复本地 Release 运行通过。这只改进了测试隔离，生产证书上下文行为不变。Cover 证书回归用例模拟不存在 Kestrel 开发证书的情况，确认启动使用已配置叶证书，并检查重载后的下一次握手采用新叶证书。五条回环端到端测试以显式测试授权器与连接器组合 ClientHost、ServerHost 的可选 HTTP 通道、Exit.Hosting 与 TcpExitService；CLI 单元测试还使用合成及回环输入和测试注入的真实 ClientHost。编译后的 CLI HTTP/2 子进程回环测试驱动真正的命令连接真实 ServerHost TLS 1.3 HTTP/2 通道与 TCP 出口：SOCKS5 使用环境变量凭据，HTTP CONNECT 使用仅所有者可读文件凭据及显式信任根；回环 UDP DNS 服务器通过显式自定义 DNS 驱动域名 SOCKS5 与 HTTP CONNECT；另一项用例检查 Fake-IP 以及缺少 `--dns-trust-root` 的 DoH 上游会在监听前被拒绝，并检查令牌不外泄。Windows 10 上跳过 TLS 测试。ServerHost 已配置的 TCP/UDP 出口测试使用真正的组合处理程序、相互独立的允许列表与回环套接字；真实宿主 TLS 1.3 路径在本地 Windows 10 上跳过；CI 运行 52277680443 在 Ubuntu 与 Windows 上均通过命名的正向服务器 TCP/UDP 出口测试，其生命周期夹具仅用于测试。另行的一条需显式启用的编译后 CLI HTTP/3 端到端测试使用真正的 Go 辅助程序与边缘，经 TLS 1.3/QUIC 与 TS1 到回环 TCP 出口；此前 Ubuntu CI 在 9fce9527 运行了它。桌面采用明亮的 Microsoft Fluent 风格配色：浅中性色画布与侧栏、白色卡片、品牌蓝强调色、清晰的选中与焦点状态，以及浅色语义提示。自动化配色/亮度与对比度检查覆盖文字、导航、悬停、选中、焦点、警告、成功与错误状态。记录的本地 Windows Release Desktop.Tests 运行在 26262250 通过全部 63 项测试且无跳过。已在声明的默认 1360×880 客户区内检查真实 Avalonia 应用与主窗口的无头 Skia 离屏渲染，覆盖全部七个中文页面和英文 Dashboard；这些是无头渲染，不是原生桌面截图。后续原生桌面应用访问已成功：在已记录的 Windows 10 主机上以默认大小启动真实 Avalonia 窗口，通过原生无障碍操作依次打开全部七个中文页面，切换至英文后再切回，并检查实际窗口截图。CUA 截图调用仍因窗口尺寸变化报错，因此使用仅针对该窗口边界的 Windows PrintWindow 原生捕获替代无头渲染。这是有界的原生布局与操作验证，不声称已完成完整键盘导航或屏幕阅读器验证。TsubasaSharp.H3Bridge 测试使用真实回环 h2c Kestrel 端点、回环 TCP 对端与合成信任密钥；它们覆盖不签发能力令牌的经签名复查应答、被撤销、轮换、过期与未知令牌统一得到 401，以及证明域隔离。另一项已记录的跨语言检查让 Go 边缘与仅测试用的 .NET 桥接及 Auth 宿主通过回环组合，覆盖经签名的 introspection、已认证的 TS1 数据报与活动通道复查：撤销会关闭两条活动通道并以 401 拒绝新准入，轮换会关闭旧通道而新 bearer 可以打开并回显，过期会关闭通道并拒绝再次准入。TsubasaSharp.HttpLane.Hosting 通过内部证据接缝在实际回环 Kestrel 上使用 h2c；RuleSets.Update 使用带自签名测试证书与注入时间的回环 HTTPS feed；RuleSets.Feed 测试使用合成夹具与内存 HTTP 处理器，覆盖经校验的 JSON 到 v5 转换、篡改/缺失/旧资产拒绝、重定向、每日门控、退避与回滚；调度器测试覆盖不提前检查的每日门控、拒绝并发循环和及时取消进行中的等待且不回调结果。CLI 存储测试使用合成 16 集存储、假 GitHub HTTP 处理器与 ManualTimeProvider，覆盖离线 check-config、更新后重载目录并用真实 PolicyEvaluator 匹配、失败检查保留启动策略，以及在真实进程内组合的 ClientHost 中运行调度器；不使用真实网络，也不证明带 --rule-set-store 的编译后进程载体运行。一次已记录的本地公共源探针安装了含 16 个转换规则集的 v20261228，不构成生产资格。Builtin 与 Policy.RuleSets 编译并评估内嵌的 16 集目录。Gateway 与 KernelGateway 测试使用内存会话、注入的数据包接收器以及模拟或注入的命令运行器。TsubasaSharp.Tun 的普通测试使用脚本化原生调用、内存边界与模拟 `ip` 运行器；Windows 测试使用脚本化的 Wintun 失败场景以及不创建适配器的真实 DLL 缺失适配器探针。其需显式启用的 Linux 内核往返测试只有在一个隔离的用户与网络命名空间中明确启用才会运行；未演练 Windows 提升权限后的适配器创建、读写与删除。ServerHost H3 测试默认使用合成探针；上节所述的可选本地脚本使用真正的 Go 子进程与 quic-go 客户端。后续测试还覆盖配置后的 `ServerHost` HTTP 通道与令牌存储、`Dns.Host` 的回环监听/路由/缓存、`Relay` 的下一跳路由与失败关闭结果，以及 `Diagnostics.Host` 的探针注册。Ubuntu CI 命名的 `TcpTlsProbeTests` 通过了 `HostnameMismatch`、`UntrustedChain`、`ValidTrustedTls12` 与 `ValidTrustedTls13`；这些是有限测试，不是生产鉴定。有界合成测试还覆盖确定性的 PostAsync 取消归属，以及可选的域名解析。新增的诊断插桩记录上一次 TCP 分派异常与流状态以便诊断；它不改变应答映射或修复该故障。 Feed 在构造时即校验选项标签，先于任何 HTTP 请求。只有当上一次成功 feed 版本仍等于活动存储版本时，才可用已保存 ETag 进行条件发布元数据请求；回滚或回退后的 304 不会被当作活动成功，而会无条件重新获取元数据并按正常回滚与重放校验重新验证。last-success 字段只是历史记录，回滚后仍可能指已被回滚的发布，直到更新的发布成功。规则数保护在 Update 内于下载与转换之后、加载已转换 v5 集之前运行。 DNS 回归测试通过内部求值器接缝注入真实的 RegexMatchTimeoutException，并验证路由器 block/route 与 Fake-IP 路径都会失败关闭为 SERVFAIL，且不评估后续规则、池或上游，也不分配租约；普通正则仍会匹配。在 a5af766 的针对性本地 Release 运行中，Dns 通过 98/98，Dns.Host 通过 21/21。 TS1 可靠流携带 ACK 证据版本：某次发送的首个 ACK 会盖章其报告版本，推断缺口要求确有更高的 ACK 证据，且晚于该发送实际交给载体时记录的快照。每次发送/RTO 周期最多允许一次缺口加速重传，因此仅信用报告或过期的累计 SACK 报告不再反复加速缺口重传或耗尽 16 次重传预算。默认重传阈值不变。 TS1 回归测试覆盖 RTO 后旧报告以及仅信用报告不会重复加速缺口重传或耗尽重传预算。H3Client 集成测试需显式启用，会跨流窗口发送精确 8 MiB 回显并正常关闭；Go 辅助程序测试覆盖其有界出站队列。CLI bootstrap 测试覆盖全新离线初始化、幂等重跑、不重置已更新或已回滚 store、拒绝损坏或未知目标，以及 check-config 保留并发写入者的 staging 哨兵或保持 staging 不存在。
+项目名按层分组：传输层的 `TS1`、`Session`、`HttpLane` 与 `HttpLane.Hosting`；客户端路径的 `Entry`、`ClientHost` 与 `Cli`；服务器边缘的 `ServerHost`、`Cover`、`Auth`、`Exit` 与 `Acme`；路由数据的 `Policy` 与 `RuleSets*`；支撑约定的 `Dns*`、`Config`、`Nodes` 与 `Identity`；平台边界的 `Tun*`、`SplitTun` 与 `SystemProxy.Host`；本地洞察的 `Diagnostics*` 与 `Desktop*`。完整清单见[模块参考](modules.md)。
 
-这些测试不证明生产部署、公共 CA 签发、经生产验证的 TLS 1.3 载体、完整的端到端宿主或外部协议互操作。构建或测试成功不是发布。基准测试工具（`NetemBench` 与 `UdpIoBench`）只是工具，不是生产吞吐证据；也不存在六平台验证。 26262250 的本地校准记录仅具描述性：8 次真实尝试的批量与探针结果全部有效（2 次短程快速验证，加上 6 次有界默认 n=3 运行（每种协议 3 次））。短程 H2 达成 27.534481 Mbps，提供负载 26.211045 Mbps；短程 H3 达成 5.355200 Mbps，提供负载 4.086858 Mbps。默认 H2 第 1–3 次运行分别达成 26.556691、26.115674、27.255237 Mbps（中位数 26.556691，范围 26.115674–27.255237；提供负载中位数 26.336632 Mbps）。默认 H3 分别达成 3.720801、4.143199、4.000487 Mbps（中位数 4.000487，范围 3.720801–4.143199；提供负载 4.002044 Mbps）。H3 结果有效且未被截断。这些 n=3 的简单样本范围不是置信区间，也不是 CI 门槛，不能支持排名、胜者或确认性结论。四协议详细比较仍待完成。此处不列出真实端点和原始数据；这仍是校准，不是生产吞吐。
+## 测试覆盖什么
 
-## 持续集成
+- **协议与库测试。** 内存伪实现与回环套接字覆盖 TS1 会话与流、会话运行时、HTTP/2 通道成帧、策略求值、规则集编译与更新、配置、DNS、出口服务、认证、ACME、中继和平台规划器。
+- **宿主组合测试。** CLI 与 ServerHost 在严格配置校验、回环 SOCKS5 与 HTTP CONNECT、数字 TCP/UDP 出口、显式自定义 DNS、规则集存储与订阅调度、令牌生命周期等方面接受测试。这些测试不会访问真实远程节点。
+- **平台边界。** Windows TUN 路由处理通过伪 PowerShell 运行器进行；只读快照探针解析真实命令输出。系统代理适配器使用注入后端。Windows 真实路由变更、Linux 内核往返和提权适配器测试需显式启用，不在默认套件内。
+- **桌面。** 自动检查覆盖浅色 Fluent 调色板、亮度与对比度、无障碍元数据以及无头渲染。一次记录在案的 Windows 10 原生无障碍走查打开了全部七个中文页面以及英文 Dashboard。这是有边界的证据，并非完整键盘或读屏审计。
+- **文档。** 链接检查器验证每个本地 Markdown 链接以及中英文页面配对关系。这些检查不能证明某一说法为真；这仍由评审负责。
 
-GitHub Actions 工作流运行仓库检查。f3292581 上最新完成的 main push 工作流（52372242842）全部五个任务成功，隐私工作流（52372242863）也成功；较早的 95f4182a push 工作流（52367662648）与隐私工作流（52367662504）也成功。这些是任务级结果，不声称汇总的控制台总数。`.github/workflows/ci.yml` 运行隐私、文档链接与解决方案图检查；在 Windows 和 Ubuntu 上以 Release 构建并测试 `TsubasaSharp.slnx`；并在 Ubuntu 上运行 Go 边缘的 `./check.sh`。`.github/workflows/v1-privacy.yml` 运行隐私扫描器测试、已跟踪文件扫描及差异/提交检查。此前在 9fce9527，push 工作流全部五个任务均成功，两项隐私闸门运行也都成功。这些任务覆盖仓库检查、两个构建/测试任务、HTTP/3 边车检查，以及 Ubuntu 的 `HTTP/3 client integration checks` 任务；该任务运行真正的 Go 辅助程序、Go 边缘与 .NET 回环 HTTP/3 客户端集成。Ubuntu 任务为可选 ServerHost 通道运行了有界真实宿主 TLS 1.3 HTTP/2 测试，运行全部五条回环数字 TCP 出口端到端测试及编译后的 CLI HTTP/2 子进程端到端测试，其中包含编译后的数字 UDP 中继与显式自定义 DNS 域名流。该 HTTP/3 客户端集成任务还运行了编译后的 CLI → Go 辅助程序 → Go 边缘 → TLS 1.3/QUIC HTTP/3 → TS1 → TCP 出口回环测试。默认测试套件还包括合成探针 ServerHost HTTP/3 边车组合；Go 边缘检查通过。可选的本地 Go sidecar 集成脚本和需显式启用的 Pebble ACME 测试不在 CI 中。本地 Windows 10 因 Schannel 缺少 TLS 1.3 仍跳过这些测试；本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。这些是源码级检查，不是生产验收测试：不能证明吞吐、抗检测、六平台支持、可用性或互操作，也不产生可安装产物。Ubuntu 命名的 `TcpTlsProbeTests` 通过了 `HostnameMismatch`、`UntrustedChain`、`ValidTrustedTls12` 与 `ValidTrustedTls13`。
+## 文档与仓库检查
 
-## 运行开发切片
+提交 Pull Request 前运行：
 
-不存在受支持的部署、服务、安装器或打包发布。可以在本地试用有界开发宿主、库、部分桌面外壳与仅测试用的集成宿主：
+```bash
+python scripts/ci/check-docs.py
+python scripts/v1/privacy-scan.py --tracked
+python scripts/ci/check-v1-tree.py
+```
 
-- **TsubasaSharp.ServerHost** 是可执行文件，提供 `serve --config <server.json>` 与 `check-config --config <server.json>` 命令。它加载严格校验的 ServerConfig，并为欢迎、静态或镜像站点运行 Kestrel HTTPS Cover 监听器。证书模式、所需的风险确认与密钥解析器选项见[其 README](../../src/TsubasaSharp.ServerHost/README.md)。默认的 `serve` 与 `check-config` 路径仅有 Cover。严格可选的 `ServerConfig.httpLane` 可在同一监听器上增加一条经认证、仅限 TLS 1.3 的 HTTP/2 TS1 通道：路径、现有文件令牌存储目录、规范数字 CIDR 与 TCP 端口的显式允许列表在绑定前处理；允许判断先于 socket 连接器，宿主组合令牌存储、允许列表授权器、`TcpExitHttpLaneSessionHandler` 与 `SocketTcpExitConnector`，该通道仅处理 TCP 出口，拒绝 TLS 1.2 兼容模式，并在活动期间复查绑定凭据。`token issue`、`token list`、`token revoke`、`token rotate` 命令管理该存储：明文仅返回一次，存储只含摘要与元数据，撤销或轮换会使旧令牌与活动通道失效。仅限库的 `ServerHostOptions.HttpLane` 是另一种方式：调用方自行提供处理程序与 bearer 令牌存储，同样自动复查；配置通道与库通道不能合并。显式 ACME 设置与类型化生命周期 API 新增宿主管理的账户密钥导入、持久订单/续期状态与租约、已配置的回环 HTTP-01 与 TLS-ALPN-01 响应器、包括跨宿主实例续接的手动 DNS-01、通过提供方适配器的 Cloudflare DNS-01、已存证书采用、带退避的后台续期及经 Cover 的证书重载/回滚。这些路径仅用隔离模拟、本地 Pebble CA 及伪 HTTPS/本地模拟 DNS 测试过；未记录公共 CA、实时 DNS、真实提供方凭据或真实域名验证，也没有 ACME CLI 命令。需显式启用的 HTTP/3 边车可通过 ServerConfig 中严格可选的 `h3` 节或仅限库的 `ServerHostOptions.H3` 选择。两种路径均在一个配置的字面 IP UDP 监听器（默认与 TCP 相同数字端口）上启动托管的 Go HTTP/3 子进程，使用来自自身配置的已接受 TLS 1.3 证书快照、私有的回环 Welcome/Static/Mirror 源、已认证的 H3Bridge introspection/fabric 和现有 TS1 服务器会话运行时。配置 h3 要求已有的 bearer 令牌文件存储以及规范数字 CIDR 与 TCP 端口的默认拒绝允许列表；只有经签名的本地认证与 TS1 准入之后，它才调用 TCP 出口处理程序与真实 socket 连接器。库选项 ServerHostOptions.H3 要求调用方处理程序与调用方拥有的 bearer 存储。两种形式不能同时使用；配置 h3 也不能与 TLS 1.2 模式或 ACME 组合，且没有 CLI 的 H3 开关。`serve` 与 `check-config` 会遵循该节，且每进程仅加载一次；验证它的客户端需要显式信任根。宿主没有 watchdog、自动重启或证书热重载；配置 H3 下的静态或镜像 Cover 尚未单独演练。两条通道同时启用时，普通 HTTP/3 请求由 Cover 内容响应，而不是进入 HTTP/2 通道；后者仍仅支持 HTTP/2。Cover 自己的 Kestrel 监听器不启用 HTTP/3。宿主没有内置应用处理程序、Identity、网关、TUN、通用配置热重载、管理监听器或操作系统服务；`check-config` 不绑定监听器，也不联系 CA。
-- **TsubasaSharp.ClientHost** 是供 TsubasaSharp.Cli 使用的库；本身不是可执行文件。.NET 调用方从校验后的 ClientConfig 构建计划，显式解析节点密钥，并提供按节点的载体工厂与准入闸门。随后它为 SOCKS5/HTTP CONNECT TCP 与 SOCKS5 UDP ASSOCIATE 流驱动真正的 TS1 会话运行时、策略评估和回环 Entry 服务器。TCP CONNECT 与 SOCKS5 UDP ASSOCIATE 域名目标默认被拒绝；调用方可设置 ClientHostOptions.DomainResolver（例如基于自有 DnsHost 的 DnsHostDomainResolver），使 Policy 必须先允许域名，再由解析器通过 DnsHost.ResolveInProcessAsync 依次查询 A 与 AAAA，并在打开数字 TS1 TCP 或 UDP 出口流前对每个返回地址再次执行 Policy。解析与全部候选流建立共享 FlowEstablishTimeout（默认 10 秒）；失败、超时、空或无效结果、被策略拒绝的地址或候选耗尽都会拒绝，不调用操作系统解析器或直连，也不产生成功结果。Fake-IP 进程内解析被拒绝。UDP 域名使用每个原关联目的地一条流，在 SOCKS5 UDP 应答头中保留原域名，不逐数据报重新解析、不刷新 TTL 缓存、不做连接迁移，也不增加重传或分片。CLI 仅在显式配置自定义 DNS 时接入该解析器。它发送 TsubasaSharp.Exit 的严格数字 TCP 请求，并等待两字节状态应答后才把流交给 Entry；非成功或畸形应答都会重置该流，不会回退到旧出口协议。基础库不自带生产载体工厂，本身也不提供 HTTP/3；ClientHost.Http2 与 ClientHost.H3 是独立的显式组合辅助程序。它不实现 TUN、系统代理或局域网共享；仅在显式组合具备 UDP 能力的出口服务时才分派 SOCKS5 UDP ASSOCIATE。
-- **TsubasaSharp.ClientHost.Http2** 使用现有客户端宿主，为每个计划节点显式组合一个 HTTP/2 载体与认证闸门。它要求 HTTPS 端点以及每个节点都有匹配且仍有效的凭据，组合过程不做网络 I/O，也不是传输鉴定。
-- **TsubasaSharp.H3Client** 通过单独构建、基于 quic-go 的 Go 辅助程序实现使用 HTTP/3 Datagrams 的客户端 TS1 载体，采用 QUIC v1、TLS 1.3、ALPN `h3`、RFC 9221/9297 数据报和扩展 CONNECT `:protocol ts1`。它要求 1–64 个运维提供的 PEM 信任根并校验主机名，拒绝系统根回退、不安全校验、0-RTT、会话票据和明文，使用固定保守报文上限（默认 1,240 字节）而不是路径 MTU 发现；过大的发送失败而不截断。Bearer 通过私有 stdin 传入；每次启动的 HMAC 认证本地 IPC，但不是操作系统边界。辅助程序由运维构建并部署。**TsubasaSharp.ClientHost.H3** 为每个计划节点显式绑定一个工厂与一个绑定凭据的闸门，绑定期间不做网络 I/O；闸门检查是时间点式的，不会终止已建立通道。CLI 仅在显式 `--carrier h3` 时选择该载体；默认是 HTTP/2，配置文件不能选择载体。其辅助程序集成测试需显式启用且仅用回环；未启用时跳过七项。 Go 辅助程序通过单个写入 goroutine 与上限 4,096 个数据报的有界队列（在最大包长 2,048 字节时至多 8 MiB）写 stdout，从而将 HTTP/3 接收排空与管道写入解耦。队列满时会丢弃最新数据报并计数；相关计数只在终止 CLOSED 详情中报告。关闭时先停止接收、排空该队列，再发送 CLOSED；若父进程停止读取，则由关闭超时与进程终止兜底。交付仍然有界且可能丢包：TS1 负责可靠性、重传与顺序。记录到的需显式启用的 8 MiB 真实辅助程序与边缘回环可靠流回显此前约 3.3 秒即失败，现在约 13–19 秒反复通过。这不是性能或零丢失结果：高重传仍然存在，性能调查仍在继续。
-- **TsubasaSharp.Exit** 定义独立的 TCP 与 UDP 出口服务，二者都要求调用方提供授权器与连接器接缝并以全部拒绝为默认。TCP 服务在 TS1 可靠字节流上实现严格纯数字的请求/应答协议，不支持 DNS、域名、UDP、TUN 或 ICMP。单独的 UdpExitService 只服务 UnreliableMessages 流：每条传输消息恰为一条 UdpExit 消息，每个 DATA 载荷是一个完整 UDP 数据报，绝不拆分或拼接。两者使用环境中的操作系统路由；UDP 为每条流新建套接字。二者都不是可执行文件。启动前都构造好 TCP 与 UDP 出口服务时，它们可共用同一个 Ts1Session：各自声明流类型，接受待处理流时原子校验类型。**TsubasaSharp.Exit.Hosting** 为已准入的 ServerHost HTTP 通道会话提供处理程序适配器：每次调用创建一个单次使用的 TCP 出口服务，跟随通道取消，自身不增加 DNS、UDP、NAT、防火墙、租户隔离或认证。**TsubasaSharp.Exit.Hosting** 还提供组合处理程序，用于在同一已准入会话上同时运行单次使用的 TCP 与 UDP 出口服务，并分别使用独立的授权器与连接器。ClientHost 与 Entry 在显式组合具备 UDP 能力的服务时，用同一策略闸门并在创建套接字前授权，将 SOCKS5 UDP ASSOCIATE 接到 UdpExitService；已记录回环测试使用仅测试用的进程内 TS1 载体接缝，而非生产 TLS 或 HTTP/3。Ts1Session.PostAsync 的取消只可能在 actor 开始操作前生效；提交后，即使服务随后取消，调用方也会收到接受或拒绝的结果。
-- **TsubasaSharp.Cli** 提供有界前台客户端宿主 `tsubasa`，含 `check-config`、`run` 与 `help`。`check-config` 校验严格的客户端配置，带 `--check-secrets` 时组合所选真实客户端宿主以做验证，不打开监听器、不连接也不启动辅助程序。`run` 为数字 IPv4/IPv6 TCP 目标提供回环 SOCKS5 与 HTTP CONNECT 及经 default pool 与所选 TS1 出口的显式数字 UDP SOCKS5 UDP ASSOCIATE，对于 TCP CONNECT 与 SOCKS5 UDP ASSOCIATE 的域名目标，仅在配置将 `dns.mode` 显式设为 `custom` 且包含 pools 与默认池时才提供服务；此时它组合受限的进程内 DnsHost 及其解析器，不打开 DNS 监听器，也不在首个域名请求前发出 DNS 查询。Policy 必须先允许域名，DNS 通过 DnsHost.ResolveInProcessAsync 依次解析 A 与 AAAA，每个数字地址还会再次经 Policy 评估，之后才尝试数字 TCP 或 UDP 出口流。没有自定义 DNS 时，域名失败关闭；system DNS 模式也不会启用域名解析。它使用运维提供的环境变量或文件密钥与经真正所选载体（默认 HTTP/2）的已配置 TS1 出口；编译策略支持可选有序 `policy.rules`（rulesVersion:1，至多 128 条，每个匹配字段至多 64 个值）与 `policy.ruleSetIds` 中的内置规则集引用。规则可匹配 domainExact、domainSuffix、destinationCidr、destinationPorts、transport、ruleSet 与可选 ruleSetVersion，动作为 block、reject 或指向命名池的 route；缺失事实跳过相关条件，未知标识或版本不匹配在监听前失败关闭，自定义或 AdGuard 规则集不受支持。两条命令都接受可选的 `--trust-root <file>`：含 1–64 个 `CERTIFICATE` 块且不超过 1 MiB 的严格 UTF-8 PEM 包替换所有已配置节点的平台信任，同时保留 HTTPS、TLS 1.3、证书有效期与主机名校验；默认载体仍要求 HTTP/2。非证书块、私钥、格式错误或非 UTF-8 内容，以及不可读或过大的文件在查找密钥前以脱敏诊断失败关闭。两条命令还接受仅用于显式自定义 DNS 的可选 `--dns-trust-root <file>`：含 1–64 个 CERTIFICATE 块且不超过 1 MiB 的严格 UTF-8 PEM 包，独立于载体信任根；只要任一池有 DoH 或 DoT 上游就必须提供，且绝不隐式使用 DNS 的平台信任。Fake-IP 自定义 DNS 会在监听或查找密钥前被拒绝；主机名 DoH/DoT 因缺少已配置的 bootstrap 地址而被拒绝；字面 IP 的 DoH/DoT 通过检查，但没有已记录的真实加密交换。默认载体是 HTTP/2。`--carrier h3` 显式选择经 HTTP/3 Datagrams 的 Go 辅助程序，并要求同时提供 `--trust-root <file>` 与 `--h3-helper <绝对可执行文件路径>`；可选 `--h3-server-name` 为所有节点设置 SNI 与证书主机名目标。不随附 H3 辅助程序可执行文件。解析凭据后，CLI 会在启动辅助程序前从自身环境中清除已解析的密钥环境变量；凭据绝不进入辅助程序参数、日志或文件。`check-config` 不启动辅助程序；`run` 管理其生命周期。H3 不回退到 HTTP/2。UDP 路径接受经 default pool 与所选 TS1 出口的显式数字 IPv4/IPv6 目标，并且只按上文通过显式自定义 DNS 接受域名 SOCKS5 UDP ASSOCIATE 目标；数字 UDP/53 数据报遵循普通策略路由，并非 DNS 捷径。域名 UDP 每个原关联目的地使用一条流，在 SOCKS5 UDP 应答头中保留原域名，保持数据报边界与不可靠交付，不逐数据报查询 DNS、不刷新 TTL 缓存、不做连接迁移，也不增加重传或分片；解析或流建立失败绝不产生成功应答。CLI 会在同一份已编译规则与保护策略上，用与 TCP 并列的数字 UDP 探测事实校验。显式规则按声明顺序求值（首条命中），可 block、reject 或路由到命名池；缺失事实会跳过依赖它的条件，只有显式规则均未命中时才使用到 default pool 的终止路由。显式规则可以把私有目标路由到池，而按可用事实被分类为平台受保护或本机的目标保持内置保护决定（ClientHost 提供域名、IP、端口与传输事实，但不提供接口地址集合，因此本机分类只限于实际可用的事实，例如源地址与目的地址相同）；到达终止路由的未命中私有目标也保持其保护决定，不会选择 default pool。Direct 决定绝不授权 CLI 出站，策略或出口拒绝后绝不回退为直连 I/O。关联、每流与数据报限制仍然适用；超大报文会被丢弃而不会截断，关闭关联会清理其流。ClientHost 为每条新流从实时会话运行时派生出口健康：Auto/Smart/Failover 把新流引导到实际不可用的节点之外，全部不可用时失败关闭。它不做流中改路由、直连回退、跨节点重试/监管器、本地 DNS 服务器或监听器、Fake-IP、TUN、安装器、服务、ACME 命令或 GUI。它拒绝 Store 密钥引用；内置规则集引用只能通过已声明的 `policy.ruleSetIds` 使用，未知标识或版本不匹配失败关闭。CLI 还仅在每次运行显式同意时开放受管系统代理设置：设置 `systemProxy.enabled: true` 时，必须同时提供 `--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <directory>`（macOS 再加 `--system-proxy-service <name>`）；缺少或多余的同意、平台不受支持或存在待恢复日志，都会在监听前失败关闭。`check-config` 只校验不写入；`run` 只在监听器就绪后应用，并在正常退出或 Ctrl+C 时先恢复再停止；`system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。没有 watchdog、服务、自动崩溃恢复或 WinINet 广播；真实操作系统适配器未演练，测试使用注入的内存后端，编译后进程级证据只覆盖缺少同意时在监听前拒绝。 编译后的 CLI HTTP/2 子进程回环测试以真正的 `run` 命令连接真实 ServerHost TLS 1.3 HTTP/2 通道与 TCP 出口：SOCKS5 使用环境变量凭据，HTTP CONNECT 使用仅所有者可读文件凭据及信任根；回环 UDP DNS 服务器通过显式自定义 DNS 驱动域名 SOCKS5 与 HTTP CONNECT；另一项用例检查 Fake-IP 以及缺少 `--dns-trust-root` 的 DoH 上游会在监听前被拒绝，并检查令牌不外泄。743c182 的 CLI 后续改动以四条用例替换了旧的域名 UDP 拒绝断言（无自定义 DNS 时拒绝；自定义回环 DNS 回显保留原域名，依次查询 A 与 AAAA 且不产生额外数字查询；回环/私有答案在出口授权或连接器之前被阻止，而数字 UDP 仍可用）；这些更新后的 Ubuntu CI 用例已在 743c182 通过，见下方 CI 说明。Windows 10 上跳过 TLS 测试。另行的一条需显式启用的编译后 CLI HTTP/3 端到端测试使用真正的 Go 辅助程序与边缘，经 TLS 1.3/QUIC 与 TS1 到回环 TCP 出口；此前 Ubuntu CI 在 9fce9527 运行了它。CLI 的 H3 与域名解析器组合可编译，但没有端到端测试。本地未对真实远端节点执行 `run`；参见[其 README](../../src/TsubasaSharp.Cli/README.md)。 两条命令还接受可选的 `--rule-set-store <directory>`：目录必须已有初始化过的 RuleSetBundleStore 及其持久化的有效 Current 包；CLI 通过 ActiveBundlePolicyRuleSetCatalog 完整编译其中的全部 16 集，不创建或修复该存储，指定此选项后也绝不回退到内嵌或旧版规则集。缺失、损坏、不完整或不一致的数据会在打开监听器或启动宿主前失败关闭。check-config 离线只读并输出 rule-sets: active ...；run 在组合宿主后于同一存储启动宿主中立的前台 RuleSetFeedScheduler，遵守持久化的每日门槛与退避，一次最多运行到期检查，并在停止宿主前取消且等待该循环结束。成功更新只切换存储中的 Current 供下一次启动使用并要求重启；实时策略始终保留启动快照，失败也保持该快照与 last-good 包继续运行。不存在热重载或自动 seed/sync/status 命令；唯一首次安装路径是显式离线的 `tsubasa rule-sets-bootstrap --store <directory>` 命令。它只接受 `--store`，无需配置或凭据，不发起网络请求，并用内嵌且已钉定的 v20261227 规范发布（16 集、38 条规则、1,950,339 字节 v5）初始化新的 app 自有 store。既有 Feed manifest 写入器生成 app 自有 Update manifest，Update 先验证并编译全部 16 集，再由 `state.json` 提交。目标必须不存在、为空，或仅含可识别的 store 自有 `bundles`/`staging` 遗留项；其他非空或损坏内容会被原样拒绝，对已初始化且有效的 store 重跑是幂等的，不会重置更新或回滚后的 Current、Previous 或回滚状态。一个 store 同一时间只允许一个写入者且没有跨进程锁：bootstrap、run 的调度器、rollback 及其他修改者不得并发操作同一目录；`check-config --rule-set-store` 只读（不构造 store、不创建目录、不清理 `staging`、不写文件），但不是锁，也不构成对并发写入者的一致快照。store 限制与配置的 manifest 上限会一致传给 Feed/Update 与只读策略目录编译，而不会回退到默认值；Feed 生成的 manifest 通过 Update 使用配置的 RuleSetFeedOptions.MaxManifestBytes 上限（1–16 MiB）。
-- **TsubasaSharp.Desktop** 与 **TsubasaSharp.Desktop.Core** 是部分 Avalonia 桌面外壳及其本地核心。它们有七个导航视图（Dashboard、Network、Nodes、Policy、Insights、Tools、Settings），只有四个本地切片：严格的 workspace 配置校验/诊断及脱敏 JSON、只读本地 TS1 节点快照、不持久化令牌的 manifest/config 导入预览，以及不含探针的诊断目录。其余视图为空状态。无运行时连接、TUN 或代理工作。桌面采用明亮的 Microsoft Fluent 风格配色：浅中性色画布与侧栏、白色卡片、品牌蓝强调色、清晰的选中与焦点状态，以及浅色语义提示。自动化配色/亮度与对比度检查覆盖文字、导航、悬停、选中、焦点、警告、成功与错误状态。记录的本地 Windows Release Desktop.Tests 运行在 26262250 通过全部 63 项测试且无跳过。已在声明的默认 1360×880 客户区内检查真实 Avalonia 应用与主窗口的无头 Skia 离屏渲染，覆盖全部七个中文页面和英文 Dashboard；这些是无头渲染，不是原生桌面截图。后续原生桌面应用访问已成功：在已记录的 Windows 10 主机上以默认大小启动真实 Avalonia 窗口，通过原生无障碍操作依次打开全部七个中文页面，切换至英文后再切回，并检查实际窗口截图。CUA 截图调用仍因窗口尺寸变化报错，因此使用仅针对该窗口边界的 Windows PrintWindow 原生捕获替代无头渲染。这是有界的原生布局与操作验证，不声称已完成完整键盘导航或屏幕阅读器验证。它不是可打包产品。
-- **TsubasaSharp.SystemProxy.Host** 是仅限库的事务应用器，处理已验证且携带一个带显式端口的数字回环端点的 TsubasaSharp.Entry SystemProxyPlan。在调用方已就精确方案取得同意后，它只记录将变更的原始值，再经显式调用应用、恢复或恢复事务。Windows 编辑当前用户 Internet Settings，Linux 编辑 GNOME 每用户设置，macOS 编辑一个调用方选定且已存在服务的 web、secure web 与 SOCKS 字段，子进程环境叠加只修改子进程变量。拒绝或外来/已变化的值、冲突及损坏日志都会失败关闭；失败的回滚报告其结果状态，而不是声称已恢复。TsubasaSharp.Cli 是唯一宿主集成：每次运行的显式受管系统代理生命周期要求 `systemProxy.enabled: true` 与 `--system-proxy-consent`、`--system-proxy-app-data`（macOS 另有 `--system-proxy-service`）；`check-config` 只校验，`run` 在监听器就绪后应用并在正常退出或 Ctrl+C 时恢复，`system-proxy-restore` 与 `system-proxy-recover` 是显式维护命令。限制：库本身不启动监听器也不自动行动；没有 watchdog、服务、自动崩溃恢复、系统级或其他用户设置、WinHTTP、WPAD、非空 PAC、macOS 服务发现或网络认证。测试只使用注入的存储与执行器及合成回环数据，从未修改真实操作系统代理设置；真实操作系统验证仍未完成，编译后 CLI 证据只覆盖缺少同意时在监听前拒绝。
-- **TsubasaSharp.Dns.Host** 是仅限库的 DNS 宿主组合：`DnsHost.Create` 校验但不绑定，`StartAsync` 绑定一次回环优先的 UDP 和/或 TCP 监听器并返回实际端点或类型化错误；UDP 与 TCP 同时在临时端口 0 绑定时，TCP 遇 `AddressAlreadyInUse` 或 `AccessDenied`（Windows 保留或排除的端口范围可能返回后者）会以新端口对重试至多 64 次，其他失败不重试，`DisposeAsync` 停止监听器并清空缓存与 Fake-IP 租约。`GetStatus` 脱敏。可选数字 UDP/TCP 上游只向一个字面单播服务器发一个查询，不升级或重试；DoH/DoT 的主机名要求显式 bootstrap，失败返回 SERVFAIL，不跨池转移；Fake-IP 要求显式会话、规则与前缀。非回环绑定需要显式允许客户端（只结构验证）。它不更改操作系统解析器、hosts、防火墙、路由或 TUN，没有独立 CLI、守护进程、入站加密 DNS 监听器、重载、持久化、DNSSEC、递归或区域托管。它还提供无需绑定监听器的进程内解析接口 ResolveInProcessAsync；仅在 Created 或 Running 状态可用，并拒绝启用 Fake-IP 的宿主。CLI 仅在显式启用自定义 DNS 时组合这一进程内路径，不打开 Dns.Host 监听器。
-- **TsubasaSharp.Relay** 是独立、宿主无关的 TS1 `ReliableBytes` 下一跳转发核心。每个跳解析严格暂定 176 字节路由信封，需要注入的对端认证与跳授权，并逐字节转发到唯一配置的下一跳或终止处理程序；缺少认证、未知路由、畸形信封、拒绝授权、缺少会话或下一跳失败都会以类型化结果重置当前流，没有通配、兜底、回退或直连。它仅限库、未接入宿主或 CLI，没有传输/TLS/会话建立/身份签名创建；每个中继跳都能看到明文载荷。测试为内存与合成。
-- **TsubasaSharp.Diagnostics.Host** 是宿主探针的显式库适配器：无参数 `HostProbeRegistration.Create()` 只注册 `config.rules-snapshot`；提供选项时最多增加一个 `net.tcp-tls`（一个显式主机名与端口，仅公共单播，真实证书校验握手，不发送应用数据）和一个 `net.local-proxy`（一个显式回环端点，应答有界 SOCKS5 greeting 或 HTTP OPTIONS）。跨这些需显式启用的注册，25 项检查中最多可有八项获得探针；其余 17 项仍未注册，在被查询时报告不可用；不自动运行也不修复。另有 `ConfigDiagnosticProbes.Create/Register` 提供的五个需显式启用的配置派生探针（`config.dns-fake-ip`、`config.encrypted-dns`、`config.ts1-auth`、`config.local-ports-acl`、`config.system-proxy`）。它们只评估已校验配置与调用方显式提供的事实，按实现如实报告 measured/cached/unsupported/unavailable/indeterminate 结果，绝不读取密钥内容，也不证明强制执行、可达性、无泄漏、DNS 解析或信任。正向 TLS 1.3 探针测试在 Linux 上运行并在所有 Windows 测试宿主上跳过。未接入其他宿主或 CLI。
+`check-docs.py` 检查本地链接，并要求 `docs/en` 与 `docs/zh-CN` 的页面集合一致。`privacy-scan.py --tracked` 扫描私有标识、凭据和敏感产物；不要通过弱化允许列表来消除发现项。`check-v1-tree.py` 守护 v1 解决方案边界，拒绝已移除的旧项目回归。CI 还会构建并测试整个解决方案；确切的完整步骤以工作流文件为准。`git diff --check` 可用于发现空白错误。
 
-- **TsubasaSharp.Tun** 是面向操作系统 TUN 设备边界与 Linux 路由事务的库。其 Linux `/dev/net/tun` 设备强制严格的单 IPv4/IPv6 数据包边界，并在写入前校验 IPv4 首部校验和；其 Linux 路由适配器执行 SplitTun 平台计划，带所有权检查及回滚/恢复。Windows 仅提供 Wintun 设备包装，沿用同一单数据包契约、独占读/写闸门，默认 `OpenExisting` 并可选需提升权限的 `Create` 模式；它不配置 Windows 路由、地址、DNS、MTU 或防火墙策略，未提供显式绝对 DLL 路径时，只从`AppContext.BaseDirectory`（应用程序目录）加载 wintun.dll，绝不使用当前目录、PATH 或其他搜索路径，故调用方必须保护该目录；显式绝对路径仍受支持。macOS 没有原生后端。其普通套件使用脚本化原生调用、内存边界与模拟 `ip` 运行器；已记录的 Windows Release 运行通过并跳过两项需显式启用的实时测试。本地 Windows Wintun 缺失适配器探针记录 3/3 通过，且未创建适配器。Windows 提升权限后的适配器创建/读写与 Linux 真实内核往返未演练。后者需要隔离的 Linux 用户与网络命名空间，并可使用 `/dev/net/tun` 与 iproute2；切勿为运行它而削弱主机安全设置或暴露宿主网络。其限制（包括非持久的内存事务日志与未解决的链路缺失状态）见[其 README](../../src/TsubasaSharp.Tun/README.md)。该库未接入 ClientHost、ServerHost 或 SplitTun 宿主路径。
-- **TsubasaSharp.H3Bridge.IntegrationHost** 是可选跨语言检查使用的仅测试用宿主，不可部署。它为 `./integration.sh` 组合真实的 .NET 桥接与 Auth 监听器，使用临时回环信任密钥与合成凭据；它既不是生产宿主，也不是 TsubasaSharp.Session 组合。
+## 贡献
 
-Go 边缘单独构建，未接入 ClientHost。严格可选的 ServerConfig.h3 节或 ServerHostOptions.H3 是将其作为托管子进程与现有 TS1 服务器运行时一起运行的需显式启用组合；仅测试用的集成宿主为可选本地检查组合它，且不可部署。当前边界和缺失的验证见[项目状态](status.md)。
+- **一次只改一条边界。** 补充或更新证明新行为的测试，并注明测试环境：伪实现、回环还是真实环境。
+- **不要夸大结果。** 伪运行器测试不是真实操作系统验证；回环测试也不是远程节点测试。让[状态矩阵](status.md)与[安全模型](security.md)和证据保持一致。
+- **文档成对。** 本手册的任何改动都应同时更新对应的英文与简体中文页面，保留互为语言入口的链接，并沿用模块 README 的既有路径。只使用保留示例名，以及回环地址或文档用地址。
+- **不要引入其他实现语言。** 产品是 .NET/C#。引入其他运行时或辅助语言进程的改动超出边界。
+- **不要提交密钥或个人数据。** 使用占位符，绝不提交真实端点、凭据、密钥、抓包或个人路径。不要通过向隐私允许清单添加排除项来绕过发现项。
+- **保留许可证。** 所有贡献均按 AGPL-3.0-only 许可提交。第三方材料需要附上适当的声明。
 
-## 文档与贡献
+## 相关文档
 
-- 文档以 `docs/en` 与 `docs/zh-CN` 下的成对集合维护，主题与链接相互对应。请在同一变更中保持两种语言一致。
-- 文档、测试与夹具中只能使用回环或文档用地址、示例域名和合成凭据。不要贡献真实节点地址、域名、凭据或个人路径。
-- `python scripts/v1/privacy-scan.py --tracked` 检查已跟踪文件中的常见敏感内容。它是一项自动检查，不是保证。
+- [架构](architecture.md) —— 各切片如何组合
+- [模块参考](modules.md) —— 项目级工程说明
+- [安全模型](security.md) —— 信任边界与验证局限
+- [项目状态](status.md) —— 能力矩阵与非目标
+- [文档索引](index.md) · [README](../../README.md)
 
-## 许可证
+---
 
-Tsubasa-Sharp 采用 AGPL-3.0-only 许可证。参见 [LICENSE](../../LICENSE) 与[第三方声明](../../THIRD-PARTY-NOTICES.md)。Go 边缘有独立的声明与 SBOM。
-
-已记录的 CI 证据：f32925815e140c2648246cbe09fcd810711102e7 上最新完成的 main push 工作流（52372242842）全部五个任务成功，隐私工作流（52372242863）也成功。较早的 95f4182a push 工作流（52367662648）同样全部五个任务成功，其隐私工作流（52367662504）也成功。以上是任务级结果，不声称汇总的 CI 控制台总数。95f4182a 上有界的本地 Windows Release 检查通过 Session 56/56，以及真实辅助程序/Go 边缘/.NET H3Bridge 集成 31/31；f3292581 上通过 ClientHost 128/128、CLI 94/94 与 Policy 215/215。较早的 26262250 快照记录 Desktop.Tests 通过 63/63；720d8e6 的完整套件检查点仅作为历史背景保留，不是新鲜的完整运行。已记录的 26262250 校准仅为有界、描述性证据，详见状态与开发页面。这些检查不是生产、性能、零丢失或可用性资格证明。调色板、对比度、无障碍与无头渲染检查同样是有界检查。
+**简体中文** | [English](../en/development.md)
