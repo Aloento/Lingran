@@ -40,4 +40,4 @@ Requires Go 1.27.5 and the modules fixed by `go.mod`/`go.sum` (module cache or p
 ./integration.sh  # builds this helper, the Go edge and .NET host, then runs real loopback integration
 ```
 
-`integration.sh` is opt-in and uses the real Go helper, real Go `h3-edge`, real .NET `H3Bridge`/TS1 runtime, a synthetic CA and tokens on loopback only. The normal .NET test run skips the seven environment-gated integration facts and still runs the unit facts. The integration evidence is not a performance, active-directory or security qualification, nor a production-network certificate/MTU study.
+`integration.sh` is opt-in and uses the real Go helper, real Go `h3-edge`, real .NET `H3Bridge`/TS1 runtime, a synthetic CA and tokens on loopback only. The normal .NET test run skips the eight environment-gated integration facts and still runs the unit facts. The integration evidence is not a performance, active-directory or security qualification, nor a production-network certificate/MTU study.
