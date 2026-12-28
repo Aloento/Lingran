@@ -1,0 +1,1783 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+
+namespace TsubasaSharp.V1.Config;
+
+/// <summary>Strict, bounded JSON readers for the v1 documents.</summary>
+internal static class ConfigJsonReader
+{
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        AllowTrailingCommas = false,
+        CommentHandling = JsonCommentHandling.Disallow,
+        MaxDepth = ConfigLimits.MaxJsonDepth,
+    };
+
+    public static ConfigResult<ServerConfig> ParseServer(ReadOnlySpan<byte> utf8) =>
+        ParseCore(utf8, ReadServerRoot, ConfigValidator.Validate);
+
+    public static ConfigResult<ClientConfig> ParseClient(ReadOnlySpan<byte> utf8) =>
+        ParseCore(utf8, ReadClientRoot, ConfigValidator.Validate);
+
+    private static ConfigResult<T> ParseCore<T>(
+        ReadOnlySpan<byte> utf8,
+        Func<JsonElement, DiagnosticBag, T> read,
+        Func<T, IReadOnlyList<ConfigDiagnostic>> validate)
+        where T : class
+    {
+        if (utf8.Length >= 3 && utf8[0] == 0xEF && utf8[1] == 0xBB && utf8[2] == 0xBF)
+        {
+            utf8 = utf8[3..];
+        }
+
+        var bag = new DiagnosticBag();
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(utf8.ToArray(), DocumentOptions);
+        }
+        catch (JsonException ex)
+        {
+            var code = ex.Message.Contains("maximum configured depth", StringComparison.OrdinalIgnoreCase)
+                ? ConfigErrorCodes.JsonDepthExceeded
+                : ConfigErrorCodes.InvalidJson;
+            bag.Add(code, "$");
+            return ConfigResult<T>.Invalid(bag.ToArray());
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.ExpectedObject, "$");
+                return ConfigResult<T>.Invalid(bag.ToArray());
+            }
+
+            if (!CheckVersion(root, bag))
+            {
+                return ConfigResult<T>.Invalid(bag.ToArray());
+            }
+
+            var candidate = read(root, bag);
+            var diagnostics = bag.ToArray().Concat(validate(candidate)).Distinct().ToArray();
+            return diagnostics.Length == 0
+                ? ConfigResult<T>.Valid(candidate)
+                : ConfigResult<T>.Invalid(diagnostics);
+        }
+    }
+
+    private static bool CheckVersion(JsonElement root, DiagnosticBag bag)
+    {
+        JsonElement? version = null;
+        var seen = false;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Name != "version")
+            {
+                continue;
+            }
+
+            if (seen)
+            {
+                bag.Add(ConfigErrorCodes.DuplicateField, "$.version");
+                continue;
+            }
+
+            seen = true;
+            version = property.Value;
+        }
+
+        if (version is null)
+        {
+            bag.Add(ConfigErrorCodes.MissingVersion, "$.version");
+            return false;
+        }
+
+        if (!TryGetInt32Exact(version.Value, out var number))
+        {
+            bag.Add(ConfigErrorCodes.InvalidVersion, "$.version");
+            return false;
+        }
+
+        if (number == 0)
+        {
+            bag.Add(ConfigErrorCodes.LegacyVersion, "$.version");
+            return false;
+        }
+
+        if (number != ConfigDefaults.SchemaVersion)
+        {
+            bag.Add(ConfigErrorCodes.UnsupportedVersion, "$.version");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryGetInt32Exact(JsonElement value, out int number)
+    {
+        number = 0;
+        if (value.ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        var raw = value.GetRawText();
+        if (raw.Contains('.') || raw.Contains('e') || raw.Contains('E'))
+        {
+            return false;
+        }
+
+        return value.TryGetInt32(out number);
+    }
+
+    private static bool TryGetInt64Exact(JsonElement value, out long number)
+    {
+        number = 0;
+        if (value.ValueKind != JsonValueKind.Number)
+        {
+            return false;
+        }
+
+        var raw = value.GetRawText();
+        if (raw.Contains('.') || raw.Contains('e') || raw.Contains('E'))
+        {
+            return false;
+        }
+
+        return value.TryGetInt64(out number);
+    }
+
+    private static int ReadInt32(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Number)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return 0;
+        }
+
+        var raw = value.GetRawText();
+        if (raw.Contains('.') || raw.Contains('e') || raw.Contains('E'))
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return 0;
+        }
+
+        if (!value.TryGetInt32(out var number))
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path);
+            return 0;
+        }
+
+        return number;
+    }
+
+    private static int? ReadOptionalInt32(JsonField field, DiagnosticBag bag)
+    {
+        if (field.Value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (field.Value.ValueKind != JsonValueKind.Number)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+            return null;
+        }
+
+        return ReadInt32(field.Value, field.Path, bag);
+    }
+
+    private static long? ReadOptionalInt64(JsonField field, DiagnosticBag bag)
+    {
+        if (field.Value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (field.Value.ValueKind != JsonValueKind.Number)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+            return null;
+        }
+
+        if (!TryGetInt64Exact(field.Value, out var number))
+        {
+            var raw = field.Value.GetRawText();
+            var isIntegerShape = !raw.Contains('.') && !raw.Contains('e') && !raw.Contains('E');
+            bag.Add(isIntegerShape ? ConfigErrorCodes.OutOfRange : ConfigErrorCodes.InvalidType, field.Path);
+            return null;
+        }
+
+        return number;
+    }
+
+    private static bool ReadBoolean(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return value.GetBoolean();
+        }
+
+        bag.Add(ConfigErrorCodes.InvalidType, path);
+        return false;
+    }
+
+    private static string ReadString(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return string.Empty;
+        }
+
+        return value.GetString() ?? string.Empty;
+    }
+
+    private static string? ReadOptionalString(JsonField field, DiagnosticBag bag)
+    {
+        if (field.Value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (field.Value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+            return null;
+        }
+
+        return field.Value.GetString() ?? string.Empty;
+    }
+
+    private static string ChildPath(string parent, string name)
+    {
+        if (name.Length is 0 or > 64)
+        {
+            return parent + ".<field>";
+        }
+
+        foreach (var c in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-')
+            {
+                return parent + ".<field>";
+            }
+        }
+
+        return parent + "." + name;
+    }
+
+    private readonly record struct JsonField(string Name, JsonElement Value, string Path);
+
+    private static JsonField[]? ReadFields(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return null;
+        }
+
+        var fields = new List<JsonField>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in value.EnumerateObject())
+        {
+            var childPath = ChildPath(path, property.Name);
+            if (!seen.Add(property.Name))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateField, childPath);
+                continue;
+            }
+
+            fields.Add(new JsonField(property.Name, property.Value, childPath));
+        }
+
+        return fields.ToArray();
+    }
+
+    private static ImmutableArray<string> ReadStringArray(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<string>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<string>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, $"{path}[{index}]");
+                builder.Add(string.Empty);
+            }
+            else
+            {
+                builder.Add(item.GetString() ?? string.Empty);
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static ServerConfig ReadServerRoot(JsonElement root, DiagnosticBag bag)
+    {
+        var fields = ReadFields(root, "$", bag)!;
+        var domains = ImmutableArray<string>.Empty;
+        var listeners = ImmutableArray<ListenerConfig>.Empty;
+        CertificateConfig? certificate = null;
+        CoverConfig? cover = null;
+        var hasDomains = false;
+        var hasListeners = false;
+        var hasCertificate = false;
+        var hasCover = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "version":
+                    break;
+                case "redacted":
+                    bag.Add(ConfigErrorCodes.RedactedDocument, field.Path);
+                    break;
+                case "domains":
+                    hasDomains = true;
+                    domains = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "listeners":
+                    hasListeners = true;
+                    listeners = ReadListeners(field.Value, field.Path, bag);
+                    break;
+                case "certificate":
+                    hasCertificate = true;
+                    certificate = ReadCertificate(field.Value, field.Path, bag);
+                    break;
+                case "cover":
+                    hasCover = true;
+                    cover = ReadCover(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasDomains)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.domains");
+        }
+
+        if (!hasListeners)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.listeners");
+        }
+
+        if (!hasCertificate)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.certificate");
+        }
+
+        if (!hasCover)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.cover");
+        }
+
+        return new ServerConfig
+        {
+            Version = ConfigDefaults.SchemaVersion,
+            Domains = domains,
+            Listeners = listeners,
+            Certificate = certificate!,
+            Cover = cover!,
+        };
+    }
+
+    private static ClientConfig ReadClientRoot(JsonElement root, DiagnosticBag bag)
+    {
+        var fields = ReadFields(root, "$", bag)!;
+        var localProxy = new LocalProxyConfig();
+        var nodes = ImmutableArray<NodeConfig>.Empty;
+        var pools = ImmutableArray<ExitPoolConfig>.Empty;
+        ClientPolicyConfig? policy = null;
+        var dns = new DnsConfig();
+        var tun = new TunConfig();
+        var systemProxy = new SystemProxyConfig();
+        var lanShare = new LanShareConfig();
+        var hasNodes = false;
+        var hasPools = false;
+        var hasPolicy = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "version":
+                    break;
+                case "redacted":
+                    bag.Add(ConfigErrorCodes.RedactedDocument, field.Path);
+                    break;
+                case "localProxy":
+                    localProxy = ReadLocalProxy(field.Value, field.Path, bag) ?? new LocalProxyConfig();
+                    break;
+                case "nodes":
+                    hasNodes = true;
+                    nodes = ReadNodes(field.Value, field.Path, bag);
+                    break;
+                case "pools":
+                    hasPools = true;
+                    pools = ReadPools(field.Value, field.Path, bag);
+                    break;
+                case "policy":
+                    hasPolicy = true;
+                    policy = ReadPolicy(field.Value, field.Path, bag);
+                    break;
+                case "dns":
+                    dns = ReadDns(field.Value, field.Path, bag) ?? new DnsConfig();
+                    break;
+                case "tun":
+                    tun = ReadTun(field.Value, field.Path, bag) ?? new TunConfig();
+                    break;
+                case "systemProxy":
+                    systemProxy = ReadSystemProxy(field.Value, field.Path, bag) ?? new SystemProxyConfig();
+                    break;
+                case "lanShare":
+                    lanShare = ReadLanShare(field.Value, field.Path, bag) ?? new LanShareConfig();
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasNodes)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.nodes");
+        }
+
+        if (!hasPools)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.pools");
+        }
+
+        if (!hasPolicy)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, "$.policy");
+        }
+
+        return new ClientConfig
+        {
+            Version = ConfigDefaults.SchemaVersion,
+            LocalProxy = localProxy,
+            Nodes = nodes,
+            Pools = pools,
+            Policy = policy!,
+            Dns = dns,
+            Tun = tun,
+            SystemProxy = systemProxy,
+            LanShare = lanShare,
+        };
+    }
+
+    private static ImmutableArray<ListenerConfig> ReadListeners(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<ListenerConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ListenerConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var listener = ReadListener(item, itemPath, bag);
+                if (listener is not null)
+                {
+                    builder.Add(listener);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static ListenerConfig? ReadListener(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var id = string.Empty;
+        var bind = string.Empty;
+        var port = 0;
+        var hasId = false;
+        var hasBind = false;
+        var hasPort = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "id":
+                    hasId = true;
+                    id = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "bind":
+                    hasBind = true;
+                    bind = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    hasPort = true;
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasId)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".id");
+        }
+
+        if (!hasBind)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".bind");
+        }
+
+        if (!hasPort)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".port");
+        }
+
+        return new ListenerConfig { Id = id, Bind = bind, Port = port };
+    }
+
+    private static ImmutableArray<NodeConfig> ReadNodes(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<NodeConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<NodeConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var node = ReadNode(item, itemPath, bag);
+                if (node is not null)
+                {
+                    builder.Add(node);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static NodeConfig? ReadNode(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var id = string.Empty;
+        var endpoint = string.Empty;
+        string? name = null;
+        string? serverName = null;
+        SecretReference? credential = null;
+        var hasId = false;
+        var hasEndpoint = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "id":
+                    hasId = true;
+                    id = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "name":
+                    name = ReadOptionalString(field, bag);
+                    break;
+                case "endpoint":
+                    hasEndpoint = true;
+                    endpoint = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "serverName":
+                    serverName = ReadOptionalString(field, bag);
+                    break;
+                case "credential":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        credential = ReadSecretReference(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasId)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".id");
+        }
+
+        if (!hasEndpoint)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".endpoint");
+        }
+
+        return new NodeConfig { Id = id, Name = name, Endpoint = endpoint, ServerName = serverName, Credential = credential };
+    }
+
+    private static ImmutableArray<ExitPoolConfig> ReadPools(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<ExitPoolConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ExitPoolConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var pool = ReadPool(item, itemPath, bag);
+                if (pool is not null)
+                {
+                    builder.Add(pool);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static ExitPoolConfig? ReadPool(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var id = string.Empty;
+        var members = ImmutableArray<string>.Empty;
+        var selector = ExitSelectorKind.Auto;
+        string? manualNodeId = null;
+        var hasId = false;
+        var hasMembers = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "id":
+                    hasId = true;
+                    id = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "members":
+                    hasMembers = true;
+                    members = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "selector":
+                    selector = ReadExitSelector(field.Value, field.Path, bag);
+                    break;
+                case "manualNodeId":
+                    manualNodeId = ReadOptionalString(field, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasId)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".id");
+        }
+
+        if (!hasMembers)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".members");
+        }
+
+        return new ExitPoolConfig { Id = id, Members = members, Selector = selector, ManualNodeId = manualNodeId };
+    }
+
+    private static ClientPolicyConfig? ReadPolicy(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var defaultPool = string.Empty;
+        var ruleSetIds = ImmutableArray<string>.Empty;
+        var hasDefaultPool = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "defaultPool":
+                    hasDefaultPool = true;
+                    defaultPool = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "ruleSetIds":
+                    ruleSetIds = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasDefaultPool)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".defaultPool");
+        }
+
+        return new ClientPolicyConfig { DefaultPool = defaultPool, RuleSetIds = ruleSetIds };
+    }
+
+    private static LocalProxyConfig? ReadLocalProxy(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var bind = ConfigDefaults.LocalProxyBind;
+        var port = ConfigDefaults.LocalProxyPort;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "bind":
+                    bind = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new LocalProxyConfig { Bind = bind, Port = port };
+    }
+
+    private static DnsConfig? ReadDns(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var mode = DnsMode.System;
+        var pools = ImmutableArray<DnsPoolConfig>.Empty;
+        string? defaultPool = null;
+        var fakeIp = new FakeIpConfig();
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "mode":
+                    mode = ReadDnsMode(field.Value, field.Path, bag);
+                    break;
+                case "pools":
+                    pools = ReadDnsPools(field.Value, field.Path, bag);
+                    break;
+                case "defaultPool":
+                    defaultPool = ReadOptionalString(field, bag);
+                    break;
+                case "fakeIp":
+                    fakeIp = ReadFakeIp(field.Value, field.Path, bag) ?? new FakeIpConfig();
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new DnsConfig { Mode = mode, Pools = pools, DefaultPool = defaultPool, FakeIp = fakeIp };
+    }
+
+    private static FakeIpConfig? ReadFakeIp(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var enabled = false;
+        var prefixes = ImmutableArray<string>.Empty;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    enabled = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "prefixes":
+                    prefixes = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new FakeIpConfig { Enabled = enabled, Prefixes = prefixes };
+    }
+
+    private static ImmutableArray<DnsPoolConfig> ReadDnsPools(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<DnsPoolConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<DnsPoolConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var pool = ReadDnsPool(item, itemPath, bag);
+                if (pool is not null)
+                {
+                    builder.Add(pool);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static DnsPoolConfig? ReadDnsPool(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var id = string.Empty;
+        var upstreams = ImmutableArray<DnsUpstreamConfig>.Empty;
+        var hasId = false;
+        var hasUpstreams = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "id":
+                    hasId = true;
+                    id = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "upstreams":
+                    hasUpstreams = true;
+                    upstreams = ReadUpstreams(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasId)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".id");
+        }
+
+        if (!hasUpstreams)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".upstreams");
+        }
+
+        return new DnsPoolConfig { Id = id, Upstreams = upstreams };
+    }
+
+    private static ImmutableArray<DnsUpstreamConfig> ReadUpstreams(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<DnsUpstreamConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<DnsUpstreamConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var upstream = ReadUpstream(item, itemPath, bag);
+                if (upstream is not null)
+                {
+                    builder.Add(upstream);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static DnsUpstreamConfig? ReadUpstream(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        DnsUpstreamKind? type = null;
+        var hasType = false;
+        foreach (var field in fields)
+        {
+            if (field.Name != "type")
+            {
+                continue;
+            }
+
+            hasType = true;
+            if (field.Value.ValueKind != JsonValueKind.String)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+            }
+            else
+            {
+                var parsed = ParseDnsUpstreamKind(field.Value.GetString());
+                if (parsed is null)
+                {
+                    bag.Add(ConfigErrorCodes.InvalidEnum, field.Path);
+                }
+                else
+                {
+                    type = parsed;
+                }
+            }
+        }
+
+        if (!hasType)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".type");
+        }
+
+        if (type is null)
+        {
+            return null;
+        }
+
+        string? url = null;
+        string? host = null;
+        string? address = null;
+        int? port = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "type":
+                    break;
+                case "url":
+                    url = ReadOptionalString(field, bag);
+                    break;
+                case "host":
+                    host = ReadOptionalString(field, bag);
+                    break;
+                case "address":
+                    address = ReadOptionalString(field, bag);
+                    break;
+                case "port":
+                    port = ReadOptionalInt32(field, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new DnsUpstreamConfig { Type = type.Value, Url = url, Host = host, Address = address, Port = port };
+    }
+
+    private static TunConfig? ReadTun(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var mode = TunMode.Disabled;
+        var includeIpv6 = false;
+        var routes = ImmutableArray<string>.Empty;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "mode":
+                    mode = ReadTunMode(field.Value, field.Path, bag);
+                    break;
+                case "includeIpv6":
+                    includeIpv6 = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "routes":
+                    routes = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new TunConfig { Mode = mode, IncludeIpv6 = includeIpv6, Routes = routes };
+    }
+
+    private static SystemProxyConfig? ReadSystemProxy(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var enabled = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    enabled = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new SystemProxyConfig { Enabled = enabled };
+    }
+
+    private static LanShareConfig? ReadLanShare(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var config = new LanShareConfig();
+        var enabled = false;
+        var bind = ConfigDefaults.LanShareBind;
+        var port = ConfigDefaults.LanSharePort;
+        var authentication = LanShareAuthentication.Required;
+        var acknowledgeRisk = false;
+        var allowedSources = ImmutableArray<string>.Empty;
+        var maxConnections = ConfigDefaults.LanShareMaxConnections;
+        long? maxBytesPerSecond = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    enabled = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "bind":
+                    bind = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "authentication":
+                    authentication = ReadLanShareAuthentication(field.Value, field.Path, bag);
+                    break;
+                case "acknowledgeUnauthenticatedRisk":
+                    acknowledgeRisk = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                case "allowedSources":
+                    allowedSources = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "maxConnections":
+                    maxConnections = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "maxBytesPerSecond":
+                    maxBytesPerSecond = ReadOptionalInt64(field, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new LanShareConfig
+        {
+            Enabled = enabled,
+            Bind = bind,
+            Port = port,
+            Authentication = authentication,
+            AcknowledgeUnauthenticatedRisk = acknowledgeRisk,
+            AllowedSources = allowedSources,
+            MaxConnections = maxConnections,
+            MaxBytesPerSecond = maxBytesPerSecond,
+        };
+    }
+
+    private static CertificateConfig? ReadCertificate(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        JsonField? kindField = null;
+        foreach (var field in fields)
+        {
+            if (field.Name == "kind")
+            {
+                kindField = field;
+                break;
+            }
+        }
+
+        if (kindField is null)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".kind");
+            return null;
+        }
+
+        if (kindField.Value.Value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, kindField.Value.Path);
+            return null;
+        }
+
+        var kind = ParseCertificateKind(kindField.Value.Value.GetString());
+        if (kind is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, kindField.Value.Path);
+            return null;
+        }
+
+        return kind switch
+        {
+            CertificateKind.ManualPem => ReadManualPem(fields, path, bag),
+            CertificateKind.ManualPfx => ReadManualPfx(fields, path, bag),
+            CertificateKind.SelfSigned => ReadSelfSigned(fields, path, bag),
+            CertificateKind.Acme => ReadAcme(fields, path, bag),
+            _ => null,
+        };
+    }
+
+    private static ManualPemCertificateConfig ReadManualPem(JsonField[] fields, string path, DiagnosticBag bag)
+    {
+        ExternalReference? certificate = null;
+        ExternalReference? privateKey = null;
+        SecretReference? password = null;
+        var hasCertificate = false;
+        var hasPrivateKey = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "kind":
+                    break;
+                case "certificate":
+                    hasCertificate = true;
+                    certificate = ReadExternalReference(field.Value, field.Path, bag);
+                    break;
+                case "privateKey":
+                    hasPrivateKey = true;
+                    privateKey = ReadExternalReference(field.Value, field.Path, bag);
+                    break;
+                case "privateKeyPassword":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        password = ReadSecretReference(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasCertificate)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".certificate");
+        }
+
+        if (!hasPrivateKey)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".privateKey");
+        }
+
+        return new ManualPemCertificateConfig
+        {
+            Certificate = certificate!,
+            PrivateKey = privateKey!,
+            PrivateKeyPassword = password,
+        };
+    }
+
+    private static ManualPfxCertificateConfig ReadManualPfx(JsonField[] fields, string path, DiagnosticBag bag)
+    {
+        ExternalReference? file = null;
+        SecretReference? password = null;
+        var hasFile = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "kind":
+                    break;
+                case "file":
+                    hasFile = true;
+                    file = ReadExternalReference(field.Value, field.Path, bag);
+                    break;
+                case "password":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        password = ReadSecretReference(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasFile)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".file");
+        }
+
+        return new ManualPfxCertificateConfig { File = file!, Password = password };
+    }
+
+    private static SelfSignedCertificateConfig ReadSelfSigned(JsonField[] fields, string path, DiagnosticBag bag)
+    {
+        var acknowledgeRisk = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "kind":
+                    break;
+                case "acknowledgeRisk":
+                    acknowledgeRisk = ReadBoolean(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new SelfSignedCertificateConfig { AcknowledgeRisk = acknowledgeRisk };
+    }
+
+    private static AcmeCertificateConfig ReadAcme(JsonField[] fields, string path, DiagnosticBag bag)
+    {
+        SecretReference? account = null;
+        var hasAccount = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "kind":
+                    break;
+                case "account":
+                    hasAccount = true;
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        account = ReadSecretReference(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasAccount)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".account");
+        }
+
+        return new AcmeCertificateConfig { Account = account! };
+    }
+
+    private static CoverConfig? ReadCover(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        JsonField? modeField = null;
+        foreach (var field in fields)
+        {
+            if (field.Name == "mode")
+            {
+                modeField = field;
+                break;
+            }
+        }
+
+        if (modeField is null)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".mode");
+            return null;
+        }
+
+        if (modeField.Value.Value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, modeField.Value.Path);
+            return null;
+        }
+
+        var mode = ParseCoverMode(modeField.Value.Value.GetString());
+        if (mode is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, modeField.Value.Path);
+            return null;
+        }
+
+        WelcomeCoverConfig? welcome = null;
+        StaticCoverConfig? staticCover = null;
+        MirrorCoverConfig? mirror = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "mode":
+                    break;
+                case "welcome":
+                    welcome = field.Value.ValueKind == JsonValueKind.Null
+                        ? null
+                        : ReadWelcome(field.Value, field.Path, bag);
+                    break;
+                case "static":
+                    staticCover = field.Value.ValueKind == JsonValueKind.Null
+                        ? null
+                        : ReadStaticCover(field.Value, field.Path, bag);
+                    break;
+                case "mirror":
+                    mirror = field.Value.ValueKind == JsonValueKind.Null
+                        ? null
+                        : ReadMirrorCover(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new CoverConfig { Mode = mode.Value, Welcome = welcome, Static = staticCover, Mirror = mirror };
+    }
+
+    private static WelcomeCoverConfig? ReadWelcome(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        string? brandName = null;
+        string? tagline = null;
+        string? description = null;
+        string? contactEmail = null;
+        string? language = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "brandName":
+                    brandName = ReadOptionalString(field, bag);
+                    break;
+                case "tagline":
+                    tagline = ReadOptionalString(field, bag);
+                    break;
+                case "description":
+                    description = ReadOptionalString(field, bag);
+                    break;
+                case "contactEmail":
+                    contactEmail = ReadOptionalString(field, bag);
+                    break;
+                case "language":
+                    language = ReadOptionalString(field, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new WelcomeCoverConfig
+        {
+            BrandName = brandName,
+            Tagline = tagline,
+            Description = description,
+            ContactEmail = contactEmail,
+            Language = language,
+        };
+    }
+
+    private static StaticCoverConfig? ReadStaticCover(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var rootDirectory = string.Empty;
+        var hasRootDirectory = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "rootDirectory":
+                    hasRootDirectory = true;
+                    rootDirectory = ReadString(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasRootDirectory)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".rootDirectory");
+        }
+
+        return new StaticCoverConfig { RootDirectory = rootDirectory };
+    }
+
+    private static MirrorCoverConfig? ReadMirrorCover(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var upstreamUrl = string.Empty;
+        var hasUpstreamUrl = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "upstreamUrl":
+                    hasUpstreamUrl = true;
+                    upstreamUrl = ReadString(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasUpstreamUrl)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".upstreamUrl");
+        }
+
+        return new MirrorCoverConfig { UpstreamUrl = upstreamUrl };
+    }
+
+    private static ExternalReference? ReadExternalReference(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        string? pathValue = null;
+        SecretReference? secret = null;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "path":
+                    pathValue = ReadOptionalString(field, bag);
+                    break;
+                case "secret":
+                    if (field.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        secret = ReadSecretReference(field.Value, field.Path, bag);
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ExternalReference { Path = pathValue, Secret = secret };
+    }
+
+    private static SecretReference? ReadSecretReference(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        SecretReferenceKind? kind = null;
+        string? name = null;
+        var hasKind = false;
+        var hasName = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "kind":
+                    hasKind = true;
+                    if (field.Value.ValueKind != JsonValueKind.String)
+                    {
+                        bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+                    }
+                    else
+                    {
+                        var parsed = ParseSecretReferenceKind(field.Value.GetString());
+                        if (parsed is null)
+                        {
+                            bag.Add(ConfigErrorCodes.InvalidEnum, field.Path);
+                        }
+                        else
+                        {
+                            kind = parsed;
+                        }
+                    }
+                    break;
+                case "name":
+                    hasName = true;
+                    if (field.Value.ValueKind != JsonValueKind.String)
+                    {
+                        bag.Add(ConfigErrorCodes.InvalidType, field.Path);
+                    }
+                    else
+                    {
+                        name = field.Value.GetString() ?? string.Empty;
+                    }
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasKind)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".kind");
+        }
+
+        if (!hasName)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".name");
+        }
+
+        if (kind is null)
+        {
+            return null;
+        }
+
+        return new SecretReference(kind.Value, new SecretValue(name ?? string.Empty));
+    }
+
+    private static ExitSelectorKind ReadExitSelector(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ExitSelectorKind.Auto;
+        }
+
+        var parsed = value.GetString() switch
+        {
+            "auto" => ExitSelectorKind.Auto,
+            "smart" => ExitSelectorKind.Smart,
+            "manual" => ExitSelectorKind.Manual,
+            "failover" => ExitSelectorKind.Failover,
+            "loadBalance" => ExitSelectorKind.LoadBalance,
+            _ => (ExitSelectorKind?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return ExitSelectorKind.Auto;
+        }
+
+        return parsed.Value;
+    }
+
+    private static DnsMode ReadDnsMode(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return DnsMode.System;
+        }
+
+        var parsed = value.GetString() switch
+        {
+            "system" => DnsMode.System,
+            "custom" => DnsMode.Custom,
+            _ => (DnsMode?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return DnsMode.System;
+        }
+
+        return parsed.Value;
+    }
+
+    private static TunMode ReadTunMode(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return TunMode.Disabled;
+        }
+
+        var parsed = value.GetString() switch
+        {
+            "disabled" => TunMode.Disabled,
+            "split" => TunMode.Split,
+            "full" => TunMode.Full,
+            _ => (TunMode?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return TunMode.Disabled;
+        }
+
+        return parsed.Value;
+    }
+
+    private static LanShareAuthentication ReadLanShareAuthentication(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return LanShareAuthentication.Required;
+        }
+
+        var parsed = value.GetString() switch
+        {
+            "required" => LanShareAuthentication.Required,
+            "none" => LanShareAuthentication.None,
+            _ => (LanShareAuthentication?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return LanShareAuthentication.Required;
+        }
+
+        return parsed.Value;
+    }
+
+    private static DnsUpstreamKind? ParseDnsUpstreamKind(string? value) => value switch
+    {
+        "doh" => DnsUpstreamKind.Doh,
+        "dot" => DnsUpstreamKind.Dot,
+        "udp" => DnsUpstreamKind.Udp,
+        "tcp" => DnsUpstreamKind.Tcp,
+        _ => null,
+    };
+
+    private static CertificateKind? ParseCertificateKind(string? value) => value switch
+    {
+        "manualPem" => CertificateKind.ManualPem,
+        "manualPfx" => CertificateKind.ManualPfx,
+        "selfSigned" => CertificateKind.SelfSigned,
+        "acme" => CertificateKind.Acme,
+        _ => null,
+    };
+
+    private static CoverMode? ParseCoverMode(string? value) => value switch
+    {
+        "welcome" => CoverMode.Welcome,
+        "static" => CoverMode.Static,
+        "mirror" => CoverMode.Mirror,
+        _ => null,
+    };
+
+    private static SecretReferenceKind? ParseSecretReferenceKind(string? value) => value switch
+    {
+        "environment" => SecretReferenceKind.Environment,
+        "file" => SecretReferenceKind.File,
+        "store" => SecretReferenceKind.Store,
+        _ => null,
+    };
+}

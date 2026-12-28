@@ -1,0 +1,560 @@
+using System.Buffers;
+using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+
+namespace TsubasaSharp.V1.Config;
+
+/// <summary>Canonical, deterministic UTF-8 JSON writers for valid v1 models.</summary>
+internal static class ConfigJsonWriter
+{
+    private static readonly JsonWriterOptions WriterOptions = new()
+    {
+        Indented = true,
+        NewLine = "\n",
+    };
+
+    public static string WriteServer(ServerConfig config, bool redacted)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", config.Version);
+            if (redacted)
+            {
+                writer.WriteBoolean("redacted", true);
+            }
+
+            WriteStringArray(writer, "domains", config.Domains);
+            writer.WritePropertyName("listeners");
+            writer.WriteStartArray();
+            foreach (var listener in Enumerate(config.Listeners))
+            {
+                WriteListener(writer, listener);
+            }
+
+            writer.WriteEndArray();
+            writer.WritePropertyName("certificate");
+            WriteCertificate(writer, config.Certificate, redacted);
+            writer.WritePropertyName("cover");
+            WriteCover(writer, config.Cover);
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan) + "\n";
+    }
+
+    public static string WriteClient(ClientConfig config, bool redacted)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("version", config.Version);
+            if (redacted)
+            {
+                writer.WriteBoolean("redacted", true);
+            }
+
+            writer.WritePropertyName("localProxy");
+            WriteLocalProxy(writer, config.LocalProxy);
+            writer.WritePropertyName("nodes");
+            writer.WriteStartArray();
+            foreach (var node in Enumerate(config.Nodes))
+            {
+                WriteNode(writer, node, redacted);
+            }
+
+            writer.WriteEndArray();
+            writer.WritePropertyName("pools");
+            writer.WriteStartArray();
+            foreach (var pool in Enumerate(config.Pools))
+            {
+                WritePool(writer, pool);
+            }
+
+            writer.WriteEndArray();
+            writer.WritePropertyName("policy");
+            WritePolicy(writer, config.Policy);
+            writer.WritePropertyName("dns");
+            WriteDns(writer, config.Dns);
+            writer.WritePropertyName("tun");
+            WriteTun(writer, config.Tun);
+            writer.WritePropertyName("systemProxy");
+            WriteSystemProxy(writer, config.SystemProxy);
+            writer.WritePropertyName("lanShare");
+            WriteLanShare(writer, config.LanShare);
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan) + "\n";
+    }
+
+    private static IEnumerable<T> Enumerate<T>(ImmutableArray<T> values) =>
+        values.IsDefault ? Enumerable.Empty<T>() : values;
+
+    private static void WriteStringArray(Utf8JsonWriter writer, string name, ImmutableArray<string> values)
+    {
+        writer.WritePropertyName(name);
+        writer.WriteStartArray();
+        foreach (var value in Enumerate(values))
+        {
+            writer.WriteStringValue(value);
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private static void WriteListener(Utf8JsonWriter writer, ListenerConfig? listener)
+    {
+        if (listener is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("id", listener.Id);
+        writer.WriteString("bind", listener.Bind);
+        writer.WriteNumber("port", listener.Port);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteCertificate(Utf8JsonWriter writer, CertificateConfig? certificate, bool redacted)
+    {
+        if (certificate is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("kind", certificate.Kind switch
+        {
+            CertificateKind.ManualPem => "manualPem",
+            CertificateKind.ManualPfx => "manualPfx",
+            CertificateKind.SelfSigned => "selfSigned",
+            CertificateKind.Acme => "acme",
+            _ => certificate.Kind.ToString(),
+        });
+
+        switch (certificate)
+        {
+            case ManualPemCertificateConfig pem:
+                writer.WritePropertyName("certificate");
+                WriteExternalReference(writer, pem.Certificate, redacted);
+                writer.WritePropertyName("privateKey");
+                WriteExternalReference(writer, pem.PrivateKey, redacted);
+                if (pem.PrivateKeyPassword is not null)
+                {
+                    writer.WritePropertyName("privateKeyPassword");
+                    WriteSecretReference(writer, pem.PrivateKeyPassword, redacted);
+                }
+                break;
+            case ManualPfxCertificateConfig pfx:
+                writer.WritePropertyName("file");
+                WriteExternalReference(writer, pfx.File, redacted);
+                if (pfx.Password is not null)
+                {
+                    writer.WritePropertyName("password");
+                    WriteSecretReference(writer, pfx.Password, redacted);
+                }
+                break;
+            case SelfSignedCertificateConfig selfSigned:
+                writer.WriteBoolean("acknowledgeRisk", selfSigned.AcknowledgeRisk);
+                break;
+            case AcmeCertificateConfig acme:
+                writer.WritePropertyName("account");
+                WriteSecretReference(writer, acme.Account, redacted);
+                break;
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteExternalReference(Utf8JsonWriter writer, ExternalReference? reference, bool redacted)
+    {
+        if (reference is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        if (reference.Path is not null)
+        {
+            writer.WriteString("path", reference.Path);
+        }
+
+        if (reference.Secret is not null)
+        {
+            writer.WritePropertyName("secret");
+            WriteSecretReference(writer, reference.Secret, redacted);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteSecretReference(Utf8JsonWriter writer, SecretReference? reference, bool redacted)
+    {
+        if (reference is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("kind", reference.Kind switch
+        {
+            SecretReferenceKind.Environment => "environment",
+            SecretReferenceKind.File => "file",
+            SecretReferenceKind.Store => "store",
+            _ => reference.Kind.ToString(),
+        });
+        writer.WriteString("name", redacted ? SecretValue.Mask : reference.Name.HasValue ? reference.Name.Reveal() : string.Empty);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteCover(Utf8JsonWriter writer, CoverConfig? cover)
+    {
+        if (cover is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("mode", cover.Mode switch
+        {
+            CoverMode.Welcome => "welcome",
+            CoverMode.Static => "static",
+            CoverMode.Mirror => "mirror",
+            _ => cover.Mode.ToString(),
+        });
+        switch (cover.Mode)
+        {
+            case CoverMode.Welcome:
+                if (cover.Welcome is not null)
+                {
+                    writer.WritePropertyName("welcome");
+                    WriteWelcome(writer, cover.Welcome);
+                }
+                break;
+            case CoverMode.Static:
+                if (cover.Static is not null)
+                {
+                    writer.WritePropertyName("static");
+                    writer.WriteStartObject();
+                    writer.WriteString("rootDirectory", cover.Static.RootDirectory);
+                    writer.WriteEndObject();
+                }
+                break;
+            case CoverMode.Mirror:
+                if (cover.Mirror is not null)
+                {
+                    writer.WritePropertyName("mirror");
+                    writer.WriteStartObject();
+                    writer.WriteString("upstreamUrl", cover.Mirror.UpstreamUrl);
+                    writer.WriteEndObject();
+                }
+                break;
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteWelcome(Utf8JsonWriter writer, WelcomeCoverConfig? welcome)
+    {
+        if (welcome is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        if (welcome.BrandName is not null)
+        {
+            writer.WriteString("brandName", welcome.BrandName);
+        }
+
+        if (welcome.Tagline is not null)
+        {
+            writer.WriteString("tagline", welcome.Tagline);
+        }
+
+        if (welcome.Description is not null)
+        {
+            writer.WriteString("description", welcome.Description);
+        }
+
+        if (welcome.ContactEmail is not null)
+        {
+            writer.WriteString("contactEmail", welcome.ContactEmail);
+        }
+
+        if (welcome.Language is not null)
+        {
+            writer.WriteString("language", welcome.Language);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteLocalProxy(Utf8JsonWriter writer, LocalProxyConfig? localProxy)
+    {
+        if (localProxy is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("bind", localProxy.Bind);
+        writer.WriteNumber("port", localProxy.Port);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteNode(Utf8JsonWriter writer, NodeConfig? node, bool redacted)
+    {
+        if (node is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("id", node.Id);
+        if (node.Name is not null)
+        {
+            writer.WriteString("name", node.Name);
+        }
+
+        writer.WriteString("endpoint", node.Endpoint);
+        if (node.ServerName is not null)
+        {
+            writer.WriteString("serverName", node.ServerName);
+        }
+
+        if (node.Credential is not null)
+        {
+            writer.WritePropertyName("credential");
+            WriteSecretReference(writer, node.Credential, redacted);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WritePool(Utf8JsonWriter writer, ExitPoolConfig? pool)
+    {
+        if (pool is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("id", pool.Id);
+        WriteStringArray(writer, "members", pool.Members);
+        writer.WriteString("selector", pool.Selector switch
+        {
+            ExitSelectorKind.Auto => "auto",
+            ExitSelectorKind.Smart => "smart",
+            ExitSelectorKind.Manual => "manual",
+            ExitSelectorKind.Failover => "failover",
+            ExitSelectorKind.LoadBalance => "loadBalance",
+            _ => pool.Selector.ToString(),
+        });
+        if (pool.ManualNodeId is not null)
+        {
+            writer.WriteString("manualNodeId", pool.ManualNodeId);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WritePolicy(Utf8JsonWriter writer, ClientPolicyConfig? policy)
+    {
+        if (policy is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("defaultPool", policy.DefaultPool);
+        WriteStringArray(writer, "ruleSetIds", policy.RuleSetIds);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteDns(Utf8JsonWriter writer, DnsConfig? dns)
+    {
+        if (dns is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("mode", dns.Mode switch
+        {
+            DnsMode.System => "system",
+            DnsMode.Custom => "custom",
+            _ => dns.Mode.ToString(),
+        });
+        writer.WritePropertyName("pools");
+        writer.WriteStartArray();
+        foreach (var pool in Enumerate(dns.Pools))
+        {
+            WriteDnsPool(writer, pool);
+        }
+
+        writer.WriteEndArray();
+        if (dns.DefaultPool is not null)
+        {
+            writer.WriteString("defaultPool", dns.DefaultPool);
+        }
+
+        writer.WritePropertyName("fakeIp");
+        WriteFakeIp(writer, dns.FakeIp);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteFakeIp(Utf8JsonWriter writer, FakeIpConfig? fakeIp)
+    {
+        if (fakeIp is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteBoolean("enabled", fakeIp.Enabled);
+        WriteStringArray(writer, "prefixes", fakeIp.Prefixes);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteDnsPool(Utf8JsonWriter writer, DnsPoolConfig? pool)
+    {
+        if (pool is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("id", pool.Id);
+        writer.WritePropertyName("upstreams");
+        writer.WriteStartArray();
+        foreach (var upstream in Enumerate(pool.Upstreams))
+        {
+            WriteUpstream(writer, upstream);
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteUpstream(Utf8JsonWriter writer, DnsUpstreamConfig? upstream)
+    {
+        if (upstream is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("type", upstream.Type switch
+        {
+            DnsUpstreamKind.Doh => "doh",
+            DnsUpstreamKind.Dot => "dot",
+            DnsUpstreamKind.Udp => "udp",
+            DnsUpstreamKind.Tcp => "tcp",
+            _ => upstream.Type.ToString(),
+        });
+        if (upstream.Url is not null)
+        {
+            writer.WriteString("url", upstream.Url);
+        }
+
+        if (upstream.Host is not null)
+        {
+            writer.WriteString("host", upstream.Host);
+        }
+
+        if (upstream.Address is not null)
+        {
+            writer.WriteString("address", upstream.Address);
+        }
+
+        if (upstream.Port is not null)
+        {
+            writer.WriteNumber("port", upstream.Port.Value);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WriteTun(Utf8JsonWriter writer, TunConfig? tun)
+    {
+        if (tun is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteString("mode", tun.Mode switch
+        {
+            TunMode.Disabled => "disabled",
+            TunMode.Split => "split",
+            TunMode.Full => "full",
+            _ => tun.Mode.ToString(),
+        });
+        writer.WriteBoolean("includeIpv6", tun.IncludeIpv6);
+        WriteStringArray(writer, "routes", tun.Routes);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteSystemProxy(Utf8JsonWriter writer, SystemProxyConfig? systemProxy)
+    {
+        if (systemProxy is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteBoolean("enabled", systemProxy.Enabled);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteLanShare(Utf8JsonWriter writer, LanShareConfig? lanShare)
+    {
+        if (lanShare is null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartObject();
+        writer.WriteBoolean("enabled", lanShare.Enabled);
+        writer.WriteString("bind", lanShare.Bind);
+        writer.WriteNumber("port", lanShare.Port);
+        writer.WriteString("authentication", lanShare.Authentication switch
+        {
+            LanShareAuthentication.Required => "required",
+            LanShareAuthentication.None => "none",
+            _ => lanShare.Authentication.ToString(),
+        });
+        writer.WriteBoolean("acknowledgeUnauthenticatedRisk", lanShare.AcknowledgeUnauthenticatedRisk);
+        WriteStringArray(writer, "allowedSources", lanShare.AllowedSources);
+        writer.WriteNumber("maxConnections", lanShare.MaxConnections);
+        if (lanShare.MaxBytesPerSecond is not null)
+        {
+            writer.WriteNumber("maxBytesPerSecond", lanShare.MaxBytesPerSecond.Value);
+        }
+
+        writer.WriteEndObject();
+    }
+}

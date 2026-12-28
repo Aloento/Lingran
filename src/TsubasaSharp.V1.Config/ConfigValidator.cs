@@ -1,0 +1,1050 @@
+using System.Collections.Immutable;
+using System.Net;
+using System.Net.Sockets;
+
+namespace TsubasaSharp.V1.Config;
+
+/// <summary>
+/// Semantic validation for the high-level v1 configuration models. Diagnostics
+/// never include values from the document. Parsed documents are additionally
+/// checked for unknown, duplicate and wrongly typed fields by <see cref="ConfigCodec"/>.
+/// </summary>
+public static class ConfigValidator
+{
+    public static IReadOnlyList<ConfigDiagnostic> Validate(ServerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var bag = new DiagnosticBag();
+        ValidateVersion(config.Version, bag);
+        ValidateServer(config, bag);
+        return bag.ToArray();
+    }
+
+    public static IReadOnlyList<ConfigDiagnostic> Validate(ClientConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var bag = new DiagnosticBag();
+        ValidateVersion(config.Version, bag);
+        ValidateClient(config, bag);
+        return bag.ToArray();
+    }
+
+    private static void ValidateVersion(int version, DiagnosticBag bag)
+    {
+        if (version == ConfigDefaults.SchemaVersion)
+        {
+            return;
+        }
+
+        bag.Add(version == 0 ? ConfigErrorCodes.LegacyVersion : ConfigErrorCodes.UnsupportedVersion, "$.version");
+    }
+
+    private static int Count<T>(ImmutableArray<T> items) => items.IsDefault ? 0 : items.Length;
+
+    private static IEnumerable<T> Enumerate<T>(ImmutableArray<T> items) => items.IsDefault ? Array.Empty<T>() : items;
+
+    private static void AddIfError(string? code, string path, DiagnosticBag bag)
+    {
+        if (code is not null)
+        {
+            bag.Add(code, path);
+        }
+    }
+
+    private static bool ValidateId(string? value, string path, DiagnosticBag bag)
+    {
+        if (ConfigRules.IsValidId(value))
+        {
+            return true;
+        }
+
+        bag.Add(ConfigErrorCodes.InvalidIdentifier, path);
+        return false;
+    }
+
+    private static void ValidateServer(ServerConfig config, DiagnosticBag bag)
+    {
+        ValidateDomains(config.Domains, bag);
+        ValidateListeners(config.Listeners, bag);
+
+        if (config.Certificate is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.certificate");
+        }
+        else
+        {
+            ValidateCertificate(config.Certificate, bag);
+        }
+
+        if (config.Cover is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.cover");
+        }
+        else
+        {
+            ValidateCover(config.Cover, bag);
+        }
+    }
+
+    private static void ValidateDomains(ImmutableArray<string> domains, DiagnosticBag bag)
+    {
+        var count = Count(domains);
+        if (count == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, "$.domains");
+        }
+
+        if (count > ConfigLimits.MaxDomains)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.domains");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var domain in Enumerate(domains))
+        {
+            var path = $"$.domains[{index}]";
+            if (domain is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidHostname, path);
+            }
+            else
+            {
+                if (!ConfigRules.IsValidHostname(domain, lowercaseOnly: true))
+                {
+                    bag.Add(ConfigErrorCodes.InvalidHostname, path);
+                }
+
+                if (!seen.Add(domain))
+                {
+                    bag.Add(ConfigErrorCodes.DuplicateValue, path);
+                }
+            }
+
+            index++;
+        }
+    }
+
+    private static void ValidateListeners(ImmutableArray<ListenerConfig> listeners, DiagnosticBag bag)
+    {
+        var count = Count(listeners);
+        if (count == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, "$.listeners");
+        }
+
+        if (count > ConfigLimits.MaxListeners)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.listeners");
+        }
+
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var accepted = new List<(IPAddress Address, int Port)>();
+        var index = 0;
+        foreach (var listener in Enumerate(listeners))
+        {
+            var path = $"$.listeners[{index}]";
+            if (listener is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, path);
+                index++;
+                continue;
+            }
+
+            if (ValidateId(listener.Id, path + ".id", bag) && !ids.Add(listener.Id))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateId, path + ".id");
+            }
+
+            var hasAddress = ConfigRules.TryParseIp(listener.Bind, out var address);
+            if (!hasAddress)
+            {
+                bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".bind");
+            }
+
+            var portValid = listener.Port is >= 1 and <= 65535;
+            if (!portValid)
+            {
+                bag.Add(ConfigErrorCodes.InvalidPort, path + ".port");
+            }
+
+            if (hasAddress && address is not null && portValid)
+            {
+                foreach (var existing in accepted)
+                {
+                    if (existing.Port == listener.Port && ConfigRules.AddressesOverlap(existing.Address, address))
+                    {
+                        bag.Add(ConfigErrorCodes.ListenPortConflict, path + ".port");
+                        break;
+                    }
+                }
+
+                accepted.Add((address, listener.Port));
+            }
+
+            index++;
+        }
+    }
+
+    private static void ValidateCertificate(CertificateConfig certificate, DiagnosticBag bag)
+    {
+        const string path = "$.certificate";
+        switch (certificate)
+        {
+            case ManualPemCertificateConfig pem:
+                ValidateExternalReference(pem.Certificate, path + ".certificate", bag);
+                ValidateExternalReference(pem.PrivateKey, path + ".privateKey", bag);
+                if (pem.PrivateKeyPassword is not null)
+                {
+                    ValidateSecretReference(pem.PrivateKeyPassword, path + ".privateKeyPassword", bag);
+                }
+                break;
+            case ManualPfxCertificateConfig pfx:
+                ValidateExternalReference(pfx.File, path + ".file", bag);
+                if (pfx.Password is not null)
+                {
+                    ValidateSecretReference(pfx.Password, path + ".password", bag);
+                }
+                break;
+            case SelfSignedCertificateConfig selfSigned:
+                if (!selfSigned.AcknowledgeRisk)
+                {
+                    bag.Add(ConfigErrorCodes.SelfSignedRiskNotAcknowledged, path + ".acknowledgeRisk");
+                }
+                break;
+            case AcmeCertificateConfig acme:
+                if (acme.Account is null)
+                {
+                    bag.Add(ConfigErrorCodes.RequiredField, path + ".account");
+                }
+                else
+                {
+                    ValidateSecretReference(acme.Account, path + ".account", bag);
+                }
+                break;
+            default:
+                bag.Add(ConfigErrorCodes.InvalidEnum, path + ".kind");
+                break;
+        }
+    }
+
+    private static void ValidateExternalReference(ExternalReference? reference, string path, DiagnosticBag bag)
+    {
+        if (reference is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path);
+            return;
+        }
+
+        var hasPath = reference.Path is not null;
+        var hasSecret = reference.Secret is not null;
+        if (!hasPath && !hasSecret)
+        {
+            bag.Add(ConfigErrorCodes.ExternalReferenceRequired, path);
+            return;
+        }
+
+        if (hasPath && hasSecret)
+        {
+            bag.Add(ConfigErrorCodes.ExternalReferenceConflict, path);
+        }
+
+        if (hasPath)
+        {
+            ValidatePath(reference.Path, path + ".path", bag);
+        }
+
+        if (hasSecret)
+        {
+            ValidateSecretReference(reference.Secret, path + ".secret", bag);
+        }
+    }
+
+    private static void ValidateSecretReference(SecretReference? reference, string path, DiagnosticBag bag)
+    {
+        if (reference is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path);
+            return;
+        }
+
+        if (!Enum.IsDefined(reference.Kind))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path + ".kind");
+        }
+
+        var name = reference.Name;
+        if (!name.HasValue || !ConfigRules.IsValidSecretName(name.Reveal()))
+        {
+            bag.Add(ConfigErrorCodes.InvalidSecretName, path + ".name");
+        }
+    }
+
+    private static void ValidatePath(string? value, string path, DiagnosticBag bag)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length > ConfigLimits.MaxPathLength || value.Any(char.IsControl))
+        {
+            bag.Add(ConfigErrorCodes.InvalidPath, path);
+            return;
+        }
+
+        if (!ConfigRules.IsAbsolutePath(value))
+        {
+            bag.Add(ConfigErrorCodes.PathNotAbsolute, path);
+        }
+    }
+
+    private static void ValidateCover(CoverConfig cover, DiagnosticBag bag)
+    {
+        if (!Enum.IsDefined(cover.Mode))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, "$.cover.mode");
+            return;
+        }
+
+        if (cover.Mode != CoverMode.Welcome && cover.Welcome is not null)
+        {
+            bag.Add(ConfigErrorCodes.CoverSectionNotAllowed, "$.cover.welcome");
+        }
+
+        if (cover.Mode != CoverMode.Static && cover.Static is not null)
+        {
+            bag.Add(ConfigErrorCodes.CoverSectionNotAllowed, "$.cover.static");
+        }
+
+        if (cover.Mode != CoverMode.Mirror && cover.Mirror is not null)
+        {
+            bag.Add(ConfigErrorCodes.CoverSectionNotAllowed, "$.cover.mirror");
+        }
+
+        switch (cover.Mode)
+        {
+            case CoverMode.Welcome:
+                if (cover.Welcome is null)
+                {
+                    bag.Add(ConfigErrorCodes.CoverSectionRequired, "$.cover.welcome");
+                }
+                else
+                {
+                    ValidateWelcome(cover.Welcome, bag);
+                }
+                break;
+            case CoverMode.Static:
+                if (cover.Static is null)
+                {
+                    bag.Add(ConfigErrorCodes.CoverSectionRequired, "$.cover.static");
+                }
+                else
+                {
+                    ValidateStaticCover(cover.Static, bag);
+                }
+                break;
+            case CoverMode.Mirror:
+                if (cover.Mirror is null)
+                {
+                    bag.Add(ConfigErrorCodes.CoverSectionRequired, "$.cover.mirror");
+                }
+                else
+                {
+                    ValidateMirrorCover(cover.Mirror, bag);
+                }
+                break;
+        }
+    }
+
+    private static void ValidateWelcome(WelcomeCoverConfig welcome, DiagnosticBag bag)
+    {
+        if (welcome.BrandName is not null)
+        {
+            AddIfError(ConfigRules.CheckText(welcome.BrandName), "$.cover.welcome.brandName", bag);
+        }
+
+        if (welcome.Tagline is not null)
+        {
+            AddIfError(ConfigRules.CheckText(welcome.Tagline), "$.cover.welcome.tagline", bag);
+        }
+
+        if (welcome.Description is not null)
+        {
+            AddIfError(ConfigRules.CheckText(welcome.Description), "$.cover.welcome.description", bag);
+        }
+
+        if (welcome.ContactEmail is not null && !ConfigRules.IsValidEmail(welcome.ContactEmail))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEmail, "$.cover.welcome.contactEmail");
+        }
+
+        if (welcome.Language is not null && !ConfigRules.IsValidLanguageTag(welcome.Language))
+        {
+            bag.Add(ConfigErrorCodes.InvalidLanguage, "$.cover.welcome.language");
+        }
+    }
+
+    private static void ValidateStaticCover(StaticCoverConfig cover, DiagnosticBag bag)
+    {
+        if (cover.RootDirectory is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.cover.static.rootDirectory");
+            return;
+        }
+
+        ValidatePath(cover.RootDirectory, "$.cover.static.rootDirectory", bag);
+    }
+
+    private static void ValidateMirrorCover(MirrorCoverConfig cover, DiagnosticBag bag)
+    {
+        if (cover.UpstreamUrl is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.cover.mirror.upstreamUrl");
+            return;
+        }
+
+        AddIfError(ConfigRules.CheckMirrorUrl(cover.UpstreamUrl), "$.cover.mirror.upstreamUrl", bag);
+    }
+
+    private static void ValidateClient(ClientConfig config, DiagnosticBag bag)
+    {
+        ValidateLocalProxy(config.LocalProxy, bag);
+        var nodeIds = ValidateNodes(config.Nodes, bag);
+        var poolIds = ValidatePools(config.Pools, nodeIds, bag);
+        ValidatePolicy(config.Policy, poolIds, bag);
+        ValidateDns(config.Dns, bag);
+        ValidateTun(config.Tun, bag);
+
+        if (config.SystemProxy is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.systemProxy");
+        }
+
+        ValidateLanShare(config.LanShare, config.LocalProxy, bag);
+    }
+
+    private static void ValidateLocalProxy(LocalProxyConfig? localProxy, DiagnosticBag bag)
+    {
+        if (localProxy is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.localProxy");
+            return;
+        }
+
+        if (!ConfigRules.TryParseIp(localProxy.Bind, out var address))
+        {
+            bag.Add(ConfigErrorCodes.InvalidIpAddress, "$.localProxy.bind");
+        }
+        else if (!ConfigRules.IsLoopbackAddress(address))
+        {
+            bag.Add(ConfigErrorCodes.LocalProxyBindNotLoopback, "$.localProxy.bind");
+        }
+
+        if (localProxy.Port is < 1 or > 65535)
+        {
+            bag.Add(ConfigErrorCodes.InvalidPort, "$.localProxy.port");
+        }
+    }
+
+    private static HashSet<string> ValidateNodes(ImmutableArray<NodeConfig> nodes, DiagnosticBag bag)
+    {
+        var nodeIds = new HashSet<string>(StringComparer.Ordinal);
+        var count = Count(nodes);
+        if (count == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, "$.nodes");
+        }
+
+        if (count > ConfigLimits.MaxNodes)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.nodes");
+        }
+
+        var index = 0;
+        foreach (var node in Enumerate(nodes))
+        {
+            var path = $"$.nodes[{index}]";
+            if (node is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, path);
+                index++;
+                continue;
+            }
+
+            if (ValidateId(node.Id, path + ".id", bag) && !nodeIds.Add(node.Id))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateId, path + ".id");
+            }
+
+            if (node.Name is not null)
+            {
+                AddIfError(ConfigRules.CheckText(node.Name), path + ".name", bag);
+            }
+
+            if (string.IsNullOrEmpty(node.Endpoint))
+            {
+                bag.Add(ConfigErrorCodes.RequiredField, path + ".endpoint");
+            }
+            else
+            {
+                AddIfError(ConfigRules.CheckHttpsUrl(node.Endpoint), path + ".endpoint", bag);
+            }
+
+            if (node.ServerName is not null && !ConfigRules.IsValidHostname(node.ServerName, lowercaseOnly: false))
+            {
+                bag.Add(ConfigErrorCodes.InvalidHostname, path + ".serverName");
+            }
+
+            if (node.Credential is not null)
+            {
+                ValidateSecretReference(node.Credential, path + ".credential", bag);
+            }
+
+            index++;
+        }
+
+        return nodeIds;
+    }
+
+    private static HashSet<string> ValidatePools(ImmutableArray<ExitPoolConfig> pools, HashSet<string> nodeIds, DiagnosticBag bag)
+    {
+        var poolIds = new HashSet<string>(StringComparer.Ordinal);
+        var count = Count(pools);
+        if (count == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, "$.pools");
+        }
+
+        if (count > ConfigLimits.MaxPools)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.pools");
+        }
+
+        var index = 0;
+        foreach (var pool in Enumerate(pools))
+        {
+            var path = $"$.pools[{index}]";
+            if (pool is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, path);
+                index++;
+                continue;
+            }
+
+            if (ValidateId(pool.Id, path + ".id", bag) && !poolIds.Add(pool.Id))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateId, path + ".id");
+            }
+
+            var memberCount = Count(pool.Members);
+            if (memberCount == 0)
+            {
+                bag.Add(ConfigErrorCodes.ListTooShort, path + ".members");
+            }
+
+            if (memberCount > ConfigLimits.MaxPoolMembers)
+            {
+                bag.Add(ConfigErrorCodes.ListTooLong, path + ".members");
+            }
+
+            var members = new HashSet<string>(StringComparer.Ordinal);
+            var memberIndex = 0;
+            foreach (var member in Enumerate(pool.Members))
+            {
+                var memberPath = $"{path}.members[{memberIndex}]";
+                if (member is null || !nodeIds.Contains(member))
+                {
+                    bag.Add(ConfigErrorCodes.ReferenceNotFound, memberPath);
+                }
+                else if (!members.Add(member))
+                {
+                    bag.Add(ConfigErrorCodes.DuplicateValue, memberPath);
+                }
+
+                memberIndex++;
+            }
+
+            if (!Enum.IsDefined(pool.Selector))
+            {
+                bag.Add(ConfigErrorCodes.InvalidEnum, path + ".selector");
+            }
+            else if (pool.Selector == ExitSelectorKind.Manual)
+            {
+                if (pool.ManualNodeId is null)
+                {
+                    bag.Add(ConfigErrorCodes.ManualSelectorRequired, path + ".manualNodeId");
+                }
+                else if (!members.Contains(pool.ManualNodeId))
+                {
+                    bag.Add(ConfigErrorCodes.ReferenceNotFound, path + ".manualNodeId");
+                }
+            }
+            else if (pool.ManualNodeId is not null)
+            {
+                bag.Add(ConfigErrorCodes.ManualSelectorNotAllowed, path + ".manualNodeId");
+            }
+
+            index++;
+        }
+
+        return poolIds;
+    }
+
+    private static void ValidatePolicy(ClientPolicyConfig? policy, HashSet<string> poolIds, DiagnosticBag bag)
+    {
+        if (policy is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.policy");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(policy.DefaultPool))
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.policy.defaultPool");
+        }
+        else if (!poolIds.Contains(policy.DefaultPool))
+        {
+            bag.Add(ConfigErrorCodes.ReferenceNotFound, "$.policy.defaultPool");
+        }
+
+        var count = Count(policy.RuleSetIds);
+        if (count > ConfigLimits.MaxRuleSetReferences)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.policy.ruleSetIds");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var ruleSetId in Enumerate(policy.RuleSetIds))
+        {
+            var path = $"$.policy.ruleSetIds[{index}]";
+            if (ruleSetId is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidIdentifier, path);
+                index++;
+                continue;
+            }
+
+            if (ValidateId(ruleSetId, path, bag) && !seen.Add(ruleSetId))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, path);
+            }
+
+            index++;
+        }
+    }
+
+    private static void ValidateDns(DnsConfig? dns, DiagnosticBag bag)
+    {
+        if (dns is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.dns");
+            return;
+        }
+
+        if (!Enum.IsDefined(dns.Mode))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, "$.dns.mode");
+            return;
+        }
+
+        if (dns.Mode == DnsMode.System)
+        {
+            if (Count(dns.Pools) > 0)
+            {
+                bag.Add(ConfigErrorCodes.DnsCustomSettingsNotAllowed, "$.dns.pools");
+            }
+
+            if (dns.DefaultPool is not null)
+            {
+                bag.Add(ConfigErrorCodes.DnsCustomSettingsNotAllowed, "$.dns.defaultPool");
+            }
+
+            if (dns.FakeIp is not null && (dns.FakeIp.Enabled || Count(dns.FakeIp.Prefixes) > 0))
+            {
+                bag.Add(ConfigErrorCodes.DnsCustomSettingsNotAllowed, "$.dns.fakeIp");
+            }
+
+            return;
+        }
+
+        var poolIds = new HashSet<string>(StringComparer.Ordinal);
+        var poolCount = Count(dns.Pools);
+        if (poolCount == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, "$.dns.pools");
+        }
+
+        if (poolCount > ConfigLimits.MaxDnsPools)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.dns.pools");
+        }
+
+        var index = 0;
+        foreach (var pool in Enumerate(dns.Pools))
+        {
+            var path = $"$.dns.pools[{index}]";
+            if (pool is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, path);
+                index++;
+                continue;
+            }
+
+            if (ValidateId(pool.Id, path + ".id", bag) && !poolIds.Add(pool.Id))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateId, path + ".id");
+            }
+
+            var upstreamCount = Count(pool.Upstreams);
+            if (upstreamCount == 0)
+            {
+                bag.Add(ConfigErrorCodes.ListTooShort, path + ".upstreams");
+            }
+
+            if (upstreamCount > ConfigLimits.MaxDnsUpstreams)
+            {
+                bag.Add(ConfigErrorCodes.ListTooLong, path + ".upstreams");
+            }
+
+            var upstreamIndex = 0;
+            foreach (var upstream in Enumerate(pool.Upstreams))
+            {
+                var upstreamPath = $"{path}.upstreams[{upstreamIndex}]";
+                if (upstream is null)
+                {
+                    bag.Add(ConfigErrorCodes.InvalidType, upstreamPath);
+                }
+                else
+                {
+                    ValidateDnsUpstream(upstream, upstreamPath, bag);
+                }
+
+                upstreamIndex++;
+            }
+
+            index++;
+        }
+
+        if (string.IsNullOrEmpty(dns.DefaultPool))
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.dns.defaultPool");
+        }
+        else if (!poolIds.Contains(dns.DefaultPool))
+        {
+            bag.Add(ConfigErrorCodes.ReferenceNotFound, "$.dns.defaultPool");
+        }
+
+        ValidateFakeIp(dns.FakeIp, bag);
+    }
+
+    private static void ValidateDnsUpstream(DnsUpstreamConfig upstream, string path, DiagnosticBag bag)
+    {
+        if (!Enum.IsDefined(upstream.Type))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path + ".type");
+            return;
+        }
+
+        switch (upstream.Type)
+        {
+            case DnsUpstreamKind.Doh:
+                if (string.IsNullOrEmpty(upstream.Url))
+                {
+                    bag.Add(ConfigErrorCodes.RequiredField, path + ".url");
+                }
+                else
+                {
+                    AddIfError(ConfigRules.CheckHttpsUrl(upstream.Url), path + ".url", bag);
+                }
+
+                if (upstream.Host is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".host");
+                }
+
+                if (upstream.Address is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".address");
+                }
+
+                if (upstream.Port is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".port");
+                }
+                break;
+            case DnsUpstreamKind.Dot:
+                if (string.IsNullOrEmpty(upstream.Host))
+                {
+                    bag.Add(ConfigErrorCodes.RequiredField, path + ".host");
+                }
+                else if (!ConfigRules.IsValidHostnameOrIpAddress(upstream.Host))
+                {
+                    bag.Add(ConfigErrorCodes.InvalidHostname, path + ".host");
+                }
+
+                if (upstream.Url is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".url");
+                }
+
+                if (upstream.Address is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".address");
+                }
+
+                if (upstream.Port is not null)
+                {
+                    ValidateOptionalPort(upstream.Port.Value, path + ".port", bag);
+                }
+                break;
+            case DnsUpstreamKind.Udp:
+            case DnsUpstreamKind.Tcp:
+                if (string.IsNullOrEmpty(upstream.Address))
+                {
+                    bag.Add(ConfigErrorCodes.RequiredField, path + ".address");
+                }
+                else if (!ConfigRules.TryParseIp(upstream.Address, out _))
+                {
+                    bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".address");
+                }
+
+                if (upstream.Url is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".url");
+                }
+
+                if (upstream.Host is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".host");
+                }
+
+                if (upstream.Port is not null)
+                {
+                    ValidateOptionalPort(upstream.Port.Value, path + ".port", bag);
+                }
+                break;
+        }
+    }
+
+    private static void ValidateOptionalPort(int port, string path, DiagnosticBag bag)
+    {
+        if (port is < 1 or > 65535)
+        {
+            bag.Add(ConfigErrorCodes.InvalidPort, path);
+        }
+    }
+
+    private static void ValidateFakeIp(FakeIpConfig? fakeIp, DiagnosticBag bag)
+    {
+        const string path = "$.dns.fakeIp";
+        if (fakeIp is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path);
+            return;
+        }
+
+        var count = Count(fakeIp.Prefixes);
+        if (fakeIp.Enabled && count == 0)
+        {
+            bag.Add(ConfigErrorCodes.FakeIpPrefixesRequired, path + ".prefixes");
+        }
+
+        if (!fakeIp.Enabled && count > 0)
+        {
+            bag.Add(ConfigErrorCodes.FakeIpPrefixesNotAllowed, path + ".prefixes");
+        }
+
+        if (count > ConfigLimits.MaxFakeIpPrefixes)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, path + ".prefixes");
+        }
+
+        var accepted = new List<(IPAddress Address, int PrefixLength)>();
+        var index = 0;
+        foreach (var prefix in Enumerate(fakeIp.Prefixes))
+        {
+            var prefixPath = $"{path}.prefixes[{index}]";
+            if (prefix is null || !ConfigRules.TryParseCidr(prefix, out var address, out var prefixLength))
+            {
+                bag.Add(ConfigErrorCodes.InvalidCidr, prefixPath);
+                index++;
+                continue;
+            }
+
+            var overlap = false;
+            foreach (var existing in accepted)
+            {
+                if (ConfigRules.CidrsOverlap(existing.Address, existing.PrefixLength, address, prefixLength))
+                {
+                    overlap = true;
+                    break;
+                }
+            }
+
+            if (overlap)
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, prefixPath);
+            }
+            else
+            {
+                accepted.Add((address, prefixLength));
+            }
+
+            index++;
+        }
+    }
+
+    private static void ValidateTun(TunConfig? tun, DiagnosticBag bag)
+    {
+        if (tun is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.tun");
+            return;
+        }
+
+        if (!Enum.IsDefined(tun.Mode))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, "$.tun.mode");
+            return;
+        }
+
+        var count = Count(tun.Routes);
+        if (tun.Mode == TunMode.Disabled)
+        {
+            if (tun.IncludeIpv6)
+            {
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, "$.tun.includeIpv6");
+            }
+
+            if (count > 0)
+            {
+                bag.Add(ConfigErrorCodes.TunRoutesNotAllowed, "$.tun.routes");
+            }
+
+            return;
+        }
+
+        if (tun.Mode == TunMode.Full)
+        {
+            if (count > 0)
+            {
+                bag.Add(ConfigErrorCodes.TunRoutesNotAllowed, "$.tun.routes");
+            }
+
+            return;
+        }
+
+        if (count == 0)
+        {
+            bag.Add(ConfigErrorCodes.TunRoutesRequired, "$.tun.routes");
+        }
+
+        if (count > ConfigLimits.MaxTunRoutes)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.tun.routes");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var route in Enumerate(tun.Routes))
+        {
+            var path = $"$.tun.routes[{index}]";
+            if (route is null || !ConfigRules.TryParseCidr(route, out var address, out _))
+            {
+                bag.Add(ConfigErrorCodes.InvalidCidr, path);
+            }
+            else
+            {
+                if (address.AddressFamily == AddressFamily.InterNetworkV6 && !tun.IncludeIpv6)
+                {
+                    bag.Add(ConfigErrorCodes.TunIpv6RouteRequiresIpv6, path);
+                }
+
+                if (!seen.Add(route))
+                {
+                    bag.Add(ConfigErrorCodes.DuplicateValue, path);
+                }
+            }
+
+            index++;
+        }
+    }
+
+    private static void ValidateLanShare(LanShareConfig? lanShare, LocalProxyConfig? localProxy, DiagnosticBag bag)
+    {
+        if (lanShare is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.lanShare");
+            return;
+        }
+
+        var bindValid = ConfigRules.TryParseIp(lanShare.Bind, out var bindAddress) && bindAddress is not null;
+        if (!bindValid)
+        {
+            bag.Add(ConfigErrorCodes.InvalidIpAddress, "$.lanShare.bind");
+        }
+
+        var portValid = lanShare.Port is >= 1 and <= 65535;
+        if (!portValid)
+        {
+            bag.Add(ConfigErrorCodes.InvalidPort, "$.lanShare.port");
+        }
+
+        if (!Enum.IsDefined(lanShare.Authentication))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, "$.lanShare.authentication");
+        }
+
+        if (lanShare.MaxConnections is < 1 or > 4096)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, "$.lanShare.maxConnections");
+        }
+
+        if (lanShare.MaxBytesPerSecond is not null && (lanShare.MaxBytesPerSecond < 1 || lanShare.MaxBytesPerSecond > 1000000000L))
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, "$.lanShare.maxBytesPerSecond");
+        }
+
+        var sourceCount = Count(lanShare.AllowedSources);
+        if (sourceCount > ConfigLimits.MaxAllowedSources)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.lanShare.allowedSources");
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var source in Enumerate(lanShare.AllowedSources))
+        {
+            var path = $"$.lanShare.allowedSources[{index}]";
+            if (source is null || !ConfigRules.TryParseCidr(source, out _, out _))
+            {
+                bag.Add(ConfigErrorCodes.InvalidCidr, path);
+            }
+            else if (!seen.Add(source))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, path);
+            }
+
+            index++;
+        }
+
+        if (!lanShare.Enabled)
+        {
+            return;
+        }
+
+        if (Enum.IsDefined(lanShare.Authentication) && lanShare.Authentication == LanShareAuthentication.None && !lanShare.AcknowledgeUnauthenticatedRisk)
+        {
+            bag.Add(ConfigErrorCodes.LanShareUnauthenticatedRiskNotAcknowledged, "$.lanShare.acknowledgeUnauthenticatedRisk");
+        }
+
+        if (bindValid && bindAddress is not null && !ConfigRules.IsLoopbackAddress(bindAddress) && sourceCount == 0)
+        {
+            bag.Add(ConfigErrorCodes.LanShareSourcesRequired, "$.lanShare.allowedSources");
+        }
+
+        if (bindValid && bindAddress is not null && portValid && localProxy is not null &&
+            ConfigRules.TryParseIp(localProxy.Bind, out var localProxyAddress) && localProxyAddress is not null &&
+            localProxy.Port == lanShare.Port && ConfigRules.AddressesOverlap(bindAddress, localProxyAddress))
+        {
+            bag.Add(ConfigErrorCodes.PortConflict, "$.lanShare.port");
+        }
+    }
+}
