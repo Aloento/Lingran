@@ -12,12 +12,15 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\TsubasaSharp.Cli\TsubasaSharp.Cli.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.RuleSets.Feed\TsubasaSharp.RuleSets.Feed.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\TsubasaSharp.ClientHost.Tests\ClientHostTestData.cs" Link="Shared\ClientHostTestData.cs" />
     <Compile Include="..\TsubasaSharp.ClientHost.Tests\ClientHostWireClient.cs" Link="Shared\ClientHostWireClient.cs" />
     <Compile Include="..\TsubasaSharp.ClientHost.Tests\TestOnlyCarrier.cs" Link="Shared\TestOnlyCarrier.cs" />
     <Compile Include="..\TsubasaSharp.ClientHost.Tests\DomainDnsTestSupport.cs" Link="Shared\DomainDnsTestSupport.cs" />
+    <Compile Include="..\TsubasaSharp.RuleSets.Feed.Tests\TestSupport\FeedTestSupport.cs" Link="Shared\FeedTestSupport.cs" />
+    <Compile Include="..\TsubasaSharp.RuleSets.Feed.Tests\TestSupport\ManualTimeProvider.cs" Link="Shared\FeedManualTimeProvider.cs" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

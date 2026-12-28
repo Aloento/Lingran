@@ -35,7 +35,7 @@ internal static class CliPolicyBridge
     internal const string PolicyId = "cli.v1";
     internal const string DefaultRuleId = "_cli.default";
 
-    internal static CliPolicyBuild Build(ClientHostPlan plan)
+    internal static CliPolicyBuild Build(ClientHostPlan plan, IRuleSetCatalog? ruleSetCatalog = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         var errors = new List<CliDiagnostic>();
@@ -74,7 +74,7 @@ internal static class CliPolicyBridge
             return new CliPolicyBuild { Errors = errors, Warnings = warnings };
 
         var declaredRuleSets = new HashSet<string>(plan.RuleSetIds, StringComparer.Ordinal);
-        BuiltinPolicyRuleSetCatalog? catalog = CheckRuleSetCatalog(plan, errors);
+        IRuleSetCatalog? catalog = CheckRuleSetCatalog(plan, ruleSetCatalog, errors);
         if (errors.Count != 0)
             return new CliPolicyBuild { Errors = errors, Warnings = warnings };
 
@@ -171,12 +171,29 @@ internal static class CliPolicyBridge
         };
     }
 
-    private static BuiltinPolicyRuleSetCatalog? CheckRuleSetCatalog(ClientHostPlan plan, List<CliDiagnostic> errors)
+    private static IRuleSetCatalog? CheckRuleSetCatalog(ClientHostPlan plan, IRuleSetCatalog? explicitCatalog, List<CliDiagnostic> errors)
     {
         bool needsCatalog = plan.RuleSetIds.Count != 0
             || plan.Rules.Any(static rule => rule?.Match?.RuleSet is not null);
         if (!needsCatalog)
             return null;
+
+        if (explicitCatalog is not null)
+        {
+            for (int index = 0; index < plan.RuleSetIds.Count; index++)
+            {
+                string ruleSetId = plan.RuleSetIds[index] ?? string.Empty;
+                RuleSetResolution resolution = explicitCatalog.Resolve(ruleSetId, null);
+                if (resolution.Status != RuleSetResolutionStatus.Resolved)
+                {
+                    errors.Add(new CliDiagnostic(
+                        "cli.policy_rule_set_unknown",
+                        $"$.policy.ruleSetIds[{index}]",
+                        resolution.Message ?? "The declared rule set is not available in the configured rule-set store."));
+                }
+            }
+            return explicitCatalog;
+        }
 
         BuiltinPolicyRuleSetCatalog catalog;
         try

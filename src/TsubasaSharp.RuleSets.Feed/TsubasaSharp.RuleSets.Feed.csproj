@@ -12,5 +12,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.RuleSets.Feed.Tests" />
+    <InternalsVisibleTo Include="tsubasa" />
+    <InternalsVisibleTo Include="TsubasaSharp.Cli.Tests" />
   </ItemGroup>
 </Project>

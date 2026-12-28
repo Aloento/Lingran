@@ -12,9 +12,11 @@ explicit numeric datagram targets. It is a development slice, not an installer, 
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+    [--rule-set-store <directory>]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+    [--rule-set-store <directory>]
 tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
     [--system-proxy-service <name>]
 tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -208,10 +210,32 @@ a listener is opened. The CLI owns the system-proxy gate so that loader does not
 `systemProxy.enabled`: enabling it without the per-run flags is rejected (see above), never
 silently omitted. There is no direct, plaintext or unconfigured fallback.
 
-The CLI also accepts ordered `policy.rules` and built-in references in `policy.ruleSetIds`; the
-Config README defines the rule syntax. Rule sets are loaded from the embedded built-in catalog,
-and an unknown id or version mismatch rejects the document before any listener opens. A document
-without `rules` keeps the existing default-pool-only routing.
+The CLI also accepts ordered `policy.rules` and rule-set references in `policy.ruleSetIds`; the
+Config README defines the rule syntax. Without `--rule-set-store`, rule sets are loaded from the
+embedded built-in catalog, and an unknown id or version mismatch rejects the document before any
+listener opens. A document without `rules` keeps the existing default-pool-only routing.
+
+`--rule-set-store <directory>` is an explicit opt-in accepted only by `check-config` and `run`.
+The directory must already contain an initialized `RuleSetBundleStore` (`state.json`); the CLI
+never creates or repairs it and never falls back to the built-in or legacy sets when this option
+is present. `check-config` loads `ActiveBundlePolicyRuleSetCatalog` from the store's persisted
+`Current` bundle, compiles the full 16-set policy, and prints `rule-sets: active ...`; it makes
+no network requests or writes. Missing, invalid, incomplete, or tampered bundles fail closed
+before a listener opens (or before the host starts for `run`). The default path without this
+option is unchanged.
+
+During `run`, after host composition the CLI starts a foreground `RuleSetFeedScheduler` on the
+same store. It waits for the persisted daily gate (backoff after failures), runs at most one
+check at a time, wakes at the next due time, and is cancelled and observed before the host and
+system proxy stop. It uses only the existing authorized GitHub feed contract and injected
+runtime for tests; no update data is passed to the live policy compiler. A successful update
+atomically switches the store's `Current` bundle for the next start, prints
+`rule-sets: updated ...; restart required, live policy remains <version>`, and requires a
+restart to compile and use it. A failed check prints bounded result/reason lines, records
+backoff state, and leaves the host running on its startup policy and last-good store bundle.
+There is no hot reload or silent fallback. A store rollback is likewise adopted only by a later
+load/start, never by replacing the running snapshot. See the RuleSets.Feed README for the
+allowlist, integrity checks, limits, and scheduler contract.
 
 Only environment and file credential references are resolved, by the CLI itself. An environment
 reference names the variable; a file reference names one bare file under the explicit
@@ -287,6 +311,11 @@ probe facts (UDP transport, explicit numeric destination and source endpoint/por
 or private UDP destinations do not select a policy exit. DNS tests cover the CLI gates and strict DNS trust
 root, typed fake-IP/system/encrypted-upstream rejections, and a real loopback `DnsHost` over a
 UDP upstream through the test connector seam (not a production carrier or encrypted-DNS proof).
+Rule-set store tests use a synthetic 16-set store, a fake GitHub HTTP handler, and
+`ManualTimeProvider`; they exercise offline `check-config`, update-to-catalog reload and real
+`PolicyEvaluator` matching, failed-check preservation of the startup policy, and the scheduler
+in a real in-process composed `ClientHost` through an internal lifecycle seam. They do not use
+the live network or prove a compiled-process carrier run with `--rule-set-store`.
 
 System-proxy unit tests use a test-only in-memory backend injected through an internal runtime seam
 (visible only to the CLI test assembly; the shipped CLI has no environment or configuration switch
@@ -353,9 +382,11 @@ skip condition.)
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+    [--rule-set-store <directory>]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
+    [--rule-set-store <directory>]
 tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
     [--system-proxy-service <name>]
 tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -499,9 +530,23 @@ OS resolver 的前提下 fail closed。有 custom DNS 时，域名 UDP 回复在
 
 配置路径必须显式提供，且不会回显。解析、验证、大小与未知字段规则复用现有配置和客户端宿主模块。
 CLI 接受上述显式自定义 DNS 形式与显式 `systemProxy.enabled` opt-in，并拒绝 `SecretReferenceKind.Store`。
-CLI 也接受有序的 `policy.rules` 与 `policy.ruleSetIds` 中引用的
-内置规则集；规则语法见 Config README。规则集从内嵌的内置目录加载，未知 id 或版本不匹配会在打开
-任何监听器前拒绝该文档。未写 `rules` 的文档保留原有仅默认池路由。fake-IP、TUN、LAN 共享以及
+CLI 也接受有序的 `policy.rules` 与 `policy.ruleSetIds` 中引用的规则集；规则语法见 Config README。
+未指定 `--rule-set-store` 时，规则集从内嵌的内置目录加载，未知 id 或版本不匹配会在打开任何监听器前
+拒绝该文档。未写 `rules` 的文档保留原有仅默认池路由。
+
+`--rule-set-store <directory>` 是仅 `check-config` 和 `run` 接受的显式 opt-in。目录必须已含初始化过的
+`RuleSetBundleStore`（`state.json`）；CLI 既不创建也不修复它，指定该选项后绝不回退到内置或旧版规则集。
+`check-config` 从 store 的持久化 `Current` bundle 用 `ActiveBundlePolicyRuleSetCatalog` 加载并编译完整
+16 集策略，输出 `rule-sets: active ...`；不发起网络请求也不写入。缺失、无效、不完整或被篡改的 bundle
+会在打开任何监听器（对 `run` 则在宿主启动）前 fail-closed。无此选项的默认路径不变。
+
+`run` 在宿主组合完成后，于同一 store 上启动前台 `RuleSetFeedScheduler`。它等待持久化的每日门槛（失败后
+按退避），一次最多运行一次检查，到下一个到期时间才唤醒，并在宿主和系统代理停止前被取消并等待结束。
+它只使用既有获授权的 GitHub feed 合约和测试可注入的运行时。成功更新会原子切换 store 的 `Current` bundle
+供下次启动使用，打印 `rule-sets: updated ...; restart required, live policy remains <version>`；需要重启
+才能编译并使用。失败检查只打印有界的 result/reason 行并记录退避状态，宿主继续运行于启动时策略和 store
+的 last-good bundle，不存在热重载或静默回退。store 回滚同样只在之后的加载/启动被采用，绝不替换运行中的
+快照。白名单、完整性检查、上限与调度器合约见 RuleSets.Feed README。fake-IP、TUN、LAN 共享以及
 其他仍会被 `ClientHostConfigLoader` 拒绝的能力，都会在打开任何监听器之前以诊断形式 fail-closed。
 系统代理门禁由 CLI 自己负责，
 ClientHostConfigLoader 不会静默忽略 `systemProxy.enabled`：未带每次运行的显式参数就启用会被
@@ -560,6 +605,10 @@ CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `Clien
 UDP 目标不会选中策略出口。DNS 测试覆盖 CLI 门禁与严格 DNS 信任根、带类型的 fake-IP/系统模式/
 加密 upstream 拒绝，以及经测试 connector 接缝使用真实回环 `DnsHost` 与 UDP upstream 的解析
 （不是生产 carrier 或加密 DNS 证明）。
+规则集 store 测试使用合成的 16 集 store、假 GitHub HTTP handler 和 `ManualTimeProvider`；覆盖离线
+`check-config`、更新后重载目录与真实 `PolicyEvaluator` 匹配、失败检查保留启动时策略，以及经内部生命周期
+接缝在真实进程内组合的 `ClientHost` 中运行调度器。它们不使用真实网络，也不证明带 `--rule-set-store` 的
+编译后进程 carrier 运行。
 
 系统代理单元测试通过仅对 CLI 测试程序集可见的内部运行时接缝注入测试专用内存后端（发布的 CLI
 没有环境变量或配置开关可启用它）。它们覆盖：已启用配置但无显式同意、未启用却给同意参数、不支持的
