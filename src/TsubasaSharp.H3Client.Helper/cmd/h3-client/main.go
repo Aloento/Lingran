@@ -22,6 +22,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -487,6 +488,29 @@ func run(out *frameWriter) error {
 		once.Do(func() { terminated <- signal })
 	}
 
+	// DATAGRAM frames arrive in bursts that can exceed quic-go's small receive
+	// queue. Drain them promptly into our own bounded egress queue so a
+	// temporarily slow stdout pipe does not make quic-go discard them while the
+	// receive loop is blocked in a synchronous pipe write. This is not a
+	// lossless channel: if the queue fills, drop the newest datagram (counted
+	// below) and rely on TS1's own retransmission, as for any other H3 datagram
+	// loss. Capacity bounds memory to 4096 payloads (at most 8 MiB at MPS 2048).
+	outbound := make(chan []byte, 4096)
+	var egressDrops atomic.Uint64
+	var outboundWG sync.WaitGroup
+	outboundWG.Add(1)
+	go func() {
+		defer outboundWG.Done()
+		for datagram := range outbound {
+			if err := out.write(frameData, datagram); err != nil {
+				terminate(terminalSignal{reason: "local_close", detail: "parent IPC output closed"})
+				for range outbound {
+				}
+				return
+			}
+		}
+	}()
+
 	// The single stdin reader owns all inbound IPC reads after HELLO. It hands
 	// complete TS1 payloads to the main loop; the main loop is the only caller
 	// of SendDatagram, preserving input order on the datagram stream.
@@ -500,7 +524,9 @@ func run(out *frameWriter) error {
 			events <- event{kind: kind, payload: payload}
 		}
 	}()
+	receiveDone := make(chan struct{})
 	go func() {
+		defer close(receiveDone)
 		for {
 			datagram, err := stream.ReceiveDatagram(ctx)
 			if err != nil {
@@ -514,9 +540,10 @@ func run(out *frameWriter) error {
 				terminate(terminalSignal{reason: "protocol_error", detail: fmt.Sprintf("peer datagram payload %d exceeds negotiated TS1 carrier payload %d", len(datagram), hello.MaxPacketSize)})
 				return
 			}
-			if err := out.write(frameData, datagram); err != nil {
-				terminate(terminalSignal{reason: "local_close", detail: "parent IPC output closed"})
-				return
+			select {
+			case outbound <- datagram:
+			default:
+				egressDrops.Add(1)
 			}
 		}
 	}()
@@ -578,12 +605,19 @@ loop:
 	}
 
 	cancel()
+	<-receiveDone
+	close(outbound)
+	outboundWG.Wait()
 	stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 	stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
 	_ = clientConn.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "client closing")
 	_ = conn.CloseWithError(quic.ApplicationErrorCode(0), "client closing")
 	_ = response.Body.Close()
-	return out.writeJSON(frameClosed, closedMessage{Reason: signal.reason, Detail: signal.detail})
+	detail := signal.detail
+	if drops := egressDrops.Load(); drops > 0 {
+		detail = fmt.Sprintf("%s (helper egress queue dropped %d datagram(s))", detail, drops)
+	}
+	return out.writeJSON(frameClosed, closedMessage{Reason: signal.reason, Detail: detail})
 }
 
 func h3ErrorIsRequestCanceled(err error) bool {
