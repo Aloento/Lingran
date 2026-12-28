@@ -62,4 +62,3 @@ public sealed class DiagnosticStatusService : IDiagnosticStatusService
         return new DiagnosticStatusSnapshot(checks, definitions.Count, probeCount);
     }
 }
-

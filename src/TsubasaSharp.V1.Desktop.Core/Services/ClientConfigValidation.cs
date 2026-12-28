@@ -114,4 +114,3 @@ public sealed class ClientConfigValidationService : IClientConfigValidationServi
             ConfigCodec.SerializeRedacted(document));
     }
 }
-
