@@ -202,11 +202,16 @@ against a real registry, gsettings or networksetup in this change.
 The config path is mandatory and is not echoed. Parsing, validation, size and unknown-field
 rules come from the existing config and client-host modules. The CLI accepts the explicit
 custom DNS form and the explicit `systemProxy.enabled` opt-in described above, and additionally
-rejects `policy.ruleSetIds` and `SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing and every
+rejects `SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing and every
 other unwired capability rejected by `ClientHostConfigLoader` fail closed with diagnostics before
 a listener is opened. The CLI owns the system-proxy gate so that loader does not silently ignore
 `systemProxy.enabled`: enabling it without the per-run flags is rejected (see above), never
 silently omitted. There is no direct, plaintext or unconfigured fallback.
+
+The CLI also accepts ordered `policy.rules` and built-in references in `policy.ruleSetIds`; the
+Config README defines the rule syntax. Rule sets are loaded from the embedded built-in catalog,
+and an unknown id or version mismatch rejects the document before any listener opens. A document
+without `rules` keeps the existing default-pool-only routing.
 
 Only environment and file credential references are resolved, by the CLI itself. An environment
 reference names the variable; a file reference names one bare file under the explicit
@@ -228,8 +233,11 @@ environment, not these credential variables.
 
 ### Actual routing scope
 
-The CLI builds one compiled rule-based policy: a terminal match-all route to the configured
-`policy.defaultPool`. Pools map to the policy selector kinds Auto, Smart, Manual, Failover and
+The CLI builds one compiled rule-based policy. Explicit `policy.rules` are evaluated in declared
+order by the first-match-wins engine; the first matching rule can block, reject or route to its
+named pool. Missing or unknown facts skip the conditions that require them instead of matching
+broadly. When no explicit rule matches, the compiler's terminal match-all route sends the flow to
+the configured `policy.defaultPool`, subject to the protection boundary below. Pools map to the policy selector kinds Auto, Smart, Manual, Failover and
 LoadBalance. All configured nodes are treated as Healthy with unknown latency in the policy
 probe because this CLI has no independent health/latency signal. With a static all-Healthy
 context a selected exit must also actually be connected: `ClientHost.DispatchTcpAsync` fails an
@@ -243,15 +251,18 @@ SOCKS5 UDP targets resolved in-process as described above. Without custom DNS, d
 CONNECT and UDP targets fail closed. Each DNS answer for a UDP domain flow is re-evaluated against
 the real policy before dispatch; a denied or protected answer never reaches the exit or a direct
 path. Domain UDP replies from the exit preserve the original domain header. The CLI policy bridge
-validates a numeric UDP probe alongside the TCP probe against the same compiled default-pool
-route and protection policy. Only a route to a policy exit is dispatched: loopback, private and
-platform-protected targets stay blocked by the built-in policy, and policy or server denial never
-falls back to direct. UDP/53 is not treated as a DNS shortcut; it is routed only as an ordinary
+validates a numeric UDP probe alongside the TCP probe against the same compiled rules and
+protection policy. Only a route to a policy exit is dispatched. An explicit rule may route
+private destinations to a pool; platform-protected and local-address destinations keep their
+built-in protection decision, and an unmatched private destination that reaches the terminal
+route keeps its protection decision instead of selecting the default pool. Direct decisions
+never authorize CLI egress, and policy or server denial never falls back to direct. UDP/53 is
+not treated as a DNS shortcut; it is routed only as an ordinary
 UDP destination through the selected TS1 exit. The existing entry/exit limits govern
 associations, per-destination flows and datagram sizes; oversized datagrams are dropped rather
 than truncated, and closing the association cleans up its flows. The shared `ClientHost` enables
 this same TS1 path for the HTTP/2 and HTTP/3 carriers. The explicit managed system-proxy
-lifecycle above is the only OS-proxy control; TUN, fake-IP, rule-set references, LAN sharing and
+lifecycle above is the only OS-proxy control; TUN, fake-IP, LAN sharing and
 other unwired features remain rejected. HTTP/2 uses the existing composer with its default
 `HttpLaneClientHostOptions` (lane path `/api/stream`, default packet/queue bounds). No installer,
 GUI, service, supervisor, TUN/route control, ACME or automatic proxy configuration exists; the
@@ -484,9 +495,12 @@ OS resolver 的前提下 fail closed。有 custom DNS 时，域名 UDP 回复在
 ### 配置与凭据
 
 配置路径必须显式提供，且不会回显。解析、验证、大小与未知字段规则复用现有配置和客户端宿主模块。
-CLI 接受上述显式自定义 DNS 形式与显式 `systemProxy.enabled` opt-in，并拒绝 `policy.ruleSetIds`
-与 `SecretReferenceKind.Store`。fake-IP、TUN、LAN 共享以及其他仍会被 `ClientHostConfigLoader`
-拒绝的能力，都会在打开任何监听器之前以诊断形式 fail-closed。系统代理门禁由 CLI 自己负责，
+CLI 接受上述显式自定义 DNS 形式与显式 `systemProxy.enabled` opt-in，并拒绝 `SecretReferenceKind.Store`。
+CLI 也接受有序的 `policy.rules` 与 `policy.ruleSetIds` 中引用的
+内置规则集；规则语法见 Config README。规则集从内嵌的内置目录加载，未知 id 或版本不匹配会在打开
+任何监听器前拒绝该文档。未写 `rules` 的文档保留原有仅默认池路由。fake-IP、TUN、LAN 共享以及
+其他仍会被 `ClientHostConfigLoader` 拒绝的能力，都会在打开任何监听器之前以诊断形式 fail-closed。
+系统代理门禁由 CLI 自己负责，
 ClientHostConfigLoader 不会静默忽略 `systemProxy.enabled`：未带每次运行的显式参数就启用会被
 拒绝（见上文），绝不静默省略。不存在直连、明文或静默降级回退。
 
@@ -504,7 +518,9 @@ token 写入文件或打印日志。文件凭据引用不变。helper 只继承 
 
 ### 实际路由范围
 
-CLI 只编译一条基于规则的策略：最终 match-all 规则路由到配置的 `policy.defaultPool`。各池映射
+CLI 只编译一条基于规则的策略。显式 `policy.rules` 按声明顺序由首条命中引擎求值；首条命中规则可以
+block、reject 或路由到其命名池。缺失或未知事实只会跳过依赖它的条件，不会宽泛匹配。显式规则都未
+命中时，编译器补上的最终 match-all 规则把流路由到配置的 `policy.defaultPool`（受下文的保护边界约束）。各池映射
 到策略的 Auto、Smart、Manual、Failover、LoadBalance 选择器。由于没有独立的健康/延迟信号，
 策略探测会把所有配置节点视为 Healthy、延迟未知。即使静态全 Healthy 的上下文选中了某出口，该
 出口也必须真正处于已连接状态：`ClientHost.DispatchTcpAsync` 在出口不可用时会让该流失败，不会
@@ -515,13 +531,15 @@ CLI 只编译一条基于规则的策略：最终 match-all 规则路由到配�
 TCP CONNECT 目标，以及显式数值 IPv4/IPv6 数据报的 SOCKS5 UDP ASSOCIATE；在显式 custom DNS 下，
 还按上文在进程内解析域名 TCP CONNECT 与域名 SOCKS5 UDP 目标。无 custom DNS 时域名 TCP CONNECT
 与域名 UDP 目标 fail closed。每个 UDP 域名流的 DNS 应答都会在派发前由真实策略重新评估；被拒绝或受保护的应答绝不会
-到达出口或直连路径。来自出口的域名 UDP 回复保留原始域名头。CLI 策略桥会在同一份已编译默认池
-路由与保护策略上校验数值 UDP 探测与 TCP 探测。只有路由到策略出口的目标才会派发：回环、私网与
-平台受保护目标仍由内置策略阻止，策略或服务端拒绝绝不直连回退。UDP/53 不是 DNS 捷径，只作为
+到达出口或直连路径。来自出口的域名 UDP 回复保留原始域名头。CLI 策略桥会在同一份已编译规则
+与保护策略上校验数值 UDP 探测与 TCP 探测。只有路由到策略出口的目标才会派发。显式规则可以把
+私网目标路由到池；平台受保护与本机地址目标沿用内置保护决定，到达最终路由的未命中私网目标也沿用
+其保护决定而不会选择默认池。Direct 决定绝不授权 CLI 出站，策略或服务端拒绝绝不直连回退。
+UDP/53 不是 DNS 捷径，只作为
 普通 UDP 目标经已选 TS1 出口转发。现有入口/出口栈决定关联、每目标流与数据报大小的上限；超限
 数据报被丢弃而非截断，关闭关联会清理其流。共享的 `ClientHost` 为 HTTP/2 和 HTTP/3 carrier
-启用同一 TS1 路径。上文显式受管系统代理生命周期是唯一 OS 代理控制方式；TUN、fake-IP、rule-set
-引用、LAN 共享及其他未接线功能仍被拒绝。HTTP/2 客户端 carrier 使用现有 composer 的默认
+启用同一 TS1 路径。上文显式受管系统代理生命周期是唯一 OS 代理控制方式；TUN、fake-IP、
+LAN 共享及其他未接线功能仍被拒绝。HTTP/2 客户端 carrier 使用现有 composer 的默认
 `HttpLaneClientHostOptions`（lane 路径 `/api/stream`，默认包大小/队列上限）。不包含安装器、GUI、
 服务、监督器、TUN/路由控制、ACME 或自动代理配置；受管系统代理生命周期仅前台运行。TLS 与平台
 要求沿用所选 carrier，CLI 不会放宽（特别地，没有 TLS 1.2 回退）。

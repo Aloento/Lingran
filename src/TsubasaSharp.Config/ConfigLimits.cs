@@ -52,6 +52,8 @@ public static class ConfigLimits
     public const int MaxPools = 64;
     public const int MaxPoolMembers = 64;
     public const int MaxRuleSetReferences = 64;
+    public const int MaxPolicyRules = 128;
+    public const int MaxRuleMatchValues = 64;
     public const int MaxDnsPools = 16;
     public const int MaxDnsUpstreams = 8;
     public const int MaxFakeIpPrefixes = 8;

@@ -278,7 +278,7 @@ public sealed class CliH3Tests
     }
 
     [Fact]
-    public async Task H3_selection_does_not_bypass_rule_set_or_unwired_feature_gates()
+    public async Task H3_selection_does_not_bypass_invalid_rule_set_or_unwired_feature_gates()
     {
         using var directory = new CliTempDirectory();
         string missingHelper = directory.FilePath("h3-helper-missing-sentinel");
@@ -294,7 +294,7 @@ public sealed class CliH3Tests
 
         Assert.Equal(1, ruleSets.ExitCode);
         Assert.Equal("", ruleSets.StandardOutput);
-        Assert.Contains("error: cli.unsupported_capability [$.policy.ruleSetIds]", ruleSets.StandardError);
+        Assert.Contains("error: cli.policy_rule_set_unknown [$.policy.ruleSetIds[0]]", ruleSets.StandardError);
         Assert.Contains("check-config: rejected", ruleSets.StandardError);
         Assert.DoesNotContain("cli.h3_", ruleSets.StandardError);
         Assert.DoesNotContain(missingHelper, ruleSets.AllOutput);

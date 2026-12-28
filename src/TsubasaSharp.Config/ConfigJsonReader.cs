@@ -1014,6 +1014,8 @@ internal static class ConfigJsonReader
 
         var defaultPool = string.Empty;
         var ruleSetIds = ImmutableArray<string>.Empty;
+        int? rulesVersion = null;
+        var rules = ImmutableArray<ClientPolicyRuleConfig>.Empty;
         var hasDefaultPool = false;
         foreach (var field in fields)
         {
@@ -1026,6 +1028,12 @@ internal static class ConfigJsonReader
                 case "ruleSetIds":
                     ruleSetIds = ReadStringArray(field.Value, field.Path, bag);
                     break;
+                case "rulesVersion":
+                    rulesVersion = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "rules":
+                    rules = ReadPolicyRules(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1037,7 +1045,233 @@ internal static class ConfigJsonReader
             bag.Add(ConfigErrorCodes.MissingField, path + ".defaultPool");
         }
 
-        return new ClientPolicyConfig { DefaultPool = defaultPool, RuleSetIds = ruleSetIds };
+        return new ClientPolicyConfig
+        {
+            DefaultPool = defaultPool,
+            RuleSetIds = ruleSetIds,
+            RulesVersion = rulesVersion,
+            Rules = rules,
+        };
+    }
+
+    private static ImmutableArray<ClientPolicyRuleConfig> ReadPolicyRules(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<ClientPolicyRuleConfig>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<ClientPolicyRuleConfig>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            var itemPath = $"{path}[{index}]";
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, itemPath);
+            }
+            else
+            {
+                var rule = ReadPolicyRule(item, itemPath, bag);
+                if (rule is not null)
+                {
+                    builder.Add(rule);
+                }
+            }
+
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static ClientPolicyRuleConfig? ReadPolicyRule(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        var id = string.Empty;
+        var match = new ClientPolicyRuleMatchConfig();
+        var action = ClientPolicyRuleAction.Block;
+        string? pool = null;
+        var hasId = false;
+        var hasMatch = false;
+        var hasAction = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "id":
+                    hasId = true;
+                    id = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "match":
+                    hasMatch = true;
+                    var parsedMatch = ReadPolicyRuleMatch(field.Value, field.Path, bag);
+                    if (parsedMatch is not null)
+                    {
+                        match = parsedMatch;
+                    }
+
+                    break;
+                case "action":
+                    hasAction = true;
+                    action = ReadPolicyRuleAction(field.Value, field.Path, bag);
+                    break;
+                case "pool":
+                    pool = ReadString(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasId)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".id");
+        }
+
+        if (!hasMatch)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".match");
+        }
+
+        if (!hasAction)
+        {
+            bag.Add(ConfigErrorCodes.MissingField, path + ".action");
+        }
+
+        return new ClientPolicyRuleConfig { Id = id, Match = match, Action = action, Pool = pool };
+    }
+
+    private static ClientPolicyRuleMatchConfig? ReadPolicyRuleMatch(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+        {
+            return null;
+        }
+
+        ImmutableArray<string> domainExact = default;
+        ImmutableArray<string> domainSuffix = default;
+        ImmutableArray<string> destinationCidr = default;
+        ImmutableArray<int> destinationPorts = default;
+        ClientPolicyRuleTransport? transport = null;
+        string? ruleSet = null;
+        string? ruleSetVersion = null;
+
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "domainExact":
+                    domainExact = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "domainSuffix":
+                    domainSuffix = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "destinationCidr":
+                    destinationCidr = ReadStringArray(field.Value, field.Path, bag);
+                    break;
+                case "destinationPorts":
+                    destinationPorts = ReadPolicyRulePorts(field.Value, field.Path, bag);
+                    break;
+                case "transport":
+                    transport = ReadPolicyRuleTransport(field.Value, field.Path, bag);
+                    break;
+                case "ruleSet":
+                    ruleSet = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "ruleSetVersion":
+                    ruleSetVersion = ReadString(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ClientPolicyRuleMatchConfig
+        {
+            DomainExact = domainExact,
+            DomainSuffix = domainSuffix,
+            DestinationCidr = destinationCidr,
+            DestinationPorts = destinationPorts,
+            Transport = transport,
+            RuleSet = ruleSet,
+            RuleSetVersion = ruleSetVersion,
+        };
+    }
+
+    private static ImmutableArray<int> ReadPolicyRulePorts(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ImmutableArray<int>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<int>();
+        var index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            builder.Add(ReadInt32(item, $"{path}[{index}]", bag));
+            index++;
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static ClientPolicyRuleAction ReadPolicyRuleAction(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return ClientPolicyRuleAction.Block;
+        }
+
+        var parsed = value.GetString() switch
+        {
+            "block" => ClientPolicyRuleAction.Block,
+            "reject" => ClientPolicyRuleAction.Reject,
+            "route" => ClientPolicyRuleAction.Route,
+            _ => (ClientPolicyRuleAction?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return ClientPolicyRuleAction.Block;
+        }
+
+        return parsed.Value;
+    }
+
+    private static ClientPolicyRuleTransport? ReadPolicyRuleTransport(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return null;
+        }
+
+        var parsed = value.GetString() switch
+        {
+            "tcp" => ClientPolicyRuleTransport.Tcp,
+            "udp" => ClientPolicyRuleTransport.Udp,
+            _ => (ClientPolicyRuleTransport?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+        }
+
+        return parsed;
     }
 
     private static LocalProxyConfig? ReadLocalProxy(JsonElement value, string path, DiagnosticBag bag)

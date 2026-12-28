@@ -212,7 +212,7 @@ public sealed class CliConfigAndSecretTests
     }
 
     [Fact]
-    public async Task Check_config_rejects_rule_sets_before_any_secret_lookup()
+    public async Task Check_config_rejects_unknown_rule_sets_before_any_secret_lookup()
     {
         using var directory = new CliTempDirectory();
         using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, null);
@@ -225,7 +225,7 @@ public sealed class CliConfigAndSecretTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Equal("", result.StandardOutput);
-        Assert.Contains("error: cli.unsupported_capability [$.policy.ruleSetIds]", result.StandardError);
+        Assert.Contains("error: cli.policy_rule_set_unknown [$.policy.ruleSetIds[0]]", result.StandardError);
         Assert.DoesNotContain("cli.secret_", result.StandardError);
         Assert.Contains("check-config: rejected", result.StandardError);
     }

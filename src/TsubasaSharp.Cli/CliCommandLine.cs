@@ -413,7 +413,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             ClientHostNode node = plan.Nodes[index];
             nodes[index] = new ClientHostNode(node.Id, node.Name, node.Endpoint, serverName, node.Credential);
         }
-        return new ClientHostPlan(plan.LocalProxyEndPoint, nodes, plan.Pools, plan.DefaultPoolId, plan.RuleSetIds);
+        return new ClientHostPlan(plan.LocalProxyEndPoint, nodes, plan.Pools, plan.DefaultPoolId, plan.RuleSetIds, plan.Rules);
     }
 
     private static async Task<int> CheckConfigAsync(
