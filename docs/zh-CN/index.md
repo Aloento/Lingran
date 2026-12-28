@@ -2,28 +2,22 @@
 
 [English](../en/index.md) · **简体中文** · [项目 README](../../README.zh-CN.md)
 
-Tsubasa-Sharp 处于 v1.0.0 重写的起点。本分支包含 Phase 0 清理结果，以及首批不再依赖已删除协议实现即可构建的核心子集。它是开发树，不是已发布的 VPN 或代理产品。
+> **开发状态。** Tsubasa-Sharp 处于独立 v1 实现的基础阶段。它**不是已发布的 v1.0.0**，也**没有可安装或可部署的产品**。仓库包含相互独立的库与局部原型，尚无完整可运行宿主。
 
-## 当前可构建内容
+## 文档
 
-`TsubasaSharp.slnx` 与 `TsubasaSharp.Core.slnf` 目前仅列出：
+- [项目状态](status.md) — 当前已有内容、仍属计划的能力，以及尚未证明的事项。
+- [架构](architecture.md) — 计划中的端到端形态、当前模块边界与尚未接线的接缝。
+- [模块参考](modules.md) — 当前各库与原型的范围和限制。
+- [安全模型](security.md) — 设计上的检查、边界与测试注意事项。
+- [开发与测试](development.md) — 环境要求、构建与测试命令，以及测试不能证明什么。
 
-- `src/TsubasaSharp.Crypto`、`Client.Net`、`Dns`、`Firewall`、`Qr`、`Rollout`、`Socks5`、`TcpStack`、`Tun`
-- `src/TsubasaSharp.NetemBench` 与 `src/TsubasaSharp.UdpIoBench`
-- 对应的 `tests/TsubasaSharp.*.Tests` 测试项目：Crypto、Client.Net、Dns、Firewall、Qr、Rollout、Socks5、TcpStack、Tun
+## 项目现状
 
-在仓库根目录构建并测试：
+当前开发线以 TS1 协议核心和一组独立的 v1 库与局部原型为中心：Cover、Auth、ACME、Policy、DNS、Nodes、Identity、Entry、H3Bridge、Diagnostics 与 Session，另有数据面（DP）支撑库。它们尚未组合为单一可运行宿主。没有安装器、桌面或移动客户端、CLI 产品、服务、管理界面、发布包或受支持的部署方式。
 
-```sh
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
-```
+尚无生产级 QUIC 或 TCP 吞吐结果，没有已证明的抗检测能力，没有经过验证的六平台支持，也没有完成的产品可用性验收。计划中的能力均标注为计划；草案行为与未经验证的功能不会被写成已有功能。
 
-## 兼容性与支持
+v1 是全新设计，不兼容早期 Tsubasa-Sharp 的服务器、配置档案、配置、分享链接、API 或线协议，也不包含兼容模式或迁移导入器。
 
-v1.0.0 不兼容早期服务器、客户端、配置文件、分享链接、API 或线协议。不存在兼容模式。现有部署不应升级到此分支；新的部署与运维文档只会在替代组件和 v1 协议完成规格、实现与验证后发布。
-
-Mesh 身份与共享、Layer 3 VPN 以及旧分享链接已完整删除：其源码与旧线协议/配置格式不再保留，必须按新规范重建。为迁移而保留的能力包括内核网关与 TUN 运行时、本地/系统代理、客户端配置档案与展示层、CLI/桌面/移动端外壳、更新/自更新、遥测/控制 API 以及 pre-v1 发布打包。保留的源码不属于当前解决方案，部分在迁移前无法编译；本分支不提供这些能力。
-
-当前状态见[项目 README](../../README.zh-CN.md)，依赖与来源状态见[第三方声明](../../THIRD-PARTY-NOTICES.md)。详细内部台账与迁移报告不属于面向用户的文档。
+要了解“已有”与“未有”的准确边界，请先读[项目状态](status.md)。

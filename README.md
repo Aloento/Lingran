@@ -1,26 +1,31 @@
 # Tsubasa-Sharp
 
-**English** | [简体中文](README.zh-CN.md) · [简体中文文档](docs/zh-CN/index.md)
+**English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md)
 
 <p align="center"><img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp logo" width="160" /></p>
 
+Tsubasa-Sharp is a codebase for a v1 network transport and routing foundation. **It is in the foundation stage of independent v1 work, not a released v1.0.0, and not installable or deployable.** The repository contains independent libraries and partial prototypes, not a complete runnable host, client, server, CLI product or installer.
+
 ## Project status
 
-Tsubasa-Sharp is undergoing a v1.0.0 rewrite around a new protocol design. This branch is at **Phase 0**: the v1 development line has been created, old protocol implementations and compatibility material have been removed, and the buildable core has been separated from product modules that still need migration. **This is not a finished or installable release.** No release artifacts or installers are produced from this branch.
+The current development line centres on the TS1 protocol core and independent modules including Cover, Auth, ACME, Policy, DNS, Nodes, Identity, Entry, H3Bridge, Diagnostics and Session. They are not yet composed into a complete runnable host.
 
-v1.0.0 is not compatible with earlier Tsubasa-Sharp servers, profiles, configuration, share links, APIs or wire protocols. There is no compatibility switch, fallback path or migration importer for the old wire format.
+No production QUIC or TCP throughput target, anti-detection property, six-platform support or usability acceptance has been demonstrated. Some modules are experimental and have been tested only over loopback or with synthetic data. See [Project status](docs/en/status.md) for the detailed boundary.
 
-Earlier project documents described an independent implementation and upstream protocol compatibility. Those claims are withdrawn for this branch: the source and provenance review is still in progress, and no clean-room, non-infringement, feature-parity or performance-parity claim is made here. See [Third-Party Notices](THIRD-PARTY-NOTICES.md).
+v1 is a new design: it does not offer compatibility with earlier Tsubasa-Sharp servers, profiles, configuration, share links, APIs or wire formats, and has no legacy mode or migration importer.
 
-## Current buildable subset
+## Documentation
 
-`TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` contain the same 20 projects that build and test without the removed protocol code:
+- [Documentation index](docs/en/index.md)
+- [Architecture](docs/en/architecture.md)
+- [Module reference](docs/en/modules.md)
+- [Security model](docs/en/security.md)
+- [Project status](docs/en/status.md)
+- [Development and testing](docs/en/development.md)
 
-- **Libraries:** Crypto (managed AES-256-GCM wrapper and native AWS-LC backend), Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack and Tun.
-- **Standalone utilities:** NetemBench and UdpIoBench.
-- **Tests:** one unit-test project for each of Crypto, Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack and Tun.
+## Build the source
 
-Requirements: the .NET SDK pinned by `global.json`, on Windows or Linux. From the repository root:
+The .NET SDK pinned by `global.json` (11.0.101) is required. `TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` list the same 53 projects: 28 source projects and 25 test projects, including the v1 libraries, shared supporting libraries and tests. From the repository root:
 
 ```sh
 dotnet restore TsubasaSharp.slnx
@@ -28,20 +33,9 @@ dotnet build TsubasaSharp.slnx -c Release --no-restore
 dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 ```
 
-On Windows and Linux x64, AES-GCM tests can require the checked-in AWS-LC backend with `TSUBASA_AEAD_REQUIRE_NATIVE=1`.
+The separate Go HTTP/3 edge under `src/TsubasaSharp.V1.Edge.H3` is not part of the .NET solution. See [Development and testing](docs/en/development.md) for requirements, the Go module and what the tests do not establish.
 
-## Preserved capabilities under migration
-
-The rewrite keeps the product goals, but not every old source module. The modules below are intentionally outside the current solution and are not built, tested as a product, packaged or supported at this commit. Some still depend on removed protocol APIs or legacy schemas and will not compile until they are migrated to new specifications.
-
-- **Removed completely; rebuild from new specifications:** Mesh identity, keys, invitations, sharing grants and ledger (`TsubasaSharp.Mesh` and tests); the Layer 3 VPN protocol, gateway and peer control plane (`TsubasaSharp.L3Vpn` and tests); and legacy sharing/export with its URI, JSON and preset formats (`TsubasaSharp.Share` and tests). No source from these modules is retained in this tree.
-- Kernel gateway, TUN runtime (excluding the removed Layer 3 VPN module) and Windows TUN driver assets.
-- Client profiles and presets (legacy transport fields still need redesign), presentation layer (still references the removed sharing module and legacy fields), system proxy, update and self-update.
-- The CLI, Avalonia desktop app and mobile heads with their retained commands, screens and platform glue; several files still reference removed protocol, Mesh, Layer 3 VPN or sharing APIs and need migration.
-- Telemetry, health reporting and the management/control API: the retained code still mirrors upstream yamabiko-style routes and field names and needs a v1 re-specification.
-- Release, signing and packaging scripts: the previous release workflow was removed and this pre-v1 pipeline is not run by CI or the current build. It still checks removed compatibility payloads (WinDivert) and packages old product assumptions; treat it as un-migrated source until rewritten and validated for v1.
-
-Each excluded or removed project and the reason it cannot enter the current build, including legacy APIs or schema fields that must not be carried forward, is tracked in the project's v1 run ledger (not shipped in this repository). New v1 modules must not reintroduce old protocol projects, namespaces, fixtures or compatibility switches.
+Building or testing this source does not produce an installable product or a production validation result.
 
 ## License
 

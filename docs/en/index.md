@@ -1,29 +1,23 @@
-# Tsubasa-Sharp Documentation
+# Tsubasa-Sharp documentation
 
 **English** | [简体中文](../zh-CN/index.md) · [Project README](../../README.md)
 
-Tsubasa-Sharp is at the start of its v1.0.0 rewrite. This branch contains the Phase 0 cleanup and the first core subset that builds without the removed protocol implementation. It is a development tree, not a released VPN or proxy product.
+> **Development state.** Tsubasa-Sharp is in the foundation stage of its independent v1 implementation. It is **not a released v1.0.0**, and there is **no installable or deployable product**. The repository contains independent libraries and partial prototypes, not a complete runnable host.
 
-## What can be built
+## Documentation
 
-`TsubasaSharp.slnx` and `TsubasaSharp.Core.slnf` currently list only:
+- [Project status](status.md) — what exists today, what remains planned, and which claims have not been demonstrated.
+- [Architecture](architecture.md) — the intended end-to-end shape, current module boundaries, and seams that are not wired.
+- [Module reference](modules.md) — the scope and limits of each current library and prototype.
+- [Security model](security.md) — intended checks, limits, and testing caveats.
+- [Development and testing](development.md) — requirements, build/test commands and what the test suites do not establish.
 
-- `src/TsubasaSharp.Crypto`, `Client.Net`, `Dns`, `Firewall`, `Qr`, `Rollout`, `Socks5`, `TcpStack`, `Tun`
-- `src/TsubasaSharp.NetemBench` and `src/TsubasaSharp.UdpIoBench`
-- the corresponding `tests/TsubasaSharp.*.Tests` projects for Crypto, Client.Net, Dns, Firewall, Qr, Rollout, Socks5, TcpStack and Tun
+## Where the project stands
 
-Build and test from the repository root:
+The current development line centres on the TS1 protocol core and a set of independent v1 libraries and partial prototypes: Cover, Auth, ACME, Policy, DNS, Nodes, Identity, Entry, H3Bridge, Diagnostics and Session, plus data-plane (DP) supporting libraries. They are not yet composed into a single runnable host. There is no installer, desktop or mobile client, CLI product, service, administration UI, release package or supported deployment.
 
-```sh
-dotnet restore TsubasaSharp.slnx
-dotnet build TsubasaSharp.slnx -c Release --no-restore
-dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
-```
+There is no production QUIC or TCP throughput result, no demonstrated anti-detection capability, no validated six-platform support and no completed usability acceptance for a product. Planned capabilities are labelled as planned; draft behaviour and unverified features are not presented as available.
 
-## Compatibility and support
+v1 is a new design. It does not offer compatibility with earlier Tsubasa-Sharp servers, profiles, configuration, share links, APIs or wire formats, and contains no legacy mode or migration importer.
 
-v1.0.0 is not compatible with earlier servers, clients, configuration files, share links, APIs or wire protocols. There is no legacy mode. Existing deployments should not be upgraded to this branch; new deployment and operating guides will be published only as the replacement components and the v1 protocol are specified, implemented and verified.
-
-Mesh identity and sharing, Layer 3 VPN and legacy share links were removed completely: their source and old wire/profile formats are not retained and must be rebuilt from new specifications. Capabilities retained for migration include the kernel gateway and TUN runtime, local/system proxies, client profiles and presentation, CLI/desktop/mobile shells, update/self-update, telemetry/control API and pre-v1 release packaging. Retained source is excluded from the current solution, and some of it does not compile until migrated. None of these capabilities is available in this branch.
-
-See the [project README](../../README.md) for the current status and [Third-Party Notices](../../THIRD-PARTY-NOTICES.md) for dependencies and provenance status. Detailed internal ledgers and migration reports are not part of the user-facing documentation.
+For the precise boundary between what exists and what does not, start with [Project status](status.md).
