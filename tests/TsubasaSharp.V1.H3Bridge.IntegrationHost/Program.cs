@@ -12,10 +12,27 @@ namespace TsubasaSharp.V1.H3Bridge.IntegrationHost;
 /// </summary>
 internal static class Program
 {
-    private const int ExpectedMaxDatagramPayload = 1200;
-
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
+        bool useTs1 = false;
+        int expectedMaxDatagramPayload = 1200;
+        foreach (string argument in args)
+        {
+            if (string.Equals(argument, "ts1", StringComparison.Ordinal))
+            {
+                useTs1 = true;
+            }
+            else if (int.TryParse(argument, out int configuredMaximum) && configuredMaximum is >= 64 and <= 2048)
+            {
+                expectedMaxDatagramPayload = configuredMaximum;
+            }
+            else
+            {
+                Console.Error.WriteLine("usage: IntegrationHost [ts1] [expected-max-datagram-payload]");
+                return 2;
+            }
+        }
+
         byte[]? key = null;
         IssuedBearerToken? issued = null;
         FabricListener? fabric = null;
@@ -29,7 +46,17 @@ internal static class Program
             string bearer = issued.RevealSecret();
             string subject = issued.DeviceId.ToString("D");
             string tokenId = issued.TokenId.ToString("D");
-            var lanes = new EchoLaneHandler();
+            EchoLaneHandler? echoHandler = null;
+            IIntegrationLaneHandler lanes;
+            if (useTs1)
+            {
+                lanes = new Ts1LaneHandler(expectedMaxDatagramPayload);
+            }
+            else
+            {
+                echoHandler = new EchoLaneHandler(expectedMaxDatagramPayload);
+                lanes = echoHandler;
+            }
             lanes.Allow(subject, tokenId);
             fabric = new FabricListener(lanes, trust);
             introspection = new BearerIntrospectionServer(tokens, trust);
@@ -127,6 +154,18 @@ internal static class Program
                             SendAck(new Dictionary<string, object?> { ["command"] = "issue", ["ok"] = false });
                         }
                     }
+                    else if (line.StartsWith("inject ", StringComparison.Ordinal) && echoHandler is not null)
+                    {
+                        if (int.TryParse(line.AsSpan("inject ".Length), out int bytes) && bytes is >= 1 and <= 2048)
+                        {
+                            bool sent = await echoHandler.InjectAsync(bytes, stopping.Token).ConfigureAwait(false);
+                            SendAck(new Dictionary<string, object?> { ["command"] = "inject", ["ok"] = sent, ["bytes"] = bytes });
+                        }
+                        else
+                        {
+                            SendAck(new Dictionary<string, object?> { ["command"] = "inject", ["ok"] = false });
+                        }
+                    }
                     else
                     {
                         SendAck(new Dictionary<string, object?> { ["command"] = "unknown", ["ok"] = false });
@@ -177,10 +216,17 @@ internal static class Program
         }
     }
 
-    private sealed class EchoLaneHandler : IFabricLaneHandler
+    private sealed class EchoLaneHandler : IIntegrationLaneHandler
     {
         private readonly object _gate = new();
         private readonly Dictionary<string, string> _subjectsByTokenId = new(StringComparer.Ordinal);
+        private readonly int _expectedMaxDatagramPayload;
+        private OpenedLane? _activeLane;
+
+        public EchoLaneHandler(int expectedMaxDatagramPayload)
+        {
+            _expectedMaxDatagramPayload = expectedMaxDatagramPayload;
+        }
 
         public void Allow(string subject, string tokenId)
         {
@@ -203,20 +249,70 @@ internal static class Program
         {
             // Binding the opaque lane identities to issued token service output makes a
             // mismatch close the lane instead of accidentally treating an anonymous lane as valid.
-            if (!Allows(lane.Subject, lane.TokenId) || lane.MaxDatagramPayload != ExpectedMaxDatagramPayload)
+            if (!Allows(lane.Subject, lane.TokenId) || lane.MaxDatagramPayload != _expectedMaxDatagramPayload)
             {
                 throw new InvalidOperationException("Unexpected authenticated lane identity or payload limit.");
             }
 
-            while (true)
+            lock (_gate)
             {
-                ReadOnlyMemory<byte>? incoming = await lane.ReceiveAsync(cancellationToken).ConfigureAwait(false);
-                if (incoming is null)
-                {
-                    return;
-                }
+                _activeLane = lane;
+            }
 
-                await lane.SendAsync(incoming.Value, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                while (true)
+                {
+                    ReadOnlyMemory<byte>? incoming = await lane.ReceiveAsync(cancellationToken).ConfigureAwait(false);
+                    if (incoming is null)
+                    {
+                        return;
+                    }
+
+                    await lane.SendAsync(incoming.Value, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_activeLane, lane))
+                    {
+                        _activeLane = null;
+                    }
+                }
+            }
+        }
+
+        public async ValueTask<bool> InjectAsync(int length, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            OpenedLane? lane;
+            lock (_gate)
+            {
+                lane = _activeLane;
+            }
+            if (lane is null)
+            {
+                return false;
+            }
+            var payload = new byte[length];
+            for (int i = 0; i < payload.Length; i++)
+            {
+                payload[i] = (byte)((i * 31 + 7) & 0xff);
+            }
+            try
+            {
+                await lane.SendAsync(payload, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                return false;
             }
         }
     }

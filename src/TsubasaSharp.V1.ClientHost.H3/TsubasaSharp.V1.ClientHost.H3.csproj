@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.ClientHost.H3</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.ClientHost.H3</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.V1.ClientHost/TsubasaSharp.V1.ClientHost.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.H3Client/TsubasaSharp.V1.H3Client.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Nodes/TsubasaSharp.V1.Nodes.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Policy/TsubasaSharp.V1.Policy.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Session/TsubasaSharp.V1.Session.csproj" />
+  </ItemGroup>
+</Project>
