@@ -99,8 +99,8 @@ public sealed record ExitPoolConfig
 }
 
 /// <summary>
-/// The default exit pool and high-level references to rule-set IDs. Rule data
-/// and its format are owned by the rules module; this document only names IDs.
+/// The default exit pool, declared rule-set IDs, and optional ordered client rules.
+/// Rule-set data is owned by the rules module; this document only names IDs.
 /// </summary>
 public sealed record ClientPolicyConfig
 {
@@ -108,18 +108,92 @@ public sealed record ClientPolicyConfig
 
     public ImmutableArray<string> RuleSetIds { get; init; } = [];
 
+    /// <summary>Schema version of <see cref="Rules"/>; required to be 1 when rules are present.</summary>
+    public int? RulesVersion { get; init; }
+
+    /// <summary>Rules evaluated in order before the terminal route to <see cref="DefaultPool"/>.</summary>
+    public ImmutableArray<ClientPolicyRuleConfig> Rules { get; init; } = [];
+
     public bool Equals(ClientPolicyConfig? other) =>
         other is not null
         && DefaultPool == other.DefaultPool
-        && ConfigModelEquality.SequenceEqual(RuleSetIds, other.RuleSetIds);
+        && ConfigModelEquality.SequenceEqual(RuleSetIds, other.RuleSetIds)
+        && RulesVersion == other.RulesVersion
+        && ConfigModelEquality.SequenceEqual(Rules, other.Rules);
 
     public override int GetHashCode()
     {
         var hash = new HashCode();
         hash.Add(DefaultPool);
         hash.Add(ConfigModelEquality.SequenceHash(RuleSetIds));
+        hash.Add(RulesVersion);
+        hash.Add(ConfigModelEquality.SequenceHash(Rules));
         return hash.ToHashCode();
     }
+}
+
+/// <summary>The only actions a client policy rule can take.</summary>
+public enum ClientPolicyRuleAction
+{
+    Block,
+    Reject,
+    Route,
+}
+
+/// <summary>Transport facts a client policy rule can match.</summary>
+public enum ClientPolicyRuleTransport
+{
+    Tcp,
+    Udp,
+}
+
+/// <summary>
+/// Conditions of one client policy rule. Values inside a list are OR-ed; different
+/// condition fields are AND-ed. At least one condition is required. A missing or
+/// unknown fact never satisfies a condition; it makes that condition unknown and
+/// the rule is skipped.
+/// </summary>
+public sealed record ClientPolicyRuleMatchConfig
+{
+    public ImmutableArray<string> DomainExact { get; init; }
+    public ImmutableArray<string> DomainSuffix { get; init; }
+    public ImmutableArray<string> DestinationCidr { get; init; }
+    public ImmutableArray<int> DestinationPorts { get; init; }
+    public ClientPolicyRuleTransport? Transport { get; init; }
+    public string? RuleSet { get; init; }
+    public string? RuleSetVersion { get; init; }
+
+    public bool Equals(ClientPolicyRuleMatchConfig? other) =>
+        other is not null
+        && ConfigModelEquality.SequenceEqual(DomainExact, other.DomainExact)
+        && ConfigModelEquality.SequenceEqual(DomainSuffix, other.DomainSuffix)
+        && ConfigModelEquality.SequenceEqual(DestinationCidr, other.DestinationCidr)
+        && ConfigModelEquality.SequenceEqual(DestinationPorts, other.DestinationPorts)
+        && Transport == other.Transport
+        && RuleSet == other.RuleSet
+        && RuleSetVersion == other.RuleSetVersion;
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(ConfigModelEquality.SequenceHash(DomainExact));
+        hash.Add(ConfigModelEquality.SequenceHash(DomainSuffix));
+        hash.Add(ConfigModelEquality.SequenceHash(DestinationCidr));
+        hash.Add(ConfigModelEquality.SequenceHash(DestinationPorts));
+        hash.Add(Transport);
+        hash.Add(RuleSet);
+        hash.Add(RuleSetVersion);
+        return hash.ToHashCode();
+    }
+}
+
+/// <summary>One ordered client policy rule. A route rule must name an existing pool; block/reject must not.</summary>
+public sealed record ClientPolicyRuleConfig
+{
+    public string Id { get; init; } = string.Empty;
+    public ClientPolicyRuleMatchConfig Match { get; init; } = new();
+    public ClientPolicyRuleAction Action { get; init; }
+    public string? Pool { get; init; }
 }
 
 /// <summary>

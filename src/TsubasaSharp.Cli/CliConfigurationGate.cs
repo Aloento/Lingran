@@ -15,14 +15,6 @@ internal static class CliConfigurationGate
     {
         ArgumentNullException.ThrowIfNull(plan);
         var diagnostics = new List<CliDiagnostic>();
-        if (plan.RuleSetIds.Count != 0)
-        {
-            diagnostics.Add(new CliDiagnostic(
-                UnsupportedCode,
-                "$.policy.ruleSetIds",
-                "Rule-set references are not supported by the v1 client CLI. Remove ruleSetIds; the CLI routes all TCP and UDP through the default pool."));
-        }
-
         for (int index = 0; index < plan.Nodes.Count; index++)
         {
             ClientHostNode node = plan.Nodes[index];

@@ -898,6 +898,257 @@ public static class ConfigValidator
 
             index++;
         }
+
+        ValidatePolicyRules(policy, poolIds, seen, bag);
+    }
+
+    private static void ValidatePolicyRules(
+        ClientPolicyConfig policy,
+        HashSet<string> poolIds,
+        HashSet<string> ruleSetIds,
+        DiagnosticBag bag)
+    {
+        if (policy.RulesVersion is { } rulesVersion)
+        {
+            if (rulesVersion != 1)
+            {
+                bag.Add(ConfigErrorCodes.UnsupportedVersion, "$.policy.rulesVersion");
+            }
+        }
+        else if (Count(policy.Rules) > 0)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, "$.policy.rulesVersion");
+        }
+
+        var count = Count(policy.Rules);
+        if (count > ConfigLimits.MaxPolicyRules)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, "$.policy.rules");
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var rule in Enumerate(policy.Rules))
+        {
+            var path = $"$.policy.rules[{index}]";
+            if (rule is null)
+            {
+                bag.Add(ConfigErrorCodes.InvalidType, path);
+                index++;
+                continue;
+            }
+
+            ValidatePolicyRule(rule, path, poolIds, ruleSetIds, seenIds, bag);
+            index++;
+        }
+    }
+
+    private static void ValidatePolicyRule(
+        ClientPolicyRuleConfig rule,
+        string path,
+        HashSet<string> poolIds,
+        HashSet<string> ruleSetIds,
+        HashSet<string> seenIds,
+        DiagnosticBag bag)
+    {
+        if (ValidateId(rule.Id, path + ".id", bag) && !seenIds.Add(rule.Id))
+        {
+            bag.Add(ConfigErrorCodes.DuplicateValue, path + ".id");
+        }
+
+        switch (rule.Action)
+        {
+            case ClientPolicyRuleAction.Block:
+            case ClientPolicyRuleAction.Reject:
+                if (rule.Pool is not null)
+                {
+                    bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".pool");
+                }
+
+                break;
+            case ClientPolicyRuleAction.Route:
+                if (string.IsNullOrEmpty(rule.Pool))
+                {
+                    bag.Add(ConfigErrorCodes.RequiredField, path + ".pool");
+                }
+                else if (!poolIds.Contains(rule.Pool))
+                {
+                    bag.Add(ConfigErrorCodes.ReferenceNotFound, path + ".pool");
+                }
+
+                break;
+            default:
+                bag.Add(ConfigErrorCodes.InvalidEnum, path + ".action");
+                break;
+        }
+
+        if (rule.Match is null)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path + ".match");
+            return;
+        }
+
+        ValidatePolicyRuleMatch(rule.Match, path + ".match", ruleSetIds, bag);
+    }
+
+    private static void ValidatePolicyRuleMatch(
+        ClientPolicyRuleMatchConfig match,
+        string path,
+        HashSet<string> ruleSetIds,
+        DiagnosticBag bag)
+    {
+        var conditionCount = 0;
+        conditionCount += ValidateRuleDomains(match.DomainExact, path + ".domainExact", bag);
+        conditionCount += ValidateRuleDomains(match.DomainSuffix, path + ".domainSuffix", bag);
+        conditionCount += ValidateRuleCidrs(match.DestinationCidr, path + ".destinationCidr", bag);
+        conditionCount += ValidateRulePorts(match.DestinationPorts, path + ".destinationPorts", bag);
+
+        if (match.Transport is { } transport)
+        {
+            if (!Enum.IsDefined(transport))
+            {
+                bag.Add(ConfigErrorCodes.InvalidEnum, path + ".transport");
+            }
+
+            conditionCount++;
+        }
+
+        if (match.RuleSet is { } ruleSet)
+        {
+            conditionCount++;
+            if (ValidateId(ruleSet, path + ".ruleSet", bag) && !ruleSetIds.Contains(ruleSet))
+            {
+                bag.Add(ConfigErrorCodes.ReferenceNotFound, path + ".ruleSet");
+            }
+        }
+
+        if (match.RuleSetVersion is { } ruleSetVersion)
+        {
+            if (match.RuleSet is null)
+            {
+                bag.Add(ConfigErrorCodes.OptionNotAllowed, path + ".ruleSetVersion");
+            }
+            else if (string.IsNullOrWhiteSpace(ruleSetVersion))
+            {
+                bag.Add(ConfigErrorCodes.EmptyString, path + ".ruleSetVersion");
+            }
+            else if (ruleSetVersion.Length > ConfigLimits.MaxStringLength)
+            {
+                bag.Add(ConfigErrorCodes.StringTooLong, path + ".ruleSetVersion");
+            }
+        }
+
+        if (conditionCount == 0)
+        {
+            bag.Add(ConfigErrorCodes.RequiredField, path);
+        }
+    }
+
+    private static int ValidateRuleDomains(
+        ImmutableArray<string> domains,
+        string path,
+        DiagnosticBag bag)
+    {
+        if (!ValidateRuleMatchList(domains, path, bag))
+        {
+            return 0;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var domain in domains)
+        {
+            var itemPath = $"{path}[{index}]";
+            if (domain is null || !ConfigRules.IsValidHostname(domain, lowercaseOnly: false))
+            {
+                bag.Add(ConfigErrorCodes.InvalidHostname, itemPath);
+            }
+            else if (!seen.Add(domain))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, itemPath);
+            }
+
+            index++;
+        }
+
+        return domains.Length;
+    }
+
+    private static int ValidateRuleCidrs(ImmutableArray<string> cidrs, string path, DiagnosticBag bag)
+    {
+        if (!ValidateRuleMatchList(cidrs, path, bag))
+        {
+            return 0;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var cidr in cidrs)
+        {
+            var itemPath = $"{path}[{index}]";
+            if (cidr is null
+                || !ConfigRules.TryParseCidr(cidr, out var address, out var prefixLength)
+                || HasHostBitsSet(address, prefixLength))
+            {
+                bag.Add(ConfigErrorCodes.InvalidCidr, itemPath);
+            }
+            else if (!seen.Add(cidr))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, itemPath);
+            }
+
+            index++;
+        }
+
+        return cidrs.Length;
+    }
+
+    private static int ValidateRulePorts(ImmutableArray<int> ports, string path, DiagnosticBag bag)
+    {
+        if (!ValidateRuleMatchList(ports, path, bag))
+        {
+            return 0;
+        }
+
+        var seen = new HashSet<int>();
+        var index = 0;
+        foreach (var port in ports)
+        {
+            var itemPath = $"{path}[{index}]";
+            if (port is < 1 or > 65535)
+            {
+                bag.Add(ConfigErrorCodes.InvalidPort, itemPath);
+            }
+            else if (!seen.Add(port))
+            {
+                bag.Add(ConfigErrorCodes.DuplicateValue, itemPath);
+            }
+
+            index++;
+        }
+
+        return ports.Length;
+    }
+
+    private static bool ValidateRuleMatchList<T>(ImmutableArray<T> items, string path, DiagnosticBag bag)
+    {
+        if (items.IsDefault)
+        {
+            return false;
+        }
+
+        if (items.Length == 0)
+        {
+            bag.Add(ConfigErrorCodes.ListTooShort, path);
+            return false;
+        }
+
+        if (items.Length > ConfigLimits.MaxRuleMatchValues)
+        {
+            bag.Add(ConfigErrorCodes.ListTooLong, path);
+        }
+
+        return true;
     }
 
     private static void ValidateDns(DnsConfig? dns, DiagnosticBag bag)

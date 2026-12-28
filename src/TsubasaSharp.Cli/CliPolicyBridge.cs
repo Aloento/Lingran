@@ -1,7 +1,13 @@
+using System.Collections.Immutable;
 using System.Net;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Policy;
+using TsubasaSharp.Policy.RuleSets;
 using ConfigExitSelectorKind = TsubasaSharp.Config.ExitSelectorKind;
+using ConfigPolicyRule = TsubasaSharp.Config.ClientPolicyRuleConfig;
+using ConfigPolicyRuleAction = TsubasaSharp.Config.ClientPolicyRuleAction;
+using ConfigPolicyRuleMatch = TsubasaSharp.Config.ClientPolicyRuleMatchConfig;
+using ConfigPolicyRuleTransport = TsubasaSharp.Config.ClientPolicyRuleTransport;
 
 namespace TsubasaSharp.Cli;
 
@@ -14,22 +20,20 @@ internal sealed class CliPolicyBuild
     internal PolicyDecision? UdpProbe { get; init; }
     internal IReadOnlyList<CliDiagnostic> Errors { get; init; } = [];
     internal IReadOnlyList<CliDiagnostic> Warnings { get; init; } = [];
-    internal bool IsValid => Snapshot is not null && Context is not null && Probe is { UsesPolicyExit: true } &&
-        UdpProbe is { UsesPolicyExit: true } && Errors.Count == 0;
+    internal bool IsValid => Snapshot is not null && Context is not null && Errors.Count == 0;
 }
 
 /// <summary>
 /// Small strict bridge from a validated ClientHostPlan to the existing Policy compiler and
-/// evaluator. It is intentionally all-or-nothing for TCP and UDP traffic: one terminal
-/// MATCH rule routes every destination to the configured default pool. The evaluator still
-/// receives the real transport and source/destination facts for each flow, so its protection
-/// decisions apply unchanged. Rule-set IDs and the rule-set catalog are not consumed here,
-/// and the CLI rejects documents that name any.
+/// evaluator. Ordered user rules use only the block, reject, and route actions; a terminal
+/// MATCH rule routes every unmatched flow to the configured default pool. The evaluator
+/// still receives the real transport and source/destination facts for each flow, so its
+/// protection and missing-fact semantics apply unchanged.
 /// </summary>
 internal static class CliPolicyBridge
 {
     internal const string PolicyId = "cli.v1";
-    internal const string DefaultRuleId = "cli.route.default";
+    internal const string DefaultRuleId = "_cli.default";
 
     internal static CliPolicyBuild Build(ClientHostPlan plan)
     {
@@ -38,6 +42,7 @@ internal static class CliPolicyBridge
         var warnings = new List<CliDiagnostic>();
         var exitPools = new List<ExitPoolDefinition>(plan.Pools.Count);
         var routePolicies = new List<RoutePolicyDefinition>(plan.Pools.Count);
+        var routeByPool = new Dictionary<string, string>(StringComparer.Ordinal);
         string? defaultRouteId = null;
 
         for (int index = 0; index < plan.Pools.Count; index++)
@@ -52,6 +57,7 @@ internal static class CliPolicyBridge
 
             string routeId = "cli.route." + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
             routePolicies.Add(new RoutePolicyDefinition(routeId, pool.Id, selector));
+            routeByPool[pool.Id] = routeId;
             if (string.Equals(pool.Id, plan.DefaultPoolId, StringComparison.Ordinal))
                 defaultRouteId = routeId;
         }
@@ -67,23 +73,33 @@ internal static class CliPolicyBridge
         if (errors.Count != 0 || defaultRouteId is null)
             return new CliPolicyBuild { Errors = errors, Warnings = warnings };
 
+        var declaredRuleSets = new HashSet<string>(plan.RuleSetIds, StringComparer.Ordinal);
+        BuiltinPolicyRuleSetCatalog? catalog = CheckRuleSetCatalog(plan, errors);
+        if (errors.Count != 0)
+            return new CliPolicyBuild { Errors = errors, Warnings = warnings };
+
+        List<PolicyRuleDefinition>? mappedRules = MapRules(plan, routeByPool, declaredRuleSets, errors);
+        if (errors.Count != 0 || mappedRules is null)
+            return new CliPolicyBuild { Errors = errors, Warnings = warnings };
+
+        mappedRules.Add(new PolicyRuleDefinition(
+            PolicyMatcher.MatchAll(),
+            PolicyActionDefinition.Route(defaultRouteId),
+            DefaultRuleId));
+
         var document = new PolicyDocument
         {
             Id = PolicyId,
-            Name = "TsubasaSharp v1 client CLI default route",
+            Name = "TsubasaSharp client CLI strict rules",
             Mode = PolicyMode.RuleBased,
-            Rules =
-            [
-                new PolicyRuleDefinition(
-                    PolicyMatcher.MatchAll(),
-                    PolicyActionDefinition.Route(defaultRouteId),
-                    DefaultRuleId),
-            ],
+            Rules = mappedRules,
             ExitPools = exitPools,
             RoutePolicies = routePolicies,
         };
 
-        PolicyCompilationResult compiled = PolicyCompiler.Compile(document);
+        PolicyCompilationResult compiled = PolicyCompiler.Compile(
+            document,
+            new PolicyCompileOptions { RuleSets = catalog });
         foreach (PolicyDiagnostic diagnostic in compiled.Diagnostics)
         {
             string path = diagnostic.RoutePolicyId is not null || diagnostic.MatcherPath is not null || diagnostic.RuleId is not null
@@ -123,12 +139,12 @@ internal static class CliPolicyBridge
 
         PolicyDecision probe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateProbeFacts(), context);
         AddProbeWarnings(warnings, probe);
-        if (!probe.UsesPolicyExit)
+        if (!IsPermittedProbeDecision(probe))
         {
             errors.Add(new CliDiagnostic(
                 "cli.policy_probe_failed",
                 "$.policy",
-                probe.Failure?.Message ?? "The default route policy did not select a TS1 exit for the probe flow."));
+                probe.Failure?.Message ?? "The policy probe did not produce a route or an explicit block/reject decision."));
         }
 
         // Evaluate a UDP fact through the same compiled policy before the CLI opens its
@@ -136,12 +152,12 @@ internal static class CliPolicyBridge
         // authorize or resolve any destination on the application's behalf.
         PolicyDecision udpProbe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateUdpProbeFacts(), context);
         AddProbeWarnings(warnings, udpProbe);
-        if (!udpProbe.UsesPolicyExit)
+        if (!IsPermittedProbeDecision(udpProbe))
         {
             errors.Add(new CliDiagnostic(
                 "cli.policy_udp_probe_failed",
                 "$.policy",
-                udpProbe.Failure?.Message ?? "The default route policy did not select a TS1 exit for the UDP probe flow."));
+                udpProbe.Failure?.Message ?? "The UDP policy probe did not produce a route or an explicit block/reject decision."));
         }
 
         return new CliPolicyBuild
@@ -154,6 +170,234 @@ internal static class CliPolicyBridge
             Warnings = warnings,
         };
     }
+
+    private static BuiltinPolicyRuleSetCatalog? CheckRuleSetCatalog(ClientHostPlan plan, List<CliDiagnostic> errors)
+    {
+        bool needsCatalog = plan.RuleSetIds.Count != 0
+            || plan.Rules.Any(static rule => rule?.Match?.RuleSet is not null);
+        if (!needsCatalog)
+            return null;
+
+        BuiltinPolicyRuleSetCatalog catalog;
+        try
+        {
+            catalog = BuiltinPolicyRuleSetCatalog.OpenDefault();
+        }
+        catch (Exception)
+        {
+            errors.Add(new CliDiagnostic(
+                "cli.policy_rule_set_unavailable",
+                "$.policy.ruleSetIds",
+                "The built-in rule-set catalog could not be loaded."));
+            return null;
+        }
+
+        for (int index = 0; index < plan.RuleSetIds.Count; index++)
+        {
+            string ruleSetId = plan.RuleSetIds[index] ?? string.Empty;
+            RuleSetResolution resolution = catalog.Resolve(ruleSetId, null);
+            if (resolution.Status != RuleSetResolutionStatus.Resolved)
+            {
+                errors.Add(new CliDiagnostic(
+                    "cli.policy_rule_set_unknown",
+                    $"$.policy.ruleSetIds[{index}]",
+                    resolution.Message ?? "The declared rule set is not available in the built-in catalog."));
+            }
+        }
+
+        return catalog;
+    }
+
+    private static List<PolicyRuleDefinition>? MapRules(
+        ClientHostPlan plan,
+        IReadOnlyDictionary<string, string> routeByPool,
+        HashSet<string> declaredRuleSets,
+        List<CliDiagnostic> errors)
+    {
+        int errorsBefore = errors.Count;
+        var rules = new List<PolicyRuleDefinition>(plan.Rules.Count);
+        if (plan.Rules.Count > TsubasaSharp.Config.ConfigLimits.MaxPolicyRules)
+            AddRuleError(errors, "$.policy.rules", "The policy rule list exceeds its maximum length.");
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        for (int index = 0; index < plan.Rules.Count; index++)
+        {
+            ConfigPolicyRule? rule = plan.Rules[index];
+            string path = $"$.policy.rules[{index}]";
+            if (rule is null)
+            {
+                AddRuleError(errors, path, "A policy rule is missing.");
+                continue;
+            }
+
+            if (string.IsNullOrEmpty(rule.Id) || !ids.Add(rule.Id))
+            {
+                AddRuleError(errors, path + ".id", "Every rule needs a unique, non-empty identifier.");
+                continue;
+            }
+
+            MatcherDefinition? matcher = MapRuleMatch(rule.Match, path + ".match", declaredRuleSets, errors);
+            PolicyActionDefinition? action = MapRuleAction(rule, path, routeByPool, errors);
+            if (matcher is not null && action is not null)
+                rules.Add(new PolicyRuleDefinition(matcher, action, rule.Id));
+        }
+
+        return errors.Count == errorsBefore ? rules : null;
+    }
+
+    private static MatcherDefinition? MapRuleMatch(
+        ConfigPolicyRuleMatch? match,
+        string path,
+        HashSet<string> declaredRuleSets,
+        List<CliDiagnostic> errors)
+    {
+        if (match is null)
+        {
+            AddRuleError(errors, path, "A rule match is required.");
+            return null;
+        }
+
+        int errorsBefore = errors.Count;
+        var conditions = new List<MatcherDefinition>();
+        AddStringConditions(conditions, match.DomainExact, path + ".domainExact", PolicyMatcher.DomainExact, errors);
+        AddStringConditions(conditions, match.DomainSuffix, path + ".domainSuffix", PolicyMatcher.DomainSuffix, errors);
+        AddStringConditions(conditions, match.DestinationCidr, path + ".destinationCidr", PolicyMatcher.DestinationPrefix, errors);
+        AddPortConditions(conditions, match.DestinationPorts, path + ".destinationPorts", errors);
+
+        if (match.Transport is { } transport)
+        {
+            switch (transport)
+            {
+                case ConfigPolicyRuleTransport.Tcp:
+                    conditions.Add(PolicyMatcher.Transport(TransportProtocol.Tcp));
+                    break;
+                case ConfigPolicyRuleTransport.Udp:
+                    conditions.Add(PolicyMatcher.Transport(TransportProtocol.Udp));
+                    break;
+                default:
+                    AddRuleError(errors, path + ".transport", "The transport must be tcp or udp.");
+                    break;
+            }
+        }
+
+        if (match.RuleSet is { } ruleSet)
+        {
+            if (!declaredRuleSets.Contains(ruleSet))
+                AddRuleError(errors, path + ".ruleSet", "The rule set must be declared in policy.ruleSetIds.");
+            else
+                conditions.Add(PolicyMatcher.RuleSet(ruleSet, match.RuleSetVersion));
+
+            if (match.RuleSetVersion is not null && string.IsNullOrWhiteSpace(match.RuleSetVersion))
+                AddRuleError(errors, path + ".ruleSetVersion", "ruleSetVersion must not be empty.");
+        }
+        else if (match.RuleSetVersion is not null)
+        {
+            AddRuleError(errors, path + ".ruleSetVersion", "ruleSetVersion requires ruleSet.");
+        }
+
+        if (conditions.Count == 0)
+        {
+            if (errors.Count == errorsBefore)
+                AddRuleError(errors, path, "A rule needs at least one match condition.");
+            return null;
+        }
+
+        if (errors.Count != errorsBefore)
+            return null;
+
+        return conditions.Count == 1 ? conditions[0] : PolicyMatcher.And(conditions);
+    }
+
+    private static void AddStringConditions(
+        List<MatcherDefinition> conditions,
+        ImmutableArray<string> values,
+        string path,
+        Func<string, MatcherDefinition> create,
+        List<CliDiagnostic> errors)
+    {
+        if (values.IsDefault)
+            return;
+        if (values.Length == 0)
+        {
+            AddRuleError(errors, path, "A match condition list must not be empty.");
+            return;
+        }
+        if (values.Any(static value => value is null))
+        {
+            AddRuleError(errors, path, "A match condition value must not be null.");
+            return;
+        }
+
+        if (values.Length == 1)
+            conditions.Add(create(values[0]));
+        else
+            conditions.Add(PolicyMatcher.Or(values.Select(create)));
+    }
+
+    private static void AddPortConditions(
+        List<MatcherDefinition> conditions,
+        ImmutableArray<int> values,
+        string path,
+        List<CliDiagnostic> errors)
+    {
+        if (values.IsDefault)
+            return;
+        if (values.Length == 0)
+        {
+            AddRuleError(errors, path, "A match condition list must not be empty.");
+            return;
+        }
+
+        if (values.Length == 1)
+            conditions.Add(PolicyMatcher.DestinationPort(values[0]));
+        else
+            conditions.Add(PolicyMatcher.Or(values.Select(static port => PolicyMatcher.DestinationPort(port))));
+    }
+
+    private static PolicyActionDefinition? MapRuleAction(
+        ConfigPolicyRule rule,
+        string path,
+        IReadOnlyDictionary<string, string> routeByPool,
+        List<CliDiagnostic> errors)
+    {
+        switch (rule.Action)
+        {
+            case ConfigPolicyRuleAction.Block:
+                if (rule.Pool is not null)
+                {
+                    AddRuleError(errors, path + ".pool", "A block rule must not name a pool.");
+                    return null;
+                }
+                return PolicyActionDefinition.Block();
+            case ConfigPolicyRuleAction.Reject:
+                if (rule.Pool is not null)
+                {
+                    AddRuleError(errors, path + ".pool", "A reject rule must not name a pool.");
+                    return null;
+                }
+                return PolicyActionDefinition.Reject();
+            case ConfigPolicyRuleAction.Route:
+                if (string.IsNullOrEmpty(rule.Pool))
+                {
+                    AddRuleError(errors, path + ".pool", "A route rule must name an existing pool.");
+                    return null;
+                }
+                if (!routeByPool.TryGetValue(rule.Pool, out string? routeId))
+                {
+                    AddRuleError(errors, path + ".pool", "The route target pool does not exist.");
+                    return null;
+                }
+                return PolicyActionDefinition.Route(routeId);
+            default:
+                AddRuleError(errors, path + ".action", "The rule action must be block, reject, or route.");
+                return null;
+        }
+    }
+
+    private static void AddRuleError(List<CliDiagnostic> errors, string path, string message) =>
+        errors.Add(new CliDiagnostic("cli.policy_rule_invalid", path, message));
+
+    private static bool IsPermittedProbeDecision(PolicyDecision decision) =>
+        decision.UsesPolicyExit || decision.Kind is PolicyDecisionKind.Block or PolicyDecisionKind.Reject;
 
     private static ExitSelectorDefinition? CreateSelector(ClientHostPool pool, int index, List<CliDiagnostic> errors)
     {

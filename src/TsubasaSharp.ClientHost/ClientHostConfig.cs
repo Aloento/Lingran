@@ -73,7 +73,8 @@ public sealed class ClientHostPlan
         IReadOnlyList<ClientHostNode> nodes,
         IReadOnlyList<ClientHostPool> pools,
         string defaultPoolId,
-        IReadOnlyList<string> ruleSetIds)
+        IReadOnlyList<string> ruleSetIds,
+        IReadOnlyList<ClientPolicyRuleConfig>? rules = null)
     {
         ArgumentNullException.ThrowIfNull(localProxyEndPoint);
         ArgumentNullException.ThrowIfNull(nodes);
@@ -85,14 +86,18 @@ public sealed class ClientHostPlan
         Pools = pools.ToArray();
         DefaultPoolId = defaultPoolId;
         RuleSetIds = ruleSetIds.ToArray();
+        Rules = rules is null ? [] : rules.ToArray();
     }
 
     public IPEndPoint LocalProxyEndPoint { get; }
     public IReadOnlyList<ClientHostNode> Nodes { get; }
     public IReadOnlyList<ClientHostPool> Pools { get; }
     public string DefaultPoolId { get; }
-    /// <summary>Names from the document only; this slice does not load or compile rule-set data.</summary>
+    /// <summary>Names from the document only; rule-set data is owned by the client policy.</summary>
     public IReadOnlyList<string> RuleSetIds { get; }
+
+    /// <summary>Ordered client rules validated and compiled by the CLI policy bridge; empty for default routing.</summary>
+    public IReadOnlyList<ClientPolicyRuleConfig> Rules { get; }
 
     public override string ToString() => $"client host plan ({Nodes.Count} nodes, {Pools.Count} pools)";
 }
@@ -237,7 +242,7 @@ public static class ClientHostConfigLoader
         }
 
         return ClientHostConfigResult.Success(new ClientHostPlan(
-            localProxy, nodes, pools, config.Policy.DefaultPool, config.Policy.RuleSetIds));
+            localProxy, nodes, pools, config.Policy.DefaultPool, config.Policy.RuleSetIds, config.Policy.Rules));
     }
 
     private static void GateCapabilities(ClientConfig config, List<ClientHostDiagnostic> diagnostics)

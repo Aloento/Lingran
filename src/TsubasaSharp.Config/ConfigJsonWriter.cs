@@ -527,6 +527,88 @@ internal static class ConfigJsonWriter
         writer.WriteStartObject();
         writer.WriteString("defaultPool", policy.DefaultPool);
         WriteStringArray(writer, "ruleSetIds", policy.RuleSetIds);
+        if (policy.RulesVersion is { } rulesVersion)
+        {
+            writer.WriteNumber("rulesVersion", rulesVersion);
+        }
+
+        if (!policy.Rules.IsDefaultOrEmpty)
+        {
+            writer.WritePropertyName("rules");
+            writer.WriteStartArray();
+            foreach (var rule in policy.Rules)
+            {
+                WritePolicyRule(writer, rule);
+            }
+
+            writer.WriteEndArray();
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WritePolicyRule(Utf8JsonWriter writer, ClientPolicyRuleConfig rule)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("id", rule.Id);
+        writer.WritePropertyName("match");
+        WritePolicyRuleMatch(writer, rule.Match);
+        writer.WriteString("action", rule.Action switch
+        {
+            ClientPolicyRuleAction.Block => "block",
+            ClientPolicyRuleAction.Reject => "reject",
+            ClientPolicyRuleAction.Route => "route",
+            _ => rule.Action.ToString(),
+        });
+        if (rule.Pool is not null)
+        {
+            writer.WriteString("pool", rule.Pool);
+        }
+
+        writer.WriteEndObject();
+    }
+
+    private static void WritePolicyRuleMatch(Utf8JsonWriter writer, ClientPolicyRuleMatchConfig match)
+    {
+        writer.WriteStartObject();
+        if (!match.DomainExact.IsDefaultOrEmpty)
+            WriteStringArray(writer, "domainExact", match.DomainExact);
+        if (!match.DomainSuffix.IsDefaultOrEmpty)
+            WriteStringArray(writer, "domainSuffix", match.DomainSuffix);
+        if (!match.DestinationCidr.IsDefaultOrEmpty)
+            WriteStringArray(writer, "destinationCidr", match.DestinationCidr);
+        if (!match.DestinationPorts.IsDefaultOrEmpty)
+        {
+            writer.WritePropertyName("destinationPorts");
+            writer.WriteStartArray();
+            foreach (var port in match.DestinationPorts)
+            {
+                writer.WriteNumberValue(port);
+            }
+
+            writer.WriteEndArray();
+        }
+
+        if (match.Transport is { } transport)
+        {
+            writer.WriteString("transport", transport switch
+            {
+                ClientPolicyRuleTransport.Tcp => "tcp",
+                ClientPolicyRuleTransport.Udp => "udp",
+                _ => transport.ToString(),
+            });
+        }
+
+        if (match.RuleSet is not null)
+        {
+            writer.WriteString("ruleSet", match.RuleSet);
+        }
+
+        if (match.RuleSetVersion is not null)
+        {
+            writer.WriteString("ruleSetVersion", match.RuleSetVersion);
+        }
+
         writer.WriteEndObject();
     }
 
