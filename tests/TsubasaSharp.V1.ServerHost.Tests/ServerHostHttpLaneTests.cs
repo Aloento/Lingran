@@ -10,6 +10,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.DependencyInjection;
+using TsubasaSharp.TS1;
+using TsubasaSharp.TS1.Wire;
 using TsubasaSharp.V1.Auth;
 using TsubasaSharp.V1.Config;
 using TsubasaSharp.V1.HttpLane;
@@ -743,6 +745,18 @@ public sealed class ServerHostHttpLaneTests
         await client.SendPacketAsync("before credential ending"u8.ToArray()).AsTask().WaitAsync(TestTimeout);
         Assert.Equal("before credential ending"u8.ToArray(),
             await serverReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout));
+
+        // ServerHost wraps the lane in a real TS1 server session. These deliberately opaque bytes are not a
+        // TS1 packet, so that session synchronously emits its one terminal ERROR(UNSUPPORTED_VERSION) before
+        // the credential ending. Consume and verify it first: otherwise this legitimate pre-invalidation frame
+        // races the raw lane reply below and makes the post-invalidation silence assertion nondeterministic.
+        byte[] ts1ErrorFrame = await clientReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout);
+        DecodedPacket decodedError = PacketCodec.Decode(ts1ErrorFrame, 16_384);
+        Assert.Equal(PacketDecodeStatus.Ok, decodedError.Status);
+        ErrorRecord protocolError = Assert.IsType<ErrorRecord>(Assert.Single(decodedError.Records));
+        Assert.Equal((ushort)Ts1ErrorCode.UnsupportedVersion, protocolError.Code);
+        Assert.True(lane.IsOpen);
+
         await lane.SendPacketAsync("reply before credential ending"u8.ToArray()).AsTask().WaitAsync(TestTimeout);
         Assert.Equal("reply before credential ending"u8.ToArray(),
             await clientReceived.Reader.ReadAsync().AsTask().WaitAsync(TestTimeout));
