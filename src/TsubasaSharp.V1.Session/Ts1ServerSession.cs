@@ -15,8 +15,28 @@ public static class Ts1ServerSession
         ITs1Clock? clock = null,
         int tickIntervalMs = 25)
     {
+        return CreateCore(connection, options, clock, tickIntervalMs, allowUnverifiedCarrierTest: false);
+    }
+
+    /// <summary>Test-only functional carrier binding. Not visible to production projects.</summary>
+    internal static Ts1Session CreateForFunctionalTest(
+        ITs1CarrierConnection connection,
+        Ts1SessionOptions? options = null,
+        ITs1Clock? clock = null,
+        int tickIntervalMs = 25)
+    {
+        return CreateCore(connection, options, clock, tickIntervalMs, allowUnverifiedCarrierTest: true);
+    }
+
+    private static Ts1Session CreateCore(
+        ITs1CarrierConnection connection,
+        Ts1SessionOptions? options,
+        ITs1Clock? clock,
+        int tickIntervalMs,
+        bool allowUnverifiedCarrierTest)
+    {
         ArgumentNullException.ThrowIfNull(connection);
-        if (!connection.Security.IsProductionReady)
+        if (!Ts1CarrierSecurityPolicy.IsAllowed(connection.Security, allowUnverifiedCarrierTest))
         {
             throw new Ts1SessionException(
                 Ts1SessionErrorKind.SecurityPolicy,
@@ -24,6 +44,6 @@ public static class Ts1ServerSession
         }
 
         var responderOptions = (options ?? new Ts1SessionOptions()) with { IsInitiator = false };
-        return new Ts1Session(connection, responderOptions, clock, tickIntervalMs);
+        return new Ts1Session(connection, responderOptions, clock, tickIntervalMs, allowUnverifiedCarrierTest);
     }
 }

@@ -16,6 +16,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
     private readonly Ts1SessionRuntimeOptions _options;
     private readonly Ts1SessionOptions _sessionOptions;
     private readonly ITs1Clock _clock;
+    private readonly bool _allowUnverifiedCarrierTest;
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private readonly Queue<long> _switchTimes = new();
 
@@ -45,6 +46,17 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         ITs1AuthenticationGate authenticationGate,
         Ts1SessionRuntimeOptions? options = null,
         ITs1Clock? clock = null)
+        : this(factories, authenticationGate, options, clock, allowUnverifiedCarrierTest: false)
+    {
+    }
+
+    /// <summary>Test-only runtime construction; the extra flag is internal and not options-driven.</summary>
+    internal Ts1SessionRuntime(
+        IEnumerable<ITs1CarrierFactory> factories,
+        ITs1AuthenticationGate authenticationGate,
+        Ts1SessionRuntimeOptions? options,
+        ITs1Clock? clock,
+        bool allowUnverifiedCarrierTest)
     {
         ArgumentNullException.ThrowIfNull(factories);
         ArgumentNullException.ThrowIfNull(authenticationGate);
@@ -68,6 +80,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         _options = options ?? new Ts1SessionRuntimeOptions();
         _sessionOptions = _options.SessionOptions with { IsInitiator = true };
         _clock = clock ?? new StopwatchClock();
+        _allowUnverifiedCarrierTest = allowUnverifiedCarrierTest;
 
         if (_options.PreferredCarrier is { } preferred &&
             preferred is not (Ts1CarrierKind.QuicHttp3 or Ts1CarrierKind.T1TlsHttp2))
@@ -554,7 +567,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
                 await FaultLockedAsync($"{kind} returned a {connection.Kind} connection.").ConfigureAwait(false);
                 return false;
             }
-            if (!connection.Security.IsProductionReady)
+            if (!Ts1CarrierSecurityPolicy.IsAllowed(connection.Security, _allowUnverifiedCarrierTest))
             {
                 await DisposeConnectionAsync(connection).ConfigureAwait(false);
                 await FaultLockedAsync($"Carrier {kind} did not prove authenticated TLS 1.3 without 0-RTT.").ConfigureAwait(false);
@@ -564,7 +577,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             Ts1Session session;
             try
             {
-                session = new Ts1Session(connection, _sessionOptions, _clock, _options.TickIntervalMs);
+                session = new Ts1Session(connection, _sessionOptions, _clock, _options.TickIntervalMs, _allowUnverifiedCarrierTest);
             }
             catch (Exception ex)
             {

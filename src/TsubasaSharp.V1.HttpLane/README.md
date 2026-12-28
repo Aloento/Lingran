@@ -156,16 +156,12 @@ an independent congestion window, or fairness scheduling. The client/server pair
 ordered HTTP/2 lane; packet loss is handled by HTTP/2 and produces no lane-level replacement or loss test
 evidence here.
 
-Recommended adapter mapping (in `V1.Session`, which can reference this project without a cycle):
-
-- Connect an owned client; expose `TransportSecurity` as security evidence only after mapping the three
-  values above. Map close callbacks and malformed-frame closures to the runtime's closed outcomes.
-- Track bounded outbound allowance in the adapter (for example with reserved queue slots) so a send returns
-  Accepted/Closed immediately within allowance. The lane's `SendPacketAsync` itself awaits queue room.
-- `CloseAsync` here is a graceful half-close. For a hard close, call `Abort()` or `DisposeAsync()` and
-  observe `Closed`; do not use the graceful method when the peer may never finish.
-- Use `OnPacketReceived`/`OnClosed` in the options for handlers that must observe an immediate response or
-  pre-established close, then forward to runtime events. The lane never reconnects on its own.
+The `TsubasaSharp.V1.HttpLane.Hosting` project now implements the adapter and session hosting described in its
+README: `HttpLaneCarrierFactory` for the client runtime and `HttpLaneSessionServer` for the Kestrel server.
+It maps `TransportSecurity` to carrier evidence conservatively, tracks one reserved-outbound-slot allowance with
+a real asynchronous wait, buffers bounded inbound packets until the single observer attaches, and maps all close
+outcomes. The lane never reconnects on its own. `CloseAsync` remains a graceful half-close; the adapter's hard
+teardown uses `Abort()`/`DisposeAsync()` and observes `Closed`.
 
 Server-side active-lane token revocation is **not automatic**. The Auth store has no change subscription.
 `HttpLaneServerLane` exposes `TokenId`, `DeviceId`, `DeviceLabel`, `User`, and `Abort()`. The host must retain

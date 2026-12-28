@@ -12,5 +12,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.V1.Session.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.V1.HttpLane.Hosting.Tests" />
   </ItemGroup>
 </Project>

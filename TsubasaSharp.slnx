@@ -14,6 +14,7 @@
   <Project Path="src/TsubasaSharp.V1.Auth/TsubasaSharp.V1.Auth.csproj" />
   <Project Path="src/TsubasaSharp.V1.Cover/TsubasaSharp.V1.Cover.csproj" />
   <Project Path="src/TsubasaSharp.V1.HttpLane/TsubasaSharp.V1.HttpLane.csproj" />
+  <Project Path="src/TsubasaSharp.V1.HttpLane.Hosting/TsubasaSharp.V1.HttpLane.Hosting.csproj" />
   <Project Path="src/TsubasaSharp.V1.SplitTun/TsubasaSharp.V1.SplitTun.csproj" />
   <Project Path="src/TsubasaSharp.V1.Policy/TsubasaSharp.V1.Policy.csproj" />
   <Project Path="src/TsubasaSharp.V1.Dns/TsubasaSharp.V1.Dns.csproj" />
@@ -31,6 +32,7 @@
   <Project Path="tests/TsubasaSharp.V1.Auth.Tests/TsubasaSharp.V1.Auth.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Cover.Tests/TsubasaSharp.V1.Cover.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.HttpLane.Tests/TsubasaSharp.V1.HttpLane.Tests.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.HttpLane.Hosting.Tests/TsubasaSharp.V1.HttpLane.Hosting.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.SplitTun.Tests/TsubasaSharp.V1.SplitTun.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Policy.Tests/TsubasaSharp.V1.Policy.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.V1.Dns.Tests/TsubasaSharp.V1.Dns.Tests.csproj" />
