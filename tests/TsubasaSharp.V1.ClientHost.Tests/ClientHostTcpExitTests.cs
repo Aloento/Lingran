@@ -63,7 +63,13 @@ public sealed class ClientHostTcpExitTests
             destinationPort: ClientHostTestData.TestDestinationPort,
             cancellationToken: cancellationToken);
         using (client)
-            Assert.Equal(expectedReply, reply);
+        {
+            if (reply != expectedReply)
+            {
+                Assert.Fail($"Expected SOCKS5 reply {expectedReply}, but got {reply} for {exitStatus}. "
+                    + $"ClientHost diagnostic: {build.Host.LastTcpDispatchDiagnostic ?? "<none>"}");
+            }
+        }
 
         Assert.True(await ClientHostTestData.WaitUntilAsync(
             () => build.Factory.LastAcceptedFlow is { IsClosed: true }, TimeSpan.FromSeconds(5)));

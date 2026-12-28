@@ -13,4 +13,7 @@
     <ProjectReference Include="..\TsubasaSharp.V1.Policy\TsubasaSharp.V1.Policy.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.Session\TsubasaSharp.V1.Session.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.V1.ClientHost.Tests" />
+  </ItemGroup>
 </Project>

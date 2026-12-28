@@ -30,6 +30,10 @@ public sealed class ClientHost : IAsyncDisposable
     private EntryServer? _entry;
     private int _state = (int)ClientHostState.Created;
     private int _disposed;
+    private string? _lastTcpDispatchDiagnostic;
+
+    /// <summary>Test-only diagnostic text for the last failed TCP dispatch; never includes credentials or payload.</summary>
+    internal string? LastTcpDispatchDiagnostic => Volatile.Read(ref _lastTcpDispatchDiagnostic);
 
     private ClientHost(
         ClientHostOptions options,
@@ -275,6 +279,7 @@ public sealed class ClientHost : IAsyncDisposable
     internal async ValueTask<IEntryTcpFlow> DispatchTcpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        Volatile.Write(ref _lastTcpDispatchDiagnostic, null);
         cancellationToken.ThrowIfCancellationRequested();
         if (State != ClientHostState.Running)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The local client host is not running.");
@@ -447,7 +452,11 @@ public sealed class ClientHost : IAsyncDisposable
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected node has no injected carrier runtime.");
         Ts1Session? session = runtime.CurrentSession;
         if (runtime.Status.State != Ts1RuntimeState.Connected || session is null || session.IsClosed)
+        {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                $"precheck: runtime={runtime.Status.State} sessionNull={session is null} sessionClosed={session?.IsClosed}");
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 exit is not connected.");
+        }
         return (runtime, session);
     }
 
@@ -475,13 +484,21 @@ public sealed class ClientHost : IAsyncDisposable
             flow = await session.OpenReliableBytesAsync(cancellationToken: timeoutToken).ConfigureAwait(false);
             await flow.WaitUntilEstablishedAsync(timeoutToken).ConfigureAwait(false);
             if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
+            {
+                Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                    $"post-accept state check: host={State} sameSession={ReferenceEquals(runtime.CurrentSession, session)} sessionClosed={session.IsClosed}; {DescribeFlow(flow)}");
                 throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
+            }
             (TcpExitStatus exitStatus, long headerBytes) = await ExchangeTcpExitHeaderAsync(
                 flow, exitRequest, timeoutToken).ConfigureAwait(false);
             if (exitStatus != TcpExitStatus.Success)
                 throw MapTcpExitFailure(exitStatus);
             if (State != ClientHostState.Running || runtime.CurrentSession != session || session.IsClosed)
+            {
+                Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                    $"post-header state check: host={State} sameSession={ReferenceEquals(runtime.CurrentSession, session)} sessionClosed={session.IsClosed}; {DescribeFlow(flow)}");
                 throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 session is no longer available.");
+            }
             return new ClientHostTcpFlow(flow, _options.RelayPollInterval, headerBytes);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -491,20 +508,30 @@ public sealed class ClientHost : IAsyncDisposable
         }
         catch (OperationCanceledException)
         {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                $"timeout: callerCanceled={cancellationToken.IsCancellationRequested}; {DescribeFlow(flow)}");
             await QuietResetAsync(flow).ConfigureAwait(false);
             throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The TS1 flow could not be established in time.");
         }
-        catch (EntryFlowDispatchException)
+        catch (EntryFlowDispatchException exception)
         {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                $"dispatch {exception.Failure}: {exception.Message}; {DescribeFlow(flow)}");
             await QuietResetAsync(flow).ConfigureAwait(false);
             throw;
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                $"exception {exception}; {DescribeFlow(flow)}");
             await QuietResetAsync(flow).ConfigureAwait(false);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The TS1 flow could not be established.");
         }
     }
+
+    private static string DescribeFlow(Ts1Flow? flow) => flow is null
+        ? "flow=<null>"
+        : $"flow={flow.FlowId} kind={flow.Kind} phase={flow.State} closed={flow.IsClosed} peerFin={flow.PeerFinReceived} peerFinalBytes={flow.PeerFinalBytes} readable={flow.ReadableBytes} closeReason={flow.CloseReason?.ToString() ?? "<none>"}";
 
     internal async ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
     {
@@ -747,7 +774,7 @@ public sealed class ClientHost : IAsyncDisposable
                 continue;
             }
             if (flow.IsClosed)
-                throw new IOException("The TS1 flow closed before its TCP exit header was written.");
+                throw new IOException("The TS1 flow closed before its TCP exit header was written. " + DescribeFlow(flow));
             await Task.Delay(_options.RelayPollInterval, cancellationToken).ConfigureAwait(false);
         }
 
@@ -764,13 +791,13 @@ public sealed class ClientHost : IAsyncDisposable
                 continue;
             }
             if (flow.IsClosed)
-                throw new IOException("The TS1 flow closed before the TCP exit confirmed the destination.");
+                throw new IOException($"The TS1 flow closed before the TCP exit confirmed the destination. {DescribeFlow(flow)} got={got} consumed={consumed}");
             if (flow.PeerFinReceived && (ulong)consumed >= flow.PeerFinalBytes)
-                throw new IOException("The TS1 exit ended the flow before confirming the TCP destination.");
+                throw new IOException($"The TS1 exit ended the flow before confirming the TCP destination. {DescribeFlow(flow)} got={got} consumed={consumed}");
             await Task.Delay(_options.RelayPollInterval, cancellationToken).ConfigureAwait(false);
         }
         if (!TcpExitProtocol.TryDecodeResponse(response, out TcpExitStatus status, out _))
-            throw new IOException("The TS1 exit returned a malformed status header.");
+            throw new IOException($"The TS1 exit returned a malformed status header ({Convert.ToHexString(response)}).");
         return (status, consumed);
     }
 
