@@ -16,8 +16,8 @@ namespace TsubasaSharp.V1.EndToEnd.Tests;
 /// <summary>
 /// The real TLS 1.3 ServerHost side used by the compiled CLI child-process tests. It owns no
 /// ClientHost and uses no test-only carrier: the CLI process, through its real HTTP/2 composer,
-/// must connect to this server. Only the TCP exit connector maps the documentation destination
-/// to the loopback echo upstream, as in the in-process end-to-end harness.
+/// must connect to this server. Only the TCP and UDP exit connectors map numeric documentation
+/// destinations to loopback echo upstreams, as in the in-process end-to-end harness.
 /// </summary>
 internal sealed class CliEndToEndServer : IAsyncDisposable
 {
@@ -28,6 +28,10 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
         LoopbackEchoServer upstream,
         MutableTcpExitAuthorizer authorizer,
         ObservingTcpExitConnector connector,
+        MutableUdpExitAuthorizer udpAuthorizer,
+        ObservingUdpExitConnector udpConnector,
+        CliUdpEchoServer udpEchoV4,
+        CliUdpEchoServer? udpEchoV6,
         X509Certificate2 trustRoot,
         string token)
     {
@@ -35,6 +39,10 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
         Upstream = upstream;
         Authorizer = authorizer;
         Connector = connector;
+        UdpAuthorizer = udpAuthorizer;
+        UdpConnector = udpConnector;
+        UdpEchoV4 = udpEchoV4;
+        UdpEchoV6 = udpEchoV6;
         TrustRoot = trustRoot;
         Token = token;
     }
@@ -43,6 +51,10 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
     public LoopbackEchoServer Upstream { get; }
     public MutableTcpExitAuthorizer Authorizer { get; }
     public ObservingTcpExitConnector Connector { get; }
+    public MutableUdpExitAuthorizer UdpAuthorizer { get; }
+    public ObservingUdpExitConnector UdpConnector { get; }
+    public CliUdpEchoServer UdpEchoV4 { get; }
+    public CliUdpEchoServer? UdpEchoV6 { get; }
     public X509Certificate2 TrustRoot { get; }
     public string Token { get; }
     public int ServerPort => Server.BoundPort;
@@ -71,12 +83,27 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         LoopbackEchoServer? upstream = null;
+        CliUdpEchoServer? udpEchoV4 = null;
+        CliUdpEchoServer? udpEchoV6 = null;
         ServerHostApp? server = null;
         X509Certificate2? trustRoot = null;
         try
         {
             upstream = new LoopbackEchoServer();
             upstream.Start();
+            udpEchoV4 = CliUdpEchoServer.Start(IPAddress.Loopback);
+            if (Socket.OSSupportsIPv6)
+            {
+                try
+                {
+                    udpEchoV6 = CliUdpEchoServer.Start(IPAddress.IPv6Loopback);
+                }
+                catch (SocketException exception) when (exception.SocketErrorCode is
+                    SocketError.AddressFamilyNotSupported or SocketError.ProtocolNotSupported or SocketError.AddressNotAvailable)
+                {
+                    // The IPv4 echo remains available on hosts without usable IPv6 loopback support.
+                }
+            }
 
             CertificateLoadResult certificateLoad;
             await using (SelfSignedCertificateSource generator = SelfSignedCertificateSource.Create(["localhost"]))
@@ -103,9 +130,26 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
                 && context.Request.DestinationPort == upstreamPort);
             var connector = new ObservingTcpExitConnector(
                 new LoopbackMappedTcpExitConnector(TcpExitEndToEndHost.RoutedDestination, new SocketTcpExitConnector()));
-            var exitHandler = new TcpExitHttpLaneSessionHandler(
+            var udpAuthorizer = new MutableUdpExitAuthorizer();
+            int udpEchoV4Port = udpEchoV4.Port;
+            int? udpEchoV6Port = udpEchoV6?.Port;
+            udpAuthorizer.SetPolicy(context =>
+                (context.Request.DestinationAddress.Equals(CliUdpTargets.Ipv4)
+                    && context.Request.DestinationPort == udpEchoV4Port)
+                || (udpEchoV6Port is int ipv6Port
+                    && context.Request.DestinationAddress.Equals(CliUdpTargets.Ipv6)
+                    && context.Request.DestinationPort == ipv6Port));
+            var udpConnector = new ObservingUdpExitConnector(new SocketUdpExitConnector())
+            {
+                MapRequest = request => new UdpExitRequest(
+                    request.DestinationAddress.Equals(CliUdpTargets.Ipv6) ? IPAddress.IPv6Loopback : IPAddress.Loopback,
+                    request.DestinationPort),
+            };
+            var exitHandler = new TcpUdpExitHttpLaneSessionHandler(
                 authorizer,
                 connector,
+                udpAuthorizer,
+                udpConnector,
                 new TcpExitServiceOptions
                 {
                     MaxConcurrentFlows = 8,
@@ -113,6 +157,17 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
                     ConnectTimeout = TimeSpan.FromSeconds(5),
                     CleanupTimeout = TimeSpan.FromSeconds(2),
                     StreamBufferSize = 1024,
+                    PollInterval = TimeSpan.FromMilliseconds(2),
+                },
+                new UdpExitServiceOptions
+                {
+                    MaxConcurrentFlows = 8,
+                    OpenTimeout = TimeSpan.FromSeconds(5),
+                    AuthorizationTimeout = TimeSpan.FromSeconds(5),
+                    ConnectTimeout = TimeSpan.FromSeconds(5),
+                    IdleTimeout = TimeSpan.FromSeconds(30),
+                    MaxFlowLifetime = TimeSpan.FromSeconds(30),
+                    CleanupTimeout = TimeSpan.FromSeconds(2),
                     PollInterval = TimeSpan.FromMilliseconds(2),
                 });
 
@@ -158,9 +213,13 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
             if (h3EdgeExecutablePath is not null && (!server.H3Enabled || server.BoundH3Port is null))
                 throw new InvalidOperationException("The loopback ServerHost did not enable its HTTP/3 sidecar.");
 
-            var result = new CliEndToEndServer(server, upstream, authorizer, connector, trustRoot, token);
+            var result = new CliEndToEndServer(
+                server, upstream, authorizer, connector, udpAuthorizer, udpConnector,
+                udpEchoV4, udpEchoV6, trustRoot, token);
             server = null;
             upstream = null;
+            udpEchoV4 = null;
+            udpEchoV6 = null;
             trustRoot = null;
             return result;
         }
@@ -173,6 +232,10 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
             }
             if (upstream is not null)
                 await upstream.DisposeAsync().ConfigureAwait(false);
+            if (udpEchoV4 is not null)
+                await udpEchoV4.DisposeAsync().ConfigureAwait(false);
+            if (udpEchoV6 is not null)
+                await udpEchoV6.DisposeAsync().ConfigureAwait(false);
             trustRoot?.Dispose();
             throw;
         }
@@ -195,6 +258,9 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
             finally
             {
                 await Upstream.DisposeAsync().ConfigureAwait(false);
+                await UdpEchoV4.DisposeAsync().ConfigureAwait(false);
+                if (UdpEchoV6 is not null)
+                    await UdpEchoV6.DisposeAsync().ConfigureAwait(false);
                 TrustRoot.Dispose();
             }
         }

@@ -5,22 +5,26 @@ using ConfigExitSelectorKind = TsubasaSharp.V1.Config.ExitSelectorKind;
 
 namespace TsubasaSharp.V1.Cli;
 
-/// <summary>The result of mapping validated exit pools to a compiled all-TCP policy.</summary>
+/// <summary>The result of mapping validated exit pools to a compiled numeric TCP/UDP policy.</summary>
 internal sealed class CliPolicyBuild
 {
     internal CompiledPolicySnapshot? Snapshot { get; init; }
     internal PolicyEvaluationContext? Context { get; init; }
     internal PolicyDecision? Probe { get; init; }
+    internal PolicyDecision? UdpProbe { get; init; }
     internal IReadOnlyList<CliDiagnostic> Errors { get; init; } = [];
     internal IReadOnlyList<CliDiagnostic> Warnings { get; init; } = [];
-    internal bool IsValid => Snapshot is not null && Context is not null && Probe is { UsesPolicyExit: true } && Errors.Count == 0;
+    internal bool IsValid => Snapshot is not null && Context is not null && Probe is { UsesPolicyExit: true } &&
+        UdpProbe is { UsesPolicyExit: true } && Errors.Count == 0;
 }
 
 /// <summary>
 /// Small strict bridge from a validated ClientHostPlan to the existing Policy compiler and
-/// evaluator. It is intentionally all-or-nothing for numeric TCP traffic: one terminal
-/// MATCH rule routes every destination to the configured default pool. Rule-set IDs and the
-/// rule-set catalog are not consumed here, and the CLI rejects documents that name any.
+/// evaluator. It is intentionally all-or-nothing for numeric TCP and UDP traffic: one terminal
+/// MATCH rule routes every destination to the configured default pool. The evaluator still
+/// receives the real transport and source/destination facts for each flow, so its protection
+/// decisions apply unchanged. Rule-set IDs and the rule-set catalog are not consumed here,
+/// and the CLI rejects documents that name any.
 /// </summary>
 internal static class CliPolicyBridge
 {
@@ -118,8 +122,7 @@ internal static class CliPolicyBridge
         };
 
         PolicyDecision probe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateProbeFacts(), context);
-        foreach (PolicyWarning warning in probe.Warnings)
-            warnings.Add(new CliDiagnostic("policy." + warning.Code, "$.policy", warning.Message));
+        AddProbeWarnings(warnings, probe);
         if (!probe.UsesPolicyExit)
         {
             errors.Add(new CliDiagnostic(
@@ -128,11 +131,25 @@ internal static class CliPolicyBridge
                 probe.Failure?.Message ?? "The default route policy did not select a TS1 exit for the probe flow."));
         }
 
+        // Evaluate a UDP fact through the same compiled policy before the CLI opens its
+        // listener. This proves the carrier exit path is permitted for UDP; it does not
+        // authorize or resolve any destination on the application's behalf.
+        PolicyDecision udpProbe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateUdpProbeFacts(), context);
+        AddProbeWarnings(warnings, udpProbe);
+        if (!udpProbe.UsesPolicyExit)
+        {
+            errors.Add(new CliDiagnostic(
+                "cli.policy_udp_probe_failed",
+                "$.policy",
+                udpProbe.Failure?.Message ?? "The default route policy did not select a TS1 exit for the UDP probe flow."));
+        }
+
         return new CliPolicyBuild
         {
             Snapshot = compiled.Snapshot,
             Context = context,
             Probe = probe,
+            UdpProbe = udpProbe,
             Errors = errors,
             Warnings = warnings,
         };
@@ -178,5 +195,27 @@ internal static class CliPolicyBridge
         builder.SetSourcePort(50000);
         builder.SetTransport(TransportProtocol.Tcp);
         return builder.Build();
+    }
+
+    internal static FlowFacts CreateUdpProbeFacts()
+    {
+        var builder = new FlowFactsBuilder();
+        builder.SetDestinationAddress(IPAddress.Parse("203.0.113.10"));
+        // Port 53 deliberately uses the ordinary UDP rule path: there is no DNS exception.
+        builder.SetDestinationPort(53);
+        builder.SetSourceAddress(IPAddress.Parse("198.51.100.20"));
+        builder.SetSourcePort(50000);
+        builder.SetTransport(TransportProtocol.Udp);
+        return builder.Build();
+    }
+
+    private static void AddProbeWarnings(List<CliDiagnostic> warnings, PolicyDecision probe)
+    {
+        foreach (PolicyWarning warning in probe.Warnings)
+        {
+            var diagnostic = new CliDiagnostic("policy." + warning.Code, "$.policy", warning.Message);
+            if (!warnings.Contains(diagnostic))
+                warnings.Add(diagnostic);
+        }
     }
 }

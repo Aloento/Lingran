@@ -20,7 +20,7 @@ internal static class CliConfigurationGate
             diagnostics.Add(new CliDiagnostic(
                 UnsupportedCode,
                 "$.policy.ruleSetIds",
-                "Rule-set references are not supported by the v1 client CLI. Remove ruleSetIds; the CLI routes all TCP through the default pool."));
+                "Rule-set references are not supported by the v1 client CLI. Remove ruleSetIds; the CLI routes all TCP and UDP through the default pool."));
         }
 
         for (int index = 0; index < plan.Nodes.Count; index++)

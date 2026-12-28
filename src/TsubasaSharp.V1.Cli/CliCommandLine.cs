@@ -67,16 +67,22 @@ Options:
   --h3-server-name <name>      SNI and certificate hostname override for every node (h3 only).
   -h, --help                   Show this help.
 
-Runtime scope: numeric IP TCP CONNECT destinations go through the configured default pool.
-With an explicit custom DNS configuration (dns.mode custom with pools), domain-name TCP CONNECT
-targets are resolved in-process by the restricted DNS host using only the configured pools,
-then connected by the resolved IP through the same default pool. No DNS listener is started.
-Encrypted DNS upstreams (DoH/DoT) require --dns-trust-root; the platform trust store is never
-used implicitly. Hostname DoH/DoT upstreams require a bootstrap address, which this schema does
-not carry, and fail closed. Without custom DNS pools only numeric IP destinations are accepted
-and domain targets fail closed. Direct DNS, UDP destinations, TUN, fake-IP, LAN sharing, system
-proxy and rule-set references fail closed when configured. The CLI is a foreground host: no
-installer, GUI, service or supervisor.
+Runtime scope: numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations go through
+the configured default pool and its selected TS1 exit. With an explicit custom DNS configuration
+(dns.mode custom with pools), domain-name TCP CONNECT targets are resolved in-process by the
+restricted DNS host using only the configured pools, then connected by the resolved IP through
+the same default pool. No DNS listener is started. Encrypted DNS upstreams (DoH/DoT) require
+--dns-trust-root; the platform trust store is never used implicitly. Hostname DoH/DoT upstreams
+require a bootstrap address, which this schema does not carry, and fail closed. Without custom
+DNS pools, domain-name TCP CONNECT targets fail closed.
+
+UDP ASSOCIATE accepts only explicit numeric destinations. Domain-name UDP is rejected without
+DNS resolution even with custom DNS. UDP/53 is not a DNS proxy: a numeric datagram to port 53
+is only an ordinary policy-routed payload and never goes to the system resolver or direct.
+Loopback/private UDP follows the same built-in policy protection and is not sent direct.
+Oversized datagrams are dropped. Direct DNS, TUN, fake-IP, LAN sharing, system proxy,
+rule-set references and other unwired features fail closed when configured. The CLI is a
+foreground host: no installer, GUI, service or supervisor.
 Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. HTTP/3 requires
 --trust-root and an operator-supplied Go helper at --h3-helper; the helper is not bundled.
 The h3 carrier uses QUIC v1 with TLS 1.3, ALPN h3, and never falls back to HTTP/2 or direct.

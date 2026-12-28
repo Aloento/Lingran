@@ -12,7 +12,7 @@ namespace TsubasaSharp.V1.EndToEnd.Tests;
 /// TLS 1.3 ServerHost with the HTTP/2 TS1 lane and TCP exit service; no test-only carrier is
 /// involved. Only the exit connector maps the documentation destination to a loopback echo.
 /// </summary>
-public sealed class CliEndToEndTests
+public sealed partial class CliEndToEndTests
 {
     private const string EnvironmentTokenName = "TSUBASA_V1_CLI_E2E_TOKEN";
     private const string UnwiredEnvironmentName = "TSUBASA_V1_CLI_E2E_UNWIRED";
