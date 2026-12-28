@@ -131,3 +131,10 @@ jobs:
 
       - name: Run real Go helper and .NET loopback integration
         run: bash src/TsubasaSharp.V1.H3Client.Helper/integration.sh
+
+      - name: Run compiled CLI HTTP/3 end-to-end check
+        env:
+          TSUBASA_H3_CLI_E2E: "1"
+          TSUBASA_H3_CLI_E2E_HELPER: ${{ github.workspace }}/src/TsubasaSharp.V1.H3Client.Helper/bin/h3-client
+          TSUBASA_H3_CLI_E2E_EDGE: ${{ github.workspace }}/src/TsubasaSharp.V1.Edge.H3/bin/h3-edge
+        run: dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --nologo --filter "FullyQualifiedName~CliH3EndToEndTests" --logger "console;verbosity=normal"
