@@ -7,6 +7,13 @@ public static class BuiltinRuleSets
     public const string ReleaseId = "v20261227";
 
     /// <summary>
+    /// Pinned public GitHub release metadata for <see cref="ReleaseId"/>. The embedded canonical
+    /// manifest does not contain the publication timestamp (only its generation timestamp); this
+    /// value is the observed release API <c>published_at</c> for the immutable v20261227 release.
+    /// </summary>
+    public static readonly DateTimeOffset ReleasePublishedAt = new(2026, 12, 27, 6, 56, 9, TimeSpan.Zero);
+
+    /// <summary>
     /// Eagerly validates the complete embedded release on first use, then returns the same
     /// immutable, thread-safe catalog for the process lifetime.
     /// </summary>

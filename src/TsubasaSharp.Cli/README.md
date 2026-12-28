@@ -17,6 +17,7 @@ tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-roo
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
+tsubasa rule-sets-bootstrap --store <directory>
 tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
     [--system-proxy-service <name>]
 tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -36,6 +37,11 @@ tsubasa help
   It prints the bound loopback listener and exit states, and Ctrl+C stops it cleanly
   (`run: stopping`, `run: stopped`, exit 0). A rejected startup prints a sanitized diagnostic
   and exits 1. Usage errors exit 2; help exits 0.
+- `rule-sets-bootstrap --store <directory>` explicitly initializes a new app-owned rule-set store
+  offline from the embedded pinned v20261227 canonical release. It needs no client config or
+  credentials, accepts no other option, and makes no network request. The existing Feed envelope
+  writer and Update validator compile all 16 sets before `state.json` commits the initial bundle.
+  It prints `rule-sets: bootstrap initialized ...` or `rule-sets: bootstrap already initialized ...`.
 - Diagnostics go to stderr in the form `error: <code> [<json-path>]: <message>`. Exit path and
   status lines go to stdout. Warnings, such as the policy note that an auto contender has
   unknown latency, remain visible and do not reject a valid plan.
@@ -220,9 +226,24 @@ The directory must already contain an initialized `RuleSetBundleStore` (`state.j
 never creates or repairs it and never falls back to the built-in or legacy sets when this option
 is present. `check-config` loads `ActiveBundlePolicyRuleSetCatalog` from the store's persisted
 `Current` bundle, compiles the full 16-set policy, and prints `rule-sets: active ...`; it makes
-no network requests or writes. Missing, invalid, incomplete, or tampered bundles fail closed
-before a listener opens (or before the host starts for `run`). The default path without this
-option is unchanged.
+no network requests and is read-only: it does not construct a store, create directories, clean
+`staging`, or write files. Missing, invalid, incomplete, or tampered bundles fail closed before a
+listener opens (or before the host starts for `run`). The default path without this option is
+unchanged.
+
+`tsubasa rule-sets-bootstrap --store <directory>` is the explicit offline first-install path.
+It accepts only `--store` (not config, secret, trust, proxy, carrier, or `--rule-set-store`
+options) and performs no network request. The destination must be absent, empty, or contain only
+recognizable store-owned `bundles`/`staging` leftover directories; a file or any other non-empty
+destination is rejected untouched. The command takes defensive copies of the already verified
+embedded v20261227 v5 encodings, generates the app-owned Update manifest with the existing Feed
+writer, and validates/compiles every set through the existing Update store before its
+`state.json` commit. A fresh bootstrap creates the pinned bundle
+`v20261227-7d40a8d226eb171c` and uses the pinned public v20261227 publication time
+`2026-12-27T06:56:09Z` (the canonical manifest's `source.generatedAt` is a different field).
+Rerunning against an initialized verified store is idempotent: it revalidates without changing
+`state.json`, including after a feed update or a manual rollback; it never resets Current,
+Previous, or the rollback marker. A damaged initialized store is rejected, not repaired.
 
 During `run`, after host composition the CLI starts a foreground `RuleSetFeedScheduler` on the
 same store. It waits for the persisted daily gate (backoff after failures), runs at most one
@@ -236,6 +257,16 @@ backoff state, and leaves the host running on its startup policy and last-good s
 There is no hot reload or silent fallback. A store rollback is likewise adopted only by a later
 load/start, never by replacing the running snapshot. See the RuleSets.Feed README for the
 allowlist, integrity checks, limits, and scheduler contract.
+
+**Single writer; no concurrent-writer protection.** Only one writer may use a store root at a
+time. Do not run `run` (including its daily scheduler), `rule-sets-bootstrap`, rollback, or any
+other store mutator concurrently against the same directory. There is no OS lock or lease and no
+cross-process coordination; constructing `RuleSetBundleStore` clears `staging`, and the Update
+service serializes only its own in-process calls. `check-config` itself does not create, clean,
+or write anything, but it is not a lock or a consistent snapshot against a concurrent writer: a
+writer can replace or stage files during validation, which can reject the check or race with a
+reader. Serialize all access by stopping or otherwise excluding writers before `check-config`,
+and run bootstrap in a maintenance window with no active `run` on that store.
 
 Only environment and file credential references are resolved, by the CLI itself. An environment
 reference names the variable; a file reference names one bare file under the explicit
@@ -315,7 +346,11 @@ Rule-set store tests use a synthetic 16-set store, a fake GitHub HTTP handler, a
 `ManualTimeProvider`; they exercise offline `check-config`, update-to-catalog reload and real
 `PolicyEvaluator` matching, failed-check preservation of the startup policy, and the scheduler
 in a real in-process composed `ClientHost` through an internal lifecycle seam. They do not use
-the live network or prove a compiled-process carrier run with `--rule-set-store`.
+the live network or prove a compiled-process carrier run with `--rule-set-store`. Bootstrap tests
+cover fresh offline initialization, idempotent repeat, non-reset of an updated and rolled-back
+store, damaged/unknown destination rejection, and preservation of a concurrent writer's staging
+sentinel and absent staging by read-only `check-config`; policy-catalog tests use non-default
+store limits and the configured manifest cap.
 
 System-proxy unit tests use a test-only in-memory backend injected through an internal runtime seam
 (visible only to the CLI test assembly; the shipped CLI has no environment or configuration switch
@@ -387,6 +422,7 @@ tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-roo
     [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
+tsubasa rule-sets-bootstrap --store <directory>
 tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
     [--system-proxy-service <name>]
 tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -403,6 +439,10 @@ tsubasa help
 - `run` 完成同样的校验后启动真实宿主，并在前台阻塞。它打印实际绑定的回环监听地址和各出口
   状态；Ctrl+C 会干净停止（`run: stopping`、`run: stopped`，退出码 0）。启动被拒绝时输出
   已脱敏诊断并退出 1；用法错误退出 2；帮助退出 0。
+- `rule-sets-bootstrap --store <directory>` 使用内嵌且已钉定的 v20261227 规范发布离线显式初始化新的
+  app 自有规则集 store。无需客户端配置或凭据，不接受其他选项，不发起网络请求。既有 Feed envelope
+  写入器与 Update 验证器先编译全部 16 集，再由 `state.json` 提交初始 bundle。输出
+  `rule-sets: bootstrap initialized ...` 或 `rule-sets: bootstrap already initialized ...`。
 - 诊断输出到 stderr，格式为 `error: <code> [<json-path>]: <message>`；退出路径与状态输出到
   stdout。警告（例如 auto 候选节点延迟未知）会显示，但不会拒绝有效计划。
 - `--trust-root <file>` 对 HTTP/2 是可选的显式信任包，对 HTTP/3 则为**必需**。它会替换所有
@@ -537,8 +577,19 @@ CLI 也接受有序的 `policy.rules` 与 `policy.ruleSetIds` 中引用的规则
 `--rule-set-store <directory>` 是仅 `check-config` 和 `run` 接受的显式 opt-in。目录必须已含初始化过的
 `RuleSetBundleStore`（`state.json`）；CLI 既不创建也不修复它，指定该选项后绝不回退到内置或旧版规则集。
 `check-config` 从 store 的持久化 `Current` bundle 用 `ActiveBundlePolicyRuleSetCatalog` 加载并编译完整
-16 集策略，输出 `rule-sets: active ...`；不发起网络请求也不写入。缺失、无效、不完整或被篡改的 bundle
-会在打开任何监听器（对 `run` 则在宿主启动）前 fail-closed。无此选项的默认路径不变。
+16 集策略，输出 `rule-sets: active ...`；不发起网络请求，且真正只读：不构造 store、不创建目录、不清理
+`staging`、不写入文件。缺失、无效、不完整或被篡改的 bundle 会在打开任何监听器（对 `run` 则在宿主
+启动）前 fail-closed。无此选项的默认路径不变。
+
+`tsubasa rule-sets-bootstrap --store <directory>` 是显式离线首次初始化路径。只接受 `--store`（不接受
+config、secret、trust、proxy、carrier 或 `--rule-set-store`），不发起网络请求。目标必须不存在、为空，
+或只包含可识别的 store 自有 `bundles`/`staging` 遗留目录；文件或其他非空目录会被原样拒绝。命令复制
+已通过验证的内嵌 v20261227 v5 编码、用既有 Feed 写入器生成 app 自有 Update manifest，并通过既有
+Update store 验证/编译全部集合，最后由 `state.json` 提交。首次初始化生成钉定 bundle
+`v20261227-7d40a8d226eb171c`，发布时间使用公开的 v20261227 发布元数据钉定的
+`2026-12-27T06:56:09Z`（规范 manifest 的 `source.generatedAt` 是另一个字段）。对已初始化的完整
+store 重跑是幂等的：重新验证而不修改 `state.json`，包括 feed 更新或手动 rollback 之后；绝不重置
+Current、Previous 或 rollback 标记。已损坏的初始化 store 会被拒绝而不会修复。
 
 `run` 在宿主组合完成后，于同一 store 上启动前台 `RuleSetFeedScheduler`。它等待持久化的每日门槛（失败后
 按退避），一次最多运行一次检查，到下一个到期时间才唤醒，并在宿主和系统代理停止前被取消并等待结束。
@@ -546,7 +597,14 @@ CLI 也接受有序的 `policy.rules` 与 `policy.ruleSetIds` 中引用的规则
 供下次启动使用，打印 `rule-sets: updated ...; restart required, live policy remains <version>`；需要重启
 才能编译并使用。失败检查只打印有界的 result/reason 行并记录退避状态，宿主继续运行于启动时策略和 store
 的 last-good bundle，不存在热重载或静默回退。store 回滚同样只在之后的加载/启动被采用，绝不替换运行中的
-快照。白名单、完整性检查、上限与调度器合约见 RuleSets.Feed README。fake-IP、TUN、LAN 共享以及
+快照。白名单、完整性检查、上限与调度器合约见 RuleSets.Feed README。
+
+**单写入者；无并发写入保护。** 同一 store 根目录同一时间只允许一个写入者。不可对同一目录并发运行
+`run`（含每日调度器）、`rule-sets-bootstrap`、rollback 或其他 store 修改者。没有 OS 锁或 lease，也
+没有跨进程协调；构造 `RuleSetBundleStore` 会清理 `staging`，Update 服务只串行化自身进程内调用。
+`check-config` 本身不创建、清理或写入任何内容，但它不是锁，也不与并发写入者构成一致快照：写入者可能
+在校验期间替换或暂存文件，导致检查失败或与读取竞争。运行 `check-config` 前必须停止或以其他方式排除
+写入者；在同一 store 上没有活动的 `run` 的维护窗口内运行 bootstrap。fake-IP、TUN、LAN 共享以及
 其他仍会被 `ClientHostConfigLoader` 拒绝的能力，都会在打开任何监听器之前以诊断形式 fail-closed。
 系统代理门禁由 CLI 自己负责，
 ClientHostConfigLoader 不会静默忽略 `systemProxy.enabled`：未带每次运行的显式参数就启用会被
@@ -608,7 +666,9 @@ UDP 目标不会选中策略出口。DNS 测试覆盖 CLI 门禁与严格 DNS �
 规则集 store 测试使用合成的 16 集 store、假 GitHub HTTP handler 和 `ManualTimeProvider`；覆盖离线
 `check-config`、更新后重载目录与真实 `PolicyEvaluator` 匹配、失败检查保留启动时策略，以及经内部生命周期
 接缝在真实进程内组合的 `ClientHost` 中运行调度器。它们不使用真实网络，也不证明带 `--rule-set-store` 的
-编译后进程 carrier 运行。
+编译后进程 carrier 运行。Bootstrap 测试覆盖离线首次初始化、幂等重跑、更新与 rollback 状态不被重置、
+损坏/未知目标拒绝，以及只读 `check-config` 保存并行写入者的 staging 哨兵且不重建缺失 staging；
+策略目录测试覆盖非默认 store limits 与配置的 manifest 上限。
 
 系统代理单元测试通过仅对 CLI 测试程序集可见的内部运行时接缝注入测试专用内存后端（发布的 CLI
 没有环境变量或配置开关可启用它）。它们覆盖：已启用配置但无显式同意、未启用却给同意参数、不支持的

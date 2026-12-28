@@ -23,6 +23,7 @@ internal enum CliCommandKind
     Run,
     SystemProxyRestore,
     SystemProxyRecover,
+    RuleSetsBootstrap,
 }
 
 internal enum CliCarrier
@@ -44,7 +45,8 @@ internal sealed record CliOptions(
     CliSystemProxyConsent? SystemProxyConsent = null,
     string? SystemProxyAppData = null,
     string? SystemProxyService = null,
-    string? RuleSetStorePath = null);
+    string? RuleSetStorePath = null,
+    string? BootstrapStorePath = null);
 
 internal static class CliCommandLine
 {
@@ -64,6 +66,7 @@ Usage:
       [--system-proxy-service <name>]
   tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
+  tsubasa rule-sets-bootstrap --store <directory>
   tsubasa help
 
 Commands:
@@ -73,6 +76,8 @@ Commands:
                 SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
+  rule-sets-bootstrap  Offline: validate the embedded v20261227 canonical sets, write an app-owned
+                       update manifest to a new local store, and make it the initial active bundle.
   help          Show this help.
 
 Options:
@@ -95,6 +100,9 @@ Options:
                                the embedded rule sets. check-config validates it without network access.
                                run also checks the authorized public GitHub feed when due; a successful
                                update is compiled into the store for the next run (restart), not hot reloaded.
+  --store <directory>          (rule-sets-bootstrap) Destination for the explicit offline initialization.
+                               It must be a new empty directory or an already initialized store. This command
+                               reads no config or secrets and makes no network request.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -148,6 +156,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             {
                 CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
+                CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
@@ -509,7 +518,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (options.RuleSetStorePath is not null)
         {
             (ruleSetActivation, CliDiagnostic? ruleSetDiagnostic) =
-                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, cancellationToken).ConfigureAwait(false);
+                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, writable: false, cancellationToken).ConfigureAwait(false);
             if (ruleSetDiagnostic is not null)
             {
                 WriteDiagnostics(error, [ruleSetDiagnostic]);
@@ -643,7 +652,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         if (options.RuleSetStorePath is not null)
         {
             (ruleSetActivation, CliDiagnostic? ruleSetDiagnostic) =
-                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, cancellationToken).ConfigureAwait(false);
+                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, writable: true, cancellationToken).ConfigureAwait(false);
             if (ruleSetDiagnostic is not null)
             {
                 WriteDiagnostics(error, [ruleSetDiagnostic]);
@@ -741,10 +750,12 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         {
             WriteRuleSetActivation(output, ruleSetActivation);
             string startupVersion = ruleSetActivation.Catalog.Version;
+            if (ruleSetActivation.Store is not { } activationStore)
+                throw new InvalidOperationException("A writable rule-set store is required for the composed host scheduler.");
             try
             {
                 feedService = new RuleSetFeedService(
-                    ruleSetActivation.Store,
+                    activationStore,
                     ruleSetRuntime.FeedOptions,
                     ruleSetRuntime.TimeProvider,
                     ruleSetRuntime.HttpMessageHandler,
@@ -823,6 +834,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
     private static async Task<(CliRuleSetActivation? Activation, CliDiagnostic? Diagnostic)> LoadRuleSetActivationAsync(
         string path,
         CliRuleSetRuntime runtime,
+        bool writable,
         CancellationToken cancellationToken)
     {
         string fullPath;
@@ -840,9 +852,17 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
         try
         {
-            var store = new RuleSetBundleStore(fullPath, runtime.FeedOptions.RuleSetLimits);
-            var catalog = await ActiveBundlePolicyRuleSetCatalog.LoadAsync(store, cancellationToken).ConfigureAwait(false);
-            return (new CliRuleSetActivation(store, catalog), null);
+            ActiveBundlePolicyRuleSetCatalog catalog;
+            if (writable)
+            {
+                var store = new RuleSetBundleStore(fullPath, runtime.FeedOptions.RuleSetLimits);
+                catalog = await ActiveBundlePolicyRuleSetCatalog.LoadAsync(
+                    store, runtime.FeedOptions.MaxManifestBytes, cancellationToken).ConfigureAwait(false);
+                return (new CliRuleSetActivation(store, catalog), null);
+            }
+            catalog = await ActiveBundlePolicyRuleSetCatalog.LoadReadOnlyAsync(
+                fullPath, runtime.FeedOptions.RuleSetLimits, runtime.FeedOptions.MaxManifestBytes, cancellationToken).ConfigureAwait(false);
+            return (new CliRuleSetActivation(null, catalog), null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -860,6 +880,52 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
 
     private static CliDiagnostic RuleSetStoreInvalid(string message) =>
         new("cli.policy_rule_set_store_invalid", "$.ruleSetStore", message);
+
+    private static async Task<int> RunRuleSetBootstrapAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliRuleSetRuntime runtime)
+    {
+        if (string.IsNullOrWhiteSpace(options.BootstrapStorePath))
+            throw new InvalidOperationException("The bootstrap store path is missing after parsing.");
+        try
+        {
+            RuleSetEmbeddedBootstrapResult result = await RuleSetEmbeddedStoreBootstrap.InitializeAsync(
+                options.BootstrapStorePath, runtime.FeedOptions, cancellationToken).ConfigureAwait(false);
+            RuleSetBundleDescriptor builtin = result.BuiltinBundle;
+            RuleSetBundleDescriptor active = result.ActiveBundle;
+            if (result.AlreadyInitialized)
+            {
+                output.WriteLine($"rule-sets: bootstrap already initialized builtin v{builtin.BundleVersion.ToString(CultureInfo.InvariantCulture)} bundle={builtin.BundleId}; active v{active.BundleVersion.ToString(CultureInfo.InvariantCulture)} bundle={active.BundleId}");
+            }
+            else
+            {
+                output.WriteLine($"rule-sets: bootstrap initialized v{active.BundleVersion.ToString(CultureInfo.InvariantCulture)} sets={active.SetCount.ToString(CultureInfo.InvariantCulture)} bundle={active.BundleId}");
+            }
+            output.WriteLine("rule-sets-bootstrap: completed");
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RuleSetBundleException exception)
+        {
+            WriteDiagnostics(error, [new CliDiagnostic(
+                "cli.rule_set_store_bootstrap_invalid", "$.store",
+                "The rule-set bootstrap store was rejected (" + exception.Reason + ").")]);
+            error.WriteLine("rule-sets-bootstrap: rejected");
+            return 1;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            error.WriteLine("error: cli.rule_set_store_bootstrap_invalid [$]: The rule-set bootstrap could not initialize the store.");
+            error.WriteLine("rule-sets-bootstrap: rejected");
+            return 1;
+        }
+    }
 
     private static void WriteDiagnostics(TextWriter error, IEnumerable<CliDiagnostic> diagnostics)
     {
@@ -949,10 +1015,14 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
             case "system-proxy-recover":
                 command = CliCommandKind.SystemProxyRecover;
                 break;
+            case "rule-sets-bootstrap":
+                command = CliCommandKind.RuleSetsBootstrap;
+                break;
             default:
                 return UsageError(error, "unknown command.");
         }
         bool maintenance = command is CliCommandKind.SystemProxyRestore or CliCommandKind.SystemProxyRecover;
+        bool bootstrap = command == CliCommandKind.RuleSetsBootstrap;
 
         for (int index = 1; index < args.Length; index++)
         {
@@ -978,6 +1048,7 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
         string? systemProxyAppData = null;
         string? systemProxyService = null;
         string? ruleSetStorePath = null;
+        string? bootstrapStorePath = null;
         for (int index = 1; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1088,11 +1159,35 @@ HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without
                     ruleSetStorePath = storeValue;
                     index++;
                     break;
+                case "--store":
+                    if (command != CliCommandKind.RuleSetsBootstrap)
+                        return UsageError(error, "unknown option.");
+                    if (bootstrapStorePath is not null)
+                        return UsageError(error, "--store may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? bootstrapStoreValue))
+                        return UsageError(error, "--store requires a non-empty directory path.");
+                    bootstrapStorePath = bootstrapStoreValue;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
         }
 
+        if (bootstrap)
+        {
+            if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
+                h3HelperPath is not null || h3ServerName is not null || dnsTrustRootPath is not null || carrierSpecified ||
+                systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null ||
+                ruleSetStorePath is not null)
+                return UsageError(error, "unknown option for this command.");
+            if (bootstrapStorePath is null)
+                return UsageError(error, "rule-sets-bootstrap requires --store <directory>.");
+            options = new CliOptions(
+                command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName,
+                dnsTrustRootPath, systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath, bootstrapStorePath);
+            return null;
+        }
         if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
             dnsTrustRootPath is not null || h3HelperPath is not null || h3ServerName is not null || carrierSpecified || checkSecrets || ruleSetStorePath is not null))
             return UsageError(error, "unknown option for this command.");

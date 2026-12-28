@@ -68,6 +68,8 @@ throws `RuleSetBundleException` with reason `BundleInvalid`; there is no partial
 `Version` is `v` plus the bundle version and is used as every set's matcher version.
 `Descriptor` and `Entries` describe this loaded snapshot.
 
+The store overload uses `store.Limits` and `ActiveBundlePolicyRuleSetCatalog.DefaultMaxManifestBytes` (1 MiB) by default; `LoadAsync(store, maxManifestBytes, cancellationToken)` accepts the caller's configured manifest cap (1–16 MiB). `LoadReadOnlyAsync(rootPath, limits, maxManifestBytes, cancellationToken)` is the non-mutating variant for status checks and `check-config`: it reads `state.json` through `RuleSetBundleStore.ReadStateReadOnly`, never constructs a store, creates directories, cleans `staging`, or writes state. It explicitly takes the same store limits and manifest cap. The loader validates and compiles every set with those limits and passes the same limits to `RuleSetCatalog(IEnumerable<RuleSetAsset>, RuleSetLimits)`, so accepting a non-default limit such as `AllowProvisionalAdGuard` in prevalidation cannot silently make an entry unavailable under default compilation limits. Read-only access is not a lock or a consistent snapshot against a concurrent writer; serialize all writers and readers that must observe a stable bundle.
+
 Loading is a fixed snapshot: later feed updates may atomically change the store, but do not
 change this catalog or a `PolicySnapshot` compiled from it. Reload the catalog and recompile
 the policy for the next host start to adopt a new store bundle. This adapter does not watch
@@ -76,8 +78,9 @@ files, schedule checks, download data, roll back the store, or hot-reload live p
 ## Caller-supplied SRS v5 assets
 
 Callers with already-encoded SRS v5 payloads use `RuleSetAsset` and `RuleSetCatalog`. The
-catalog eagerly decodes each asset once with `SrsV5.Load` under `RuleSetLimits.Default`, then
-serves only immutable in-memory results. There is no file discovery, download, or
+catalog eagerly decodes each asset once with `SrsV5.Load` under `RuleSetLimits.Default` (or the
+limits passed to the two-argument catalog constructor), then serves only immutable in-memory
+results. There is no file discovery, download, or
 source-format conversion here.
 
 ```csharp

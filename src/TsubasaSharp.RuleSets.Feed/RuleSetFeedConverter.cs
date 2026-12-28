@@ -128,7 +128,7 @@ internal static class RuleSetFeedConverter
         }
     }
 
-    private static byte[] WriteUpdateManifest(
+    internal static byte[] WriteUpdateManifest(
         RuleSetFeedOptions options,
         long bundleVersion,
         DateTimeOffset publishedAt,

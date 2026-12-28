@@ -21,7 +21,7 @@ Targets `net11.0`. The only runtime project reference is `TsubasaSharp.RuleSets`
 <root>/staging/<guid>/                    transient write area; cleared on store construction
 ```
 
-`bundleId` is `v<version>-<first 16 hex of manifest SHA-256>`. A store is intended for **one writer process per root**; it has no cross-process lock. One `RuleSetUpdateService` serializes its own calls with a semaphore.
+`bundleId` is `v<version>-<first 16 hex of manifest SHA-256>`. A store is intended for **one writer process per root**; it has no cross-process lock. One `RuleSetUpdateService` serializes its own calls with a semaphore. Store construction clears `staging`; a caller that must not mutate a store (for example a status check) should use `RuleSetBundleStore.ReadStateReadOnly(rootPath)` plus a read-only catalog loader instead, and readers still require external writer serialization.
 
 Typical host flow:
 

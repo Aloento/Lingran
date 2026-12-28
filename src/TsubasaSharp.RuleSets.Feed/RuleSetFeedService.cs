@@ -9,7 +9,6 @@ namespace TsubasaSharp.RuleSets.Feed;
 /// </summary>
 public sealed class RuleSetFeedService : IDisposable
 {
-    private const long MaxUpdateManifestBytes = 1024 * 1024;
     private static readonly Uri InMemoryFeedUri = new("https://feed.invalid/manifest.json");
     private static readonly string[] CatalogIds = RuleSetCatalog.SetIds.ToArray();
 
@@ -267,7 +266,7 @@ public sealed class RuleSetFeedService : IDisposable
         ClientVersion = _options.ClientVersion,
         RequestTimeout = _options.RequestTimeout,
         MaxRedirects = 0,
-        MaxManifestBytes = MaxUpdateManifestBytes,
+        MaxManifestBytes = _options.MaxManifestBytes,
         MaxSetBytes = _options.MaxConvertedSetBytes,
         MaxTotalBytes = _options.MaxTotalConvertedBytes,
         RuleSetLimits = _options.RuleSetLimits,
