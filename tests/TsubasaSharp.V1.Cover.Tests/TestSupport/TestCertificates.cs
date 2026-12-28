@@ -78,8 +78,11 @@ internal sealed class TestCertificateAuthority : IDisposable
     public X509Certificate2 Certificate { get; }
     public string Name { get; }
 
-    public static TestCertificateAuthority CreateRoot(string name = "Tsubasa Cover Test Root", int validityDays = 90)
+    public static TestCertificateAuthority CreateRoot(string? name = null, int validityDays = 90)
     {
+        // A fresh CA key needs a fresh subject. Windows chain caches can otherwise reuse an
+        // earlier same-named root while SslStreamCertificateContext builds the offline chain.
+        name ??= "Tsubasa Cover Test Root " + Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
         var key = RSA.Create(2048);
         var request = new CertificateRequest(new X500DistinguishedName("CN=" + name), key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -90,8 +93,9 @@ internal sealed class TestCertificateAuthority : IDisposable
         return new TestCertificateAuthority(key, certificate, name);
     }
 
-    public TestCertificateAuthority CreateIntermediate(string name = "Tsubasa Cover Test Intermediate", int validityDays = 60)
+    public TestCertificateAuthority CreateIntermediate(string? name = null, int validityDays = 60)
     {
+        name ??= "Tsubasa Cover Test Intermediate " + Guid.NewGuid().ToString("N");
         var now = DateTimeOffset.UtcNow;
         var key = RSA.Create(2048);
         var request = new CertificateRequest(new X500DistinguishedName("CN=" + name), key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
