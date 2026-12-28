@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.Policy.RuleSets</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.Policy.RuleSets</AssemblyName>
+    <OutputType>Library</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.V1.Policy\TsubasaSharp.V1.Policy.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.V1.RuleSets\TsubasaSharp.V1.RuleSets.csproj" />
+  </ItemGroup>
+</Project>
