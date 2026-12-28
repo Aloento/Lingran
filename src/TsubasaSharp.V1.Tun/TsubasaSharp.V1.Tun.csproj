@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\TsubasaSharp.V1.SplitTun\TsubasaSharp.V1.SplitTun.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Tun\TsubasaSharp.Tun.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.V1.Tun.Tests" />
