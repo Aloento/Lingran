@@ -222,7 +222,7 @@ and Cover console warnings go through the optional `LoggerFactory` / default std
   No external service, real credential or production host is contacted.
 - The opt-in lane requires TLS 1.3 exactly. Its positive real-host tests are skipped on Windows 10
   Schannel (which cannot negotiate TLS 1.3), remain enabled on TLS 1.3-capable platforms such as
-  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at 823e651 passed all
+  Ubuntu CI, and never substitute TLS 1.2 or h2c for the lane handshake. CI at 597a14f passed all
   workflow jobs; its Ubuntu job ran bounded real-host TLS 1.3 HTTP/2 tests for this lane, five
   loopback numeric TCP exit end-to-end tests and three compiled CLI child-process end-to-end tests. This is limited test
   evidence, not production qualification; local Windows 10 runs provide no live TLS 1.3 lane
