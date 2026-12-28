@@ -176,6 +176,38 @@ public sealed class ServerTests
 
     private static DnsQuestion DnsQuestionFor(string name) => new(DnsName.Parse(name), DnsRecordType.A, DnsClass.IN);
 
+    [Fact]
+    public async Task Server_RepeatedEphemeralDualListeners_ShareOneAvailablePort()
+    {
+        var servers = new List<DnsServer>();
+        try
+        {
+            for (int index = 0; index < 32; index++)
+            {
+                var resolver = new DelegateResolver(static (q, _) =>
+                    ValueTask.FromResult<DnsMessage?>(TestDns.AnswerA(q, "203.0.113.41")));
+                var server = new DnsServer(resolver, new DnsServerOptions
+                {
+                    EnableTcp = true,
+                    Port = 0,
+                });
+                servers.Add(server);
+                await server.StartAsync();
+                Assert.True(server.IsRunning);
+                Assert.NotNull(server.UdpEndPoint);
+                Assert.NotNull(server.TcpEndPoint);
+                Assert.Equal(server.UdpEndPoint.Port, server.TcpEndPoint.Port);
+            }
+        }
+        finally
+        {
+            foreach (DnsServer server in servers)
+            {
+                await server.DisposeAsync();
+            }
+        }
+    }
+
     private static DnsMessage LargeAnswer(DnsMessage query)
     {
         DnsMessage response = TestDns.Reply(query);

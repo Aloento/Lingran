@@ -145,20 +145,42 @@ public sealed class DnsServer : IAsyncDisposable
         Socket? tcp = null;
         try
         {
-            if (_options.EnableUdp)
+            const int maxEphemeralBindAttempts = 64;
+            for (int attempt = 1; ; attempt++)
             {
-                udp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                udp.Bind(new IPEndPoint(_options.ListenAddress, _options.Port));
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_options.EnableUdp)
+                {
+                    udp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
+                    udp.Bind(new IPEndPoint(_options.ListenAddress, _options.Port));
+                }
 
-            int tcpPort = _options.Port != 0
-                ? _options.Port
-                : udp?.LocalEndPoint is IPEndPoint bound ? bound.Port : 0;
-            if (_options.EnableTcp)
-            {
-                tcp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
-                tcp.Bind(new IPEndPoint(_options.ListenAddress, tcpPort));
-                tcp.Listen(128);
+                int tcpPort = _options.Port != 0
+                    ? _options.Port
+                    : udp?.LocalEndPoint is IPEndPoint bound ? bound.Port : 0;
+                if (_options.EnableTcp)
+                {
+                    tcp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        tcp.Bind(new IPEndPoint(_options.ListenAddress, tcpPort));
+                        tcp.Listen(128);
+                    }
+                    catch (SocketException ex) when (
+                        _options.Port == 0 && _options.EnableUdp &&
+                        attempt < maxEphemeralBindAttempts &&
+                        ex.SocketErrorCode == SocketError.AddressAlreadyInUse)
+                    {
+                        // Port zero lets the kernel choose the UDP port. Its matching TCP
+                        // port can already be occupied, so try a fresh ephemeral pair.
+                        tcp.Dispose();
+                        tcp = null;
+                        udp?.Dispose();
+                        udp = null;
+                        continue;
+                    }
+                }
+                break;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
