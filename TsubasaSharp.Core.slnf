@@ -94,6 +94,7 @@
       "src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj",
       "src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj",
       "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
+      "tests/TsubasaSharp.Desktop.Runtime.Tests/TsubasaSharp.Desktop.Runtime.Tests.csproj",
       "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj"
     ]
   }

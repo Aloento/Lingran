@@ -91,5 +91,6 @@
   <Project Path="src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj" />
   <Project Path="src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj" />
   <Project Path="src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj" />
+  <Project Path="tests/TsubasaSharp.Desktop.Runtime.Tests/TsubasaSharp.Desktop.Runtime.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj" />
 </Solution>
