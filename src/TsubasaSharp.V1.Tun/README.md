@@ -81,6 +81,13 @@ one serialized owner for all processes touching the same link/rules, and transac
 The manager does not arbitrate overlap between different active transactions; callers must roll them back newest-first
 or enforce ownership. DNS configuration and kernel route verification are outside this project.
 
+Lifecycle ordering and the crash boundary: the TUN interface is non-persistent and disappears when its owning process
+closes the device or exits. Keep the device open until rollback has finished. Policy rules can outlive the process, so
+a crash may leave rules referring to the dedicated table after the link has gone. A production supervisor must run
+recovery before sending traffic and reconcile a missing link; this backend does not recreate a vanished TUN link or
+claim that a journal is fully rolled back in that case. The missing-link condition remains an unresolved recovery
+journal (a rollback failure), not a successful restore.
+
 ## Tests and opt-in Linux integration
 
 The ordinary test project uses only in-memory doubles for native calls and `iproute2` commands: it starts no `ip`
