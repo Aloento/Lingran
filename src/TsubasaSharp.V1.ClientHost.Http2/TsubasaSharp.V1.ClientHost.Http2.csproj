@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.ClientHost.Http2</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.ClientHost.Http2</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.V1.ClientHost/TsubasaSharp.V1.ClientHost.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.HttpLane/TsubasaSharp.V1.HttpLane.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.HttpLane.Hosting/TsubasaSharp.V1.HttpLane.Hosting.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Nodes/TsubasaSharp.V1.Nodes.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Policy/TsubasaSharp.V1.Policy.csproj" />
+    <ProjectReference Include="../TsubasaSharp.V1.Session/TsubasaSharp.V1.Session.csproj" />
+  </ItemGroup>
+</Project>
