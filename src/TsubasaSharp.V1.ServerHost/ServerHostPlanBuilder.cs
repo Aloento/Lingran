@@ -15,6 +15,7 @@ namespace TsubasaSharp.V1.ServerHost;
 internal sealed class ServerHostPlan
 {
     public ServerConfig? Configuration { get; init; }
+    public ServerHostOptions? Options { get; init; }
     public CoverServerOptions? CoverOptions { get; init; }
     public HttpLaneSessionServer? HttpLaneSessions { get; init; }
     public AcmeHostCertificateCoordinator? Acme { get; init; }
@@ -50,6 +51,23 @@ internal static class ServerHostPlanBuilder
             var configured = await CreateConfiguredHttpLaneAsync(configuredHttpLane, cancellationToken).ConfigureAwait(false);
             if (configured.Diagnostic is not null) return Failure(configured.Diagnostic);
             options = WithHttpLane(options, configured.Options!);
+        }
+
+        if (configuration.H3 is { } configuredH3)
+        {
+            if (options.H3 is not null)
+                return Failure(InvalidH3Option("$.h3",
+                    "HTTP/3 is configured both in the server configuration and in host options; specify only one."));
+            if (options.AllowTls12Compatibility)
+                return Failure(new HostDiagnostic(HostErrorCodes.H3Tls12Conflict, "$.h3",
+                    "HTTP/3 hosting requires TLS 1.3; disable AllowTls12Compatibility or omit H3."));
+            if (configuration.Certificate is AcmeCertificateConfig)
+                return Failure(new HostDiagnostic(HostErrorCodes.H3AcmeConflict, "$.h3",
+                    "HTTP/3 hosting currently uses a certificate snapshot and cannot be combined with ACME certificate rotation."));
+
+            var configured = await CreateConfiguredH3Async(configuredH3, cancellationToken).ConfigureAwait(false);
+            if (configured.Diagnostic is not null) return Failure(configured.Diagnostic);
+            options = WithH3(options, configured.Options!);
         }
 
         var h3Diagnostic = ValidateH3Options(configuration, options);
@@ -155,7 +173,7 @@ internal static class ServerHostPlanBuilder
                 "The configuration could not be mapped to cover server options (" + exception.GetType().Name + ")."));
         }
 
-        return new ServerHostPlan { Configuration = configuration, CoverOptions = coverOptions, HttpLaneSessions = httpLaneSessions };
+        return new ServerHostPlan { Configuration = configuration, Options = options, CoverOptions = coverOptions, HttpLaneSessions = httpLaneSessions };
     }
 
     private static async ValueTask<(ServerHostHttpLaneOptions? Options, HostDiagnostic? Diagnostic)>
@@ -234,6 +252,71 @@ internal static class ServerHostPlanBuilder
             Acme = options.Acme,
         };
 
+    private static async ValueTask<(ServerHostH3Options? Options, HostDiagnostic? Diagnostic)>
+        CreateConfiguredH3Async(ServerH3Config configured, CancellationToken cancellationToken)
+    {
+        var storeDirectory = configured.TokenStoreDirectory;
+        try
+        {
+            if (!Path.IsPathFullyQualified(storeDirectory) || !Directory.Exists(storeDirectory))
+            {
+                return (null, new HostDiagnostic(HostErrorCodes.H3CredentialStoreUnavailable,
+                    "$.h3.tokenStoreDirectory",
+                    "The configured bearer credential store directory must already exist; no directory was created."));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) { return (null, H3StoreUnavailable(exception)); }
+
+        JsonFileBearerTokenStore store;
+        try
+        {
+            store = new JsonFileBearerTokenStore(storeDirectory);
+            await store.ListAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception) { return (null, H3StoreUnavailable(exception)); }
+
+        try
+        {
+            var authorizer = new HttpLaneTcpExitAllowlistAuthorizer(configured.Allow);
+            var exitHandler = new TcpExitHttpLaneSessionHandler(authorizer, new SocketTcpExitConnector());
+            return (new ServerHostH3Options
+            {
+                EdgeExecutablePath = configured.EdgeExecutablePath,
+                ListenerId = configured.ListenerId,
+                Port = configured.Port,
+                Handler = (session, _, cancellationToken) => exitHandler.RunAsync(session, cancellationToken),
+                BearerTokenStore = store,
+            }, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception exception)
+        {
+            return (null, new HostDiagnostic(HostErrorCodes.H3OptionsInvalid, "$.h3.allow",
+                "The HTTP/3 lane TCP exit policy or handler could not be created (" + exception.GetType().Name + ")."));
+        }
+    }
+
+    private static HostDiagnostic H3StoreUnavailable(Exception exception)
+        => new(HostErrorCodes.H3CredentialStoreUnavailable, "$.h3.tokenStoreDirectory",
+            "The configured bearer credential store could not be opened or read (" + exception.GetType().Name + ").");
+
+    private static ServerHostOptions WithH3(ServerHostOptions options, ServerHostH3Options h3)
+        => new()
+        {
+            AllowExternalCertificateFiles = options.AllowExternalCertificateFiles,
+            AllowTls12Compatibility = options.AllowTls12Compatibility,
+            UseEphemeralPortsForTesting = options.UseEphemeralPortsForTesting,
+            EnvironmentSecretResolver = options.EnvironmentSecretResolver,
+            FileSecretResolver = options.FileSecretResolver,
+            CertificateMaterialProvider = options.CertificateMaterialProvider,
+            LoggerFactory = options.LoggerFactory,
+            HttpLane = options.HttpLane,
+            H3 = h3,
+            Acme = options.Acme,
+        };
+
     private static async Task<ServerHostPlan> BuildAcmePlanAsync(
         ServerConfig configuration, ServerHostOptions options, AcmeCertificateConfig acmeConfig, CancellationToken cancellationToken)
     {
@@ -276,6 +359,7 @@ internal static class ServerHostPlanBuilder
             return new ServerHostPlan
             {
                 Configuration = configuration,
+                Options = options,
                 CoverOptions = coverOptions,
                 HttpLaneSessions = httpLaneSessions,
                 Acme = coordinator,

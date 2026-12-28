@@ -49,6 +49,8 @@ public static class HostErrorCodes
     // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
     public const string H3BearerTokenStoreRequired = "host.h3_bearer_token_store_required";
     public const string H3OptionsInvalid = "host.h3_options_invalid";
+    // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
+    public const string H3CredentialStoreUnavailable = "host.h3_credential_store_unavailable";
     public const string H3Tls12Conflict = "host.h3_tls12_conflict";
     public const string H3AcmeConflict = "host.h3_acme_conflict";
     public const string H3StartupFailed = "host.h3_startup_failed";

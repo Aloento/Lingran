@@ -123,7 +123,7 @@ public sealed class ServerHost : IAsyncDisposable
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
             return ServerHostCreateResult.Success(
-                new ServerHost(plan.Configuration!, options, coverServer, plan.CoverOptions!, plan.HttpLaneSessions, plan.Acme));
+                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.HttpLaneSessions, plan.Acme));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
