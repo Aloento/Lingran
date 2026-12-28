@@ -1,8 +1,13 @@
 using System.Globalization;
+using System.Security;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.V1.ClientHost;
+using TsubasaSharp.V1.Config;
+using TsubasaSharp.V1.ClientHost.H3;
 using TsubasaSharp.V1.ClientHost.Http2;
+using TsubasaSharp.V1.H3Client;
 using TsubasaSharp.V1.Policy;
+using TsubasaSharp.V1.Session;
 using ClientHostType = TsubasaSharp.V1.ClientHost.ClientHost;
 
 namespace TsubasaSharp.V1.Cli;
@@ -13,12 +18,21 @@ internal enum CliCommandKind
     Run,
 }
 
+internal enum CliCarrier
+{
+    Http2,
+    H3,
+}
+
 internal sealed record CliOptions(
     CliCommandKind Command,
     string ConfigPath,
     string? SecretFileRoot,
     bool CheckSecrets,
-    string? TrustRootPath);
+    string? TrustRootPath,
+    CliCarrier Carrier = CliCarrier.Http2,
+    string? H3HelperPath = null,
+    string? H3ServerName = null);
 
 internal static class CliCommandLine
 {
@@ -27,14 +41,16 @@ TsubasaSharp v1 client CLI
 
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
+      [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
+      [--carrier <http2|h3> [--h3-helper <file>] [--h3-server-name <name>]]
   tsubasa help
 
 Commands:
   check-config  Parse, validate and probe the default route policy. With --check-secrets,
                 also resolve credentials and validate host composition without opening sockets.
-  run           Compose the real HTTP/2 client host, start the loopback SOCKS5/HTTP CONNECT
-                listener and wait for Ctrl+C.
+  run           Compose the real client host for the selected carrier, start the loopback
+                SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   help          Show this help.
 
 Options:
@@ -42,13 +58,19 @@ Options:
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
+  --carrier <http2|h3>         TS1 carrier. Default http2; h3 is explicit opt-in.
+  --h3-helper <file>           Existing Go HTTP/3 helper executable. Required with --carrier h3.
+  --h3-server-name <name>      SNI and certificate hostname override for every node (h3 only).
   -h, --help                   Show this help.
 
 Runtime scope: numeric IP TCP CONNECT destinations only, through the configured default pool.
 The loopback listener accepts SOCKS5 and HTTP CONNECT. Domain targets are not resolved by this
 slice. Direct DNS, UDP, TUN, fake-IP, LAN sharing, system proxy and rule-set references fail
 closed when configured. The CLI is a foreground host: no installer, GUI, service or supervisor.
-Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validation.
+Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. HTTP/3 requires
+--trust-root and an operator-supplied Go helper at --h3-helper; the helper is not bundled.
+The h3 carrier uses QUIC v1 with TLS 1.3, ALPN h3, and never falls back to HTTP/2 or direct.
+HTTP/2 is the default and remains unchanged; HTTP/3 options are rejected without --carrier h3.
 """;
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -127,16 +149,17 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
         return 0;
     }
 
-    /// <summary>Resolves the declared secrets, then composes the real HTTP/2 carrier host.</summary>
+    /// <summary>Resolves the declared secrets, then composes the selected real carrier host.</summary>
     internal static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeHostAsync(
         ClientHostPlan plan,
         CliPolicyBuild policy,
-        string? secretFileRoot,
+        CliOptions options,
         IReadOnlyList<X509Certificate2>? trustRoots = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(policy);
+        ArgumentNullException.ThrowIfNull(options);
         if (!policy.IsValid || policy.Snapshot is null || policy.Context is null)
         {
             IReadOnlyList<CliDiagnostic> invalid = policy.Errors.Count != 0
@@ -145,7 +168,7 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
             return (null, invalid);
         }
 
-        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, secretFileRoot, cancellationToken).ConfigureAwait(false);
+        using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
         if (!resolver.IsValid)
             return (null, resolver.Diagnostics);
 
@@ -162,6 +185,36 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
         bool ownershipTransferred = false;
         try
         {
+            if (options.Carrier == CliCarrier.H3)
+            {
+                if (!TryScrubH3EnvironmentCredentials(plan))
+                {
+                    return (null, [new CliDiagnostic(
+                        "cli.h3_environment_scrub_failed",
+                        "$",
+                        "The HTTP/3 helper process could not be isolated from ambient credential variables.")]);
+                }
+                ClientHostPlan h3Plan = ApplyH3ServerNameOverride(plan, options.H3ServerName);
+                H3ClientHostOptions h3Options = new()
+                {
+                    HelperExecutablePath = options.H3HelperPath,
+                    TrustRoots = trustRoots,
+                };
+                var h3HostOptions = new ClientHostOptions
+                {
+                    PolicyContext = policy.Context,
+                    RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.QuicHttp3 },
+                };
+                ClientHostType h3Host = H3ClientHostComposer.CreateHost(
+                    h3Plan,
+                    policy.Snapshot,
+                    secrets,
+                    h3Options,
+                    h3HostOptions);
+                ownershipTransferred = true;
+                return (h3Host, []);
+            }
+
             ClientHostType host = HttpLaneClientHostComposer.CreateHost(
                 plan,
                 policy.Snapshot,
@@ -170,6 +223,14 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
                 new ClientHostOptions { PolicyContext = policy.Context });
             ownershipTransferred = true;
             return (host, []);
+        }
+        catch (H3ClientBindingException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
+        }
+        catch (H3ClientConfigurationException exception)
+        {
+            return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
         }
         catch (HttpLaneBindingException exception)
         {
@@ -184,6 +245,40 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
             if (!ownershipTransferred)
                 secrets.Dispose();
         }
+    }
+
+    private static bool TryScrubH3EnvironmentCredentials(ClientHostPlan plan)
+    {
+        // The helper receives its bearer only in the authenticated stdin HELLO. Remove environment-
+        // credential variables after the existing provider has resolved them so a child process
+        // cannot inherit the operator's bearer through the ambient environment block.
+        foreach (ClientHostNode node in plan.Nodes)
+        {
+            if (node.Credential is not { Kind: SecretReferenceKind.Environment } reference)
+                continue;
+            try
+            {
+                Environment.SetEnvironmentVariable(reference.Name.Reveal(), null);
+            }
+            catch (Exception exception) when (exception is SecurityException or PlatformNotSupportedException)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static ClientHostPlan ApplyH3ServerNameOverride(ClientHostPlan plan, string? serverName)
+    {
+        if (serverName is null)
+            return plan;
+        ClientHostNode[] nodes = new ClientHostNode[plan.Nodes.Count];
+        for (int index = 0; index < nodes.Length; index++)
+        {
+            ClientHostNode node = plan.Nodes[index];
+            nodes[index] = new ClientHostNode(node.Id, node.Name, node.Endpoint, serverName, node.Credential);
+        }
+        return new ClientHostPlan(plan.LocalProxyEndPoint, nodes, plan.Pools, plan.DefaultPoolId, plan.RuleSetIds);
     }
 
     private static async Task<int> CheckConfigAsync(CliOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
@@ -207,6 +302,14 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
             return 1;
         }
 
+        IReadOnlyList<CliDiagnostic> carrierGates = CliH3Preflight.Validate(plan, options);
+        if (carrierGates.Count != 0)
+        {
+            WriteDiagnostics(error, carrierGates);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+
         CliTrustRootLoadResult trustRootResult = LoadTrustRoots(options);
         if (!trustRootResult.IsValid)
         {
@@ -220,7 +323,7 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
         {
             cancellationToken.ThrowIfCancellationRequested();
             (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-                await ComposeHostAsync(plan, policy, options.SecretFileRoot, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
+                await ComposeHostAsync(plan, policy, options, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
             if (host is null)
             {
                 WriteDiagnostics(error, composeDiagnostics);
@@ -229,14 +332,14 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
             }
             await host.DisposeAsync().ConfigureAwait(false);
             output.WriteLine("check-config: accepted");
-            WritePlanSummary(output, plan);
+            WritePlanSummary(output, plan, options.Carrier);
             output.WriteLine("secrets: resolved");
             output.WriteLine("composition: accepted");
             return 0;
         }
 
         output.WriteLine("check-config: accepted");
-        WritePlanSummary(output, plan);
+        WritePlanSummary(output, plan, options.Carrier);
         return 0;
     }
 
@@ -261,6 +364,14 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
             return 1;
         }
 
+        IReadOnlyList<CliDiagnostic> carrierGates = CliH3Preflight.Validate(plan, options);
+        if (carrierGates.Count != 0)
+        {
+            WriteDiagnostics(error, carrierGates);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+
         CliTrustRootLoadResult trustRootResult = LoadTrustRoots(options);
         if (!trustRootResult.IsValid)
         {
@@ -271,7 +382,7 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
         using CliTrustRoots? trustRoots = trustRootResult.Roots;
 
         (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-            await ComposeHostAsync(plan, policy, options.SecretFileRoot, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
+            await ComposeHostAsync(plan, policy, options, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
         if (host is null)
         {
             WriteDiagnostics(error, composeDiagnostics);
@@ -310,12 +421,14 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
             CliOutput.Warning(error, warning.Code, warning.Path, warning.Message);
     }
 
-    private static void WritePlanSummary(TextWriter output, ClientHostPlan plan)
+    private static void WritePlanSummary(TextWriter output, ClientHostPlan plan, CliCarrier carrier)
     {
         output.WriteLine($"local-proxy: {plan.LocalProxyEndPoint}");
         output.WriteLine($"nodes: {plan.Nodes.Count.ToString(CultureInfo.InvariantCulture)}");
         output.WriteLine($"pools: {plan.Pools.Count.ToString(CultureInfo.InvariantCulture)}");
         output.WriteLine($"default-pool: {plan.DefaultPoolId}");
+        if (carrier == CliCarrier.H3)
+            output.WriteLine("carrier: h3");
     }
 
     private static CliTrustRootLoadResult LoadTrustRoots(CliOptions options) =>
@@ -359,6 +472,12 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
         string? configPath = null;
         string? secretFileRoot = null;
         string? trustRootPath = null;
+        string? h3HelperPath = null;
+        string? h3ServerName = null;
+        CliCarrier carrier = CliCarrier.Http2;
+        bool carrierSpecified = false;
+        bool h3HelperSpecified = false;
+        bool h3ServerNameSpecified = false;
         bool checkSecrets = false;
         for (int index = 1; index < args.Length; index++)
         {
@@ -396,6 +515,38 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
                     trustRootPath = trustRootValue;
                     index++;
                     break;
+                case "--carrier":
+                    if (carrierSpecified)
+                        return UsageError(error, "--carrier may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? carrierValue))
+                        return UsageError(error, "--carrier requires a value: http2 or h3.");
+                    if (carrierValue is "http2")
+                        carrier = CliCarrier.Http2;
+                    else if (carrierValue is "h3")
+                        carrier = CliCarrier.H3;
+                    else
+                        return UsageError(error, "--carrier must be http2 or h3.");
+                    carrierSpecified = true;
+                    index++;
+                    break;
+                case "--h3-helper":
+                    if (h3HelperSpecified)
+                        return UsageError(error, "--h3-helper may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? h3HelperValue))
+                        return UsageError(error, "--h3-helper requires a non-empty file path.");
+                    h3HelperPath = h3HelperValue;
+                    h3HelperSpecified = true;
+                    index++;
+                    break;
+                case "--h3-server-name":
+                    if (h3ServerNameSpecified)
+                        return UsageError(error, "--h3-server-name may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? h3ServerNameValue))
+                        return UsageError(error, "--h3-server-name requires a non-empty server name.");
+                    h3ServerName = h3ServerNameValue;
+                    h3ServerNameSpecified = true;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
@@ -403,7 +554,20 @@ Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validatio
 
         if (configPath is null)
             return UsageError(error, "--config <file> is required.");
-        options = new CliOptions(command, configPath, secretFileRoot, checkSecrets, trustRootPath);
+        if (carrier != CliCarrier.H3)
+        {
+            if (h3HelperSpecified || h3ServerNameSpecified)
+                return UsageError(error, "HTTP/3 options require --carrier h3.");
+        }
+        else
+        {
+            if (!h3HelperSpecified)
+                return UsageError(error, "--carrier h3 requires --h3-helper <file>.");
+            if (trustRootPath is null)
+                return UsageError(error, "--carrier h3 requires --trust-root <file>.");
+        }
+        options = new CliOptions(
+            command, configPath, secretFileRoot, checkSecrets, trustRootPath, carrier, h3HelperPath, h3ServerName);
         return null;
     }
 

@@ -47,17 +47,20 @@ internal sealed class CliChildProcess : IAsyncDisposable
     private readonly Task _stderrPump;
     private readonly TaskCompletionSource<string> _listening =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly string[] _arguments;
     private int _disposed;
 
-    private CliChildProcess(Process process)
+    private CliChildProcess(Process process, string[] arguments)
     {
         _process = process;
+        _arguments = arguments;
         _stdoutPump = PumpAsync(process.StandardOutput, _stdout, isStdout: true);
         _stderrPump = PumpAsync(process.StandardError, _stderr, isStdout: false);
     }
 
     public int Id => _process.Id;
     public bool HasExited => _process.HasExited;
+    public IReadOnlyList<string> Arguments => _arguments;
 
     public string StandardOutput
     {
@@ -81,7 +84,8 @@ internal sealed class CliChildProcess : IAsyncDisposable
         string configPath,
         string? trustRootPath = null,
         string? secretFileRoot = null,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null,
+        IReadOnlyList<string>? additionalArguments = null)
     {
         var startInfo = new ProcessStartInfo
         {
@@ -114,13 +118,19 @@ internal sealed class CliChildProcess : IAsyncDisposable
             foreach (KeyValuePair<string, string> pair in environment)
                 startInfo.Environment[pair.Key] = pair.Value;
         }
+        if (additionalArguments is not null)
+        {
+            foreach (string argument in additionalArguments)
+                startInfo.ArgumentList.Add(argument);
+        }
 
+        string[] arguments = startInfo.ArgumentList.ToArray();
         var process = new Process { StartInfo = startInfo };
         try
         {
             if (!process.Start())
                 throw new InvalidOperationException("The dotnet test host could not start the compiled CLI process.");
-            return new CliChildProcess(process);
+            return new CliChildProcess(process, arguments);
         }
         catch
         {

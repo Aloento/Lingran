@@ -11,6 +11,7 @@
     <ProjectReference Include="..\TsubasaSharp.V1.Config\TsubasaSharp.V1.Config.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.ClientHost\TsubasaSharp.V1.ClientHost.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.ClientHost.Http2\TsubasaSharp.V1.ClientHost.Http2.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.V1.ClientHost.H3\TsubasaSharp.V1.ClientHost.H3.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.Policy\TsubasaSharp.V1.Policy.csproj" />
   </ItemGroup>
 

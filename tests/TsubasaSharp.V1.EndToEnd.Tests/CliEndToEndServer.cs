@@ -47,8 +47,28 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
     public string Token { get; }
     public int ServerPort => Server.BoundPort;
     public int UpstreamPort => Upstream.Port;
+    public int H3Port => Server.BoundH3Port
+        ?? throw new InvalidOperationException("This loopback server did not bind an HTTP/3 UDP port.");
 
     public static async Task<CliEndToEndServer> StartAsync(CancellationToken cancellationToken = default)
+        => await StartCoreAsync(h3EdgeExecutablePath: null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Starts the same real loopback ServerHost with its opt-in HTTP/3 sidecar (no HTTP lane).
+    /// The caller supplies the externally built h3-edge executable path; the test environment
+    /// gate is enforced by <see cref="H3CliEndToEndFactAttribute"/>.
+    /// </summary>
+    public static async Task<CliEndToEndServer> StartH3Async(
+        string h3EdgeExecutablePath,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(h3EdgeExecutablePath);
+        return await StartCoreAsync(h3EdgeExecutablePath, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<CliEndToEndServer> StartCoreAsync(
+        string? h3EdgeExecutablePath,
+        CancellationToken cancellationToken)
     {
         LoopbackEchoServer? upstream = null;
         ServerHostApp? server = null;
@@ -96,23 +116,37 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
                     PollInterval = TimeSpan.FromMilliseconds(2),
                 });
 
+            ServerHostOptions hostOptions = new()
+            {
+                UseEphemeralPortsForTesting = true,
+                CertificateMaterialProvider = new FixedCertificateMaterialProvider(certificateLoad),
+                HttpLane = h3EdgeExecutablePath is null
+                    ? new ServerHostHttpLaneOptions
+                      {
+                          Handler = exitHandler.HandleAsync,
+                          BearerTokenStore = bearerStore,
+                          LaneOptions = new HttpLaneServerOptions
+                          {
+                              Path = TcpExitEndToEndHost.LanePath,
+                              RequireHttps = true,
+                          },
+                      }
+                    : null,
+                H3 = h3EdgeExecutablePath is null
+                    ? null
+                    : new ServerHostH3Options
+                      {
+                          EdgeExecutablePath = h3EdgeExecutablePath,
+                          ListenerId = "primary",
+                          Handler = (session, _, cancellationToken) => exitHandler.RunAsync(session, cancellationToken),
+                          BearerTokenStore = bearerStore,
+                          RevalidateInterval = TimeSpan.FromMilliseconds(100),
+                      },
+            };
+
             ServerHostCreateResult created = await ServerHostApp.CreateAsync(
                 CreateServerConfiguration(),
-                new ServerHostOptions
-                {
-                    UseEphemeralPortsForTesting = true,
-                    CertificateMaterialProvider = new FixedCertificateMaterialProvider(certificateLoad),
-                    HttpLane = new ServerHostHttpLaneOptions
-                    {
-                        Handler = exitHandler.HandleAsync,
-                        BearerTokenStore = bearerStore,
-                        LaneOptions = new HttpLaneServerOptions
-                        {
-                            Path = TcpExitEndToEndHost.LanePath,
-                            RequireHttps = true,
-                        },
-                    },
-                },
+                hostOptions,
                 cancellationToken).ConfigureAwait(false);
             if (!created.Succeeded || created.Host is null)
             {
@@ -121,6 +155,8 @@ internal sealed class CliEndToEndServer : IAsyncDisposable
             }
             server = created.Host;
             await server.StartAsync(cancellationToken).ConfigureAwait(false);
+            if (h3EdgeExecutablePath is not null && (!server.H3Enabled || server.BoundH3Port is null))
+                throw new InvalidOperationException("The loopback ServerHost did not enable its HTTP/3 sidecar.");
 
             var result = new CliEndToEndServer(server, upstream, authorizer, connector, trustRoot, token);
             server = null;
