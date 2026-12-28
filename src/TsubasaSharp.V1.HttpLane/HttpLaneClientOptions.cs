@@ -1,3 +1,5 @@
+using System.Security.Cryptography.X509Certificates;
+
 namespace TsubasaSharp.V1.HttpLane;
 
 /// <summary>Configuration for opening a client HTTP lane. The bearer token is sent only in the request's Authorization header.</summary>
@@ -21,6 +23,19 @@ public sealed class HttpLaneClientOptions
     /// platform certificate validation.
     /// </summary>
     public bool AllowInsecureLoopback { get; init; }
+
+    /// <summary>Largest number of explicit trust roots accepted for one owned HTTPS lane.</summary>
+    public const int MaxTrustRoots = 64;
+
+    /// <summary>
+    /// Optional certificate trust roots for the owned HTTPS transport. When non-null, the owned handler uses
+    /// exactly these roots as its custom trust store instead of the platform trust store; hostname validation and
+    /// the TLS 1.3 requirement still apply. Each root is copied for one connection and disposed with it. This is
+    /// intended for a private test or deployment CA, not for disabling certificate validation. Null keeps normal
+    /// platform validation. Caller-supplied <see cref="HttpClient"/> instances and plaintext endpoints must not
+    /// combine with this option.
+    /// </summary>
+    public IReadOnlyList<X509Certificate2>? TrustRoots { get; init; }
 
     /// <summary>
     /// Optional callback registered before connecting; it receives complete, valid response TS1 packets. Prefer this
@@ -53,6 +68,27 @@ public sealed class HttpLaneClientOptions
         if (string.IsNullOrEmpty(BearerToken))
         {
             throw new ArgumentException("BearerToken is required.", nameof(BearerToken));
+        }
+
+        if (TrustRoots is not null)
+        {
+            if (Endpoint.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new ArgumentException("TrustRoots apply only to HTTPS endpoints.", nameof(TrustRoots));
+            }
+
+            if (TrustRoots.Count is < 1 or > MaxTrustRoots)
+            {
+                throw new ArgumentException("TrustRoots must contain between 1 and MaxTrustRoots certificates.", nameof(TrustRoots));
+            }
+
+            foreach (X509Certificate2? root in TrustRoots)
+            {
+                if (root is null)
+                {
+                    throw new ArgumentException("TrustRoots must not contain null certificates.", nameof(TrustRoots));
+                }
+            }
         }
 
         _ = new Ts1FrameCodec(MaxPacketSize);

@@ -27,6 +27,10 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
             throw new ArgumentException("The carrier adapter owns lane callbacks; do not configure OnPacketReceived or OnClosed on its options.", nameof(options));
         }
         ValidateOptions(options);
+        if (httpClient is not null && options.TrustRoots is not null)
+        {
+            throw new ArgumentException("TrustRoots apply only to the owned HTTPS transport; a caller-supplied HttpClient owns its validation settings.", nameof(options));
+        }
         _httpClient = httpClient;
         _options = Copy(options);
     }
@@ -151,6 +155,26 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
             throw new ArgumentException("BearerToken is required.", nameof(options));
         }
         _ = new Ts1FrameCodec(options.MaxPacketSize);
+        if (options.TrustRoots is not null)
+        {
+            if (options.Endpoint.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new ArgumentException("TrustRoots apply only to HTTPS endpoints.", nameof(options));
+            }
+
+            if (options.TrustRoots.Count is < 1 or > HttpLaneClientOptions.MaxTrustRoots)
+            {
+                throw new ArgumentException("TrustRoots must contain between 1 and MaxTrustRoots certificates.", nameof(options));
+            }
+
+            foreach (System.Security.Cryptography.X509Certificates.X509Certificate2? root in options.TrustRoots)
+            {
+                if (root is null)
+                {
+                    throw new ArgumentException("TrustRoots must not contain null certificates.", nameof(options));
+                }
+            }
+        }
         if (options.OutboundQueueCapacity is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "OutboundQueueCapacity must be between 1 and 1024.");
@@ -164,6 +188,7 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
         MaxPacketSize = options.MaxPacketSize,
         OutboundQueueCapacity = options.OutboundQueueCapacity,
         AllowInsecureLoopback = options.AllowInsecureLoopback,
+        TrustRoots = options.TrustRoots?.ToArray(),
     };
 
     private static HttpLaneClientOptions WithCallbacks(HttpLaneClientOptions source, Func<HttpLaneCarrierConnection> connection)
@@ -175,6 +200,7 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
             MaxPacketSize = source.MaxPacketSize,
             OutboundQueueCapacity = source.OutboundQueueCapacity,
             AllowInsecureLoopback = source.AllowInsecureLoopback,
+            TrustRoots = source.TrustRoots,
             OnPacketReceived = (_, packet) => connection().AcceptPacket(packet),
             OnClosed = (_, closure) => connection().AcceptClosure(closure),
         };

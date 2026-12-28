@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 
 namespace TsubasaSharp.V1.HttpLane;
@@ -27,6 +28,7 @@ public sealed class HttpLaneClient
     private readonly Action<HttpLaneClient, ReadOnlyMemory<byte>>? _onPacketReceived;
     private readonly Action<HttpLaneClient, HttpLaneClosure>? _onClosed;
     private readonly HttpLaneTransportSecurity _transportSecurity;
+    private X509Certificate2[]? _ownedTrustRoots;
     private HttpClient? _ownedHttpClient;
     private HttpRequestMessage? _request;
     private HttpResponseMessage? _response;
@@ -39,10 +41,16 @@ public sealed class HttpLaneClient
     private int _disposeRequested;
     private HttpLaneClosure? _closure;
 
-    private HttpLaneClient(HttpLaneClientOptions options, Ts1FrameCodec codec, HttpClient httpClient, HttpClient? ownedHttpClient)
+    private HttpLaneClient(
+        HttpLaneClientOptions options,
+        Ts1FrameCodec codec,
+        HttpClient httpClient,
+        HttpClient? ownedHttpClient,
+        X509Certificate2[]? ownedTrustRoots)
     {
         _codec = codec;
         _ownedHttpClient = ownedHttpClient;
+        _ownedTrustRoots = ownedTrustRoots;
         _transportSecurity = ResolveTransportSecurity(options, ownedHttpClient is not null);
         _onPacketReceived = options.OnPacketReceived;
         _onClosed = options.OnClosed;
@@ -95,13 +103,18 @@ public sealed class HttpLaneClient
         options.Validate();
         var codec = new Ts1FrameCodec(options.MaxPacketSize);
         HttpClient? owned = null;
+        X509Certificate2[]? ownedTrustRoots = null;
         if (httpClient is null)
         {
-            owned = CreateDefaultHttpClient();
+            owned = CreateDefaultHttpClient(options.TrustRoots, out ownedTrustRoots);
             httpClient = owned;
         }
+        else if (options.TrustRoots is not null)
+        {
+            throw new ArgumentException("TrustRoots apply only to the owned HTTPS transport; a caller-supplied HttpClient owns its validation settings.", nameof(options));
+        }
 
-        var lane = new HttpLaneClient(options, codec, httpClient, owned);
+        var lane = new HttpLaneClient(options, codec, httpClient, owned, ownedTrustRoots);
         try
         {
             var content = new HttpLaneRequestContent(lane._outbound.Reader, lane.OnSerializeFailed);
@@ -224,23 +237,76 @@ public sealed class HttpLaneClient
         }
     }
 
-    private static HttpClient CreateDefaultHttpClient()
+    private static HttpClient CreateDefaultHttpClient(
+        IReadOnlyList<X509Certificate2>? trustRoots,
+        out X509Certificate2[]? ownedTrustRoots)
     {
-        var handler = new SocketsHttpHandler
+        ownedTrustRoots = null;
+        var sslOptions = new SslClientAuthenticationOptions
         {
-            EnableMultipleHttp2Connections = false,
-            AllowAutoRedirect = false,
-            AutomaticDecompression = DecompressionMethods.None,
-            UseCookies = false,
-            SslOptions = new SslClientAuthenticationOptions
+            EnabledSslProtocols = SslProtocols.Tls13,
+        };
+        X509Certificate2[]? roots = null;
+        if (trustRoots is not null)
+        {
+            roots = new X509Certificate2[trustRoots.Count];
+            try
             {
-                EnabledSslProtocols = SslProtocols.Tls13,
-            },
-        };
-        return new HttpClient(handler, disposeHandler: true)
+                for (int index = 0; index < roots.Length; index++)
+                {
+                    roots[index] = new X509Certificate2(trustRoots[index]);
+                }
+
+                var policy = new X509ChainPolicy
+                {
+                    TrustMode = X509ChainTrustMode.CustomRootTrust,
+                    RevocationMode = X509RevocationMode.NoCheck,
+                };
+                policy.CustomTrustStore.AddRange(roots);
+                sslOptions.CertificateChainPolicy = policy;
+            }
+            catch
+            {
+                foreach (X509Certificate2? root in roots)
+                {
+                    root?.Dispose();
+                }
+
+                throw;
+            }
+        }
+
+        SocketsHttpHandler? handler = null;
+        try
         {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+            handler = new SocketsHttpHandler
+            {
+                EnableMultipleHttp2Connections = false,
+                AllowAutoRedirect = false,
+                AutomaticDecompression = DecompressionMethods.None,
+                UseCookies = false,
+                SslOptions = sslOptions,
+            };
+            var client = new HttpClient(handler, disposeHandler: true)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+            ownedTrustRoots = roots;
+            return client;
+        }
+        catch
+        {
+            handler?.Dispose();
+            if (roots is not null)
+            {
+                foreach (X509Certificate2 root in roots)
+                {
+                    root.Dispose();
+                }
+            }
+
+            throw;
+        }
     }
 
     internal static HttpLaneTransportSecurity ResolveTransportSecurity(HttpLaneClientOptions options, bool ownsHttpClient)
@@ -420,6 +486,7 @@ public sealed class HttpLaneClient
         }
 
         _ownedHttpClient = null;
+        DisposeOwnedTrustRoots();
         HttpLaneClosure closure = new(reason, error);
         Volatile.Write(ref _closure, closure);
         NotifyClosed(closure);
@@ -500,6 +567,27 @@ public sealed class HttpLaneClient
         }
 
         _ownedHttpClient = null;
+        DisposeOwnedTrustRoots();
+    }
+
+    private void DisposeOwnedTrustRoots()
+    {
+        X509Certificate2[]? roots = Interlocked.Exchange(ref _ownedTrustRoots, null);
+        if (roots is null)
+        {
+            return;
+        }
+
+        foreach (X509Certificate2 root in roots)
+        {
+            try
+            {
+                root.Dispose();
+            }
+            catch
+            {
+            }
+        }
     }
 
     private void CancelTransport()

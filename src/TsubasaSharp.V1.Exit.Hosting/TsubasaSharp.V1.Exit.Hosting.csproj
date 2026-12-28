@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.V1.Exit.Hosting</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.Exit.Hosting</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TsubasaSharp.V1.Exit\TsubasaSharp.V1.Exit.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.V1.HttpLane.Hosting\TsubasaSharp.V1.HttpLane.Hosting.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,3 +1,4 @@
+using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.V1.HttpLane;
 
 namespace TsubasaSharp.V1.ClientHost.Http2;
@@ -38,6 +39,13 @@ public sealed class HttpLaneClientHostOptions
     /// Defaults to <see cref="System.TimeProvider.System"/>.
     /// </summary>
     public TimeProvider TimeProvider { get; init; } = System.TimeProvider.System;
+
+    /// <summary>
+    /// Optional explicit trust roots for the owned HTTPS lane transports. When set, each owned connection
+    /// trusts only chains rooted in this list instead of the platform trust store; hostname validation and
+    /// TLS 1.3 remain enforced. Intended for a private test or deployment CA. Null keeps platform validation.
+    /// </summary>
+    public IReadOnlyList<X509Certificate2>? TrustRoots { get; init; }
 
     /// <summary>Returns a diagnostic description that never contains credential material.</summary>
     public override string ToString() =>
