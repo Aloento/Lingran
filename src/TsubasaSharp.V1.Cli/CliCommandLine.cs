@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.V1.ClientHost;
 using TsubasaSharp.V1.ClientHost.Http2;
 using TsubasaSharp.V1.Policy;
@@ -12,7 +13,12 @@ internal enum CliCommandKind
     Run,
 }
 
-internal sealed record CliOptions(CliCommandKind Command, string ConfigPath, string? SecretFileRoot, bool CheckSecrets);
+internal sealed record CliOptions(
+    CliCommandKind Command,
+    string ConfigPath,
+    string? SecretFileRoot,
+    bool CheckSecrets,
+    string? TrustRootPath);
 
 internal static class CliCommandLine
 {
@@ -20,8 +26,8 @@ internal static class CliCommandLine
 TsubasaSharp v1 client CLI
 
 Usage:
-  tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets]
-  tsubasa run --config <file> [--secret-file-root <directory>]
+  tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
+  tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
   tsubasa help
 
 Commands:
@@ -35,12 +41,14 @@ Options:
   --config <file>              Client configuration JSON file.
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
+  --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
   -h, --help                   Show this help.
 
 Runtime scope: numeric IP TCP CONNECT destinations only, through the configured default pool.
 The loopback listener accepts SOCKS5 and HTTP CONNECT. Domain targets are not resolved by this
 slice. Direct DNS, UDP, TUN, fake-IP, LAN sharing, system proxy and rule-set references fail
 closed when configured. The CLI is a foreground host: no installer, GUI, service or supervisor.
+Explicit trust roots still require HTTPS, HTTP/2, TLS 1.3 and hostname validation.
 """;
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -124,6 +132,7 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
         ClientHostPlan plan,
         CliPolicyBuild policy,
         string? secretFileRoot,
+        IReadOnlyList<X509Certificate2>? trustRoots = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -157,7 +166,7 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
                 plan,
                 policy.Snapshot,
                 secrets,
-                new HttpLaneClientHostOptions(),
+                new HttpLaneClientHostOptions { TrustRoots = trustRoots },
                 new ClientHostOptions { PolicyContext = policy.Context });
             ownershipTransferred = true;
             return (host, []);
@@ -198,11 +207,20 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
             return 1;
         }
 
+        CliTrustRootLoadResult trustRootResult = LoadTrustRoots(options);
+        if (!trustRootResult.IsValid)
+        {
+            WriteDiagnostics(error, trustRootResult.Diagnostics);
+            error.WriteLine("check-config: rejected");
+            return 1;
+        }
+        using CliTrustRoots? trustRoots = trustRootResult.Roots;
+
         if (options.CheckSecrets)
         {
             cancellationToken.ThrowIfCancellationRequested();
             (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-                await ComposeHostAsync(plan, policy, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
+                await ComposeHostAsync(plan, policy, options.SecretFileRoot, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
             if (host is null)
             {
                 WriteDiagnostics(error, composeDiagnostics);
@@ -243,8 +261,17 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
             return 1;
         }
 
+        CliTrustRootLoadResult trustRootResult = LoadTrustRoots(options);
+        if (!trustRootResult.IsValid)
+        {
+            WriteDiagnostics(error, trustRootResult.Diagnostics);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        using CliTrustRoots? trustRoots = trustRootResult.Roots;
+
         (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
-            await ComposeHostAsync(plan, policy, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
+            await ComposeHostAsync(plan, policy, options.SecretFileRoot, trustRoots?.Certificates, cancellationToken).ConfigureAwait(false);
         if (host is null)
         {
             WriteDiagnostics(error, composeDiagnostics);
@@ -291,6 +318,11 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
         output.WriteLine($"default-pool: {plan.DefaultPoolId}");
     }
 
+    private static CliTrustRootLoadResult LoadTrustRoots(CliOptions options) =>
+        options.TrustRootPath is { } path
+            ? CliTrustRoots.Load(path)
+            : new CliTrustRootLoadResult(null, []);
+
     private static int? Parse(string[] args, TextWriter output, TextWriter error, out CliOptions? options)
     {
         options = null;
@@ -326,6 +358,7 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
 
         string? configPath = null;
         string? secretFileRoot = null;
+        string? trustRootPath = null;
         bool checkSecrets = false;
         for (int index = 1; index < args.Length; index++)
         {
@@ -355,6 +388,14 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
                         return UsageError(error, "--check-secrets may be specified only once.");
                     checkSecrets = true;
                     break;
+                case "--trust-root":
+                    if (trustRootPath is not null)
+                        return UsageError(error, "--trust-root may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? trustRootValue))
+                        return UsageError(error, "--trust-root requires a non-empty PEM file path.");
+                    trustRootPath = trustRootValue;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
@@ -362,7 +403,7 @@ closed when configured. The CLI is a foreground host: no installer, GUI, service
 
         if (configPath is null)
             return UsageError(error, "--config <file> is required.");
-        options = new CliOptions(command, configPath, secretFileRoot, checkSecrets);
+        options = new CliOptions(command, configPath, secretFileRoot, checkSecrets, trustRootPath);
         return null;
     }
 
