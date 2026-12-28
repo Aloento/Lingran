@@ -11,5 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TsubasaSharp.Firewall\TsubasaSharp.Firewall.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.KernelGateway\TsubasaSharp.KernelGateway.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.TS1\TsubasaSharp.TS1.csproj" />
   </ItemGroup>
 </Project>
