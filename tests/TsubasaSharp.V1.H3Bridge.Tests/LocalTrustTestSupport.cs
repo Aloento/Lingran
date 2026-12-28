@@ -49,6 +49,12 @@ internal static class LocalTrustTestCrypto
     public static byte[] IntrospectResponse(byte[] key, string path, byte[] clientNonce, byte[] serverNonce, byte[] authNonce, byte[] body)
         => Hmac(key, "tsubasa-h3/local/introspect/response/v1", PathDigest(path), clientNonce, serverNonce, authNonce, Sha256(body));
 
+    public static byte[] IntrospectRevalidateRequest(byte[] key, string path, byte[] clientNonce, byte[] serverNonce, byte[] authNonce, string authorization)
+        => Hmac(key, "tsubasa-h3/local/introspect/revalidate/v1", PathDigest(path), clientNonce, serverNonce, authNonce, Sha256(Encoding.UTF8.GetBytes(authorization)));
+
+    public static byte[] IntrospectRevalidateResponse(byte[] key, string path, byte[] clientNonce, byte[] serverNonce, byte[] authNonce, byte[] body)
+        => Hmac(key, "tsubasa-h3/local/introspect/revalidate/response/v1", PathDigest(path), clientNonce, serverNonce, authNonce, Sha256(body));
+
     public static byte[] FabricHello(byte[] key, byte[] clientNonce)
         => Hmac(key, "tsubasa-h3/local/fabric/hello/v1", clientNonce);
 
@@ -159,6 +165,61 @@ internal sealed class LocalTrustHttpPeer : IDisposable
         using HttpResponseMessage challenge = await BeginChallengeAsync();
         using HttpRequestMessage request = CreateAuthenticateRequest(authorizationValues);
         return await _client.SendAsync(request);
+    }
+
+    public HttpRequestMessage CreateRevalidateRequest(
+        IReadOnlyList<string> authorizationValues,
+        bool authenticateDomainProof = false,
+        Action<HttpRequestMessage>? mutate = null)
+    {
+        if (ClientNonce.Length != H3LocalTrust.ValueSize || ServerNonce.Length != H3LocalTrust.ValueSize)
+        {
+            throw new InvalidOperationException("BeginChallengeAsync must succeed before revalidation.");
+        }
+
+        AuthNonce = NewNonce();
+        string signedAuthorization = authorizationValues.Count == 0 ? string.Empty : authorizationValues[0];
+        HttpRequestMessage request = IntrospectionTestHttp.CreateRequest(Endpoint, HttpMethod.Post);
+        try
+        {
+            foreach (string value in authorizationValues)
+            {
+                Add(request, "Authorization", value);
+            }
+
+            Add(request, H3LocalTrust.PhaseHeader, H3LocalTrust.RevalidatePhase);
+            Add(request, H3LocalTrust.NonceHeader, H3LocalTrust.EncodeBase64Url(AuthNonce));
+            Add(request, H3LocalTrust.ServerNonceHeader, H3LocalTrust.EncodeBase64Url(ServerNonce));
+            byte[] proof = authenticateDomainProof
+                ? LocalTrustTestCrypto.IntrospectAuthenticateRequest(Key, Path, ClientNonce, ServerNonce, AuthNonce, signedAuthorization)
+                : LocalTrustTestCrypto.IntrospectRevalidateRequest(Key, Path, ClientNonce, ServerNonce, AuthNonce, signedAuthorization);
+            Add(request, H3LocalTrust.ProofHeader, H3LocalTrust.EncodeBase64Url(proof));
+            mutate?.Invoke(request);
+            return request;
+        }
+        catch
+        {
+            request.Dispose();
+            throw;
+        }
+    }
+
+    public async Task<HttpResponseMessage> RevalidateAsync(string authorization)
+    {
+        using HttpResponseMessage challenge = await BeginChallengeAsync();
+        using HttpRequestMessage request = CreateRevalidateRequest([authorization]);
+        return await _client.SendAsync(request);
+    }
+
+    public bool VerifyRevalidateResponseProof(HttpResponseMessage response, byte[] body)
+    {
+        if (!TryRequireHeader(response, H3LocalTrust.ProofHeader, out byte[] proof))
+        {
+            return false;
+        }
+
+        byte[] expected = LocalTrustTestCrypto.IntrospectRevalidateResponse(Key, Path, ClientNonce, ServerNonce, AuthNonce, body);
+        return CryptographicOperations.FixedTimeEquals(expected, proof);
     }
 
     public bool VerifyResponseProof(HttpResponseMessage response, byte[] body)

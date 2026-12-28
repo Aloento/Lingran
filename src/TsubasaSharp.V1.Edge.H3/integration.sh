@@ -45,4 +45,4 @@ esac
 export H3_DOTNET="$test_dotnet"
 
 printf 'running tagged Go/.NET integration test\n' >&2
-"$GO" test -tags integration ./internal/edge -run '^TestDotnetHostTS1DatagramIntegration$' -count=1 -v
+"$GO" test -tags integration ./internal/edge -run '^TestDotnetHost' -count=1 -v

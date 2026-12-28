@@ -41,6 +41,9 @@ public sealed class H3LocalTrust
     /// <summary>Authenticated introspection phase name.</summary>
     public const string AuthenticatePhase = "authenticate";
 
+    /// <summary>Phase that rechecks an already-authenticated bearer without issuing a fabric capability.</summary>
+    public const string RevalidatePhase = "revalidate";
+
     /// <summary>JSON property carrying the single-use fabric capability.</summary>
     public const string CapabilityProperty = "fabricCapability";
 
@@ -50,6 +53,8 @@ public sealed class H3LocalTrust
     private const string LabelIntrospectReply = "tsubasa-h3/local/introspect/reply/v1";
     private const string LabelIntrospectAuth = "tsubasa-h3/local/introspect/authenticate/v1";
     private const string LabelIntrospectResponse = "tsubasa-h3/local/introspect/response/v1";
+    private const string LabelIntrospectRevalidate = "tsubasa-h3/local/introspect/revalidate/v1";
+    private const string LabelIntrospectRevalidateResponse = "tsubasa-h3/local/introspect/revalidate/response/v1";
     private const string LabelFabricHello = "tsubasa-h3/local/fabric/hello/v1";
     private const string LabelFabricChallenge = "tsubasa-h3/local/fabric/challenge/v1";
 
@@ -166,6 +171,27 @@ public sealed class H3LocalTrust
         string authorization,
         ReadOnlySpan<byte> proof,
         out byte[] clientNonce)
+        => VerifyIntrospectPhase(connectionId, path, serverNonce, authNonce, authorization, proof, LabelIntrospectAuth, out clientNonce);
+
+    internal bool VerifyIntrospectRevalidate(
+        string connectionId,
+        string path,
+        ReadOnlySpan<byte> serverNonce,
+        ReadOnlySpan<byte> authNonce,
+        string authorization,
+        ReadOnlySpan<byte> proof,
+        out byte[] clientNonce)
+        => VerifyIntrospectPhase(connectionId, path, serverNonce, authNonce, authorization, proof, LabelIntrospectRevalidate, out clientNonce);
+
+    private bool VerifyIntrospectPhase(
+        string connectionId,
+        string path,
+        ReadOnlySpan<byte> serverNonce,
+        ReadOnlySpan<byte> authNonce,
+        string authorization,
+        ReadOnlySpan<byte> proof,
+        string label,
+        out byte[] clientNonce)
     {
         clientNonce = [];
         ChallengeRecord? record;
@@ -184,7 +210,7 @@ public sealed class H3LocalTrust
 
         byte[] expected = Mac(
             _key,
-            LabelIntrospectAuth,
+            label,
             PathDigest(path),
             record.ClientNonce,
             record.ServerNonce,
@@ -209,6 +235,23 @@ public sealed class H3LocalTrust
         return Mac(
             _key,
             LabelIntrospectResponse,
+            PathDigest(path),
+            clientNonce.ToArray(),
+            serverNonce.ToArray(),
+            authNonce.ToArray(),
+            SHA256.HashData(body));
+    }
+
+    internal byte[] IntrospectRevalidateResponseProof(
+        string path,
+        ReadOnlySpan<byte> clientNonce,
+        ReadOnlySpan<byte> serverNonce,
+        ReadOnlySpan<byte> authNonce,
+        ReadOnlySpan<byte> body)
+    {
+        return Mac(
+            _key,
+            LabelIntrospectRevalidateResponse,
             PathDigest(path),
             clientNonce.ToArray(),
             serverNonce.ToArray(),

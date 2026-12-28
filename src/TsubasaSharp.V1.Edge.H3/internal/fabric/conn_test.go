@@ -277,3 +277,22 @@ func TestConnDialRejectsWrongServerProofWithoutSendingOpen(t *testing.T) {
 		t.Fatal("Dial error leaked local key or capability")
 	}
 }
+
+func TestConnSendTimesOutWhenPeerStopsReading(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
+	c := &Conn{Conn: client, maxPayload: 1200}
+	started := time.Now()
+	err := c.Send([]byte("synthetic-blocked-data"))
+	elapsed := time.Since(started)
+	if err == nil {
+		t.Fatal("Send succeeded although the peer never read")
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("Send failed without a bounded timeout: %T", err)
+	}
+	if elapsed < DialTimeout-250*time.Millisecond || elapsed > DialTimeout+2*time.Second {
+		t.Fatalf("Send timeout elapsed %s, want bounded by %s", elapsed, DialTimeout)
+	}
+}

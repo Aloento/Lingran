@@ -35,6 +35,7 @@ import (
 const (
 	testValidAuthorization       = "Bearer test-valid-token"
 	testValidLowerAuthorization  = "bearer test-valid-token"
+	testSecondAuthorization      = "Bearer test-valid-token-two"
 	testInactiveAuthorization    = "Bearer test-inactive-token"
 	testUnavailableAuthorization = "Bearer test-unavailable-token"
 	testGarbageAuthorization     = "Bearer test-garbage-token"
@@ -267,19 +268,22 @@ func (f *fabricHarness) close() {
 
 // introspectionServer is an h2c-only mock of the delegated .NET check.
 type introspectionServer struct {
-	t           *testing.T
-	ln          net.Listener
-	srv         *http.Server
-	fabric      *fabricHarness
-	key         []byte
-	calls       atomic.Int64
-	challenges  atomic.Int64
-	localReject atomic.Int64
-	violations  atomic.Int64
-	delay       atomic.Int64
-	mu          sync.Mutex
-	lastAuth    string
-	pending     map[string]introspectionChallenge
+	t             *testing.T
+	ln            net.Listener
+	srv           *http.Server
+	fabric        *fabricHarness
+	key           []byte
+	calls         atomic.Int64
+	revalidations atomic.Int64
+	challenges    atomic.Int64
+	localReject   atomic.Int64
+	violations    atomic.Int64
+	delay         atomic.Int64
+	mu            sync.Mutex
+	lastAuth      string
+	revoked       atomic.Bool
+	outage        atomic.Bool
+	pending       map[string]introspectionChallenge
 }
 
 type introspectionChallenge struct {
@@ -424,13 +428,25 @@ func (s *introspectionServer) handle(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(body)
 		}
 		switch auth {
-		case testValidAuthorization, testValidLowerAuthorization:
-			capability, err := s.fabric.issueCapability("subject-1", "token-1")
+		case testValidAuthorization, testValidLowerAuthorization, testSecondAuthorization:
+			if s.revoked.Load() {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if s.outage.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			sub, jti := "subject-1", "token-1"
+			if auth == testSecondAuthorization {
+				sub, jti = "subject-2", "token-2"
+			}
+			capability, err := s.fabric.issueCapability(sub, jti)
 			if err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			signedJSON([]byte(fmt.Sprintf("{\"active\":true,\"sub\":\"subject-1\",\"jti\":\"token-1\",\"fabricCapability\":%q}", capability)))
+			signedJSON([]byte(fmt.Sprintf("{\"active\":true,\"sub\":%q,\"jti\":%q,\"fabricCapability\":%q}", sub, jti, capability)))
 		case testGarbageAuthorization:
 			signedJSON([]byte("not json"))
 		case testUnavailableAuthorization:
@@ -438,6 +454,59 @@ func (s *introspectionServer) handle(w http.ResponseWriter, r *http.Request) {
 		default:
 			w.WriteHeader(http.StatusUnauthorized)
 		}
+		return
+	case localtrust.PhaseRevalidate:
+		auth, hasAuth := single("Authorization")
+		authNonceText, hasAuthNonce := single(localtrust.HeaderNonce)
+		serverNonceText, hasServerNonce := single(localtrust.HeaderServerNonce)
+		proofText, hasProof := single(localtrust.HeaderProof)
+		s.mu.Lock()
+		pending, exists := s.pending[r.RemoteAddr]
+		delete(s.pending, r.RemoteAddr)
+		s.mu.Unlock()
+		if !hasAuth || !hasAuthNonce || !hasServerNonce || !hasProof || !exists || time.Now().After(pending.expires) {
+			rejectLocal()
+			return
+		}
+		authNonce, authNonceErr := localtrust.DecodeExact(authNonceText, localtrust.NonceSize)
+		serverNonce, serverNonceErr := localtrust.DecodeExact(serverNonceText, localtrust.NonceSize)
+		proof, proofErr := localtrust.DecodeExact(proofText, localtrust.ProofSize)
+		if authNonceErr != nil || serverNonceErr != nil || proofErr != nil || !localtrust.Equal(serverNonce, pending.serverNonce) {
+			rejectLocal()
+			return
+		}
+		want := localtrust.IntrospectRevalidateRequest(s.key, "/introspect", pending.clientNonce, pending.serverNonce, authNonce, auth)
+		if !localtrust.Equal(proof, want) {
+			rejectLocal()
+			return
+		}
+		s.revalidations.Add(1)
+		if d := s.delay.Load(); d > 0 {
+			select {
+			case <-time.After(time.Duration(d)):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if s.outage.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if s.revoked.Load() || (auth != testValidAuthorization && auth != testValidLowerAuthorization && auth != testSecondAuthorization) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		sub, jti := "subject-1", "token-1"
+		if auth == testSecondAuthorization {
+			sub, jti = "subject-2", "token-2"
+		}
+		body := []byte(fmt.Sprintf("{\"active\":true,\"sub\":%q,\"jti\":%q}", sub, jti))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(localtrust.HeaderProof, localtrust.Encode(localtrust.IntrospectRevalidateResponse(s.key, "/introspect", pending.clientNonce, pending.serverNonce, authNonce, body)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
 		return
 	default:
 		rejectLocal()

@@ -346,6 +346,117 @@ public sealed class BearerIntrospectionServerTests
     }
 
     [Fact]
+    public async Task Revalidate_ActiveToken_ReturnsSignedThreeFieldIdentityWithoutCapability()
+    {
+        var time = new ManualTimeProvider(Start);
+        var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust);
+        await server.StartAsync();
+        Uri endpoint = RequireEndpoint(server);
+        using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-revalidate-active");
+        string secret = issued.RevealSecret();
+        using var peer = new LocalTrustHttpPeer(endpoint, key);
+        using HttpResponseMessage response = await peer.RevalidateAsync("Bearer " + secret);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("application/json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("no-store", Assert.Single(response.Headers.GetValues("Cache-Control")));
+        Assert.False(response.Headers.Contains("Server"));
+        Assert.Empty(response.Headers.WwwAuthenticate);
+        byte[] bodyBytes = await response.Content.ReadAsByteArrayAsync();
+        Assert.False(Encoding.UTF8.GetString(bodyBytes).Contains(secret, StringComparison.Ordinal));
+        Assert.False(response.Headers.ToString().Contains(secret, StringComparison.Ordinal));
+        Assert.Equal((long)bodyBytes.Length, response.Content.Headers.ContentLength);
+        Assert.True(peer.VerifyRevalidateResponseProof(response, bodyBytes));
+        Assert.False(peer.VerifyResponseProof(response, bodyBytes));
+        using JsonDocument document = JsonDocument.Parse(bodyBytes);
+        JsonElement root = document.RootElement;
+        Assert.Equal(JsonValueKind.Object, root.ValueKind);
+        Assert.Equal(3, root.EnumerateObject().Count());
+        Assert.True(root.GetProperty("active").GetBoolean());
+        Assert.Equal(issued.DeviceId.ToString("D"), root.GetProperty("sub").GetString());
+        Assert.Equal(issued.TokenId.ToString("D"), root.GetProperty("jti").GetString());
+        Assert.False(root.TryGetProperty(H3LocalTrust.CapabilityProperty, out _));
+    }
+
+    [Fact]
+    public async Task Revalidate_InactiveTokens_ReturnUniformEmpty401()
+    {
+        var time = new ManualTimeProvider(Start);
+        var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust);
+        await server.StartAsync();
+        Uri endpoint = RequireEndpoint(server);
+        using IssuedBearerToken active = await tokens.IssueAsync("synthetic-revalidate-valid");
+        using IssuedBearerToken revoked = await tokens.IssueAsync("synthetic-revalidate-revoked");
+        using IssuedBearerToken rotated = await tokens.IssueAsync("synthetic-revalidate-rotated");
+        using IssuedBearerToken expired = await tokens.IssueAsync("synthetic-revalidate-expired", TimeSpan.FromMinutes(1));
+        Assert.True(await tokens.RevokeAsync(revoked.TokenId));
+        BearerTokenRotationResult rotation = await tokens.RotateAsync(rotated.TokenId);
+        using IssuedBearerToken successor = rotation.Issued
+            ?? throw new InvalidOperationException("The synthetic successor token was not issued.");
+        time.Advance(TimeSpan.FromMinutes(2));
+        (string Name, string Header)[] cases =
+        [
+            ("revoked", "Bearer " + revoked.RevealSecret()),
+            ("rotated", "Bearer " + rotated.RevealSecret()),
+            ("expired", "Bearer " + expired.RevealSecret()),
+            ("unknown", "Bearer " + new string('A', 43)),
+        ];
+
+        foreach ((string name, string header) in cases)
+        {
+            using var peer = new LocalTrustHttpPeer(endpoint, key);
+            using HttpResponseMessage response = await peer.RevalidateAsync(header);
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.Unauthorized));
+            Assert.False(response.Headers.Contains(H3LocalTrust.ProofHeader), name + " failure must not be signed.");
+            Assert.False(response.Headers.ToString().Contains(header, StringComparison.Ordinal), name + " leaked the presented token.");
+        }
+
+        using var activePeer = new LocalTrustHttpPeer(endpoint, key);
+        using HttpResponseMessage valid = await activePeer.RevalidateAsync("Bearer " + active.RevealSecret());
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+        Assert.True(activePeer.VerifyRevalidateResponseProof(valid, await valid.Content.ReadAsByteArrayAsync()));
+    }
+
+    [Fact]
+    public async Task Revalidate_RequiresRevalidateProofDomainAndConsumesChallengeOnBadProof()
+    {
+        var time = new ManualTimeProvider(Start);
+        var tokens = new BearerTokenService(new InMemoryBearerTokenStore(), time);
+        var (trust, key) = NewTrust();
+        await using var server = new BearerIntrospectionServer(tokens, trust);
+        await server.StartAsync();
+        Uri endpoint = RequireEndpoint(server);
+        using IssuedBearerToken issued = await tokens.IssueAsync("synthetic-revalidate-domain");
+        string authorization = "Bearer " + issued.RevealSecret();
+        using var peer = new LocalTrustHttpPeer(endpoint, key);
+        using (HttpResponseMessage challenge = await peer.BeginChallengeAsync())
+        {
+        }
+
+        using (HttpRequestMessage authenticateDomain = peer.CreateRevalidateRequest([authorization], authenticateDomainProof: true))
+        using (HttpResponseMessage response = await peer.Client.SendAsync(authenticateDomain))
+        {
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+            Assert.False(response.Headers.Contains(H3LocalTrust.ProofHeader));
+        }
+
+        using (HttpRequestMessage replayWithoutChallenge = peer.CreateRevalidateRequest([authorization]))
+        using (HttpResponseMessage response = await peer.Client.SendAsync(replayWithoutChallenge))
+        {
+            Assert.Empty(await AssertEmptyAsync(response, HttpStatusCode.BadRequest));
+        }
+
+        using HttpResponseMessage valid = await peer.RevalidateAsync(authorization);
+        Assert.Equal(HttpStatusCode.OK, valid.StatusCode);
+        byte[] body = await valid.Content.ReadAsByteArrayAsync();
+        Assert.True(peer.VerifyRevalidateResponseProof(valid, body));
+    }
+
+    [Fact]
     public async Task Lifecycle_StartOnce_StopReleasesPort_DisposeIsFinal()
     {
         var time = new ManualTimeProvider(Start);

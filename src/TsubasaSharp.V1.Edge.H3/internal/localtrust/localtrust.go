@@ -34,17 +34,22 @@ const (
 	HeaderProof       = "X-Tsubasa-Local-Proof"
 	PhaseChallenge    = "challenge"
 	PhaseAuthenticate = "authenticate"
-	HeaderCapability  = "fabricCapability"
+	// PhaseRevalidate proves that an already-authenticated bearer is still
+	// active without minting another single-use fabric capability.
+	PhaseRevalidate  = "revalidate"
+	HeaderCapability = "fabricCapability"
 )
 
 // Domain-separated HMAC input labels. Changing a label is a protocol change.
 const (
-	labelIntrospectChallenge = "tsubasa-h3/local/introspect/challenge/v1"
-	labelIntrospectReply     = "tsubasa-h3/local/introspect/reply/v1"
-	labelIntrospectAuth      = "tsubasa-h3/local/introspect/authenticate/v1"
-	labelIntrospectResponse  = "tsubasa-h3/local/introspect/response/v1"
-	labelFabricHello         = "tsubasa-h3/local/fabric/hello/v1"
-	labelFabricChallenge     = "tsubasa-h3/local/fabric/challenge/v1"
+	labelIntrospectChallenge          = "tsubasa-h3/local/introspect/challenge/v1"
+	labelIntrospectReply              = "tsubasa-h3/local/introspect/reply/v1"
+	labelIntrospectAuth               = "tsubasa-h3/local/introspect/authenticate/v1"
+	labelIntrospectResponse           = "tsubasa-h3/local/introspect/response/v1"
+	labelIntrospectRevalidate         = "tsubasa-h3/local/introspect/revalidate/v1"
+	labelIntrospectRevalidateResponse = "tsubasa-h3/local/introspect/revalidate/response/v1"
+	labelFabricHello                  = "tsubasa-h3/local/fabric/hello/v1"
+	labelFabricChallenge              = "tsubasa-h3/local/fabric/challenge/v1"
 )
 
 // NewKey returns a fresh random 256-bit local trust key.
@@ -145,6 +150,19 @@ func IntrospectAuthenticateRequest(key []byte, path string, clientNonce, serverN
 // IntrospectResponse signs the complete body of an authenticated 200 response.
 func IntrospectResponse(key []byte, path string, clientNonce, serverNonce, authNonce, body []byte) []byte {
 	return mac(key, labelIntrospectResponse, pathDigest(path), clientNonce, serverNonce, authNonce, sum(body))
+}
+
+// IntrospectRevalidateRequest signs the second request of a liveness recheck.
+// Its label is distinct from initial authentication, so a proof for one phase
+// cannot be replayed as the other.
+func IntrospectRevalidateRequest(key []byte, path string, clientNonce, serverNonce, authNonce []byte, authorization string) []byte {
+	return mac(key, labelIntrospectRevalidate, pathDigest(path), clientNonce, serverNonce, authNonce, sum([]byte(authorization)))
+}
+
+// IntrospectRevalidateResponse signs the complete body of a successful
+// revalidation response. That body intentionally has no fabric capability.
+func IntrospectRevalidateResponse(key []byte, path string, clientNonce, serverNonce, authNonce, body []byte) []byte {
+	return mac(key, labelIntrospectRevalidateResponse, pathDigest(path), clientNonce, serverNonce, authNonce, sum(body))
 }
 
 // FabricHello signs the client nonce that opens the fabric handshake.

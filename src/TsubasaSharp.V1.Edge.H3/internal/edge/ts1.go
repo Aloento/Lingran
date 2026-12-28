@@ -152,7 +152,7 @@ func (s *handler) serveTS1(w http.ResponseWriter, r *http.Request) {
 	}
 	str := hs.HTTPStream()
 	s.logger.Debug("ts1 lane opened", "lane", open.LaneID)
-	s.runLane(r.Context(), str, fc, open.LaneID)
+	s.runLane(r.Context(), str, fc, open.LaneID, principal, authValues[0])
 }
 
 type laneOutcome int
@@ -177,9 +177,16 @@ func (o laneOutcome) String() string {
 // runLane joins stream/datagram state with one fabric lane. Three small
 // readers report the first terminal event. The coordinator cancels lane
 // reads, closes the stream and fabric, and waits for every reader to exit.
-func (s *handler) runLane(parent context.Context, str *http3.Stream, fc *fabric.Conn, laneID string) {
+func (s *handler) runLane(parent context.Context, str *http3.Stream, fc *fabric.Conn, laneID string, principal introspect.Principal, authorization string) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	lane := &laneSession{cancel: cancel}
+	if !s.revalidation.register(principal, authorization, lane) {
+		_ = str.Close()
+		str.CancelRead(quic.StreamErrorCode(h3NoError))
+		return
+	}
+	defer s.revalidation.unregister(principal, lane)
 	events := make(chan laneOutcome, 3)
 	report := func(o laneOutcome) {
 		select {
@@ -207,12 +214,12 @@ func (s *handler) runLane(parent context.Context, str *http3.Stream, fc *fabric.
 				}
 				return
 			}
-			if err := str.SendDatagram(payload); err != nil {
+			if err := lane.sendClient(str, payload); err != nil {
 				var tooLarge *quic.DatagramTooLargeError
 				if errors.As(err, &tooLarge) {
 					continue // datagrams are best-effort; skip oversized
 				}
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || errors.Is(err, errLaneInvalidated) {
 					return
 				}
 				report(laneFailed)
@@ -236,8 +243,8 @@ func (s *handler) runLane(parent context.Context, str *http3.Stream, fc *fabric.
 			if len(payload) == 0 || len(payload) > s.cfg.MaxDatagramPayload {
 				continue
 			}
-			if err := fc.Send(payload); err != nil {
-				if ctx.Err() != nil {
+			if err := lane.sendFabric(fc, payload); err != nil {
+				if ctx.Err() != nil || errors.Is(err, errLaneInvalidated) {
 					return
 				}
 				report(laneFailed)
@@ -274,7 +281,7 @@ func (s *handler) runLane(parent context.Context, str *http3.Stream, fc *fabric.
 
 	var outcome laneOutcome
 	select {
-	case <-parent.Done():
+	case <-ctx.Done():
 		outcome = laneFailed
 	case outcome = <-events:
 	}
