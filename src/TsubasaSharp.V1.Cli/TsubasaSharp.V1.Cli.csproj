@@ -12,6 +12,7 @@
     <ProjectReference Include="..\TsubasaSharp.V1.ClientHost\TsubasaSharp.V1.ClientHost.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.ClientHost.Http2\TsubasaSharp.V1.ClientHost.Http2.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.ClientHost.H3\TsubasaSharp.V1.ClientHost.H3.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.V1.Dns.Host\TsubasaSharp.V1.Dns.Host.csproj" />
     <ProjectReference Include="..\TsubasaSharp.V1.Policy\TsubasaSharp.V1.Policy.csproj" />
   </ItemGroup>
 

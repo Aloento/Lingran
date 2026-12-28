@@ -17,6 +17,7 @@
     <Compile Include="..\TsubasaSharp.V1.ClientHost.Tests\ClientHostTestData.cs" Link="Shared\ClientHostTestData.cs" />
     <Compile Include="..\TsubasaSharp.V1.ClientHost.Tests\ClientHostWireClient.cs" Link="Shared\ClientHostWireClient.cs" />
     <Compile Include="..\TsubasaSharp.V1.ClientHost.Tests\TestOnlyCarrier.cs" Link="Shared\TestOnlyCarrier.cs" />
+    <Compile Include="..\TsubasaSharp.V1.ClientHost.Tests\DomainDnsTestSupport.cs" Link="Shared\DomainDnsTestSupport.cs" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

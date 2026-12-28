@@ -10,9 +10,9 @@ installer, GUI or service.
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
-    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa help
 ```
 
@@ -88,14 +88,53 @@ the host and disposes its exits. The CLI adds no independent supervisor. The hel
 its local IPC channel remain operator deployment obligations; see the H3Client and
 ClientHost.H3 READMEs for those limits.
 
+### Explicit DNS and domain targets
+
+Custom DNS is available only when the document explicitly sets `dns.mode` to `custom` with
+pools and a default pool. The CLI then creates an in-process restricted `DnsHost` from the
+validated `dns` section and injects its `DnsHostDomainResolver` through
+`ClientHostOptions.DomainResolver` into the composed client host. It reuses the DNS host's
+router, cache, pools and UDP/TCP/DoH/DoT transports. It never starts a DNS listener (no DNS
+socket or port is opened), and `check-config` makes no DNS query. Creating the DNS host is
+in-process only; no query is sent before the first domain CONNECT.
+
+For a name accepted by the restricted DNS router, the resolver supplies its addresses and the
+resulting IP is connected through the configured TS1 exit and default pool. A negative answer,
+resolution failure, timeout or other DNS error fails that request through the real SOCKS5
+reply or HTTP CONNECT error status. It never falls back to an OS resolver, direct TCP or an
+A-only retry. Without custom DNS pools the CLI keeps the numeric-IP-only behavior: domain-name
+targets fail closed, and `dns.mode: system` does not enable DNS. Custom DNS with fake-IP
+(`fakeIp.enabled` or non-empty prefixes) is rejected with `cli.dns_fakeip_unsupported` before a
+listener is opened or secrets are resolved. `--dns-trust-root` without custom DNS is rejected as
+`cli.dns_trust_root_unexpected`. It is a distinct input from the carrier `--trust-root`: each
+bundle applies only to its own transport.
+
+`--dns-trust-root <file>` is required whenever any configured pool contains a `doh` or `dot`
+upstream; missing it yields `cli.dns_trust_root_required` at the first encrypted upstream path.
+The certificate bundle uses the same strict 1-64 PEM CERTIFICATE validation, with
+`cli.dns_trust_root_unreadable`, `cli.dns_trust_root_too_large` and
+`cli.dns_trust_root_invalid` diagnostics. Only this explicit bundle is installed as the DNS
+host's trust roots; the platform trust store is never used implicitly. Certificate validity,
+hostname verification and TLS are not relaxed. A hostname DoH/DoT upstream needs a bootstrap
+address, which the current client configuration schema does not carry, so the in-process DNS
+host rejects it with `cli.dns_host_rejected` (`bootstrap_required`) and no OS-resolver fallback.
+An IP-literal DoH/DoT upstream with `--dns-trust-root` passes those gates; this slice does not
+claim a real loopback DoH/DoT exchange in its tests.
+
+These options do not add UDP destination proxying (including UDP/53), a local DNS server or
+listener, fake-IP, TUN, system proxy, rule-set references, LAN sharing, an OS DNS setting, IPv6
+OS environment configuration or routes, or transparent capture. Domain support is limited to
+SOCKS5 TCP CONNECT and HTTP CONNECT requests for domain names accepted by the restricted DNS
+router. IPv6 OS environment behavior remains the platform's and is not configured by this CLI.
+
 ### Configuration and secrets
 
 The config path is mandatory and is not echoed. Parsing, validation, size and unknown-field
-rules come from the existing config and client-host modules. The CLI additionally rejects
-`policy.ruleSetIds` and `SecretReferenceKind.Store`. DNS pools/modes, fake-IP, TUN, LAN sharing,
-system proxy and every other capability already rejected by `ClientHostConfigLoader` fail closed
-with diagnostics before a listener is opened. There is no direct, plaintext or unconfigured
-fallback.
+rules come from the existing config and client-host modules. The CLI accepts the explicit
+custom DNS form described above and additionally rejects `policy.ruleSetIds` and
+`SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing, system proxy and every other
+capability still rejected by `ClientHostConfigLoader` fail closed with diagnostics before a
+listener is opened. There is no direct, plaintext or unconfigured fallback.
 
 Only environment and file credential references are resolved, by the CLI itself. An environment
 reference names the variable; a file reference names one bare file under the explicit
@@ -126,9 +165,9 @@ unavailable flow rather than retrying a different node. There is no extra CLI-le
 multi-node retry or supervisor. The session runtime's own reconnect behavior is used as shipped.
 
 `run` exposes the existing real `ClientHost`: a loopback-only entry listener supporting SOCKS5
-and HTTP CONNECT, only numeric-IP TCP CONNECT destinations, and the configured pool's selected
-TS1 exit. Domain targets are rejected (the CLI does not resolve DNS), as are UDP and all
-unwired features above. HTTP/2 uses the existing composer with its default
+and HTTP CONNECT, numeric-IP TCP CONNECT destinations, and (with explicit custom DNS) domain-name
+TCP CONNECT destinations resolved in-process as described above. It still has no UDP
+destination support and rejects all unwired features. HTTP/2 uses the existing composer with its default
 `HttpLaneClientHostOptions` (lane path `/api/stream`, default packet/queue bounds). No installer,
 GUI, service, TUN/OS control, ACME or automatic proxy configuration exists. Platform TLS
 requirements are those of the selected carrier and are not relaxed here (in particular, there is
@@ -144,16 +183,21 @@ The tests use synthetic tokens, placeholder endpoints, temporary owner-only file
 sockets only. Unit tests exercise strict config and trust-root rejection, H3 option/preflight
 rejection, the absence of helper launch during composition, credential/environment scrubbing,
 real composer validation, the CLI policy bridge and a test-injected real `ClientHost` over
-loopback via `CliCommandLine.ServeHostAsync`.
+loopback via `CliCommandLine.ServeHostAsync`. DNS tests cover the CLI gates and strict DNS trust
+root, typed fake-IP/system/encrypted-upstream rejections, and a real loopback `DnsHost` over a
+UDP upstream through the test connector seam (not a production carrier or encrypted-DNS proof).
 
 `dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests`
 
 These are loopback-only child-process tests against a real `ServerHost` HTTPS/TLS 1.3 HTTP/2
 lane and TCP exit: they drive the compiled `run` command, SOCKS5 or HTTP CONNECT, environment
 or owner-only file credentials, the explicit trust root, echoed traffic and shutdown cleanup.
-They also verify that an unwired DNS configuration is rejected before listening and that the
-synthetic token is never printed. The HTTP/2 TLS tests are skipped on platforms that cannot
-negotiate TLS 1.3 (for example Windows 10); no network access beyond loopback is used.
+One compiled CLI fact adds a loopback UDP DNS server for explicit custom DNS and drives domain
+SOCKS5 and HTTP CONNECT flows through the same real exit path; another checks that fake-IP and a
+DoH upstream without `--dns-trust-root` are rejected before listening. These checks also verify
+that the synthetic token is never printed. The HTTP/2 TLS tests, including the DNS domain flow,
+are skipped on platforms that cannot negotiate TLS 1.3 (for example Windows 10); a skip is not
+passing evidence. No network access beyond loopback is used.
 
 The opt-in compiled CLI HTTP/3 fact is gated separately. Build the two Go artifacts (for example
 with `bash src/TsubasaSharp.V1.H3Client.Helper/build.sh` and
@@ -186,9 +230,9 @@ skip condition.)
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
-    [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
+    [--dns-trust-root <file>] [--carrier <http2|h3>] [--h3-helper <file>] [--h3-server-name <name>]
 tsubasa help
 ```
 
@@ -248,12 +292,42 @@ CLI 的 H3 组合层只绑定现有 H3 客户端组件。helper 进程只在现�
 路径会停止宿主并释放 exits。CLI 不另加监督器。helper 路径与其本地 IPC 通道的安全部署仍由
 操作者负责；相关限制见 H3Client 与 ClientHost.H3 的 README。
 
+### 显式 DNS 与域名目标
+
+仅当文档显式将 `dns.mode` 设为 `custom` 并提供 pools 与 defaultPool 时才启用自定义 DNS。CLI
+根据已校验的 `dns` 段创建进程内受限 `DnsHost`，并通过 `ClientHostOptions.DomainResolver` 将
+其 `DnsHostDomainResolver` 注入组装后的宿主；复用其 router、cache、pools 以及 UDP/TCP/DoH/DoT
+传输。它不启动 DNS 监听（不打开 DNS socket 或端口），`check-config` 也不发送 DNS 查询。创建
+DNS 宿主完全是进程内行为，第一次域名 CONNECT 之前不会查询。
+
+对于受限 DNS router 接受的名称，解析结果给出地址，随后通过已配置的 TS1 出口和默认池连接该 IP。
+否定应答、解析失败、超时或其他 DNS 错误会通过真实的 SOCKS5 应答或 HTTP CONNECT 错误状态使该
+请求失败，绝不回退到 OS resolver、直连或仅 A 重试。无 custom DNS pools 时 CLI 仍仅支持数值 IP：
+域名目标 fail closed，`dns.mode: system` 不启用 DNS。带 fake-IP（`fakeIp.enabled` 或非空前缀）
+的 custom DNS 会在打开监听或解析秘密前以 `cli.dns_fakeip_unsupported` 拒绝。无 custom DNS 时
+`--dns-trust-root` 以 `cli.dns_trust_root_unexpected` 拒绝。它独立于 carrier 的 `--trust-root`：
+各自的信任包只用于各自的传输。
+
+只要有任一配置池包含 `doh` 或 `dot` upstream，就必须给出 `--dns-trust-root <file>`；缺失时在
+第一个加密 upstream 路径报告 `cli.dns_trust_root_required`。证书包沿用同样严格的 1-64 个 PEM
+CERTIFICATE 校验，诊断码为 `cli.dns_trust_root_unreadable`、`cli.dns_trust_root_too_large` 与
+`cli.dns_trust_root_invalid`。只有该显式包会安装为 DNS 宿主的信任根，绝不隐式使用平台信任库，
+也不放宽证书有效期、主机名校验或 TLS。主机名 DoH/DoT upstream 需要 bootstrap 地址，而当前客户端
+配置 schema 不包含该字段，故进程内 DNS 宿主会以 `cli.dns_host_rejected`（`bootstrap_required`）
+拒绝，不回退 OS resolver。带 `--dns-trust-root` 的数值 IP DoH/DoT upstream 可通过这些门禁；本
+切片的测试不声称覆盖真实回环 DoH/DoT 交换。
+
+这些选项不增加 UDP 目标代理（包括 UDP/53）、本地 DNS 服务器或监听、fake-IP、TUN、系统代理、
+rule-set 引用、LAN 共享、OS DNS 设置、IPv6 OS 环境配置或路由、透明捕获。域名支持仅限受限 DNS
+router 接受的 SOCKS5 TCP CONNECT 与 HTTP CONNECT 域名请求。IPv6 OS 环境行为仍由平台决定，本 CLI
+不配置。
+
 ### 配置与凭据
 
 配置路径必须显式提供，且不会回显。解析、验证、大小与未知字段规则复用现有配置和客户端宿主模块。
-CLI 还会拒绝 `policy.ruleSetIds` 与 `SecretReferenceKind.Store`。DNS 池/模式、fake-IP、TUN、
-LAN 共享、系统代理以及其他已被 `ClientHostConfigLoader` 拒绝的能力，都会在打开任何监听器之前
-以诊断形式 fail-closed；不存在直连、明文或静默降级回退。
+CLI 接受上述显式自定义 DNS 形式，并拒绝 `policy.ruleSetIds` 与 `SecretReferenceKind.Store`。
+fake-IP、TUN、LAN 共享、系统代理以及其他仍会被 `ClientHostConfigLoader` 拒绝的能力，都会在
+打开任何监听器之前以诊断形式 fail-closed；不存在直连、明文或静默降级回退。
 
 凭据只支持环境变量与文件引用，并由 CLI 自己解析。环境引用指向环境变量名；文件引用指向
 `--secret-file-root` 下的单个裸文件名，根目录必须存在。文件必须是普通、非重解析点且仅所有者
@@ -276,9 +350,10 @@ CLI 只编译一条基于规则的策略：最终 match-all 规则路由到配�
 自动改试另一个节点。CLI 不提供额外的健康探测、多节点重试或进程监督器；沿用已交付的会话运行时
 自带的重连行为。
 
-`run` 使用现有真实 `ClientHost`：仅回环入口，支持 SOCKS5 和 HTTP CONNECT，仅数值 IP 的 TCP
-CONNECT 目标，经选中池的已选 TS1 出口转发。域名目标会被拒绝（CLI 不做 DNS 解析），UDP 及以上
-未接线的功能同样被拒绝。HTTP/2 客户端 carrier 使用现有 composer 的默认
+`run` 使用现有真实 `ClientHost`：仅回环入口，支持 SOCKS5 和 HTTP CONNECT，支持数值 IP 的
+TCP CONNECT 目标，以及在显式 custom DNS 下按上文在进程内解析的域名 TCP CONNECT 目标，经选中池
+的已选 TS1 出口转发。仍不支持 UDP 目标，并拒绝所有未接线功能。HTTP/2 客户端 carrier 使用现有
+composer 的默认
 `HttpLaneClientHostOptions`（lane 路径 `/api/stream`，默认包大小/队列上限）。不包含安装器、GUI、
 服务、TUN/系统控制、ACME 或自动代理配置。TLS 与平台要求沿用所选 carrier，CLI 不会放宽（特别地，
 没有 TLS 1.2 回退）。
@@ -291,15 +366,19 @@ CONNECT 目标，经选中池的已选 TS1 出口转发。域名目标会被拒�
 
 测试只使用合成 token、占位端点、临时仅所有者可访问文件与回环套接字。单元测试覆盖严格配置与
 信任根拒绝、H3 选项/预检拒绝、组合期间不启动 helper、凭据/环境清理、真实 composer 校验、
-CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `ClientHost` 的回环交互。
+CLI 策略桥，以及通过 `CliCommandLine.ServeHostAsync` 注入真实 `ClientHost` 的回环交互。DNS
+测试覆盖 CLI 门禁与严格 DNS 信任根、带类型的 fake-IP/系统模式/加密 upstream 拒绝，以及经测试
+connector 接缝使用真实回环 `DnsHost` 与 UDP upstream 的解析（不是生产 carrier 或加密 DNS 证明）。
 
 `dotnet test tests/TsubasaSharp.V1.EndToEnd.Tests/TsubasaSharp.V1.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests`
 
 这些是仅使用回环的编译后 CLI 子进程测试，对端是真实 `ServerHost` HTTPS/TLS 1.3 HTTP/2 lane
 与 TCP 出口：覆盖编译出的 `run` 命令、SOCKS5 或 HTTP CONNECT、环境变量或仅所有者可读文件
-凭据、显式信任根、回显流量和关闭清理；还验证未接线的 DNS 配置会在监听前被拒绝、合成 token
-绝不会被打印。HTTP/2 的 TLS 测试在无法协商 TLS 1.3 的平台（例如 Windows 10）会被跳过；
-测试不使用回环以外的网络。
+凭据、显式信任根、回显流量和关闭清理。其中一个编译后 CLI 测试新增回环 UDP DNS 服务器作为显式
+自定义 DNS，并驱动域名 SOCKS5 与 HTTP CONNECT 流经同一真实出口路径；另一个检查 fake-IP 与缺少
+`--dns-trust-root` 的 DoH upstream 在监听前被拒绝。这些检查还验证合成 token 绝不会被打印。
+HTTP/2 的 TLS 测试（包括 DNS 域名流）在无法协商 TLS 1.3 的平台（例如 Windows 10）会被跳过；
+skip 不是通过证据。测试不使用回环以外的网络。
 
 编译后 CLI 的真实 HTTP/3 测试单独设门禁。先构建两个 Go 产物（例如用符合其 `go.mod` 的 Go 工具链
 运行 `bash src/TsubasaSharp.V1.H3Client.Helper/build.sh` 和 `bash src/TsubasaSharp.V1.Edge.H3/build.sh`），

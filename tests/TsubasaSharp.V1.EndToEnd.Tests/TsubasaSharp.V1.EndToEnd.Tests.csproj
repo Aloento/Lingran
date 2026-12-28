@@ -23,6 +23,8 @@
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Auth\TsubasaSharp.V1.Auth.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Cover\TsubasaSharp.V1.Cover.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Config\TsubasaSharp.V1.Config.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.Dns\TsubasaSharp.V1.Dns.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.V1.Dns.Host\TsubasaSharp.V1.Dns.Host.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Policy\TsubasaSharp.V1.Policy.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Nodes\TsubasaSharp.V1.Nodes.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.V1.Session\TsubasaSharp.V1.Session.csproj" />
