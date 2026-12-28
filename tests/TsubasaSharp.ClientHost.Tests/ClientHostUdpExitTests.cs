@@ -355,17 +355,14 @@ public sealed class ClientHostUdpExitTests
     }
 
     [Theory]
-    [InlineData("BlockAll", false)]
-    [InlineData("DirectAll", false)]
-    [InlineData("RouteAll", true)]
-    public async Task Udp_policy_gate_fails_closed_before_authorizer_or_socket(string policyName, bool missingHealth)
+    [InlineData("BlockAll")]
+    [InlineData("DirectAll")]
+    public async Task Udp_policy_gate_fails_closed_before_authorizer_or_socket(string policyName)
     {
         TestPolicyKind policyKind = Enum.Parse<TestPolicyKind>(policyName);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         CancellationToken ct = timeout.Token;
-        ClientHostOptions options = missingHealth
-            ? ClientHostTestData.CreateOptions(context: PolicyEvaluationContext.Empty)
-            : ClientHostTestData.CreateOptions();
+        ClientHostOptions options = ClientHostTestData.CreateOptions();
         await using RealExitHostBuild build = await CreateMappedHostAsync(policyKind, options);
         build.Factory.Authorizer.AllowUdp = true;
         await build.Host.StartAsync(ct);

@@ -136,6 +136,7 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
     private int _connectCalls;
     private int _acceptedFlowCount;
     private int _healthy = 1;
+    private TaskCompletionSource? _healthGate;
     private int _disposed;
     private long _echoedBytes;
     private TcpExitRequest? _lastExitRequest;
@@ -155,6 +156,12 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
         set => Volatile.Write(ref _healthy, value ? 1 : 0);
     }
     public Exception? HealthException { get; set; }
+    /// <summary>Test-only gate that holds a real runtime reconnect in IsHealthyAsync.</summary>
+    public TaskCompletionSource? HealthGate
+    {
+        get => Volatile.Read(ref _healthGate);
+        set => Volatile.Write(ref _healthGate, value);
+    }
     public Action<TestOnlyCarrierConnection>? ConfigureClientConnection { get; set; }
     public int HealthCalls => Volatile.Read(ref _healthCalls);
     public int ConnectCalls => Volatile.Read(ref _connectCalls);
@@ -190,13 +197,16 @@ internal sealed class TestOnlyCarrierFactory : ITs1CarrierFactory, IAsyncDisposa
         get { lock (_sync) return _clientConnections.ToArray(); }
     }
 
-    public ValueTask<bool> IsHealthyAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<bool> IsHealthyAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _healthCalls);
+        TaskCompletionSource? gate = HealthGate;
+        if (gate is not null)
+            await gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
         if (HealthException is not null)
             throw HealthException;
-        return ValueTask.FromResult(Healthy);
+        return Healthy;
     }
 
     public ValueTask<ITs1CarrierConnection> ConnectAsync(

@@ -6,6 +6,7 @@ using TsubasaSharp.Dns;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.Policy;
+using TsubasaSharp.Session;
 
 namespace TsubasaSharp.ClientHost.Tests;
 
@@ -102,6 +103,17 @@ public sealed class ClientHostDomainUdpTests
     private static async Task WaitForAsync(Func<bool> condition, string because)
     {
         Assert.True(await ClientHostTestData.WaitUntilAsync(condition, TimeSpan.FromSeconds(8)), because);
+    }
+
+    private static async Task MakeOnlyExitUnavailableAsync(RealExitHostBuild build)
+    {
+        build.Factory.Healthy = false;
+        Ts1Session session = Assert.IsType<Ts1Session>(build.Factory.LastServerSession);
+        await session.CloseAsync();
+        Assert.True(await ClientHostTestData.WaitUntilAsync(
+            () => build.Host.Status.Exits[0] is
+                { State: Ts1RuntimeState.Unavailable, Health: ExitHealth.Unhealthy },
+            TimeSpan.FromSeconds(10)), "the only exit did not become unavailable after peer session close.");
     }
 
     private static string Describe(RealExitHostBuild build)
@@ -439,6 +451,10 @@ public sealed class ClientHostDomainUdpTests
             CreateMappedFactory());
         await build.Host.StartAsync(ct);
 
+        // Runtime health is authoritative: make the only exit genuinely unusable via its real
+        // peer session close and failed reconnect, rather than relying on missing observations.
+        await MakeOnlyExitUnavailableAsync(build);
+
         await AssertUdpDispatchFailsAsync(
             build.Host, UdpRequest(build, DomainNames.Dual, 53000), EntryFlowFailure.Denied, ct);
 
@@ -462,6 +478,10 @@ public sealed class ClientHostDomainUdpTests
             ClientHostTestData.CreateOptions(context: PolicyEvaluationContext.Empty, domainResolver: resolver),
             CreateMappedFactory());
         await build.Host.StartAsync(ct);
+
+        // Caller-supplied empty health no longer suppresses a live runtime. Lose the only
+        // session for real before asserting that no resolver or exit operation is reached.
+        await MakeOnlyExitUnavailableAsync(build);
 
         await AssertUdpDispatchFailsAsync(
             build.Host, UdpRequest(build, DomainNames.Dual, 53000), EntryFlowFailure.Denied, ct);

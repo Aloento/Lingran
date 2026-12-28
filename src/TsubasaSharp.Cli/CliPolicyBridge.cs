@@ -15,12 +15,15 @@ namespace TsubasaSharp.Cli;
 internal sealed class CliPolicyBuild
 {
     internal CompiledPolicySnapshot? Snapshot { get; init; }
-    internal PolicyEvaluationContext? Context { get; init; }
+    /// <summary>Runtime evaluation context for a composed host; its health is intentionally empty because ClientHost derives it from live runtimes.</summary>
+    internal PolicyEvaluationContext? RuntimeContext { get; init; }
+    /// <summary>Validation-only context with synthetic all-Healthy observations for Build's startup probes. It is never installed on a ClientHost.</summary>
+    internal PolicyEvaluationContext? ValidationContext { get; init; }
     internal PolicyDecision? Probe { get; init; }
     internal PolicyDecision? UdpProbe { get; init; }
     internal IReadOnlyList<CliDiagnostic> Errors { get; init; } = [];
     internal IReadOnlyList<CliDiagnostic> Warnings { get; init; } = [];
-    internal bool IsValid => Snapshot is not null && Context is not null && Errors.Count == 0;
+    internal bool IsValid => Snapshot is not null && RuntimeContext is not null && ValidationContext is not null && Errors.Count == 0;
 }
 
 /// <summary>
@@ -124,20 +127,31 @@ internal static class CliPolicyBridge
             return new CliPolicyBuild { Errors = errors, Warnings = warnings };
         }
 
-        // The client host has no independent exit-health source in this slice. Configured
-        // nodes are therefore treated as eligible; the connected-runtime check in
-        // ClientHost.DispatchTcpAsync is still the final gate for every flow. Load-balance
-        // needs its side-table, which is shared across all flow evaluations in this context.
+        // VALIDATION ONLY: Build has no live runtimes. Synthetic all-Healthy observations
+        // let the startup probes validate policy shape (for example Auto needs an eligible
+        // candidate and LoadBalance needs a sticky table) without claiming runtime health.
+        // This context is never installed on a ClientHost; the probes get their own sticky
+        // table so validation cannot seed runtime load-balance state.
         ExitObservation[] observations = plan.Nodes
             .Select(static node => new ExitObservation(node.Id, ExitHealth.Healthy))
             .ToArray();
-        var context = new PolicyEvaluationContext
+        var validationContext = new PolicyEvaluationContext
         {
             Health = new ExitHealthSnapshot(observations),
             Sticky = new ExitStickyState(),
         };
 
-        PolicyDecision probe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateProbeFacts(), context);
+        // Runtime evaluation starts without observations: ClientHost replaces Health with a
+        // fresh live-runtime snapshot at each flow-evaluation point. The sticky side-table is
+        // shared by all runtime context copies (it is thread-safe by design) so load-balance
+        // affinity survives across flows. Health is intentionally absent here, not a claim
+        // that any node is unhealthy.
+        var runtimeContext = new PolicyEvaluationContext
+        {
+            Sticky = new ExitStickyState(),
+        };
+
+        PolicyDecision probe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateProbeFacts(), validationContext);
         AddProbeWarnings(warnings, probe);
         if (!IsPermittedProbeDecision(probe))
         {
@@ -150,7 +164,7 @@ internal static class CliPolicyBridge
         // Evaluate a UDP fact through the same compiled policy before the CLI opens its
         // listener. This proves the carrier exit path is permitted for UDP; it does not
         // authorize or resolve any destination on the application's behalf.
-        PolicyDecision udpProbe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateUdpProbeFacts(), context);
+        PolicyDecision udpProbe = PolicyEvaluator.Evaluate(compiled.Snapshot, CreateUdpProbeFacts(), validationContext);
         AddProbeWarnings(warnings, udpProbe);
         if (!IsPermittedProbeDecision(udpProbe))
         {
@@ -163,7 +177,8 @@ internal static class CliPolicyBridge
         return new CliPolicyBuild
         {
             Snapshot = compiled.Snapshot,
-            Context = context,
+            RuntimeContext = runtimeContext,
+            ValidationContext = validationContext,
             Probe = probe,
             UdpProbe = udpProbe,
             Errors = errors,

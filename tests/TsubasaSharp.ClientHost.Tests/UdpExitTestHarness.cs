@@ -198,6 +198,7 @@ internal sealed class RealExitTestCarrierFactory : ITs1CarrierFactory, IAsyncDis
     private int _connectCalls;
     private int _healthCalls;
     private int _disposed;
+    private int _healthy = 1;
 
     public RealExitTestCarrierFactory(
         TcpExitServiceOptions? tcpOptions = null,
@@ -234,6 +235,11 @@ internal sealed class RealExitTestCarrierFactory : ITs1CarrierFactory, IAsyncDis
     public CountingUdpExitConnector UdpConnector { get; } = new();
     public CountingTcpExitConnector TcpConnector { get; } = new();
     public Action<TestOnlyCarrierConnection>? ConfigureClientConnection { get; set; }
+    public bool Healthy
+    {
+        get => Volatile.Read(ref _healthy) != 0;
+        set => Volatile.Write(ref _healthy, value ? 1 : 0);
+    }
     public int ConnectCalls => Volatile.Read(ref _connectCalls);
     public int HealthCalls => Volatile.Read(ref _healthCalls);
     public IReadOnlyList<Exception> ServerErrors => _errors.ToArray();
@@ -267,7 +273,7 @@ internal sealed class RealExitTestCarrierFactory : ITs1CarrierFactory, IAsyncDis
     {
         cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _healthCalls);
-        return ValueTask.FromResult(true);
+        return ValueTask.FromResult(Healthy);
     }
 
     public ValueTask<ITs1CarrierConnection> ConnectAsync(

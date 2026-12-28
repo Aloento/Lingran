@@ -293,11 +293,18 @@ order by the first-match-wins engine; the first matching rule can block, reject 
 named pool. Missing or unknown facts skip the conditions that require them instead of matching
 broadly. When no explicit rule matches, the compiler's terminal match-all route sends the flow to
 the configured `policy.defaultPool`, subject to the protection boundary below. Pools map to the policy selector kinds Auto, Smart, Manual, Failover and
-LoadBalance. All configured nodes are treated as Healthy with unknown latency in the policy
-probe because this CLI has no independent health/latency signal. With a static all-Healthy
-context a selected exit must also actually be connected: `ClientHost.DispatchTcpAsync` fails an
-unavailable flow rather than retrying a different node. There is no extra CLI-level health probe,
-multi-node retry or supervisor. The session runtime's own reconnect behavior is used as shipped.
+LoadBalance. Startup policy probes use synthetic all-Healthy observations (unknown latency) only
+to validate the compiled rule and pool shape; this is not runtime health and is never installed on
+the host. At each TCP/UDP flow or resolved-address decision, ClientHost replaces the evaluation
+context's health with a fresh snapshot derived from the live TS1 session runtimes (caller-supplied
+static health cannot override it). Only a Connected runtime with an open session is Healthy;
+Unavailable, Faulted and Closed are Unhealthy; Idle, Connecting and Reconnecting are Unknown.
+No separate network probe is performed. With no eligible connected candidate, routing fails closed
+without direct fallback. Manual selection and LoadBalance sticky affinity are preserved while
+the chosen runtime is usable; selection changes only for a later flow/address decision. Once an
+exit accepts a flow or its payload, that flow is never silently rerouted to another node; an
+unusable selection reports failure. There is no multi-node retry or supervisor, and the session
+runtime's own reconnect behavior is used as shipped.
 
 `run` exposes the existing real `ClientHost`: a loopback-only entry listener supporting SOCKS5
 and HTTP CONNECT, numeric-IP TCP CONNECT destinations, SOCKS5 UDP ASSOCIATE for explicit numeric
@@ -627,11 +634,14 @@ token 写入文件或打印日志。文件凭据引用不变。helper 只继承 
 CLI 只编译一条基于规则的策略。显式 `policy.rules` 按声明顺序由首条命中引擎求值；首条命中规则可以
 block、reject 或路由到其命名池。缺失或未知事实只会跳过依赖它的条件，不会宽泛匹配。显式规则都未
 命中时，编译器补上的最终 match-all 规则把流路由到配置的 `policy.defaultPool`（受下文的保护边界约束）。各池映射
-到策略的 Auto、Smart、Manual、Failover、LoadBalance 选择器。由于没有独立的健康/延迟信号，
-策略探测会把所有配置节点视为 Healthy、延迟未知。即使静态全 Healthy 的上下文选中了某出口，该
-出口也必须真正处于已连接状态：`ClientHost.DispatchTcpAsync` 在出口不可用时会让该流失败，不会
-自动改试另一个节点。CLI 不提供额外的健康探测、多节点重试或进程监督器；沿用已交付的会话运行时
-自带的重连行为。
+到策略的 Auto、Smart、Manual、Failover、LoadBalance 选择器。启动时策略探测使用的全 Healthy 观察
+（延迟未知）只用于验证规则与池的结构，不代表运行时健康，也不会安装到宿主。每个 TCP/UDP 流及每次
+解析地址决策时，ClientHost 都会以实时 TS1 会话运行时重新生成健康快照并替换求值上下文（调用方传入的
+静态健康不能覆盖它）。只有 Connected 且会话打开的运行时为 Healthy；Unavailable、Faulted、Closed 为
+Unhealthy；Idle、Connecting、Reconnecting 为 Unknown。不执行额外的网络探测。没有符合条件的已连接
+候选时，路由 fail closed，不会回退直连。只要所选运行时仍可用，Manual 选择与 LoadBalance 粘性亲和
+保持不变；选择只会在后续流或地址决策时变化。出口一旦接受流或负载，该流绝不会被静默改路由到其他
+节点，选择不可用时会报告失败。CLI 不提供多节点重试或进程监督器；沿用已交付的会话运行时自带的重连行为。
 
 `run` 使用现有真实 `ClientHost`：仅回环入口，支持 SOCKS5 和 HTTP CONNECT，支持数值 IP 的
 TCP CONNECT 目标，以及显式数值 IPv4/IPv6 数据报的 SOCKS5 UDP ASSOCIATE；在显式 custom DNS 下，

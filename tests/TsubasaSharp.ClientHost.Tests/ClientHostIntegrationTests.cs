@@ -324,7 +324,7 @@ public sealed class ClientHostIntegrationTests
     }
 
     [Fact]
-    public async Task Missing_exit_health_evidence_fails_closed_before_any_ts1_flow()
+    public async Task Caller_supplied_missing_health_is_replaced_by_live_runtime_health()
     {
         ClientHostOptions options = ClientHostTestData.CreateOptions(PolicyEvaluationContext.Empty);
         await using HostBuild build = await ClientHostTestData.CreateHostAsync(options: options);
@@ -332,16 +332,20 @@ public sealed class ClientHostIntegrationTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         CancellationToken cancellationToken = timeout.Token;
 
+        ClientHostExitStatus exit = Assert.Single(build.Host.Status.Exits);
+        Assert.Equal(ExitHealth.Healthy, exit.Health);
+        Assert.Equal(ExitHealth.Healthy, Assert.Single(build.Host.CaptureExitHealth().Observations).Health);
+
         (TcpClient client, byte reply) = await ClientHostWireClient.Socks5Async(
             build.Port,
             IPAddress.Parse(ClientHostTestData.TestDestination),
             destinationPort: ClientHostTestData.TestDestinationPort,
             cancellationToken: cancellationToken);
         using (client)
-            Assert.Equal(2, reply);
+            Assert.Equal(0, reply);
 
-        Assert.Equal(0, build.Factory.AcceptedFlowCount);
-        Assert.Equal(0, build.Factory.EchoedBytes);
+        Assert.True(await ClientHostTestData.WaitUntilAsync(
+            () => build.Factory.AcceptedFlowCount == 1, TimeSpan.FromSeconds(5)));
         Assert.Empty(build.Factory.ServerErrors);
     }
 

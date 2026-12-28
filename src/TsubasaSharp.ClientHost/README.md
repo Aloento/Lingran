@@ -55,6 +55,21 @@ After resolution, a non-timeout candidate failure may advance to the next policy
 - Custom `IClientHostDomainResolver` implementations must resolve only from their caller-supplied configuration, return every address they obtained for policy evaluation, and must not use the operating-system resolver or dial the destination. The host treats failures, cancellations and malformed results as denials.
 - This module does not implement a DNS codec, cache, circuit breaker, DoH/DoT transport or policy engine of its own; it reuses the existing DNS, Policy and Session modules.
 
+## Runtime-derived exit health
+
+`ClientHostStatus.Exits` and `ClientHost.CaptureExitHealth()` expose `ClientHostExitStatus` and
+bounded `ExitObservation` values derived at read time from each TS1 session runtime's status and
+its current session. This performs no network probe and includes no credentials, endpoints or
+transport secrets. Only Connected with a non-null, open session is Healthy; Unavailable, Faulted
+and Closed are Unhealthy; Idle, Connecting and Reconnecting are Unknown. Policy evaluation receives
+a fresh snapshot at each flow or resolved-address decision and overrides any caller-supplied
+health snapshot, observation time or max age with runtime-derived health and no fabricated
+latency. After selection, dispatch still requires the selected runtime to be Connected with an
+open session; a later loss fails that flow closed and never silently reroutes it or falls back to
+direct. Selection is repeated only for a later flow or resolved-address decision, preserving
+Manual confirmation and LoadBalance sticky state. A selected-flow retry before payload/exit
+acceptance is not implemented.
+
 ## TCP exit status-header and relay accounting
 
 `ClientHost` counts only response bytes actually read from the exit when detecting upstream EOF in the TCP exit status-header path and relay. A valid status delivered after the peer FIN is therefore not treated as a truncated status, and relay EOF accounting excludes the encoded request bytes. A deterministic regression uses the test-only carrier delivery seam to deliver FLOW_FINISH before the status DATA packet; it exercises the ordering rather than reproducing an earlier intermittent failure naturally. See the [TsubasaSharp.Exit README](../TsubasaSharp.Exit/README.md).

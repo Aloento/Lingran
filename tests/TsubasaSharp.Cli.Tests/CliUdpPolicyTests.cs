@@ -49,7 +49,7 @@ public sealed class CliUdpPolicyTests
         PolicyDecision decision = PolicyEvaluator.Evaluate(
             build.Snapshot,
             CreateUdpFacts(IPAddress.Parse(destination), 443),
-            build.Context);
+            build.ValidationContext);
 
         Assert.Equal(PolicyDecisionKind.Direct, decision.Kind);
         Assert.False(decision.UsesPolicyExit);
