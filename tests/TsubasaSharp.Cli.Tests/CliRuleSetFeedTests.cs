@@ -330,8 +330,11 @@ public sealed class CliRuleSetFeedTests
         Assert.Equal(18, handler.Count);
         int initialSnapshot = stdout.IndexOf("rule-sets: active v20261227", StringComparison.Ordinal);
         int updated = stdout.IndexOf("rule-sets: updated v20261228", StringComparison.Ordinal);
-        int stopping = stdout.IndexOf("run: stopping", StringComparison.Ordinal);
-        Assert.True(initialSnapshot >= 0 && initialSnapshot < updated && updated < stopping, all);
+        int stopped = stdout.IndexOf("run: stopped", StringComparison.Ordinal);
+        // Cancellation may arrive after the durable update committed but before the scheduler's
+        // synchronous result callback has finished printing. The update must still be reported
+        // before the host finishes stopping; it need not precede the stop-request banner.
+        Assert.True(initialSnapshot >= 0 && initialSnapshot < updated && updated < stopped, all);
         Assert.DoesNotContain("https://", all);
         Assert.DoesNotContain("If-None-Match", all);
         Assert.Equal(20261228, ReadCurrentBundleVersion(temp.RootPath));
