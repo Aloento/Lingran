@@ -16,4 +16,19 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Read-only UI source for static resource and automation metadata assertions. -->
+    <None Include="..\..\src\TsubasaSharp.V1.Desktop\*.axaml"
+          Link="UiSource\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\TsubasaSharp.V1.Desktop\Views\*.axaml"
+          Link="UiSource\Views\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\TsubasaSharp.V1.Desktop\Views\SettingsView.axaml.cs"
+          Link="UiSource\Views\SettingsView.axaml.cs"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\TsubasaSharp.V1.Desktop\Styles\*.axaml"
+          Link="UiSource\Styles\%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -4,7 +4,7 @@ namespace TsubasaSharp.V1.Desktop.Core.Localization;
 public static class AppLocalizerCatalog
 {
     /// <summary>Every text key mapped to both supported languages.</summary>
-    public static IReadOnlyDictionary<string, LocalizedText> Texts { get; } = Create();
+    public static IReadOnlyDictionary<string, LocalizedText> Texts { get; } = CreateMerged();
 
     private static Dictionary<string, LocalizedText> Create() => new(StringComparer.Ordinal)
     {
@@ -45,14 +45,14 @@ public static class AppLocalizerCatalog
         ["page.nodes.description"] = new("Read local TS1 snapshots and preview TS1 imports without changing state.", "只读查看本地 TS1 快照，并在不改动状态的前提下预览 TS1 导入。"),
         ["page.policy.description"] = new("Declared policy inputs; no policy engine is attached.", "已声明的策略输入；未接入策略引擎。"),
         ["page.insights.description"] = new("Local insights need live measurements; this shell has none yet.", "本地洞察依赖实时测量；此壳暂无数据。"),
-        ["page.tools.description"] = new("The diagnostic catalog is real; no host probes are attached.", "诊断目录真实可用；未接入宿主探针。"),
+        ["page.tools.description"] = new("The diagnostic catalog lists checks and whether a host probe is registered. No checks are run here.", "诊断目录列出检查项及是否已注册宿主探针；此处不运行任何检查。"),
         ["page.settings.description"] = new("Strict, local validation for client configuration. Nothing is applied.", "对客户端配置进行严格的本地校验，不会应用任何内容。"),
         ["dashboard.eyebrow"] = new("OVERVIEW", "总览"),
         ["dashboard.connection.eyebrow"] = new("Connection", "连接"),
         ["dashboard.connection.state"] = new("Not connected", "未连接"),
         ["dashboard.connection.detail"] = new("This shell is not attached to the host runtime. No connection can be started here, and no carrier, TUN, DNS, system-proxy or local-proxy state is reported.", "此壳尚未接入宿主运行时。这里无法发起连接，也不会报告载体、TUN、DNS、系统代理或本地代理状态。"),
         ["dashboard.metrics.title"] = new("Live connection metrics", "实时连接指标"),
-        ["dashboard.metrics.note"] = new("Values stay blank until the host runtime exposes real measurements.", "在宿主运行时提供真实测量之前，这些值保持为空。"),
+        ["dashboard.metrics.note"] = new("Values show Not measured until the host runtime exposes real measurements.", "在宿主运行时提供真实测量之前，各项显示“未测量”。"),
         ["dashboard.metrics.carrier"] = new("Active TS1 carrier", "当前 TS1 载体"),
         ["dashboard.metrics.health"] = new("Latency & health", "延迟与健康"),
         ["dashboard.metrics.connections"] = new("Connections", "连接数"),
@@ -170,7 +170,7 @@ public static class AppLocalizerCatalog
         ["insights.privacy"] = new("When a measurement source is added, this view should stay local and redact sensitive fields by default.", "接入测量源后，此视图仍应保持本地化，并默认对敏感字段脱敏。"),
         ["insights.noFake"] = new("Nothing on this page is simulated or placeholder data.", "此页面没有任何模拟或占位数据。"),
         ["tools.catalog.title"] = new("Diagnostic catalog", "诊断目录"),
-        ["tools.catalog.note"] = new("The built-in catalog lists configuration and network checks. A check without a host probe reports Unavailable and Indeterminate — never a pass.", "内置目录列出配置与网络检查。没有宿主探针的检查报告为“不可用”与“不确定”——绝不算通过。"),
+        ["tools.catalog.note"] = new("The built-in catalog lists configuration and network checks. This view shows whether a host probe is registered; it does not run checks or report a pass.", "内置目录列出配置与网络检查。此视图仅显示是否注册了宿主探针，不执行检查，也不报告通过。"),
         ["tools.group.configuration"] = new("Configuration checks", "配置检查"),
         ["tools.group.network"] = new("Network checks", "网络检查"),
         ["tools.group.count"] = new("{0} checks", "{0} 项检查"),
@@ -178,9 +178,9 @@ public static class AppLocalizerCatalog
         ["tools.probe.present"] = new("Host probe", "已注册宿主探针"),
         ["tools.stats.definitions"] = new("Catalog definitions: {0}", "目录定义：{0}"),
         ["tools.stats.probes"] = new("Registered host probes: {0}", "已注册宿主探针：{0}"),
-        ["tools.stats.engine"] = new("Diagnostic engine: available, but not executed here.", "诊断引擎：可用，但此处不执行。"),
+        ["tools.stats.engine"] = new("Diagnostic engine: present in the library; this slice never runs it.", "诊断引擎：库中存在，但此切片从不运行它。"),
         ["tools.legend.title"] = new("How to read this", "阅读说明"),
-        ["tools.legend.body"] = new("No host probe → Unavailable → Indeterminate. Unknown is not a pass. This slice lists the catalog only; it does not run diagnostics.", "无宿主探针 → 不可用 → 不确定。未知不等于通过。此切片只列出目录，不运行诊断。"),
+        ["tools.legend.body"] = new("A registered probe is not a result. This slice lists the catalog and probe registration only; it never runs diagnostics or reports pass or health.", "已注册探针并不代表结果。此切片只列出目录与探针注册情况，从不运行诊断，也不报告通过或健康状态。"),
         ["settings.editor.title"] = new("Client configuration", "客户端配置"),
         ["settings.editor.label"] = new("Client configuration JSON", "客户端配置 JSON"),
         ["settings.editor.help"] = new("Local JSON only. Parsed strictly against schema version 1; nothing is saved, applied or sent.", "仅限本地 JSON。按 schema 版本 1 严格解析；不会保存、应用或发送任何内容。"),
@@ -237,5 +237,19 @@ public static class AppLocalizerCatalog
         ["enum.dns.custom"] = new("Custom", "自定义"),
         ["enum.lan.required"] = new("Required", "必需"),
         ["enum.lan.none"] = new("None", "无"),
+        ["a11y.navigation"] = new("Module navigation", "模块导航"),
+        ["settings.file.filterName"] = new("JSON configuration files", "JSON 配置文件"),
+        ["settings.diagnostics.coreDetail"] = new("Core detail: {0}", "核心消息：{0}"),
     };
+
+    private static IReadOnlyDictionary<string, LocalizedText> CreateMerged()
+    {
+        Dictionary<string, LocalizedText> texts = Create();
+        foreach (KeyValuePair<string, LocalizedText> pair in ConfigDiagnosticTextCatalog.Texts)
+        {
+            texts.Add(pair.Key, pair.Value);
+        }
+
+        return texts;
+    }
 }

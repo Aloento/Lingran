@@ -9,13 +9,13 @@
         <Setter Property="FontSize" Value="11" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="LetterSpacing" Value="1.2" />
-        <Setter Property="Foreground" Value="#6B7C93" />
+        <Setter Property="Foreground" Value="#526176" />
     </Style>
     <Style Selector="TextBlock.eyebrowDark">
         <Setter Property="FontSize" Value="11" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="LetterSpacing" Value="1.2" />
-        <Setter Property="Foreground" Value="#92B4D2" />
+        <Setter Property="Foreground" Value="#C4DDF0" />
     </Style>
     <Style Selector="TextBlock.h2">
         <Setter Property="FontSize" Value="20" />
@@ -49,12 +49,12 @@
     </Style>
     <Style Selector="TextBlock.caption">
         <Setter Property="FontSize" Value="12" />
-        <Setter Property="Foreground" Value="#6B7C93" />
+        <Setter Property="Foreground" Value="#526176" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.small">
         <Setter Property="FontSize" Value="11.5" />
-        <Setter Property="Foreground" Value="#6B7C93" />
+        <Setter Property="Foreground" Value="#526176" />
         <Setter Property="TextWrapping" Value="Wrap" />
     </Style>
     <Style Selector="TextBlock.mono">
