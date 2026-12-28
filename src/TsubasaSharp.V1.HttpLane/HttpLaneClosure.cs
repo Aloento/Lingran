@@ -23,6 +23,12 @@ public enum HttpLaneCloseReason
 
     /// <summary>A packet or closure callback threw; the lane was closed rather than continuing with unknown state.</summary>
     CallbackError,
+
+    /// <summary>
+    /// The lane's bearer credential was revoked, rotated, device-revoked or expired while the lane was active.
+    /// The lane is hard-closed; this is not a graceful half-close and no further frames are delivered.
+    /// </summary>
+    TokenInvalidated,
 }
 
 /// <summary>The final state delivered to a lane's closed callback. Delivered exactly once for an established lane.</summary>

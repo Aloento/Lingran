@@ -191,6 +191,14 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
                     {
                         return;
                     }
+                    catch (HttpLaneClosedException exception) when (exception.Reason == HttpLaneCloseReason.TokenInvalidated)
+                    {
+                        Terminate(
+                            new Ts1CarrierClosure(Ts1CarrierCloseReason.AuthenticationFailed, "The HTTP lane credential is no longer active."),
+                            dropInbound: true,
+                            abortLane: true);
+                        return;
+                    }
                     catch
                     {
                         HttpLaneClosure? laneClosure = _lane.Closure;
@@ -252,7 +260,10 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
 
     private void OnLaneClosed(HttpLaneServerLane lane, HttpLaneClosure closure)
     {
-        Terminate(CarrierClosureMap.FromLane(closure), dropInbound: false, abortLane: false);
+        Terminate(
+            CarrierClosureMap.FromLane(closure),
+            dropInbound: closure.Reason == HttpLaneCloseReason.TokenInvalidated,
+            abortLane: false);
     }
 
     private void OnInboundFault(Ts1CarrierClosure closure)

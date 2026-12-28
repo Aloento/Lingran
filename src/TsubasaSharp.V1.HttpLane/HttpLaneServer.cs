@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
 using TsubasaSharp.V1.Auth;
 
 namespace TsubasaSharp.V1.HttpLane;
@@ -87,6 +88,51 @@ public sealed class HttpLaneServer
 
         context.User = principal;
         string connectionId = context.Connection.Id;
+        BearerTokenService? tokens = context.RequestServices.GetService<BearerTokenService>();
+        IBearerTokenStore? tokenStore = context.RequestServices.GetService<IBearerTokenStore>();
+        if (tokens is null || tokenStore is null)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Bearer token validation is unavailable.", cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        if (!Guid.TryParse(principal.FindFirstValue(BearerTokenClaimTypes.TokenId), out Guid tokenId) || tokenId == Guid.Empty)
+        {
+            await context.ChallengeAsync(BearerTokenDefaults.AuthenticationScheme).ConfigureAwait(false);
+            return true;
+        }
+
+        using CancellationTokenSource setupCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, cancellationToken);
+        TimeProvider timeProvider = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        await using var credentialLease = new HttpLaneServerCredentialLease(
+            tokens,
+            tokenId,
+            _options.TokenRevalidationInterval,
+            timeProvider,
+            tokenStore as IBearerTokenInvalidationSource);
+        bool tokenActive;
+        try
+        {
+            tokenActive = await credentialLease.StartAsync(setupCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (setupCts.IsCancellationRequested)
+        {
+            return true;
+        }
+        catch
+        {
+            // Fail closed when the store cannot prove that the authenticated token is still active. Do not log
+            // store details or token material from this request path.
+            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "Bearer token validation is unavailable.", setupCts.Token).ConfigureAwait(false);
+            return true;
+        }
+
+        if (!tokenActive)
+        {
+            // The token was revoked, rotated, expired or removed between authentication and admission.
+            await context.ChallengeAsync(BearerTokenDefaults.AuthenticationScheme).ConfigureAwait(false);
+            return true;
+        }
 
         bool duplicateConnection;
         lock (_connectionGate)
@@ -102,7 +148,6 @@ public sealed class HttpLaneServer
 
         bool counted = false;
         bool established = false;
-        using CancellationTokenSource setupCts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted, cancellationToken);
         try
         {
             int active = Interlocked.Increment(ref _activeLaneCount);
@@ -136,6 +181,7 @@ public sealed class HttpLaneServer
             }, (this, connectionId));
 
             var lane = new HttpLaneServerLane(_options, _codec, context, principal);
+            credentialLease.Bind(lane.InvalidateToken);
 
             context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
             context.Response.StatusCode = StatusCodes.Status200OK;
@@ -187,6 +233,11 @@ public sealed class HttpLaneServer
 
         try
         {
+            if (lane.IsTokenInvalidated)
+            {
+                throw new OperationCanceledException("The lane's bearer credential is no longer active.", laneCts.Token);
+            }
+
             if (_options.OnLaneStartedAsync is { } onLaneStarted)
             {
                 try
@@ -250,6 +301,12 @@ public sealed class HttpLaneServer
         }
         finally
         {
+            if (lane.IsTokenInvalidated)
+            {
+                reason = HttpLaneCloseReason.TokenInvalidated;
+                error = new OperationCanceledException("The lane's bearer credential is no longer active.");
+            }
+
             laneCts.Cancel();
             lane.FailOutbound(error ?? new OperationCanceledException("The HTTP lane has closed.", laneCts.Token));
 
@@ -324,6 +381,11 @@ public sealed class HttpLaneServer
     {
         await foreach (byte[] frame in lane.OutboundReader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
+            if (lane.IsTokenInvalidated)
+            {
+                break;
+            }
+
             await body.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
             await body.FlushAsync(cancellationToken).ConfigureAwait(false);
         }

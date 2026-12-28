@@ -16,6 +16,15 @@ public sealed class HttpLaneServerOptions
     public int OutboundQueueCapacity { get; init; } = 32;
 
     /// <summary>
+    /// Upper bound between active-credential rechecks for each established lane. Stores implementing
+    /// <see cref="TsubasaSharp.V1.Auth.IBearerTokenInvalidationSource"/> additionally invalidate the lane synchronously
+    /// after a local revoke, device revoke or rotation commits; this interval covers other stores and out-of-process
+    /// changes. Expiry is checked against the record on every recheck and never later than this interval after the
+    /// expiry instant. Defaults to one second. Must be between 50 milliseconds and five minutes.
+    /// </summary>
+    public TimeSpan TokenRevalidationInterval { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// Requires the request to be HTTPS and the negotiated TLS handshake protocol to be TLS 1.3. Defaults to true.
     /// The host must also configure Kestrel for TLS 1.3 (and disable/reject 0-RTT); this guards the endpoint
     /// against weakly configured listeners. The tests set this to false only for isolated loopback h2c functional tests.
@@ -54,6 +63,11 @@ public sealed class HttpLaneServerOptions
         if (OutboundQueueCapacity is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(OutboundQueueCapacity), OutboundQueueCapacity, "OutboundQueueCapacity must be between 1 and 1024.");
+        }
+
+        if (TokenRevalidationInterval < TimeSpan.FromMilliseconds(50) || TokenRevalidationInterval > TimeSpan.FromMinutes(5))
+        {
+            throw new ArgumentOutOfRangeException(nameof(TokenRevalidationInterval), TokenRevalidationInterval, "TokenRevalidationInterval must be between 50 milliseconds and five minutes.");
         }
     }
 }
