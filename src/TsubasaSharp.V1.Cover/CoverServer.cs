@@ -460,7 +460,7 @@ public sealed class CoverServer : IAsyncDisposable
                     await WritePlainAsync(context, StatusCodes.Status404NotFound, "Not found.").ConfigureAwait(false);
                     return;
                 }
-                await HandleManagementAsync(context).ConfigureAwait(false);
+                await HandleManagementAsync(context, managementPort).ConfigureAwait(false);
                 return;
             }
             if (_options.Preprocessor is not null)
@@ -494,8 +494,19 @@ public sealed class CoverServer : IAsyncDisposable
         }
     }
 
-    private async Task HandleManagementAsync(HttpContext context)
+    private async Task HandleManagementAsync(HttpContext context, int managementPort)
     {
+        // Bind the browser boundary before routing: every management endpoint and method,
+        // including unknown paths, must reject a foreign Host or cross-origin Origin.
+        switch (ManagementRequestPolicy.Validate(context, managementPort))
+        {
+            case ManagementRequestRejection.InvalidHost:
+                await WriteManagementJsonAsync(context, StatusCodes.Status400BadRequest, "{\"error\":\"invalid_host\"}").ConfigureAwait(false);
+                return;
+            case ManagementRequestRejection.InvalidOrigin:
+                await WriteManagementJsonAsync(context, StatusCodes.Status403Forbidden, "{\"error\":\"invalid_origin\"}").ConfigureAwait(false);
+                return;
+        }
         if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
         {
             context.Response.Headers.Allow = "GET, HEAD";
