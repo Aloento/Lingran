@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -22,6 +23,7 @@ public sealed class CoverServerMirrorTests
         ListenAddress = IPAddress.Loopback,
         ListenPort = 0,
         ManagementPort = 0,
+        TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         Mirror = mirror,
         Certificates = new CoverCertificateOptions
         {
@@ -270,7 +272,7 @@ public sealed class CoverServerMirrorTests
                 ["Content-Type"] = "text/plain; charset=utf-8",
             }, cancellationToken);
             await response.WriteChunkAsync("first-frame", cancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(8), cancellationToken);
             await response.WriteChunkAsync("late-frame", cancellationToken);
             await response.EndChunksAsync(cancellationToken);
         });
@@ -278,8 +280,8 @@ public sealed class CoverServerMirrorTests
             "http://upstream.example/",
             MirrorTestKit.SingleAnswer(MirrorTestKit.PublicAddress),
             MirrorTestKit.Loopback(upstream),
-            requestTimeout: TimeSpan.FromSeconds(5),
-            idleReadTimeout: TimeSpan.FromMilliseconds(200),
+            requestTimeout: TimeSpan.FromSeconds(12),
+            idleReadTimeout: TimeSpan.FromSeconds(2),
             maxBody: 1024)));
         await server.StartAsync();
         using var client = CreateHttpsClient(server.BoundPort, server.CertificateStatus.Sha256Fingerprint!);
@@ -291,12 +293,12 @@ public sealed class CoverServerMirrorTests
 
         await using var stream = await response.Content.ReadAsStreamAsync();
         var stopwatch = Stopwatch.StartNew();
-        var result = await ReadToEndOrFailureAsync(stream, TimeSpan.FromSeconds(4));
+        var result = await ReadToEndOrFailureAsync(stream, TimeSpan.FromSeconds(6));
         stopwatch.Stop();
 
         Assert.False(result.ClientDeadlineExpired, "The client read did not finish; the stalled response was not aborted.");
         Assert.NotNull(result.Failure);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2.5), "Idle timeout was not enforced promptly.");
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(4), "Idle timeout was not enforced promptly.");
         Assert.Equal("first-frame", Encoding.UTF8.GetString(result.Received));
         upstream.AssertNoHandlerErrors();
     }

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>TsubasaSharp.V1.Identity.Tests</RootNamespace>
+    <AssemblyName>TsubasaSharp.V1.Identity.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/TsubasaSharp.V1.Identity/TsubasaSharp.V1.Identity.csproj" />
+  </ItemGroup>
+</Project>

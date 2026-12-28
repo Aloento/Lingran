@@ -22,7 +22,6 @@ namespace TsubasaSharp.V1.Auth;
 /// </remarks>
 public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<BearerTokenAuthenticationOptions>
 {
-    private const int MaximumAuthorizationHeaderLength = 1024;
     private const string HttpAuthenticationScheme = "Bearer";
     private const string FailureMessage = "Invalid bearer token.";
     private readonly BearerTokenService _tokens;
@@ -48,23 +47,32 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Bea
             return AuthenticateResult.NoResult();
         }
 
-        if (headers.Count != 1)
+        if (!BearerAuthorizationHeader.TryRead(Request, out string token))
         {
             return AuthenticateResult.Fail(FailureMessage);
         }
 
-        string? header = headers[0];
-        if (string.IsNullOrEmpty(header) || header.Length > MaximumAuthorizationHeaderLength)
+        BearerTokenAuthenticationResult result;
+        try
         {
+            result = await _tokens.AuthenticateAsync(token, Context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (Context.RequestAborted.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (Options.PropagateStoreFailures)
+            {
+                throw;
+            }
+
+            // Fail closed and do not write exception details, store data or credential material to logs.
+            Logger.LogError("Bearer token authentication failed because the token store could not be read ({ExceptionType}).", exception.GetType().Name);
             return AuthenticateResult.Fail(FailureMessage);
         }
 
-        if (!TryExtractToken(header, out string token))
-        {
-            return AuthenticateResult.Fail(FailureMessage);
-        }
-
-        BearerTokenAuthenticationResult result = await _tokens.AuthenticateAsync(token, Context.RequestAborted).ConfigureAwait(false);
         if (!result.Succeeded || result.Identity is null)
         {
             return AuthenticateResult.Fail(FailureMessage);
@@ -108,42 +116,5 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Bea
         return Options.Realm is null
             ? HttpAuthenticationScheme
             : $"{HttpAuthenticationScheme} realm=\"{Options.Realm}\"";
-    }
-
-    private static bool TryExtractToken(string header, out string token)
-    {
-        token = string.Empty;
-        int separator = header.IndexOf(' ');
-        if (separator <= 0)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<char> scheme = header.AsSpan(0, separator);
-        if (!scheme.Equals(HttpAuthenticationScheme.AsSpan(), StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        int start = separator;
-        while (start < header.Length && header[start] == ' ')
-        {
-            start++;
-        }
-
-        if (start >= header.Length)
-        {
-            return false;
-        }
-
-        ReadOnlySpan<char> candidate = header.AsSpan(start);
-        if (candidate.Length != BearerTokenFormat.EncodedSecretLength)
-        {
-            return false;
-        }
-
-        // Whitespace, extra parameters and non-canonical encodings are rejected by the service format check.
-        token = candidate.ToString();
-        return true;
     }
 }

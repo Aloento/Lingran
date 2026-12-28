@@ -142,6 +142,50 @@ public static class AcmeDnsNames
     public static bool IsWildcard(string normalizedName) => normalizedName.StartsWith("*.", StringComparison.Ordinal);
 
     public static string BaseDomain(string normalizedName) => IsWildcard(normalizedName) ? normalizedName[2..] : normalizedName;
+
+    /// <summary>
+    /// RFC 6125-style single-label matching for a certificate identifier against a requested name.
+    /// A wildcard identifier covers exactly one left-most label below its base name, never the apex
+    /// and never a multi-label descendant. Wildcard-to-wildcard matches only identical names.
+    /// </summary>
+    public static bool Covers(string certificateIdentifier, string requestedName)
+    {
+        string certificate = Normalize(certificateIdentifier);
+        string requested = Normalize(requestedName);
+        if (string.Equals(certificate, requested, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (!IsWildcard(certificate) || IsWildcard(requested))
+        {
+            return false;
+        }
+
+        string baseDomain = BaseDomain(certificate);
+        if (requested.Length <= baseDomain.Length + 1 || !requested.EndsWith("." + baseDomain, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return !requested[..^(baseDomain.Length + 1)].Contains('.', StringComparison.Ordinal);
+    }
+
+    /// <summary>True when any identifier in the certificate's domain set covers the requested name.</summary>
+    public static bool CertificateCovers(IEnumerable<string> certificateDomains, string requestedName)
+    {
+        ArgumentNullException.ThrowIfNull(certificateDomains);
+        string requested = Normalize(requestedName);
+        foreach (string domain in certificateDomains)
+        {
+            if (Covers(domain, requested))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 }
 
 public static class AcmeKeyAuthorization
@@ -233,7 +277,15 @@ public static class AcmeTlsAlpn01
             request.CertificateExtensions.Add(new X509Extension(ValidationExtensionOid, EncodeValidationExtensionValue(keyAuthorization), critical: true));
             DateTimeOffset now = DateTimeOffset.UtcNow;
             X509Certificate2 certificate = request.CreateSelfSigned(now.AddMinutes(-5), now.AddDays(1));
-            return certificate;
+            try
+            {
+                return TlsServerCertificateFactory.MakeServerCredential(certificate);
+            }
+            catch
+            {
+                certificate.Dispose();
+                throw;
+            }
         }
         finally
         {

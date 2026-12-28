@@ -37,6 +37,8 @@ public sealed class WelcomeSiteTests
         Assert.DoesNotContain("http://", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("https://", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("vpn", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("template", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("placeholder", body, StringComparison.OrdinalIgnoreCase);
 
         var headers = context.Response.Headers;
         Assert.Equal("nosniff", headers["X-Content-Type-Options"].ToString());
@@ -59,7 +61,9 @@ public sealed class WelcomeSiteTests
         Assert.Equal(200, about.Response.StatusCode);
         Assert.Equal("text/html; charset=utf-8", about.Response.ContentType);
         Assert.Contains("A small studio with a simple brief.", aboutBody, StringComparison.Ordinal);
-        Assert.Contains("fictional template brand", aboutBody, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("independent studio", aboutBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("template", aboutBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("placeholder", aboutBody, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("href=\"/about\" aria-current=\"page\"", aboutBody, StringComparison.Ordinal);
         Assert.DoesNotContain("vpn", aboutBody, StringComparison.OrdinalIgnoreCase);
 
@@ -71,7 +75,9 @@ public sealed class WelcomeSiteTests
         var contactBody = HttpContextFactory.ReadBody(contact);
         Assert.Equal(200, contact.Response.StatusCode);
         Assert.Contains("mailto:hello@example.com", contactBody, StringComparison.Ordinal);
-        Assert.Contains("reserved example.com domain", contactBody, StringComparison.Ordinal);
+        Assert.Contains("We usually reply within two working days.", contactBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("template", contactBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("placeholder", contactBody, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("href=\"/contact\" aria-current=\"page\"", contactBody, StringComparison.Ordinal);
         Assert.DoesNotContain("vpn", contactBody, StringComparison.OrdinalIgnoreCase);
 

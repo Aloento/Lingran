@@ -312,7 +312,6 @@ public sealed class MirrorProxyTests
     [InlineData("ftp://upstream.example/")]
     [InlineData("file:///etc/passwd")]
     [InlineData("https://user:placeholder@upstream.example/")]
-    [InlineData("https://upstream.example:8443/")]
     [InlineData("http://upstream.example/path?embed=1")]
     [InlineData("http://upstream.example/#fragment")]
     public void Mirror_ConstructorRejectsNonPublicOrMalformedUpstreamTargets(string upstream)
@@ -610,7 +609,7 @@ public sealed class MirrorProxyTests
     }
 
     [Fact]
-    public async Task Mirror_FollowsRedirectToAnotherPublicHost_WithThatHostAsHostAndSniTarget()
+    public async Task Mirror_RejectsRedirectToAnotherHost_AndNeverForwardsCredentialsToIt()
     {
         var requests = new ConcurrentQueue<TestUpstreamRequest>();
         var connections = new ConcurrentQueue<(IPAddress Address, int Port)>();
@@ -642,22 +641,17 @@ public sealed class MirrorProxyTests
             request.Headers.Accept = "text/javascript";
         });
 
-        Assert.Equal(200, context.Response.StatusCode);
-        Assert.Equal("cdn-body:/assets/app.js", HttpContextFactory.ReadBody(context));
-        var captured = requests.ToArray();
-        Assert.Equal(2, captured.Length);
-        Assert.Equal("/start", captured[0].Target);
-        Assert.Equal("upstream.example", captured[0].Header("Host"));
-        Assert.Equal("/assets/app.js", captured[1].Target);
-        Assert.Equal("cdn.example", captured[1].Header("Host"));
-        Assert.Equal("text/javascript", captured[1].Header("Accept"));
-        Assert.False(captured[1].Headers.ContainsKey("Authorization"));
-        Assert.False(captured[1].Headers.ContainsKey("Cookie"));
-        var opened = connections.ToArray();
-        Assert.Equal(2, opened.Length);
-        Assert.Equal(PublicAddress, opened[0].Address);
-        Assert.Equal(PublicAddressV6, opened[1].Address);
-        Assert.All(opened, connection => Assert.Equal(80, connection.Port));
+        Assert.Equal(502, context.Response.StatusCode);
+        Assert.Equal(PolicyProblemBody, HttpContextFactory.ReadBody(context));
+        var captured = Assert.Single(requests);
+        Assert.Equal("/start", captured.Target);
+        Assert.Equal("upstream.example", captured.Header("Host"));
+        Assert.Equal("text/javascript", captured.Header("Accept"));
+        Assert.False(captured.Headers.ContainsKey("Authorization"));
+        Assert.False(captured.Headers.ContainsKey("Cookie"));
+        var opened = Assert.Single(connections);
+        Assert.Equal(PublicAddress, opened.Address);
+        Assert.Equal(80, opened.Port);
         upstream.AssertNoHandlerErrors();
     }
 

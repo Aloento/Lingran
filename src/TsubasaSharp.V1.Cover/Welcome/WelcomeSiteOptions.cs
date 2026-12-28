@@ -3,17 +3,16 @@ using System.Text.RegularExpressions;
 namespace TsubasaSharp.V1.Cover;
 
 /// <summary>
-/// Branding and copy for the built-in welcome site. The defaults describe a clearly
-/// fictional template brand (Example Studio on the reserved example.com domain) and never
-/// claim to be a real organization or a separate commercial service.
+/// Branding and copy for the built-in public welcome site. The defaults are an ordinary
+/// small-studio site using the reserved example.com domain; all text is operator-configurable.
 /// </summary>
 public sealed class WelcomeSiteOptions
 {
     private static readonly string[] DefaultAboutParagraphs =
     [
-        "Example Studio is a fictional template brand used to demonstrate the cover site. It is not a real organization and has no relationship with any external service.",
-        "Brand name, headline, body copy, and the contact address are all configurable. The template is served entirely from this site: no external fonts, scripts, or trackers are loaded.",
-        "Use it as a welcoming front page, replace it with your own static site, or mirror an existing public website instead.",
+        "Example Studio is an independent studio focused on research, writing, and thoughtful digital products. We help people turn complicated ideas into work that is clear and useful.",
+        "Our projects are small enough to stay close to the details and open enough to invite a good conversation. Every engagement starts with listening and ends with something people can actually use.",
+        "This site is where we share what we are working on, how we think about our craft, and how to get in touch.",
     ];
 
     private static readonly Regex LanguagePattern = new(@"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
@@ -24,7 +23,7 @@ public sealed class WelcomeSiteOptions
     public string Tagline { get; init; } = "Thoughtful notes for clearer everyday work.";
 
     /// <summary>Introductory paragraph on the home page (at most 400 characters).</summary>
-    public string Description { get; init; } = "Example Studio is a fictional template brand. This small site shows how a calm, readable cover page can feel at home on any HTTPS address.";
+    public string Description { get; init; } = "Example Studio is a small independent practice working on research, writing, and digital products. We believe good work begins with a clear question and a careful answer.";
 
     public string AboutTitle { get; init; } = "A small studio with a simple brief.";
 
@@ -33,7 +32,7 @@ public sealed class WelcomeSiteOptions
 
     public string ContactEmail { get; init; } = "hello@example.com";
 
-    public string FooterText { get; init; } = "A configurable cover site template. Example Studio is a placeholder brand.";
+    public string FooterText { get; init; } = "Independent notes and work from Example Studio.";
 
     /// <summary>BCP 47-style language tag used for the html lang attribute.</summary>
     public string HtmlLanguage { get; init; } = "en";

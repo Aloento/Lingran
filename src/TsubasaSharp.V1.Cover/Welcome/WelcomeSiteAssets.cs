@@ -4,7 +4,7 @@ namespace TsubasaSharp.V1.Cover;
 internal static class WelcomeSiteAssets
 {
     internal const string SiteCss = """
-/* Example Studio cover site: self-hosted styles, no external assets. */
+/* Example Studio public site: self-hosted styles, no external assets. */
 :root {
   color-scheme: light dark;
   --font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Palatino, Georgia, serif;

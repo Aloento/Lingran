@@ -13,6 +13,7 @@ using Xunit;
 
 namespace TsubasaSharp.V1.Cover.Tests;
 
+[Collection("CoverServer")]
 public sealed class CoverServerTests
 {
     private static string Fingerprint(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
@@ -23,6 +24,7 @@ public sealed class CoverServerTests
         ListenAddress = IPAddress.Loopback,
         ListenPort = 0,
         ManagementPort = 0,
+        TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
         Certificates = new CoverCertificateOptions
         {
             Source = source,
@@ -120,7 +122,10 @@ public sealed class CoverServerTests
         Assert.Equal("http/1.1", raw.NegotiatedApplicationProtocol.ToString());
         Assert.NotNull(raw.RemoteLeaf);
         Assert.Equal(status.Certificate.Sha256Fingerprint, Fingerprint(raw.RemoteLeaf!));
-        Assert.Equal(SslProtocols.Tls12, raw.SslProtocol);
+        // The server is configured for both TLS 1.2 and TLS 1.3. Which one is selected is
+        // platform-dependent: Windows 10 Schannel negotiates TLS 1.2, while OpenSSL and newer
+        // Schannel versions prefer TLS 1.3. Both are valid outcomes of this configuration.
+        Assert.True(raw.SslProtocol is SslProtocols.Tls12 or SslProtocols.Tls13);
         await raw.SendRequestAsync("GET", "/contact", "cover.example");
         var contact = await raw.ReadResponseAsync();
         Assert.Equal(200, contact.StatusCode);
@@ -251,6 +256,7 @@ public sealed class CoverServerTests
             ListenPort = chosenPort,
             EnableHttp1 = false,
             EnableHttp2 = true,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Certificates = new CoverCertificateOptions
             {
                 Source = SelfSignedCertificateSource.Create(["cover.example"]),
@@ -316,6 +322,7 @@ public sealed class CoverServerTests
             ListenAddress = IPAddress.IPv6Loopback,
             ListenPort = 0,
             EnableHttp2 = false,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Certificates = new CoverCertificateOptions
             {
                 Source = SelfSignedCertificateSource.Create(["cover.example"]),
@@ -394,6 +401,7 @@ public sealed class CoverServerTests
             Mode = CoverSiteMode.Static,
             ListenAddress = IPAddress.Loopback,
             ListenPort = 0,
+            TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             Static = new StaticSiteOptions { RootDirectory = root.DirectoryOf("site"), PathPrefix = "/site" },
             Certificates = new CoverCertificateOptions
             {

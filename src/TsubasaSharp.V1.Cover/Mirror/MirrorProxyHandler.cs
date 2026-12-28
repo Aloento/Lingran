@@ -1,37 +1,49 @@
-using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Security;
-using System.Net.Sockets;
 using System.Text;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Primitives;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace TsubasaSharp.V1.Cover;
 
 /// <summary>
-/// Read-only reverse proxy for a configured public website. Every hop (initial target and each
-/// redirect) is resolved and validated as publicly routable before a connection is made; the
-/// connector pins the checked IP address. Cookies, Authorization, Proxy-Authorization, query
-/// credentials in the URL, request bodies, and other sensitive headers are never forwarded or
-/// captured. Redirects, sizes, timeouts and concurrency are bounded.
+/// Read-only reverse proxy for a configured public website. YARP handles streaming and WebSocket
+/// transport; this class and its collaborators enforce the public-target policy, DNS pinning,
+/// same-origin redirects, header allowlists, timeouts, response-size limits and concurrency.
+/// Cookies, Authorization, Proxy-Authorization, request bodies and other sensitive headers are
+/// never forwarded or captured.
 /// </summary>
 public sealed class MirrorProxyHandler : IDisposable
 {
+    internal const string TimeoutProblemBody = "The upstream did not respond in time.";
+    internal const string PolicyProblemBody = "The requested content could not be fetched from a public upstream.";
+    internal const string UnreachableProblemBody = "The upstream could not be reached.";
+
     private static readonly string[] ForwardedRequestHeaders =
     [
         "Accept", "Accept-Language", "Range", "If-None-Match", "If-Modified-Since",
     ];
 
-    private static readonly string[] RelayedResponseHeaders =
+    private static readonly string[] ForwardedWebSocketHeaders =
     [
-        "Accept-Ranges", "Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Language",
-        "Content-Range", "Content-Type", "ETag", "Expires", "Last-Modified", "Vary",
+        "Sec-WebSocket-Version", "Sec-WebSocket-Key", "Sec-WebSocket-Protocol", "Sec-WebSocket-Extensions",
     ];
+
+    private const string WebSocketGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+    private static readonly object StateItemKey = new();
 
     private readonly MirrorSiteOptions _options;
     private readonly SemaphoreSlim _concurrency;
-    private readonly HttpClient _client;
+    private readonly ServiceProvider _services;
+    private readonly IHttpForwarder _forwarder;
+    private readonly MirrorForwardingTransformer _transformer;
+    private readonly HttpMessageInvoker _client;
+    private readonly ForwarderRequestConfig _requestConfig;
+    private readonly string _destinationPrefix;
     private int _disposed;
 
     public MirrorProxyHandler(MirrorSiteOptions options)
@@ -43,11 +55,10 @@ public sealed class MirrorProxyHandler : IDisposable
         if (!upstream.IsAbsoluteUri || (upstream.Scheme != Uri.UriSchemeHttp && upstream.Scheme != Uri.UriSchemeHttps))
             throw new ArgumentException("The mirror upstream must be an absolute http or https URI.", nameof(options));
         if (!string.IsNullOrEmpty(upstream.UserInfo)) throw new ArgumentException("The mirror upstream must not contain userinfo or credentials.", nameof(options));
-        if (upstream.Port != (upstream.Scheme == Uri.UriSchemeHttps ? 443 : 80)) throw new ArgumentException("The mirror upstream must use the default public port for its scheme (80 or 443).", nameof(options));
         if (!string.IsNullOrEmpty(upstream.Query) || !string.IsNullOrEmpty(upstream.Fragment)) throw new ArgumentException("The mirror upstream origin must not contain a query or fragment.", nameof(options));
         try
         {
-            ValidateTargetUri(upstream);
+            MirrorTargetPolicy.ValidateTargetUri(upstream);
         }
         catch (MirrorPolicyException exception)
         {
@@ -60,27 +71,61 @@ public sealed class MirrorProxyHandler : IDisposable
         if (prefix.Length > 1 && prefix.EndsWith('/', StringComparison.Ordinal))
             throw new ArgumentException("PathPrefix must not end with / unless it is the root prefix.", nameof(options));
         var path = upstream.AbsolutePath;
-        if (path != "/" && (path.Contains("//", StringComparison.Ordinal) || path.Contains("\\", StringComparison.Ordinal) || path.Contains("?", StringComparison.Ordinal) || path.Contains("#", StringComparison.Ordinal) || path.Any(char.IsWhiteSpace) || path.Split('/').Any(segment => segment is "." or "..")))
+        if (path != "/" && (path.Contains("//", StringComparison.Ordinal) || path.Contains('\\', StringComparison.Ordinal) || path.Contains('?', StringComparison.Ordinal) || path.Contains('#', StringComparison.Ordinal) || path.Any(char.IsWhiteSpace) || path.Split('/').Any(segment => segment is "." or "..")))
             throw new ArgumentException("The mirror upstream base path contains an unsupported segment.", nameof(options));
         if (options.MaxRedirects is < 0 or > 10) throw new ArgumentOutOfRangeException(nameof(options), "MaxRedirects must be between 0 and 10.");
         if (options.MaxResponseBodyBytes is < 1 or > 1024L * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(options), "MaxResponseBodyBytes must be between 1 byte and 1 GiB.");
-        if (options.RequestTimeout <= TimeSpan.Zero || options.IdleReadTimeout <= TimeSpan.Zero || options.ConnectTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(options), "Mirror timeouts must be positive.");
+        if (!IsAcceptableTimeout(options.RequestTimeout) || !IsAcceptableTimeout(options.IdleReadTimeout) || !IsAcceptableTimeout(options.ConnectTimeout) || !IsAcceptableTimeout(options.TotalRequestTimeout))
+            throw new ArgumentOutOfRangeException(nameof(options), "Mirror timeouts must be positive and no more than 30 days.");
         if (options.MaxConcurrentRequests is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(options), "MaxConcurrentRequests must be between 1 and 1024.");
         if (string.IsNullOrWhiteSpace(options.UserAgent) || options.UserAgent.Length > 200 || options.UserAgent.Contains('\r') || options.UserAgent.Contains('\n'))
             throw new ArgumentException("UserAgent must be a single non-empty header value of at most 200 characters.", nameof(options));
         _concurrency = new SemaphoreSlim(options.MaxConcurrentRequests, options.MaxConcurrentRequests);
-        _client = new HttpClient(CreateHandler(), disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        _destinationPrefix = upstream.GetLeftPart(UriPartial.Authority) + "/";
+        _requestConfig = new ForwarderRequestConfig
+        {
+            ActivityTimeout = options.IdleReadTimeout,
+            Version = HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+            AllowResponseBuffering = false,
+        };
+        _transformer = new MirrorForwardingTransformer(options);
+        _client = new HttpMessageInvoker(new MirrorUpstreamHandler(options, CreateHandler()), disposeHandler: true);
+        _services = new ServiceCollection().AddLogging().AddHttpForwarder().BuildServiceProvider();
+        _forwarder = _services.GetRequiredService<IHttpForwarder>();
     }
+
+    internal static MirrorRequestState GetState(HttpContext context)
+    {
+        if (context.Items.TryGetValue(StateItemKey, out var value) && value is MirrorRequestState state) return state;
+        throw new InvalidOperationException("The mirror request state is unavailable.");
+    }
+
+    private static bool IsAcceptableTimeout(TimeSpan value) => value > TimeSpan.Zero && value <= TimeSpan.FromDays(30);
 
     public async Task HandleAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var cancellationToken = context.RequestAborted;
+        var clientToken = context.RequestAborted;
         var method = context.Request.Method;
         if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method))
         {
-            await WriteProblemAsync(context, StatusCodes.Status405MethodNotAllowed, "Method not allowed. This mirror serves GET and HEAD only.", "GET, HEAD").ConfigureAwait(false);
+            await WriteProblemAsync(context, StatusCodes.Status405MethodNotAllowed, "Method not allowed. This mirror serves GET and HEAD only.", allow: "GET, HEAD").ConfigureAwait(false);
+            return;
+        }
+        if (HasRequestBody(context))
+        {
+            await WriteProblemAsync(context, StatusCodes.Status400BadRequest, "A request body is not accepted.").ConfigureAwait(false);
+            return;
+        }
+        bool isWebSocket;
+        try
+        {
+            isWebSocket = ValidateWebSocketHandshake(context);
+        }
+        catch (MirrorPolicyException)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status400BadRequest, "The WebSocket handshake is not valid.").ConfigureAwait(false);
             return;
         }
         if (!_concurrency.Wait(0))
@@ -88,20 +133,67 @@ public sealed class MirrorProxyHandler : IDisposable
             await WriteProblemAsync(context, StatusCodes.Status503ServiceUnavailable, "The mirror is busy. Try again shortly.", retryAfter: "1").ConfigureAwait(false);
             return;
         }
+
+        using var totalTimeout = CancellationTokenSource.CreateLinkedTokenSource(clientToken);
         try
         {
+            totalTimeout.CancelAfter(_options.TotalRequestTimeout);
             var target = BuildUpstreamUri(context);
-            var forwarded = CaptureForwardHeaders(context.Request.Headers);
-            using var response = await SendWithRedirectsAsync(method, target, forwarded, cancellationToken).ConfigureAwait(false);
-            await RelayResponseAsync(context, response, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // The client went away; there is no response left to write.
-        }
-        catch (MirrorTimeoutException)
-        {
-            await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, "The upstream did not respond in time.").ConfigureAwait(false);
+            var state = new MirrorRequestState(target, method, isWebSocket, clientToken, totalTimeout.Token);
+            state.ForwardedHeaders.AddRange(CaptureForwardHeaders(context.Request.Headers));
+            if (isWebSocket) state.WebSocketHeaders.AddRange(CaptureWebSocketHeaders(context.Request.Headers));
+            context.Items[StateItemKey] = state;
+            using var deadline = totalTimeout.Token.Register(static value =>
+            {
+                var requestState = (MirrorRequestState)value!;
+                if (!requestState.ClientToken.IsCancellationRequested) requestState.Fail(MirrorFailure.Timeout);
+            }, state);
+
+            ForwarderError error;
+            try
+            {
+                error = await _forwarder.SendAsync(context, _destinationPrefix, _client, _requestConfig, _transformer, totalTimeout.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                state.DisposeRegistrations();
+                context.Items.Remove(StateItemKey);
+            }
+
+            if (error == ForwarderError.None) return;
+            if (clientToken.IsCancellationRequested)
+            {
+                if (context.Response.HasStarted) context.Abort();
+                return;
+            }
+            if (context.Response.HasStarted)
+            {
+                context.Abort();
+                return;
+            }
+            switch (state.Failure)
+            {
+                case MirrorFailure.Timeout:
+                    await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, TimeoutProblemBody).ConfigureAwait(false);
+                    break;
+                case MirrorFailure.Unreachable:
+                    await WriteProblemAsync(context, StatusCodes.Status502BadGateway, UnreachableProblemBody).ConfigureAwait(false);
+                    break;
+                case MirrorFailure.Policy:
+                case MirrorFailure.ResponseTooLarge:
+                    await WriteProblemAsync(context, StatusCodes.Status502BadGateway, PolicyProblemBody).ConfigureAwait(false);
+                    break;
+                default:
+                    if (error is ForwarderError.RequestTimedOut or ForwarderError.UpgradeActivityTimeout)
+                        await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, TimeoutProblemBody).ConfigureAwait(false);
+                    else if (error is ForwarderError.ResponseBodyDestination)
+                        await WriteProblemAsync(context, StatusCodes.Status502BadGateway, PolicyProblemBody).ConfigureAwait(false);
+                    else if (error is ForwarderError.RequestCanceled or ForwarderError.ResponseBodyCanceled)
+                        await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, TimeoutProblemBody).ConfigureAwait(false);
+                    else
+                        await WriteProblemAsync(context, StatusCodes.Status502BadGateway, UnreachableProblemBody).ConfigureAwait(false);
+                    break;
+            }
         }
         catch (MirrorNotFoundException)
         {
@@ -109,22 +201,31 @@ public sealed class MirrorProxyHandler : IDisposable
         }
         catch (MirrorPolicyException)
         {
-            await WriteProblemAsync(context, StatusCodes.Status502BadGateway, "The requested content could not be fetched from a public upstream.").ConfigureAwait(false);
+            await WriteProblemAsync(context, StatusCodes.Status502BadGateway, PolicyProblemBody).ConfigureAwait(false);
+        }
+        catch (MirrorTimeoutException)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, TimeoutProblemBody).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (clientToken.IsCancellationRequested)
+        {
+            if (context.Response.HasStarted) context.Abort();
+        }
+        catch (OperationCanceledException)
+        {
+            await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, TimeoutProblemBody).ConfigureAwait(false);
         }
         catch (HttpRequestException)
         {
-            await WriteProblemAsync(context, StatusCodes.Status502BadGateway, "The upstream could not be reached.").ConfigureAwait(false);
+            await WriteProblemAsync(context, StatusCodes.Status502BadGateway, UnreachableProblemBody).ConfigureAwait(false);
         }
         catch (IOException)
         {
             await WriteProblemAsync(context, StatusCodes.Status502BadGateway, "The upstream connection failed.").ConfigureAwait(false);
         }
-        catch (OperationCanceledException)
-        {
-            await WriteProblemAsync(context, StatusCodes.Status504GatewayTimeout, "The upstream did not respond in time.").ConfigureAwait(false);
-        }
         finally
         {
+            context.Items.Remove(StateItemKey);
             _concurrency.Release();
         }
     }
@@ -141,6 +242,7 @@ public sealed class MirrorProxyHandler : IDisposable
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
             MaxResponseHeadersLength = 32,
+            MaxConnectionsPerServer = _options.MaxConcurrentRequests,
             ConnectCallback = ConnectAsync,
         };
         if (_options.TestServerCertificateValidationCallback is not null)
@@ -153,102 +255,88 @@ public sealed class MirrorProxyHandler : IDisposable
         return handler;
     }
 
-    private async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+    private ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+        => MirrorTargetPolicy.ConnectAsync(_options, context.DnsEndPoint.Host, context.DnsEndPoint.Port, cancellationToken);
+
+    private static bool HasRequestBody(HttpContext context)
     {
-        using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        connectTimeout.CancelAfter(_options.ConnectTimeout);
-        try
-        {
-            var addresses = await ResolveAndValidateAsync(context.DnsEndPoint.Host, connectTimeout.Token).ConfigureAwait(false);
-            var address = addresses[0];
-            if (_options.TestStreamConnector is not null)
-            {
-                return await _options.TestStreamConnector(address, context.DnsEndPoint.Port, connectTimeout.Token).ConfigureAwait(false);
-            }
-            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-            try
-            {
-                await socket.ConnectAsync(new IPEndPoint(address, context.DnsEndPoint.Port), connectTimeout.Token).ConfigureAwait(false);
-                return new NetworkStream(socket, ownsSocket: true);
-            }
-            catch
-            {
-                socket.Dispose();
-                throw;
-            }
-        }
-        catch (OperationCanceledException) when (connectTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            throw new MirrorTimeoutException();
-        }
+        if (context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true) return true;
+        if (context.Request.ContentLength is > 0) return true;
+        return context.Request.Headers.TryGetValue("Transfer-Encoding", out var transferEncoding)
+            && transferEncoding.Count > 0 && transferEncoding.Any(value => !string.IsNullOrWhiteSpace(value));
     }
 
-    private async ValueTask<IPAddress[]> ResolveAndValidateAsync(string host, CancellationToken cancellationToken)
+    private static bool ValidateWebSocketHandshake(HttpContext context)
     {
-        host = NormalizeHost(host);
-        if (IPAddress.TryParse(host, out var literal))
+        var request = context.Request;
+        var extended = context.Features.Get<IHttpExtendedConnectFeature>();
+        if (extended is not null && extended.IsExtendedConnect)
         {
-            if (!PublicAddressPolicy.IsPublicAddress(literal)) throw new MirrorPolicyException("The upstream target address is not public.");
-            return [literal];
+            if (!HttpMethods.IsGet(request.Method)) throw new MirrorPolicyException("WebSocket requests must use GET.");
+            if (!string.Equals(extended.Protocol, "websocket", StringComparison.OrdinalIgnoreCase)) throw new MirrorPolicyException("Only WebSocket extended CONNECT is supported.");
+            if (!HeaderEquals(request.Headers["Sec-WebSocket-Version"], "13")) throw new MirrorPolicyException("The WebSocket version is not supported.");
+            return true;
         }
-        if (!IsPlausiblePublicHostName(host)) throw new MirrorPolicyException("The upstream target host name is not a plausible public DNS name.");
-
-        IPAddress[] addresses;
-        try
-        {
-            addresses = _options.TestDnsResolver is not null
-                ? await _options.TestDnsResolver(host, cancellationToken).ConfigureAwait(false)
-                : await Dns.GetHostAddressesAsync(host, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception) when (exception is SocketException or TimeoutException)
-        {
-            throw new MirrorPolicyException("The upstream host name could not be resolved.");
-        }
-        if (addresses is null || addresses.Length == 0) throw new MirrorPolicyException("The upstream host name did not resolve to any address.");
-        foreach (var address in addresses)
-        {
-            if (!PublicAddressPolicy.IsPublicAddress(address)) throw new MirrorPolicyException("The upstream host resolves to a non-public address.");
-        }
-        return addresses;
-    }
-
-    private static void ValidateTargetUri(Uri uri)
-    {
-        if (!uri.IsAbsoluteUri) throw new MirrorPolicyException("The upstream target must be absolute.");
-        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) throw new MirrorPolicyException("Only HTTP and HTTPS upstreams are supported.");
-        if (!string.IsNullOrEmpty(uri.UserInfo)) throw new MirrorPolicyException("Credentials in upstream URLs are not allowed.");
-        if (uri.Port != (uri.Scheme == Uri.UriSchemeHttps ? 443 : 80)) throw new MirrorPolicyException("Upstream ports are restricted to the scheme default.");
-        if (!string.IsNullOrEmpty(uri.Fragment)) throw new MirrorPolicyException("Upstream targets must not include a fragment.");
-        if (string.IsNullOrEmpty(uri.Host)) throw new MirrorPolicyException("The upstream target has no host.");
-        var host = NormalizeHost(uri.IdnHost);
-        if (IPAddress.TryParse(host, out var literal))
-        {
-            if (!PublicAddressPolicy.IsPublicAddress(literal)) throw new MirrorPolicyException("The upstream target address is not public.");
-            return;
-        }
-        if (!IsPlausiblePublicHostName(host)) throw new MirrorPolicyException("The upstream target host name is not a plausible public DNS name.");
-    }
-
-    private static string NormalizeHost(string host) => host.Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
-
-    private static bool IsPlausiblePublicHostName(string host)
-    {
-        if (host.Length is 0 or > 253 || !host.Contains('.')) return false;
-        if (host.Equals("localhost", StringComparison.Ordinal) || host.EndsWith(".localhost", StringComparison.Ordinal)) return false;
-        foreach (var label in host.Split('.'))
-        {
-            if (label.Length is 0 or > 63) return false;
-            if (label[0] == '-' || label[^1] == '-') return false;
-            foreach (var character in label)
-            {
-                if (!(char.IsAsciiLetterOrDigit(character) || character == '-')) return false;
-            }
-        }
+        if (!request.Headers.TryGetValue("Upgrade", out var upgradeValues) || upgradeValues.Count == 0) return false;
+        if (!HttpMethods.IsGet(request.Method)) throw new MirrorPolicyException("WebSocket requests must use GET.");
+        if (!HeaderHasToken(upgradeValues, "websocket")) throw new MirrorPolicyException("Only WebSocket upgrades are supported.");
+        if (!HeaderHasToken(request.Headers["Connection"], "upgrade")) throw new MirrorPolicyException("The WebSocket connection header is missing.");
+        if (!HeaderEquals(request.Headers["Sec-WebSocket-Version"], "13")) throw new MirrorPolicyException("The WebSocket version is not supported.");
+        if (!request.Headers.TryGetValue("Sec-WebSocket-Key", out var keyValues) || keyValues.Count != 1 || !TryParseWebSocketKey(keyValues[0]))
+            throw new MirrorPolicyException("The WebSocket key is invalid.");
+        var upgrade = context.Features.Get<IHttpUpgradeFeature>();
+        if (upgrade is null || !upgrade.IsUpgradableRequest) throw new MirrorPolicyException("The connection cannot be upgraded.");
         return true;
+    }
+
+    private static bool HeaderEquals(StringValues values, string expected)
+        => values.Count == 1 && string.Equals(values[0], expected, StringComparison.Ordinal);
+
+    private static bool HeaderHasToken(IEnumerable<string?> values, string token)
+    {
+        foreach (var value in values)
+        {
+            if (value is null) continue;
+            foreach (var part in value.Split(','))
+            {
+                if (string.Equals(part.Trim(), token, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryParseWebSocketKey(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length != 24 || value != value.Trim()) return false;
+        Span<byte> decoded = stackalloc byte[16];
+        if (!Convert.TryFromBase64String(value, decoded, out var written) || written != 16) return false;
+        return string.Equals(Convert.ToBase64String(decoded), value, StringComparison.Ordinal);
+    }
+
+    private static List<(string Name, string Value)> CaptureForwardHeaders(IHeaderDictionary incoming)
+    {
+        var forwarded = new List<(string Name, string Value)>();
+        foreach (var name in ForwardedRequestHeaders)
+        {
+            if (!incoming.TryGetValue(name, out var values)) continue;
+            var joined = values.ToString();
+            if (joined.Length == 0 || joined.Length > 4096 || joined.Contains('\r') || joined.Contains('\n')) continue;
+            forwarded.Add((name, joined));
+        }
+        return forwarded;
+    }
+
+    private static List<(string Name, string Value)> CaptureWebSocketHeaders(IHeaderDictionary incoming)
+    {
+        var forwarded = new List<(string Name, string Value)>();
+        foreach (var name in ForwardedWebSocketHeaders)
+        {
+            if (!incoming.TryGetValue(name, out var values)) continue;
+            var joined = values.ToString();
+            if (joined.Length is 0 or > 4096 || joined.Contains('\r') || joined.Contains('\n')) continue;
+            forwarded.Add((name, joined));
+        }
+        return forwarded;
     }
 
     private Uri BuildUpstreamUri(HttpContext context)
@@ -327,135 +415,29 @@ public sealed class MirrorProxyHandler : IDisposable
         return false;
     }
 
-    private static List<(string Name, string Value)> CaptureForwardHeaders(IHeaderDictionary incoming)
+    internal static bool IsValidWebSocketUpgradeResponse(HttpResponseMessage response, HttpRequestMessage request)
     {
-        var forwarded = new List<(string Name, string Value)>();
-        foreach (var name in ForwardedRequestHeaders)
-        {
-            if (!incoming.TryGetValue(name, out var values)) continue;
-            var joined = values.ToString();
-            if (joined.Length == 0 || joined.Length > 4096 || joined.Contains('\r') || joined.Contains('\n')) continue;
-            forwarded.Add((name, joined));
-        }
-        return forwarded;
+        if (!TryGetJoined(response.Headers, "Connection", out var connection) || !HeaderHasToken(connection.Split(','), "upgrade")) return false;
+        if (!TryGetJoined(response.Headers, "Upgrade", out var upgrade) || !HeaderHasToken(upgrade.Split(','), "websocket")) return false;
+        if (!response.Headers.TryGetValues("Sec-WebSocket-Accept", out var accepts)) return false;
+        var acceptValues = accepts.ToArray();
+        if (acceptValues.Length != 1 || acceptValues[0].Length is 0 or > 256) return false;
+        if (!request.Headers.TryGetValues("Sec-WebSocket-Key", out var keys)) return false;
+        var keyValues = keys.ToArray();
+        if (keyValues.Length != 1) return false;
+        var expected = Convert.ToBase64String(System.Security.Cryptography.SHA1.HashData(Encoding.ASCII.GetBytes(keyValues[0] + WebSocketGuid)));
+        return string.Equals(expected, acceptValues[0].Trim(), StringComparison.Ordinal);
     }
 
-    private async Task<HttpResponseMessage> SendWithRedirectsAsync(string method, Uri initialUri, List<(string Name, string Value)> forwarded, CancellationToken cancellationToken)
+    private static bool TryGetJoined(HttpHeaders headers, string name, out string value)
     {
-        var currentUri = initialUri;
-        var visited = new HashSet<string>(StringComparer.Ordinal) { initialUri.AbsoluteUri };
-        for (var redirectCount = 0; ; redirectCount++)
+        if (!headers.TryGetValues(name, out var values))
         {
-            ValidateTargetUri(currentUri);
-            await ResolveAndValidateAsync(currentUri.IdnHost, cancellationToken).ConfigureAwait(false);
-
-            using var request = new HttpRequestMessage(new HttpMethod(method), currentUri);
-            request.Headers.TryAddWithoutValidation("User-Agent", _options.UserAgent);
-            foreach (var (name, value) in forwarded) request.Headers.TryAddWithoutValidation(name, value);
-
-            HttpResponseMessage response;
-            using (var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                headerTimeout.CancelAfter(_options.RequestTimeout);
-                try
-                {
-                    response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, headerTimeout.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                {
-                    throw new MirrorTimeoutException();
-                }
-                catch (HttpRequestException exception) when (exception.InnerException is MirrorPolicyException)
-                {
-                    throw new MirrorPolicyException("The upstream connection was rejected by the public-target policy.");
-                }
-                catch (HttpRequestException exception) when (exception.InnerException is MirrorTimeoutException)
-                {
-                    throw new MirrorTimeoutException();
-                }
-            }
-
-            if (!IsRedirectStatus(response.StatusCode)) return response;
-            var location = response.Headers.Location;
-            if (!_options.FollowRedirects || location is null || redirectCount >= _options.MaxRedirects)
-            {
-                response.Dispose();
-                throw new MirrorPolicyException("The upstream redirect cannot be followed within the configured limit.");
-            }
-            Uri nextUri;
-            try
-            {
-                nextUri = location.IsAbsoluteUri ? location : new Uri(currentUri, location);
-            }
-            catch (UriFormatException)
-            {
-                response.Dispose();
-                throw new MirrorPolicyException("The upstream redirect target is malformed.");
-            }
-            response.Dispose();
-            ValidateTargetUri(nextUri);
-            if (currentUri.Scheme == Uri.UriSchemeHttps && nextUri.Scheme == Uri.UriSchemeHttp)
-                throw new MirrorPolicyException("The upstream redirect downgrades HTTPS to HTTP.");
-            nextUri = new Uri(nextUri.GetLeftPart(UriPartial.Query), UriKind.Absolute);
-            if (!visited.Add(nextUri.AbsoluteUri)) throw new MirrorPolicyException("The upstream redirect loops.");
-            currentUri = nextUri;
+            value = string.Empty;
+            return false;
         }
-    }
-
-    private static bool IsRedirectStatus(HttpStatusCode statusCode)
-        => statusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect;
-
-    private async Task RelayResponseAsync(HttpContext context, HttpResponseMessage upstream, CancellationToken cancellationToken)
-    {
-        var contentLength = upstream.Content.Headers.ContentLength;
-        if (contentLength is not null && contentLength.Value > _options.MaxResponseBodyBytes) throw new MirrorPolicyException("The upstream response exceeds the configured size limit.");
-
-        context.Response.StatusCode = (int)upstream.StatusCode;
-        foreach (var header in RelayedResponseHeaders)
-        {
-            if (upstream.Headers.TryGetValues(header, out var values) || upstream.Content.Headers.TryGetValues(header, out values))
-            {
-                context.Response.Headers[header] = new StringValues([.. values]);
-            }
-        }
-        context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-        context.Response.Headers["Referrer-Policy"] = "no-referrer";
-        if (contentLength is not null) context.Response.ContentLength = contentLength.Value;
-
-        if (HttpMethods.IsHead(context.Request.Method) || upstream.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.ResetContent or HttpStatusCode.NotModified) return;
-
-        await using var upstreamStream = await upstream.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
-        try
-        {
-            long total = 0;
-            while (true)
-            {
-                int read;
-                using (var idleTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-                {
-                    idleTimeout.CancelAfter(_options.IdleReadTimeout);
-                    try
-                    {
-                        read = await upstreamStream.ReadAsync(buffer.AsMemory(0, buffer.Length), idleTimeout.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        throw new MirrorTimeoutException();
-                    }
-                }
-                if (read == 0) break;
-                total += read;
-                if (total > _options.MaxResponseBodyBytes) throw new MirrorPolicyException("The upstream response exceeds the configured size limit.");
-                await context.Response.Body.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                // Flush every relayed chunk so event-stream (SSE) and other slow upstream streams reach the client promptly.
-                await context.Response.Body.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+        value = string.Join(", ", values);
+        return value.Length > 0;
     }
 
     private static async Task WriteProblemAsync(HttpContext context, int statusCode, string message, string? allow = null, string? retryAfter = null)
@@ -470,6 +452,7 @@ public sealed class MirrorProxyHandler : IDisposable
         context.Response.ContentType = "text/plain; charset=utf-8";
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
         if (allow is not null) context.Response.Headers.Allow = allow;
         if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter;
         var bytes = Encoding.UTF8.GetBytes(message);
@@ -493,19 +476,7 @@ public sealed class MirrorProxyHandler : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _client.Dispose();
+        _services.Dispose();
         _concurrency.Dispose();
-    }
-
-    private sealed class MirrorPolicyException : Exception
-    {
-        public MirrorPolicyException(string message) : base(message) { }
-    }
-
-    private sealed class MirrorNotFoundException : Exception
-    {
-    }
-
-    private sealed class MirrorTimeoutException : Exception
-    {
     }
 }

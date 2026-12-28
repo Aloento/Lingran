@@ -11,6 +11,13 @@ public sealed class BearerTokenAuthenticationOptions : AuthenticationSchemeOptio
     /// </summary>
     public string? Realm { get; set; }
 
+    /// <summary>
+    /// When true, an unexpected token-store exception escapes the authentication handler instead of being
+    /// mapped to the same generic 401 challenge as invalid credentials. Keep false for public front doors;
+    /// enable only for a local introspection endpoint that explicitly maps the exception to 503.
+    /// </summary>
+    public bool PropagateStoreFailures { get; set; }
+
     /// <inheritdoc />
     public override void Validate()
     {
