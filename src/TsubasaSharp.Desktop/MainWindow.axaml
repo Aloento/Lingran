@@ -9,25 +9,26 @@
         MinWidth="1080"
         MinHeight="720"
         WindowStartupLocation="CenterScreen"
-        Background="#EEF2F8">
+        Background="{StaticResource FluentCanvasBrush}">
     <Grid ColumnDefinitions="312,*">
-        <Border Grid.Column="0" Background="#0E1B30">
-            <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="24,28,24,24">
+        <Border Grid.Column="0" Background="{StaticResource FluentSidebarBrush}"
+                BorderBrush="{StaticResource FluentStrokeBrush}" BorderThickness="0,0,1,0">
+            <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="22,24,22,22">
                 <StackPanel Grid.Row="0" Spacing="4">
-                    <StackPanel Orientation="Horizontal" Spacing="10">
-                        <Border Width="34" Height="34" CornerRadius="10" Background="#3BC1AD">
-                            <TextBlock Text="T" FontSize="18" FontWeight="Bold" Foreground="#0E1B30"
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <Border Width="36" Height="36" CornerRadius="8" Background="{StaticResource FluentBrandBrush}">
+                            <TextBlock Text="T" FontSize="18" FontWeight="Bold" Foreground="{StaticResource FluentTextOnBrandBrush}"
                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="{Binding AppName}" FontSize="17" FontWeight="SemiBold" Foreground="#F2F7FD" />
-                            <TextBlock Text="{Binding StageText}" FontSize="11" Foreground="#86A2C4" />
+                            <TextBlock Text="{Binding AppName}" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource FluentTextPrimaryBrush}" />
+                            <TextBlock Text="{Binding StageText}" FontSize="11.5" Foreground="{StaticResource FluentTextTertiaryBrush}" />
                         </StackPanel>
                     </StackPanel>
-                    <TextBlock Text="{Binding Tagline}" TextWrapping="Wrap" FontSize="12" Foreground="#8EA8C7" Margin="0,8,0,0" />
+                    <TextBlock Text="{Binding Tagline}" TextWrapping="Wrap" FontSize="12" LineHeight="18" Foreground="{StaticResource FluentTextSecondaryBrush}" Margin="0,10,0,0" />
                 </StackPanel>
 
-                <TextBlock Grid.Row="1" Text="{Binding ModulesLabel}" Classes="eyebrowDark" Margin="0,30,0,8" />
+                <TextBlock Grid.Row="1" Text="{Binding ModulesLabel}" Classes="eyebrow" Margin="0,28,0,8" />
 
                 <ListBox Grid.Row="2"
                          AutomationProperties.Name="{Binding NavigationListName}"
@@ -45,38 +46,45 @@
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate>
-                                        <Border Name="NavRoot" Background="Transparent" CornerRadius="12" Padding="10,8"
+                                        <Border Name="NavRoot" Background="Transparent" CornerRadius="8" Padding="10,8"
                                                 BorderBrush="Transparent" BorderThickness="2">
-                                            <ContentPresenter Content="{TemplateBinding Content}"
-                                                              ContentTemplate="{TemplateBinding ContentTemplate}"
-                                                              HorizontalAlignment="Stretch"
-                                                              HorizontalContentAlignment="Stretch" />
+                                            <Grid ColumnDefinitions="Auto,*">
+                                                <Border Name="NavIndicator" Width="3" Height="22" CornerRadius="1.5"
+                                                        Background="Transparent" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                <ContentPresenter Grid.Column="1" Content="{TemplateBinding Content}"
+                                                                  ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                                  HorizontalAlignment="Stretch"
+                                                                  HorizontalContentAlignment="Stretch" />
+                                            </Grid>
                                         </Border>
                                     </ControlTemplate>
                                 </Setter.Value>
                             </Setter>
                         </Style>
                         <Style Selector="ListBoxItem:pointerover /template/ Border#NavRoot">
-                            <Setter Property="Background" Value="#172D49" />
+                            <Setter Property="Background" Value="{StaticResource FluentSidebarHoverBrush}" />
                         </Style>
                         <Style Selector="ListBoxItem:selected /template/ Border#NavRoot">
-                            <Setter Property="Background" Value="#25415F" />
+                            <Setter Property="Background" Value="{StaticResource FluentBrandSubtleBrush}" />
                         </Style>
                         <Style Selector="ListBoxItem:selected:pointerover /template/ Border#NavRoot">
-                            <Setter Property="Background" Value="#2B4A6C" />
+                            <Setter Property="Background" Value="{StaticResource FluentBrandSubtleHoverBrush}" />
+                        </Style>
+                        <Style Selector="ListBoxItem:selected /template/ Border#NavIndicator">
+                            <Setter Property="Background" Value="{StaticResource FluentBrandBrush}" />
                         </Style>
                         <Style Selector="ListBoxItem:focus-visible /template/ Border#NavRoot">
-                            <Setter Property="BorderBrush" Value="#8CE3D4" />
+                            <Setter Property="BorderBrush" Value="{StaticResource FluentBrandBrush}" />
                         </Style>
                     </ListBox.Styles>
                     <ListBox.ItemTemplate>
                         <DataTemplate x:DataType="vm:NavigationItemViewModel">
-                            <Grid ColumnDefinitions="30,*" Margin="2,6,2,6">
+                            <Grid ColumnDefinitions="28,*" Margin="0,4,0,4">
                                 <TextBlock Grid.Column="0" Text="{Binding Index}" FontSize="11" FontWeight="SemiBold"
-                                           Foreground="#B2C8E0" VerticalAlignment="Top" Margin="0,3,0,0" />
+                                           Foreground="{StaticResource FluentTextTertiaryBrush}" VerticalAlignment="Top" Margin="0,3,0,0" />
                                 <StackPanel Grid.Column="1" Spacing="1">
-                                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="#ECF3FB" />
-                                    <TextBlock Text="{Binding Description}" FontSize="11" Foreground="#B2C8E0"
+                                    <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource FluentTextPrimaryBrush}" />
+                                    <TextBlock Text="{Binding Description}" FontSize="11.5" LineHeight="16" Foreground="{StaticResource FluentTextTertiaryBrush}"
                                                TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </Grid>
@@ -85,35 +93,39 @@
                 </ListBox>
 
                 <StackPanel Grid.Row="3" Spacing="8">
-                    <Border Background="#142942" CornerRadius="10" Padding="12">
+                    <Border Background="{StaticResource FluentLayerBrush}" BorderBrush="{StaticResource FluentStrokeBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="12">
                         <StackPanel Spacing="4">
-                            <TextBlock Text="{Binding LocalOnlyText}" Foreground="#B7D4E9" FontSize="11.5" TextWrapping="Wrap" />
-                            <TextBlock Text="{Binding SliceNote}" Foreground="#7F9CBE" FontSize="10.5" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding LocalOnlyText}" Foreground="{StaticResource FluentTextPrimaryBrush}" FontSize="12" LineHeight="17" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding SliceNote}" Foreground="{StaticResource FluentTextTertiaryBrush}" FontSize="11" LineHeight="16" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
-                    <TextBlock Text="{Binding Footer}" Foreground="#6D8AAA" FontSize="10.5" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding Footer}" Foreground="{StaticResource FluentTextTertiaryBrush}" FontSize="11" LineHeight="16" TextWrapping="Wrap" />
                 </StackPanel>
             </Grid>
         </Border>
 
-        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*" Background="#EEF2F8">
-            <Border Grid.Row="0" Background="#FFFFFF" BorderBrush="#DFE7F1" BorderThickness="0,0,0,1" Padding="32,22,32,20">
+        <Grid Grid.Column="1" RowDefinitions="Auto,Auto,*" Background="{StaticResource FluentCanvasBrush}">
+            <Border Grid.Row="0" Background="{StaticResource FluentLayerBrush}" BorderBrush="{StaticResource FluentStrokeBrush}" BorderThickness="0,0,0,1" Padding="32,22,32,20">
                 <Grid ColumnDefinitions="*,16,Auto">
                     <StackPanel Grid.Column="0" Spacing="4">
-                        <TextBlock Text="{Binding CurrentTitle}" FontSize="28" FontWeight="SemiBold" Foreground="#13233A" />
-                        <TextBlock Text="{Binding CurrentDescription}" FontSize="13" Foreground="#5E718A" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding CurrentTitle}" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource FluentTextPrimaryBrush}" />
+                        <TextBlock Text="{Binding CurrentDescription}" FontSize="13" LineHeight="20" Foreground="{StaticResource FluentTextTertiaryBrush}" TextWrapping="Wrap" />
                     </StackPanel>
-                    <Button Grid.Column="2" Classes="action" Content="{Binding LanguageToggleText}"
+                    <Button Grid.Column="2" Classes="action quiet" Content="{Binding LanguageToggleText}"
                             Command="{Binding ToggleLanguageCommand}" VerticalAlignment="Center" />
                 </Grid>
             </Border>
 
-            <Border Grid.Row="1" Background="#FFF4DC" BorderBrush="#EACB90" BorderThickness="0,0,0,1" Padding="32,10">
+            <Border Grid.Row="1" Background="{StaticResource FluentWarningBackgroundBrush}" BorderBrush="{StaticResource FluentWarningBorderBrush}" BorderThickness="0,0,0,1" Padding="32,10">
                 <Grid ColumnDefinitions="Auto,*">
-                    <TextBlock Grid.Column="0" Text="!" FontSize="14" FontWeight="Bold" Foreground="#8A5B00"
-                               VerticalAlignment="Top" Margin="0,0,10,0" />
-                    <TextBlock Grid.Column="1" Text="{Binding HostBanner}" Foreground="#6B4A05"
-                               TextWrapping="Wrap" FontSize="12" />
+                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" VerticalAlignment="Top"
+                            Background="{StaticResource FluentWarningAccentBrush}" Margin="0,0,10,0">
+                        <TextBlock Text="!" FontSize="12" FontWeight="Bold" Foreground="{StaticResource FluentTextOnBrandBrush}"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <TextBlock Grid.Column="1" Text="{Binding HostBanner}" Foreground="{StaticResource FluentWarningForegroundBrush}"
+                               TextWrapping="Wrap" FontSize="12" LineHeight="20" />
                 </Grid>
             </Border>
 

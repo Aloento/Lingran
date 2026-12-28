@@ -20,9 +20,9 @@
                 <WrapPanel Orientation="Horizontal">
                     <Button Classes="action accent" Content="{Binding ValidateText}"
                             Command="{Binding ValidateCommand}" Margin="0,0,8,8" />
-                    <Button Classes="action" Content="{Binding OpenFileText}"
+                    <Button Classes="action quiet" Content="{Binding OpenFileText}"
                             Click="OnOpenFileClick" Margin="0,0,8,8" />
-                    <Button Classes="action" Content="{Binding ClearText}"
+                    <Button Classes="action quiet" Content="{Binding ClearText}"
                             Command="{Binding ClearCommand}" Margin="0,0,8,8" />
                 </WrapPanel>
                 <Border Classes="notice" IsVisible="{Binding HasFileNotice}">
@@ -77,7 +77,7 @@
                 <Border Classes="subcard">
                     <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <SelectableTextBlock Text="{Binding SummaryBody}" FontSize="13" LineHeight="21"
-                                             TextWrapping="Wrap" Foreground="#27384D" />
+                                             TextWrapping="Wrap" Foreground="{StaticResource FluentTextSecondaryBrush}" />
                     </ScrollViewer>
                 </Border>
                 <TextBlock Classes="small" Text="{Binding WorkspaceNote}" />
@@ -91,7 +91,7 @@
                 <Border Classes="subcard">
                     <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <SelectableTextBlock Text="{Binding RedactedJson}" FontFamily="Consolas, Courier New"
-                                             FontSize="12" LineHeight="19" TextWrapping="Wrap" Foreground="#27384D" />
+                                             FontSize="12" LineHeight="19" TextWrapping="Wrap" Foreground="{StaticResource FluentTextSecondaryBrush}" />
                     </ScrollViewer>
                 </Border>
             </StackPanel>

@@ -9,7 +9,7 @@
                 <Grid ColumnDefinitions="*,Auto">
                     <TextBlock Grid.Column="0" Classes="h2" Text="{Binding RuntimeTitle}" />
                     <Border Grid.Column="1" Classes="badgeWarn" VerticalAlignment="Top" Margin="12,0,0,0">
-                        <TextBlock Classes="badgeText" Text="{Binding RuntimeBadge}" />
+                        <TextBlock Classes="badgeText badgeTextWarn" Text="{Binding RuntimeBadge}" />
                     </Border>
                 </Grid>
                 <TextBlock Classes="body" Text="{Binding RuntimeBody}" />

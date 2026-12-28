@@ -1,0 +1,31 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Light-only Fluent palette: Windows neutral surfaces, text and strokes with the blue brand accent. -->
+    <SolidColorBrush x:Key="FluentCanvasBrush" Color="#F3F3F3" />
+    <SolidColorBrush x:Key="FluentSidebarBrush" Color="#F9F9F9" />
+    <SolidColorBrush x:Key="FluentLayerBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="FluentSubtleBrush" Color="#FAFAFA" />
+    <SolidColorBrush x:Key="FluentSurfaceHoverBrush" Color="#F5F5F5" />
+    <SolidColorBrush x:Key="FluentSurfacePressedBrush" Color="#EBEBEB" />
+    <SolidColorBrush x:Key="FluentSidebarHoverBrush" Color="#F0F0F0" />
+    <SolidColorBrush x:Key="FluentBrandBrush" Color="#0F6CBD" />
+    <SolidColorBrush x:Key="FluentBrandTextBrush" Color="#0F548C" />
+    <SolidColorBrush x:Key="FluentBrandSubtleBrush" Color="#EBF3FC" />
+    <SolidColorBrush x:Key="FluentBrandSubtleHoverBrush" Color="#CFE4FA" />
+    <SolidColorBrush x:Key="FluentBrandStrokeBrush" Color="#B4D6FA" />
+    <SolidColorBrush x:Key="FluentTextPrimaryBrush" Color="#242424" />
+    <SolidColorBrush x:Key="FluentTextSecondaryBrush" Color="#424242" />
+    <SolidColorBrush x:Key="FluentTextTertiaryBrush" Color="#616161" />
+    <SolidColorBrush x:Key="FluentTextOnBrandBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="FluentStrokeBrush" Color="#E0E0E0" />
+    <SolidColorBrush x:Key="FluentStrokeStrongBrush" Color="#D1D1D1" />
+    <SolidColorBrush x:Key="FluentDividerBrush" Color="#E5E5E5" />
+    <SolidColorBrush x:Key="FluentWarningBackgroundBrush" Color="#FFF4CE" />
+    <SolidColorBrush x:Key="FluentWarningBorderBrush" Color="#F0D58C" />
+    <SolidColorBrush x:Key="FluentWarningForegroundBrush" Color="#6B4A05" />
+    <SolidColorBrush x:Key="FluentWarningAccentBrush" Color="#9D5D00" />
+    <SolidColorBrush x:Key="FluentErrorBackgroundBrush" Color="#FDF3F4" />
+    <SolidColorBrush x:Key="FluentErrorBorderBrush" Color="#EEACB2" />
+    <SolidColorBrush x:Key="FluentSuccessBackgroundBrush" Color="#F1FAF1" />
+    <SolidColorBrush x:Key="FluentSuccessBorderBrush" Color="#9FD89F" />
+</ResourceDictionary>

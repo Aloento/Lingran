@@ -6,7 +6,11 @@
              x:Class="TsubasaSharp.Desktop.App"
              RequestedThemeVariant="Light">
     <Application.Styles>
-        <FluentTheme />
+        <FluentTheme>
+            <FluentTheme.Palettes>
+                <ColorPaletteResources x:Key="Light" Accent="#0F6CBD" />
+            </FluentTheme.Palettes>
+        </FluentTheme>
         <StyleInclude Source="avares://TsubasaSharp.Desktop/Styles/AppStyles.axaml" />
     </Application.Styles>
     <Application.DataTemplates>
@@ -33,6 +37,10 @@
         </DataTemplate>
     </Application.DataTemplates>
     <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://TsubasaSharp.Desktop/Styles/FluentLight.axaml" />
+            </ResourceDictionary.MergedDictionaries>
         <DataTemplate x:Key="TextSectionTemplate" x:DataType="pres:TextSection">
             <Border Classes="subcard" Margin="0,8,0,0">
                 <StackPanel Spacing="4">
@@ -75,5 +83,6 @@
                 <ItemsControl ItemsSource="{Binding Nodes}" ItemTemplate="{StaticResource NodeRowTemplate}" />
             </StackPanel>
         </DataTemplate>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

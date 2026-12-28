@@ -11,7 +11,7 @@
                         <TextBlock Classes="h2" Text="{Binding SnapshotsTitle}" />
                         <TextBlock Classes="muted" Text="{Binding SnapshotsNote}" />
                     </StackPanel>
-                    <Button Grid.Column="1" Classes="compact" Content="{Binding RefreshText}"
+                    <Button Grid.Column="1" Classes="compact quiet" Content="{Binding RefreshText}"
                             Command="{Binding RefreshCommand}" VerticalAlignment="Top" Margin="16,0,0,0" />
                 </Grid>
                 <Border Classes="subcard" Padding="11,8">
@@ -45,7 +45,7 @@
                                     <Setter Property="Template">
                                         <Setter.Value>
                                             <ControlTemplate>
-                                                <Border Name="RowRoot" Background="Transparent" CornerRadius="9" Padding="4,2"
+                                                <Border Name="RowRoot" Background="Transparent" CornerRadius="8" Padding="4,2"
                                                         BorderBrush="Transparent" BorderThickness="2">
                                                     <ContentPresenter Content="{TemplateBinding Content}"
                                                                       ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -57,16 +57,16 @@
                                     </Setter>
                                 </Style>
                                 <Style Selector="ListBoxItem:pointerover /template/ Border#RowRoot">
-                                    <Setter Property="Background" Value="#F0F5FB" />
+                                    <Setter Property="Background" Value="{StaticResource FluentSurfaceHoverBrush}" />
                                 </Style>
                                 <Style Selector="ListBoxItem:selected /template/ Border#RowRoot">
-                                    <Setter Property="Background" Value="#E3F1EC" />
+                                    <Setter Property="Background" Value="{StaticResource FluentBrandSubtleBrush}" />
                                 </Style>
                                 <Style Selector="ListBoxItem:selected:pointerover /template/ Border#RowRoot">
-                                    <Setter Property="Background" Value="#D7ECE4" />
+                                    <Setter Property="Background" Value="{StaticResource FluentBrandSubtleHoverBrush}" />
                                 </Style>
                                 <Style Selector="ListBoxItem:focus-visible /template/ Border#RowRoot">
-                                    <Setter Property="BorderBrush" Value="#075E57" />
+                                    <Setter Property="BorderBrush" Value="{StaticResource FluentBrandBrush}" />
                                 </Style>
                             </ListBox.Styles>
                             <ListBox.ItemTemplate>
