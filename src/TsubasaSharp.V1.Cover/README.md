@@ -150,6 +150,19 @@ methods return 405. The public listener never exposes this status surface; a mir
 cannot address it, and the public `/status` and `/health` paths are served by the configured
 cover mode instead.
 
+After the loopback peer check, every management request is checked against the loopback authority
+boundary before routing. `Host` must be `127.0.0.1:<bound-port>`, `localhost:<bound-port>`
+(case-insensitive), or an IPv6 loopback literal in brackets with the bound port, such as
+`[::1]:<bound-port>`. Omitting the port is accepted only when the bound management port is 80.
+A non-matching `Host` returns 400 `{"error":"invalid_host"}` without reflecting the supplied value;
+a missing `Host` is also rejected with 400 (by Kestrel before routing for HTTP/1.1, and by this
+policy for HTTP/1.0). When `Origin` is present it must be exactly the same-origin `http://`
+authority (same canonical host spelling and port); cross-origin, malformed, multiple or non-HTTP
+origins return 403 `{"error":"invalid_origin"}`. Requests without `Origin`, such as local health
+probes, remain accepted. These checks apply to every management path and method before routing and
+responses carry no CORS headers. The listener is plain HTTP with no TLS handshake or SNI and is
+still an anonymous loopback control surface, not an authenticated remote API.
+
 ## Known boundaries
 
 - This library includes no standalone executable, CLI, configuration-file schema or TCP/UDP tunnel integration. The separate V1.ServerHost project is a bounded Kestrel HTTPS Cover host slice; it adds no TS1, Auth or ACME data path.
