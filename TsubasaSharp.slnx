@@ -41,10 +41,12 @@
   <Project Path="tests/TsubasaSharp.Relay.Tests/TsubasaSharp.Relay.Tests.csproj" />
   <Project Path="src/TsubasaSharp.RuleSets/TsubasaSharp.RuleSets.csproj" />
   <Project Path="src/TsubasaSharp.RuleSets.Builtin/TsubasaSharp.RuleSets.Builtin.csproj" />
+  <Project Path="src/TsubasaSharp.RuleSets.Feed/TsubasaSharp.RuleSets.Feed.csproj" />
   <Project Path="src/TsubasaSharp.RuleSets.Tool/TsubasaSharp.RuleSets.Tool.csproj" />
   <Project Path="src/TsubasaSharp.RuleSets.Update/TsubasaSharp.RuleSets.Update.csproj" />
   <Project Path="tests/TsubasaSharp.RuleSets.Tests/TsubasaSharp.RuleSets.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.RuleSets.Builtin.Tests/TsubasaSharp.RuleSets.Builtin.Tests.csproj" />
+  <Project Path="tests/TsubasaSharp.RuleSets.Feed.Tests/TsubasaSharp.RuleSets.Feed.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.RuleSets.Tool.Tests/TsubasaSharp.RuleSets.Tool.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.RuleSets.Update.Tests/TsubasaSharp.RuleSets.Update.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Acme.Hosting/TsubasaSharp.Acme.Hosting.csproj" />

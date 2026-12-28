@@ -31,6 +31,7 @@ public sealed class RuleSetFeedTransportTests
         Assert.Equal(RuleSetFeedReason.RedirectRejected, unknown.Reason);
 
         RuleSetFeedException userInfo = await Assert.ThrowsAsync<RuleSetFeedException>(() =>
+            // privacy-scan: allow-next-line email.address reason="synthetic userinfo rejection fixture; rejected before any request and never a credential"
             transport.GetAsync(new Uri("https://user:pass@api.github.com/allowed"), null, 100, "test", CancellationToken.None));
         Assert.Equal(RuleSetFeedReason.RedirectRejected, userInfo.Reason);
 
