@@ -1,29 +1,51 @@
 # TsubasaSharp.Desktop
 
-TsubasaSharp.Desktop is a partial Avalonia desktop shell for the in-progress v1 independence work. It is a development slice, not a released or installable product. The companion TsubasaSharp.Desktop.Core project supplies its local view models and services.
+**A light Fluent development shell for inspecting local TsubasaSharp configuration and TS1 node snapshots.**
 
-## Present scope
+TsubasaSharp.Desktop is an early Avalonia desktop application. It is an early development application, not a released or installable product, and it is not connected to a runtime, TUN device, tunnel, proxy, or system proxy. Its companion `TsubasaSharp.Desktop.Core` project supplies local view models and read-only services.
 
-The shell has seven navigation views: Dashboard, Network, Nodes, Policy, Insights, Tools and Settings. Only four local slices are backed by working code:
+## Overview
 
-- strict workspace configuration validation and diagnostics with redacted JSON;
-- a read-only list and detail view of local TS1 node snapshots;
-- a manifest/configuration import preview that does not persist tokens; and
-- a diagnostics catalog without probes.
+At a glance:
 
-Other views are honest empty states. The shell opens no runtime connection and performs no TUN, tunnel, proxy, system-proxy, telemetry or network-control work. It is not a complete host, client or packaged product.
+| Area | Current state |
+| --- | --- |
+| Shell | Avalonia desktop application with a light-only Microsoft Fluent-style palette |
+| Navigation | Seven sections: Dashboard, Network, Nodes, Policy, Insights, Tools, and Settings |
+| Backed views | Four local, read-only workflows over workspace files and diagnostics |
+| Runtime integration | None; no listener, tunnel, policy execution, or OS proxy mutation |
+| Packaging | Development build only; `IsPackable` is false |
+
+## Capabilities
+
+Four local features are backed by working code:
+
+- **Workspace configuration validation.** A selected configuration is checked strictly and diagnostics are shown with redacted JSON.
+- **TS1 node snapshots.** A read-only list and detail view over local snapshot data.
+- **Import preview.** A preview of a manifest or configuration import that does not persist tokens.
+- **Diagnostics catalog.** A catalog of diagnostic information without performing probes.
+
+The remaining views present honest empty or unavailable states. Where data is unmeasured or a runtime is unattached, the interface says so rather than fabricating values.
+
+## How it works
+
+The Avalonia shell owns presentation and navigation. `TsubasaSharp.Desktop.Core` contains the view models and local services that read workspace configuration, local node snapshots, and diagnostic metadata. These services are real but intentionally narrow: the application opens no runtime connection and performs no TUN, tunnel, proxy, system-proxy, telemetry, or network-control work.
+
+The desktop shell is not a complete host or client. In particular, it does not start `ClientHost`, evaluate policy against live traffic, or apply system-proxy settings. Use [TsubasaSharp.Cli](../TsubasaSharp.Cli/README.md) for the bounded foreground host described in this repository.
 
 ## Appearance and accessibility
 
-The interface uses a light Microsoft Fluent-style palette: a light neutral canvas and sidebar, white cards, a blue brand accent, clear selected and focus states, and pale semantic notices. The palette is light-only.
+The interface uses a light neutral canvas and sidebar, white cards, a blue brand accent, clear selected and focus states, and pale semantic notices. The palette is light-only.
 
-Automated palette, luminance and contrast checks cover text, navigation, hover, selected, focus, warning, success and error states. Accessibility tests also check XAML resources such as focus style selectors, automation names and labels, live regions, label associations and localized diagnostics.
+Automated palette, luminance, and contrast checks cover text, navigation, hover, selected, focus, warning, success, and error states. Accessibility-oriented tests also check XAML resources such as focus style selectors, automation names and labels, live regions, label associations, and localized diagnostics.
 
-## Verification and limits
+Verification consists of static and component-level checks plus a manual native default-window walkthrough on Windows 10. The walkthrough opened the real Avalonia window at its default size, visited all seven Chinese pages through native accessibility actions, switched the language from Chinese to English and back, and inspected the resulting screens. These checks do not constitute full accessibility certification or prove production usability. A complete keyboard-navigation and screen-reader audit remains out of scope, and no native screenshot is included in this documentation.
 
-The recorded local Windows Release Desktop.Tests run at 26262250 passed all 63 tests with none skipped. Headless Skia offscreen renders of the real Avalonia application and main window at the declared default 1360×880 client area were inspected for all seven Chinese pages and the English dashboard. These are headless renders, not native desktop screenshots.
+## Verification and current status
 
-A later native app-access attempt succeeded on the recorded Windows 10 host: the real Avalonia window was launched at its default size, all seven Chinese pages were opened through native accessibility actions, the language was switched to English and back, and the resulting screens were inspected. The CUA screenshot call still failed with a window-size-changed error, so native window-bounded Windows PrintWindow captures were used instead of the headless renderer. This is bounded native layout and action verification, not full keyboard-navigation or screen-reader validation. The native desktop walkthrough remains incomplete, and no live native screenshot, keyboard-navigation or screen-reader validation is claimed. Automated checks and headless renders are not a production usability or accessibility qualification.
+The Desktop test project exists at `tests/TsubasaSharp.Desktop.Tests` and covers the palette, contrast, view-model, configuration, snapshot, import-preview, and diagnostic-catalog behaviour that is present. The source builds as a development project only; it produces no supported installer, service, or release artifact.
+
+Current scope is intentionally partial. Any future runtime connection or proxy integration requires separate implementation and verification. Until then, the desktop shell should be understood as a local inspection surface, not a tunnel client.
 
 ## Related documentation
 
@@ -31,5 +53,3 @@ A later native app-access attempt succeeded on the recorded Windows 10 host: the
 - [Module map](../../docs/en/modules.md)
 - [Security and trust boundaries](../../docs/en/security.md)
 - [Development and testing](../../docs/en/development.md)
-
-This project sets IsPackable to false. Building the source does not produce a supported installer, service or release artifact.
