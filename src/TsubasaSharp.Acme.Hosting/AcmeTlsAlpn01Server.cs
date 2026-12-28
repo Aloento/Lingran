@@ -151,7 +151,11 @@ public sealed class AcmeTlsAlpn01Server : IAsyncDisposable
         }
     }
 
-    /// <summary>A thread-safe snapshot of coarse connection counters; it contains no SNI or key material.</summary>
+    /// <summary>
+    /// A thread-safe snapshot of coarse connection counters; it contains no SNI or key material. The counters
+    /// are updated by server-side handshake continuations: a peer can observe a completed handshake before
+    /// <see cref="AcmeTlsAlpn01ServerMetrics.CompletedHandshakes"/> is incremented and its active slot released.
+    /// </summary>
     public AcmeTlsAlpn01ServerMetrics Metrics => new(
         Interlocked.Read(ref _acceptedConnections),
         (int)Interlocked.Read(ref _activeHandshakes),
