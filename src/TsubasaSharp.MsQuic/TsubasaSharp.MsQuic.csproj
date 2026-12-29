@@ -6,7 +6,7 @@
     <Description>Direct native MsQuic carrier for TsubasaSharp TS1: framed reliable QUIC streams and TS1 unreliable messages over RFC 9221 QUIC DATAGRAM.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Meziantou.Framework.MsQuic" Version="1.0.4" />
+    <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />

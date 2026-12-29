@@ -46,6 +46,14 @@ public sealed class MsQuicServerHost : IAsyncDisposable
     public MsQuicServerOptions SuppliedOptions { get; }
 
     /// <summary>
+    /// Forwards to <see cref="MsQuicSessionServer.GetConnectionStatisticsSnapshots"/>: one diagnostic
+    /// snapshot of the native QUIC connection statistics per currently tracked server connection.
+    /// Never throws; returns an empty list after the host is disposed.
+    /// </summary>
+    public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots() =>
+        DirectServer.GetConnectionStatisticsSnapshots();
+
+    /// <summary>
     /// Validates the real server configuration and direct MsQuic options, starts the cover host, copies its
     /// current certificate snapshot, and starts the direct authenticated listener. A failure cleans up both.
     /// </summary>

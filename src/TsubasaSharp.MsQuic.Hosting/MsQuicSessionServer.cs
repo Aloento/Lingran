@@ -20,6 +20,7 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     private sealed class ConnectionRun(MsQuicConnection connection, bool activeSlotHeld)
     {
         internal MsQuicConnection Connection { get; } = connection;
+        internal long ConnectionId { get; set; }
         internal bool ActiveSlotHeld { get; set; } = activeSlotHeld;
         internal bool CapacityDenied { get; set; }
         internal MsQuicStream? Stream { get; set; }
@@ -46,6 +47,7 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     private int _deniedConnections;
     private int _activeSessions;
     private long _preAdmissionDatagramsDiscarded;
+    private long _nextConnectionId;
     private readonly object _disposeGate = new();
     private Task? _disposalTask;
     private Exception? _acceptLoopFailure;
@@ -95,6 +97,32 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
 
     /// <summary>Number of admitted sessions whose handler is currently running.</summary>
     public int ActiveSessions => Volatile.Read(ref _activeSessions);
+
+    /// <summary>
+    /// Captures one diagnostic snapshot of the native QUIC connection statistics
+    /// (<see cref="MsQuicConnection.GetStatistics"/>) per currently tracked server connection,
+    /// including connections that have not finished admission. Connections whose native statistics
+    /// cannot be read, for example because they closed concurrently, are omitted. Each snapshot
+    /// carries the server-assigned <see cref="MsQuicConnectionStatisticsSnapshot.ConnectionId"/>.
+    /// This method never throws and returns an empty list after the server is disposed.
+    /// </summary>
+    public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots()
+    {
+        if (_runs.IsEmpty) return [];
+        List<MsQuicConnectionStatisticsSnapshot> snapshots = [];
+        foreach (ConnectionRun run in _runs.Keys)
+        {
+            try
+            {
+                snapshots.Add(MsQuicConnectionStatisticsSnapshot.Capture(run.Connection.GetStatistics(), run.ConnectionId));
+            }
+            catch (Exception)
+            {
+                // A connection can close between enumerating the runs and the native statistics call.
+            }
+        }
+        return snapshots;
+    }
 
     internal Exception? AcceptLoopFailure => Volatile.Read(ref _acceptLoopFailure);
     internal int ActiveAdmissionSlots => Volatile.Read(ref _activeAdmissionSlots);
@@ -240,6 +268,10 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
             EnableDatagrams = options.EnableUnreliableDatagrams,
             ReceivedDatagramQueueCapacity = options.EnableUnreliableDatagrams ? options.DatagramOptions.ReceiveQueueCapacity : 1024,
             IdleTimeout = options.IdleTimeout,
+            StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = options.StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = options.ConnectionFlowControlWindowBytes,
+            CongestionControlAlgorithm = options.CongestionControlAlgorithm,
             // Wrapper 1.0.4 defaults the stream dispose wait to 10 s. If that default is left in
             // place, it can consume the entire server ShutdownTimeout after a handler completes,
             // before CloseConnectionCoreAsync can reach its connection-level shutdown escalation.
@@ -346,6 +378,7 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
 
     private void StartRun(ConnectionRun run)
     {
+        run.ConnectionId = Interlocked.Increment(ref _nextConnectionId);
         _runs.TryAdd(run, 0);
         Task task = RunConnectionAsync(run);
         _tasks.TryAdd(task, 0);

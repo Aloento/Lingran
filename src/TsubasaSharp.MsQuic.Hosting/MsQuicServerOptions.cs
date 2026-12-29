@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
+using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.HttpLane;
 using TsubasaSharp.MsQuic;
@@ -54,6 +55,43 @@ public sealed class MsQuicServerOptions
     /// <summary>Explicit bounds for the experimental DATAGRAM path; must be non-null.</summary>
     public MsQuicDatagramOptions DatagramOptions { get; init; } = new();
 
+    /// <summary>
+    /// Opt-in initial QUIC stream receive window for every accepted connection, in bytes.
+    /// <see langword="null"/> (the default) keeps the MsQuic default (64 KiB, with automatic growth)
+    /// exactly as before. A non-null value must be a power of two between
+    /// <see cref="MsQuicReceiveWindowLimits.MinimumStreamReceiveWindowBytes"/> (4 KiB) and
+    /// <see cref="MsQuicReceiveWindowLimits.MaximumStreamReceiveWindowBytes"/> (64 MiB). It is applied
+    /// to the server QUIC configuration before the connection starts and cannot be changed later.
+    /// A peer's receive window only affects what this server may send, so configure both peers.
+    /// </summary>
+    public int? StreamReceiveWindowBytes { get; init; }
+
+    /// <summary>
+    /// Opt-in QUIC stream receive buffer size for every accepted connection, in bytes.
+    /// <see langword="null"/> (the default) keeps the MsQuic default (4 KiB). A non-null value must be
+    /// between <see cref="MsQuicReceiveWindowLimits.MinimumStreamReceiveBufferBytes"/> (4 KiB) and
+    /// <see cref="MsQuicReceiveWindowLimits.MaximumStreamReceiveBufferBytes"/> (16 MiB); it need not
+    /// be a power of two.
+    /// </summary>
+    public int? StreamReceiveBufferBytes { get; init; }
+
+    /// <summary>
+    /// Opt-in connection-level QUIC flow control window for every accepted connection, in bytes.
+    /// <see langword="null"/> (the default) keeps the MsQuic default (16 MiB). A non-null value must
+    /// be a power of two between <see cref="MsQuicReceiveWindowLimits.MinimumConnectionFlowControlWindowBytes"/>
+    /// (4 KiB) and <see cref="MsQuicReceiveWindowLimits.MaximumConnectionFlowControlWindowBytes"/> (256 MiB).
+    /// </summary>
+    public int? ConnectionFlowControlWindowBytes { get; init; }
+
+    /// <summary>
+    /// QUIC congestion control algorithm. The default <see cref="MsQuicCongestionControlAlgorithm.Default"/>
+    /// leaves the MsQuic setting unset so the current behavior (MsQuic's CUBIC) is unchanged.
+    /// <see cref="MsQuicCongestionControlAlgorithm.Cubic"/> sets CUBIC explicitly and
+    /// <see cref="MsQuicCongestionControlAlgorithm.Bbr"/> selects BBR. Opt-in: only change it for a
+    /// measured experiment.
+    /// </summary>
+    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Default;
+
     /// <summary>Bound on accepted but not yet authenticated plus active sessions. Defaults to 4; valid range 1..1024.</summary>
     public int MaxConcurrentSessions { get; init; } = 4;
 
@@ -95,6 +133,9 @@ public sealed class MsQuicServerOptions
         if (SessionOptions is null) throw new ArgumentException("TS1 session options are required.", nameof(SessionOptions));
         if (DatagramOptions is null) throw new ArgumentException("Datagram options are required.", nameof(DatagramOptions));
         DatagramOptions.Validate();
+        MsQuicReceiveWindowLimits.Validate(StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes);
+        if (!Enum.IsDefined(CongestionControlAlgorithm))
+            throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
         if (EnableUnreliableDatagrams && DatagramOptions.SendWindowBytes < MaxPacketSize)
             throw new ArgumentOutOfRangeException(nameof(DatagramOptions), "Datagram SendWindowBytes must be at least MaxPacketSize when unreliable datagrams are enabled.");
         if (!requireCertificate) return;
@@ -116,6 +157,10 @@ public sealed class MsQuicServerOptions
             MaxPacketSize = MaxPacketSize,
             EnableUnreliableDatagrams = EnableUnreliableDatagrams,
             DatagramOptions = DatagramOptions,
+            StreamReceiveWindowBytes = StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
+            CongestionControlAlgorithm = CongestionControlAlgorithm,
             MaxConcurrentSessions = MaxConcurrentSessions,
             AuthenticationTimeout = AuthenticationTimeout,
             IdleTimeout = IdleTimeout,

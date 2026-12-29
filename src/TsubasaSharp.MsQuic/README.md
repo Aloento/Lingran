@@ -50,6 +50,43 @@ Server side: accept the connection and (reliable mode only) an inbound bidirecti
 build a carrier with the same factories, then `Ts1ServerSession.Create(carrier, options)`
 and call `carrier.StartReceiving()` after the session exists.
 
+### Receive windows, congestion control and statistics (opt-in; defaults unchanged)
+
+The vendored wrapper (`src/Meziantou.Framework.MsQuic`) adds three nullable options to
+`MsQuicConnectionOptions`; `null` (the default) leaves the MsQuic setting unset and keeps the
+previous flags exactly (`0x080C0000`):
+
+| Property | MsQuic setting | Default when `null` | Valid values |
+|---|---|---|---|
+| `StreamReceiveWindowBytes` | `StreamRecvWindowDefault` (`0x40`) | 64 KiB, grows automatically | power of two, 4096..67,108,864 |
+| `StreamReceiveBufferBytes` | `StreamRecvBufferDefault` (`0x80`) | 4 KiB | 4096..16,777,216 (any integer) |
+| `ConnectionFlowControlWindowBytes` | `ConnFlowControlWindow` (`0x100`) | 16 MiB | power of two, 4096..268,435,456 |
+
+They are written to `QUIC_SETTINGS` before `ConfigurationOpen` (therefore before
+`ConnectionStart`). Configure both endpoints: a receive window only limits what the peer may
+send. Invalid values throw `ArgumentOutOfRangeException` from
+`MsQuicConnectionOptions.Validate`, and the host options repeat the same check before
+listening or binding (see the hosting README). `MsQuicReceiveWindowLimits` exposes these
+bounds and its `Validate(streamReceiveWindowBytes, streamReceiveBufferBytes,
+connectionFlowControlWindowBytes)` method.
+
+`MsQuicConnectionOptions.CongestionControlAlgorithm` (already in upstream 1.0.4;
+`MsQuicCongestionControlAlgorithm.Default` | `Cubic` | `Bbr`) is passed through unchanged:
+`Default` leaves the flag unset (existing CUBIC), `Cubic` sets the flag with value 0 and
+`Bbr` sets 1. The hosting options expose it as an opt-in property.
+
+`MsQuicTs1Carrier.TryGetConnectionStatistics(out MsQuicConnectionStatisticsSnapshot? snapshot)`
+copies the native `QUIC_PARAM_CONN_STATISTICS_V2` counters
+(`MsQuicConnection.GetStatistics()`) into an immutable `MsQuicConnectionStatisticsSnapshot`:
+`ConnectionId` (`null` for a direct carrier snapshot), `CapturedAt`, `SmoothedRoundTripTime`,
+`MinRoundTripTime`, `MaxRoundTripTime`, `RoundTripTimeVariation`, `PathMtu`, `BytesSent`,
+`PacketsSent`, `StreamBytesSent`, `BytesReceived`, `PacketsReceived`, `StreamBytesReceived`,
+`PacketsLost`, `PacketsDropped`, `CongestionEvents`, `CongestionWindow`. It is diagnostics
+only, has no wire representation, returns `false` instead of throwing after carrier dispose or
+when the native connection can no longer be read, and does not change connection behavior.
+`MsQuicConnectionStatisticsSnapshot.Capture(statistics, connectionId?, capturedAt?)` copies a
+wrapper `MsQuicConnectionStatistics` value.
+
 ### Lifecycle and contract
 
 - **One observer.** `Ts1Session` attaches exactly one observer in its constructor. Inbound
@@ -178,16 +215,20 @@ The DLL is not checked into this project.
 
 ## Tests
 
-`tests/TsubasaSharp.MsQuic.Tests` contains 8 tests. Five ungated facts cover hybrid packet
-classification/splitting (including undefined header flags, byte and order preservation,
-malformed boundaries and record-count limits), the send budget (byte and operation limits,
-release wake, close and cancellation, idempotent release) and the datagram option bounds.
-Three env-gated native loopback tests cover datagram maximum boundary and oversize rejection
-without stream fallback, reliable-stream TS1 frame boundaries (8/1000/1200 bytes) and
-malformed-EOF failure, and single-observer / single-receive-loop / idempotent-close contract
-validation. They use only an in-memory synthetic root and leaf (CN=localhost, SAN localhost,
-serverAuth EKU, exact leaf SHA-256 pin), TLS 1.3 and strict hostname validation — never
-production certificates or real node addresses.
+`tests/TsubasaSharp.MsQuic.Tests` contains 25 tests: 21 ungated and 4 env-gated native loopback
+tests. The ungated facts cover hybrid packet classification/splitting (including undefined
+header flags, byte and order preservation, malformed boundaries and record-count limits), the
+send budget (byte and operation limits, release wake, close and cancellation, idempotent
+release), the datagram option bounds, the receive-window/congestion-control `QuicSettings`
+mapping (offsets, flags, defaults), option validation bounds, and
+`MsQuicConnectionStatisticsSnapshot.Capture` field copying. The four env-gated native tests
+cover datagram maximum boundary and oversize rejection without stream fallback,
+reliable-stream TS1 frame boundaries (8/1000/1200 bytes) and malformed-EOF failure,
+single-observer / single-receive-loop / idempotent-close contract validation, and both-peer
+receive-window + BBR configuration with non-empty `TryGetConnectionStatistics` snapshots. They
+use only an in-memory synthetic root and leaf (CN=localhost, SAN localhost, serverAuth EKU,
+exact leaf SHA-256 pin), TLS 1.3 and strict hostname validation — never production
+certificates or real node addresses.
 
 The native tests are env-gated because they need Windows x64 and the MsQuic 2.6.5 OpenSSL runtime:
 
@@ -200,9 +241,10 @@ dotnet test tests/TsubasaSharp.MsQuic.Tests/TsubasaSharp.MsQuic.Tests.csproj -c 
 When `MsQuicNativeDll` is set, the test project adds a self-contained win-x64 runtime and copies
 that DLL into its output as `msquic.dll`, so the wrapper's runtime-directory lookup loads 2.6.5
 instead of the shared framework's 2.5.12. Without both the env flag and the DLL property, the
-five unit facts pass and the three native tests are discovered and skipped. Local gated run
-against the 2.6.5 DLL above: 8 passed, 0 failed, 0 skipped. The output DLL SHA-256 equalled
-`7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
+21 unit tests pass and the four native tests are discovered and skipped. A previous local
+gated run against the 2.6.5 DLL above (before these additions) reported 8 passed, 0 failed,
+0 skipped; the new gated tuning test was not rerun for this change. The output DLL SHA-256
+equalled `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
 
 ## Loopback evidence (descriptive only — not a performance gate)
 
@@ -270,9 +312,10 @@ production speed result. Wider upstream and lossy-network measurements remain fu
 ## Attribution and licenses
 
 - **Meziantou.Framework.MsQuic 1.0.4** — MIT, Copyright © Gérald Barré.
-  NuGet: https://www.nuget.org/packages/Meziantou.Framework.MsQuic/1.0.4 ; source:
-  https://github.com/meziantou/Meziantou.Framework (commit
-  `10d1514a62e375d7ce0c259085506734648cf18c`). Verbatim license:
+  Vendored (modified) source: `src/Meziantou.Framework.MsQuic/` (upstream:
+  https://github.com/meziantou/Meziantou.Framework, commit
+  `10d1514a62e375d7ce0c259085506734648cf18c`; see its README for the change list and `LICENSE`).
+  Verbatim upstream license:
   [LICENSES/Meziantou.Framework.MsQuic-LICENSE.txt](LICENSES/Meziantou.Framework.MsQuic-LICENSE.txt).
 - **MsQuic 2.6.5 (OpenSSL x64 native runtime)** — Microsoft, MIT. Source:
   https://github.com/microsoft/msquic . Package:

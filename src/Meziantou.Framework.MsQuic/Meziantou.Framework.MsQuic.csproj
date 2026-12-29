@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Meziantou.Framework.MsQuic</RootNamespace>
+    <AssemblyName>Meziantou.Framework.MsQuic</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Upstream 1.0.4 uses the C# preview "updated memory safety rules" (the `safe` field modifier). -->
+    <LangVersion>preview</LangVersion>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <IsPackable>false</IsPackable>
+    <Description>Vendored, modified MIT-licensed copy of Meziantou.Framework.MsQuic 1.0.4 adding typed QUIC receive-window settings.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Tests" />
+  </ItemGroup>
+</Project>

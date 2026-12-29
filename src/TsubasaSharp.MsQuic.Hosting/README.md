@@ -34,6 +34,49 @@ the direct carrier uses a separate explicit `MsQuicSessionServer`.
   `CoverServer.TryCopyCurrentServerCertificate(out leaf, out chain, out context)` accessor.
   The direct listener is TLS 1.3-only and uses the same server identity as the cover host.
 
+## Receive windows, congestion control and connection statistics (opt-in; defaults unchanged)
+
+`MsQuicServerOptions` and `MsQuicClientHostOptions` expose these four opt-in properties. Their
+defaults leave every MsQuic setting unset and keep the previous behavior and wire format:
+
+| Property | Type | Default | Values |
+|---|---|---|---|
+| `StreamReceiveWindowBytes` | `int?` | `null` (64 KiB, auto-grow) | power of two, 4096..67,108,864 |
+| `StreamReceiveBufferBytes` | `int?` | `null` (4 KiB) | 4096..16,777,216 (any integer) |
+| `ConnectionFlowControlWindowBytes` | `int?` | `null` (16 MiB) | power of two, 4096..268,435,456 |
+| `CongestionControlAlgorithm` | `MsQuicCongestionControlAlgorithm` | `Default` (flag unset = existing CUBIC) | `Default`, `Cubic`, `Bbr` |
+
+`MsQuicServerOptions.Validate()` and `MsQuicClientHostComposer.Bind(...)` (also exercised by
+`CreateHost`) reject invalid values with `ArgumentOutOfRangeException`. The bounds are the public
+`MsQuicReceiveWindowLimits` constants; `MsQuicReceiveWindowLimits.Validate(...)` is the shared
+check. Configure both peers: a receive window only limits what the peer may send.
+
+`MsQuicSessionServer.CreateConnectionOptions` and the internal
+`MsQuicCarrierFactory.CreateClientConnectionOptions` map the four values into
+`MsQuicServerConnectionOptions` / `MsQuicClientConnectionOptions`. They are applied to
+`QUIC_SETTINGS` before the connection starts. Nothing is sent on the wire and every flag stays
+unset when the values are left at their defaults.
+
+Connection statistics are diagnostics only. These accessors return
+`IReadOnlyList<MsQuicConnectionStatisticsSnapshot>`, return an empty list after dispose, and
+never throw:
+
+- `MsQuicSessionServer.GetConnectionStatisticsSnapshots()` — one snapshot per tracked accepted
+  server connection, with a server-assigned `ConnectionId`.
+- `MsQuicServerHost.GetConnectionStatisticsSnapshots()` — forwards to its `DirectServer`.
+- `MsQuicCarrierFactory.GetConnectionStatisticsSnapshots()` — one per live client carrier
+  connection this factory created, with a factory-assigned `ConnectionId`.
+- `MsQuicClientHostComposer.CreateHost(plan, policySnapshot, secrets, options, hostOptions, out
+  IReadOnlyList<MsQuicNodeBinding> bindings)` — new overload; call
+  `bindings[i].CarrierFactory.GetConnectionStatisticsSnapshots()`. `Bind(...)` already exposes
+  the same bindings. The original five-argument `CreateHost` is unchanged.
+
+For one carrier, `MsQuicTs1Carrier.TryGetConnectionStatistics(out
+MsQuicConnectionStatisticsSnapshot? snapshot)` returns `false` after carrier dispose (and never
+throws). Snapshot fields and their native `QUIC_PARAM_CONN_STATISTICS_V2` mapping are listed in
+the [MsQuic README](../TsubasaSharp.MsQuic/README.md). A connection that closed concurrently is
+omitted; client entries that can no longer be read are pruned from the factory's tracking map.
+
 ## Security path and authentication-before-TS1
 
 1. Both sides call `MsQuicHostRuntime.EnsureSupported()` before composing or starting a
@@ -322,11 +365,12 @@ tests; Windows loopback performance must not be extrapolated.
 
 `tests/TsubasaSharp.MsQuic.Hosting.Tests` contains:
 
- - 24 ungated unit test cases for runtime-evaluation rules, client binding error codes, strict
+ - 31 ungated unit test cases for runtime-evaluation rules, client binding error codes, strict
   certificate validator (valid rooted hostname, wrong host, supplied name mismatch), host
   option copying/preference refusal, server option validation (including the 30-day timeout
-  ceiling and `ShutdownTimeout`), explicit `MsQuicDatagramOptions` bounds on both hosts, and
-  credential gate behavior. They also cover the shared one-time initialization helper (one
+  ceiling and `ShutdownTimeout`), explicit `MsQuicDatagramOptions` bounds on both hosts,
+  receive-window and congestion-control bounds and their server/client connection-option
+  mapping, and credential gate behavior. They also cover the shared one-time initialization helper (one
   factory call, concurrent first callers wait, cached success and the same cached exception
   for all callers), API-table pointer reader validation, and the pinned wrapper reflection
   shape (`_handle` safe handle, `_api`, pointer `Table`).
@@ -387,9 +431,10 @@ dotnet test tests/TsubasaSharp.MsQuic.Hosting.Tests/TsubasaSharp.MsQuic.Hosting.
   -p:MsQuicNativeDll=C:/path/to/msquic.dll -v minimal
 ```
 
-The last gated run on the merged stream and datagram carrier used the 2.6.5 DLL SHA-256 above:
-**34 passed, 0 failed, 0 skipped** on Windows 10 x64, .NET 11.0.1. On the same source, an ungated
-run reported 23 passed and 5 skipped (28 total). The gated test project adds a self-contained
+A previous gated run on the merged stream and datagram carrier used the 2.6.5 DLL SHA-256 above:
+**34 passed, 0 failed, 0 skipped** on Windows 10 x64, .NET 11.0.1, before the tuning options
+were added. After these changes the ungated run is **31 passed, 9 skipped** (40 total); the
+gated native suite was not rerun for this change. The gated test project adds a self-contained
 win-x64 runtime and compiles the native cases so the shared framework's 2.5.12 cannot win. The
 skipped/ungated result is expected and not a pass claim for the native path.
 
@@ -409,10 +454,11 @@ rerunning the gated test.
 
 ## Attribution and licenses
 
-This project references `TsubasaSharp.MsQuic` and directly references the pinned
-`Meziantou.Framework.MsQuic` 1.0.4 package. Same third-party components as that project:
-Meziantou.Framework.MsQuic 1.0.4 (MIT, Copyright Gérald Barré) and the official MsQuic 2.6.5
-OpenSSL runtime (Microsoft, MIT, plus bundled OpenSSL/third-party notices). See
+This project references `TsubasaSharp.MsQuic`, which in turn references the vendored
+(modified) `src/Meziantou.Framework.MsQuic` project (upstream Meziantou.Framework.MsQuic
+1.0.4, MIT, Copyright Gérald Barré). Same third-party components as that project:
+Meziantou.Framework.MsQuic 1.0.4 and the official MsQuic 2.6.5 OpenSSL runtime (Microsoft, MIT,
+plus bundled OpenSSL/third-party notices). See
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and the verbatim license copies in
 [`../TsubasaSharp.MsQuic/LICENSES/`](../TsubasaSharp.MsQuic/LICENSES/). The runtime
 DLL is supplied by the operator, is not committed, and is not redistributed by this project.
