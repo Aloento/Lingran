@@ -7,6 +7,8 @@ public enum Ts1CarrierKind
 {
     QuicHttp3 = 0,
     T1TlsHttp2 = 1,
+    /// <summary>Direct native MsQuic: TS1 frames on a QUIC byte stream or RFC 9221 QUIC DATAGRAM, without HTTP/3.</summary>
+    QuicNative = 2,
 }
 
 /// <summary>What the adapter can prove about the connection that carries TS1.</summary>

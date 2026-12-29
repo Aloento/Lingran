@@ -65,7 +65,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         foreach (ITs1CarrierFactory factory in factories)
         {
             ArgumentNullException.ThrowIfNull(factory);
-            if (factory.Kind is not (Ts1CarrierKind.QuicHttp3 or Ts1CarrierKind.T1TlsHttp2))
+            if (factory.Kind is not (Ts1CarrierKind.QuicHttp3 or Ts1CarrierKind.T1TlsHttp2 or Ts1CarrierKind.QuicNative))
             {
                 throw new ArgumentException("Unknown TS1 carrier kind.", nameof(factories));
             }
@@ -83,7 +83,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
         _allowUnverifiedCarrierTest = allowUnverifiedCarrierTest;
 
         if (_options.PreferredCarrier is { } preferred &&
-            preferred is not (Ts1CarrierKind.QuicHttp3 or Ts1CarrierKind.T1TlsHttp2))
+            preferred is not (Ts1CarrierKind.QuicHttp3 or Ts1CarrierKind.T1TlsHttp2 or Ts1CarrierKind.QuicNative))
         {
             throw new ArgumentOutOfRangeException(nameof(options), "Unknown preferred TS1 carrier.");
         }
