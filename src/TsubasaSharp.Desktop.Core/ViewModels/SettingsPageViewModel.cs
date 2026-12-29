@@ -36,6 +36,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     private readonly RuntimeSessionViewModel? _runtime;
     private string? _loadedFileName;
     private string? _loadedRuntimeText;
+    private bool _runtimeRejected;
     private ConfigFileError? _fileError;
 
     /// <summary>Creates the settings page.</summary>
@@ -241,6 +242,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     public string ResultTitle => _state switch
     {
         SettingsValidationState.Valid => Text["settings.result.validTitle"],
+        SettingsValidationState.Invalid when _runtimeRejected => Text["settings.result.runtimeRejectedTitle"],
         SettingsValidationState.Invalid => Text.Format("settings.result.invalidTitle", _diagnostics.Count),
         _ => Text["settings.result.emptyTitle"],
     };
@@ -249,6 +251,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     public string ResultBody => _state switch
     {
         SettingsValidationState.Valid => Text["settings.result.validBody"],
+        SettingsValidationState.Invalid when _runtimeRejected => Text["settings.result.runtimeRejectedBody"],
         SettingsValidationState.Invalid => Text["settings.result.invalidBody"],
         _ => Text["settings.result.emptyBody"],
     };
@@ -325,6 +328,7 @@ public sealed class SettingsPageViewModel : PageViewModel
     /// <summary>Runs validation and updates shared state only when the document is valid.</summary>
     public void Validate()
     {
+        _runtimeRejected = false;
         if (string.IsNullOrWhiteSpace(_editorText))
         {
             _state = SettingsValidationState.EmptyAttempt;
@@ -416,7 +420,18 @@ public sealed class SettingsPageViewModel : PageViewModel
 
         string candidate = _editorText;
         DesktopRuntimeOperationResult result = await _runtime.LoadConfigurationAsync(candidate);
-        _loadedRuntimeText = result.Succeeded ? candidate : null;
+        if (result.Succeeded)
+        {
+            _loadedRuntimeText = candidate;
+            _runtimeRejected = false;
+        }
+        else
+        {
+            _loadedRuntimeText = null;
+            _state = SettingsValidationState.Invalid;
+            _diagnostics = Array.Empty<ConfigDiagnostic>();
+            _runtimeRejected = true;
+        }
         NotifyValidationStateChanged();
     }
 

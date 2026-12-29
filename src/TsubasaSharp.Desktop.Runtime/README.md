@@ -49,10 +49,11 @@ DesktopRuntimeSnapshot now = runtime.Snapshot; // bind State, Error, Diagnostics
 
 // Queries use only loaded state and do not connect or change the controller:
 DesktopRuntimeNodesSnapshot nodes = runtime.GetNodesSnapshot(); // real exits; otherwise Unknown
-DesktopRuntimeRulesSnapshot rules = await runtime.GetRulesSnapshotAsync(); // compiled policy summary
+DesktopRuntimeRulesSnapshot rules = await runtime.GetRulesSnapshotAsync(); // rules, pools, default pool, fingerprint, warnings
 DesktopRuntimeDiagnosticsSnapshot diagnostics = await runtime.RunDiagnosticsAsync(); // config-derived probes
 
 // Call periodically if the UI wants to pick up new exit health/active connection count; no timer is built in.
+// Refresh clears Connected and Carrier when no running host exit remains verified as Connected.
 runtime.Refresh();
 
 DesktopRuntimeOperationResult disconnected = await runtime.DisconnectAsync();
@@ -89,7 +90,9 @@ TUN, LAN-share, Fake-IP or relay settings; `Snapshot.Features` is the explicit s
 - `ValidateAsync()` performs policy compilation, secret resolution, trust-root loading, explicit DNS host creation
   and real HTTP/2 client-host composition, then disposes it. It binds no listener, opens no connection and does not
   change `State` or `Revision`; `NotEvaluated` lists network reachability, health probes and unsupported OS features.
-- `GetRulesSnapshotAsync()` returns the compiled snapshot metadata and rule summaries. It does not evaluate a flow.
+  If cancellation is observed after composition it disposes that composition before returning Cancelled.
+- `GetRulesSnapshotAsync()` returns the compiled snapshot metadata, rule summaries, rule-set ids and the loaded plan's
+  pools (`DesktopRuntimePoolSnapshot`: selector, members, manual exit and default marker). It does not evaluate a flow.
 - `RunDiagnosticsAsync()` runs the registered config-derived diagnostic probes (including `config.rules-snapshot`).
   `Report.Results` contains the whole catalog; checks without a registered probe are explicitly `Unavailable`, as are
   the IDs in `UnavailableCheckIds`. Do not render those as healthy; this call performs no network measurement.
@@ -97,6 +100,10 @@ TUN, LAN-share, Fake-IP or relay settings; `Snapshot.Features` is the explicit s
   controller. Before a real connected exit, State and Health are `Unknown` (not healthy). Exit health uses only the
   real local observation; no latency, throughput, success rate or carrier connection count is ever fabricated.
   `LocalProxyActiveConnections` is the real ClientHost loopback-entry active connection count, not a carrier count.
+- `Refresh()` reads the live host only while a composition exists. It derives `Carrier` and `Connected` from an exit that
+  is actually Connected with a verified carrier; a missing connected exit records a sanitized `connection_lost` error
+  and `Failed` state (and subsequent refreshes can restore `Connected` when an exit reconnects). Disconnect also cleans
+  up a composition in that degraded Failed state.
 - `ConfigSource` is `memory` or `file` (with path); `Configuration` is a summary only. `LocalProxy` arrives only
   from a bound real entry; `Carrier` only from a verified real connected exit. `Uptime` is null when not Connected.
 - Logs are a bounded ring (last 200 entries) of codes plus fixed/safe messages. They never contain tokens, secret
@@ -106,6 +113,7 @@ TUN, LAN-share, Fake-IP or relay settings; `Snapshot.Features` is the explicit s
 
 `tests/TsubasaSharp.Desktop.Runtime.Tests` (xunit) covers strict configuration fields/unsupported gates, validation
 and secret canaries, lifecycle races/cancellation/dispose, snapshot and exit mapping contracts, query availability,
-and startup failure cleanup/retry against a real composed host with a refused localhost endpoint. No successful
+and startup failure cleanup/retry against a real composed host with a refused localhost endpoint. Current count: 51
+passing Runtime.Tests in Release. No successful
 real TLS 1.3 connection E2E has been run on this Windows host; a GUI must still surface a real connect failure
 rather than claim connectivity. This is bounded evidence, not a claim of live outbound connectivity on this host.

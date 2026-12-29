@@ -16,6 +16,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
 {
     private const int MaxLogEntries = 200;
     private static readonly DesktopRuntimeCarrier Http2Tls13 = new() { Name = "http2", TlsVersion = "tls1.3" };
+    private static readonly DesktopRuntimeError ConnectionLostError = DesktopRuntimeErrors.FromDiagnostic(
+        new DesktopRuntimeDiagnostic("desktop_runtime.connection_lost", "$", "No connected TLS 1.3 HTTP/2 exit remains; the connected state was cleared."));
 
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -124,7 +126,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 return InvalidReport(DesktopRuntimeErrors.NoConfigurationDiagnostic());
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            RegisterOperation(linked);
+            if (!RegisterOperation(linked))
+                return InvalidReport(DesktopRuntimeErrors.DisposedDiagnostic());
             try
             {
                 DesktopCompositionResult created;
@@ -142,7 +145,12 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 }
 
                 if (linked.IsCancellationRequested)
-                    return InvalidReport(DesktopRuntimeErrors.CancelledDiagnostic("Validation was cancelled."));
+                {
+                    DesktopRuntimeDiagnostic? cancelledCleanup = await TryDisposeCompositionAsync(created.Composition).ConfigureAwait(false);
+                    return cancelledCleanup is not null
+                        ? InvalidReport(cancelledCleanup)
+                        : InvalidReport(DesktopRuntimeErrors.CancelledDiagnostic("Validation was cancelled."));
+                }
                 if (!created.IsValid || created.Composition is null)
                 {
                     DesktopRuntimeDiagnostic primary = created.Diagnostics.FirstOrDefault(static d => d.Severity == DesktopRuntimeDiagnosticSeverity.Error)
@@ -208,7 +216,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 return ErrorResult(DesktopRuntimeErrors.NoConfigurationDiagnostic());
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            RegisterOperation(linked);
+            if (!RegisterOperation(linked))
+                return ErrorResult(DesktopRuntimeErrors.DisposedDiagnostic());
             try
             {
                 DesktopRuntimeSnapshot connecting = _snapshot with
@@ -368,7 +377,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             DesktopRuntimeState state = _snapshot.State;
             if (state is DesktopRuntimeState.Idle or DesktopRuntimeState.Stopped)
                 return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = _loadWarnings };
-            if (state == DesktopRuntimeState.Failed)
+            if (state == DesktopRuntimeState.Failed && _composition is null)
             {
                 DesktopRuntimeSnapshot stopped = _snapshot with
                 {
@@ -388,7 +397,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 Publish(stopped);
                 return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = _loadWarnings };
             }
-            if (state != DesktopRuntimeState.Connected)
+            if (state != DesktopRuntimeState.Connected && _composition is null)
                 return ErrorResult(DesktopRuntimeErrors.InvalidStateDiagnostic("Disconnect can only run from Connected, Failed, Idle or Stopped."));
 
             DesktopRuntimeComposition? composition = _composition;
@@ -458,7 +467,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             return;
         try
         {
-            if (_composition is null || _snapshot.State != DesktopRuntimeState.Connected)
+            if (_composition is null || _snapshot.State is not (DesktopRuntimeState.Connected or DesktopRuntimeState.Failed))
                 return;
             ClientHostStatus status;
             ExitHealthSnapshot health;
@@ -473,20 +482,33 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
             }
             DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint);
             IReadOnlyList<DesktopRuntimeExitSnapshot> exits = MapExits(status, health);
-            DesktopRuntimeCarrier? carrier = local is null ? null : Http2Tls13;
-            if (ExitsEqual(_snapshot.Exits, exits)
+            (DesktopRuntimeState state, DesktopRuntimeCarrier? carrier) = AssessConnection(status.State, local, exits);
+            DesktopRuntimeError? error = state == DesktopRuntimeState.Connected ? null : ConnectionLostError;
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            bool changedState = state != _snapshot.State;
+            DateTimeOffset? connectedAt = state == DesktopRuntimeState.Connected
+                ? changedState ? now : _snapshot.ConnectedAtUtc
+                : null;
+            if (!changedState
+                && ExitsEqual(_snapshot.Exits, exits)
                 && _snapshot.LocalProxyActiveConnections == status.ActiveConnections
                 && Equals(_snapshot.LocalProxy, local)
-                && Equals(_snapshot.Carrier, carrier))
+                && Equals(_snapshot.Carrier, carrier)
+                && Equals(_snapshot.Error, error)
+                && Equals(_snapshot.ConnectedAtUtc, connectedAt))
             {
                 return;
             }
             Publish(_snapshot with
             {
+                State = state,
+                StateChangedAtUtc = changedState ? now : _snapshot.StateChangedAtUtc,
                 Exits = exits,
                 LocalProxyActiveConnections = status.ActiveConnections,
                 LocalProxy = local,
                 Carrier = carrier,
+                Error = error,
+                ConnectedAtUtc = connectedAt,
             });
         }
         finally
@@ -555,7 +577,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 return ErrorResult(DesktopRuntimeErrors.InvalidStateDiagnostic("Load can only start from Idle, Failed or Stopped."));
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            RegisterOperation(linked);
+            if (!RegisterOperation(linked))
+                return ErrorResult(DesktopRuntimeErrors.DisposedDiagnostic());
             try
             {
                 _loaded = null;
@@ -832,10 +855,15 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         }
     }
 
-    private void RegisterOperation(CancellationTokenSource linked)
+    private bool RegisterOperation(CancellationTokenSource linked)
     {
         lock (_sync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+                return false;
             _operationCts = linked;
+            return true;
+        }
     }
 
     private void ClearOperation(CancellationTokenSource linked)
@@ -902,6 +930,22 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         if (endpoint is null || !IPAddress.IsLoopback(endpoint.Address))
             return null;
         return new DesktopRuntimeLocalProxy { Address = endpoint.Address.ToString(), Port = endpoint.Port };
+    }
+
+    /// <summary>Only a running host with a loopback entry and a verified connected exit may be shown as Connected.</summary>
+    internal static (DesktopRuntimeState State, DesktopRuntimeCarrier? Carrier) AssessConnection(
+        ClientHostState hostState,
+        DesktopRuntimeLocalProxy? local,
+        IReadOnlyList<DesktopRuntimeExitSnapshot> exits)
+    {
+        if (hostState != ClientHostState.Running || local is null)
+            return (DesktopRuntimeState.Failed, null);
+        foreach (DesktopRuntimeExitSnapshot exit in exits)
+        {
+            if (exit.State == DesktopRuntimeExitState.Connected && exit.Carrier is not null)
+                return (DesktopRuntimeState.Connected, exit.Carrier);
+        }
+        return (DesktopRuntimeState.Failed, null);
     }
 
     private static IReadOnlyList<DesktopRuntimeExitSnapshot> MapExits(ClientHostStatus status, ExitHealthSnapshot health)

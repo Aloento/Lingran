@@ -28,6 +28,15 @@ public interface IClientRuntimeService : IAsyncDisposable
 
     /// <summary>Requests cancellation of the operation currently in progress.</summary>
     void RequestCancel();
+
+    /// <summary>Joins configured nodes with the latest real runtime observations; missing observations stay Unknown.</summary>
+    DesktopRuntimeNodesSnapshot GetNodesSnapshot();
+
+    /// <summary>Reads the compiled policy and pools for the loaded configuration without evaluating a flow.</summary>
+    Task<DesktopRuntimeRulesSnapshot> GetRulesSnapshotAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Runs only the registered config-derived probes and the rule-set snapshot probe; no network or OS inspection.</summary>
+    Task<DesktopRuntimeDiagnosticsSnapshot> RunDiagnosticsAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>Owns the production runtime controller and forwards its snapshots without altering them.</summary>
@@ -68,6 +77,17 @@ public sealed class DesktopClientRuntimeService : IClientRuntimeService
 
     /// <inheritdoc />
     public void RequestCancel() => _runtime.RequestCancel();
+
+    /// <inheritdoc />
+    public DesktopRuntimeNodesSnapshot GetNodesSnapshot() => _runtime.GetNodesSnapshot();
+
+    /// <inheritdoc />
+    public Task<DesktopRuntimeRulesSnapshot> GetRulesSnapshotAsync(CancellationToken cancellationToken = default) =>
+        _runtime.GetRulesSnapshotAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task<DesktopRuntimeDiagnosticsSnapshot> RunDiagnosticsAsync(CancellationToken cancellationToken = default) =>
+        _runtime.RunDiagnosticsAsync(cancellationToken);
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()

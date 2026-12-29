@@ -1,11 +1,37 @@
 using TsubasaSharp.Desktop.Runtime;
 using TsubasaSharp.Diagnostics;
 using TsubasaSharp.Policy;
+using TsubasaSharp.ClientHost;
 
 namespace TsubasaSharp.Desktop.Runtime.Tests;
 
 public sealed class RuntimeInspectionTests
 {
+    [Fact]
+    public void Refresh_assessment_requires_a_running_host_entry_and_verified_connected_exit()
+    {
+        var local = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 };
+        var carrier = new DesktopRuntimeCarrier { Name = "http2", TlsVersion = "tls1.3" };
+        var connected = new DesktopRuntimeExitSnapshot
+        {
+            NodeId = "edge-a",
+            State = DesktopRuntimeExitState.Connected,
+            Health = DesktopRuntimeValidationState.Healthy,
+            Carrier = carrier,
+        };
+
+        Assert.Equal((DesktopRuntimeState.Connected, carrier), DesktopClientRuntime.AssessConnection(
+            ClientHostState.Running, local, [connected]));
+        Assert.Equal((DesktopRuntimeState.Failed, (DesktopRuntimeCarrier?)null), DesktopClientRuntime.AssessConnection(
+            ClientHostState.Running, local, [connected with { State = DesktopRuntimeExitState.Reconnecting }]));
+        Assert.Equal((DesktopRuntimeState.Failed, (DesktopRuntimeCarrier?)null), DesktopClientRuntime.AssessConnection(
+            ClientHostState.Running, local, [connected with { Carrier = null }]));
+        Assert.Equal((DesktopRuntimeState.Failed, (DesktopRuntimeCarrier?)null), DesktopClientRuntime.AssessConnection(
+            ClientHostState.Running, null, [connected]));
+        Assert.Equal((DesktopRuntimeState.Failed, (DesktopRuntimeCarrier?)null), DesktopClientRuntime.AssessConnection(
+            ClientHostState.Stopped, local, [connected]));
+    }
+
     [Fact]
     public async Task QueriesBeforeConfiguration_AreExplicitlyUnavailableWithoutInventingErrors()
     {
@@ -65,6 +91,14 @@ public sealed class RuntimeInspectionTests
         Assert.Equal(Enumerable.Range(rules.Rules.Count == 0 ? 0 : rules.Rules[0].Index, rules.Rules.Count), rules.Rules.Select(rule => rule.Index));
         Assert.Empty(rules.RuleSetIds);
         Assert.Empty(rules.Diagnostics);
+        Assert.Equal("primary", rules.DefaultPoolId);
+        DesktopRuntimePoolSnapshot pool = Assert.Single(rules.Pools);
+        Assert.Equal("primary", pool.Id);
+        Assert.True(pool.IsDefault);
+        Assert.Equal(TsubasaSharp.Config.ExitSelectorKind.Failover, pool.Selector);
+        Assert.Equal(["edge-a"], pool.Members);
+        Assert.Null(pool.ManualNodeId);
+        Assert.DoesNotContain(rules.ToString(), "secret", StringComparison.OrdinalIgnoreCase);
         Assert.Equal(before.Revision, runtime.Snapshot.Revision);
         Assert.Equal(DesktopRuntimeState.Idle, runtime.Snapshot.State);
         Assert.Null(runtime.Snapshot.LocalProxy);

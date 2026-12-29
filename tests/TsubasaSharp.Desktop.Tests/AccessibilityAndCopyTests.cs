@@ -106,20 +106,29 @@ public sealed class LocalizedDiagnosticsTests
     }
 
     [Fact]
-    public void Copy_describes_not_measured_values_and_catalog_probeless_checks_honestly()
+    public void Copy_describes_not_measured_values_and_config_diagnostic_limits_honestly()
     {
         foreach (AppLanguage language in Enum.GetValues<AppLanguage>())
         {
             AppLocalizer text = new(language);
             Assert.Contains(text["common.notMeasured"], text["dashboard.metrics.note"]);
-            string toolsCopy = string.Join(" ", text["page.tools.description"], text["tools.catalog.note"], text["tools.legend.body"]);
-            Assert.DoesNotContain("Unavailable", toolsCopy);
-            Assert.DoesNotContain("Indeterminate", toolsCopy);
-            Assert.DoesNotContain("不可用", toolsCopy);
-            Assert.DoesNotContain("不确定", toolsCopy);
-            bool saysDiagnosticsAreNotRun = text["tools.stats.engine"].Contains("does not run", StringComparison.Ordinal)
-                || text["tools.stats.engine"].Contains("不运行", StringComparison.Ordinal);
-            Assert.True(saysDiagnosticsAreNotRun);
+            string boundary = text["tools.runtime.boundary"];
+            Assert.Contains(language == AppLanguage.English ? "No network probe" : "不会执行网络探测", boundary);
+            Assert.Contains(language == AppLanguage.English ? "OS enforcement" : "系统强制", boundary);
+            Assert.Contains(language == AppLanguage.English ? "not passes" : "不视为通过", boundary);
+            string toolsCopy = string.Join(" ", text["page.tools.description"], text["tools.catalog.note"], text["tools.legend.body"], boundary);
+            if (language == AppLanguage.English)
+            {
+                Assert.Contains("Unavailable", toolsCopy);
+                Assert.Contains("indeterminate", toolsCopy);
+            }
+            else
+            {
+                Assert.Contains("不可用", toolsCopy);
+                Assert.Contains("无法判定", toolsCopy);
+            }
+            Assert.DoesNotContain(text["tools.stats.engine"], new[] { "does not run diagnostics" });
+            Assert.Contains(language == AppLanguage.English ? "no network probes" : "不发送网络探测", text["tools.stats.engine"]);
         }
     }
 }
