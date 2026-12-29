@@ -38,7 +38,9 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             RemoteEndPoint = endpoint,
             MaxInboundBidirectionalStreams = 0,
             MaxInboundUnidirectionalStreams = 0,
-            HandshakeTimeout = TimeSpan.FromSeconds(5),
+            // Generous deadline: a cold thread pool under a full parallel solution run must not turn
+            // an expected TLS alert into a client-side handshake timeout.
+            HandshakeTimeout = TimeSpan.FromSeconds(20),
             IdleTimeout = TimeSpan.FromSeconds(20),
             ClientAuthenticationOptions = new SslClientAuthenticationOptions
             {
@@ -75,9 +77,51 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
         var watch = Stopwatch.StartNew();
         using var udp = new UdpClient();
         await udp.SendAsync(payload, new IPEndPoint(IPAddress.Loopback, port));
-        Task<UdpReceiveResult> receive = udp.ReceiveAsync();
-        Task finished = await Task.WhenAny(receive, Task.Delay(waitMs));
-        return finished == receive ? (receive.Result.Buffer, watch.ElapsedMilliseconds) : (null, watch.ElapsedMilliseconds);
+        using var receiveCts = new CancellationTokenSource(waitMs);
+        try
+        {
+            UdpReceiveResult result = await udp.ReceiveAsync(receiveCts.Token);
+            return (result.Buffer, watch.ElapsedMilliseconds);
+        }
+        catch (OperationCanceledException)
+        {
+            return (null, watch.ElapsedMilliseconds);
+        }
+    }
+
+    private static async Task<bool> TcpListenerAcceptsAsync(int port)
+    {
+        try
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(1));
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    // Ephemeral TCP and UDP port namespaces are independent. The host itself draws both ports
+    // atomically, but under a parallel solution run another test assembly can transiently own a TCP
+    // listener on the number MsQuic picked for UDP. That would make the negative TCP-on-QUIC-port probe
+    // observe a foreign listener rather than this host. Retry with a fresh host before asserting; the
+    // final host still goes through the unchanged assertion.
+    private static async Task<QuicStreamServerHost> StartHostWithoutForeignTcpListenerAsync(
+        ServerConfig config, QuicStreamServerOptions options, ServerHostOptions hostOptions, JsonObject report)
+    {
+        const int maxAttempts = 5;
+        for (int attempt = 1; ; attempt++)
+        {
+            QuicStreamServerHost host = await QuicStreamServerHost.StartAsync(config, options, hostOptions);
+            if (attempt == maxAttempts || !await TcpListenerAcceptsAsync(host.DirectEndPoint.Port))
+            {
+                report["hostStartAttempts"] = attempt;
+                return host;
+            }
+            await host.DisposeAsync();
+        }
     }
 
     private static (int DcidLength, int ScidLength, string[] Versions) ParseVersionNegotiation(byte[] reply)
@@ -95,6 +139,33 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             offset += 4;
         }
         return (dcidLength, scidLength, versions.ToArray());
+    }
+
+    private static void WriteProbeReport(JsonObject report, ITestOutputHelper output, bool writeFailureCopy)
+    {
+        string json = report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        output.WriteLine(json);
+        try
+        {
+            string? reportPath = Environment.GetEnvironmentVariable("TSUBASHARP_ANTI_DETECT_PROBE_REPORT");
+            if (!string.IsNullOrWhiteSpace(reportPath))
+            {
+                string fullPath = Path.GetFullPath(reportPath);
+                Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+                File.WriteAllText(fullPath, json + Environment.NewLine);
+            }
+            if (writeFailureCopy)
+            {
+                string fallbackPath = Path.Combine(Path.GetTempPath(), "tsubasa-anti-detect-probe-failure.json");
+                File.WriteAllText(fallbackPath, json + Environment.NewLine);
+                output.WriteLine("Probe failure report: " + fallbackPath);
+            }
+        }
+        catch (Exception writeError)
+        {
+            // Diagnostics must never replace the original assertion failure.
+            output.WriteLine("Probe report write failed: " + writeError.Message);
+        }
     }
 
     [ThinQuicFact]
@@ -119,18 +190,31 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
         var config = HostConfigJson.Parse(document);
         var created = await QuicStreamServerConfiguration.CreateAsync(config, hostOptions, CancellationToken.None);
         Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
-        QuicStreamServerHost host = await QuicStreamServerHost.StartAsync(config, created.Options!, hostOptions);
         var report = new JsonObject
         {
             ["probe"] = "tsubasa-anti-detect-local-baseline",
             ["recordedAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
-            ["quicPort"] = host.DirectEndPoint.Port,
-            ["coverPort"] = host.Host.BoundPort,
             ["certFingerprint"] = certFingerprint,
         };
+        QuicStreamServerHost host = await StartHostWithoutForeignTcpListenerAsync(config, created.Options!, hostOptions, report);
+        report["quicPort"] = host.DirectEndPoint.Port;
+        report["coverPort"] = host.Host.BoundPort;
+        string stage = "setup";
+        var probeWatch = Stopwatch.StartNew();
+        long stageStartedAtMs = 0;
+        var stageTimings = new JsonObject();
+        void EnterStage(string next)
+        {
+            long now = probeWatch.ElapsedMilliseconds;
+            if (stage != "setup") stageTimings[stage] = now - stageStartedAtMs;
+            stage = next;
+            stageStartedAtMs = now;
+        }
+        bool bodySucceeded = false;
         try
         {
             // M3: h3 ALPN probe currently fails with TLS alert no_application_protocol (0x178).
+            EnterStage("h3-alpn-probe");
             var h3Probe = new JsonObject();
             var watch = Stopwatch.StartNew();
             try
@@ -154,6 +238,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             report["h3AlpnProbe"] = h3Probe;
 
             // M3: unsupported QUIC version receives Version Negotiation with MsQuic's version list.
+            EnterStage("unsupported-version-probe");
             byte[] unsupported = new byte[1200];
             unsupported[0] = 0xc0;
             unsupported[1] = 0x0a;
@@ -163,7 +248,9 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             unsupported[5] = 8;
             RandomNumberGenerator.Fill(unsupported.AsSpan(6, 8));
             unsupported[14] = 0;
-            (byte[]? versionReply, long versionElapsed) = await ExchangeUdpAsync(host.DirectEndPoint.Port, unsupported, 1200);
+            // 5 s (not 1.2 s): the assertion is that MsQuic replies with VN, not how fast a cold
+            // thread pool schedules the receive continuation during a full parallel test run.
+            (byte[]? versionReply, long versionElapsed) = await ExchangeUdpAsync(host.DirectEndPoint.Port, unsupported, 5000);
             var vnProbe = new JsonObject { ["replyPresent"] = versionReply is not null, ["elapsedMs"] = versionElapsed };
             if (versionReply is not null)
             {
@@ -179,6 +266,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             report["unsupportedVersionProbe"] = vnProbe;
 
             // M3: random short UDP datagrams (3 trials); record any stateless-reset-like replies.
+            EnterStage("random-udp-probes");
             var randomProbes = new JsonArray();
             for (int trial = 0; trial < 3; trial++)
             {
@@ -201,6 +289,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             report["randomUdpProbes"] = randomProbes;
 
             // TCP on the UDP QUIC port must not connect (cover is separate in v0).
+            EnterStage("tcp-on-quic-port-probe");
             string tcpOnQuicError;
             try
             {
@@ -216,6 +305,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             Assert.NotEqual("connected", tcpOnQuicError);
 
             // Cover TCP endpoint: real HTTP/1.1 + TLS 1.3 where the platform can act as a TLS 1.3 client.
+            EnterStage("cover-tcp-probe");
             var coverProbe = new JsonObject { ["certFingerprint"] = host.Host.CertificateStatus.Sha256Fingerprint };
             if (!OperatingSystem.IsWindows() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
             {
@@ -252,6 +342,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             report["coverTcpProbe"] = coverProbe;
 
             // M3: correct ALPN + HTTP request on admission stream 0 closes with 0x1003.
+            EnterStage("malformed-admission-probe");
             var malformedProbe = new JsonObject();
             (MsQuicConnection malformedConnection, _) = await ConnectRawAsync(
                 host.DirectEndPoint, HostConfigJson.Domain, QuicStreamProtocol.AlpnText);
@@ -263,7 +354,8 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
                 try
                 {
                     byte[] scratch = new byte[16];
-                    malformedProbe["streamRead"] = await stream.ReadAsync(scratch, new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token);
+                    using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    malformedProbe["streamRead"] = await stream.ReadAsync(scratch, readCts.Token);
                 }
                 catch (Exception exception)
                 {
@@ -271,7 +363,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
                 }
                 try
                 {
-                    MsQuicException closed = await malformedConnection.Closed.WaitAsync(TimeSpan.FromSeconds(5));
+                    MsQuicException closed = await malformedConnection.Closed.WaitAsync(TimeSpan.FromSeconds(15));
                     malformedProbe["applicationError"] = "0x" + (closed.ApplicationErrorCode ?? 0).ToString("x");
                     malformedProbe["transportError"] = "0x" + (closed.TransportErrorCode ?? 0).ToString("x");
                     Assert.Equal(0x1003, closed.ApplicationErrorCode);
@@ -285,6 +377,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             report["malformedAdmission"] = malformedProbe;
 
             // M3: canonical-length wrong bearer receives one 0x01 byte and connection close 0x1001.
+            EnterStage("wrong-bearer-probe");
             var wrongTokenProbe = new JsonObject();
             (MsQuicConnection wrongTokenConnection, _) = await ConnectRawAsync(
                 host.DirectEndPoint, HostConfigJson.Domain, QuicStreamProtocol.AlpnText);
@@ -293,12 +386,13 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
                 await using MsQuicStream stream = await wrongTokenConnection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional);
                 await stream.WriteAsync(AdmissionFrame(new string('A', 43)), completeWrites: false);
                 byte[] reply = new byte[1];
-                int read = await stream.ReadAsync(reply, new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token);
+                using var replyCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                int read = await stream.ReadAsync(reply, replyCts.Token);
                 wrongTokenProbe["replyByte"] = "0x" + reply[0].ToString("x");
                 wrongTokenProbe["replyLength"] = read;
                 Assert.Equal(1, read);
                 Assert.Equal(0x01, reply[0]);
-                MsQuicException closed = await wrongTokenConnection.Closed.WaitAsync(TimeSpan.FromSeconds(5));
+                MsQuicException closed = await wrongTokenConnection.Closed.WaitAsync(TimeSpan.FromSeconds(15));
                 wrongTokenProbe["applicationError"] = "0x" + (closed.ApplicationErrorCode ?? 0).ToString("x");
                 wrongTokenProbe["transportError"] = "0x" + (closed.TransportErrorCode ?? 0).ToString("x");
                 Assert.Equal(0x1001, closed.ApplicationErrorCode);
@@ -306,6 +400,7 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             report["wrongBearerAdmission"] = wrongTokenProbe;
 
             // M5: arbitrary SNI currently completes with the same single certificate (no SNI selection yet).
+            EnterStage("mismatched-sni-probe");
             var sniProbe = new JsonObject();
             (MsQuicConnection sniConnection, string sniFingerprint) = await ConnectRawAsync(
                 host.DirectEndPoint, "other.example", QuicStreamProtocol.AlpnText);
@@ -318,19 +413,37 @@ public sealed class AntiDetectProbeAcceptanceNativeTests
             }
             report["mismatchedSniProbe"] = sniProbe;
 
-            string json = report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-            _output.WriteLine(json);
-            string? reportPath = Environment.GetEnvironmentVariable("TSUBASHARP_ANTI_DETECT_PROBE_REPORT");
-            if (!string.IsNullOrWhiteSpace(reportPath))
-            {
-                string fullPath = Path.GetFullPath(reportPath);
-                Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-                await File.WriteAllTextAsync(fullPath, json + Environment.NewLine);
-            }
+            EnterStage("report-write");
+            report["elapsedMs"] = probeWatch.ElapsedMilliseconds;
+            report["stageDurationsMs"] = stageTimings;
+            WriteProbeReport(report, _output, writeFailureCopy: false);
+            bodySucceeded = true;
+        }
+        catch (Exception exception)
+        {
+            report["failedStage"] = stage;
+            report["elapsedMs"] = probeWatch.ElapsedMilliseconds;
+            report["stageDurationsMs"] = stageTimings;
+            report["failure"] = exception.ToString();
+            WriteProbeReport(report, _output, writeFailureCopy: true);
+            throw;
         }
         finally
         {
-            await host.DisposeAsync();
+            try
+            {
+                await host.DisposeAsync();
+            }
+            catch (Exception disposeException)
+            {
+                report["disposeFailure"] = disposeException.ToString();
+                _output.WriteLine("Probe host dispose failed: " + disposeException);
+                if (bodySucceeded)
+                {
+                    WriteProbeReport(report, _output, writeFailureCopy: true);
+                    throw;
+                }
+            }
         }
     }
 }
