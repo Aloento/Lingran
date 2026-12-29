@@ -23,6 +23,7 @@ public sealed partial class FabricSession
     private readonly List<uint> _pendingAcceptIds = new();
     private readonly Queue<Ts1Record> _sessionControlQueue = new();
     private readonly Dictionary<string, long> _counters = new(StringComparer.Ordinal);
+    private readonly object _counterLock = new();
     private readonly Dictionary<uint, long> _deficits = new();
     private readonly Dictionary<uint, int> _roundRobinCursor = new();
     private readonly Queue<Ts1FlowClosedInfo> _closedFlowOutcomes = new();
@@ -168,10 +169,19 @@ public sealed partial class FabricSession
     public long GetCounter(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        return _counters.TryGetValue(name, out long value) ? value : 0;
+        lock (_counterLock)
+        {
+            return _counters.TryGetValue(name, out long value) ? value : 0;
+        }
     }
 
-    public IReadOnlyDictionary<string, long> GetCountersSnapshot() => new Dictionary<string, long>(_counters, StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, long> GetCountersSnapshot()
+    {
+        lock (_counterLock)
+        {
+            return new Dictionary<string, long>(_counters, StringComparer.Ordinal);
+        }
+    }
 
     public bool TryGetFlow(uint flowId, out Flow? flow)
     {
@@ -269,8 +279,11 @@ public sealed partial class FabricSession
             return;
         }
 
-        _counters.TryGetValue(name, out long current);
-        _counters[name] = current + delta;
+        lock (_counterLock)
+        {
+            _counters.TryGetValue(name, out long current);
+            _counters[name] = current + delta;
+        }
     }
 
     // ---------------------------------------------------------------------

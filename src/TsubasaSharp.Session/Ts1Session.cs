@@ -35,8 +35,6 @@ public sealed class Ts1Session : IAsyncDisposable
     private Task? _loopTask;
     private Task? _timerTask;
     private Ts1SessionStatus _status = null!;
-    private IReadOnlyDictionary<string, long> _counters =
-        new Dictionary<string, long>(StringComparer.Ordinal);
     private uint[] _pendingAcceptIds = [];
     private Ts1PendingFlow[] _pendingAcceptFlows = [];
     private long _progressSequence;
@@ -127,8 +125,8 @@ public sealed class Ts1Session : IAsyncDisposable
     public IReadOnlyList<uint> PendingAcceptFlowIds => _pendingAcceptIds;
     /// <summary>Pending inbound flows together with their TS1 flow kind, for kind-aware exit admission.</summary>
     public IReadOnlyList<Ts1PendingFlow> PendingAcceptFlows => _pendingAcceptFlows;
-    public IReadOnlyDictionary<string, long> GetCountersSnapshot() => _counters;
-    public long GetCounter(string name) => _counters.TryGetValue(name, out long value) ? value : 0;
+    public IReadOnlyDictionary<string, long> GetCountersSnapshot() => _fabric.GetCountersSnapshot();
+    public long GetCounter(string name) => _fabric.GetCounter(name);
     // Test-visible observation only; callers cannot rely on scheduler details as a public contract.
     internal int InboundBatchCount => Volatile.Read(ref _inboundBatchCount);
     internal int MaxInboundBatchSize => Volatile.Read(ref _maxInboundBatchSize);
@@ -539,15 +537,10 @@ public sealed class Ts1Session : IAsyncDisposable
             }
         }
 
-        var counters = _fabric.GetCountersSnapshot();
-        _counters = counters;
         long progress = 0;
         foreach (string name in ProgressCounterNames)
         {
-            if (counters.TryGetValue(name, out long value))
-            {
-                progress += value;
-            }
+            progress += _fabric.GetCounter(name);
         }
 
         _progressSequence = progress;
