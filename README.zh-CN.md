@@ -4,7 +4,7 @@
   <img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp logo" width="160" />
 </p>
 
-**一个从零编写、边界清晰的薄 QUIC-STREAM/1 TCP 出口基础，按可测试的切片逐步构建。**
+**一个从零编写、边界清晰的薄 QUIC-STREAM/1 TCP/UDP 出口基础，按可测试的切片逐步构建。**
 
 **简体中文** | [English](README.md) · [文档](docs/zh-CN/index.md) · [项目状态](docs/zh-CN/status.md)
 
@@ -13,28 +13,28 @@
 
 ## 概览
 
-Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是原生 MsQuic 上的 **QUIC-STREAM/1**（`ts1-quic-stream/1`，QUIC v1 + TLS 1.3）。围绕它的是策略评估、回环代理入口、数值 TCP 出口协议以及显式连接器/授权器接缝——每个都是边界清晰的小型库。CLI、`ServerHost` 与桌面运行时都组合这条薄 TCP 出口路径。UDP 出口等待未来的薄 DATAGRAM 传输，目前不可用并失败关闭。
+Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是原生 MsQuic 上的 **QUIC-STREAM/1**（`ts1-quic-stream/1`，QUIC v1 + TLS 1.3）。围绕它的是策略评估、回环代理入口、数值 TCP/UDP 出口协议以及显式连接器/授权器接缝——每个都是边界清晰的小型库。CLI、`ServerHost` 与桌面运行时组合这条薄 TCP 出口路径，CLI 还可显式启用薄 UDP DATAGRAM 出口。UDP DATAGRAM 默认关闭，需客户端（`quicStream.enableDatagrams: true`）与服务端（`quicStream.udpExit.allow`）同时启用，否则以不可用失败关闭。
 
 ### 一览
 
 | 方面 | 当前状态 |
 | :--- | :--- |
 | **阶段** | 从零编写的预发布基础；持续开发中 |
-| **发布** | 没有 v1.0.0 标签、包、安装器或服务 |
-| **载体** | QUIC-STREAM/1（`ts1-quic-stream/1`），QUIC v1 + TLS 1.3；0 号流进行 bearer 准入，之后每条客户端双向流承载一条可靠 TCP 出口流。DATAGRAM、UDP 出口与 0-RTT 已禁用（v0）。旧 TS1 会话/运行时与 HTTP 通道/HTTP2 载体项目已删除。 |
+| **发布** | 没有 v1.0.0 标签、已发布的包、安装器或服务 |
+| **载体** | QUIC-STREAM/1（`ts1-quic-stream/1`），QUIC v1 + TLS 1.3；0 号流进行 bearer 准入，之后每条客户端双向流承载一条可靠 TCP 出口流；双方显式启用时可附带尽力而为的 RFC 9221 DATAGRAM UDP 出口。0-RTT 已禁用（v0）。旧 TS1 会话/运行时与 HTTP 通道/HTTP2 载体项目已删除。 |
 | **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由 `Desktop.Runtime` 支撑的 Avalonia 桌面壳——全部只使用薄 QUIC-STREAM/1 |
-| **运行时要求** | 运营者提供的原生 MsQuic **2.6.5 OpenSSL x64**（未提交）；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root` |
+| **运行时要求** | 应用本地原生 MsQuic **2.6.5 OpenSSL** 运行时（Windows 为 `msquic.dll`，Linux 为 `libmsquic.so.2`），由运营者提供或经 `scripts/ci/stage-msquic.py` 从固定官方产物暂存（未提交）；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root` |
 | **许可** | AGPL-3.0-only |
 
 ## 能力
 
 | 领域 | 树中已有的内容 | 状态 |
 | :--- | :--- | :--- |
-| **QUIC-STREAM/1 配置** | `TsubasaSharp.QuicStreams`：`QuicStreamServerHost`、`QuicStreamClientHostComposer`、`QuicStreamExitSession`。服务器宣告 max(66, MaxConcurrentFlowsPerConnection + 2) 条入站双向流、每连接 64 条活跃流、16 MiB 流 / 64 MiB 连接窗口、64 KiB 缓冲、5 s 开放头超时与 10 s 握手/认证/连接超时。客户端调优：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、CUBIC 或 BBR。 | 已接线：CLI 唯一载体、`ServerHost` 可选监听器（`quicStream`）、桌面运行时。不是 HTTP/3 或 WebTransport。46 项测试：12 项非门控 + 34 项门控 Windows x64 原生回环用例。 |
-| **客户端入口与主机** | `Entry` 回环 SOCKS5 CONNECT 与 HTTP CONNECT；`ClientHost` 组合策略、注入的直连 TCP 出口、调用方提供的自定义 DNS（用于域名 TCP 目标）与运行时派生出口健康。 | 已接线。无 DNS 时仅数值 TCP；SOCKS5 UDP ASSOCIATE 被拒绝，`DispatchUdpAsync` 以 `Unavailable` 失败关闭。 |
-| **出口库** | `TcpExitProtocol` v1 线格式编解码、`TcpExitAuthorizationContext`、`ITcpExitAuthorizer`、`ITcpExitConnector`、`SocketTcpExitConnector`；为未来传输保留 UDP 协议/契约/连接器。 | TCP 通过 QUIC-STREAM/1 已接线。旧 `TcpExitService`/`UdpExitService` 已删除；**UDP 能力等待薄 DATAGRAM，目前不可用**。 |
+| **QUIC-STREAM/1 配置** | `TsubasaSharp.QuicStreams`：`QuicStreamServerHost`、`QuicStreamClientHostComposer`、`QuicStreamExitSession`。服务器宣告 max(66, MaxConcurrentFlowsPerConnection + 2) 条入站双向流、每连接 64 条活跃流、16 MiB 流 / 64 MiB 连接窗口、64 KiB 缓冲、5 s 开放头超时与 10 s 握手/认证/连接超时。客户端调优：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、CUBIC 或 BBR。可选 UDP DATAGRAM 增加带 `0x02` 标签的可靠控制流（`0x02 | UdpExitProtocol.EncodeOpen`）、3 字节 `UdpExitProtocol.EncodeStatus` 回复，以及 6 字节头部的尽力而为数据报（`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`）；无 FEC、排序、重传或分片保证。UDP 边界：最大载荷 `min(65507, MaxDatagramSendSize - 6)`、准入前 32 条数据报队列、每流 16 条待处理数据报、打开/认证 5 s、连接 10 s、空闲 60 s、最大生命周期 5 min、清理 5 s，并共享流并发上限。 | 已接线：CLI 唯一载体（TCP 与可选 UDP DATAGRAM）、`ServerHost` 可选监听器（`quicStream`，可选 `udpExit.allow`）、桌面运行时（仅 TCP；保持 DATAGRAM 关闭）。不是 HTTP/3 或 WebTransport。72 项测试：27 项非门控 + 45 项门控原生回环用例（本机执行证据为 Windows x64；CI 按固定运行时清单在 Windows/Linux x64 暂存并运行原生测试，macOS 仅纯托管构建/测试；见 `native/msquic/PROVENANCE.md`）。 |
+| **客户端入口与主机** | `Entry` 回环 SOCKS5 CONNECT、HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE；`ClientHost` 组合策略、注入的直连 TCP 出口（可附带 UDP 能力）、调用方提供的自定义 DNS（用于域名目标）与运行时派生出口健康。 | 已接线。数值 TCP 与可选 UDP；仅当所选直连出口声明 UDP 且双方协商 RFC 9221 DATAGRAM（`quicStream.enableDatagrams: true` 与服务端 `udpExit.allow`）时，`ClientHost` 才启用 SOCKS5 UDP ASSOCIATE，否则拒绝并以 `Unavailable` 失败关闭。域名目标需要显式自定义 DNS 与逐地址策略评估。 |
+| **出口库** | `TcpExitProtocol` / `UdpExitProtocol` v1 线格式编解码、授权器/连接器契约与套接字连接器（`SocketTcpExitConnector`、`SocketUdpExitConnector`）。 | TCP 与可选 UDP 已通过 QUIC-STREAM/1（`QuicStreamExitSession`）接线；UDP 仅为尽力而为 DATAGRAM，无可靠回退。旧 `TcpExitService`/`UdpExitService` 已删除。 |
 | **策略与规则集** | 不可变已编译快照、有序首命中规则、规则集匹配、失败关闭默认值、保护底线；内嵌规范规则集、受校验存储、feed 与离线 bootstrap。 | 通过显式参数接入 `ClientHost` 与 CLI。 |
-| **服务器主机** | HTTPS Cover 站点、bearer 令牌生命周期、可选的 `quicStream` QUIC-STREAM/1 监听器（真实 cover 主机 + 单独监听器、可热重载的 cover 证书）与主机自持 ACME 生命周期。 | 边界明确的开发可执行程序。旧 `httpLane` 与 `Exit.Hosting` 已删除；`quicStream` 拒绝 `--tls12-compatibility`。未配置 `quicStream` 时仅提供 cover。 |
+| **服务器主机** | HTTPS Cover 站点、bearer 令牌生命周期、可选的 `quicStream` QUIC-STREAM/1 监听器（真实 cover 主机 + 单独监听器、可热重载的 cover 证书；可选 `udpExit.allow` 启用 UDP DATAGRAM 出口）与主机自持 ACME 生命周期。 | 边界明确的开发可执行程序。旧 `httpLane` 与 `Exit.Hosting` 已删除；`quicStream` 拒绝 `--tls12-compatibility`。未配置 `quicStream` 时仅提供 cover。 |
 | **桌面** | 共享进程内 `Desktop.Runtime` 的 Fluent 2 浅色/深色 Avalonia 壳：严格配置加载、生命周期、实时薄出口健康、已编译策略卡片、配置派生诊断，以及区分结构有效性与运行时准入的设置。 | 开发者预览；通过 `QuicStreamClientHostComposer` 组合 QUIC-STREAM/1。尚未打包。 |
 | **DNS** | DoH、DoT、UDP/TCP 上游、按池缓存、Fake-IP 与回环监听器。 | 库；CLI 只使用进程内自定义 DNS 路径处理域名 TCP 目标。 |
 | **平台集成** | Linux TUN 路由后端、Windows Wintun 设备与有界 IPv4 路由事务后端、系统代理计划/适配器、Linux TCP 自动调优命令。 | 多数为独立库，未端到端接线。Linux 自动调优要求显式 root + `--consent`，只用注入文件系统测试。 |
@@ -47,18 +47,18 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 
 ```mermaid
 flowchart LR
-    App["代理感知应用"] --> Entry["Entry\nSOCKS5 CONNECT · HTTP CONNECT"]
-    Host["ClientHost\n策略 + 注入直连 TCP 出口"] --> Entry
+    App["代理感知应用"] --> Entry["Entry\nSOCKS5 CONNECT · UDP ASSOCIATE · HTTP CONNECT"]
+    Host["ClientHost\n策略 + 注入直连 TCP/UDP 出口"] --> Entry
     CLI["tsubasa CLI / Desktop.Runtime"] --> Host
-    Host -- "QUIC-STREAM/1 · ts1-quic-stream/1\nQUIC v1 + TLS 1.3 · bearer 准入" --> Thin["ServerHost + quicStream\nCover HTTPS + QUIC-STREAM/1 监听器"]
-    Thin --> Exit["TcpExitProtocol\n授权器 + 连接器"]
-    Exit --> Target["数值 TCP 目标"]
+    Host -- "QUIC-STREAM/1 · ts1-quic-stream/1\nQUIC v1 + TLS 1.3 · bearer 准入" --> Thin["ServerHost + quicStream\nCover HTTPS + QUIC-STREAM/1 监听器\n可选 RFC 9221 DATAGRAM"]
+    Thin --> Exit["TcpExitProtocol / UdpExitProtocol\n授权器 + 连接器"]
+    Exit --> Target["数值 TCP 目标 / UDP 数据报"]
 ```
 
-1. **Entry** 接受回环 SOCKS5 或 HTTP CONNECT 并生成有类型的流请求；UDP ASSOCIATE 被拒绝。
-2. **ClientHost** 评估已编译策略，仅通过调用方提供的解析器解析显式域名，对每个应答再次求值，并通过选中的已连接直连出口打开 `TcpExitRequest`。
-3. **QUIC-STREAM/1** 在 0 号流认证一个 bearer 令牌，之后把每条双向流映射为一条 TCP 出口流，复用 `TcpExitProtocol` 开放头/状态与原始中继字节。
-4. **Exit** 授权数值目标并通过注入连接器拨号。没有 DNS、开放中继或直连回退。
+1. **Entry** 接受回环 SOCKS5 CONNECT、HTTP CONNECT，以及仅当组合出口声明支持时才启用的 SOCKS5 UDP ASSOCIATE，并生成有类型的流请求。
+2. **ClientHost** 按匹配的传输类型事实评估已编译策略，仅通过调用方提供的解析器解析显式域名，对每个应答再次求值，并通过选中的已连接直连出口打开 `TcpExitRequest` 或 `UdpExitRequest`。
+3. **QUIC-STREAM/1** 在 0 号流认证一个 bearer 令牌。之后每条双向流要么是不带标签的 TCP 出口流（`TcpExitProtocol` 开放头/状态与原始中继字节），要么是带 `0x02` 标签的 UDP 控制流（`UdpExitProtocol.EncodeOpen`/`EncodeStatus`），并由同连接的尽力而为 RFC 9221 DATAGRAM 承载 `flow_id | version=1 | kind=0x02 | payload`。
+4. **Exit** 按 TCP 允许列表或独立的 UDP 允许列表授权数值目标，并通过注入连接器拨号。没有 DNS、开放中继或直连回退；除非双方显式启用 DATAGRAM，UDP 保持不可用。
 
 各平面与组合规则见[架构](docs/zh-CN/architecture.md)。
 
@@ -80,7 +80,7 @@ tsubasa check-config --config client.json --check-secrets --trust-root ./pki/ca.
 tsubasa run --config client.json --trust-root ./pki/ca.pem
 ```
 
-`--trust-root <file>` 是 1–64 个 `CERTIFICATE` 锚点的 UTF-8 PEM 包（至多 1 MiB），它会替换 QUIC-STREAM/1 的平台信任，绝不存入配置。凭据来自环境变量或 `--secret-file-root` 下的仅所有者可读文件。CLI 只监听回环并承载 TCP CONNECT 流；SOCKS5 UDP ASSOCIATE 不可用。
+`--trust-root <file>` 是 1–64 个 `CERTIFICATE` 锚点的 UTF-8 PEM 包（至多 1 MiB），它会替换 QUIC-STREAM/1 的平台信任，绝不存入配置。凭据来自环境变量或 `--secret-file-root` 下的仅所有者可读文件。CLI 只监听回环并承载 TCP CONNECT 流，以及双方显式配置 DATAGRAM 时的可选 SOCKS5 UDP ASSOCIATE 数据报（客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow`）；否则 UDP 不可用并失败关闭。
 
 从源码运行服务器与桌面：
 
@@ -90,7 +90,18 @@ dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 dotnet run --project src/TsubasaSharp.Desktop
 ```
 
-`ServerConfig.quicStream` 在 Cover HTTPS 旁启用单独的 QUIC-STREAM/1 监听器；未配置时仅提供 cover。客户端 `quicStream` 调优与服务器上限均为可选。`tsubasa simulate-policy --config client.json --facts flow-facts.json` 离线评估严格合成事实，不打开套接字、不做 DNS、不读取密钥、不修改设置。
+`ServerConfig.quicStream` 在 Cover HTTPS 旁启用单独的 QUIC-STREAM/1 监听器；未配置时仅提供 cover。客户端 `quicStream` 调优与 `enableDatagrams`（默认 `false`）、服务端上限与 `udpExit.allow`（独立数值 UDP 允许列表）均为可选；省略 `udpExit` 时 DATAGRAM 与 UDP 出口关闭。`tsubasa simulate-policy --config client.json --facts flow-facts.json` 离线评估严格合成事实，不打开套接字、不做 DNS、不读取密钥、不修改设置。
+
+### Windows x64 参考包
+
+[packaging/windows-x64](packaging/windows-x64/README.md) 中提供了一个受跟踪的打包切片，用于生成自包含的 Windows x64 CLI + ServerHost 参考交付物。它会将操作者提供的固定版本 MsQuic 2.6.5 OpenSSL 运行时放到应用本地，复制已入库的 Wintun 0.14.1 DLL，生成 `manifest.json`、CycloneDX SBOM 与 `SHA256SUMS`，并附带覆盖哈希、CLI 帮助/配置及回环 QUIC-STREAM/1 流程的 smoke 脚本：
+
+```powershell
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\windows-x64\tsubasa-sharp-0.7.0-win-x64
+```
+
+这只是单个参考平台切片，不是安装器，也不代表六平台门禁已关闭；不包含 Desktop 与 TUN 接入。
 
 ### 管理员命令
 
@@ -102,13 +113,15 @@ sudo tsubasa network-tuning restore --consent
 
 仅限 Linux；apply/restore 要求有效 root 与显式同意。只允许在当前网络命名空间内提高 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值（至多 32 MiB）；带 SHA-256 封条的日志支持读回与回滚。`run` 与 `check-config` 从不调用它。测试只使用注入文件系统。
 
+**Linux 吞吐说明：** Linux 上高吞吐部署薄 QUIC DATAGRAM 出口需要操作者设置 `net.core.rmem_max >= 32 MiB`。MsQuic 自行设置 `SO_RCVBUF`；本产品仅记录这一要求，绝不修改 `net.core.*` sysctl（`network-tuning` 只管理 `net.ipv4.tcp_wmem`/`tcp_rmem`）。
+
 ## 验证与边界
 
-- **当前树：** 89 个项目（47 源代码、42 测试）。Release 解决方案构建成功；标准测试通过（3,649 通过、54 跳过、0 失败），设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>` 时原生门控运行也通过（3,700 通过、12 跳过、0 失败）。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`privacy-scan.py --tracked` 报告 0 项发现。
-- **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控的 Windows x64 测试，需要运营者提供的 MsQuic 2.6.5 OpenSSL 运行时。此处不重新声明早先记录的原生运行结果；生产、远程节点、Linux/ARM64、有损网络与吞吐/抗检测资格均未验证。
-- **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
+- **当前树：** 89 个项目（47 源代码、42 测试）。解决方案构建 0 警告、0 错误。Windows x64 原生可用输出上的本地运行（MsQuic 2.6.5 OpenSSL x64 DLL；构建与测试均传入 `-p:MsQuicNativeDll=<path>`）记录：非门控 **3,673 通过、67 跳过、0 失败，共 3,740 项**；设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 的原生门控 **3,728 通过、12 跳过、0 失败，共 3,740 项**（QuicStreams 72/72、CLI 110/110、ServerHost 115 通过/1 跳过）。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`check-privacy.py` 通过，`privacy-scan.py --tracked` 报告 0 项发现。
+- **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控测试，需要应用本地的 MsQuic 2.6.5 OpenSSL 运行时。`scripts/ci/stage-msquic.py` 为 win-x64/win-arm64/linux-x64/linux-arm64 暂存固定官方产物；CI 在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控测试，macOS 仅运行纯托管构建/测试（尚无固定 dylib），并对 ARM64 做不执行的交叉构建。本机执行证据仅 Windows x64；生产、远程节点、Linux/macOS/ARM64 原生执行、有损网络及吞吐/抗检测资格均未验证。
+- **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。UDP DATAGRAM 需双方显式启用，且没有可靠流回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
 - **密钥留在本地。** 令牌存储只保存摘要而非明文；配置凭据引用为环境变量或仅所有者可读文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限。
-- **不是 VPN。** TUN 抓取、中继跳、网关 L3 适配器与网络/操作系统诊断探针未端到端接线。不再保留旧 TS1/HTTP 通道兼容路径。UDP 能力等待薄 DATAGRAM，目前不可用。
+- **不是 VPN。** TUN 抓取、中继跳、网关 L3 适配器与网络/操作系统诊断探针未端到端接线。不再保留旧 TS1/HTTP 通道兼容路径。薄 UDP 出口是尽力而为的 DATAGRAM 扩展，不提供 FEC、分片、排序或重传保证；未实现 HTTP/3。
 
 ## 相关文档
 

@@ -7,8 +7,8 @@ namespace TsubasaSharp.QuicStreams;
 /// <summary>
 /// Explicit options for the QUIC-STREAM/1 client (ALPN <c>ts1-quic-stream/1</c>). Defaults are the
 /// measured profile defaults: 16 MiB stream receive window, 64 KiB stream receive buffer and
-/// 64 MiB connection flow-control window, CUBIC congestion control, TLS 1.3 only, no datagrams,
-/// no 0-RTT and no inbound streams.
+/// 64 MiB connection flow-control window, CUBIC congestion control, TLS 1.3 only, no datagrams
+/// unless <see cref="EnableDatagrams"/> is explicitly opted in, no 0-RTT and no inbound streams.
 /// </summary>
 public sealed class QuicStreamClientOptions
 {
@@ -32,6 +32,16 @@ public sealed class QuicStreamClientOptions
 
     /// <summary>QUIC congestion control algorithm. CUBIC is the profile default.</summary>
     public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Cubic;
+
+    /// <summary>
+    /// Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false. UDP opens fail
+    /// closed as Unavailable before any control stream is created when this is false or the peer does
+    /// not negotiate DATAGRAM.
+    /// </summary>
+    public bool EnableDatagrams { get; init; }
+
+    /// <summary>Per-flow queue and payload bounds used by established UDP associations.</summary>
+    public QuicStreamUdpOptions UdpOptions { get; init; } = new();
 
     /// <summary>Bound for endpoint resolution and the QUIC/TLS 1.3 handshake.</summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -58,6 +68,9 @@ public sealed class QuicStreamClientOptions
             maxConcurrentSessions: 1, receiveWindowBudgetBytes: QuicStreamProtocol.DefaultReceiveWindowBudgetBytes);
         if (!Enum.IsDefined(CongestionControlAlgorithm))
             throw new ArgumentOutOfRangeException(nameof(CongestionControlAlgorithm), CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
+        if (UdpOptions is null)
+            throw new ArgumentException("UDP options are required.", nameof(UdpOptions));
+        UdpOptions.Validate();
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));
         TsubasaSharp.MsQuic.Hosting.MsQuicHostTimeouts.RequireBoundedPositive(HandshakeTimeout, nameof(HandshakeTimeout));

@@ -9,4 +9,16 @@ Wintun 0.14.1 is vendored from the official prebuilt release archive at https://
 | win-x64 | wintun.dll | bin/amd64/wintun.dll | 427552 | e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce | 0x8664 (AMD64) |
 | win-arm64 | wintun.dll | bin/arm64/wintun.dll | 222488 | f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80 | 0xaa64 (ARM64) |
 
-The official archive contains no separate driver binary; the platform-specific `wintun.dll` is the complete Wintun runtime payload. The Windows TUN backend in `TsubasaSharp.Tun.Primitives` loads these files. No current build target copies `wintun.dll` into the build output automatically.
+The official archive contains no separate driver binary; the platform-specific `wintun.dll` is the complete Wintun runtime payload. The Windows TUN backend in `TsubasaSharp.Tun.Primitives` loads these files. Ordinary .NET build targets do not copy `wintun.dll`; `packaging/windows-x64/build.ps1` copies the verified win-x64 DLL into the `cli/` and `server/` directories of the generated Windows x64 reference bundle only. The hosts do not wire the TUN backend in this slice.
+
+## MsQuic native runtime (operator-supplied)
+
+Microsoft.Native.Quic.MsQuic.OpenSSL 2.6.5 (OpenSSL, x64) is the pinned native runtime for QUIC-STREAM/1. The DLL is **not committed**. Its license texts and provenance are tracked under `native/msquic/` (`LICENSE.txt`, `THIRD-PARTY-NOTICES.txt`, `PROVENANCE.txt`). `packaging/windows-x64/build.ps1` validates and stages the operator-supplied DLL (from the official NuGet package or an identical local file) into the generated Windows x64 reference bundle; ordinary builds and tests require the operator to place the DLL beside the executable or pass `-p:MsQuicNativeDll=<path>`. Machine-readable pins live in `packaging/windows-x64/release-inputs.json`.
+
+| File | Source | Bytes | SHA-256 | PE machine |
+|---|---|---:|---|---|
+| msquic.dll | Microsoft.Native.Quic.MsQuic.OpenSSL 2.6.5 nupkg member `build/native/bin/x64/msquic.dll` | 4196136 | 7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9 | 0x8664 (AMD64) |
+
+## Multi-platform MsQuic staging pins
+
+Native-gated CI and local workflows use `scripts/ci/stage-msquic.py` with `native/msquic/manifest.json` to stage and SHA-256-verify pinned MsQuic 2.6.5 OpenSSL artifacts for `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64`; native binaries are not committed. Windows artifacts come from the official NuGet package above; Linux artifacts come from the Ubuntu 24.04 Microsoft package feed (`libssl3t64` and `libnuma1` runtime dependencies). `native/msquic/PROVENANCE.md` records multi-platform hashes, staging commands and the unsupplied macOS dylib gap; `native/msquic/PROVENANCE.txt` records the Windows NuGet package provenance used by the Windows x64 reference bundle. `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` are the license texts tracked in `native/msquic/`.

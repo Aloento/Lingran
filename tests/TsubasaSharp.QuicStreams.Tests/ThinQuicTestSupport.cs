@@ -30,7 +30,7 @@ internal sealed class ThinQuicFactAttribute : FactAttribute
         if (!string.Equals(Environment.GetEnvironmentVariable(EnableEnvironmentVariable), "1", StringComparison.Ordinal))
         {
             Skip = "Native QUIC-STREAM/1 loopback contract test. Set " + EnableEnvironmentVariable +
-                   "=1 and build with -p:MsQuicNativeDll=<path-to-MsQuic-2.6.5-msquic.dll> to run.";
+                   "=1 and build with -p:MsQuicNativeDll=<path-to-MsQuic-2.6.5-library> to run.";
         }
     }
 }
@@ -354,6 +354,8 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
 
 internal sealed class ThinServerSpec
 {
+    public bool EnableDatagrams { get; init; }
+    public QuicStreamUdpOptions UdpOptions { get; init; } = new();
     public int MaxConcurrentSessions { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentSessions;
     public int MaxConcurrentFlowsPerConnection { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentFlowsPerConnection;
     public int MaxConcurrentFlows { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentFlows;
@@ -383,6 +385,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
     public required QuicStreamSessionServer Server { get; init; }
     public required TestAuthorizer Authorizer { get; init; }
     public required TestConnector Connector { get; init; }
+    public required TestUdpAuthorizer UdpAuthorizer { get; init; }
+    public required TestUdpExitConnector UdpConnector { get; init; }
 
     public string Token => Issued.RevealSecret();
     public IPEndPoint EndPoint => Server.LocalEndPoint;
@@ -394,7 +398,9 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         TestConnector? connector = null,
         TestAuthorizer? authorizer = null,
         TimeSpan? tokenLifetime = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TestUdpAuthorizer? udpAuthorizer = null,
+        TestUdpExitConnector? udpConnector = null)
     {
         spec ??= new ThinServerSpec();
         SyntheticCertFixture certificates = SyntheticCertFixture.Create(Hostname);
@@ -403,6 +409,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         IssuedBearerToken issued = await tokens.IssueAsync("thin-quic-integration", tokenLifetime, cancellationToken).ConfigureAwait(false);
         var effectiveAuthorizer = authorizer ?? new TestAuthorizer();
         var effectiveConnector = connector ?? new TestConnector();
+        var effectiveUdpAuthorizer = udpAuthorizer ?? new TestUdpAuthorizer();
+        var effectiveUdpConnector = udpConnector ?? new TestUdpExitConnector();
         try
         {
             MsQuicHostRuntime.EnsureSupported();
@@ -413,6 +421,10 @@ internal sealed class ThinServerHarness : IAsyncDisposable
                 Authenticator = tokens,
                 Authorizer = effectiveAuthorizer,
                 Connector = effectiveConnector,
+                EnableDatagrams = spec.EnableDatagrams,
+                UdpOptions = spec.UdpOptions,
+                UdpAuthorizer = effectiveUdpAuthorizer,
+                UdpConnector = effectiveUdpConnector,
                 StreamReceiveWindowBytes = spec.StreamReceiveWindowBytes,
                 StreamReceiveBufferBytes = spec.StreamReceiveBufferBytes,
                 ConnectionFlowControlWindowBytes = spec.ConnectionFlowControlWindowBytes,
@@ -441,6 +453,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
                 Server = server,
                 Authorizer = effectiveAuthorizer,
                 Connector = effectiveConnector,
+                UdpAuthorizer = effectiveUdpAuthorizer,
+                UdpConnector = effectiveUdpConnector,
             };
         }
         catch
@@ -458,7 +472,9 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         TimeSpan? handshakeTimeout = null,
         TimeSpan? authenticationTimeout = null,
         TimeSpan? idleTimeout = null,
-        TimeSpan? shutdownTimeout = null) => new()
+        TimeSpan? shutdownTimeout = null,
+        bool enableDatagrams = false,
+        QuicStreamUdpOptions? udpOptions = null) => new()
     {
         TrustRoots = [Certificates.Root],
         StreamReceiveWindowBytes = streamWindow,
@@ -468,6 +484,8 @@ internal sealed class ThinServerHarness : IAsyncDisposable
         AuthenticationTimeout = authenticationTimeout ?? TimeSpan.FromSeconds(10),
         IdleTimeout = idleTimeout ?? TimeSpan.FromSeconds(30),
         ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(5),
+        EnableDatagrams = enableDatagrams,
+        UdpOptions = udpOptions ?? new QuicStreamUdpOptions(),
     };
 
     public QuicStreamExitSession CreateSession(string token, string serverName = Hostname, QuicStreamClientOptions? options = null) =>

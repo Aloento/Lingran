@@ -20,10 +20,27 @@ public enum QuicStreamProfile
 }
 
 /// <summary>
-/// Opt-in QUIC-STREAM/1 TCP exit listener (ALPN <c>ts1-quic-stream/1</c>). Omitting this
+/// Optional UDP exit authorization for the QUIC-STREAM/1 listener. Presence of the section opts in
+/// to RFC 9221 DATAGRAM negotiation and enables UDP associations only for destinations explicitly
+/// listed here; TCP allow rules never authorize UDP.
+/// </summary>
+public sealed record ServerQuicStreamUdpExitConfig
+{
+    /// <summary>Destination CIDR and UDP port allow rules. An empty list is invalid.</summary>
+    public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
+
+    public bool Equals(ServerQuicStreamUdpExitConfig? other) =>
+        other is not null && ConfigModelEquality.SequenceEqual(Allow, other.Allow);
+
+    public override int GetHashCode() => ConfigModelEquality.SequenceHash(Allow);
+}
+
+/// <summary>
+/// Opt-in QUIC-STREAM/1 exit listener (ALPN <c>ts1-quic-stream/1</c>). Omitting this
 /// section leaves the cover-only host unchanged. The listener is separate from the cover HTTPS
 /// endpoint and requires a real bearer token store plus an explicit numeric TCP destination
-/// allowlist; UDP exit is never part of this profile.
+/// allowlist. The optional <see cref="UdpExit"/> section opts in to the UDP DATAGRAM exit with an
+/// independent UDP destination allowlist; omitting it keeps UDP fail-closed.
 /// </summary>
 public sealed record ServerQuicStreamConfig
 {
@@ -41,6 +58,9 @@ public sealed record ServerQuicStreamConfig
 
     /// <summary>Destination CIDR and TCP port allow rules. An empty list is invalid.</summary>
     public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
+
+    /// <summary>Optional UDP exit opt-in and independent authorization allowlist. Null leaves UDP disabled.</summary>
+    public ServerQuicStreamUdpExitConfig? UdpExit { get; init; }
 
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -73,6 +93,7 @@ public sealed record ServerQuicStreamConfig
         && Port == other.Port
         && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
         && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
+        && Equals(UdpExit, other.UdpExit)
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
@@ -90,6 +111,7 @@ public sealed record ServerQuicStreamConfig
         hash.Add(Port);
         hash.Add(TokenStoreDirectory, StringComparer.Ordinal);
         hash.Add(ConfigModelEquality.SequenceHash(Allow));
+        hash.Add(UdpExit);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);
