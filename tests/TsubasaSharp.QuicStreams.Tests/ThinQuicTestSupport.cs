@@ -16,7 +16,6 @@ using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
 using ExitSelectorKind = TsubasaSharp.Config.ExitSelectorKind;
 
@@ -143,7 +142,7 @@ internal static class ThinQuicTestData
     public static ClientHostOptions ClientHostOptions() => new()
     {
         PolicyContext = HealthyContext(),
-        RuntimeOptions = new Ts1SessionRuntimeOptions
+        RuntimeOptions = new ClientRuntimeOptions
         {
             TickIntervalMs = 10,
             NoProgressTimeoutMs = 60_000,
@@ -152,7 +151,6 @@ internal static class ThinQuicTestData
             MaxBackoffMs = 400,
             MaxConnectRounds = 3,
             StableConnectionMs = 600_000,
-            SessionOptions = new Ts1SessionOptions { PingIdleMs = 600_000, PingTimeoutMs = 600_000 },
         },
         FlowEstablishTimeout = TimeSpan.FromSeconds(10),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),

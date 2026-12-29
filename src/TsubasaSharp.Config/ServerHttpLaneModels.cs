@@ -17,7 +17,7 @@ public sealed record ServerHttpLaneConfig
     public required string TokenStoreDirectory { get; init; }
 
     /// <summary>Destination CIDR and TCP port allow rules. An empty list is invalid.</summary>
-    public ImmutableArray<HttpLaneAllowRuleConfig> Allow { get; init; } = [];
+    public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
 
     /// <summary>
     /// Explicit UDP exit opt-in. Omitted (null) leaves the lane TCP-only; a configured value
@@ -50,31 +50,10 @@ public sealed record ServerHttpLaneConfig
 public sealed record HttpLaneUdpExitConfig
 {
     /// <summary>Destination CIDR and UDP port allow rules. An empty list is invalid.</summary>
-    public ImmutableArray<HttpLaneAllowRuleConfig> Allow { get; init; } = [];
+    public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
 
     public bool Equals(HttpLaneUdpExitConfig? other) =>
         other is not null && ConfigModelEquality.SequenceEqual(Allow, other.Allow);
 
     public override int GetHashCode() => ConfigModelEquality.SequenceHash(Allow);
-}
-
-/// <summary>One TCP exit destination rule: numeric CIDR prefix plus allowed destination ports.</summary>
-public sealed record HttpLaneAllowRuleConfig
-{
-    public required string Cidr { get; init; }
-
-    public ImmutableArray<int> Ports { get; init; } = [];
-
-    public bool Equals(HttpLaneAllowRuleConfig? other) =>
-        other is not null
-        && string.Equals(Cidr, other.Cidr, StringComparison.Ordinal)
-        && ConfigModelEquality.SequenceEqual(Ports, other.Ports);
-
-    public override int GetHashCode()
-    {
-        var hash = new HashCode();
-        hash.Add(Cidr, StringComparer.Ordinal);
-        hash.Add(ConfigModelEquality.SequenceHash(Ports));
-        return hash.ToHashCode();
-    }
 }

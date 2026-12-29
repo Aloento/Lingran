@@ -38,8 +38,8 @@ public sealed class QuicStreamClientTests
 
         await session.StartAsync(ct);
 
-        Assert.Equal(Ts1RuntimeState.Connected, session.State);
-        Assert.Equal(Ts1CarrierKind.QuicStream, session.CarrierKind);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
+        Assert.Equal(ClientCarrierKind.QuicStream, session.CarrierKind);
         Assert.NotEmpty(session.GetConnectionStatisticsSnapshots());
         Assert.Equal(1, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Authorizer.Calls);
@@ -63,7 +63,7 @@ public sealed class QuicStreamClientTests
         Assert.Equal(0, harness.Server.Statistics.AuthenticationRejections);
 
         await session.CloseAsync();
-        Assert.Equal(Ts1RuntimeState.Closed, session.State);
+        Assert.Equal(ClientRuntimeState.Closed, session.State);
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
             () => harness.Server.Statistics.ActiveConnections == 0, TimeSpan.FromSeconds(5)),
             "The server did not release the closed client session.");
@@ -81,7 +81,7 @@ public sealed class QuicStreamClientTests
             options: harness.ClientOptions(idleTimeout: TimeSpan.FromSeconds(5))))
         {
             await rejected.StartAsync(ct);
-            Assert.Equal(Ts1RuntimeState.Faulted, rejected.State);
+            Assert.Equal(ClientRuntimeState.Faulted, rejected.State);
             Assert.Empty(rejected.GetConnectionStatisticsSnapshots());
         }
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
@@ -93,7 +93,7 @@ public sealed class QuicStreamClientTests
             harness.ClientOptions(idleTimeout: TimeSpan.FromSeconds(5))))
         {
             await wrongName.StartAsync(ct);
-            Assert.Equal(Ts1RuntimeState.Faulted, wrongName.State);
+            Assert.Equal(ClientRuntimeState.Faulted, wrongName.State);
         }
 
         using SyntheticCertFixture unknownRoots = SyntheticCertFixture.Create(ThinServerHarness.Hostname);
@@ -108,7 +108,7 @@ public sealed class QuicStreamClientTests
         await using (QuicStreamExitSession wrongRoot = harness.CreateSession(harness.Token, options: wrongRootOptions))
         {
             await wrongRoot.StartAsync(ct);
-            Assert.Equal(Ts1RuntimeState.Faulted, wrongRoot.State);
+            Assert.Equal(ClientRuntimeState.Faulted, wrongRoot.State);
         }
 
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
@@ -132,8 +132,8 @@ public sealed class QuicStreamClientTests
             harness.ClientOptions(idleTimeout: TimeSpan.FromSeconds(5)));
         await session.StartAsync(ct);
 
-        Assert.Equal(Ts1RuntimeState.Unavailable, session.State);
-        Assert.Equal(Ts1CarrierKind.QuicStream, session.CarrierKind);
+        Assert.Equal(ClientRuntimeState.Unavailable, session.State);
+        Assert.Equal(ClientCarrierKind.QuicStream, session.CarrierKind);
         Assert.Empty(session.GetConnectionStatisticsSnapshots());
         Assert.Equal(0, legacy.HandlerCalls);
         Assert.Equal(0, legacy.AcceptedFlows);
@@ -162,8 +162,8 @@ public sealed class QuicStreamClientTests
         Assert.Equal(ClientHostState.Running, status.State);
         ClientHostExitStatus exit = Assert.Single(status.Exits);
         Assert.Equal(ThinQuicTestData.NodeA, exit.NodeId);
-        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
-        Assert.Equal(Ts1CarrierKind.QuicStream, exit.CurrentCarrier);
+        Assert.Equal(ClientRuntimeState.Connected, exit.State);
+        Assert.Equal(ClientCarrierKind.QuicStream, exit.CurrentCarrier);
         Assert.Equal(ExitHealth.Healthy, exit.Health);
         Assert.NotNull(status.LocalProxyEndPoint);
         Assert.Equal(0, status.ActiveConnections);
@@ -196,7 +196,6 @@ public sealed class QuicStreamClientTests
         Assert.Equal(4u, context.FlowId);
         Assert.Equal(DestinationAddress, context.Request.DestinationAddress);
         Assert.Equal(DestinationPort, context.Request.DestinationPort);
-        Assert.Null(context.Session);
         Assert.Equal(1, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(1, harness.Server.Statistics.ActiveConnections);
         Assert.Equal(0, harness.Server.Statistics.DeniedConnections);
@@ -231,8 +230,8 @@ public sealed class QuicStreamClientTests
         Assert.Null(host.Status.LocalProxyEndPoint);
         ClientHostExitStatus exit = Assert.Single(host.Status.Exits);
         // A failed start disposes every exit, while the host itself stays Faulted.
-        Assert.Equal(Ts1RuntimeState.Closed, exit.State);
-        Assert.Equal(Ts1CarrierKind.QuicStream, exit.CurrentCarrier);
+        Assert.Equal(ClientRuntimeState.Closed, exit.State);
+        Assert.Equal(ClientCarrierKind.QuicStream, exit.CurrentCarrier);
         Assert.Equal(ExitHealth.Unhealthy, exit.Health);
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
             () => harness.Server.Statistics.DeniedConnections >= 1, TimeSpan.FromSeconds(5)),
@@ -264,8 +263,8 @@ public sealed class QuicStreamClientTests
         Assert.Null(host.Status.LocalProxyEndPoint);
         ClientHostStatus status = host.Status;
         ClientHostExitStatus exit = Assert.Single(status.Exits);
-        Assert.Equal(Ts1CarrierKind.QuicStream, exit.CurrentCarrier);
-        Assert.Equal(Ts1RuntimeState.Closed, exit.State);
+        Assert.Equal(ClientCarrierKind.QuicStream, exit.CurrentCarrier);
+        Assert.Equal(ClientRuntimeState.Closed, exit.State);
         Assert.Equal(ExitHealth.Unhealthy, exit.Health);
         Assert.Equal(0, legacy.HandlerCalls);
         Assert.Equal(0, legacy.AcceptedFlows);
@@ -284,12 +283,12 @@ public sealed class QuicStreamClientTests
         await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
         await using var session = harness.CreateSession(harness.Token, options: harness.ClientOptions(idleTimeout: TimeSpan.FromSeconds(30)));
         await session.StartAsync(ct);
-        Assert.Equal(Ts1RuntimeState.Connected, session.State);
+        Assert.Equal(ClientRuntimeState.Connected, session.State);
 
         await harness.Server.DisposeAsync();
 
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
-            () => session.State == Ts1RuntimeState.Unavailable, TimeSpan.FromSeconds(10)),
+            () => session.State == ClientRuntimeState.Unavailable, TimeSpan.FromSeconds(10)),
             "The client session did not leave Connected after the server closed with ServerShutdown (0x1004).");
         EntryFlowDispatchException dispatch = await Assert.ThrowsAsync<EntryFlowDispatchException>(
             async () => await session.OpenTcpExitAsync(new TcpExitRequest(DestinationAddress, DestinationPort), ct));

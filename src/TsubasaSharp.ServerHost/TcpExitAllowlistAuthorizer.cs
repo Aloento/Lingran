@@ -9,11 +9,11 @@ namespace TsubasaSharp.ServerHost;
 /// when both its numeric IP address is inside a canonical CIDR prefix and its port is explicitly listed.
 /// This class performs no I/O and never resolves names.
 /// </summary>
-internal sealed class HttpLaneTcpExitAllowlistAuthorizer : ITcpExitAuthorizer
+internal sealed class TcpExitAllowlistAuthorizer : ITcpExitAuthorizer
 {
     private readonly AllowRule[] _rules;
 
-    public HttpLaneTcpExitAllowlistAuthorizer(IEnumerable<HttpLaneAllowRuleConfig> rules)
+    public TcpExitAllowlistAuthorizer(IEnumerable<ExitAllowRuleConfig> rules)
     {
         ArgumentNullException.ThrowIfNull(rules);
         var parsed = new List<AllowRule>();

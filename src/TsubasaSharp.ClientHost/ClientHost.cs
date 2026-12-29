@@ -80,13 +80,17 @@ public sealed class ClientHost : IAsyncDisposable
                 IClientHostDirectTcpExit? direct = _orderedDirectExits[i];
                 if (direct is not null)
                 {
-                    ExitHealth directHealth = ClientHostRuntimeExitHealth.Observe(direct);
+                    ExitHealth directHealth = ClientHostRuntimeExitHealth.Observe(direct.State);
                     exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], direct.State, direct.CarrierKind, directHealth);
                     continue;
                 }
                 Ts1RuntimeStatus runtimeStatus = runtime!.Status;
                 ExitHealth health = ClientHostRuntimeExitHealth.Observe(runtimeStatus, runtime.CurrentSession);
-                exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], runtimeStatus.State, runtimeStatus.CurrentCarrier, health);
+                exits[i] = new ClientHostExitStatus(
+                    _orderedNodeIds[i],
+                    ClientHostLegacyRuntimeAdapter.ToNeutral(runtimeStatus.State),
+                    ClientHostLegacyRuntimeAdapter.ToNeutral(runtimeStatus.CurrentCarrier),
+                    health);
             }
             return new ClientHostStatus(State, entry?.BoundEndPoint, entry?.ActiveConnections ?? 0, exits);
         }
@@ -163,7 +167,9 @@ public sealed class ClientHost : IAsyncDisposable
                 }
                 else
                 {
-                    var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate!, options.RuntimeOptions);
+                    Ts1SessionRuntimeOptions runtimeOptions = options.LegacyRuntimeOptions
+                        ?? ClientHostLegacyRuntimeAdapter.ToSessionOptions(options.RuntimeOptions);
+                    var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate!, runtimeOptions);
                     orderedRuntimes[i] = runtime;
                     runtimes.Add(node.Id, runtime);
                 }
@@ -248,9 +254,9 @@ public sealed class ClientHost : IAsyncDisposable
                     IClientHostDirectTcpExit? direct = _orderedDirectExits[i];
                     if (direct is not null)
                     {
-                        if (direct.State == Ts1RuntimeState.Connected)
+                        if (direct.State == ClientRuntimeState.Connected)
                             connected++;
-                        if (direct.State == Ts1RuntimeState.Faulted)
+                        if (direct.State == ClientRuntimeState.Faulted)
                             faulted = true;
                     }
                     else
@@ -554,7 +560,7 @@ public sealed class ClientHost : IAsyncDisposable
         Ts1Session? session = runtime?.CurrentSession;
         if (direct is not null)
         {
-            if (direct.State == Ts1RuntimeState.Connected)
+            if (direct.State == ClientRuntimeState.Connected)
                 return new ResolvedExit(null, null, direct);
             Volatile.Write(ref _lastTcpDispatchDiagnostic,
                 $"precheck: direct={direct.State}");
@@ -658,7 +664,7 @@ public sealed class ClientHost : IAsyncDisposable
         try
         {
             IEntryTcpFlow flow = await direct.OpenTcpExitAsync(exitRequest, timeoutToken).ConfigureAwait(false);
-            if (State != ClientHostState.Running || direct.State != Ts1RuntimeState.Connected)
+            if (State != ClientHostState.Running || direct.State != ClientRuntimeState.Connected)
             {
                 try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
                 Volatile.Write(ref _lastTcpDispatchDiagnostic, $"post-open direct state check: host={State} direct={direct.State}");

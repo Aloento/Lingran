@@ -10,14 +10,14 @@ namespace TsubasaSharp.ServerHost;
 /// independent <c>udpExit.allow</c> list. TCP allow rules are never consulted. This class performs no I/O and never
 /// resolves names.
 /// </summary>
-internal sealed class HttpLaneUdpExitAllowlistAuthorizer : IUdpExitAuthorizer
+internal sealed class UdpExitAllowlistAuthorizer : IUdpExitAuthorizer
 {
-    private readonly HttpLaneTcpExitAllowlistAuthorizer _numericRules;
+    private readonly TcpExitAllowlistAuthorizer _numericRules;
 
-    public HttpLaneUdpExitAllowlistAuthorizer(IEnumerable<HttpLaneAllowRuleConfig> rules)
+    public UdpExitAllowlistAuthorizer(IEnumerable<ExitAllowRuleConfig> rules)
     {
         ArgumentNullException.ThrowIfNull(rules);
-        _numericRules = new HttpLaneTcpExitAllowlistAuthorizer(rules);
+        _numericRules = new TcpExitAllowlistAuthorizer(rules);
     }
 
     /// <summary>True only for an exact numeric prefix-and-port match; anything else is denied.</summary>

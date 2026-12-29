@@ -40,8 +40,8 @@ public sealed class MsQuicHostLoopbackTests
         Assert.Equal(ClientHostState.Running, status.State);
         ClientHostExitStatus exit = Assert.Single(status.Exits);
         Assert.Equal(MsQuicHostTestData.NodeA, exit.NodeId);
-        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
-        Assert.Equal(Ts1CarrierKind.QuicNative, exit.CurrentCarrier);
+        Assert.Equal(ClientRuntimeState.Connected, exit.State);
+        Assert.Equal(ClientCarrierKind.NativeQuic, exit.CurrentCarrier);
         Assert.NotNull(status.LocalProxyEndPoint);
         Assert.Equal(0, status.ActiveConnections);
 
@@ -142,8 +142,8 @@ public sealed class MsQuicHostLoopbackTests
         await host.StartAsync(ct);
         Assert.Equal(ClientHostState.Running, host.Status.State);
         ClientHostExitStatus exit = Assert.Single(host.Status.Exits);
-        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
-        Assert.Equal(Ts1CarrierKind.QuicNative, exit.CurrentCarrier);
+        Assert.Equal(ClientRuntimeState.Connected, exit.State);
+        Assert.Equal(ClientCarrierKind.NativeQuic, exit.CurrentCarrier);
         Assert.True(await MsQuicHostTestData.WaitUntilAsync(
             () => harness.Server.DirectServer.AcceptedSessions == 1 && harness.Server.DirectServer.ActiveSessions == 1,
             TimeSpan.FromSeconds(10)));

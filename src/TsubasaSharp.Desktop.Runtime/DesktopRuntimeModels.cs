@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Net;
 using TsubasaSharp.Config;
-using TsubasaSharp.Session;
+using TsubasaSharp.ClientHost;
 
 namespace TsubasaSharp.Desktop.Runtime;
 
@@ -228,8 +228,8 @@ public sealed record DesktopRuntimeLoadOptions
     public string? RuleSetStorePath { get; init; }
     /// <summary>Explicit environment for credential lookups. Null uses the process environment. The dictionary values are secrets and never appear in ToString.</summary>
     public IReadOnlyDictionary<string, string?>? SecretEnvironment { get; init; }
-    /// <summary>Optional caller tuning of the existing Ts1SessionRuntimeOptions. Null uses the product defaults; carriers and policy composition cannot be replaced.</summary>
-    public Ts1SessionRuntimeOptions? RuntimeOptions { get; init; }
+    /// <summary>Optional caller tuning of the carrier-neutral client runtime options. Null uses the product defaults; carriers and policy composition cannot be replaced.</summary>
+    public ClientRuntimeOptions? RuntimeOptions { get; init; }
 
     public override string ToString() => "DesktopRuntimeLoadOptions { TrustRootPath = " + (TrustRootPath is null ? "none" : "set")
         + ", DnsTrustRootPath = " + (DnsTrustRootPath is null ? "none" : "set")

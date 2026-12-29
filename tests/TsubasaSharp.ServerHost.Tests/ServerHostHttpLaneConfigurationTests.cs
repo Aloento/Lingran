@@ -178,11 +178,11 @@ public sealed class ServerHostHttpLaneConfigurationTests
     [Fact]
     public void Exit_allowlist_is_default_deny_exact_and_family_and_port_aware()
     {
-        var authorizer = new HttpLaneTcpExitAllowlistAuthorizer(
+        var authorizer = new TcpExitAllowlistAuthorizer(
         [
-            new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] },
-            new HttpLaneAllowRuleConfig { Cidr = "10.1.0.0/16", Ports = [443, 8443] },
-            new HttpLaneAllowRuleConfig { Cidr = "2001:db8::/32", Ports = [443] },
+            new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] },
+            new ExitAllowRuleConfig { Cidr = "10.1.0.0/16", Ports = [443, 8443] },
+            new ExitAllowRuleConfig { Cidr = "2001:db8::/32", Ports = [443] },
         ]);
 
         Assert.True(authorizer.IsAllowed(IPAddress.Parse("127.0.0.1"), 8443));
@@ -200,7 +200,7 @@ public sealed class ServerHostHttpLaneConfigurationTests
         Assert.False(authorizer.IsAllowed(IPAddress.Parse("::1"), 443));
         Assert.False(authorizer.IsAllowed(IPAddress.Parse("::ffff:127.0.0.1"), 8443));
 
-        var empty = new HttpLaneTcpExitAllowlistAuthorizer([]);
+        var empty = new TcpExitAllowlistAuthorizer([]);
         Assert.False(empty.IsAllowed(IPAddress.Loopback, 443));
         Assert.False(empty.IsAllowed(IPAddress.IPv6Loopback, 443));
     }
@@ -212,16 +212,16 @@ public sealed class ServerHostHttpLaneConfigurationTests
     [InlineData("not-an-address/24")]
     public void Exit_allowlist_rejects_invalid_or_zero_prefix(string cidr)
     {
-        Assert.Throws<ArgumentException>(() => new HttpLaneTcpExitAllowlistAuthorizer(
-            [new HttpLaneAllowRuleConfig { Cidr = cidr, Ports = [443] }]));
+        Assert.Throws<ArgumentException>(() => new TcpExitAllowlistAuthorizer(
+            [new ExitAllowRuleConfig { Cidr = cidr, Ports = [443] }]));
     }
 
     [Fact]
     public void Exit_allowlist_rejects_empty_or_out_of_range_ports()
     {
-        Assert.Throws<ArgumentException>(() => new HttpLaneTcpExitAllowlistAuthorizer(
-            [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }]));
-        Assert.Throws<ArgumentException>(() => new HttpLaneTcpExitAllowlistAuthorizer(
-            [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }]));
+        Assert.Throws<ArgumentException>(() => new TcpExitAllowlistAuthorizer(
+            [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }]));
+        Assert.Throws<ArgumentException>(() => new TcpExitAllowlistAuthorizer(
+            [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }]));
     }
 }

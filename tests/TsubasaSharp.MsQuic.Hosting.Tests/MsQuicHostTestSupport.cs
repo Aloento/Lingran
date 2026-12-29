@@ -176,7 +176,17 @@ internal static class MsQuicHostTestData
     public static ClientHostOptions ClientHostOptions() => new()
     {
         PolicyContext = HealthyContext(),
-        RuntimeOptions = new Ts1SessionRuntimeOptions
+        RuntimeOptions = new ClientRuntimeOptions
+        {
+            TickIntervalMs = 10,
+            NoProgressTimeoutMs = 60_000,
+            ConnectTimeoutMs = 5_000,
+            InitialBackoffMs = 100,
+            MaxBackoffMs = 400,
+            MaxConnectRounds = 3,
+            StableConnectionMs = 600_000,
+        },
+        LegacyRuntimeOptions = new Ts1SessionRuntimeOptions
         {
             TickIntervalMs = 10,
             NoProgressTimeoutMs = 60_000,

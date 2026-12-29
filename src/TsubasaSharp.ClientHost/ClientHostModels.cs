@@ -19,14 +19,14 @@ public enum ClientHostState
 
 /// <summary>
 /// A deliberately safe status projection; raw runtime error text is not exposed. Health is
-/// derived from the live TS1 runtime (never a network probe): only Connected with a live
+/// derived from the live exit runtime (never a network probe): only Connected with a live
 /// session is Healthy; Idle, Connecting and Reconnecting are Unknown; Unavailable, Faulted
 /// and Closed are Unhealthy.
 /// </summary>
 public sealed record ClientHostExitStatus(
     string NodeId,
-    Ts1RuntimeState State,
-    Ts1CarrierKind? CurrentCarrier,
+    ClientRuntimeState State,
+    ClientCarrierKind? CurrentCarrier,
     ExitHealth Health);
 
 public sealed record ClientHostStatus(
@@ -56,7 +56,9 @@ public sealed class ClientHostOptions
     /// snapshot and clears EvaluationTime/MaxObservationAge before evaluation.
     /// </summary>
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
-    public Ts1SessionRuntimeOptions RuntimeOptions { get; init; } = new();
+    public ClientRuntimeOptions RuntimeOptions { get; init; } = new();
+    /// <summary>Legacy TS1 runtime tuning retained only while the TS1 runtime is still compiled in.</summary>
+    public Ts1SessionRuntimeOptions? LegacyRuntimeOptions { get; init; }
     /// <summary>
     /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and SOCKS5 UDP ASSOCIATE entries.
     /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
@@ -99,8 +101,8 @@ public sealed class ClientHostOptions
 public interface IClientHostDirectTcpExit : IAsyncDisposable
 {
     string NodeId { get; }
-    Ts1CarrierKind CarrierKind { get; }
-    Ts1RuntimeState State { get; }
+    ClientCarrierKind CarrierKind { get; }
+    ClientRuntimeState State { get; }
     ValueTask StartAsync(CancellationToken cancellationToken = default);
     ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default);
     ValueTask CloseAsync();

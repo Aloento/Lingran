@@ -262,7 +262,7 @@ public sealed class TcpExitService : IAsyncDisposable
             try
             {
                 allowed = await _authorizer.AuthorizeAsync(
-                    new TcpExitAuthorizationContext(flow.FlowId, read.Request, _session), lifetime).ConfigureAwait(false);
+                    new TcpExitAuthorizationContext(flow.FlowId, read.Request), lifetime).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
             {

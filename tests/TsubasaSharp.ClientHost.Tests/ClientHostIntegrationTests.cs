@@ -21,7 +21,7 @@ public sealed class ClientHostIntegrationTests
         Assert.Equal(build.Port, status.LocalProxyEndPoint!.Port);
         ClientHostExitStatus exit = Assert.Single(status.Exits);
         Assert.Equal(ClientHostTestData.NodeId, exit.NodeId);
-        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
+        Assert.Equal(ClientRuntimeState.Connected, exit.State);
         Assert.True(build.Factory.HealthCalls >= 1);
         Assert.Equal(1, build.Factory.ConnectCalls);
         Assert.True(build.Gate.Calls >= 1);
@@ -394,7 +394,7 @@ public sealed class ClientHostIntegrationTests
     {
         await using HostBuild build = await ClientHostTestData.CreateHostAsync();
         Assert.Equal(ClientHostState.Created, build.Host.Status.State);
-        Assert.Equal(Ts1RuntimeState.Idle, Assert.Single(build.Host.Status.Exits).State);
+        Assert.Equal(ClientRuntimeState.Idle, Assert.Single(build.Host.Status.Exits).State);
         Assert.Equal(1, build.Secrets.Count);
 
         await build.Host.DisposeAsync();
@@ -402,7 +402,7 @@ public sealed class ClientHostIntegrationTests
         ClientHostStatus status = build.Host.Status;
         Assert.Equal(ClientHostState.Stopped, status.State);
         Assert.Null(status.LocalProxyEndPoint);
-        Assert.Equal(Ts1RuntimeState.Closed, Assert.Single(status.Exits).State);
+        Assert.Equal(ClientRuntimeState.Closed, Assert.Single(status.Exits).State);
         Assert.Equal(0, build.Secrets.Count);
         Assert.Equal(0, build.Factory.ConnectCalls);
         Assert.Equal(0, build.Factory.AcceptedFlowCount);

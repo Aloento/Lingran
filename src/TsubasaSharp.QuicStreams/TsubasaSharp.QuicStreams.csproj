@@ -11,7 +11,6 @@
     <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
     <ProjectReference Include="../TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
     <ProjectReference Include="../TsubasaSharp.Exit/TsubasaSharp.Exit.csproj" />
-    <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
     <ProjectReference Include="../TsubasaSharp.Entry/TsubasaSharp.Entry.csproj" />
     <ProjectReference Include="../TsubasaSharp.ClientHost/TsubasaSharp.ClientHost.csproj" />
     <ProjectReference Include="../TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />

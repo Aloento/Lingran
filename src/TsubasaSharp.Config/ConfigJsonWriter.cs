@@ -201,7 +201,7 @@ internal static class ConfigJsonWriter
         writer.WriteEndObject();
     }
 
-    private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<HttpLaneAllowRuleConfig> allow)
+    private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<ExitAllowRuleConfig> allow)
     {
         writer.WriteStartArray();
         foreach (var rule in Enumerate(allow))

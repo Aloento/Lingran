@@ -85,7 +85,7 @@ internal static class QuicStreamServerConfiguration
             {
                 ListenEndPoint = new IPEndPoint(address, listenPort),
                 Authenticator = new BearerTokenService(store),
-                Authorizer = new HttpLaneTcpExitAllowlistAuthorizer(configured.Allow),
+                Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
                 StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
                 StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,

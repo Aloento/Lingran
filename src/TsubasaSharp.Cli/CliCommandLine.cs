@@ -9,7 +9,6 @@ using TsubasaSharp.Policy;
 using TsubasaSharp.Policy.RuleSets;
 using TsubasaSharp.RuleSets.Feed;
 using TsubasaSharp.RuleSets.Update;
-using TsubasaSharp.Session;
 using TsubasaSharp.SystemProxy.Host;
 using TsubasaSharp.SystemTuning;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
@@ -810,10 +809,10 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
     }
 
-    private static string FormatCarrier(Ts1CarrierKind? carrier) => carrier switch
+    private static string FormatCarrier(ClientCarrierKind? carrier) => carrier switch
     {
         null => "none",
-        Ts1CarrierKind.QuicStream => "QUIC-STREAM/1",
+        ClientCarrierKind.QuicStream => "QUIC-STREAM/1",
         _ => carrier.Value.ToString(),
     };
 

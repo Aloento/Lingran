@@ -37,8 +37,8 @@ public sealed class ServerHostUdpExitWiringTests
         Assert.IsType<SocketTcpExitConnector>(composite.TcpConnector);
         Assert.IsType<SocketUdpExitConnector>(composite.UdpConnector);
 
-        var tcpPolicy = Assert.IsType<HttpLaneTcpExitAllowlistAuthorizer>(composite.TcpAuthorizer);
-        var udpPolicy = Assert.IsType<HttpLaneUdpExitAllowlistAuthorizer>(composite.UdpAuthorizer);
+        var tcpPolicy = Assert.IsType<TcpExitAllowlistAuthorizer>(composite.TcpAuthorizer);
+        var udpPolicy = Assert.IsType<UdpExitAllowlistAuthorizer>(composite.UdpAuthorizer);
         Assert.True(tcpPolicy.IsAllowed(IPAddress.Loopback, TcpAllowedPort));
         Assert.True(tcpPolicy.IsAllowed(IPAddress.Loopback, TcpOnlyPort));
         Assert.False(tcpPolicy.IsAllowed(IPAddress.Loopback, UdpAllowedPort));

@@ -12,8 +12,8 @@ public sealed class ServerHttpLaneConfigTests
         TokenStoreDirectory = "/var/lib/tsubasa/example-tokens",
         Allow =
         [
-            new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443, 8444] },
-            new HttpLaneAllowRuleConfig { Cidr = "2001:db8:1::/48", Ports = [443] },
+            new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443, 8444] },
+            new ExitAllowRuleConfig { Cidr = "2001:db8:1::/48", Ports = [443] },
         ],
     };
 
@@ -35,7 +35,7 @@ public sealed class ServerHttpLaneConfigTests
         var withoutPath = WithLane(new ServerHttpLaneConfig
         {
             TokenStoreDirectory = "/var/lib/tsubasa/example-tokens",
-            Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }],
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }],
         });
         Fixtures.AssertValid(withoutPath);
         var withoutPathJson = JsonNode.Parse(ConfigCodec.Serialize(withoutPath))!;
@@ -95,12 +95,12 @@ public sealed class ServerHttpLaneConfigTests
     public void Allowlist_and_ports_have_both_bounds()
     {
         var tooManyRules = Enumerable.Range(0, ConfigLimits.MaxHttpLaneAllowRules + 1)
-            .Select(i => new HttpLaneAllowRuleConfig { Cidr = $"10.0.{i / 256}.{i % 256}/32", Ports = [443] })
+            .Select(i => new ExitAllowRuleConfig { Cidr = $"10.0.{i / 256}.{i % 256}/32", Ports = [443] })
             .ToImmutableArray();
         Fixtures.AssertSingle(WithLane(Lane() with { Allow = tooManyRules }), ConfigErrorCodes.ListTooLong, "$.httpLane.allow");
 
         var tooManyPorts = Enumerable.Range(1, ConfigLimits.MaxHttpLaneAllowPorts + 1).ToImmutableArray();
-        Fixtures.AssertSingle(WithLane(Lane() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = tooManyPorts }] }), ConfigErrorCodes.ListTooLong, "$.httpLane.allow[0].ports");
+        Fixtures.AssertSingle(WithLane(Lane() with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = tooManyPorts }] }), ConfigErrorCodes.ListTooLong, "$.httpLane.allow[0].ports");
     }
 
     [Theory]
@@ -115,7 +115,7 @@ public sealed class ServerHttpLaneConfigTests
     [InlineData("localhost/32")]
     public void Allowlist_cidr_must_be_a_canonical_nonzero_numeric_network(string cidr)
     {
-        var lane = Lane() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = cidr, Ports = [443] }] };
+        var lane = Lane() with { Allow = [new ExitAllowRuleConfig { Cidr = cidr, Ports = [443] }] };
         Fixtures.AssertSingle(WithLane(lane), ConfigErrorCodes.InvalidCidr, "$.httpLane.allow[0].cidr");
     }
 
@@ -126,7 +126,7 @@ public sealed class ServerHttpLaneConfigTests
     [InlineData("::1/128")]
     public void Allowlist_accepts_canonical_ipv4_and_ipv6_networks(string cidr)
     {
-        var lane = Lane() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = cidr, Ports = [443] }] };
+        var lane = Lane() with { Allow = [new ExitAllowRuleConfig { Cidr = cidr, Ports = [443] }] };
         Fixtures.AssertValid(WithLane(lane));
     }
 
@@ -137,8 +137,8 @@ public sealed class ServerHttpLaneConfigTests
         {
             Allow =
             [
-                new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] },
-                new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] },
+                new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] },
+                new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] },
             ],
         };
         Fixtures.AssertSingle(WithLane(duplicateCidr), ConfigErrorCodes.DuplicateValue, "$.httpLane.allow[1].cidr");
@@ -147,15 +147,15 @@ public sealed class ServerHttpLaneConfigTests
         {
             Allow =
             [
-                new HttpLaneAllowRuleConfig { Cidr = "2001:db8::/32", Ports = [443] },
-                new HttpLaneAllowRuleConfig { Cidr = "2001:0DB8:0:0:0:0:0:0/32", Ports = [8443] },
+                new ExitAllowRuleConfig { Cidr = "2001:db8::/32", Ports = [443] },
+                new ExitAllowRuleConfig { Cidr = "2001:0DB8:0:0:0:0:0:0/32", Ports = [8443] },
             ],
         };
         Fixtures.AssertSingle(WithLane(aliasDuplicateCidr), ConfigErrorCodes.DuplicateValue, "$.httpLane.allow[1].cidr");
 
         var duplicatePort = Lane() with
         {
-            Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443, 443] }],
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443, 443] }],
         };
         Fixtures.AssertSingle(WithLane(duplicatePort), ConfigErrorCodes.DuplicateValue, "$.httpLane.allow[0].ports[1]");
     }
@@ -163,13 +163,13 @@ public sealed class ServerHttpLaneConfigTests
     [Fact]
     public void Empty_and_out_of_range_ports_are_rejected()
     {
-        var empty = Lane() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }] };
+        var empty = Lane() with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }] };
         Fixtures.AssertSingle(WithLane(empty), ConfigErrorCodes.ListTooShort, "$.httpLane.allow[0].ports");
 
-        var zero = Lane() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }] };
+        var zero = Lane() with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }] };
         Fixtures.AssertSingle(WithLane(zero), ConfigErrorCodes.InvalidPort, "$.httpLane.allow[0].ports[0]");
 
-        var large = Lane() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [65536] }] };
+        var large = Lane() with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [65536] }] };
         Fixtures.AssertSingle(WithLane(large), ConfigErrorCodes.InvalidPort, "$.httpLane.allow[0].ports[0]");
     }
 

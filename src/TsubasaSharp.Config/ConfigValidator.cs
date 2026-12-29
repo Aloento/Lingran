@@ -222,7 +222,7 @@ public static class ConfigValidator
         }
     }
 
-    private static void ValidateExitAllowlist(ImmutableArray<HttpLaneAllowRuleConfig> allow, string path, DiagnosticBag bag)
+    private static void ValidateExitAllowlist(ImmutableArray<ExitAllowRuleConfig> allow, string path, DiagnosticBag bag)
     {
         var ruleCount = Count(allow);
         if (ruleCount == 0)

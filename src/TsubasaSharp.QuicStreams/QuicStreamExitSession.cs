@@ -10,7 +10,6 @@ using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Nodes;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -48,7 +47,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
     private readonly Ts1Credential _credential;
     private readonly QuicStreamClientOptions _options;
     private readonly X509Certificate2[] _trustRoots;
-    private int _state = (int)Ts1RuntimeState.Idle;
+    private int _state = (int)ClientRuntimeState.Idle;
     private int _started;
     private int _disposed;
     private int _closing;
@@ -82,10 +81,10 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
     public string ServerName => _serverName;
 
     /// <inheritdoc />
-    public Ts1CarrierKind CarrierKind => Ts1CarrierKind.QuicStream;
+    public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
 
     /// <inheritdoc />
-    public Ts1RuntimeState State => (Ts1RuntimeState)Volatile.Read(ref _state);
+    public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
 
     /// <summary>Captures one native statistics snapshot for the live connection, or an empty list.</summary>
     public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots()
@@ -108,7 +107,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _started, 1) != 0)
             throw new InvalidOperationException("The QUIC-STREAM/1 session can only be started once.");
-        StateSet(Ts1RuntimeState.Connecting);
+        StateSet(ClientRuntimeState.Connecting);
         MsQuicHostRuntime.EnsureSupported();
 
         if (_trustRoots.Length == 0 || _trustRoots.Any(static root => root is null))
@@ -117,7 +116,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
                 "At least one caller-supplied trust root certificate is required for the QUIC-STREAM/1 client.");
         if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
         {
-            StateSet(Ts1RuntimeState.Faulted);
+            StateSet(ClientRuntimeState.Faulted);
             return;
         }
 
@@ -128,7 +127,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         }
         catch (ObjectDisposedException)
         {
-            StateSet(Ts1RuntimeState.Faulted);
+            StateSet(ClientRuntimeState.Faulted);
             return;
         }
 
@@ -139,17 +138,17 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            StateSet(Ts1RuntimeState.Closed);
+            StateSet(ClientRuntimeState.Closed);
             throw;
         }
         catch (Exception exception) when (exception is SocketException or ArgumentException)
         {
-            StateSet(Ts1RuntimeState.Unavailable);
+            StateSet(ClientRuntimeState.Unavailable);
             return;
         }
         if (addresses.Length == 0)
         {
-            StateSet(Ts1RuntimeState.Unavailable);
+            StateSet(ClientRuntimeState.Unavailable);
             return;
         }
 
@@ -171,11 +170,11 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
 
         if (lastFailure?.Kind is ConnectFailureKind.Security or ConnectFailureKind.AuthenticationRejected)
         {
-            StateSet(Ts1RuntimeState.Faulted);
+            StateSet(ClientRuntimeState.Faulted);
         }
         else
         {
-            StateSet(Ts1RuntimeState.Unavailable);
+            StateSet(ClientRuntimeState.Unavailable);
         }
     }
 
@@ -190,14 +189,14 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
         MsQuicConnection? connection = _connection;
-        if (connection is null || State != Ts1RuntimeState.Connected)
+        if (connection is null || State != ClientRuntimeState.Connected)
         {
-            if (State == Ts1RuntimeState.Connected) StateSet(Ts1RuntimeState.Unavailable);
+            if (State == ClientRuntimeState.Connected) StateSet(ClientRuntimeState.Unavailable);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session is not connected.");
         }
         if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
         {
-            StateSet(Ts1RuntimeState.Faulted);
+            StateSet(ClientRuntimeState.Faulted);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session credential is no longer valid.");
         }
 
@@ -251,7 +250,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         catch (MsQuicException exception) when (IsConnectionGone(exception))
         {
             if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ExitIoErrorCode).ConfigureAwait(false);
-            if (Volatile.Read(ref _closing) == 0) StateSet(Ts1RuntimeState.Unavailable);
+            if (Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session closed before the TCP flow was established.", exception);
         }
         catch (MsQuicException exception)
@@ -273,7 +272,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         if (Interlocked.Exchange(ref _closing, 1) != 0) return;
         MsQuicConnection? connection = Interlocked.Exchange(ref _connection, null);
         MsQuicStream? admission = Interlocked.Exchange(ref _admissionStream, null);
-        Volatile.Write(ref _state, (int)Ts1RuntimeState.Closed);
+        Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
         if (admission is not null)
         {
             try { await admission.DisposeAsync().AsTask().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false); }
@@ -428,7 +427,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
             _admissionStream = admission;
             candidate = null;
             admission = null;
-            StateSet(Ts1RuntimeState.Connected);
+            StateSet(ClientRuntimeState.Connected);
             MsQuicConnection connected = _connection;
             _ = ObserveConnectionClosedAsync(connected);
         }
@@ -458,15 +457,15 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         {
             MsQuicException reason = await connection.Closed.ConfigureAwait(false);
             if (Volatile.Read(ref _closing) != 0 || Volatile.Read(ref _disposed) != 0) return;
-            Ts1RuntimeState next = reason.Error switch
+            ClientRuntimeState next = reason.Error switch
             {
-                MsQuicError.ConnectionAborted when reason.ApplicationErrorCode is QuicStreamProtocol.CapacityExceededCloseCode or QuicStreamProtocol.ServerShutdownCloseCode => Ts1RuntimeState.Unavailable,
-                MsQuicError.ConnectionAborted => Ts1RuntimeState.Faulted,
-                MsQuicError.ConnectionIdle or MsQuicError.ConnectionTimeout or MsQuicError.HandshakeFailure => Ts1RuntimeState.Unavailable,
-                _ => Ts1RuntimeState.Closed,
+                MsQuicError.ConnectionAborted when reason.ApplicationErrorCode is QuicStreamProtocol.CapacityExceededCloseCode or QuicStreamProtocol.ServerShutdownCloseCode => ClientRuntimeState.Unavailable,
+                MsQuicError.ConnectionAborted => ClientRuntimeState.Faulted,
+                MsQuicError.ConnectionIdle or MsQuicError.ConnectionTimeout or MsQuicError.HandshakeFailure => ClientRuntimeState.Unavailable,
+                _ => ClientRuntimeState.Closed,
             };
-            Ts1RuntimeState current = State;
-            if (current == Ts1RuntimeState.Connected) StateSet(next);
+            ClientRuntimeState current = State;
+            if (current == ClientRuntimeState.Connected) StateSet(next);
         }
         catch (Exception)
         {
@@ -490,9 +489,9 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         await DisposeFlowQuietlyAsync(stream).ConfigureAwait(false);
     }
 
-    private void StateSet(Ts1RuntimeState state)
+    private void StateSet(ClientRuntimeState state)
     {
-        if (Volatile.Read(ref _closing) != 0 && state != Ts1RuntimeState.Closed) return;
+        if (Volatile.Read(ref _closing) != 0 && state != ClientRuntimeState.Closed) return;
         Volatile.Write(ref _state, (int)state);
     }
 }

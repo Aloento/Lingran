@@ -16,15 +16,15 @@ public sealed class ClientHostRuntimeHealthTests
     [Fact]
     public void Runtime_state_mapping_is_conservative_and_requires_a_live_session_for_healthy()
     {
-        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Idle));
-        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Connecting));
-        Assert.Equal(ExitHealth.Healthy, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Connected));
-        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Reconnecting));
-        Assert.Equal(ExitHealth.Unhealthy, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Unavailable));
-        Assert.Equal(ExitHealth.Unhealthy, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Faulted));
-        Assert.Equal(ExitHealth.Unhealthy, ClientHostRuntimeExitHealth.Classify(Ts1RuntimeState.Closed));
-        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify((Ts1RuntimeState)int.MaxValue));
-        foreach (Ts1RuntimeState state in Enum.GetValues<Ts1RuntimeState>())
+        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Idle));
+        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Connecting));
+        Assert.Equal(ExitHealth.Healthy, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Connected));
+        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Reconnecting));
+        Assert.Equal(ExitHealth.Unhealthy, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Unavailable));
+        Assert.Equal(ExitHealth.Unhealthy, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Faulted));
+        Assert.Equal(ExitHealth.Unhealthy, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Closed));
+        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify((ClientRuntimeState)int.MaxValue));
+        foreach (ClientRuntimeState state in Enum.GetValues<ClientRuntimeState>())
             Assert.NotEqual(ExitHealth.Degraded, ClientHostRuntimeExitHealth.Classify(state));
 
         Assert.Equal(ExitHealth.Unknown,
@@ -40,8 +40,8 @@ public sealed class ClientHostRuntimeHealthTests
         PolicyEvaluationContext staticHealthy = AllHealthy(TwoNodes);
         await using RuntimeHealthHost build = await StartAsync(Selector(selectorName), staticHealthy);
 
-        AssertExit(build, "edge-a", Ts1RuntimeState.Connected, ExitHealth.Healthy);
-        AssertExit(build, "edge-b", Ts1RuntimeState.Connected, ExitHealth.Healthy);
+        AssertExit(build, "edge-a", ClientRuntimeState.Connected, ExitHealth.Healthy);
+        AssertExit(build, "edge-b", ClientRuntimeState.Connected, ExitHealth.Healthy);
         Assert.Equal(2, build.Host.CaptureExitHealth().Observations.Length);
 
         await ExchangeTcpAsync(build);
@@ -70,8 +70,8 @@ public sealed class ClientHostRuntimeHealthTests
         await DisconnectAsync(build, "edge-a");
         await DisconnectAsync(build, "edge-b");
 
-        AssertExit(build, "edge-a", Ts1RuntimeState.Unavailable, ExitHealth.Unhealthy);
-        AssertExit(build, "edge-b", Ts1RuntimeState.Unavailable, ExitHealth.Unhealthy);
+        AssertExit(build, "edge-a", ClientRuntimeState.Unavailable, ExitHealth.Unhealthy);
+        AssertExit(build, "edge-b", ClientRuntimeState.Unavailable, ExitHealth.Unhealthy);
         Assert.Equal(ClientHostState.Running, build.Host.Status.State);
 
         EntryFlowDispatchException failure = await DispatchFailureAsync(build);
@@ -84,7 +84,7 @@ public sealed class ClientHostRuntimeHealthTests
     [Fact]
     public async Task Reconnecting_runtime_is_unknown_then_reconnected_runtime_is_healthy_again()
     {
-        Ts1SessionRuntimeOptions runtimeOptions = ClientHostTestData.CreateRuntimeOptions() with
+        ClientRuntimeOptions runtimeOptions = ClientHostTestData.CreateRuntimeOptions() with
         {
             InitialBackoffMs = 500,
             MaxBackoffMs = 500,
@@ -103,11 +103,11 @@ public sealed class ClientHostRuntimeHealthTests
         await original.CloseAsync();
 
         Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit("edge-a").State == Ts1RuntimeState.Reconnecting,
+            () => build.Exit("edge-a").State == ClientRuntimeState.Reconnecting,
             TimeSpan.FromSeconds(10)), "edge-a did not enter a stalled reconnect.");
 
         ClientHostExitStatus reconnecting = build.Exit("edge-a");
-        Assert.Equal(Ts1RuntimeState.Reconnecting, reconnecting.State);
+        Assert.Equal(ClientRuntimeState.Reconnecting, reconnecting.State);
         Assert.Equal(ExitHealth.Unknown, reconnecting.Health);
         Assert.Equal(ExitHealth.Unknown, build.Host.CaptureExitHealth().GetOrUnknown("edge-a").Health);
 
@@ -119,12 +119,12 @@ public sealed class ClientHostRuntimeHealthTests
         factory.Healthy = false;
         healthGate.SetResult();
         Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit("edge-a").State == Ts1RuntimeState.Unavailable,
+            () => build.Exit("edge-a").State == ClientRuntimeState.Unavailable,
             TimeSpan.FromSeconds(10)), "edge-a did not become unavailable after carrier health returned false.");
 
         factory.Healthy = true;
         Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit("edge-a") is { State: Ts1RuntimeState.Connected, Health: ExitHealth.Healthy },
+            () => build.Exit("edge-a") is { State: ClientRuntimeState.Connected, Health: ExitHealth.Healthy },
             TimeSpan.FromSeconds(10)), "edge-a did not reconnect after carrier health returned.");
         Assert.Equal(ExitHealth.Healthy, build.Host.CaptureExitHealth().GetOrUnknown("edge-a").Health);
 
@@ -205,9 +205,9 @@ public sealed class ClientHostRuntimeHealthTests
         Assert.True(await ClientHostTestData.WaitUntilAsync(
             () => first.AcceptedFlowCount == 1, TimeSpan.FromSeconds(3)));
         Assert.Equal(0, build.Factory("edge-b").AcceptedFlowCount);
-        Assert.Equal(Ts1RuntimeState.Connected, build.Exit("edge-a").State);
+        Assert.Equal(ClientRuntimeState.Connected, build.Exit("edge-a").State);
         Assert.Equal(ExitHealth.Healthy, build.Exit("edge-a").Health);
-        Assert.Equal(Ts1RuntimeState.Connected, build.Exit("edge-b").State);
+        Assert.Equal(ClientRuntimeState.Connected, build.Exit("edge-b").State);
         string diagnostic = Assert.IsType<string>(build.Host.LastTcpDispatchDiagnostic);
         Assert.DoesNotContain(ClientHostTestData.CreateSyntheticToken(), diagnostic);
     }
@@ -252,7 +252,7 @@ public sealed class ClientHostRuntimeHealthTests
     private static async Task<RuntimeHealthHost> StartAsync(
         ExitSelectorDefinition selector,
         PolicyEvaluationContext? context = null,
-        Ts1SessionRuntimeOptions? runtimeOptions = null)
+        ClientRuntimeOptions? runtimeOptions = null)
     {
         int port = ClientHostTestData.ReserveLoopbackPort();
         var nodes = new ClientHostNode[TwoNodes.Length];
@@ -304,6 +304,8 @@ public sealed class ClientHostRuntimeHealthTests
         {
             PolicyContext = defaults.PolicyContext,
             RuntimeOptions = runtimeOptions ?? (ClientHostTestData.CreateRuntimeOptions() with { MaxConnectRounds = 1 }),
+            LegacyRuntimeOptions = ClientHostTestData.CreateLegacyRuntimeOptions(
+                runtimeOptions ?? (ClientHostTestData.CreateRuntimeOptions() with { MaxConnectRounds = 1 })),
             DomainResolver = defaults.DomainResolver,
             FlowEstablishTimeout = defaults.FlowEstablishTimeout,
             RelayPollInterval = defaults.RelayPollInterval,
@@ -327,7 +329,7 @@ public sealed class ClientHostRuntimeHealthTests
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
-    private static void AssertExit(RuntimeHealthHost build, string nodeId, Ts1RuntimeState state, ExitHealth health)
+    private static void AssertExit(RuntimeHealthHost build, string nodeId, ClientRuntimeState state, ExitHealth health)
     {
         ClientHostExitStatus exit = build.Exit(nodeId);
         Assert.Equal(state, exit.State);
@@ -343,7 +345,7 @@ public sealed class ClientHostRuntimeHealthTests
         Ts1Session serverSession = Assert.IsType<Ts1Session>(factory.LastServerSession);
         await serverSession.CloseAsync();
         Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit(nodeId) is { State: Ts1RuntimeState.Unavailable, Health: ExitHealth.Unhealthy },
+            () => build.Exit(nodeId) is { State: ClientRuntimeState.Unavailable, Health: ExitHealth.Unhealthy },
             TimeSpan.FromSeconds(15)), nodeId + " did not become unavailable; last status: " + build.Exit(nodeId));
     }
 

@@ -1,5 +1,3 @@
-using TsubasaSharp.Session;
-
 namespace TsubasaSharp.Exit;
 
 /// <summary>Limits and deadlines for one <see cref="TcpExitService"/> instance.</summary>
@@ -67,24 +65,10 @@ public sealed record TcpExitServiceStatistics
 /// <summary>Details supplied to an exit destination authorizer. Denial is the default.</summary>
 public sealed record TcpExitAuthorizationContext
 {
-    /// <summary>Creates an authorization context for one accepted flow request.</summary>
-    /// <param name="flowId">The TS1 inbound flow identifier.</param>
-    /// <param name="request">The decoded numeric TCP destination.</param>
-    /// <param name="session">The admitted session that owns the flow.</param>
-    public TcpExitAuthorizationContext(uint flowId, TcpExitRequest request, Ts1Session session)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(session);
-        FlowId = flowId;
-        Request = request;
-        Session = session;
-    }
-
     /// <summary>
-    /// Creates an authorization context for one accepted QUIC-STREAM/1 flow request that is not
-    /// owned by a TS1 session. The destination, flow identifier and default-deny rules are the same.
+    /// Creates an authorization context for one accepted reliable TCP flow.
     /// </summary>
-    /// <param name="flowId">The QUIC bidirectionally initiated stream identifier.</param>
+    /// <param name="flowId">The carrier flow identifier supplied by the exit transport.</param>
     /// <param name="request">The decoded numeric TCP destination.</param>
     public TcpExitAuthorizationContext(uint flowId, TcpExitRequest request)
     {
@@ -93,14 +77,11 @@ public sealed record TcpExitAuthorizationContext
         Request = request;
     }
 
-    /// <summary>The TS1 inbound flow identifier.</summary>
+    /// <summary>The carrier inbound flow identifier.</summary>
     public uint FlowId { get; }
 
     /// <summary>The decoded numeric TCP destination.</summary>
     public TcpExitRequest Request { get; }
-
-    /// <summary>The admitted TS1 session that owns the flow, or null for a QUIC-STREAM/1 flow.</summary>
-    public Ts1Session? Session { get; }
 }
 
 /// <summary>Policy hook that must explicitly allow each numeric destination before any connector call.</summary>

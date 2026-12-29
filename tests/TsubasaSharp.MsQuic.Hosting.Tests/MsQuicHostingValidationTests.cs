@@ -238,22 +238,22 @@ public sealed class MsQuicHostingValidationTests
     public void WithQuicNative_forces_only_the_direct_carrier_and_copies_host_options()
     {
         ClientHostOptions effective = MsQuicClientHostComposer.WithQuicNative(null);
-        Assert.Equal(Ts1CarrierKind.QuicNative, effective.RuntimeOptions!.PreferredCarrier);
+        Assert.Equal(ClientCarrierKind.NativeQuic, effective.RuntimeOptions!.PreferredCarrier);
 
         ClientHostOptions source = MsQuicHostTestData.ClientHostOptions();
         Assert.Null(source.RuntimeOptions!.PreferredCarrier);
         ClientHostOptions copied = MsQuicClientHostComposer.WithQuicNative(source);
         Assert.NotSame(source, copied);
-        Assert.Equal(Ts1CarrierKind.QuicNative, copied.RuntimeOptions!.PreferredCarrier);
+        Assert.Equal(ClientCarrierKind.NativeQuic, copied.RuntimeOptions!.PreferredCarrier);
         Assert.Null(source.RuntimeOptions.PreferredCarrier);
         Assert.Same(source.PolicyContext, copied.PolicyContext);
         Assert.Equal(source.MaxConnections, copied.MaxConnections);
         Assert.Equal(source.RelayBufferSize, copied.RelayBufferSize);
-        Assert.Same(source.RuntimeOptions.SessionOptions, copied.RuntimeOptions.SessionOptions);
+        Assert.Same(source.LegacyRuntimeOptions!.SessionOptions, copied.LegacyRuntimeOptions!.SessionOptions);
 
-        var other = new ClientHostOptions { RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.T1TlsHttp2 } };
+        var other = new ClientHostOptions { RuntimeOptions = new ClientRuntimeOptions { PreferredCarrier = ClientCarrierKind.TlsHttp2 } };
         ArgumentException ex = Assert.Throws<ArgumentException>(() => MsQuicClientHostComposer.WithQuicNative(other));
-        Assert.Contains("T1TlsHttp2", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("TlsHttp2", ex.Message, StringComparison.Ordinal);
         Assert.Throws<ArgumentException>(() => MsQuicClientHostComposer.WithQuicNative(new ClientHostOptions { RuntimeOptions = null! }));
     }
 
@@ -265,7 +265,7 @@ public sealed class MsQuicHostingValidationTests
         ClientHostPlan plan = MsQuicHostTestData.Plan(node);
         using ClientHostSecrets secrets = await MsQuicHostTestData.ResolveSecretsAsync(plan, MsQuicHostTestData.SyntheticToken());
         var options = new MsQuicClientHostOptions { TrustRoots = [fixture.Root] };
-        var hostOptions = new ClientHostOptions { RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.T1TlsHttp2 } };
+        var hostOptions = new ClientHostOptions { RuntimeOptions = new ClientRuntimeOptions { PreferredCarrier = ClientCarrierKind.TlsHttp2 } };
         CompiledPolicySnapshot policy = MsQuicHostTestData.CompilePolicy();
 
         Assert.Throws<ArgumentException>(() => MsQuicClientHostComposer.CreateHost(plan, policy, secrets, options, hostOptions));

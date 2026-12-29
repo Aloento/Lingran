@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using TsubasaSharp.ClientHost;
 using TsubasaSharp.Desktop.Runtime;
 using TsubasaSharp.Policy;
 using TsubasaSharp.Session;
@@ -293,20 +294,20 @@ public sealed class RuntimeLifecycleTests
 public sealed class RuntimeExitMappingTests
 {
     [Theory]
-    [InlineData(Ts1RuntimeState.Idle, DesktopRuntimeExitState.Idle)]
-    [InlineData(Ts1RuntimeState.Connecting, DesktopRuntimeExitState.Connecting)]
-    [InlineData(Ts1RuntimeState.Connected, DesktopRuntimeExitState.Connected)]
-    [InlineData(Ts1RuntimeState.Reconnecting, DesktopRuntimeExitState.Reconnecting)]
-    [InlineData(Ts1RuntimeState.Unavailable, DesktopRuntimeExitState.Unavailable)]
-    [InlineData(Ts1RuntimeState.Faulted, DesktopRuntimeExitState.Faulted)]
-    [InlineData(Ts1RuntimeState.Closed, DesktopRuntimeExitState.Closed)]
-    public void ExitStateMapping_UsesOnlyTheRealObservedState(Ts1RuntimeState input, DesktopRuntimeExitState expected) =>
+    [InlineData(ClientRuntimeState.Idle, DesktopRuntimeExitState.Idle)]
+    [InlineData(ClientRuntimeState.Connecting, DesktopRuntimeExitState.Connecting)]
+    [InlineData(ClientRuntimeState.Connected, DesktopRuntimeExitState.Connected)]
+    [InlineData(ClientRuntimeState.Reconnecting, DesktopRuntimeExitState.Reconnecting)]
+    [InlineData(ClientRuntimeState.Unavailable, DesktopRuntimeExitState.Unavailable)]
+    [InlineData(ClientRuntimeState.Faulted, DesktopRuntimeExitState.Faulted)]
+    [InlineData(ClientRuntimeState.Closed, DesktopRuntimeExitState.Closed)]
+    public void ExitStateMapping_UsesOnlyTheRealObservedState(ClientRuntimeState input, DesktopRuntimeExitState expected) =>
         Assert.Equal(expected, DesktopClientRuntime.MapExitState(input));
 
     [Fact]
     public void ExitStateMapping_UnknownValuesBecomeUnknown()
     {
-        Assert.Equal(DesktopRuntimeExitState.Unknown, DesktopClientRuntime.MapExitState((Ts1RuntimeState)999));
+        Assert.Equal(DesktopRuntimeExitState.Unknown, DesktopClientRuntime.MapExitState((ClientRuntimeState)999));
         Assert.Equal(DesktopRuntimeExitState.Idle, DesktopClientRuntime.MapExitState(default));
     }
 

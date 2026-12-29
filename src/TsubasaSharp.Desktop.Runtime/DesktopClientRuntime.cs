@@ -300,7 +300,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 DesktopRuntimeLocalProxy? local = MapLocalProxy(status.LocalProxyEndPoint);
                 if (status.State != ClientHostState.Running || local is null
                     || status.Exits.Count != loaded.Plan.Nodes.Count
-                    || !status.Exits.Any(static exit => exit.State == Ts1RuntimeState.Connected))
+                    || !status.Exits.Any(static exit => exit.State == ClientRuntimeState.Connected))
                 {
                     return await CompleteConnectFailureAsync(
                         [new DesktopRuntimeDiagnostic(DesktopRuntimeErrors.StartFailedCode, "$",
@@ -962,7 +962,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 NodeId = exit.NodeId,
                 State = MapExitState(exit.State),
                 Health = MapHealth(observation.Health),
-                Carrier = exit.State == Ts1RuntimeState.Connected && exit.CurrentCarrier == Ts1CarrierKind.T1TlsHttp2
+                Carrier = exit.State == ClientRuntimeState.Connected && exit.CurrentCarrier == ClientCarrierKind.TlsHttp2
                     ? Http2Tls13
                     : null,
                 ObservedAtUtc = observation.ObservedAt,
@@ -971,15 +971,15 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         return result;
     }
 
-    internal static DesktopRuntimeExitState MapExitState(Ts1RuntimeState state) => state switch
+    internal static DesktopRuntimeExitState MapExitState(ClientRuntimeState state) => state switch
     {
-        Ts1RuntimeState.Idle => DesktopRuntimeExitState.Idle,
-        Ts1RuntimeState.Connecting => DesktopRuntimeExitState.Connecting,
-        Ts1RuntimeState.Connected => DesktopRuntimeExitState.Connected,
-        Ts1RuntimeState.Reconnecting => DesktopRuntimeExitState.Reconnecting,
-        Ts1RuntimeState.Unavailable => DesktopRuntimeExitState.Unavailable,
-        Ts1RuntimeState.Faulted => DesktopRuntimeExitState.Faulted,
-        Ts1RuntimeState.Closed => DesktopRuntimeExitState.Closed,
+        ClientRuntimeState.Idle => DesktopRuntimeExitState.Idle,
+        ClientRuntimeState.Connecting => DesktopRuntimeExitState.Connecting,
+        ClientRuntimeState.Connected => DesktopRuntimeExitState.Connected,
+        ClientRuntimeState.Reconnecting => DesktopRuntimeExitState.Reconnecting,
+        ClientRuntimeState.Unavailable => DesktopRuntimeExitState.Unavailable,
+        ClientRuntimeState.Faulted => DesktopRuntimeExitState.Faulted,
+        ClientRuntimeState.Closed => DesktopRuntimeExitState.Closed,
         _ => DesktopRuntimeExitState.Unknown,
     };
 

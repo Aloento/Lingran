@@ -15,8 +15,8 @@ public sealed class QuicStreamConfigTests
         TokenStoreDirectory = TokenStore,
         Allow =
         [
-            new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] },
-            new HttpLaneAllowRuleConfig { Cidr = "2001:db8:1::/48", Ports = [443, 8443] },
+            new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] },
+            new ExitAllowRuleConfig { Cidr = "2001:db8:1::/48", Ports = [443, 8443] },
         ],
     };
 
@@ -93,18 +93,18 @@ public sealed class QuicStreamConfigTests
     {
         var left = ServerSection() with
         {
-            Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }],
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }],
         };
         var right = new ServerQuicStreamConfig
         {
             Bind = "0.0.0.0",
             Port = 4433,
             TokenStoreDirectory = TokenStore,
-            Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }],
+            Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] }],
         };
         Assert.Equal(left, right);
         Assert.Equal(left.GetHashCode(), right.GetHashCode());
-        Assert.NotEqual(left, right with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] }] });
+        Assert.NotEqual(left, right with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] }] });
     }
 
     [Fact]
@@ -239,21 +239,21 @@ public sealed class QuicStreamConfigTests
     {
         Fixtures.AssertSingle(WithQuic(ServerSection() with { Allow = [] }), ConfigErrorCodes.ListTooShort, "$.quicStream.allow");
         Fixtures.AssertSingle(
-            WithQuic(ServerSection() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "0.0.0.0/0", Ports = [443] }] }),
+            WithQuic(ServerSection() with { Allow = [new ExitAllowRuleConfig { Cidr = "0.0.0.0/0", Ports = [443] }] }),
             ConfigErrorCodes.InvalidCidr, "$.quicStream.allow[0].cidr");
         Fixtures.AssertSingle(
-            WithQuic(ServerSection() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }] }),
+            WithQuic(ServerSection() with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }] }),
             ConfigErrorCodes.InvalidPort, "$.quicStream.allow[0].ports[0]");
         Fixtures.AssertSingle(
-            WithQuic(ServerSection() with { Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }] }),
+            WithQuic(ServerSection() with { Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [] }] }),
             ConfigErrorCodes.ListTooShort, "$.quicStream.allow[0].ports");
         Fixtures.AssertSingle(
             WithQuic(ServerSection() with
             {
                 Allow =
                 [
-                    new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] },
-                    new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] },
+                    new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [443] },
+                    new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] },
                 ],
             }),
             ConfigErrorCodes.DuplicateValue, "$.quicStream.allow[1].cidr");

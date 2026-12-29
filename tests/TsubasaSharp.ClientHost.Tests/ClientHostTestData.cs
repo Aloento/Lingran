@@ -99,7 +99,7 @@ internal static class ClientHostTestData
         PingTimeoutMs = 600_000,
     };
 
-    public static Ts1SessionRuntimeOptions CreateRuntimeOptions(Ts1SessionOptions? sessionOptions = null) => new()
+    public static ClientRuntimeOptions CreateRuntimeOptions() => new()
     {
         TickIntervalMs = 10,
         NoProgressTimeoutMs = 60_000,
@@ -108,7 +108,21 @@ internal static class ClientHostTestData
         MaxBackoffMs = 400,
         MaxConnectRounds = 3,
         StableConnectionMs = 600_000,
+    };
+
+    public static Ts1SessionRuntimeOptions CreateLegacyRuntimeOptions(ClientRuntimeOptions options, Ts1SessionOptions? sessionOptions = null) => new()
+    {
+        PreferredCarrier = options.PreferredCarrier is { } kind ? (Ts1CarrierKind)(int)kind : null,
         SessionOptions = sessionOptions ?? CreateSessionOptions(),
+        TickIntervalMs = options.TickIntervalMs,
+        NoProgressTimeoutMs = options.NoProgressTimeoutMs,
+        SwitchWindowMs = options.SwitchWindowMs,
+        MaxSwitchesPerWindow = options.MaxSwitchesPerWindow,
+        MaxConnectRounds = options.MaxConnectRounds,
+        InitialBackoffMs = options.InitialBackoffMs,
+        MaxBackoffMs = options.MaxBackoffMs,
+        StableConnectionMs = options.StableConnectionMs,
+        ConnectTimeoutMs = options.ConnectTimeoutMs,
     };
 
     public static PolicyEvaluationContext HealthyContext() => new()
@@ -126,7 +140,8 @@ internal static class ClientHostTestData
         IClientHostDomainResolver? domainResolver = null) => new()
     {
         PolicyContext = context ?? HealthyContext(),
-        RuntimeOptions = CreateRuntimeOptions(sessionOptions),
+        RuntimeOptions = CreateRuntimeOptions(),
+        LegacyRuntimeOptions = CreateLegacyRuntimeOptions(CreateRuntimeOptions(), sessionOptions),
         FlowEstablishTimeout = flowEstablishTimeout ?? TimeSpan.FromSeconds(5),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
         RelayBufferSize = 4096,

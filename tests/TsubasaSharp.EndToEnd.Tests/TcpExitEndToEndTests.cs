@@ -20,8 +20,8 @@ public sealed class TcpExitEndToEndTests
         CancellationToken cancellationToken = timeout.Token;
 
         ClientHostExitStatus exit = Assert.Single(host.Client.Status.Exits);
-        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
-        Assert.Equal(Ts1CarrierKind.T1TlsHttp2, exit.CurrentCarrier);
+        Assert.Equal(ClientRuntimeState.Connected, exit.State);
+        Assert.Equal(ClientCarrierKind.TlsHttp2, exit.CurrentCarrier);
         Assert.Equal(ClientHostState.Running, host.Client.Status.State);
         Assert.True(host.Server.HttpLaneEnabled);
         Assert.Equal(1, host.Server.ActiveHttpLaneSessions);

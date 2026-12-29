@@ -46,7 +46,6 @@ public sealed class QuicStreamLoopbackTests
         Assert.Equal(1, connector.Calls);
         TcpExitAuthorizationContext context = Assert.Single(harness.Authorizer.Contexts);
         Assert.Equal((uint)flow.Id, context.FlowId);
-        Assert.Null(context.Session);
         Assert.Equal(DestinationAddress, context.Request.DestinationAddress);
         Assert.Equal(443, context.Request.DestinationPort);
         TcpExitRequest request = Assert.Single(connector.Requests);

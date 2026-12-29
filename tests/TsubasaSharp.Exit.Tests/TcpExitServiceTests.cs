@@ -126,7 +126,6 @@ public sealed class TcpExitServiceTests
         TcpExitAuthorizationContext call = Assert.Single(authorizer.Calls);
         Assert.Equal(flow.FlowId, call.FlowId);
         Assert.Equal(request, call.Request);
-        Assert.Same(pair.ServerSession, call.Session);
         Assert.Equal(0, connector.Calls);
         await EventuallyCompletedAsync(run, 1);
         Assert.Null(run.Service.LastError);

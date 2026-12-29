@@ -209,14 +209,14 @@ public sealed class TcpUdpExitHttpLaneSessionHandlerTests
         await using var udpEcho = LoopbackUdpEchoServer.Start(IPAddress.Loopback);
 
         // The TCP rule allows this exact destination, while the separate UDP rule names another port.
-        var tcpAuthorizer = new HttpLaneTcpExitAllowlistAuthorizer(
+        var tcpAuthorizer = new TcpExitAllowlistAuthorizer(
         [
-            new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [udpEcho.EndPoint.Port] },
+            new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [udpEcho.EndPoint.Port] },
         ]);
         int udpDeniedPort = udpEcho.EndPoint.Port == 65535 ? 65534 : udpEcho.EndPoint.Port + 1;
-        var udpAuthorizer = new HttpLaneUdpExitAllowlistAuthorizer(
+        var udpAuthorizer = new UdpExitAllowlistAuthorizer(
         [
-            new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [udpDeniedPort] },
+            new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [udpDeniedPort] },
         ]);
         var tcpConnector = new CountingTcpConnector(new SocketTcpExitConnector());
         var udpConnector = new CountingUdpConnector(new SocketUdpExitConnector());

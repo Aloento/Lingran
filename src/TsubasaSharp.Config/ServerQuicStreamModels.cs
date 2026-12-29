@@ -27,7 +27,7 @@ public sealed record ServerQuicStreamConfig
     public required string TokenStoreDirectory { get; init; }
 
     /// <summary>Destination CIDR and TCP port allow rules. An empty list is invalid.</summary>
-    public ImmutableArray<HttpLaneAllowRuleConfig> Allow { get; init; } = [];
+    public ImmutableArray<ExitAllowRuleConfig> Allow { get; init; } = [];
 
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;

@@ -6,7 +6,6 @@ using TsubasaSharp.ClientHost;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.QuicStreams.Tests;
 
@@ -271,10 +270,10 @@ public sealed class QuicStreamProtocolTests
     [Fact]
     public void Legacy_carrier_enum_values_and_alpn_are_unchanged()
     {
-        Assert.Equal(0, (int)Ts1CarrierKind.QuicHttp3);
-        Assert.Equal(1, (int)Ts1CarrierKind.T1TlsHttp2);
-        Assert.Equal(2, (int)Ts1CarrierKind.QuicNative);
-        Assert.Equal(3, (int)Ts1CarrierKind.QuicStream);
+        Assert.Equal(0, (int)ClientCarrierKind.Http3);
+        Assert.Equal(1, (int)ClientCarrierKind.TlsHttp2);
+        Assert.Equal(2, (int)ClientCarrierKind.NativeQuic);
+        Assert.Equal(3, (int)ClientCarrierKind.QuicStream);
         Assert.Equal("ts1-msquic-direct/1", MsQuicHostProtocol.AlpnText);
         Assert.NotEqual(MsQuicHostProtocol.AlpnText, QuicStreamProtocol.AlpnText);
     }
@@ -292,8 +291,8 @@ public sealed class QuicStreamProtocolTests
         IReadOnlyList<QuicStreamNodeBinding> bindings = QuicStreamClientHostComposer.Bind(plan, secrets, withRoot);
         QuicStreamNodeBinding binding = Assert.Single(bindings);
         Assert.Equal(ThinQuicTestData.NodeA, binding.NodeId);
-        Assert.Equal(Ts1RuntimeState.Idle, binding.Session.State);
-        Assert.Equal(Ts1CarrierKind.QuicStream, binding.Session.CarrierKind);
+        Assert.Equal(ClientRuntimeState.Idle, binding.Session.State);
+        Assert.Equal(ClientCarrierKind.QuicStream, binding.Session.CarrierKind);
         Assert.Same(binding.Session, binding.Exit.DirectTcpExit);
         Assert.Empty(binding.Exit.CarrierFactories);
         Assert.Null(binding.Exit.AuthenticationGate);
@@ -328,7 +327,7 @@ public sealed class QuicStreamProtocolTests
         IReadOnlyList<ClientHostExit> exits = QuicStreamClientHostComposer.BindExits(plan, secrets, withRoot);
         ClientHostExit exit = Assert.Single(exits);
         Assert.IsType<QuicStreamExitSession>(exit.DirectTcpExit);
-        Assert.Equal(Ts1RuntimeState.Idle, exit.DirectTcpExit!.State);
+        Assert.Equal(ClientRuntimeState.Idle, exit.DirectTcpExit!.State);
     }
 
     [Fact]
@@ -355,8 +354,8 @@ public sealed class QuicStreamProtocolTests
     private sealed class FakeDirectExit : IClientHostDirectTcpExit
     {
         public string NodeId { get; init; } = "edge-a";
-        public Ts1CarrierKind CarrierKind => Ts1CarrierKind.QuicStream;
-        public Ts1RuntimeState State => Ts1RuntimeState.Connected;
+        public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
+        public ClientRuntimeState State => ClientRuntimeState.Connected;
         public ValueTask StartAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
         public ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask CloseAsync() => ValueTask.CompletedTask;

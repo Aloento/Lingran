@@ -177,13 +177,13 @@ public static class MsQuicClientHostComposer
         {
             return new ClientHostOptions
             {
-                RuntimeOptions = new Ts1SessionRuntimeOptions { PreferredCarrier = Ts1CarrierKind.QuicNative },
+                RuntimeOptions = new ClientRuntimeOptions { PreferredCarrier = ClientCarrierKind.NativeQuic },
             };
         }
 
         if (hostOptions.RuntimeOptions is null)
             throw new ArgumentException("ClientHost runtime options are required.", nameof(hostOptions));
-        if (hostOptions.RuntimeOptions.PreferredCarrier is { } preferred && preferred != Ts1CarrierKind.QuicNative)
+        if (hostOptions.RuntimeOptions.PreferredCarrier is { } preferred && preferred != ClientCarrierKind.NativeQuic)
         {
             throw new ArgumentException(
                 "The client host options explicitly prefer " + preferred + "; this composer only supplies the direct MsQuic carrier and never falls back to another carrier.",
@@ -193,7 +193,10 @@ public static class MsQuicClientHostComposer
         return new ClientHostOptions
         {
             PolicyContext = hostOptions.PolicyContext,
-            RuntimeOptions = hostOptions.RuntimeOptions with { PreferredCarrier = Ts1CarrierKind.QuicNative },
+            RuntimeOptions = hostOptions.RuntimeOptions with { PreferredCarrier = ClientCarrierKind.NativeQuic },
+            LegacyRuntimeOptions = hostOptions.LegacyRuntimeOptions is { } legacy
+                ? legacy with { PreferredCarrier = Ts1CarrierKind.QuicNative }
+                : null,
             DomainResolver = hostOptions.DomainResolver,
             FlowEstablishTimeout = hostOptions.FlowEstablishTimeout,
             RelayPollInterval = hostOptions.RelayPollInterval,

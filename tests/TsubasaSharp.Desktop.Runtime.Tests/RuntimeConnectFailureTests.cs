@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using TsubasaSharp.ClientHost;
 using TsubasaSharp.Desktop.Runtime;
 using TsubasaSharp.Session;
 
@@ -16,9 +17,9 @@ public sealed class RuntimeConnectFailureTests
         document["nodes"]![0]!["serverName"] = "localhost";
         DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets() with
         {
-            RuntimeOptions = new Ts1SessionRuntimeOptions
+            RuntimeOptions = new ClientRuntimeOptions
             {
-                PreferredCarrier = Ts1CarrierKind.T1TlsHttp2,
+                PreferredCarrier = ClientCarrierKind.TlsHttp2,
                 MaxConnectRounds = 1,
                 ConnectTimeoutMs = 750,
                 NoProgressTimeoutMs = 1500,
@@ -81,9 +82,9 @@ public sealed class RuntimeConnectFailureTests
         document["nodes"]![0]!["serverName"] = "localhost";
         DesktopRuntimeLoadOptions options = RuntimeTestData.ExplicitSecrets() with
         {
-            RuntimeOptions = new Ts1SessionRuntimeOptions
+            RuntimeOptions = new ClientRuntimeOptions
             {
-                PreferredCarrier = Ts1CarrierKind.T1TlsHttp2,
+                PreferredCarrier = ClientCarrierKind.TlsHttp2,
                 MaxConnectRounds = 1,
                 ConnectTimeoutMs = 500,
                 NoProgressTimeoutMs = 1000,

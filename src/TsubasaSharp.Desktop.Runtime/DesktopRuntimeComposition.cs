@@ -2,7 +2,6 @@ using TsubasaSharp.ClientHost;
 using TsubasaSharp.ClientHost.Http2;
 using TsubasaSharp.Config;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.Desktop.Runtime;
 
@@ -111,7 +110,7 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             {
                 PolicyContext = new PolicyEvaluationContext { Sticky = new ExitStickyState() },
                 DomainResolver = dnsRuntime?.Resolver,
-                RuntimeOptions = options.RuntimeOptions ?? new Ts1SessionRuntimeOptions(),
+                RuntimeOptions = options.RuntimeOptions ?? new ClientRuntimeOptions(),
             };
 
             try

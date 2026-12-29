@@ -7,14 +7,14 @@ public sealed class ServerUdpExitConfigTests
 {
     private static HttpLaneUdpExitConfig UdpExit() => new()
     {
-        Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8444] }],
+        Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8444] }],
     };
 
     private static ServerHttpLaneConfig Lane(HttpLaneUdpExitConfig? udpExit = null) => new()
     {
         Path = "/api/stream",
         TokenStoreDirectory = "/var/lib/tsubasa/example-tokens",
-        Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] }],
+        Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [8443] }],
         UdpExit = udpExit,
     };
 
@@ -99,13 +99,13 @@ public sealed class ServerUdpExitConfigTests
         Fixtures.AssertSingle(
             WithHttp(Lane(new HttpLaneUdpExitConfig
             {
-                Allow = [new HttpLaneAllowRuleConfig { Cidr = "0.0.0.0/0", Ports = [53] }],
+                Allow = [new ExitAllowRuleConfig { Cidr = "0.0.0.0/0", Ports = [53] }],
             })),
             ConfigErrorCodes.InvalidCidr, "$.httpLane.udpExit.allow[0].cidr");
         Fixtures.AssertSingle(
             WithHttp(Lane(new HttpLaneUdpExitConfig
             {
-                Allow = [new HttpLaneAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }],
+                Allow = [new ExitAllowRuleConfig { Cidr = "127.0.0.1/32", Ports = [0] }],
             })),
             ConfigErrorCodes.InvalidPort, "$.httpLane.udpExit.allow[0].ports[0]");
     }

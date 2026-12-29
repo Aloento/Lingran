@@ -243,9 +243,9 @@ internal static class ServerHostPlanBuilder
         };
 
     private static HttpLaneSessionHandler CreateConfiguredExitHandlers(
-        IReadOnlyList<HttpLaneAllowRuleConfig> allow, HttpLaneUdpExitConfig? udpExit)
+        IReadOnlyList<ExitAllowRuleConfig> allow, HttpLaneUdpExitConfig? udpExit)
     {
-        var tcpAuthorizer = new HttpLaneTcpExitAllowlistAuthorizer(allow);
+        var tcpAuthorizer = new TcpExitAllowlistAuthorizer(allow);
         var tcpConnector = new SocketTcpExitConnector();
         if (udpExit is null)
         {
@@ -256,7 +256,7 @@ internal static class ServerHostPlanBuilder
         // Construct the one composite handler that owns both services for each admitted session. Its
         // RunAsync constructs both services before starting either accept loop; UDP remains an explicit,
         // independent opt-in and is never authorized by the TCP allowlist.
-        var udpAuthorizer = new HttpLaneUdpExitAllowlistAuthorizer(udpExit.Allow);
+        var udpAuthorizer = new UdpExitAllowlistAuthorizer(udpExit.Allow);
         var tcpAndUdp = new TcpUdpExitHttpLaneSessionHandler(
             tcpAuthorizer, tcpConnector, udpAuthorizer, new SocketUdpExitConnector());
         return tcpAndUdp.HandleAsync;

@@ -112,7 +112,7 @@ public sealed class ClientHostDomainUdpTests
         await session.CloseAsync();
         Assert.True(await ClientHostTestData.WaitUntilAsync(
             () => build.Host.Status.Exits[0] is
-                { State: Ts1RuntimeState.Unavailable, Health: ExitHealth.Unhealthy },
+                { State: ClientRuntimeState.Unavailable, Health: ExitHealth.Unhealthy },
             TimeSpan.FromSeconds(10)), "the only exit did not become unavailable after peer session close.");
     }
 

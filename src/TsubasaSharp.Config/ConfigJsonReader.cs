@@ -508,7 +508,7 @@ internal static class ConfigJsonReader
 
         string? lanePath = null;
         var tokenStoreDirectory = string.Empty;
-        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
         HttpLaneUdpExitConfig? udpExit = null;
         var hasTokenStoreDirectory = false;
         var hasAllow = false;
@@ -565,7 +565,7 @@ internal static class ConfigJsonReader
         var bind = string.Empty;
         var port = 0;
         var tokenStoreDirectory = string.Empty;
-        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
         var hasBind = false;
         var hasPort = false;
         var hasTokenStoreDirectory = false;
@@ -721,7 +721,7 @@ internal static class ConfigJsonReader
             return null;
         }
 
-        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
         var hasAllow = false;
         foreach (var field in fields)
         {
@@ -745,16 +745,16 @@ internal static class ConfigJsonReader
         return new HttpLaneUdpExitConfig { Allow = allow };
     }
 
-    private static ImmutableArray<HttpLaneAllowRuleConfig> ReadHttpLaneAllowRules(
+    private static ImmutableArray<ExitAllowRuleConfig> ReadHttpLaneAllowRules(
         JsonElement value, string path, DiagnosticBag bag)
     {
         if (value.ValueKind != JsonValueKind.Array)
         {
             bag.Add(ConfigErrorCodes.InvalidType, path);
-            return ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+            return ImmutableArray<ExitAllowRuleConfig>.Empty;
         }
 
-        var builder = ImmutableArray.CreateBuilder<HttpLaneAllowRuleConfig>();
+        var builder = ImmutableArray.CreateBuilder<ExitAllowRuleConfig>();
         var index = 0;
         foreach (var item in value.EnumerateArray())
         {
@@ -778,7 +778,7 @@ internal static class ConfigJsonReader
         return builder.ToImmutable();
     }
 
-    private static HttpLaneAllowRuleConfig? ReadHttpLaneAllowRule(
+    private static ExitAllowRuleConfig? ReadHttpLaneAllowRule(
         JsonElement value, string path, DiagnosticBag bag)
     {
         var fields = ReadFields(value, path, bag);
@@ -819,7 +819,7 @@ internal static class ConfigJsonReader
             bag.Add(ConfigErrorCodes.MissingField, path + ".ports");
         }
 
-        return new HttpLaneAllowRuleConfig { Cidr = cidr, Ports = ports };
+        return new ExitAllowRuleConfig { Cidr = cidr, Ports = ports };
     }
 
     private static ImmutableArray<int> ReadHttpLanePorts(JsonElement value, string path, DiagnosticBag bag)
