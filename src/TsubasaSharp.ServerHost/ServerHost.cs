@@ -1,4 +1,5 @@
 using System.Runtime.ExceptionServices;
+using Microsoft.AspNetCore.Http;
 using TsubasaSharp.Acme;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover;
@@ -89,10 +90,22 @@ public sealed class ServerHost : IAsyncDisposable
     /// <summary>Validates and composes, but does not start, a host. Diagnostics are value-free.</summary>
     public static async Task<ServerHostCreateResult> CreateAsync(
         ServerConfig configuration, ServerHostOptions? options = null, CancellationToken cancellationToken = default)
+        => await CreateCoreAsync(configuration, options, http3TunnelHandler: null, cancellationToken).ConfigureAwait(false);
+
+    internal static async Task<ServerHostCreateResult> CreateWithHttp3TunnelAsync(
+        ServerConfig configuration, ServerHostOptions? options,
+        Func<HttpContext, CancellationToken, ValueTask<bool>> http3TunnelHandler,
+        CancellationToken cancellationToken = default)
+        => await CreateCoreAsync(configuration, options, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
+
+    private static async Task<ServerHostCreateResult> CreateCoreAsync(
+        ServerConfig configuration, ServerHostOptions? options,
+        Func<HttpContext, CancellationToken, ValueTask<bool>>? http3TunnelHandler,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         options ??= new ServerHostOptions();
-        var plan = await ServerHostPlanBuilder.BuildAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        var plan = await ServerHostPlanBuilder.BuildAsync(configuration, options, http3TunnelHandler, cancellationToken).ConfigureAwait(false);
         if (!plan.Succeeded) return ServerHostCreateResult.Failure(plan.Diagnostics);
 
         try

@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
+using TsubasaSharp.Config;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -11,6 +12,9 @@ namespace TsubasaSharp.QuicStreams;
 /// </summary>
 public sealed class QuicStreamClientOptions
 {
+    /// <summary>Wire profile. Defaults to the frozen <see cref="QuicStreamProfile.LegacyV0"/>; HTTP/3 is explicit opt-in.</summary>
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
     /// <summary>Maximum number of caller-supplied trust-root certificates in one bundle.</summary>
     public const int MaxTrustRoots = 64;
 
@@ -47,6 +51,8 @@ public sealed class QuicStreamClientOptions
     /// <summary>Validates the receive-window, congestion-control and timeout settings.</summary>
     public void Validate()
     {
+        if (!Enum.IsDefined(Profile))
+            throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             maxConcurrentSessions: 1, receiveWindowBudgetBytes: QuicStreamProtocol.DefaultReceiveWindowBudgetBytes);

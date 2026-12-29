@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Auth.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.QuicStreams" />
   </ItemGroup>
 </Project>

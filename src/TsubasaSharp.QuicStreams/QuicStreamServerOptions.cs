@@ -3,6 +3,7 @@ using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
+using TsubasaSharp.Config;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
 
@@ -11,6 +12,9 @@ namespace TsubasaSharp.QuicStreams;
 /// <summary>Explicit options for one QUIC-STREAM/1 TCP exit listener (ALPN <c>ts1-quic-stream/1</c>).</summary>
 public sealed record QuicStreamServerOptions
 {
+    /// <summary>Wire profile. Defaults to the frozen <see cref="QuicStreamProfile.LegacyV0"/>; HTTP/3 is explicit opt-in.</summary>
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
     /// <summary>QUIC listener endpoint. Defaults to a loopback ephemeral port for composition and tests.</summary>
     public IPEndPoint ListenEndPoint { get; init; } = new(IPAddress.Loopback, 0);
 
@@ -100,6 +104,8 @@ public sealed record QuicStreamServerOptions
     internal void Validate(bool requireCertificate)
     {
         ArgumentNullException.ThrowIfNull(ListenEndPoint);
+        if (!Enum.IsDefined(Profile))
+            throw new ArgumentOutOfRangeException(nameof(Profile), Profile, "Profile must be LegacyV0 or Http3Exit.");
         if (Authenticator is null) throw new ArgumentException("A real BearerTokenService authenticator is required.", nameof(Authenticator));
         if (Authorizer is null) throw new ArgumentException("A TCP exit authorizer is required.", nameof(Authorizer));
         if (Connector is null) throw new ArgumentException("A TCP exit connector is required.", nameof(Connector));
@@ -135,6 +141,7 @@ public sealed record QuicStreamServerOptions
     {
         return new QuicStreamServerOptions
         {
+            Profile = Profile,
             ListenEndPoint = ListenEndPoint,
             ServerCertificate = certificate,
             ServerCertificateContext = context,
@@ -166,6 +173,7 @@ public sealed record QuicStreamServerOptions
     {
         return new QuicStreamServerOptions
         {
+            Profile = Profile,
             ListenEndPoint = ListenEndPoint,
             ServerCertificate = null,
             ServerCertificateContext = null,
