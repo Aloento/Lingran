@@ -1,9 +1,16 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
+using TsubasaSharp.Exit;
 using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.ServerHost.Tests;
@@ -19,6 +26,57 @@ public sealed class ServerHostQuicStreamNativeTests
         var directory = workspace.PathOf("tokens");
         _ = new JsonFileBearerTokenStore(directory);
         return directory;
+    }
+
+    private static string Fingerprint(X509Certificate certificate)
+        => Convert.ToHexStringLower(SHA256.HashData(certificate.GetRawCertData()));
+
+    private static string Fingerprint(byte[] rawData)
+        => Convert.ToHexStringLower(SHA256.HashData(rawData));
+
+    private static async Task<MsQuicConnection> ConnectRawAsync(
+        IPEndPoint endpoint, string serverName, Action<string> observedFingerprint, CancellationToken cancellationToken = default)
+    {
+        var options = new MsQuicClientConnectionOptions
+        {
+            RemoteEndPoint = endpoint,
+            MaxInboundBidirectionalStreams = 0,
+            MaxInboundUnidirectionalStreams = 0,
+            HandshakeTimeout = TimeSpan.FromSeconds(10),
+            IdleTimeout = TimeSpan.FromSeconds(30),
+            ClientAuthenticationOptions = new SslClientAuthenticationOptions
+            {
+                TargetHost = serverName,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                ApplicationProtocols = [new SslApplicationProtocol(QuicStreamProtocol.AlpnText)],
+                RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                {
+                    Assert.NotNull(certificate);
+                    observedFingerprint(Fingerprint(certificate));
+                    return true;
+                },
+            },
+        };
+        return await MsQuicConnection.ConnectAsync(options, cancellationToken);
+    }
+
+    private static async Task AdmitAsync(MsQuicConnection connection, string token, CancellationToken cancellationToken = default)
+    {
+        await using MsQuicStream stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, cancellationToken);
+        byte[] tokenBytes = Encoding.UTF8.GetBytes(token);
+        Assert.InRange(tokenBytes.Length, 1, ushort.MaxValue);
+        byte[] frame = new byte[8 + tokenBytes.Length];
+        Encoding.ASCII.GetBytes("TS1Q", frame);
+        frame[4] = 1;
+        frame[5] = 0;
+        frame[6] = (byte)(tokenBytes.Length >> 8);
+        frame[7] = (byte)tokenBytes.Length;
+        tokenBytes.CopyTo(frame, 8);
+        await stream.WriteAsync(frame, completeWrites: false, cancellationToken);
+        byte[] response = new byte[1];
+        Assert.Equal(1, await stream.ReadAsync(response, cancellationToken));
+        Assert.Equal(0, response[0]);
+        stream.CompleteWrites();
     }
 
     private static int ParsePort(string output, string linePrefix)
@@ -134,6 +192,147 @@ public sealed class ServerHostQuicStreamNativeTests
                 try { await run.WaitAsync(TimeSpan.FromSeconds(10)); }
                 catch (Exception) { }
             }
+        }
+    }
+
+    [ThinQuicFact]
+    public async Task Cert_rotation_updates_new_quic_handshakes_keeps_old_connections_alive_and_retains_previous_on_failure()
+    {
+        using var workspace = new TestDirectory();
+        var store = CreateStoreDirectory(workspace);
+        var tokens = new BearerTokenService(new JsonFileBearerTokenStore(store));
+        using IssuedBearerToken issued = await tokens.IssueAsync("cert-rotation", TimeSpan.FromMinutes(10));
+        var echoListener = new TcpListener(IPAddress.Loopback, 0);
+        echoListener.Start();
+        int echoPort = ((IPEndPoint)echoListener.LocalEndpoint).Port;
+        var echoTask = Task.Run(async () =>
+        {
+            try
+            {
+                using TcpClient client = await echoListener.AcceptTcpClientAsync();
+                NetworkStream stream = client.GetStream();
+                byte[] buffer = new byte[4096];
+                while (true)
+                {
+                    int read = await stream.ReadAsync(buffer);
+                    if (read == 0) break;
+                    await stream.WriteAsync(buffer.AsMemory(0, read));
+                }
+            }
+            catch (Exception)
+            {
+            }
+        });
+
+        CertificateLoadResult initial = await ScriptedCertificates.CreateSelfSignedAsync();
+        string initialFingerprint = Fingerprint(initial.Certificate!.RawData);
+        CertificateLoadResult replacement = await ScriptedCertificates.CreateSelfSignedAsync();
+        string replacementFingerprint = Fingerprint(replacement.Certificate!.RawData);
+        Assert.NotEqual(initialFingerprint, replacementFingerprint);
+        var source = new ScriptedCertificateSource(CertificateSourceKind.SelfSigned, initial);
+        var provider = new StubCertificateMaterialProvider(_ => CertificateMaterialResult.Success(source));
+        var hostOptions = new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            CertificateMaterialProvider = provider,
+        };
+        var document = ServerHostQuicStreamConfigurationTests.WithQuicStream(
+            HostConfigJson.SelfSigned(port: 18443), store, "127.0.0.1", 4443, echoPort);
+        var config = HostConfigJson.Parse(document);
+        var created = await QuicStreamServerConfiguration.CreateAsync(config, hostOptions, CancellationToken.None);
+        Assert.True(created.Succeeded, HostConfigJson.Describe(created.Diagnostics));
+        QuicStreamServerHost host = await QuicStreamServerHost.StartAsync(config, created.Options!, hostOptions);
+        try
+        {
+            Assert.Equal(initialFingerprint, host.CurrentCertificateFingerprint);
+            string firstUdpFingerprint = string.Empty;
+            await using MsQuicConnection existing = await ConnectRawAsync(
+                host.DirectEndPoint, HostConfigJson.Domain, fingerprint => firstUdpFingerprint = fingerprint);
+            Assert.Equal(initialFingerprint, firstUdpFingerprint);
+            Assert.Equal(QuicStreamProtocol.AlpnText, existing.NegotiatedApplicationProtocol.ToString());
+            await AdmitAsync(existing, issued.RevealSecret());
+
+            source.SetNext(replacement);
+            CertificateStatus reloaded = await host.ReloadCertificateAsync();
+            Assert.Null(reloaded.LastReloadError);
+            Assert.Equal(replacementFingerprint, reloaded.Sha256Fingerprint);
+            Assert.Equal(replacementFingerprint, host.CurrentCertificateFingerprint);
+
+            // The connection established before rotation keeps its original certificate and still relays a flow.
+            await using MsQuicStream flow = await existing.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional);
+            await flow.WriteAsync(TcpExitProtocol.EncodeRequest(new TcpExitRequest(IPAddress.Loopback, echoPort)), completeWrites: false);
+            byte[] status = new byte[2];
+            int got = 0;
+            while (got < status.Length)
+            {
+                int read = await flow.ReadAsync(status.AsMemory(got));
+                Assert.True(read > 0);
+                got += read;
+            }
+            Assert.Equal(new byte[] { 1, 0 }, status);
+            byte[] payload = Encoding.ASCII.GetBytes("rotation-flow-ok");
+            await flow.WriteAsync(payload, completeWrites: true);
+            byte[] echoed = new byte[payload.Length];
+            got = 0;
+            while (got < echoed.Length)
+            {
+                int read = await flow.ReadAsync(echoed.AsMemory(got));
+                if (read == 0) break;
+                got += read;
+            }
+            Assert.Equal(payload, echoed.AsSpan(0, got).ToArray());
+            await flow.DisposeAsync();
+
+            string secondUdpFingerprint = string.Empty;
+            await using (MsQuicConnection rotated = await ConnectRawAsync(
+                host.DirectEndPoint, HostConfigJson.Domain, fingerprint => secondUdpFingerprint = fingerprint))
+            {
+                Assert.Equal(replacementFingerprint, secondUdpFingerprint);
+            }
+
+            Assert.Equal(replacementFingerprint, host.Host.CertificateStatus.Sha256Fingerprint);
+            // Windows 10 Schannel cannot negotiate TLS 1.3 as a client; actual TCP-vs-UDP handshake parity is
+            // asserted on TLS 1.3-capable platforms, while the shared cover snapshot is checked everywhere.
+            if (!OperatingSystem.IsWindows() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348))
+            {
+                string tcpFingerprint = string.Empty;
+                using (var tcp = new TcpClient())
+                {
+                    await tcp.ConnectAsync(IPAddress.Loopback, host.Host.BoundPort);
+                    await using var ssl = new SslStream(tcp.GetStream(), leaveInnerStreamOpen: false,
+                        (_, certificate, _, _) =>
+                        {
+                            Assert.NotNull(certificate);
+                            tcpFingerprint = Fingerprint(certificate);
+                            return true;
+                        });
+                    await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                    {
+                        TargetHost = HostConfigJson.Domain,
+                        EnabledSslProtocols = SslProtocols.Tls13,
+                        ApplicationProtocols = [SslApplicationProtocol.Http11],
+                    });
+                }
+                Assert.Equal(replacementFingerprint, tcpFingerprint);
+            }
+
+            source.SetNext(ScriptedCertificates.Failure());
+            CertificateStatus failed = await host.ReloadCertificateAsync();
+            Assert.NotNull(failed.LastReloadError);
+            Assert.Equal(replacementFingerprint, failed.Sha256Fingerprint);
+            Assert.Equal(replacementFingerprint, host.CurrentCertificateFingerprint);
+            string afterFailureFingerprint = string.Empty;
+            await using (MsQuicConnection afterFailure = await ConnectRawAsync(
+                host.DirectEndPoint, HostConfigJson.Domain, fingerprint => afterFailureFingerprint = fingerprint))
+            {
+                Assert.Equal(replacementFingerprint, afterFailureFingerprint);
+            }
+        }
+        finally
+        {
+            await host.DisposeAsync();
+            echoListener.Stop();
+            try { await echoTask.WaitAsync(TimeSpan.FromSeconds(5)); } catch (Exception) { }
         }
     }
 }

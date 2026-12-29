@@ -3,6 +3,8 @@ using System.Net.Security;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Config;
+using TsubasaSharp.Cover;
+using TsubasaSharp.Cover.Certificates;
 using TsubasaSharp.MsQuic;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.ServerHost;
@@ -16,26 +18,23 @@ namespace TsubasaSharp.QuicStreams;
 /// HTTP/3 cover, requires a real TS1Q bearer admission on client stream 0 and starts only when this wrapper is
 /// explicitly constructed. The supplied <see cref="QuicStreamServerOptions"/> are validated (including the
 /// receive-window budget) before the cover host is started, so an invalid configuration fails closed at startup.
+/// Each new QUIC handshake selects the cover host's current certificate snapshot, so a cover certificate reload
+/// is visible on UDP without restarting the listener; established connections keep their negotiated certificate.
 /// The default is off: nothing in the ordinary server host starts this listener.
 /// </summary>
 public sealed class QuicStreamServerHost : IAsyncDisposable
 {
-    private readonly X509Certificate2 _serverCertificate;
-    private readonly IReadOnlyList<X509Certificate2> _serverChain;
-    private readonly SslStreamCertificateContext _serverCertificateContext;
+    private readonly CoverCertificateSource _certificateSource;
     private int _disposed;
 
     private QuicStreamServerHost(
         ServerHostType host, QuicStreamServerOptions suppliedOptions, QuicStreamSessionServer directServer,
-        X509Certificate2 serverCertificate, IReadOnlyList<X509Certificate2> serverChain,
-        SslStreamCertificateContext serverCertificateContext)
+        CoverCertificateSource certificateSource)
     {
         Host = host;
         SuppliedOptions = suppliedOptions;
         DirectServer = directServer;
-        _serverCertificate = serverCertificate;
-        _serverChain = serverChain;
-        _serverCertificateContext = serverCertificateContext;
+        _certificateSource = certificateSource;
     }
 
     /// <summary>The real cover-composed server host started by <see cref="StartAsync"/>.</summary>
@@ -53,6 +52,17 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
     /// <summary>Forwards to <see cref="QuicStreamSessionServer.GetConnectionStatisticsSnapshots"/>.</summary>
     public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots() =>
         DirectServer.GetConnectionStatisticsSnapshots();
+
+    /// <summary>Lowercase SHA-256 fingerprint of the certificate currently selected for new QUIC handshakes.</summary>
+    public string? CurrentCertificateFingerprint => _certificateSource.CurrentFingerprint;
+
+    /// <summary>
+    /// Reloads the cover host certificate from its configured source. On success the next QUIC handshake
+    /// uses the same new certificate as the cover HTTPS listeners; existing QUIC connections keep the
+    /// certificate they negotiated with. A failed reload keeps the previous certificate active.
+    /// </summary>
+    public Task<CertificateStatus> ReloadCertificateAsync(CancellationToken cancellationToken = default)
+        => Host.ReloadCertificateAsync(cancellationToken);
 
     /// <summary>
     /// Validates the receive settings, windows, timeouts and required dependencies, starts the cover host, copies
@@ -78,29 +88,28 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
         }
 
         ServerHostType host = result.Host!;
-        X509Certificate2? certificate = null;
-        IReadOnlyList<X509Certificate2>? chain = null;
-        SslStreamCertificateContext? context = null;
+        CoverCertificateSource? certificateSource = null;
+        QuicStreamSessionServer? directServer = null;
         try
         {
             await host.StartAsync(cancellationToken).ConfigureAwait(false);
-            if (!host.CoverServer.TryCopyCurrentServerCertificate(out certificate, out chain, out context)
-                || certificate is null || context is null)
-            {
-                throw new InvalidOperationException("The cover host has no current server certificate to use for the QUIC-STREAM/1 listener.");
-            }
-            var withCertificate = directOptions.WithServerCertificate(certificate, context);
-            QuicStreamSessionServer directServer = await QuicStreamSessionServer.StartAsync(withCertificate, cancellationToken).ConfigureAwait(false);
-            return new QuicStreamServerHost(host, directOptions, directServer, certificate, chain!, context);
+            certificateSource = new CoverCertificateSource(host.CoverServer);
+            _ = await certificateSource.GetCurrentAsync(cancellationToken).ConfigureAwait(false);
+            var withCertificateSource = directOptions.WithCertificateSource(certificateSource.GetCurrentAsync);
+            directServer = await QuicStreamSessionServer.StartAsync(withCertificateSource, cancellationToken).ConfigureAwait(false);
+            return new QuicStreamServerHost(host, directOptions, directServer, certificateSource);
         }
         catch
         {
-            try { await host.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
-            try { certificate?.Dispose(); } catch (Exception) { }
-            if (chain is not null)
+            if (directServer is not null)
             {
-                foreach (X509Certificate2 item in chain) { try { item.Dispose(); } catch (Exception) { } }
+                try { await directServer.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             }
+            if (certificateSource is not null)
+            {
+                try { await certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            try { await host.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
             throw;
         }
     }
@@ -112,13 +121,102 @@ public sealed class QuicStreamServerHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        var failures = new List<Exception>(2);
+        var failures = new List<Exception>(3);
         try { await DirectServer.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
+        try { await _certificateSource.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
         try { await Host.DisposeAsync().ConfigureAwait(false); } catch (Exception ex) { failures.Add(ex); }
-        try { _serverCertificate.Dispose(); } catch (Exception ex) { failures.Add(ex); }
-        foreach (X509Certificate2 item in _serverChain) { try { item.Dispose(); } catch (Exception ex) { failures.Add(ex); } }
-        GC.KeepAlive(_serverCertificateContext);
         if (failures.Count == 1) ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures.Count > 1) throw new AggregateException("Disposing the QUIC-STREAM/1 server host failed.", failures);
+    }
+
+    /// <summary>
+    /// Clones the cover host's current certificate snapshot lazily for new QUIC handshakes. The
+    /// snapshot fingerprint is checked before cloning, so an unchanged certificate adds no per-connection
+    /// chain-building work; retired clones are kept alive until the listener is disposed so an in-flight
+    /// handshake can never observe a disposed certificate.
+    /// </summary>
+    private sealed class CoverCertificateSource : IAsyncDisposable
+    {
+        private readonly CoverServer _coverServer;
+        private readonly SemaphoreSlim _gate = new(1, 1);
+        private readonly List<X509Certificate2> _owned = [];
+        private QuicStreamServerCertificate? _current;
+        private bool _disposed;
+
+        internal CoverCertificateSource(CoverServer coverServer) => _coverServer = coverServer;
+
+        internal string? CurrentFingerprint =>
+            _coverServer.CurrentCertificateSnapshot?.Sha256Fingerprint ?? Volatile.Read(ref _current)?.Fingerprint;
+
+        internal async ValueTask<QuicStreamServerCertificate> GetCurrentAsync(CancellationToken cancellationToken)
+        {
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                CertificateSnapshot? snapshot = _coverServer.CurrentCertificateSnapshot;
+                if (snapshot is null)
+                {
+                    return _current ?? throw new InvalidOperationException(
+                        "The cover host has no current server certificate to use for the QUIC-STREAM/1 listener.");
+                }
+                if (_current is not null
+                    && string.Equals(_current.Fingerprint, snapshot.Sha256Fingerprint, StringComparison.OrdinalIgnoreCase))
+                {
+                    return _current;
+                }
+                if (!_coverServer.TryCopyCurrentServerCertificate(out X509Certificate2? leaf, out IReadOnlyList<X509Certificate2> chain, out SslStreamCertificateContext? context)
+                    || leaf is null || context is null)
+                {
+                    return _current ?? throw new InvalidOperationException(
+                        "The cover host has no current server certificate to use for the QUIC-STREAM/1 listener.");
+                }
+                try
+                {
+                    var candidate = new QuicStreamServerCertificate(leaf, context);
+                    if (_current is not null && string.Equals(_current.Fingerprint, candidate.Fingerprint, StringComparison.Ordinal))
+                    {
+                        leaf.Dispose();
+                        foreach (X509Certificate2 item in chain) item.Dispose();
+                        return _current;
+                    }
+                    _owned.Add(leaf);
+                    foreach (X509Certificate2 item in chain) _owned.Add(item);
+                    _current = candidate;
+                    return candidate;
+                }
+                catch
+                {
+                    leaf.Dispose();
+                    foreach (X509Certificate2 item in chain) item.Dispose();
+                    throw;
+                }
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (_disposed) return;
+                _disposed = true;
+                Interlocked.Exchange(ref _current, null);
+                foreach (X509Certificate2 item in _owned)
+                {
+                    try { item.Dispose(); } catch (Exception) { }
+                }
+                _owned.Clear();
+            }
+            finally
+            {
+                _gate.Release();
+                _gate.Dispose();
+            }
+        }
     }
 }

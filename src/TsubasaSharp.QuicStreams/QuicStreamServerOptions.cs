@@ -20,6 +20,16 @@ public sealed record QuicStreamServerOptions
     /// <summary>Optional server certificate context built from <see cref="ServerCertificate"/> and its intermediates.</summary>
     public SslStreamCertificateContext? ServerCertificateContext { get; init; }
 
+    /// <summary>
+    /// Optional per-handshake certificate supplier for live rotation. When set, the server asks for
+    /// the current certificate for every new connection and reuses its MsQuic configuration while
+    /// the returned <see cref="QuicStreamServerCertificate.Fingerprint"/> is unchanged; existing
+    /// connections keep the certificate they negotiated with. <see cref="ServerCertificate"/> and
+    /// <see cref="ServerCertificateContext"/> are then not required. The supplier owns and must keep
+    /// alive every certificate/context it returns for as long as the listener can use it.
+    /// </summary>
+    public Func<CancellationToken, ValueTask<QuicStreamServerCertificate>>? CertificateSource { get; init; }
+
     /// <summary>Existing bearer token service used for the TS1Q admission on client bidirectional stream 0. Required.</summary>
     public BearerTokenService? Authenticator { get; init; }
 
@@ -114,6 +124,7 @@ public sealed record QuicStreamServerOptions
         if (StreamBufferSize is < QuicStreamProtocol.MinimumStreamBufferSize or > QuicStreamProtocol.MaximumStreamBufferSize)
             throw new ArgumentOutOfRangeException(nameof(StreamBufferSize), StreamBufferSize, "StreamBufferSize must be between 16384 and 1048576 bytes.");
         if (!requireCertificate) return;
+        if (CertificateSource is not null) return;
         if (ServerCertificate is null)
             throw new ArgumentException("A server certificate leaf with its private key is required.", nameof(ServerCertificate));
         if (!ServerCertificate.HasPrivateKey)
@@ -127,6 +138,38 @@ public sealed record QuicStreamServerOptions
             ListenEndPoint = ListenEndPoint,
             ServerCertificate = certificate,
             ServerCertificateContext = context,
+            CertificateSource = CertificateSource,
+            Authenticator = Authenticator,
+            Authorizer = Authorizer,
+            Connector = Connector,
+            StreamReceiveWindowBytes = StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
+            ReceiveWindowBudgetBytes = ReceiveWindowBudgetBytes,
+            CongestionControlAlgorithm = CongestionControlAlgorithm,
+            MaxConcurrentSessions = MaxConcurrentSessions,
+            MaxConcurrentFlowsPerConnection = MaxConcurrentFlowsPerConnection,
+            MaxConcurrentFlows = MaxConcurrentFlows,
+            MaxMalformedOpenHeaders = MaxMalformedOpenHeaders,
+            HandshakeTimeout = HandshakeTimeout,
+            AuthenticationTimeout = AuthenticationTimeout,
+            HeaderReadTimeout = HeaderReadTimeout,
+            ConnectTimeout = ConnectTimeout,
+            CleanupTimeout = CleanupTimeout,
+            IdleTimeout = IdleTimeout,
+            ShutdownTimeout = ShutdownTimeout,
+            StreamBufferSize = StreamBufferSize,
+        };
+    }
+
+    internal QuicStreamServerOptions WithCertificateSource(Func<CancellationToken, ValueTask<QuicStreamServerCertificate>> source)
+    {
+        return new QuicStreamServerOptions
+        {
+            ListenEndPoint = ListenEndPoint,
+            ServerCertificate = null,
+            ServerCertificateContext = null,
+            CertificateSource = source,
             Authenticator = Authenticator,
             Authorizer = Authorizer,
             Connector = Connector,
