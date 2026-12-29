@@ -12,8 +12,6 @@
   <Project Path="src/TsubasaSharp.Acme/TsubasaSharp.Acme.csproj" />
   <Project Path="src/TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />
   <Project Path="src/TsubasaSharp.Cover/TsubasaSharp.Cover.csproj" />
-  <Project Path="src/TsubasaSharp.HttpLane/TsubasaSharp.HttpLane.csproj" />
-  <Project Path="src/TsubasaSharp.HttpLane.Hosting/TsubasaSharp.HttpLane.Hosting.csproj" />
   <Project Path="src/TsubasaSharp.SplitTun/TsubasaSharp.SplitTun.csproj" />
   <Project Path="src/TsubasaSharp.Policy/TsubasaSharp.Policy.csproj" />
   <Project Path="src/TsubasaSharp.Dns.Host/TsubasaSharp.Dns.Host.csproj" />
@@ -29,8 +27,6 @@
   <Project Path="tests/TsubasaSharp.Acme.Tests/TsubasaSharp.Acme.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Auth.Tests/TsubasaSharp.Auth.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Cover.Tests/TsubasaSharp.Cover.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.HttpLane.Tests/TsubasaSharp.HttpLane.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.HttpLane.Hosting.Tests/TsubasaSharp.HttpLane.Hosting.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.SplitTun.Tests/TsubasaSharp.SplitTun.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Policy.Tests/TsubasaSharp.Policy.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Dns.Host.Tests/TsubasaSharp.Dns.Host.Tests.csproj" />
@@ -74,13 +70,10 @@
   <Project Path="tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.csproj" />
   <Project Path="src/TsubasaSharp.ClientHost/TsubasaSharp.ClientHost.csproj" />
   <Project Path="tests/TsubasaSharp.ClientHost.Tests/TsubasaSharp.ClientHost.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.ClientHost.Http2/TsubasaSharp.ClientHost.Http2.csproj" />
-  <Project Path="tests/TsubasaSharp.ClientHost.Http2.Tests/TsubasaSharp.ClientHost.Http2.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj" />
   <Project Path="tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Exit/TsubasaSharp.Exit.csproj" />
   <Project Path="tests/TsubasaSharp.Exit.Tests/TsubasaSharp.Exit.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.Exit.Hosting/TsubasaSharp.Exit.Hosting.csproj" />
   <Project Path="tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
   <Project Path="tests/TsubasaSharp.Tun.Tests/TsubasaSharp.Tun.Tests.csproj" />
@@ -94,10 +87,7 @@
   <Project Path="src/TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj" />
   <Project Path="tests/TsubasaSharp.MsQuic.Tests/TsubasaSharp.MsQuic.Tests.csproj" />
   <Project Path="src/Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
-  <Project Path="src/TsubasaSharp.HttpLane.Bond/TsubasaSharp.HttpLane.Bond.csproj" />
-  <Project Path="tests/TsubasaSharp.HttpLane.Bond.Tests/TsubasaSharp.HttpLane.Bond.Tests.csproj" />
   <Project Path="src/TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
-  <Project Path="tests/TsubasaSharp.MsQuic.Hosting.Tests/TsubasaSharp.MsQuic.Hosting.Tests.csproj" />
   <Project Path="src/TsubasaSharp.QuicStreams/TsubasaSharp.QuicStreams.csproj" />
   <Project Path="tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj" />
   <Project Path="src/TsubasaSharp.SystemTuning/TsubasaSharp.SystemTuning.csproj" />

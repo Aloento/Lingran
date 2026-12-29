@@ -36,11 +36,6 @@ internal static class QuicStreamServerConfiguration
                 "A quicStream server configuration section is required.")]);
         }
 
-        if (configuration.HttpLane is not null)
-        {
-            return new QuicStreamConfiguredOptions(null, [new HostDiagnostic(HostErrorCodes.QuicStreamHttpLaneConflict, "$.quicStream",
-                "QUIC-STREAM/1 and the legacy HTTP lane cannot be configured together; remove httpLane and keep only quicStream.")]);
-        }
 
         if (options.AllowTls12Compatibility)
         {

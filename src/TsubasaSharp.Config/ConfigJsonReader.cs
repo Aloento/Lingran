@@ -331,7 +331,6 @@ internal static class ConfigJsonReader
         var listeners = ImmutableArray<ListenerConfig>.Empty;
         CertificateConfig? certificate = null;
         CoverConfig? cover = null;
-        ServerHttpLaneConfig? httpLane = null;
         ServerQuicStreamConfig? quicStream = null;
         var hasDomains = false;
         var hasListeners = false;
@@ -362,9 +361,6 @@ internal static class ConfigJsonReader
                 case "cover":
                     hasCover = true;
                     cover = ReadCover(field.Value, field.Path, bag);
-                    break;
-                case "httpLane":
-                    httpLane = ReadServerHttpLane(field.Value, field.Path, bag);
                     break;
                 case "quicStream":
                     quicStream = ReadServerQuicStream(field.Value, field.Path, bag);
@@ -402,7 +398,6 @@ internal static class ConfigJsonReader
             Listeners = listeners,
             Certificate = certificate!,
             Cover = cover!,
-            HttpLane = httpLane,
             QuicStream = quicStream,
         };
     }
@@ -498,63 +493,6 @@ internal static class ConfigJsonReader
         };
     }
 
-    private static ServerHttpLaneConfig? ReadServerHttpLane(JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null)
-        {
-            return null;
-        }
-
-        string? lanePath = null;
-        var tokenStoreDirectory = string.Empty;
-        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
-        HttpLaneUdpExitConfig? udpExit = null;
-        var hasTokenStoreDirectory = false;
-        var hasAllow = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "path":
-                    lanePath = ReadOptionalString(field, bag);
-                    break;
-                case "tokenStoreDirectory":
-                    hasTokenStoreDirectory = true;
-                    tokenStoreDirectory = ReadString(field.Value, field.Path, bag);
-                    break;
-                case "allow":
-                    hasAllow = true;
-                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
-                    break;
-                case "udpExit":
-                    udpExit = ReadServerHttpLaneUdpExit(field.Value, field.Path, bag);
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-
-        if (!hasTokenStoreDirectory)
-        {
-            bag.Add(ConfigErrorCodes.MissingField, path + ".tokenStoreDirectory");
-        }
-
-        if (!hasAllow)
-        {
-            bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
-        }
-
-        return new ServerHttpLaneConfig
-        {
-            Path = lanePath,
-            TokenStoreDirectory = tokenStoreDirectory,
-            Allow = allow,
-            UdpExit = udpExit,
-        };
-    }
-
 
     private static ServerQuicStreamConfig? ReadServerQuicStream(JsonElement value, string path, DiagnosticBag bag)
     {
@@ -596,7 +534,7 @@ internal static class ConfigJsonReader
                     break;
                 case "allow":
                     hasAllow = true;
-                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
+                    allow = ReadExitAllowRules(field.Value, field.Path, bag);
                     break;
                 case "streamReceiveWindowBytes":
                     streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -712,40 +650,7 @@ internal static class ConfigJsonReader
         return parsed.Value;
     }
 
-    private static HttpLaneUdpExitConfig? ReadServerHttpLaneUdpExit(
-        JsonElement value, string path, DiagnosticBag bag)
-    {
-        var fields = ReadFields(value, path, bag);
-        if (fields is null)
-        {
-            return null;
-        }
-
-        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
-        var hasAllow = false;
-        foreach (var field in fields)
-        {
-            switch (field.Name)
-            {
-                case "allow":
-                    hasAllow = true;
-                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
-                    break;
-                default:
-                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
-                    break;
-            }
-        }
-
-        if (!hasAllow)
-        {
-            bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
-        }
-
-        return new HttpLaneUdpExitConfig { Allow = allow };
-    }
-
-    private static ImmutableArray<ExitAllowRuleConfig> ReadHttpLaneAllowRules(
+    private static ImmutableArray<ExitAllowRuleConfig> ReadExitAllowRules(
         JsonElement value, string path, DiagnosticBag bag)
     {
         if (value.ValueKind != JsonValueKind.Array)
@@ -765,7 +670,7 @@ internal static class ConfigJsonReader
             }
             else
             {
-                var rule = ReadHttpLaneAllowRule(item, itemPath, bag);
+                var rule = ReadExitAllowRule(item, itemPath, bag);
                 if (rule is not null)
                 {
                     builder.Add(rule);
@@ -778,7 +683,7 @@ internal static class ConfigJsonReader
         return builder.ToImmutable();
     }
 
-    private static ExitAllowRuleConfig? ReadHttpLaneAllowRule(
+    private static ExitAllowRuleConfig? ReadExitAllowRule(
         JsonElement value, string path, DiagnosticBag bag)
     {
         var fields = ReadFields(value, path, bag);
@@ -801,7 +706,7 @@ internal static class ConfigJsonReader
                     break;
                 case "ports":
                     hasPorts = true;
-                    ports = ReadHttpLanePorts(field.Value, field.Path, bag);
+                    ports = ReadExitAllowPorts(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -822,7 +727,7 @@ internal static class ConfigJsonReader
         return new ExitAllowRuleConfig { Cidr = cidr, Ports = ports };
     }
 
-    private static ImmutableArray<int> ReadHttpLanePorts(JsonElement value, string path, DiagnosticBag bag)
+    private static ImmutableArray<int> ReadExitAllowPorts(JsonElement value, string path, DiagnosticBag bag)
     {
         if (value.ValueKind != JsonValueKind.Array)
         {

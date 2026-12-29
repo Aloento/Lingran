@@ -20,8 +20,6 @@
     <ProjectReference Include="..\..\src\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.Cover\TsubasaSharp.Cover.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.Auth\TsubasaSharp.Auth.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane\TsubasaSharp.HttpLane.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane.Hosting\TsubasaSharp.HttpLane.Hosting.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.QuicStreams\TsubasaSharp.QuicStreams.csproj" />

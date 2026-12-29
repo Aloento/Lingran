@@ -3,15 +3,10 @@
     <RootNamespace>TsubasaSharp.MsQuic</RootNamespace>
     <AssemblyName>TsubasaSharp.MsQuic</AssemblyName>
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
-    <Description>Direct native MsQuic carrier for TsubasaSharp TS1: framed reliable QUIC streams and TS1 unreliable messages over RFC 9221 QUIC DATAGRAM.</Description>
+    <Description>Native MsQuic connection statistics snapshot used by the QUIC-STREAM/1 host.</Description>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="../TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
-    <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
-    <ProjectReference Include="../TsubasaSharp.HttpLane/TsubasaSharp.HttpLane.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Tests" />

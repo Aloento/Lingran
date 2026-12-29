@@ -80,15 +80,6 @@ public sealed class CoverServerOptions
     /// <summary>Optional route hook invoked before the configured cover site on public requests.</summary>
     public CoverRequestPreprocessor? Preprocessor { get; init; }
 
-    /// <summary>
-    /// Opts this listener into larger HTTP/2 flow-control credit for authenticated HttpLane streams
-    /// (32 MiB per stream and 64 MiB per connection, so one slow lane can retain up to about 32 MiB of
-    /// receive credit). Defaults to false so an unauthenticated cover-only
-    /// deployment retains Kestrel's normal anti-abuse flow-control limits. Enable only when HttpLane is
-    /// actually wired through <see cref="Preprocessor"/>; an enabled listener's cover visitors share the
-    /// enlarged HTTP/2 credit budget.
-    /// </summary>
-    public bool EnableHttpLaneHttp2Tuning { get; init; }
 
     /// <summary>
     /// Optional callback that adds services to the cover host's private dependency-injection container before it

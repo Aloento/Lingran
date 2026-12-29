@@ -85,11 +85,6 @@ public static class ConfigValidator
             ValidateCover(config.Cover, bag);
         }
 
-        if (config.HttpLane is not null)
-        {
-            ValidateHttpLane(config.HttpLane, bag);
-        }
-
         if (config.QuicStream is not null)
         {
             ValidateQuicStream(config.QuicStream, bag);
@@ -199,29 +194,6 @@ public static class ConfigValidator
         }
     }
 
-    private static void ValidateHttpLane(ServerHttpLaneConfig httpLane, DiagnosticBag bag)
-    {
-        const string path = "$.httpLane";
-        if (httpLane.Path is not null)
-        {
-            var lanePath = httpLane.Path;
-            if (lanePath.Length == 0
-                || lanePath.Length > ConfigLimits.MaxUrlLength
-                || lanePath[0] != '/'
-                || lanePath.Any(c => char.IsControl(c) || c is '?' or '#' or '\\'))
-            {
-                bag.Add(ConfigErrorCodes.InvalidPath, path + ".path");
-            }
-        }
-
-        ValidatePath(httpLane.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
-        ValidateExitAllowlist(httpLane.Allow, path, bag);
-        if (httpLane.UdpExit is not null)
-        {
-            ValidateExitAllowlist(httpLane.UdpExit.Allow, path + ".udpExit", bag);
-        }
-    }
-
     private static void ValidateExitAllowlist(ImmutableArray<ExitAllowRuleConfig> allow, string path, DiagnosticBag bag)
     {
         var ruleCount = Count(allow);
@@ -230,7 +202,7 @@ public static class ConfigValidator
             bag.Add(ConfigErrorCodes.ListTooShort, path + ".allow");
         }
 
-        if (ruleCount > ConfigLimits.MaxHttpLaneAllowRules)
+        if (ruleCount > ConfigLimits.MaxExitAllowRules)
         {
             bag.Add(ConfigErrorCodes.ListTooLong, path + ".allow");
         }
@@ -265,7 +237,7 @@ public static class ConfigValidator
                 bag.Add(ConfigErrorCodes.ListTooShort, rulePath + ".ports");
             }
 
-            if (portCount > ConfigLimits.MaxHttpLaneAllowPorts)
+            if (portCount > ConfigLimits.MaxExitAllowPorts)
             {
                 bag.Add(ConfigErrorCodes.ListTooLong, rulePath + ".ports");
             }

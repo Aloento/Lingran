@@ -75,31 +75,6 @@ public sealed class ServerHostQuicStreamConfigurationTests
     }
 
     [Fact]
-    public async Task Check_config_rejects_quic_stream_with_http_lane_and_names_the_conflict()
-    {
-        using var workspace = new TestDirectory();
-        var store = CreateStoreDirectory(workspace);
-        var document = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
-        document["httpLane"] = new JsonObject
-        {
-            ["path"] = "/api/stream",
-            ["tokenStoreDirectory"] = store,
-            ["allow"] = new JsonArray
-            {
-                new JsonObject { ["cidr"] = "127.0.0.1/32", ["ports"] = new JsonArray { 443 } },
-            },
-        };
-        var result = await RunAsync(workspace, document);
-
-        Assert.Equal(1, result.ExitCode);
-        Assert.Contains("check-config: rejected", result.StandardOutput, StringComparison.Ordinal);
-        Assert.Contains(HostErrorCodes.QuicStreamHttpLaneConflict, result.StandardError, StringComparison.Ordinal);
-        Assert.Contains("$.quicStream", result.StandardError, StringComparison.Ordinal);
-        Assert.DoesNotContain("check-config: accepted", result.StandardOutput, StringComparison.Ordinal);
-        Assert.DoesNotContain(store, result.StandardOutput + result.StandardError, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public async Task Check_config_rejects_quic_stream_with_tls12_compatibility()
     {
         using var workspace = new TestDirectory();

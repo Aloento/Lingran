@@ -42,7 +42,7 @@ public sealed class QuicStreamNodeBinding
 /// <summary>
 /// Explicit opt-in composition of the QUIC-STREAM/1 profile into the existing ClientHost. It binds
 /// one session and one ClientHostExit per plan node using the same plan, endpoint, trust-root and
-/// credential checks as <see cref="MsQuicClientHostComposer"/>, and never opens a connection here.
+/// credential checks as the QUIC-STREAM/1 host configuration, and never opens a connection here.
 /// The thin profile is the only transport bound by this composer: there is no legacy TS1 carrier,
 /// authentication gate or fallback path for a node. A refused ALPN or any other failed thin startup
 /// therefore leaves that exit unavailable/faulted and never connects or authenticates elsewhere.

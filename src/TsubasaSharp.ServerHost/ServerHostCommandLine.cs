@@ -30,8 +30,9 @@ public static class ServerHostCommandLine
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
         "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
         "When the server document contains quicStream, serve and check-config validate and use the\n" +
-        "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host. httpLane and\n" +
-        "quicStream cannot be combined, and --tls12-compatibility is rejected with quicStream.\n";
+        "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host.\n" +
+        "--tls12-compatibility is rejected with quicStream.\n";
+
 
     public static async Task<int> RunAsync(
         string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)

@@ -1,6 +1,9 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Entry;
@@ -9,9 +12,6 @@ using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
 using TsubasaSharp.ServerHost;
-using TsubasaSharp.Session;
-using TsubasaSharp.TS1;
-using TsubasaSharp.TS1.Wire;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
 
 namespace TsubasaSharp.QuicStreams.Tests;
@@ -371,139 +371,81 @@ public sealed class QuicStreamClientTests
         }
     }
 
-    /// <summary>A minimal legacy MsQuicServerHost that offers only the existing direct TS1 ALPN; the thin profile must never fall back to it.</summary>
+    /// <summary>A native MsQuic listener that offers only the retired direct TS1 ALPN; the thin profile must never negotiate or fall back to it.</summary>
     private sealed class LegacyOnlyAlpnServer : IAsyncDisposable
     {
-        public required string PfxDirectory { get; init; }
-        public MsQuicServerHost Server { get; set; } = null!;
+        private readonly CancellationTokenSource _cts = new();
+        private MsQuicListener? _listener;
+        private Task? _acceptLoop;
         public int HandlerCalls;
-        public int AcceptedFlows;
-        public int EchoedBytes;
+        public int AcceptedFlows => 0;
+        public int EchoedBytes => 0;
         public readonly System.Collections.Concurrent.ConcurrentQueue<Exception> HandlerErrors = new();
 
-        public int Port => Server.DirectEndPoint.Port;
-        public Uri EndpointUri => new("https://127.0.0.1:" + Port + "/", UriKind.Absolute);
+        public Uri EndpointUri => new("https://127.0.0.1:" + _listener!.LocalEndPoint.Port + "/", UriKind.Absolute);
 
         public static async Task<LegacyOnlyAlpnServer> StartAsync(
             SyntheticCertFixture certificates, BearerTokenService tokens, string token, CancellationToken ct)
         {
-            string directory = Path.Combine(Path.GetTempPath(), "tsubasa-thin-legacy-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(directory);
-            string pfxPath = Path.Combine(directory, "legacy.pfx");
-            File.WriteAllBytes(pfxPath, certificates.Leaf.Export(X509ContentType.Pkcs12));
-            var harness = new LegacyOnlyAlpnServer { PfxDirectory = directory };
+            var harness = new LegacyOnlyAlpnServer();
             try
             {
-                var options = new MsQuicServerOptions
+                var listenerOptions = new MsQuicListenerOptions
                 {
                     ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
-                    Authenticator = tokens,
-                    Handler = harness.HandleSessionAsync,
-                    MaxPacketSize = 16384,
-                    MaxConcurrentSessions = 4,
-                    AuthenticationTimeout = TimeSpan.FromSeconds(10),
-                    IdleTimeout = TimeSpan.FromSeconds(30),
-                    ShutdownTimeout = TimeSpan.FromSeconds(10),
-                    TickIntervalMs = 10,
-                    SessionOptions = new Ts1SessionOptions { PingIdleMs = 600_000, PingTimeoutMs = 600_000 },
+                    ListenBacklog = 64,
+                    ConnectionOptionsCallback = (_, _) => ValueTask.FromResult(new MsQuicServerConnectionOptions
+                    {
+                        EnableDatagrams = false,
+                        HandshakeTimeout = TimeSpan.FromSeconds(5),
+                        IdleTimeout = TimeSpan.FromSeconds(5),
+                        ServerAuthenticationOptions = new SslServerAuthenticationOptions
+                        {
+                            ServerCertificate = certificates.Leaf,
+                            EnabledSslProtocols = SslProtocols.Tls13,
+                            ApplicationProtocols = [new SslApplicationProtocol(MsQuicHostProtocol.AlpnText)],
+                        },
+                    }),
                 };
-                harness.Server = await MsQuicServerHost.StartAsync(
-                    ThinQuicTestData.ServerConfig(pfxPath, ThinServerHarness.Hostname),
-                    options,
-                    new ServerHostOptions { AllowExternalCertificateFiles = true, UseEphemeralPortsForTesting = true },
-                    ct);
+                listenerOptions.ApplicationProtocols.Add(new SslApplicationProtocol(MsQuicHostProtocol.AlpnText));
+                harness._listener = await MsQuicListener.ListenAsync(listenerOptions, ct);
+                harness._acceptLoop = Task.Run(() => harness.AcceptLoopAsync(), CancellationToken.None);
                 return harness;
             }
             catch
             {
-                try { await harness.DisposeAsync(); } catch { }
+                await harness.DisposeAsync();
                 throw;
             }
         }
 
-        private async ValueTask HandleSessionAsync(Ts1Session session, CancellationToken ct)
+        private async Task AcceptLoopAsync()
         {
-            Interlocked.Increment(ref HandlerCalls);
             try
             {
-                while (!ct.IsCancellationRequested && !session.IsClosed)
+                while (!_cts.IsCancellationRequested)
                 {
-                    foreach (Ts1PendingFlow pending in session.PendingAcceptFlows)
+                    MsQuicConnection connection = await _listener!.AcceptConnectionAsync(_cts.Token);
+                    Interlocked.Increment(ref HandlerCalls);
+                    _ = Task.Run(async () =>
                     {
-                        if (pending.Kind != FlowKind.ReliableBytes) continue;
-                        Ts1Flow? flow = await session.TryAcceptFlowAsync(pending.FlowId, FlowKind.ReliableBytes, cancellationToken: ct);
-                        if (flow is null) continue;
-                        Interlocked.Increment(ref AcceptedFlows);
-                        _ = Task.Run(async () =>
-                        {
-                            try { await EchoFlowAsync(flow, ct); }
-                            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-                            catch (Exception exception) { HandlerErrors.Enqueue(exception); }
-                        }, CancellationToken.None);
-                    }
-                    await Task.Delay(5, ct);
+                        try { await connection.DisposeAsync(); }
+                        catch (Exception exception) { HandlerErrors.Enqueue(exception); }
+                    }, CancellationToken.None);
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        }
-
-        private async Task EchoFlowAsync(Ts1Flow flow, CancellationToken ct)
-        {
-            byte[] request = new byte[TcpExitProtocol.MinRequestLength];
-            int received = 0;
-            while (received < request.Length)
-            {
-                int read = await flow.ReadAsync(request.AsMemory(received), ct);
-                if (read > 0) { received += read; continue; }
-                if (flow.IsClosed) throw new EndOfStreamException("The TS1 flow closed before its TcpExit request was complete.");
-                await Task.Delay(5, ct);
-            }
-            if (!TcpExitProtocol.TryDecodeRequest(request, out TcpExitRequest? decoded, out TcpExitProtocolError error) || decoded is null)
-                throw new InvalidDataException("The TS1 flow carried an invalid TcpExit request: " + error + ".");
-
-            await WriteAllAsync(flow, TcpExitProtocol.EncodeResponse(TcpExitStatus.Success), ct);
-            byte[] buffer = new byte[64 * 1024];
-            while (true)
-            {
-                int read = await flow.ReadAsync(buffer, ct);
-                if (read > 0)
-                {
-                    await WriteAllAsync(flow, buffer.AsMemory(0, read), ct);
-                    Interlocked.Add(ref EchoedBytes, read);
-                    continue;
-                }
-                if (flow.PeerFinReceived)
-                {
-                    await flow.FinishAsync(ct);
-                    return;
-                }
-                if (flow.IsClosed) return;
-                await Task.Delay(5, ct);
-            }
-        }
-
-        private static async Task WriteAllAsync(Ts1Flow flow, ReadOnlyMemory<byte> data, CancellationToken ct)
-        {
-            int offset = 0;
-            while (offset < data.Length)
-            {
-                int written = await flow.WriteAsync(data[offset..], ct);
-                if (written > 0) { offset += written; continue; }
-                if (flow.IsClosed) throw new IOException("The TS1 flow closed before the echo data was written.");
-                await Task.Delay(5, ct);
-            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+            catch (Exception exception) { HandlerErrors.Enqueue(exception); }
         }
 
         public async ValueTask DisposeAsync()
         {
-            try
-            {
-                if (Server is not null) await Server.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                try { if (System.IO.Directory.Exists(PfxDirectory)) System.IO.Directory.Delete(PfxDirectory, recursive: true); } catch { }
-            }
+            _cts.Cancel();
+            try { if (_listener is not null) await _listener.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception exception) { HandlerErrors.Enqueue(exception); }
+            try { if (_acceptLoop is not null) await _acceptLoop.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            _cts.Dispose();
         }
     }
 }

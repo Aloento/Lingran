@@ -80,8 +80,8 @@ public static class ConfigLimits
     public const int MaxFakeIpPrefixes = 8;
     public const int MaxTunRoutes = 128;
     public const int MaxAllowedSources = 32;
-    public const int MaxHttpLaneAllowRules = 32;
-    public const int MaxHttpLaneAllowPorts = 64;
+    public const int MaxExitAllowRules = 32;
+    public const int MaxExitAllowPorts = 64;
     public const int MinQuicStreamReceiveWindowBytes = 1 * 1024 * 1024;
     public const int MaxQuicStreamReceiveWindowBytes = 64 * 1024 * 1024;
     public const int MinQuicStreamReceiveBufferBytes = 4 * 1024;

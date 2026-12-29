@@ -39,11 +39,6 @@ internal static class ConfigJsonWriter
             WriteCertificate(writer, config.Certificate, redacted);
             writer.WritePropertyName("cover");
             WriteCover(writer, config.Cover);
-            if (config.HttpLane is not null)
-            {
-                writer.WritePropertyName("httpLane");
-                WriteHttpLane(writer, config.HttpLane);
-            }
             if (config.QuicStream is not null)
             {
                 writer.WritePropertyName("quicStream");
@@ -137,26 +132,6 @@ internal static class ConfigJsonWriter
         writer.WriteEndObject();
     }
 
-    private static void WriteHttpLane(Utf8JsonWriter writer, ServerHttpLaneConfig httpLane)
-    {
-        writer.WriteStartObject();
-        if (httpLane.Path is not null)
-        {
-            writer.WriteString("path", httpLane.Path);
-        }
-
-        writer.WriteString("tokenStoreDirectory", httpLane.TokenStoreDirectory);
-        writer.WritePropertyName("allow");
-        WriteAllowRules(writer, httpLane.Allow);
-        if (httpLane.UdpExit is not null)
-        {
-            writer.WritePropertyName("udpExit");
-            WriteHttpLaneUdpExit(writer, httpLane.UdpExit);
-        }
-        writer.WriteEndObject();
-    }
-
-
     private static void WriteServerQuicStream(Utf8JsonWriter writer, ServerQuicStreamConfig quicStream)
     {
         writer.WriteStartObject();
@@ -192,14 +167,6 @@ internal static class ConfigJsonWriter
         QuicStreamCongestionControl.Bbr => "bbr",
         _ => algorithm.ToString(),
     };
-
-    private static void WriteHttpLaneUdpExit(Utf8JsonWriter writer, HttpLaneUdpExitConfig udpExit)
-    {
-        writer.WriteStartObject();
-        writer.WritePropertyName("allow");
-        WriteAllowRules(writer, udpExit.Allow);
-        writer.WriteEndObject();
-    }
 
     private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<ExitAllowRuleConfig> allow)
     {
