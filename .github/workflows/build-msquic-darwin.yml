@@ -6,6 +6,10 @@ name: Build pinned MsQuic 2.6.5 (macOS)
 # This workflow does not publish a release.
 
 on:
+  push:
+    paths:
+      - .github/workflows/build-msquic-darwin.yml
+      - scripts/ci/build-msquic-darwin.sh
   workflow_dispatch:
 
 permissions:
