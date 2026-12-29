@@ -16,6 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
+    <ProjectReference Include="../../src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

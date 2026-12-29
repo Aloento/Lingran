@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using TsubasaSharp.HttpLane;
 
 namespace TsubasaSharp.Cli;
 
@@ -19,6 +18,7 @@ internal sealed record CliTrustRootLoadResult(CliTrustRoots? Roots, IReadOnlyLis
 internal sealed class CliTrustRoots : IDisposable
 {
     internal const int MaxFileBytes = 1024 * 1024;
+    internal const int MaxTrustRoots = 64;
     internal const string UnreadableCode = "cli.trust_root_unreadable";
     internal const string TooLargeCode = "cli.trust_root_too_large";
     internal const string InvalidCode = "cli.trust_root_invalid";
@@ -135,13 +135,13 @@ internal sealed class CliTrustRoots : IDisposable
             while (!text.IsEmpty && char.IsWhiteSpace(text[0]))
                 text = text[1..];
             if (text.IsEmpty)
-                return count is >= 1 and <= HttpLaneClientOptions.MaxTrustRoots;
+                return count is >= 1 and <= MaxTrustRoots;
             if (!PemEncoding.TryFind(text, out PemFields fields) || fields.Location.Start.Value != 0)
                 return false;
             if (!text[fields.Label].SequenceEqual("CERTIFICATE".AsSpan()))
                 return false;
             count++;
-            if (count > HttpLaneClientOptions.MaxTrustRoots)
+            if (count > MaxTrustRoots)
                 return false;
             text = text[fields.Location.End.Value..];
         }

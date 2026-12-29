@@ -44,6 +44,11 @@ internal static class ConfigJsonWriter
                 writer.WritePropertyName("httpLane");
                 WriteHttpLane(writer, config.HttpLane);
             }
+            if (config.QuicStream is not null)
+            {
+                writer.WritePropertyName("quicStream");
+                WriteServerQuicStream(writer, config.QuicStream);
+            }
 
             writer.WriteEndObject();
         }
@@ -91,6 +96,11 @@ internal static class ConfigJsonWriter
             WriteSystemProxy(writer, config.SystemProxy);
             writer.WritePropertyName("lanShare");
             WriteLanShare(writer, config.LanShare);
+            if (config.QuicStream is not null)
+            {
+                writer.WritePropertyName("quicStream");
+                WriteClientQuicStream(writer, config.QuicStream);
+            }
             writer.WriteEndObject();
         }
 
@@ -145,6 +155,43 @@ internal static class ConfigJsonWriter
         }
         writer.WriteEndObject();
     }
+
+
+    private static void WriteServerQuicStream(Utf8JsonWriter writer, ServerQuicStreamConfig quicStream)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("bind", quicStream.Bind);
+        writer.WriteNumber("port", quicStream.Port);
+        writer.WriteString("tokenStoreDirectory", quicStream.TokenStoreDirectory);
+        writer.WritePropertyName("allow");
+        WriteAllowRules(writer, quicStream.Allow);
+        writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
+        writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
+        writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
+        writer.WriteNumber("receiveWindowBudgetBytes", quicStream.ReceiveWindowBudgetBytes);
+        writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
+        writer.WriteNumber("maxConcurrentSessions", quicStream.MaxConcurrentSessions);
+        writer.WriteNumber("maxConcurrentFlowsPerConnection", quicStream.MaxConcurrentFlowsPerConnection);
+        writer.WriteNumber("maxConcurrentFlows", quicStream.MaxConcurrentFlows);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteClientQuicStream(Utf8JsonWriter writer, ClientQuicStreamConfig quicStream)
+    {
+        writer.WriteStartObject();
+        writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
+        writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
+        writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
+        writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
+        writer.WriteEndObject();
+    }
+
+    private static string WriteCongestionControl(QuicStreamCongestionControl algorithm) => algorithm switch
+    {
+        QuicStreamCongestionControl.Cubic => "cubic",
+        QuicStreamCongestionControl.Bbr => "bbr",
+        _ => algorithm.ToString(),
+    };
 
     private static void WriteHttpLaneUdpExit(Utf8JsonWriter writer, HttpLaneUdpExitConfig udpExit)
     {

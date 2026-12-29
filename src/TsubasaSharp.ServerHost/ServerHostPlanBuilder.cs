@@ -39,6 +39,18 @@ internal static class ServerHostPlanBuilder
             return Failure(validation.Select(MapConfigDiagnostic).ToArray());
         }
 
+        if (configuration.QuicStream is not null && configuration.HttpLane is not null)
+        {
+            return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamHttpLaneConflict, "$.quicStream",
+                "QUIC-STREAM/1 and the legacy HTTP lane cannot be configured together; remove httpLane and keep only quicStream."));
+        }
+
+        if (configuration.QuicStream is not null && options.AllowTls12Compatibility)
+        {
+            return Failure(new HostDiagnostic(HostErrorCodes.QuicStreamTls12Conflict, "$.quicStream",
+                "QUIC-STREAM/1 requires TLS 1.3; disable AllowTls12Compatibility or omit quicStream."));
+        }
+
         if (configuration.HttpLane is { } configuredHttpLane)
         {
             if (options.HttpLane is not null)

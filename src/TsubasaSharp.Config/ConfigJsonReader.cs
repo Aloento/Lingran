@@ -332,6 +332,7 @@ internal static class ConfigJsonReader
         CertificateConfig? certificate = null;
         CoverConfig? cover = null;
         ServerHttpLaneConfig? httpLane = null;
+        ServerQuicStreamConfig? quicStream = null;
         var hasDomains = false;
         var hasListeners = false;
         var hasCertificate = false;
@@ -364,6 +365,9 @@ internal static class ConfigJsonReader
                     break;
                 case "httpLane":
                     httpLane = ReadServerHttpLane(field.Value, field.Path, bag);
+                    break;
+                case "quicStream":
+                    quicStream = ReadServerQuicStream(field.Value, field.Path, bag);
                     break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
@@ -399,6 +403,7 @@ internal static class ConfigJsonReader
             Certificate = certificate!,
             Cover = cover!,
             HttpLane = httpLane,
+            QuicStream = quicStream,
         };
     }
 
@@ -413,6 +418,7 @@ internal static class ConfigJsonReader
         var tun = new TunConfig();
         var systemProxy = new SystemProxyConfig();
         var lanShare = new LanShareConfig();
+        ClientQuicStreamConfig? quicStream = null;
         var hasNodes = false;
         var hasPools = false;
         var hasPolicy = false;
@@ -453,6 +459,9 @@ internal static class ConfigJsonReader
                 case "lanShare":
                     lanShare = ReadLanShare(field.Value, field.Path, bag) ?? new LanShareConfig();
                     break;
+                case "quicStream":
+                    quicStream = ReadClientQuicStream(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -485,6 +494,7 @@ internal static class ConfigJsonReader
             Tun = tun,
             SystemProxy = systemProxy,
             LanShare = lanShare,
+            QuicStream = quicStream,
         };
     }
 
@@ -543,6 +553,163 @@ internal static class ConfigJsonReader
             Allow = allow,
             UdpExit = udpExit,
         };
+    }
+
+
+    private static ServerQuicStreamConfig? ReadServerQuicStream(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        var bind = string.Empty;
+        var port = 0;
+        var tokenStoreDirectory = string.Empty;
+        var allow = ImmutableArray<HttpLaneAllowRuleConfig>.Empty;
+        var hasBind = false;
+        var hasPort = false;
+        var hasTokenStoreDirectory = false;
+        var hasAllow = false;
+        var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
+        var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+        var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
+        long receiveWindowBudgetBytes = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
+        var congestionControl = QuicStreamCongestionControl.Cubic;
+        var maxConcurrentSessions = ConfigDefaults.QuicStreamMaxConcurrentSessions;
+        var maxConcurrentFlowsPerConnection = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
+        var maxConcurrentFlows = ConfigDefaults.QuicStreamMaxConcurrentFlows;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "bind":
+                    hasBind = true;
+                    bind = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "port":
+                    hasPort = true;
+                    port = ReadInt32(field.Value, field.Path, bag);
+                    break;
+                case "tokenStoreDirectory":
+                    hasTokenStoreDirectory = true;
+                    tokenStoreDirectory = ReadString(field.Value, field.Path, bag);
+                    break;
+                case "allow":
+                    hasAllow = true;
+                    allow = ReadHttpLaneAllowRules(field.Value, field.Path, bag);
+                    break;
+                case "streamReceiveWindowBytes":
+                    streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
+                    break;
+                case "streamReceiveBufferBytes":
+                    streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+                    break;
+                case "connectionFlowControlWindowBytes":
+                    connectionFlowControlWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
+                    break;
+                case "receiveWindowBudgetBytes":
+                    receiveWindowBudgetBytes = ReadOptionalInt64(field, bag) ?? ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
+                    break;
+                case "congestionControl":
+                    congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
+                    break;
+                case "maxConcurrentSessions":
+                    maxConcurrentSessions = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentSessions;
+                    break;
+                case "maxConcurrentFlowsPerConnection":
+                    maxConcurrentFlowsPerConnection = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
+                    break;
+                case "maxConcurrentFlows":
+                    maxConcurrentFlows = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamMaxConcurrentFlows;
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasBind) bag.Add(ConfigErrorCodes.MissingField, path + ".bind");
+        if (!hasPort) bag.Add(ConfigErrorCodes.MissingField, path + ".port");
+        if (!hasTokenStoreDirectory) bag.Add(ConfigErrorCodes.MissingField, path + ".tokenStoreDirectory");
+        if (!hasAllow) bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
+
+        return new ServerQuicStreamConfig
+        {
+            Bind = bind,
+            Port = port,
+            TokenStoreDirectory = tokenStoreDirectory,
+            Allow = allow,
+            StreamReceiveWindowBytes = streamReceiveWindowBytes,
+            StreamReceiveBufferBytes = streamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
+            ReceiveWindowBudgetBytes = receiveWindowBudgetBytes,
+            CongestionControl = congestionControl,
+            MaxConcurrentSessions = maxConcurrentSessions,
+            MaxConcurrentFlowsPerConnection = maxConcurrentFlowsPerConnection,
+            MaxConcurrentFlows = maxConcurrentFlows,
+        };
+    }
+
+    private static ClientQuicStreamConfig? ReadClientQuicStream(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
+        var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+        var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
+        var congestionControl = QuicStreamCongestionControl.Cubic;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "streamReceiveWindowBytes":
+                    streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
+                    break;
+                case "streamReceiveBufferBytes":
+                    streamReceiveBufferBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+                    break;
+                case "connectionFlowControlWindowBytes":
+                    connectionFlowControlWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
+                    break;
+                case "congestionControl":
+                    congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        return new ClientQuicStreamConfig
+        {
+            StreamReceiveWindowBytes = streamReceiveWindowBytes,
+            StreamReceiveBufferBytes = streamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
+            CongestionControl = congestionControl,
+        };
+    }
+
+    private static QuicStreamCongestionControl ReadCongestionControl(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return QuicStreamCongestionControl.Cubic;
+        }
+        var parsed = value.GetString() switch
+        {
+            "cubic" => QuicStreamCongestionControl.Cubic,
+            "bbr" => QuicStreamCongestionControl.Bbr,
+            _ => (QuicStreamCongestionControl?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return QuicStreamCongestionControl.Cubic;
+        }
+        return parsed.Value;
     }
 
     private static HttpLaneUdpExitConfig? ReadServerHttpLaneUdpExit(

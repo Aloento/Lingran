@@ -19,8 +19,6 @@ public sealed class CliDnsTests
         await using var dnsServer = new LoopbackUdpDnsServer((_, _) => ValueTask.FromResult<DnsMessage?>(null));
         using var directory = new CliTempDirectory();
         int port = ClientHostTestData.ReserveLoopbackPort();
-        string token = ClientHostTestData.CreateSyntheticToken();
-        using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
         string path = directory.WriteConfig(CliTestConfig.WithLoopbackUdpDns(CliTestConfig.SingleNode(port: port), dnsServer.Port));
 
         CliHarnessResult check = await CliHarness.RunAsync(["check-config", "--config", path]);
@@ -28,15 +26,30 @@ public sealed class CliDnsTests
         Assert.Equal(0, check.ExitCode);
         Assert.Equal("", check.StandardError);
         Assert.Contains("check-config: accepted", check.StandardOutput);
+        Assert.Contains("carrier: QUIC-STREAM/1", check.StandardOutput);
         Assert.Contains("dns: custom in-process", check.StandardOutput);
-        Assert.DoesNotContain(token, check.AllOutput);
         Assert.Equal(0, dnsServer.QueryCount);
+        ClientHostTestData.AssertLoopbackPortAvailable(port);
+    }
 
-        CliHarnessResult secrets = await CliHarness.RunAsync(["check-config", "--config", path, "--check-secrets"]);
+    [ThinQuicFact]
+    public async Task Check_secrets_composes_thin_quic_with_custom_dns_without_starting_a_listener_or_queries()
+    {
+        await using var dnsServer = new LoopbackUdpDnsServer((_, _) => ValueTask.FromResult<DnsMessage?>(null));
+        using var directory = new CliTempDirectory();
+        int port = ClientHostTestData.ReserveLoopbackPort();
+        string token = ClientHostTestData.CreateSyntheticToken();
+        using var environment = new CliEnvironmentScope(CliTestConfig.EnvironmentNameA, token);
+        string path = directory.WriteConfig(CliTestConfig.WithLoopbackUdpDns(CliTestConfig.SingleNode(port: port), dnsServer.Port));
+        string trustRoot = CliThinTestSupport.WriteTrustRoot(directory);
+
+        CliHarnessResult secrets = await CliHarness.RunAsync(
+            ["check-config", "--config", path, "--check-secrets", "--trust-root", trustRoot]);
 
         Assert.Equal(0, secrets.ExitCode);
         Assert.Equal("", secrets.StandardError);
         Assert.Contains("dns: custom in-process", secrets.StandardOutput);
+        Assert.Contains("carrier: QUIC-STREAM/1", secrets.StandardOutput);
         Assert.Contains("secrets: resolved", secrets.StandardOutput);
         Assert.Contains("composition: accepted", secrets.StandardOutput);
         Assert.DoesNotContain(token, secrets.AllOutput);

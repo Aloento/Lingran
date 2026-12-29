@@ -268,8 +268,12 @@ internal static class HostProcess
     private static (string Assembly, string Root) Find()
     {
         var baseDirectory = new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
-        var tfm = baseDirectory.Name;
-        var configuration = baseDirectory.Parent?.Name
+        // Self-contained test builds place output under <tfm>/<rid>; the host assembly stays under <tfm>.
+        var tfmDirectory = baseDirectory;
+        while (!tfmDirectory.Name.StartsWith("net", StringComparison.Ordinal))
+            tfmDirectory = tfmDirectory.Parent ?? throw new DirectoryNotFoundException("The test output target-framework directory is missing.");
+        var tfm = tfmDirectory.Name;
+        var configuration = tfmDirectory.Parent?.Name
             ?? throw new DirectoryNotFoundException("The test output configuration directory is missing.");
         var cursor = new DirectoryInfo(baseDirectory.FullName);
         while (cursor is not null && !File.Exists(Path.Combine(cursor.FullName, "TsubasaSharp.slnx")))

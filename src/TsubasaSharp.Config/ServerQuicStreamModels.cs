@@ -1,0 +1,88 @@
+using System.Collections.Immutable;
+
+namespace TsubasaSharp.Config;
+
+/// <summary>Congestion control algorithm accepted by the opt-in QUIC-STREAM/1 carrier.</summary>
+public enum QuicStreamCongestionControl
+{
+    Cubic = 0,
+    Bbr = 1,
+}
+
+/// <summary>
+/// Opt-in QUIC-STREAM/1 TCP exit listener (ALPN <c>ts1-quic-stream/1</c>). Omitting this
+/// section leaves the cover-only host unchanged. The listener is separate from the cover HTTPS
+/// endpoint and requires a real bearer token store plus an explicit numeric TCP destination
+/// allowlist; UDP exit is never part of this profile.
+/// </summary>
+public sealed record ServerQuicStreamConfig
+{
+    /// <summary>IP literal to bind the QUIC listener on.</summary>
+    public required string Bind { get; init; }
+
+    /// <summary>UDP port of the QUIC listener, 1..65535.</summary>
+    public required int Port { get; init; }
+
+    /// <summary>Absolute path of the host-local bearer token store directory.</summary>
+    public required string TokenStoreDirectory { get; init; }
+
+    /// <summary>Destination CIDR and TCP port allow rules. An empty list is invalid.</summary>
+    public ImmutableArray<HttpLaneAllowRuleConfig> Allow { get; init; } = [];
+
+    /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
+    public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
+
+    /// <summary>Per-stream receive buffer in 4 KiB..1 MiB. Defaults to 64 KiB.</summary>
+    public int StreamReceiveBufferBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
+
+    /// <summary>Connection-level QUIC flow-control window; power of two in 4 KiB..256 MiB. Defaults to 64 MiB.</summary>
+    public int ConnectionFlowControlWindowBytes { get; init; } = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
+
+    /// <summary>Receive-window budget across concurrent sessions, 64 MiB..long.MaxValue/2. Defaults to 256 MiB.</summary>
+    public long ReceiveWindowBudgetBytes { get; init; } = ConfigDefaults.QuicStreamReceiveWindowBudgetBytes;
+
+    /// <summary>Bounded congestion control algorithm. Defaults to CUBIC; BBR is explicit A/B only.</summary>
+    public QuicStreamCongestionControl CongestionControl { get; init; } = QuicStreamCongestionControl.Cubic;
+
+    /// <summary>Maximum concurrently admitted QUIC sessions, 1..32. Defaults to 4.</summary>
+    public int MaxConcurrentSessions { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentSessions;
+
+    /// <summary>Maximum concurrent TCP flows per QUIC connection, 1..256. Defaults to 64.</summary>
+    public int MaxConcurrentFlowsPerConnection { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentFlowsPerConnection;
+
+    /// <summary>Maximum concurrent TCP flows across the listener, 1..4096. Defaults to 64.</summary>
+    public int MaxConcurrentFlows { get; init; } = ConfigDefaults.QuicStreamMaxConcurrentFlows;
+
+    public bool Equals(ServerQuicStreamConfig? other) =>
+        other is not null
+        && string.Equals(Bind, other.Bind, StringComparison.Ordinal)
+        && Port == other.Port
+        && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
+        && ConfigModelEquality.SequenceEqual(Allow, other.Allow)
+        && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
+        && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
+        && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
+        && ReceiveWindowBudgetBytes == other.ReceiveWindowBudgetBytes
+        && CongestionControl == other.CongestionControl
+        && MaxConcurrentSessions == other.MaxConcurrentSessions
+        && MaxConcurrentFlowsPerConnection == other.MaxConcurrentFlowsPerConnection
+        && MaxConcurrentFlows == other.MaxConcurrentFlows;
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Bind, StringComparer.Ordinal);
+        hash.Add(Port);
+        hash.Add(TokenStoreDirectory, StringComparer.Ordinal);
+        hash.Add(ConfigModelEquality.SequenceHash(Allow));
+        hash.Add(StreamReceiveWindowBytes);
+        hash.Add(StreamReceiveBufferBytes);
+        hash.Add(ConnectionFlowControlWindowBytes);
+        hash.Add(ReceiveWindowBudgetBytes);
+        hash.Add(CongestionControl);
+        hash.Add(MaxConcurrentSessions);
+        hash.Add(MaxConcurrentFlowsPerConnection);
+        hash.Add(MaxConcurrentFlows);
+        return hash.ToHashCode();
+    }
+}

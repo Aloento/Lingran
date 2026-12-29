@@ -6,7 +6,8 @@ using TsubasaSharp.Dns.Host;
 namespace TsubasaSharp.Cli;
 
 /// <summary>A validated client document: the host plan plus the original DNS section.</summary>
-internal sealed record CliLoadedConfig(ClientHostPlan Plan, DnsConfig Dns, bool SystemProxyEnabled = false)
+internal sealed record CliLoadedConfig(
+    ClientHostPlan Plan, DnsConfig Dns, bool SystemProxyEnabled = false, ClientQuicStreamConfig? QuicStream = null)
 {
     internal bool HasCustomDns => Dns.Mode == DnsMode.Custom;
 }
@@ -76,7 +77,8 @@ internal static class CliConfigLoader
                 .ToArray());
         }
 
-        return new CliConfigLoadResult(new CliLoadedConfig(mapped.GetPlanOrThrow(), config.Dns, config.SystemProxy.Enabled), []);
+        return new CliConfigLoadResult(new CliLoadedConfig(
+            mapped.GetPlanOrThrow(), config.Dns, config.SystemProxy.Enabled, config.QuicStream), []);
     }
 
     private static CliConfigLoadResult FromConfigDiagnostics(IReadOnlyList<ConfigDiagnostic> diagnostics) =>

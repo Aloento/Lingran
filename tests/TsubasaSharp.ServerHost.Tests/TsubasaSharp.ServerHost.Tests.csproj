@@ -5,6 +5,10 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(MsQuicNativeDll)' != ''">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+  </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
@@ -20,9 +24,13 @@
     <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane.Hosting\TsubasaSharp.HttpLane.Hosting.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.Acme\TsubasaSharp.Acme.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.Acme.Hosting\TsubasaSharp.Acme.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.QuicStreams\TsubasaSharp.QuicStreams.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Acme.Tests\TsubasaSharp.Acme.Tests.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <Target Name="CopyMsQuicNativeRuntime" AfterTargets="Build" Condition="'$(MsQuicNativeDll)' != ''">
+    <Copy SourceFiles="$(MsQuicNativeDll)" DestinationFiles="$(OutDir)msquic.dll" OverwriteReadOnlyFiles="true" />
+  </Target>
 </Project>

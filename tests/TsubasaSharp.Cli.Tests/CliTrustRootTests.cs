@@ -221,7 +221,7 @@ public sealed class CliTrustRootTests
         Assert.DoesNotContain("invalid-trust-root.pem", result.AllOutput);
     }
 
-    [Fact]
+    [ThinQuicFact]
     public async Task Check_secrets_accepts_a_valid_trust_root_without_opening_sockets()
     {
         using var directory = new CliTempDirectory();
@@ -234,7 +234,7 @@ public sealed class CliTrustRootTests
         CliHarnessResult result = await CliHarness.RunAsync(
             ["check-config", "--config", configPath, "--check-secrets", "--trust-root", trustRootPath]);
 
-        Assert.Equal(0, result.ExitCode);
+        Assert.True(result.ExitCode == 0, result.StandardError + result.StandardOutput);
         Assert.Contains("check-config: accepted", result.StandardOutput);
         Assert.Contains("secrets: resolved", result.StandardOutput);
         Assert.Contains("composition: accepted", result.StandardOutput);

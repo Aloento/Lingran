@@ -224,6 +224,13 @@ public sealed record ServerConfig
     /// </summary>
     public ServerHttpLaneConfig? HttpLane { get; init; }
 
+    /// <summary>
+    /// Opt-in QUIC-STREAM/1 TCP exit listener beside the cover host. When null, no thin QUIC
+    /// listener is started. When present, the listener requires its own bind endpoint, real
+    /// bearer token store and explicit TCP destination allowlist.
+    /// </summary>
+    public ServerQuicStreamConfig? QuicStream { get; init; }
+
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForServer(this);
 
@@ -234,7 +241,8 @@ public sealed record ServerConfig
         && ConfigModelEquality.SequenceEqual(Listeners, other.Listeners)
         && Equals(Certificate, other.Certificate)
         && Equals(Cover, other.Cover)
-        && Equals(HttpLane, other.HttpLane);
+        && Equals(HttpLane, other.HttpLane)
+        && Equals(QuicStream, other.QuicStream);
 
     public override int GetHashCode()
     {
@@ -245,6 +253,7 @@ public sealed record ServerConfig
         hash.Add(Certificate);
         hash.Add(Cover);
         hash.Add(HttpLane);
+        hash.Add(QuicStream);
         return hash.ToHashCode();
     }
 }

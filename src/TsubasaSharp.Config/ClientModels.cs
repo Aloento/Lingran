@@ -404,6 +404,12 @@ public sealed record ClientConfig
 
     public LanShareConfig LanShare { get; init; } = new();
 
+    /// <summary>
+    /// Optional QUIC-STREAM/1 tuning for the v1 client path. Null keeps the measured
+    /// defaults; QUIC-STREAM/1 is always selected by the shipped CLI.
+    /// </summary>
+    public ClientQuicStreamConfig? QuicStream { get; init; }
+
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForClient(this);
 
@@ -417,7 +423,8 @@ public sealed record ClientConfig
         && Equals(Dns, other.Dns)
         && Equals(Tun, other.Tun)
         && Equals(SystemProxy, other.SystemProxy)
-        && Equals(LanShare, other.LanShare);
+        && Equals(LanShare, other.LanShare)
+        && Equals(QuicStream, other.QuicStream);
 
     public override int GetHashCode()
     {
@@ -431,6 +438,7 @@ public sealed record ClientConfig
         hash.Add(Tun);
         hash.Add(SystemProxy);
         hash.Add(LanShare);
+        hash.Add(QuicStream);
         return hash.ToHashCode();
     }
 }

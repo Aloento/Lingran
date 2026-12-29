@@ -2,6 +2,8 @@ using System.Globalization;
 using System.Security;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
+using TsubasaSharp.MsQuic.Hosting;
+using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -26,7 +28,10 @@ public static class ServerHostCommandLine
         "  --help, -h                          Show this help\n" +
         "\n" +
         "No ACME issuance is implemented. The host never falls back to plaintext or an upstream site.\n" +
-        "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n";
+        "A self-signed certificate requires acknowledgeRisk=true and reports HIGH RISK; it is for local development only.\n" +
+        "When the server document contains quicStream, serve and check-config validate and use the\n" +
+        "QUIC-STREAM/1 TLS 1.3 listener (ALPN ts1-quic-stream/1) beside the cover host. httpLane and\n" +
+        "quicStream cannot be combined, and --tls12-compatibility is rejected with quicStream.\n";
 
     public static async Task<int> RunAsync(
         string[] args, TextWriter output, TextWriter error, CancellationToken cancellationToken = default)
@@ -123,6 +128,17 @@ public static class ServerHostCommandLine
             return 1;
         }
 
+        if (configuration.QuicStream is not null)
+        {
+            QuicStreamConfiguredOptions thin = await QuicStreamServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+            if (!thin.Succeeded)
+            {
+                WriteDiagnostics(error, thin.Diagnostics);
+                output.WriteLine("check-config: rejected");
+                Flush(output, error);
+                return 1;
+            }
+        }
         output.WriteLine("check-config: accepted");
         output.WriteLine("mode: " + (result.Mode?.ToString().ToLowerInvariant() ?? "unknown"));
         output.WriteLine("tls: " + string.Join(", ", result.TlsProtocols));
@@ -134,13 +150,32 @@ public static class ServerHostCommandLine
         }
         WriteCertificateLine(output, result.Certificate!, result.AntiDetectionEligible);
         foreach (var warning in result.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        if (configuration.QuicStream is not null)
+            WriteThinCheckLines(output, configuration.QuicStream);
         Flush(output, error);
         return 0;
+    }
+
+    private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured)
+    {
+        output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
+        output.WriteLine("quic-stream: bind=" + SingleLine(configured.Bind) +
+            " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + QuicStreamServerConfiguration.AlpnText +
+            " tls=TLS 1.3" +
+            " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
+            " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
+            " maxConcurrentFlows=" + configured.MaxConcurrentFlows.ToString(CultureInfo.InvariantCulture));
     }
 
     private static async Task<int> RunServeAsync(
         ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
     {
+        if (configuration.QuicStream is not null)
+        {
+            return await RunServeThinAsync(configuration, options, output, error, cancellationToken).ConfigureAwait(false);
+        }
+
         var created = await ServerHost.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
         if (!created.Succeeded)
         {
@@ -195,6 +230,103 @@ public static class ServerHostCommandLine
         {
             var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.listeners",
                 "The HTTPS server could not be stopped (" + exception.GetType().Name + ").");
+            WriteDiagnostics(error, [diagnostic]);
+            Flush(output, error);
+            return 1;
+        }
+
+        output.WriteLine("serve: stopped");
+        Flush(output, error);
+        return 0;
+    }
+
+    private static async Task<int> RunServeThinAsync(
+        ServerConfig configuration, ServerHostOptions options, TextWriter output, TextWriter error, CancellationToken cancellationToken)
+    {
+        QuicStreamConfiguredOptions configured = await QuicStreamServerConfiguration.CreateAsync(configuration, options, cancellationToken).ConfigureAwait(false);
+        if (!configured.Succeeded)
+        {
+            WriteDiagnostics(error, configured.Diagnostics);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        QuicStreamServerHost host;
+        try
+        {
+            host = await QuicStreamServerHost.StartAsync(configuration, configured.Options!, options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ServerHostStartException exception)
+        {
+            WriteDiagnostics(error, [exception.Diagnostic]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (MsQuicHostRuntimeException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamRuntimeUnavailable, "$",
+                "The QUIC-STREAM/1 native runtime is unavailable; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (ArgumentException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamOptionsInvalid, "$.quicStream",
+                "The QUIC-STREAM/1 listener options were rejected; no listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+        catch (InvalidOperationException)
+        {
+            WriteDiagnostics(error, [new HostDiagnostic(HostErrorCodes.QuicStreamStartFailed, "$",
+                "The QUIC-STREAM/1 server host could not be composed; no thin listener was started.")]);
+            output.WriteLine("serve: rejected");
+            Flush(output, error);
+            return 1;
+        }
+
+        await using QuicStreamServerHost ownedHost = host;
+        var status = host.Host.GetStatus();
+        output.WriteLine("serve: listening");
+        foreach (var listener in status.Listeners)
+        {
+            output.WriteLine("listener: id=" + listener.Id + " address=" + listener.ListenAddress +
+                " port=" + listener.ListenPort.ToString(CultureInfo.InvariantCulture) +
+                " http=" + string.Join(",", listener.HttpProtocols));
+        }
+        output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
+        output.WriteLine("quic-stream: address=" + SingleLine(host.DirectEndPoint.Address.ToString()) +
+            " port=" + host.DirectEndPoint.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + QuicStreamServerConfiguration.AlpnText +
+            " tls=TLS 1.3");
+        output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
+        output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());
+        WriteCertificateLine(output, status.Certificate, status.AntiDetectionEligible);
+        foreach (var warning in status.Warnings) output.WriteLine("warning: " + SingleLine(warning));
+        Flush(output, error);
+
+        try
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            output.WriteLine("serve: stopping");
+            Flush(output, error);
+        }
+
+        try
+        {
+            await host.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            var diagnostic = new HostDiagnostic(HostErrorCodes.StopFailed, "$.quicStream",
+                "The QUIC-STREAM/1 server could not be stopped (" + exception.GetType().Name + ").");
             WriteDiagnostics(error, [diagnostic]);
             Flush(output, error);
             return 1;

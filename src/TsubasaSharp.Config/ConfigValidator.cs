@@ -89,6 +89,114 @@ public static class ConfigValidator
         {
             ValidateHttpLane(config.HttpLane, bag);
         }
+
+        if (config.QuicStream is not null)
+        {
+            ValidateQuicStream(config.QuicStream, bag);
+        }
+    }
+
+    private static void ValidateQuicStream(ServerQuicStreamConfig quicStream, DiagnosticBag bag)
+    {
+        const string path = "$.quicStream";
+        if (!ConfigRules.TryParseIp(quicStream.Bind, out _))
+        {
+            bag.Add(ConfigErrorCodes.InvalidIpAddress, path + ".bind");
+        }
+
+        if (quicStream.Port is < 1 or > 65535)
+        {
+            bag.Add(ConfigErrorCodes.InvalidPort, path + ".port");
+        }
+
+        ValidatePath(quicStream.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
+        ValidateExitAllowlist(quicStream.Allow, path, bag);
+        ValidateQuicStreamReceiveSettings(
+            quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
+            quicStream.ConnectionFlowControlWindowBytes, quicStream.ReceiveWindowBudgetBytes,
+            quicStream.MaxConcurrentSessions, path, bag);
+        ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+        ValidateBoundedInt(quicStream.MaxConcurrentFlowsPerConnection,
+            ConfigLimits.MinQuicStreamFlowsPerConnection, ConfigLimits.MaxQuicStreamFlowsPerConnection,
+            path + ".maxConcurrentFlowsPerConnection", bag);
+        ValidateBoundedInt(quicStream.MaxConcurrentFlows,
+            ConfigLimits.MinQuicStreamFlows, ConfigLimits.MaxQuicStreamFlows,
+            path + ".maxConcurrentFlows", bag);
+    }
+
+    private static void ValidateClientQuicStream(ClientQuicStreamConfig? quicStream, DiagnosticBag bag)
+    {
+        if (quicStream is null)
+            return;
+
+        const string path = "$.quicStream";
+        ValidateQuicStreamReceiveSettings(
+            quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
+            quicStream.ConnectionFlowControlWindowBytes, ConfigDefaults.QuicStreamReceiveWindowBudgetBytes,
+            maxConcurrentSessions: 1, path, bag);
+        ValidateQuicStreamCongestion(quicStream.CongestionControl, path + ".congestionControl", bag);
+    }
+
+    private static void ValidateQuicStreamReceiveSettings(
+        int streamReceiveWindowBytes, int streamReceiveBufferBytes, int connectionFlowControlWindowBytes,
+        long receiveWindowBudgetBytes, int maxConcurrentSessions, string path, DiagnosticBag bag)
+    {
+        if (!IsPowerOfTwo(streamReceiveWindowBytes)
+            || streamReceiveWindowBytes < ConfigLimits.MinQuicStreamReceiveWindowBytes
+            || streamReceiveWindowBytes > ConfigLimits.MaxQuicStreamReceiveWindowBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".streamReceiveWindowBytes");
+        }
+
+        if (streamReceiveBufferBytes < ConfigLimits.MinQuicStreamReceiveBufferBytes
+            || streamReceiveBufferBytes > ConfigLimits.MaxQuicStreamReceiveBufferBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".streamReceiveBufferBytes");
+        }
+
+        if (!IsPowerOfTwo(connectionFlowControlWindowBytes)
+            || connectionFlowControlWindowBytes < ConfigLimits.MinQuicStreamConnectionFlowControlWindowBytes
+            || connectionFlowControlWindowBytes > ConfigLimits.MaxQuicStreamConnectionFlowControlWindowBytes
+            || connectionFlowControlWindowBytes < streamReceiveWindowBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".connectionFlowControlWindowBytes");
+        }
+
+        if (receiveWindowBudgetBytes < ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes
+            || receiveWindowBudgetBytes > ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".receiveWindowBudgetBytes");
+        }
+
+        ValidateBoundedInt(maxConcurrentSessions,
+            ConfigLimits.MinQuicStreamConcurrentSessions, ConfigLimits.MaxQuicStreamConcurrentSessions,
+            path + ".maxConcurrentSessions", bag);
+
+        if (maxConcurrentSessions is >= ConfigLimits.MinQuicStreamConcurrentSessions and <= ConfigLimits.MaxQuicStreamConcurrentSessions
+            && connectionFlowControlWindowBytes is >= ConfigLimits.MinQuicStreamConnectionFlowControlWindowBytes and <= ConfigLimits.MaxQuicStreamConnectionFlowControlWindowBytes
+            && receiveWindowBudgetBytes is >= ConfigLimits.MinQuicStreamReceiveWindowBudgetBytes and <= ConfigLimits.MaxQuicStreamReceiveWindowBudgetBytes
+            && (long)maxConcurrentSessions * connectionFlowControlWindowBytes > receiveWindowBudgetBytes)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path + ".receiveWindowBudgetBytes");
+        }
+    }
+
+    private static bool IsPowerOfTwo(int value) => value > 0 && (value & (value - 1)) == 0;
+
+    private static void ValidateQuicStreamCongestion(QuicStreamCongestionControl algorithm, string path, DiagnosticBag bag)
+    {
+        if (!Enum.IsDefined(algorithm))
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+        }
+    }
+
+    private static void ValidateBoundedInt(int value, int minimum, int maximum, string path, DiagnosticBag bag)
+    {
+        if (value < minimum || value > maximum)
+        {
+            bag.Add(ConfigErrorCodes.OutOfRange, path);
+        }
     }
 
     private static void ValidateHttpLane(ServerHttpLaneConfig httpLane, DiagnosticBag bag)
@@ -659,6 +767,7 @@ public static class ConfigValidator
         }
 
         ValidateLanShare(config.LanShare, config.LocalProxy, bag);
+        ValidateClientQuicStream(config.QuicStream, bag);
     }
 
     private static void ValidateLocalProxy(LocalProxyConfig? localProxy, DiagnosticBag bag)

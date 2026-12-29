@@ -10,7 +10,6 @@
     <ProjectReference Include="../TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj" />
     <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
     <ProjectReference Include="../TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
-    <ProjectReference Include="../TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj" />
     <ProjectReference Include="../TsubasaSharp.Exit/TsubasaSharp.Exit.csproj" />
     <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
     <ProjectReference Include="../TsubasaSharp.Entry/TsubasaSharp.Entry.csproj" />
@@ -20,5 +19,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.QuicStreams.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.ServerHost" />
   </ItemGroup>
 </Project>

@@ -30,6 +30,27 @@ public static class ConfigDefaults
 
     /// <summary>Effective port for a UDP/TCP DNS upstream when its optional port is omitted.</summary>
     public const int DnsPort = 53;
+
+    /// <summary>Default per-stream QUIC receive window for QUIC-STREAM/1 (16 MiB).</summary>
+    public const int QuicStreamStreamReceiveWindowBytes = 16 * 1024 * 1024;
+
+    /// <summary>Default per-stream QUIC receive buffer for QUIC-STREAM/1 (64 KiB).</summary>
+    public const int QuicStreamStreamReceiveBufferBytes = 64 * 1024;
+
+    /// <summary>Default QUIC connection flow-control window for QUIC-STREAM/1 (64 MiB).</summary>
+    public const int QuicStreamConnectionFlowControlWindowBytes = 64 * 1024 * 1024;
+
+    /// <summary>Default QUIC receive-window budget across concurrent sessions (256 MiB).</summary>
+    public const long QuicStreamReceiveWindowBudgetBytes = 256L * 1024 * 1024;
+
+    /// <summary>Default maximum concurrently admitted QUIC-STREAM/1 sessions.</summary>
+    public const int QuicStreamMaxConcurrentSessions = 4;
+
+    /// <summary>Default maximum concurrent QUIC-STREAM/1 TCP flows per connection.</summary>
+    public const int QuicStreamMaxConcurrentFlowsPerConnection = 64;
+
+    /// <summary>Default maximum concurrent QUIC-STREAM/1 TCP flows across the listener.</summary>
+    public const int QuicStreamMaxConcurrentFlows = 64;
 }
 
 /// <summary>
@@ -61,6 +82,20 @@ public static class ConfigLimits
     public const int MaxAllowedSources = 32;
     public const int MaxHttpLaneAllowRules = 32;
     public const int MaxHttpLaneAllowPorts = 64;
+    public const int MinQuicStreamReceiveWindowBytes = 1 * 1024 * 1024;
+    public const int MaxQuicStreamReceiveWindowBytes = 64 * 1024 * 1024;
+    public const int MinQuicStreamReceiveBufferBytes = 4 * 1024;
+    public const int MaxQuicStreamReceiveBufferBytes = 1 * 1024 * 1024;
+    public const int MinQuicStreamConnectionFlowControlWindowBytes = 4 * 1024;
+    public const int MaxQuicStreamConnectionFlowControlWindowBytes = 256 * 1024 * 1024;
+    public const long MinQuicStreamReceiveWindowBudgetBytes = 64L * 1024 * 1024;
+    public const long MaxQuicStreamReceiveWindowBudgetBytes = long.MaxValue / 2;
+    public const int MinQuicStreamConcurrentSessions = 1;
+    public const int MaxQuicStreamConcurrentSessions = 32;
+    public const int MinQuicStreamFlowsPerConnection = 1;
+    public const int MaxQuicStreamFlowsPerConnection = 256;
+    public const int MinQuicStreamFlows = 1;
+    public const int MaxQuicStreamFlows = 4096;
     public const int MinLanShareConnections = 1;
     public const int MaxLanShareConnections = 4096;
     public const long MinLanShareBytesPerSecond = 1;

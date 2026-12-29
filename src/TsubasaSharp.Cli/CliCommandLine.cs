@@ -2,12 +2,14 @@ using System.Globalization;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Config;
-using TsubasaSharp.ClientHost.Http2;
+using TsubasaSharp.QuicStreams;
+using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Dns.Host;
 using TsubasaSharp.Policy;
 using TsubasaSharp.Policy.RuleSets;
 using TsubasaSharp.RuleSets.Feed;
 using TsubasaSharp.RuleSets.Update;
+using TsubasaSharp.Session;
 using TsubasaSharp.SystemProxy.Host;
 using TsubasaSharp.SystemTuning;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
@@ -41,8 +43,7 @@ internal sealed record CliOptions(
     string? BootstrapStorePath = null,
     string? FactsPath = null,
     bool NetworkTuningConsent = false,
-    bool NetworkTuningPersist = false,
-    int Http2StreamWindowMib = CliHttp2StreamWindow.DefaultMib);
+    bool NetworkTuningPersist = false);
 
 internal static class CliCommandLine
 {
@@ -51,12 +52,12 @@ TsubasaSharp v1 client CLI
 
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-      [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
+      [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
-      [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
+      [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -76,8 +77,8 @@ Commands:
                 the compiled policy and print the decision with its ordered explanation. Uses
                 synthetic all-Healthy exits, reads no secrets, opens no sockets or listeners,
                 sends no DNS query or rule-set feed request, and never connects.
-  run           Compose the real client host for the HTTP/2 lane, start the loopback
-                SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
+  run           Compose the real QUIC-STREAM/1 (ALPN ts1-quic-stream/1) thin client host,
+                start the loopback SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
   rule-sets-bootstrap  Offline: validate the embedded v20261227 canonical sets, write an app-owned
@@ -97,17 +98,10 @@ Options:
                                flow fields stay unknown; no resolution or probing is performed.
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
-  --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
+  --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for
+                               QUIC-STREAM/1; required by run and check-config --check-secrets.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
-  --http2-stream-window-mib <16|32>
-                               (check-config and run only) Per-stream HTTP/2 receive window for every
-                               owned client handler: 16 (default) or 32. Choosing 32 also sets
-                               DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE=33554432
-                               in this process before any SocketsHttpHandler initializes. That raises the
-                               .NET HTTP/2 flow-control ceiling for every HTTP/2 stream in the process and
-                               may increase receive memory. The default 16 leaves the environment untouched.
-                               Any other value is a usage error (exit 2) and is never clamped.
   --system-proxy-consent <windows|linux-gnome|macos>
                                Explicit per-run consent for managed OS proxy changes. Required
                                together with systemProxy.enabled=true; never implied by config.
@@ -167,7 +161,11 @@ boot-time sysctl loader and is not a guarantee; TsubasaSharp never schedules an 
 at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
 read-only and needs no consent or root; apply/restore require effective root plus --consent.
 Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. The TS1 carrier is
-the default HTTP/2 lane over TLS 1.3 only.
+QUIC-STREAM/1 (ALPN ts1-quic-stream/1) only: one QUIC bidirectional stream per TCP exit flow,
+with a mandatory caller-supplied trust anchor, strict server-name validation and no legacy
+carrier fallback. Optional client quicStream tuning in the config selects the receive windows
+and congestion control; defaults match the measured profile (16 MiB stream window, 64 KiB
+stream buffer, 64 MiB connection window, CUBIC).
 """;
 
     internal static async Task<int> RunAsync(
@@ -186,10 +184,6 @@ the default HTTP/2 lane over TLS 1.3 only.
         int? parseExitCode = Parse(args, output, error, out CliOptions? options);
         if (parseExitCode is int earlyExit)
             return earlyExit;
-        // The caller owns this process: when the operator asks for 32 MiB, raise the .NET
-        // HTTP/2 flow-control ceiling here, before any command code can compose a client host
-        // or otherwise initialize SocketsHttpHandler. The default 16 leaves the environment alone.
-        using CliHttp2StreamWindowScope http2StreamWindowScope = CliHttp2StreamWindowScope.Enter(options!.Http2StreamWindowMib);
         onEntryEnvironmentPrepared?.Invoke();
         CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
         CliRuleSetRuntime feedRuntime = ruleSetRuntime ?? CliRuleSetRuntime.Live;
@@ -255,9 +249,16 @@ the default HTTP/2 lane over TLS 1.3 only.
             error.WriteLine("run: rejected");
             return 1;
         }
-        catch (HttpLaneBindingException exception)
+        catch (MsQuicHostBindingException exception)
         {
             CliOutput.Error(error, exception.Code, "$", exception.Message);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+        catch (MsQuicHostRuntimeException)
+        {
+            CliOutput.Error(error, "cli.quic_stream_runtime_unavailable", "$",
+                "The QUIC-STREAM/1 native runtime is unavailable; no listener was started.");
             error.WriteLine("run: rejected");
             return 1;
         }
@@ -270,8 +271,9 @@ the default HTTP/2 lane over TLS 1.3 only.
             return 1;
         }
         output.WriteLine($"run: listening on {status.LocalProxyEndPoint}");
+        output.WriteLine("carrier: QUIC-STREAM/1");
         foreach (var exit in status.Exits)
-            output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={exit.CurrentCarrier?.ToString() ?? "none"} health={exit.Health}");
+            output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
 
         if (systemProxy is not null)
         {
@@ -394,7 +396,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         }
     }
 
-    /// <summary>Resolves the declared secrets, then composes the real HTTP/2 lane client host.</summary>
+    /// <summary>Resolves the declared secrets, then composes the real QUIC-STREAM/1 thin client host.</summary>
     internal static async Task<(ClientHostType? Host, IReadOnlyList<CliDiagnostic> Diagnostics)> ComposeHostAsync(
         ClientHostPlan plan,
         CliPolicyBuild policy,
@@ -402,7 +404,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         IReadOnlyList<X509Certificate2>? trustRoots = null,
         CancellationToken cancellationToken = default,
         IClientHostDomainResolver? domainResolver = null,
-        Action<HttpLaneClientHostOptions>? observeLaneOptions = null)
+        ClientQuicStreamConfig? quicStream = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(policy);
@@ -414,6 +416,24 @@ the default HTTP/2 lane over TLS 1.3 only.
                 : [new CliDiagnostic("cli.policy_invalid", "$.policy", "The compiled default route policy is unavailable.")];
             return (null, invalid);
         }
+
+        if (trustRoots is null || trustRoots.Count == 0)
+        {
+            return (null, [new CliDiagnostic("cli.trust_root_required", "$",
+                "QUIC-STREAM/1 requires --trust-root <file> with at least one PEM CA anchor.")]);
+        }
+
+        var configured = quicStream ?? new ClientQuicStreamConfig();
+        var thinOptions = new QuicStreamClientOptions
+        {
+            TrustRoots = trustRoots,
+            StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,
+            CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
+                ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
+                : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+        };
 
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
         if (!resolver.IsValid)
@@ -429,27 +449,26 @@ the default HTTP/2 lane over TLS 1.3 only.
         }
 
         ClientHostSecrets secrets = secretResult.Secrets;
-        HttpLaneClientHostOptions laneOptions = new()
-        {
-            TrustRoots = trustRoots,
-            InitialHttp2StreamWindowSize = CliHttp2StreamWindow.BytesFromMib(options.Http2StreamWindowMib),
-        };
-        observeLaneOptions?.Invoke(laneOptions);
         bool ownershipTransferred = false;
         try
         {
-            ClientHostType host = HttpLaneClientHostComposer.CreateHost(
+            ClientHostType host = QuicStreamClientHostComposer.CreateHost(
                 plan,
                 policy.Snapshot,
                 secrets,
-                laneOptions,
+                thinOptions,
                 new ClientHostOptions { PolicyContext = policy.RuntimeContext, DomainResolver = domainResolver });
             ownershipTransferred = true;
             return (host, []);
         }
-        catch (HttpLaneBindingException exception)
+        catch (MsQuicHostBindingException exception)
         {
             return (null, [new CliDiagnostic(exception.Code, "$", exception.Message)]);
+        }
+        catch (MsQuicHostRuntimeException)
+        {
+            return (null, [new CliDiagnostic("cli.quic_stream_runtime_unavailable", "$",
+                "The QUIC-STREAM/1 native runtime is unavailable; no client host was composed.")]);
         }
         catch (ArgumentException)
         {
@@ -555,7 +574,8 @@ the default HTTP/2 lane over TLS 1.3 only.
                 cancellationToken.ThrowIfCancellationRequested();
                 (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
                     await ComposeHostAsync(
-                        plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver).ConfigureAwait(false);
+                        plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver,
+                        loaded.QuicStream).ConfigureAwait(false);
                 if (host is null)
                 {
                     WriteDiagnostics(error, composeDiagnostics);
@@ -565,6 +585,7 @@ the default HTTP/2 lane over TLS 1.3 only.
                 await host.DisposeAsync().ConfigureAwait(false);
                 output.WriteLine("check-config: accepted");
                 WritePlanSummary(output, plan);
+                output.WriteLine("carrier: QUIC-STREAM/1");
                 if (ruleSetActivation is not null)
                     WriteRuleSetActivation(output, ruleSetActivation);
                 if (systemProxy.Session is not null)
@@ -578,6 +599,7 @@ the default HTTP/2 lane over TLS 1.3 only.
 
             output.WriteLine("check-config: accepted");
             WritePlanSummary(output, plan);
+            output.WriteLine("carrier: QUIC-STREAM/1");
             if (ruleSetActivation is not null)
                 WriteRuleSetActivation(output, ruleSetActivation);
             if (systemProxy.Session is not null)
@@ -771,7 +793,8 @@ the default HTTP/2 lane over TLS 1.3 only.
         {
             (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) =
                 await ComposeHostAsync(
-                    plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver).ConfigureAwait(false);
+                    plan, policy, options, trustRoots?.Certificates, cancellationToken, dnsRuntime?.Resolver,
+                    loaded.QuicStream).ConfigureAwait(false);
             if (host is null)
             {
                 WriteDiagnostics(error, composeDiagnostics);
@@ -786,6 +809,13 @@ the default HTTP/2 lane over TLS 1.3 only.
             }
         }
     }
+
+    private static string FormatCarrier(Ts1CarrierKind? carrier) => carrier switch
+    {
+        null => "none",
+        Ts1CarrierKind.QuicStream => "QUIC-STREAM/1",
+        _ => carrier.Value.ToString(),
+    };
 
     /// <summary>
     /// Owns the optional rule-set feed scheduler for one already-composed host: prints the startup
@@ -1120,7 +1150,6 @@ the default HTTP/2 lane over TLS 1.3 only.
         string? secretFileRoot = null;
         string? trustRootPath = null;
         string? dnsTrustRootPath = null;
-        int? http2StreamWindowMib = null;
         bool checkSecrets = false;
         CliSystemProxyConsent? systemProxyConsent = null;
         string? systemProxyAppData = null;
@@ -1196,18 +1225,6 @@ the default HTTP/2 lane over TLS 1.3 only.
                     if (!TryReadOptionValue(args, index, out string? dnsTrustRootValue))
                         return UsageError(error, "--dns-trust-root requires a non-empty PEM file path.");
                     dnsTrustRootPath = dnsTrustRootValue;
-                    index++;
-                    break;
-                case "--http2-stream-window-mib":
-                    if (command is not (CliCommandKind.CheckConfig or CliCommandKind.Run))
-                        return UsageError(error, "--http2-stream-window-mib is supported only by check-config and run.");
-                    if (http2StreamWindowMib is not null)
-                        return UsageError(error, "--http2-stream-window-mib may be specified only once.");
-                    if (!TryReadOptionValue(args, index, out string? http2StreamWindowValue))
-                        return UsageError(error, "--http2-stream-window-mib requires 16 or 32.");
-                    if (!CliHttp2StreamWindow.TryParseMib(http2StreamWindowValue!, out int parsedHttp2StreamWindowMib))
-                        return UsageError(error, "--http2-stream-window-mib must be 16 or 32.");
-                    http2StreamWindowMib = parsedHttp2StreamWindowMib;
                     index++;
                     break;
                 case "--system-proxy-consent":
@@ -1313,7 +1330,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
-            null, factsPath, Http2StreamWindowMib: http2StreamWindowMib ?? CliHttp2StreamWindow.DefaultMib);
+            null, factsPath);
         return null;
     }
 
