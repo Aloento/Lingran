@@ -72,7 +72,8 @@ public sealed class BondCarrierFactoryTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(1025)]
+    [InlineData(-1)]
+    [InlineData(65537)]
     public void Options_RejectUnboundedOrZeroInboundWindow(int window)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() =>
