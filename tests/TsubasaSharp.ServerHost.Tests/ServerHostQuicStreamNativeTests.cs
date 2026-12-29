@@ -64,7 +64,6 @@ public sealed class ServerHostQuicStreamNativeTests
             Assert.True(coverPort > 0);
             Assert.True(quicPort > 0);
             Assert.NotEqual(coverPort, quicPort);
-            Assert.False(host.Host.HttpLaneEnabled);
             Assert.Equal(64 * 1024 * 1024, host.SuppliedOptions.ConnectionFlowControlWindowBytes);
         }
         finally

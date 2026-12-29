@@ -13,22 +13,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\TsubasaSharp.Cli\TsubasaSharp.Cli.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.ClientHost\TsubasaSharp.ClientHost.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.ClientHost.Http2\TsubasaSharp.ClientHost.Http2.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.ServerHost\TsubasaSharp.ServerHost.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Exit\TsubasaSharp.Exit.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Exit.Hosting\TsubasaSharp.Exit.Hosting.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane\TsubasaSharp.HttpLane.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.HttpLane.Hosting\TsubasaSharp.HttpLane.Hosting.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Auth\TsubasaSharp.Auth.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Cover\TsubasaSharp.Cover.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Dns\TsubasaSharp.Dns.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Dns.Host\TsubasaSharp.Dns.Host.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Policy\TsubasaSharp.Policy.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Nodes\TsubasaSharp.Nodes.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.TS1\TsubasaSharp.TS1.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

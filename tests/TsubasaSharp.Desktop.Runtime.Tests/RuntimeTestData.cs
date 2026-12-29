@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Nodes;
 using TsubasaSharp.Desktop.Runtime;
 using TsubasaSharp.Nodes;
@@ -13,6 +15,20 @@ internal static class RuntimeTestData
     internal static readonly string SecretCanary = CreateSyntheticToken(1);
     internal const string SecondSecretName = "TSUBASA_DESKTOP_RUNTIME_TEST_TOKEN_B";
     internal static readonly string SecondCanary = CreateSyntheticToken(41);
+    internal static string TrustRootPath { get; } = CreateTrustRootFile();
+
+    private static string CreateTrustRootFile()
+    {
+        using RSA key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=desktop-runtime-test-root", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using X509Certificate2 certificate = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(7));
+        string path = Path.Combine(Path.GetTempPath(), "tsrt-trust-root-" + Guid.NewGuid().ToString("N") + ".pem");
+        File.WriteAllText(path, certificate.ExportCertificatePem());
+        return path;
+    }
 
     private static string CreateSyntheticToken(int offset)
     {
@@ -92,6 +108,7 @@ internal static class RuntimeTestData
 
     internal static DesktopRuntimeLoadOptions ExplicitSecrets() => new()
     {
+        TrustRootPath = TrustRootPath,
         SecretEnvironment = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
             [SecretName] = SecretCanary,

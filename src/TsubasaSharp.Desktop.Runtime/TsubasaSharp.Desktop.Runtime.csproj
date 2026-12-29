@@ -8,17 +8,15 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\TsubasaSharp.ClientHost\TsubasaSharp.ClientHost.csproj" />
-    <ProjectReference Include="..\TsubasaSharp.ClientHost.Http2\TsubasaSharp.ClientHost.Http2.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Config\TsubasaSharp.Config.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Diagnostics\TsubasaSharp.Diagnostics.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Diagnostics.Host\TsubasaSharp.Diagnostics.Host.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Dns.Host\TsubasaSharp.Dns.Host.csproj" />
-    <ProjectReference Include="..\TsubasaSharp.HttpLane\TsubasaSharp.HttpLane.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Policy\TsubasaSharp.Policy.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.QuicStreams\TsubasaSharp.QuicStreams.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Policy.RuleSets\TsubasaSharp.Policy.RuleSets.csproj" />
     <ProjectReference Include="..\TsubasaSharp.RuleSets.Feed\TsubasaSharp.RuleSets.Feed.csproj" />
     <ProjectReference Include="..\TsubasaSharp.RuleSets.Update\TsubasaSharp.RuleSets.Update.csproj" />
-    <ProjectReference Include="..\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.Desktop.Runtime.Tests" />

@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Desktop.Runtime;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.Desktop.Runtime.Tests;
 

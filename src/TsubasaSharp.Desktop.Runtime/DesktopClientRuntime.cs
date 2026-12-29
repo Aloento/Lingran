@@ -3,21 +3,20 @@ using System.Text;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Config;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.Desktop.Runtime;
 
 /// <summary>
 /// Thread-safe lifecycle controller for the real desktop client runtime. All public mutations are serialized;
 /// configuration is validated and policy-compiled at load time, and Connect composes only the production
-/// TLS 1.3 HTTP/2 ClientHost over the real loopback entry. No fake carrier or test seam exists in this type.
+/// TLS 1.3 QUIC-STREAM/1 ClientHost over the real loopback entry. No fake carrier or test seam exists in this type.
 /// </summary>
 public sealed partial class DesktopClientRuntime : IAsyncDisposable
 {
     private const int MaxLogEntries = 200;
-    private static readonly DesktopRuntimeCarrier Http2Tls13 = new() { Name = "http2", TlsVersion = "tls1.3" };
+    private static readonly DesktopRuntimeCarrier QuicStreamTls13 = new() { Name = "quic-stream", TlsVersion = "tls1.3" };
     private static readonly DesktopRuntimeError ConnectionLostError = DesktopRuntimeErrors.FromDiagnostic(
-        new DesktopRuntimeDiagnostic("desktop_runtime.connection_lost", "$", "No connected TLS 1.3 HTTP/2 exit remains; the connected state was cleared."));
+        new DesktopRuntimeDiagnostic("desktop_runtime.connection_lost", "$", "No connected TLS 1.3 QUIC-STREAM/1 exit remains; the connected state was cleared."));
 
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -187,7 +186,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
         }
     }
 
-    /// <summary>Connect through the real TLS 1.3 HTTP/2 ClientHost and real loopback entry. No-op if already connected.</summary>
+    /// <summary>Connect through the real TLS 1.3 QUIC-STREAM/1 ClientHost and real loopback entry. No-op if already connected.</summary>
     public async Task<DesktopRuntimeOperationResult> ConnectAsync(CancellationToken cancellationToken = default)
     {
         if (IsDisposed)
@@ -234,7 +233,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     Uptime = null,
                 };
                 connecting = WithLog(connecting, DesktopRuntimeLogLevel.Information,
-                    "desktop_runtime.connecting", "Starting the TLS 1.3 HTTP/2 carrier and loopback entry.");
+                    "desktop_runtime.connecting", "Starting the TLS 1.3 QUIC-STREAM/1 carrier and loopback entry.");
                 Publish(connecting);
 
                 DesktopCompositionResult created;
@@ -304,7 +303,7 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 {
                     return await CompleteConnectFailureAsync(
                         [new DesktopRuntimeDiagnostic(DesktopRuntimeErrors.StartFailedCode, "$",
-                            "The client host did not reach the running state with a live TLS 1.3 HTTP/2 exit and loopback entry.")],
+                            "The client host did not reach the running state with a live TLS 1.3 QUIC-STREAM/1 exit and loopback entry.")],
                         composition).ConfigureAwait(false);
                 }
 
@@ -329,13 +328,13 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                     Uptime = TimeSpan.Zero,
                     Error = null,
                     Diagnostics = _loadWarnings.ToArray(),
-                    Carrier = Http2Tls13,
+                    Carrier = QuicStreamTls13,
                     LocalProxy = local,
                     Exits = exits,
                     LocalProxyActiveConnections = status.ActiveConnections,
                 };
                 connected = WithLog(connected, DesktopRuntimeLogLevel.Information,
-                    "desktop_runtime.connected", "Connected via HTTP/2 over TLS 1.3.");
+                    "desktop_runtime.connected", "Connected via QUIC-STREAM/1 over TLS 1.3.");
                 Publish(connected);
                 return new DesktopRuntimeOperationResult { Succeeded = true, Diagnostics = _loadWarnings };
             }
@@ -962,8 +961,8 @@ public sealed partial class DesktopClientRuntime : IAsyncDisposable
                 NodeId = exit.NodeId,
                 State = MapExitState(exit.State),
                 Health = MapHealth(observation.Health),
-                Carrier = exit.State == ClientRuntimeState.Connected && exit.CurrentCarrier == ClientCarrierKind.TlsHttp2
-                    ? Http2Tls13
+                Carrier = exit.State == ClientRuntimeState.Connected && exit.CurrentCarrier == ClientCarrierKind.QuicStream
+                    ? QuicStreamTls13
                     : null,
                 ObservedAtUtc = observation.ObservedAt,
             };

@@ -35,8 +35,6 @@ public static class ServerHostCheck
         options ??= new ServerHostOptions();
         var plan = await ServerHostPlanBuilder.BuildAsync(configuration, options, cancellationToken).ConfigureAwait(false);
         if (!plan.Succeeded) return new ServerHostCheckResult { Diagnostics = plan.Diagnostics };
-        // CheckAsync only preflights; it must not keep the planned HTTP lane's resources alive.
-        await using var httpLaneSessions = plan.HttpLaneSessions;
 
         var coverOptions = plan.CoverOptions!;
         var tlsProtocols = DescribeTlsProtocols(coverOptions.TlsProtocols);

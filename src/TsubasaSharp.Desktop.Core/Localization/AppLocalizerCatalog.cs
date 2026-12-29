@@ -63,7 +63,7 @@ public static class AppLocalizerCatalog
         ["dashboard.config.localProxy"] = new("Configured local proxy: {0}:{1}", "已配置的本地代理：{0}:{1}"),
         ["dashboard.config.note"] = new("From the last document validated in this session. The runtime status above shows what is actually loaded.", "来自本次会话最近通过校验的文档。上方运行时状态显示实际加载的内容。"),
         ["dashboard.required.title"] = new("Runtime scope", "运行时范围"),
-        ["dashboard.required.item1"] = new("HTTP/2 over TLS 1.3 carriers and a local SOCKS5/HTTP proxy entry.", "基于 TLS 1.3 的 HTTP/2 载体，以及本地 SOCKS5/HTTP 代理入口。"),
+        ["dashboard.required.item1"] = new("QUIC-STREAM/1 over TLS 1.3 and a local SOCKS5/HTTP proxy entry.", "基于 TLS 1.3 的 QUIC-STREAM/1，以及本地 SOCKS5/HTTP 代理入口。"),
         ["dashboard.required.item2"] = new("Explicit DNS, compiled policy and config-derived diagnostics.", "显式 DNS、已编译策略与基于配置的诊断。"),
         ["dashboard.required.item3"] = new("System proxy, TUN, Fake-IP, HTTP/3 and LAN sharing are not included.", "不包含系统代理、TUN、Fake-IP、HTTP/3 与局域网共享。"),
         ["dashboard.required.item4"] = new("Latency, throughput and traffic totals are not measured.", "不测量延迟、吞吐与流量总计。"),
@@ -266,7 +266,7 @@ public static class AppLocalizerCatalog
         ["runtime.detail.idle"] = new("No configuration is loaded. Open Settings to validate and load a configuration.", "尚未加载配置。请前往设置校验并加载配置。"),
         ["runtime.detail.ready"] = new("Configuration loaded. Connect to start the TS1 carrier and the local loopback proxy entry.", "配置已加载。连接后即可启动 TS1 载体与本地回环代理入口。"),
         ["runtime.detail.loading"] = new("Validating and preparing the configuration. No connection is opened yet.", "正在校验并准备配置，尚未建立连接。"),
-        ["runtime.detail.connecting"] = new("Starting the TS1 carrier over TLS 1.3 HTTP/2 and opening the loopback entry.", "正在启动基于 TLS 1.3 HTTP/2 的 TS1 载体，并打开本地回环入口。"),
+        ["runtime.detail.connecting"] = new("Starting the QUIC-STREAM/1 carrier over TLS 1.3 and opening the loopback entry.", "正在启动基于 TLS 1.3 的 QUIC-STREAM/1 载体，并打开本地回环入口。"),
         ["runtime.detail.connected"] = new("The local proxy entry is listening. System proxy, TUN, HTTP/3 and traffic metrics remain off.", "本地代理入口正在监听。系统代理、TUN、HTTP/3 与流量统计仍未启用。"),
         ["runtime.detail.disconnecting"] = new("Stopping the loopback entry and releasing runtime resources.", "正在停止本地回环入口并释放运行时资源。"),
         ["runtime.detail.failed"] = new("The last runtime operation did not complete. Review the problem, adjust the configuration or connection, then try again.", "上一次运行时操作未完成。请查看问题，调整配置或连接后重试。"),
@@ -293,7 +293,7 @@ public static class AppLocalizerCatalog
         ["desktop_runtime.dns_trust_root_too_large"] = new("The DNS trust anchor file is too large.", "DNS 信任根文件过大。"),
         ["desktop_runtime.dns_trust_root_unexpected"] = new("A DNS trust anchor file was provided, but this configuration does not use one.", "已提供 DNS 信任根文件，但此配置不会使用。"),
         ["desktop_runtime.dns_trust_root_unreadable"] = new("The DNS trust anchor file could not be read.", "无法读取 DNS 信任根文件。"),
-        ["desktop_runtime.host_composition_failed"] = new("The HTTP/2 host could not be created from this configuration.", "无法根据此配置创建 HTTP/2 主机。"),
+        ["desktop_runtime.host_composition_failed"] = new("The QUIC-STREAM/1 host could not be created from this configuration.", "无法根据此配置创建 QUIC-STREAM/1 主机。"),
         ["desktop_runtime.invalid_argument"] = new("The request is not valid.", "请求无效。"),
         ["desktop_runtime.invalid_state"] = new("That action is not available right now. Check the current state and try again.", "当前无法执行该操作，请检查运行状态后重试。"),
         ["desktop_runtime.no_configuration"] = new("No configuration is loaded. Validate and load a document first.", "尚未加载配置，请先校验并加载文档。"),
@@ -420,7 +420,7 @@ public static class AppLocalizerCatalog
         ["tools.runtime.cancelled"] = new("Running diagnostics was cancelled.", "已取消运行诊断。"),
         ["tools.runtime.error"] = new("Running config-derived diagnostics failed unexpectedly.", "运行配置派生诊断时发生意外错误。"),
         ["tools.runtime.noLimitation"] = new("No limitation note was recorded by the diagnostic engine.", "诊断引擎未记录限制说明。"),
-        ["desktop_runtime.connection_lost"] = new("No connected TLS 1.3 HTTP/2 exit remains; the connected state was cleared.", "已没有处于连接状态的 TLS 1.3 HTTP/2 出口；已清除已连接状态。"),
+        ["desktop_runtime.connection_lost"] = new("No connected TLS 1.3 QUIC-STREAM/1 exit remains; the connected state was cleared.", "已没有处于连接状态的 TLS 1.3 QUIC-STREAM/1 出口；已清除已连接状态。"),
     };
 
     private static IReadOnlyDictionary<string, LocalizedText> CreateMerged()

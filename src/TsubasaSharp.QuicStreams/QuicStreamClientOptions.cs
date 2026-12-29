@@ -11,6 +11,9 @@ namespace TsubasaSharp.QuicStreams;
 /// </summary>
 public sealed class QuicStreamClientOptions
 {
+    /// <summary>Maximum number of caller-supplied trust-root certificates in one bundle.</summary>
+    public const int MaxTrustRoots = 64;
+
     /// <summary>Required caller-owned trust roots for the strict certificate validator.</summary>
     public IReadOnlyList<X509Certificate2> TrustRoots { get; init; } = [];
 

@@ -379,7 +379,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
         _ => "validation",
     };
 
-    private static string FormatCarrier(string name) => name.Equals("http2", StringComparison.OrdinalIgnoreCase) ? "HTTP/2" : name;
+    private static string FormatCarrier(string name) => name.Equals("quic-stream", StringComparison.OrdinalIgnoreCase) ? "QUIC-STREAM/1" : name;
 
     private static string FormatTls(string version) => version.Equals("tls1.3", StringComparison.OrdinalIgnoreCase) ? "TLS 1.3" : version;
 

@@ -43,7 +43,7 @@ public sealed class RuntimeConfigurationTests
         Assert.Null(snapshot.ConnectedAtUtc);
         Assert.Null(snapshot.Uptime);
         Assert.Equal(DesktopRuntimeCapabilities.All, snapshot.Features);
-        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.http2-tls13" && feature.Available);
+        Assert.Contains(snapshot.Features, feature => feature.Id == "transport.quic-stream-tls13" && feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "system-proxy" && !feature.Available);
         Assert.Contains(snapshot.Features, feature => feature.Id == "http3" && !feature.Available);
         Assert.NotEmpty(snapshot.LogEntries);

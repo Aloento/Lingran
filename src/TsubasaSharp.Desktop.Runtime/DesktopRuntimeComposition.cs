@@ -1,7 +1,8 @@
 using TsubasaSharp.ClientHost;
-using TsubasaSharp.ClientHost.Http2;
 using TsubasaSharp.Config;
+using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Policy;
+using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.Desktop.Runtime;
 
@@ -12,7 +13,7 @@ internal sealed record DesktopCompositionResult(DesktopRuntimeComposition? Compo
 
 /// <summary>
 /// Owns everything created for one host: trust anchors, explicit DNS host, resolved secrets (via the host),
-/// and the real ClientHost produced by HttpLaneClientHostComposer. Disposal stops the ClientHost first
+/// and the real ClientHost bound by QuicStreamClientHostComposer. Disposal stops the ClientHost first
 /// (which stops EntryServer and its runtimes), then releases the DNS host and trust anchors.
 /// </summary>
 internal sealed class DesktopRuntimeComposition : IAsyncDisposable
@@ -102,9 +103,9 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var laneOptions = new HttpLaneClientHostOptions
+            var quicOptions = new QuicStreamClientOptions
             {
-                TrustRoots = httpTrust?.Certificates,
+                TrustRoots = httpTrust?.Certificates ?? [],
             };
             var hostOptions = new ClientHostOptions
             {
@@ -115,11 +116,16 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
 
             try
             {
-                host = HttpLaneClientHostComposer.CreateHost(
-                    loaded.Plan, loaded.PolicySnapshot, secrets, laneOptions, hostOptions);
+                // Bind the exact QUIC-STREAM/1 exits and compose the real ClientHost without the eager
+                // native runtime gate: validation composes without the app-local DLL and the gate runs
+                // when Connect starts each exit session.
+                IReadOnlyList<QuicStreamNodeBinding> bindings = QuicStreamClientHostComposer.Bind(
+                    loaded.Plan, secrets, quicOptions);
+                host = global::TsubasaSharp.ClientHost.ClientHost.Create(
+                    loaded.Plan, loaded.PolicySnapshot, bindings.Select(static binding => binding.Exit).ToArray(), secrets, hostOptions);
                 secrets = null; // Ownership transferred to the real ClientHost.
             }
-            catch (HttpLaneBindingException exception)
+            catch (MsQuicHostBindingException exception)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
                     exception.Code, "$", exception.Message)]);
@@ -131,12 +137,12 @@ internal sealed class DesktopRuntimeComposition : IAsyncDisposable
             catch (ArgumentException)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                    "desktop_runtime.host_composition_failed", "$", "The validated configuration was rejected during HTTP/2 host composition.")]);
+                    "desktop_runtime.host_composition_failed", "$", "The validated configuration was rejected during QUIC-STREAM/1 host composition.")]);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 return new DesktopCompositionResult(null, [new DesktopRuntimeDiagnostic(
-                    "desktop_runtime.host_composition_failed", "$", "The HTTP/2 host could not be composed.")]);
+                    "desktop_runtime.host_composition_failed", "$", "The QUIC-STREAM/1 host could not be composed.")]);
             }
 
             var composition = new DesktopRuntimeComposition(host, dnsRuntime, httpTrust, dnsTrust);

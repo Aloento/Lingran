@@ -98,7 +98,6 @@ public sealed class AcmeHostIntegrationTests
         finally
         {
             await plan.Acme!.DisposeAsync();
-            if (plan.HttpLaneSessions is not null) await plan.HttpLaneSessions.DisposeAsync();
         }
     }
 

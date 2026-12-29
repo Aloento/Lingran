@@ -160,7 +160,7 @@ internal sealed class DesktopSecretResolver : IClientSecretResolver, IDisposable
             byte[]? value = await ReadSecretFileAsync(_fileRootPrefix, _fileRoot, name, cancellationToken).ConfigureAwait(false);
             if (value is null)
             {
-                Add("desktop_runtime.secret_file_invalid", path, "The file credential reference could not be resolved as a regular owner-only file under the configured secret file root containing a UTF-8 TS1 token.");
+            Add("desktop_runtime.secret_file_invalid", path, "The file credential reference could not be resolved as a regular owner-only file under the configured secret file root containing a UTF-8 bearer token.");
                 return;
             }
             _values[reference] = value;

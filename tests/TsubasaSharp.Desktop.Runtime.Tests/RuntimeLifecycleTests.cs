@@ -3,7 +3,6 @@ using System.Text.Json;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Desktop.Runtime;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.Desktop.Runtime.Tests;
 
@@ -324,16 +323,16 @@ public sealed class RuntimeExitMappingTests
         Assert.Equal(DesktopRuntimeValidationState.Unknown, DesktopClientRuntime.MapHealth((ExitHealth)999));
 
     [Fact]
-    public void CarrierAndEntryContract_AreExplicitlyLoopbackAndHttp2Tls13Only()
+    public void CarrierAndEntryContract_AreExplicitlyLoopbackAndThinQuicOnly()
     {
         var local = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 };
         Assert.True(local.IsLoopback);
         Assert.Equal("127.0.0.1:7890", local.Authority);
         Assert.True(local.Socks5Connect);
-        Assert.True(local.Socks5UdpAssociate);
+        Assert.False(local.Socks5UdpAssociate);
         Assert.True(local.HttpConnect);
         Assert.False(new DesktopRuntimeLocalProxy { Address = "0.0.0.0", Port = 7890 }.IsLoopback);
-        var carrier = new DesktopRuntimeCarrier { Name = "http2", TlsVersion = "tls1.3" };
-        Assert.Equal("http2 + tls1.3", carrier.ToString());
+        var carrier = new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" };
+        Assert.Equal("quic-stream + tls1.3", carrier.ToString());
     }
 }

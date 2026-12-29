@@ -139,13 +139,13 @@ public sealed record DesktopRuntimeConfigSummary
 
 public sealed record DesktopRuntimeConfiguredNode(string Id, string? Name);
 
-/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT, SOCKS5 UDP ASSOCIATE and HTTP CONNECT share this endpoint.</summary>
+/// <summary>The real bound loopback entry endpoint. SOCKS5 CONNECT and HTTP CONNECT share this endpoint; UDP ASSOCIATE is unavailable on the thin carrier.</summary>
 public sealed record DesktopRuntimeLocalProxy
 {
     public required string Address { get; init; }
     public required int Port { get; init; }
     public bool Socks5Connect => true;
-    public bool Socks5UdpAssociate => true;
+    public bool Socks5UdpAssociate => false;
     public bool HttpConnect => true;
     public bool IsLoopback => IPAddress.TryParse(Address, out IPAddress? address) && IPAddress.IsLoopback(address);
     public string Authority => (Address.Contains(':', StringComparison.Ordinal) ? "[" + Address + "]" : Address) + ":" + Port.ToString(CultureInfo.InvariantCulture);
@@ -153,7 +153,7 @@ public sealed record DesktopRuntimeLocalProxy
     public override string ToString() => Authority;
 }
 
-/// <summary>The carrier actually in use by a connected exit. Name is "http2" and TlsVersion is "tls1.3" only for the composed, verified HTTP lane.</summary>
+/// <summary>The carrier actually in use by a connected exit. Name is "quic-stream" and TlsVersion is "tls1.3" only for the composed, verified QUIC-STREAM/1 profile.</summary>
 public sealed record DesktopRuntimeCarrier
 {
     public required string Name { get; init; }
@@ -198,9 +198,9 @@ public static class DesktopRuntimeCapabilities
 {
     public static IReadOnlyList<DesktopRuntimeFeature> All { get; } =
     [
-        new() { Id = "transport.http2-tls13", Name = "HTTP/2 over TLS 1.3 TS1 carrier", Available = true, Detail = "Composed through TsubasaSharp.ClientHost.Http2 and the owned SocketsHttpHandler with normal certificate validation." },
+        new() { Id = "transport.quic-stream-tls13", Name = "QUIC-STREAM/1 over TLS 1.3", Available = true, Detail = "Composed through TsubasaSharp.QuicStreams with caller-supplied trust roots, strict hostname validation and TLS 1.3 only." },
         new() { Id = "entry.socks5-connect", Name = "SOCKS5 CONNECT", Available = true, Detail = "Served on the real loopback mixed entry endpoint." },
-        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = true, Detail = "Served on the same loopback entry endpoint; flows follow the compiled UDP policy." },
+        new() { Id = "entry.socks5-udp-associate", Name = "SOCKS5 UDP ASSOCIATE", Available = false, Detail = "Unavailable on the thin QUIC-STREAM/1 carrier: it carries TCP flows only and has no datagram path yet." },
         new() { Id = "entry.http-connect", Name = "HTTP CONNECT", Available = true, Detail = "Served on the same loopback entry endpoint as SOCKS5." },
         new() { Id = "dns.custom", Name = "Explicit DNS host", Available = true, Detail = "Custom DNS pools run in-process and require explicit trust roots for DoH/DoT; UDP/TCP upstreams are explicit." },
         new() { Id = "policy.builtin-rulesets", Name = "Compiled rules and built-in rule sets", Available = true, Detail = "Compiled by PolicyCompiler with BuiltinPolicyRuleSetCatalog, or an explicit RuleSetBundleStore snapshot loaded at configuration load." },
@@ -218,7 +218,7 @@ public static class DesktopRuntimeCapabilities
 /// <summary>Explicit, non-secret options for one configuration load. The same options remain attached to that configuration for ValidateAsync/ConnectAsync.</summary>
 public sealed record DesktopRuntimeLoadOptions
 {
-    /// <summary>Optional PEM file of public trust anchors for the HTTP lane. Null keeps the platform trust store and normal hostname validation.</summary>
+    /// <summary>PEM file of public trust anchors for QUIC-STREAM/1. Required to compose or connect: the strict validator uses only these caller-supplied roots.</summary>
     public string? TrustRootPath { get; init; }
     /// <summary>Optional PEM file of public trust anchors for encrypted DNS upstreams. Required when a DoH or DoT upstream is configured.</summary>
     public string? DnsTrustRootPath { get; init; }
@@ -261,7 +261,7 @@ public static class DesktopRuntimeValidationNotEvaluated
 {
     public static IReadOnlyList<string> All { get; } =
     [
-        "server-reachability: ValidateAsync does not open a connection; ConnectAsync performs the real TLS 1.3 HTTP/2 handshake.",
+        "server-reachability: ValidateAsync does not open a connection; ConnectAsync performs the real TLS 1.3 QUIC-STREAM/1 handshake.",
         "policy-health-probes: ValidateAsync compiles the policy and enables ClientHost-derived health at runtime only; it runs no latency or reachability measurement.",
         "tun, system-proxy, fake-ip, lan-share, relay, http3: unsupported and fail closed; no system setting is read or changed.",
         "node-snapshot-store: not part of Original configuration loading; no snapshot bundle is read or written by this runtime.",
@@ -284,7 +284,7 @@ public sealed record DesktopRuntimeSnapshot
     public DesktopRuntimeCarrier? Carrier { get; init; }
     public DesktopRuntimeLocalProxy? LocalProxy { get; init; }
     public IReadOnlyList<DesktopRuntimeExitSnapshot> Exits { get; init; } = [];
-    /// <summary>Real ClientHostStatus.ActiveConnections of the loopback entry server. This is not a TS1 carrier connection count.</summary>
+    /// <summary>Real ClientHostStatus.ActiveConnections of the loopback entry server. This is not a QUIC carrier connection count.</summary>
     public int? LocalProxyActiveConnections { get; init; }
     public IReadOnlyList<DesktopRuntimeLogEntry> LogEntries { get; init; } = [];
     public IReadOnlyList<DesktopRuntimeFeature> Features { get; init; } = DesktopRuntimeCapabilities.All;

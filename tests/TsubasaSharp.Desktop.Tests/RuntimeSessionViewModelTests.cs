@@ -66,7 +66,7 @@ public sealed class RuntimeSessionViewModelTests
         Assert.True(session.DisconnectCommand.CanExecute(null));
         Assert.Equal(text["runtime.state.connected"], session.StateText);
         Assert.Equal(text["runtime.detail.connected"], session.StateDetail);
-        Assert.Equal("HTTP/2 · TLS 1.3", session.CarrierText);
+        Assert.Equal("QUIC-STREAM/1 · TLS 1.3", session.CarrierText);
         Assert.Equal("127.0.0.1:7890", session.LocalProxyText);
         Assert.Equal("3", session.ActiveConnectionsText);
         Assert.Equal("01:02:03", session.UptimeText);
@@ -320,7 +320,7 @@ public sealed class RuntimeSessionViewModelTests
         Assert.Equal(text["runtime.state.connected"], shell.ConnectionStateText);
         Assert.True(shell.Dashboard.IsConnectionConnected);
         Assert.True(shell.Network.IsRuntimeConnected);
-        Assert.Equal("HTTP/2 · TLS 1.3", shell.Dashboard.Metrics[0].Value);
+        Assert.Equal("QUIC-STREAM/1 · TLS 1.3", shell.Dashboard.Metrics[0].Value);
         Assert.Equal("127.0.0.1:7890", shell.Network.LocalProxyText);
         Assert.Equal("3", shell.Dashboard.Metrics[2].Value);
         Assert.Equal(text["runtime.health.healthy"], shell.Dashboard.Metrics[1].Value);
@@ -350,7 +350,7 @@ public sealed class RuntimeSessionViewModelTests
     private static DesktopRuntimeSnapshot ConnectedSnapshot(long revision) => ReadySnapshot(revision) with
     {
         State = DesktopRuntimeState.Connected,
-        Carrier = new DesktopRuntimeCarrier { Name = "http2", TlsVersion = "tls1.3" },
+            Carrier = new DesktopRuntimeCarrier { Name = "quic-stream", TlsVersion = "tls1.3" },
         LocalProxy = new DesktopRuntimeLocalProxy { Address = "127.0.0.1", Port = 7890 },
         Uptime = new TimeSpan(1, 2, 3),
         LocalProxyActiveConnections = 3,

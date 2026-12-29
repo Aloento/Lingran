@@ -26,7 +26,7 @@ public sealed class RuntimeValidationTests
         Assert.True(report.ResolvedSecrets);
         Assert.True(report.ComposedHost);
         Assert.False(report.CreatedDnsHost);
-        Assert.False(report.LoadedTrustRoots);
+        Assert.True(report.LoadedTrustRoots);
         Assert.NotEmpty(report.NotEvaluated);
         Assert.Contains(report.NotEvaluated, item => item.Contains("server-reachability", StringComparison.Ordinal));
         Assert.Equal(0, changes);

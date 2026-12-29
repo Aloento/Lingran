@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
-using TsubasaSharp.HttpLane;
+using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.Desktop.Runtime;
 
@@ -12,8 +12,8 @@ internal sealed record DesktopTrustRootLoadResult(DesktopTrustRootStore? Roots, 
 }
 
 /// <summary>
-/// Owns the operator-supplied public CA anchors passed to the existing HTTP/2 composer unchanged.
-/// The anchors replace platform trust for the owned HTTPS lane; hostname checks and TLS 1.3 stay enforced.
+/// Owns the operator-supplied public CA anchors passed to the QUIC-STREAM/1 composer unchanged.
+/// The anchors replace platform trust for the owned QUIC connection; hostname checks and TLS 1.3 stay enforced.
 /// No private-key PEM blocks or arbitrary text are accepted from the trust file.
 /// </summary>
 internal sealed class DesktopTrustRootStore : IDisposable
@@ -135,13 +135,13 @@ internal sealed class DesktopTrustRootStore : IDisposable
             while (!text.IsEmpty && char.IsWhiteSpace(text[0]))
                 text = text[1..];
             if (text.IsEmpty)
-                return count is >= 1 and <= HttpLaneClientOptions.MaxTrustRoots;
+                return count is >= 1 and <= QuicStreamClientOptions.MaxTrustRoots;
             if (!PemEncoding.TryFind(text, out PemFields fields) || fields.Location.Start.Value != 0)
                 return false;
             if (!text[fields.Label].SequenceEqual("CERTIFICATE".AsSpan()))
                 return false;
             count++;
-            if (count > HttpLaneClientOptions.MaxTrustRoots)
+            if (count > QuicStreamClientOptions.MaxTrustRoots)
                 return false;
             text = text[fields.Location.End.Value..];
         }

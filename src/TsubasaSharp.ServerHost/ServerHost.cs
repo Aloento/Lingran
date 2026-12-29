@@ -3,8 +3,6 @@ using TsubasaSharp.Acme;
 using TsubasaSharp.Config;
 using TsubasaSharp.Cover;
 using TsubasaSharp.Cover.Certificates;
-using TsubasaSharp.HttpLane.Hosting;
-using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -43,17 +41,15 @@ public sealed class ServerHostStartException : Exception
 /// </summary>
 public sealed class ServerHost : IAsyncDisposable
 {
-    private readonly IHttpLaneSessionHost? _httpLaneSessions;
     private readonly AcmeHostCertificateCoordinator? _acme;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer, CoverServerOptions coverOptions,
-        IHttpLaneSessionHost? httpLaneSessions, AcmeHostCertificateCoordinator? acme)
+        AcmeHostCertificateCoordinator? acme)
     {
         Configuration = configuration;
         Options = options;
         CoverServer = coverServer;
-        _httpLaneSessions = httpLaneSessions;
         _acme = acme;
     }
 
@@ -64,9 +60,6 @@ public sealed class ServerHost : IAsyncDisposable
     public int? BoundManagementPort => CoverServer.BoundManagementPort;
     public IReadOnlyList<CoverListenerStatus> BoundListeners => CoverServer.BoundListeners;
     public CertificateStatus CertificateStatus => CoverServer.CertificateStatus;
-
-    /// <summary>True when this host was composed with the explicit opt-in HTTP lane beside cover.</summary>
-    public bool HttpLaneEnabled => _httpLaneSessions is not null;
 
     /// <summary>True when this host owns the configured ACME certificate lifecycle.</summary>
     public bool AcmeEnabled => _acme is not null;
@@ -93,27 +86,6 @@ public sealed class ServerHost : IAsyncDisposable
     private static InvalidOperationException AcmeNotConfigured()
         => new("This ServerHost does not use an ACME certificate.");
 
-    /// <summary>Number of admitted HTTP lane sessions whose handler has not finished cleanup.</summary>
-    public int ActiveHttpLaneSessions => _httpLaneSessions?.ActiveSessions ?? 0;
-
-    /// <summary>Number of in-flight authenticated HTTP lane requests.</summary>
-    public int ActiveHttpLanes => _httpLaneSessions?.Lane.ActiveLaneCount ?? 0;
-
-    /// <summary>True only when this host explicitly composed an experimental grouped HTTP-lane host.</summary>
-    public bool HttpLaneGroupedEnabled => _httpLaneSessions is HttpLaneBondSessionServer;
-
-    /// <summary>Number of incomplete lane groups awaiting members; zero for a single-lane or cover-only host.</summary>
-    public int PendingHttpLaneGroups => (_httpLaneSessions as HttpLaneBondSessionServer)?.PendingGroups ?? 0;
-
-    /// <summary>The grouped host's exact validated P0 policy, or null for single-lane/cover-only hosts.</summary>
-    public BondCarrierOptions? HttpLaneBondOptions => (_httpLaneSessions as HttpLaneBondSessionServer)?.BondOptions;
-
-    /// <summary>Redacted status snapshots for active grouped bonds; empty for other host modes.</summary>
-    public IReadOnlyList<BondCarrierStatus> ActiveHttpLaneBondStatuses
-        => (_httpLaneSessions as HttpLaneBondSessionServer)?.ActiveBondStatuses ?? [];
-
-    internal IHttpLaneSessionHost? HttpLaneSessions => _httpLaneSessions;
-
     /// <summary>Validates and composes, but does not start, a host. Diagnostics are value-free.</summary>
     public static async Task<ServerHostCreateResult> CreateAsync(
         ServerConfig configuration, ServerHostOptions? options = null, CancellationToken cancellationToken = default)
@@ -127,20 +99,18 @@ public sealed class ServerHost : IAsyncDisposable
         {
             var coverServer = new CoverServer(plan.CoverOptions!, options.LoggerFactory);
             return ServerHostCreateResult.Success(
-                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.HttpLaneSessions, plan.Acme));
+                new ServerHost(plan.Configuration!, plan.Options!, coverServer, plan.CoverOptions!, plan.Acme));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
-            if (plan.HttpLaneSessions is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(plan.HttpLaneSessions).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception)
         {
             var source = plan.CoverOptions?.Certificates.Source;
             if (source is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(source).ConfigureAwait(false);
-            if (plan.HttpLaneSessions is not null) await ServerHostPlanBuilder.DisposeQuietlyAsync(plan.HttpLaneSessions).ConfigureAwait(false);
             return ServerHostCreateResult.Failure(new HostDiagnostic(HostErrorCodes.CoverOptionsRejected, "$",
                 "The configuration was rejected by the cover server (" + exception.GetType().Name + ")."));
         }
@@ -209,33 +179,20 @@ public sealed class ServerHost : IAsyncDisposable
     private async ValueTask CleanupAfterFailedStartAsync()
     {
         if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
-        await DisposeHttpLaneSessionsAfterFailedStartAsync().ConfigureAwait(false);
-    }
-
-    private async ValueTask DisposeHttpLaneSessionsAfterFailedStartAsync()
-    {
-        // A failed first start has already cleaned Kestrel and the certificate material. Do not
-        // disturb lanes when the failure is only a repeated or concurrent StartAsync call.
-        if (_httpLaneSessions is not null && !CoverServer.GetStatus().Running)
-            await ServerHostPlanBuilder.DisposeQuietlyAsync(_httpLaneSessions).ConfigureAwait(false);
     }
 
     /// <summary>Requests an immediate certificate reload from the configured source.</summary>
     public Task<CertificateStatus> ReloadCertificateAsync(CancellationToken cancellationToken = default)
         => CoverServer.ReloadCertificateAsync(cancellationToken);
 
-    /// <summary>
-    /// Stops and disposes any hosted HTTP lane sessions before stopping Kestrel and the certificate
-    /// material. Safe to call more than once.
-    /// </summary>
+    /// <summary>Stops Kestrel and the certificate material. Safe to call more than once.</summary>
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
-        var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
         Exception? coverFailure = null;
         try { await CoverServer.StopAsync(cancellationToken).ConfigureAwait(false); }
         catch (Exception exception) { coverFailure = exception; }
-        ThrowIfStopFailed([laneFailure], coverFailure);
+        ThrowIfStopFailed(coverFailure);
     }
 
     public CoverServerStatus GetStatus() => CoverServer.GetStatus();
@@ -243,32 +200,14 @@ public sealed class ServerHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         if (_acme is not null) await _acme.StopAsync().ConfigureAwait(false);
-        var laneFailure = await DisposeHttpLaneSessionsCapturingFailureAsync().ConfigureAwait(false);
         Exception? coverFailure = null;
         try { await CoverServer.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception) { coverFailure = exception; }
-        ThrowIfStopFailed([laneFailure], coverFailure);
+        ThrowIfStopFailed(coverFailure);
     }
 
-    private async Task<Exception?> DisposeHttpLaneSessionsCapturingFailureAsync()
+    private static void ThrowIfStopFailed(Exception? coverFailure)
     {
-        if (_httpLaneSessions is null) return null;
-        try
-        {
-            await _httpLaneSessions.DisposeAsync().ConfigureAwait(false);
-            return null;
-        }
-        catch (Exception exception)
-        {
-            return exception;
-        }
-    }
-
-    private static void ThrowIfStopFailed(Exception?[] failures, Exception? coverFailure)
-    {
-        var all = failures.Append(coverFailure).Where(static failure => failure is not null).Cast<Exception>().ToArray();
-        if (all.Length == 0) return;
-        if (all.Length == 1) ExceptionDispatchInfo.Capture(all[0]).Throw();
-        throw new AggregateException("Stopping the server host failed.", all);
+        if (coverFailure is not null) ExceptionDispatchInfo.Capture(coverFailure).Throw();
     }
 }
