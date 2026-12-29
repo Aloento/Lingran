@@ -179,7 +179,7 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
         {
             throw new ArgumentOutOfRangeException(nameof(options), "OutboundQueueCapacity must be between 1 and 1024.");
         }
-        if (options.MaxWriteBatchBytes < codec.MaxFrameLength + Ts1FrameCodec.HeaderSize || options.MaxWriteBatchBytes > 16 * 1024 * 1024)
+        if (options.MaxWriteBatchBytes < codec.MaxPacketSize + Ts1FrameCodec.HeaderSize || options.MaxWriteBatchBytes > 16 * 1024 * 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxWriteBatchBytes must hold at least one encoded frame and be at most 16 MiB.");
         }

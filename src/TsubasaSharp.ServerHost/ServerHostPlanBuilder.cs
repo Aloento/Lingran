@@ -431,6 +431,7 @@ internal static class ServerHostPlanBuilder
             },
             ManagementPort = null,
             Preprocessor = httpLaneSessions is null ? null : httpLaneSessions.Lane.TryHandleAsync,
+            EnableHttpLaneHttp2Tuning = httpLaneSessions is not null,
             ConfigureServices = httpLaneSessions is null
                 ? null
                 : services => ConfigureHttpLaneServices(services, options.HttpLane!),

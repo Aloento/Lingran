@@ -275,6 +275,7 @@ public sealed class ServerHostHttpLaneTests
             Assert.Same(sessions.Lane, coverOptions.Preprocessor.Target);
             Assert.Equal(nameof(HttpLaneServer.TryHandleAsync), coverOptions.Preprocessor.Method.Name);
             Assert.NotNull(coverOptions.ConfigureServices);
+            Assert.True(coverOptions.EnableHttpLaneHttp2Tuning);
 
             var services = new ServiceCollection();
             coverOptions.ConfigureServices(services);

@@ -148,6 +148,30 @@ public sealed class HostingAdapterTests
     }
 
     [Fact]
+    public void Minimum_batch_size_is_one_encoded_frame_including_its_single_header()
+    {
+        const int mps = 16384;
+        const int minimumBatch = mps + Ts1FrameCodec.HeaderSize;
+        var client = new HttpLaneClientOptions
+        {
+            Endpoint = new Uri("https://example.com/api/stream"),
+            BearerToken = "synthetic-not-a-real-token",
+            MaxPacketSize = mps,
+            MaxWriteBatchBytes = minimumBatch,
+        };
+
+        _ = new HttpLaneCarrierFactory(client);
+        _ = new HttpLaneServer(new HttpLaneServerOptions { MaxPacketSize = mps, MaxWriteBatchBytes = minimumBatch });
+        Assert.Throws<ArgumentOutOfRangeException>("options", () => new HttpLaneCarrierFactory(new HttpLaneClientOptions
+        {
+            Endpoint = client.Endpoint,
+            BearerToken = client.BearerToken,
+            MaxPacketSize = mps,
+            MaxWriteBatchBytes = minimumBatch - 1,
+        }));
+    }
+
+    [Fact]
     public void EvidenceFor_OnlyOwnedTls13ProducesProductionEvidence_AndSuppliedOrPlaintextDoNot()
     {
         Ts1CarrierSecurityEvidence owned = HttpLaneCarrierFactory.EvidenceFor(HttpLaneTransportSecurity.OwnedTls13Enforced);

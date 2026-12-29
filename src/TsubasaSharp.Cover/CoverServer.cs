@@ -267,6 +267,13 @@ public sealed class CoverServer : IAsyncDisposable
         kestrel.Limits.Http2.InitialConnectionWindowSize = 64 * 1024 * 1024;
     }
 
+    internal static void ConfigureHttp2WindowTuning(CoverServerOptions options, KestrelServerOptions kestrel)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(kestrel);
+        if (options.EnableHttpLaneHttp2Tuning) ConfigureHttpLaneHttp2Windows(kestrel);
+    }
+
     private WebApplication BuildApplication()
     {
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions
@@ -299,10 +306,9 @@ public sealed class CoverServer : IAsyncDisposable
             kestrel.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
             kestrel.Limits.MaxRequestHeaderCount = 100;
             kestrel.Limits.MaxRequestLineSize = 8 * 1024;
-            // Authenticated HTTP/2 lanes carry a long-lived stream on this same listener. Size their receive
-            // windows for one high-bandwidth/high-RTT lane (16 MiB) with room for four server lanes (64 MiB);
-            // ordinary requests are unaffected, and HttpLane still enforces its own framing and queue bounds.
-            ConfigureHttpLaneHttp2Windows(kestrel);
+            // Enlarged receive credit is opt-in because this listener is shared with unauthenticated cover
+            // requests. ServerHost enables it only when an authenticated HTTP/2 lane is actually wired.
+            ConfigureHttp2WindowTuning(_options, kestrel);
 
             foreach (var listener in _listeners)
             {

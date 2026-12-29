@@ -121,7 +121,7 @@ public sealed class HttpLaneClientOptions
             throw new ArgumentOutOfRangeException(nameof(OutboundQueueCapacity), OutboundQueueCapacity, "OutboundQueueCapacity must be between 1 and 1024.");
         }
 
-        if (MaxWriteBatchBytes < codec.MaxFrameLength + Ts1FrameCodec.HeaderSize || MaxWriteBatchBytes > 16 * 1024 * 1024)
+        if (MaxWriteBatchBytes < codec.MaxPacketSize + Ts1FrameCodec.HeaderSize || MaxWriteBatchBytes > 16 * 1024 * 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxWriteBatchBytes), MaxWriteBatchBytes, "MaxWriteBatchBytes must hold at least one encoded frame and be at most 16 MiB.");
         }

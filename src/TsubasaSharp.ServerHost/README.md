@@ -288,7 +288,7 @@ var created = await ServerHost.CreateAsync(config, new ServerHostOptions
 
 `Handler` and `BearerTokenStore` are required. `LaneOptions` defaults to the lane defaults:
 path `/api/stream`, packet size 16384, up to 4 concurrent lanes, outbound queue capacity 256 and write-batch target 256 KiB.
-The host copies the path, packet-size, concurrency, queue and write-batch settings; Cover also gives the shared listener 16 MiB HTTP/2 stream and 64 MiB connection receive windows for authenticated lanes. `RequireHttps` must be true
+The host copies the path, packet-size, concurrency, queue and write-batch settings; when HttpLane is wired, Cover also opts the shared listener into 16 MiB HTTP/2 stream and 64 MiB connection receive windows. Cover-only serving leaves Kestrel's normal windows unchanged. `RequireHttps` must be true
 and `OnLaneStartedAsync` must be null, because `HttpLaneSessionServer` owns that callback.
 `AllowTls12Compatibility` with `HttpLane` is rejected; omit `HttpLane` to use the cover-only TLS 1.2
 compatibility opt-in. Do not set both the options object and `httpLane` in config.
