@@ -163,6 +163,7 @@ jobs:
           DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK: "1"
         shell: bash
         run: |
+          set +e
           set -uo pipefail
           # .NET 11 defaults to SecureTransport on macOS, which caps TLS at 1.2 and rejects explicit
           # TLS 1.3. Network.framework is the supported opt-in TLS 1.3 provider; run the explicit
@@ -173,8 +174,12 @@ jobs:
           failures=0
           run_tests() {
             echo "::group::$*"
-            dotnet test "$@" --nologo --logger "console;verbosity=normal" --blame-hang --blame-hang-timeout 60s --blame-hang-dump-type none
-            local rc=$?
+            local rc=0
+            if dotnet test "$@" --nologo --logger "console;verbosity=normal" --blame-hang --blame-hang-timeout 60s --blame-hang-dump-type none; then
+              rc=0
+            else
+              rc=$?
+            fi
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then
               echo "test group exited with code $rc"
