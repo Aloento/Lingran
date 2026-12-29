@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using Meziantou.Framework.MsQuic;
 using TsubasaSharp.ClientHost;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
 using TsubasaSharp.HttpLane;
@@ -35,6 +36,9 @@ public static class MsQuicClientHostComposer
             throw new ArgumentOutOfRangeException(nameof(options), "MaxPacketSize must be between 64 and 65535 bytes.");
         if (options.DatagramOptions is null) throw new ArgumentException("Datagram options are required.", nameof(options));
         options.DatagramOptions.Validate();
+        MsQuicReceiveWindowLimits.Validate(options.StreamReceiveWindowBytes, options.StreamReceiveBufferBytes, options.ConnectionFlowControlWindowBytes);
+        if (!Enum.IsDefined(options.CongestionControlAlgorithm))
+            throw new ArgumentOutOfRangeException(nameof(options), options.CongestionControlAlgorithm, "CongestionControlAlgorithm must be Default, Cubic or Bbr.");
         if (options.EnableUnreliableDatagrams && options.DatagramOptions.SendWindowBytes < options.MaxPacketSize)
             throw new ArgumentOutOfRangeException(nameof(options), "Datagram SendWindowBytes must be at least MaxPacketSize when unreliable datagrams are enabled.");
 
@@ -142,6 +146,28 @@ public static class MsQuicClientHostComposer
         ClientHostOptions effectiveHostOptions = WithQuicNative(hostOptions);
         IReadOnlyList<ClientHostExit> exits = BindExits(plan, secrets, options);
         MsQuicHostRuntime.EnsureSupported();
+        return ClientHostType.Create(plan, policySnapshot, exits, secrets, effectiveHostOptions);
+    }
+
+    /// <summary>
+    /// Same as <see cref="CreateHost(ClientHostPlan, CompiledPolicySnapshot, ClientHostSecrets, MsQuicClientHostOptions, ClientHostOptions?)"/>,
+    /// and returns the node bindings so callers can reach the carrier factories' diagnostic accessors,
+    /// for example <see cref="MsQuicCarrierFactory.GetConnectionStatisticsSnapshots"/>.
+    /// </summary>
+    public static ClientHostType CreateHost(
+        ClientHostPlan plan,
+        CompiledPolicySnapshot policySnapshot,
+        ClientHostSecrets secrets,
+        MsQuicClientHostOptions options,
+        ClientHostOptions? hostOptions,
+        out IReadOnlyList<MsQuicNodeBinding> bindings)
+    {
+        ArgumentNullException.ThrowIfNull(policySnapshot);
+        ClientHostOptions effectiveHostOptions = WithQuicNative(hostOptions);
+        bindings = Bind(plan, secrets, options);
+        MsQuicHostRuntime.EnsureSupported();
+        ClientHostExit[] exits = new ClientHostExit[bindings.Count];
+        for (int index = 0; index < bindings.Count; index++) exits[index] = bindings[index].Exit;
         return ClientHostType.Create(plan, policySnapshot, exits, secrets, effectiveHostOptions);
     }
 

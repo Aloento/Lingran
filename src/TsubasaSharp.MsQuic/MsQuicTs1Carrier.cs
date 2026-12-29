@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.HttpLane;
 using TsubasaSharp.Session;
@@ -191,6 +192,33 @@ public sealed class MsQuicTs1Carrier : ITs1CarrierConnection
     public long DeniedPackets => Volatile.Read(ref _deniedPackets);
     public long OversizeRejected => Volatile.Read(ref _oversizeRejected);
     public bool IsClosed => Volatile.Read(ref _closed) != 0;
+
+    /// <summary>
+    /// Captures a point-in-time diagnostic snapshot of the native QUIC connection statistics
+    /// (<see cref="MsQuicConnection.GetStatistics"/>: round-trip time, bytes and packets,
+    /// losses, drops, congestion events and congestion window). Diagnostics only; this does not
+    /// affect the carrier. Returns <see langword="false"/> once the carrier is disposed or the
+    /// statistics cannot be read, and never throws.
+    /// </summary>
+    public bool TryGetConnectionStatistics([NotNullWhen(true)] out MsQuicConnectionStatisticsSnapshot? snapshot)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            snapshot = null;
+            return false;
+        }
+
+        try
+        {
+            snapshot = MsQuicConnectionStatisticsSnapshot.Capture(_connection.GetStatistics());
+            return true;
+        }
+        catch (Exception)
+        {
+            snapshot = null;
+            return false;
+        }
+    }
 
     /// <summary>Explicit bounds for the datagram-capable modes, or null for the default framed stream.</summary>
     public MsQuicDatagramOptions? DatagramOptions => _datagramOptions;

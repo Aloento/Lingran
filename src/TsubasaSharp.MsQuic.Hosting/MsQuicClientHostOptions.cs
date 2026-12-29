@@ -1,4 +1,5 @@
 using System.Security.Cryptography.X509Certificates;
+using Meziantou.Framework.MsQuic;
 using TsubasaSharp.HttpLane;
 using TsubasaSharp.MsQuic;
 
@@ -24,6 +25,43 @@ public sealed class MsQuicClientHostOptions
     public MsQuicDatagramOptions DatagramOptions { get; init; } = new();
 
     /// <summary>
+    /// Opt-in initial QUIC stream receive window for every direct QUIC connection, in bytes.
+    /// <see langword="null"/> (the default) keeps the MsQuic default (64 KiB, with automatic growth)
+    /// exactly as before. A non-null value must be a power of two between
+    /// <see cref="MsQuicReceiveWindowLimits.MinimumStreamReceiveWindowBytes"/> (4 KiB) and
+    /// <see cref="MsQuicReceiveWindowLimits.MaximumStreamReceiveWindowBytes"/> (64 MiB). It is applied
+    /// to the client QUIC configuration before the connection starts and cannot be changed later.
+    /// The client's receive window only affects what the server may send, so configure both peers.
+    /// </summary>
+    public int? StreamReceiveWindowBytes { get; init; }
+
+    /// <summary>
+    /// Opt-in QUIC stream receive buffer size for every direct QUIC connection, in bytes.
+    /// <see langword="null"/> (the default) keeps the MsQuic default (4 KiB). A non-null value must be
+    /// between <see cref="MsQuicReceiveWindowLimits.MinimumStreamReceiveBufferBytes"/> (4 KiB) and
+    /// <see cref="MsQuicReceiveWindowLimits.MaximumStreamReceiveBufferBytes"/> (16 MiB); it need not
+    /// be a power of two.
+    /// </summary>
+    public int? StreamReceiveBufferBytes { get; init; }
+
+    /// <summary>
+    /// Opt-in connection-level QUIC flow control window for every direct QUIC connection, in bytes.
+    /// <see langword="null"/> (the default) keeps the MsQuic default (16 MiB). A non-null value must
+    /// be a power of two between <see cref="MsQuicReceiveWindowLimits.MinimumConnectionFlowControlWindowBytes"/>
+    /// (4 KiB) and <see cref="MsQuicReceiveWindowLimits.MaximumConnectionFlowControlWindowBytes"/> (256 MiB).
+    /// </summary>
+    public int? ConnectionFlowControlWindowBytes { get; init; }
+
+    /// <summary>
+    /// QUIC congestion control algorithm. The default <see cref="MsQuicCongestionControlAlgorithm.Default"/>
+    /// leaves the MsQuic setting unset so the current behavior (MsQuic's CUBIC) is unchanged.
+    /// <see cref="MsQuicCongestionControlAlgorithm.Cubic"/> sets CUBIC explicitly and
+    /// <see cref="MsQuicCongestionControlAlgorithm.Bbr"/> selects BBR. Opt-in: only change it for a
+    /// measured experiment.
+    /// </summary>
+    public MsQuicCongestionControlAlgorithm CongestionControlAlgorithm { get; init; } = MsQuicCongestionControlAlgorithm.Default;
+
+    /// <summary>
     /// Bound for resolution, QUIC handshake, opening the stream, and the admission preamble.
     /// Must be greater than zero and no greater than 30 days.
     /// </summary>
@@ -44,5 +82,5 @@ public sealed class MsQuicClientHostOptions
 
     /// <inheritdoc />
     public override string ToString() =>
-        $"MsQuicClientHostOptions {{ MaxPacketSize = {MaxPacketSize}, EnableUnreliableDatagrams = {EnableUnreliableDatagrams}, DatagramOptions = {DatagramOptions}, HandshakeTimeout = {HandshakeTimeout}, IdleTimeout = {IdleTimeout}, TrustRoots = {TrustRoots?.Count ?? 0}, TimeProvider = {TimeProvider?.GetType().Name ?? "null"} }}";
+        $"MsQuicClientHostOptions {{ MaxPacketSize = {MaxPacketSize}, EnableUnreliableDatagrams = {EnableUnreliableDatagrams}, DatagramOptions = {DatagramOptions}, StreamReceiveWindowBytes = {StreamReceiveWindowBytes}, StreamReceiveBufferBytes = {StreamReceiveBufferBytes}, ConnectionFlowControlWindowBytes = {ConnectionFlowControlWindowBytes}, CongestionControlAlgorithm = {CongestionControlAlgorithm}, HandshakeTimeout = {HandshakeTimeout}, IdleTimeout = {IdleTimeout}, TrustRoots = {TrustRoots?.Count ?? 0}, TimeProvider = {TimeProvider?.GetType().Name ?? "null"} }}";
 }

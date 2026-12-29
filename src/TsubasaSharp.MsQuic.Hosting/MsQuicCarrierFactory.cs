@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -25,6 +26,8 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
     private readonly X509Certificate2[] _trustRoots;
     private readonly MsQuicClientHostOptions _options;
     private readonly TimeProvider _timeProvider;
+    private readonly ConcurrentDictionary<MsQuicTs1Carrier, long> _carriers = new();
+    private long _nextConnectionId;
 
     internal MsQuicCarrierFactory(ClientHostNode node, string serverName, Ts1Credential credential, X509Certificate2[] trustRoots, MsQuicClientHostOptions options)
     {
@@ -47,6 +50,31 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
     {
         cancellationToken.ThrowIfCancellationRequested();
         return ValueTask.FromResult(!_credential.IsDisposed && !_credential.IsExpired(_timeProvider.GetUtcNow()));
+    }
+
+    /// <summary>
+    /// Captures one diagnostic snapshot of the native QUIC connection statistics
+    /// (<see cref="MsQuicConnection.GetStatistics"/>) per live direct MsQuic carrier connection
+    /// this factory created. Entries that can no longer be read, for example because the carrier
+    /// was disposed, are pruned and omitted; the method never throws. Each snapshot carries the
+    /// factory-assigned <see cref="MsQuicConnectionStatisticsSnapshot.ConnectionId"/>.
+    /// </summary>
+    public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots()
+    {
+        if (_carriers.IsEmpty) return [];
+        List<MsQuicConnectionStatisticsSnapshot> snapshots = [];
+        foreach ((MsQuicTs1Carrier carrier, long connectionId) in _carriers)
+        {
+            if (carrier.TryGetConnectionStatistics(out MsQuicConnectionStatisticsSnapshot? snapshot))
+            {
+                snapshots.Add(snapshot with { ConnectionId = connectionId });
+            }
+            else
+            {
+                _carriers.TryRemove(carrier, out _);
+            }
+        }
+        return snapshots;
     }
 
     /// <inheritdoc />
@@ -93,6 +121,33 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
         throw lastFailure ?? new Ts1CarrierConnectException(Ts1CarrierConnectFailure.Unavailable, "The direct MsQuic endpoint could not be reached.");
     }
 
+    internal static MsQuicClientConnectionOptions CreateClientConnectionOptions(
+        IPEndPoint remote,
+        string serverName,
+        MsQuicClientHostOptions options,
+        MsQuicStrictCertificateValidator validator)
+    {
+        bool datagramMode = options.EnableUnreliableDatagrams;
+        return new MsQuicClientConnectionOptions
+        {
+            RemoteEndPoint = remote,
+            IdleTimeout = options.IdleTimeout,
+            EnableDatagrams = datagramMode,
+            ReceivedDatagramQueueCapacity = datagramMode ? options.DatagramOptions.ReceiveQueueCapacity : 1024,
+            StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
+            StreamReceiveBufferBytes = options.StreamReceiveBufferBytes,
+            ConnectionFlowControlWindowBytes = options.ConnectionFlowControlWindowBytes,
+            CongestionControlAlgorithm = options.CongestionControlAlgorithm,
+            ClientAuthenticationOptions = new SslClientAuthenticationOptions
+            {
+                TargetHost = serverName,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                ApplicationProtocols = [datagramMode ? MsQuicHostProtocol.DatagramAlpn : MsQuicHostProtocol.Alpn],
+                RemoteCertificateValidationCallback = validator.Callback,
+            },
+        };
+    }
+
     private async ValueTask<IPAddress[]> ResolveAddressesAsync(CancellationToken cancellationToken)
     {
         string host = _node.Endpoint.DnsSafeHost;
@@ -109,20 +164,7 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
 
         bool datagramMode = _options.EnableUnreliableDatagrams;
         string expectedAlpn = datagramMode ? MsQuicHostProtocol.DatagramAlpnText : MsQuicHostProtocol.AlpnText;
-        var clientOptions = new MsQuicClientConnectionOptions
-        {
-            RemoteEndPoint = remote,
-            IdleTimeout = _options.IdleTimeout,
-            EnableDatagrams = datagramMode,
-            ReceivedDatagramQueueCapacity = datagramMode ? _options.DatagramOptions.ReceiveQueueCapacity : 1024,
-            ClientAuthenticationOptions = new SslClientAuthenticationOptions
-            {
-                TargetHost = _serverName,
-                EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [datagramMode ? MsQuicHostProtocol.DatagramAlpn : MsQuicHostProtocol.Alpn],
-                RemoteCertificateValidationCallback = validator.Callback,
-            },
-        };
+        MsQuicClientConnectionOptions clientOptions = CreateClientConnectionOptions(remote, _serverName, _options, validator);
 
         MsQuicConnection? connection = null;
         MsQuicStream? stream = null;
@@ -181,6 +223,8 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
                     Ts1CarrierSecurityEvidence.Tls13Authenticated, datagramAdmissionTag!, _options.DatagramOptions)
                 : MsQuicTs1Carrier.CreateReliableStream(
                     connection, stream, _options.MaxPacketSize, Ts1CarrierSecurityEvidence.Tls13Authenticated);
+            long connectionId = Interlocked.Increment(ref _nextConnectionId);
+            _carriers.TryAdd(carrier, connectionId);
             return new MsQuicHostConnection(carrier);
         }
         catch (Ts1CarrierConnectException)

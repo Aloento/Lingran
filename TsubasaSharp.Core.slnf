@@ -96,6 +96,7 @@
       "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj",
       "src/TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj",
       "tests/TsubasaSharp.MsQuic.Tests/TsubasaSharp.MsQuic.Tests.csproj",
+      "src/Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj",
       "src/TsubasaSharp.HttpLane.Bond/TsubasaSharp.HttpLane.Bond.csproj",
       "tests/TsubasaSharp.HttpLane.Bond.Tests/TsubasaSharp.HttpLane.Bond.Tests.csproj",
       "src/TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj",
