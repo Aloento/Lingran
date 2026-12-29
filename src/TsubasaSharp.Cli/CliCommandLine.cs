@@ -9,6 +9,7 @@ using TsubasaSharp.Policy.RuleSets;
 using TsubasaSharp.RuleSets.Feed;
 using TsubasaSharp.RuleSets.Update;
 using TsubasaSharp.SystemProxy.Host;
+using TsubasaSharp.V1.SystemTuning;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
 
 namespace TsubasaSharp.Cli;
@@ -21,6 +22,9 @@ internal enum CliCommandKind
     SystemProxyRestore,
     SystemProxyRecover,
     RuleSetsBootstrap,
+    NetworkTuningStatus,
+    NetworkTuningApply,
+    NetworkTuningRestore,
 }
 
 internal sealed record CliOptions(
@@ -35,7 +39,9 @@ internal sealed record CliOptions(
     string? SystemProxyService = null,
     string? RuleSetStorePath = null,
     string? BootstrapStorePath = null,
-    string? FactsPath = null);
+    string? FactsPath = null,
+    bool NetworkTuningConsent = false,
+    bool NetworkTuningPersist = false);
 
 internal static class CliCommandLine
 {
@@ -57,6 +63,9 @@ Usage:
   tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
   tsubasa rule-sets-bootstrap --store <directory>
+  tsubasa network-tuning status
+  tsubasa network-tuning apply --consent [--persist]
+  tsubasa network-tuning restore --consent
   tsubasa help
 
 Commands:
@@ -72,6 +81,13 @@ Commands:
   system-proxy-recover  Explicitly recover the journal from a crashed managed run, then return.
   rule-sets-bootstrap  Offline: validate the embedded v20261227 canonical sets, write an app-owned
                        update manifest to a new local store, and make it the initial active bundle.
+  network-tuning status  Read-only Linux preview: show current tcp_wmem/tcp_rmem, the bounded
+                       target, ownership state and pending recovery. Never changes anything.
+  network-tuning apply   Explicit administrator-only Linux sysctl change: raise only the
+                       tcp_wmem/tcp_rmem maximum to 32 MiB, verify both read-backs, and journal
+                       the previous values. Requires effective root and --consent.
+  network-tuning restore  Explicit/admin-confirmed exact restore of the recorded tcp_wmem/tcp_rmem
+                       baseline and the owned drop-in. Requires effective root and --consent.
   help          Show this help.
 
 Options:
@@ -97,6 +113,12 @@ Options:
   --store <directory>          (rule-sets-bootstrap) Destination for the explicit offline initialization.
                                It must be a new empty directory or an already initialized store. This command
                                reads no config or secrets and makes no network request.
+  --consent                    (network-tuning apply/restore) Explicit consent to a host-global Linux
+                               network-namespace TCP sysctl change. Required; never implied by run/config.
+  --persist                    (network-tuning apply) Also install the owned sysctl.d drop-in at
+                               /etc/sysctl.d/90-tsubasa-tcp-autotune.conf so the boot sysctl loader may
+                               reapply the values after reboot. Without it the change is runtime-only.
+                               Repeat apply with the same persistence flag, or restore first.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -122,6 +144,19 @@ before releasing the listener; failure retains the journal and exits nonzero, an
 crash auto-restore, watchdog, service or WinINet broadcast. Use system-proxy-restore and
 system-proxy-recover explicitly. The CLI is a foreground host: no installer, GUI, service or
 supervisor.
+TCP autotuning is separate, explicit-administrator, Linux-only, and never invoked by check-config
+or run. It reads only /proc/sys/net/ipv4/tcp_wmem and tcp_rmem. Apply keeps the current minimum and
+default, raises only a lower maximum to 32 MiB (never lowering a larger existing maximum), writes
+the verification journal under /var/lib/tsubasa-sharp/tcp-autotune, and installs the owned
+sysctl.d drop-in only with --persist. It never reads or writes net.core.*. The effect is
+host-global for the current Linux network namespace and applies to every TCP socket, not just
+TsubasaSharp. A journal conflict, corrupt journal, foreign/tampered drop-in or any failed
+read-back is rejected without overwriting foreign state; a failed apply attempts verified rollback
+to the exact recorded baseline and exits nonzero. Runtime-only apply does not survive reboot
+(status then reports applied_inactive; apply again or restore). --persist relies on the system's
+boot-time sysctl loader and is not a guarantee; TsubasaSharp never schedules an automatic restore
+at logout or reboot. Run network-tuning restore --consent to revert explicitly. status is
+read-only and needs no consent or root; apply/restore require effective root plus --consent.
 Explicit trust roots still require HTTPS, TLS 1.3 and hostname validation. The TS1 carrier is
 the default HTTP/2 lane over TLS 1.3 only.
 """;
@@ -132,7 +167,8 @@ the default HTTP/2 lane over TLS 1.3 only.
         TextWriter error,
         CancellationToken cancellationToken = default,
         CliSystemProxyRuntime? systemProxyRuntime = null,
-        CliRuleSetRuntime? ruleSetRuntime = null)
+        CliRuleSetRuntime? ruleSetRuntime = null,
+        ICliNetworkTuningRuntime? networkTuningRuntime = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -154,6 +190,9 @@ the default HTTP/2 lane over TLS 1.3 only.
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRecover => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
+                CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore =>
+                    await CliNetworkTuning.RunAsync(options, output, error, cancellationToken,
+                        networkTuningRuntime ?? CliNetworkTuningRuntime.Live).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("The CLI command kind is not supported."),
             };
         }
@@ -995,8 +1034,29 @@ the default HTTP/2 lane over TLS 1.3 only.
             output.Write(UsageText);
             return 0;
         }
+        int firstOptionIndex = 1;
         CliCommandKind command;
-        switch (commandText)
+        if (commandText == "network-tuning")
+        {
+            if (args.Length < 2)
+                return UsageError(error, "network-tuning requires status, apply or restore.");
+            string networkCommand = args[1];
+            if (networkCommand is "-h" or "--help")
+            {
+                output.Write(UsageText);
+                return 0;
+            }
+            if (networkCommand == "status")
+                command = CliCommandKind.NetworkTuningStatus;
+            else if (networkCommand == "apply")
+                command = CliCommandKind.NetworkTuningApply;
+            else if (networkCommand == "restore")
+                command = CliCommandKind.NetworkTuningRestore;
+            else
+                return UsageError(error, "unknown network-tuning command.");
+            firstOptionIndex = 2;
+        }
+        else switch (commandText)
         {
             case "check-config":
                 command = CliCommandKind.CheckConfig;
@@ -1022,8 +1082,10 @@ the default HTTP/2 lane over TLS 1.3 only.
         bool maintenance = command is CliCommandKind.SystemProxyRestore or CliCommandKind.SystemProxyRecover;
         bool bootstrap = command == CliCommandKind.RuleSetsBootstrap;
         bool simulate = command == CliCommandKind.SimulatePolicy;
+        bool networkTuning = command is CliCommandKind.NetworkTuningStatus or CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore;
+        bool networkTuningMutation = command is CliCommandKind.NetworkTuningApply or CliCommandKind.NetworkTuningRestore;
 
-        for (int index = 1; index < args.Length; index++)
+        for (int index = firstOptionIndex; index < args.Length; index++)
         {
             if (args[index] is "-h" or "--help")
             {
@@ -1043,7 +1105,9 @@ the default HTTP/2 lane over TLS 1.3 only.
         string? ruleSetStorePath = null;
         string? bootstrapStorePath = null;
         string? factsPath = null;
-        for (int index = 1; index < args.Length; index++)
+        bool networkTuningConsent = false;
+        bool networkTuningPersist = false;
+        for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
             switch (argument)
@@ -1073,6 +1137,20 @@ the default HTTP/2 lane over TLS 1.3 only.
                         return UsageError(error, "--secret-file-root requires a non-empty directory path.");
                     secretFileRoot = rootValue;
                     index++;
+                    break;
+                case "--consent":
+                    if (!networkTuningMutation)
+                        return UsageError(error, "unknown option.");
+                    if (networkTuningConsent)
+                        return UsageError(error, "--consent may be specified only once.");
+                    networkTuningConsent = true;
+                    break;
+                case "--persist":
+                    if (command != CliCommandKind.NetworkTuningApply)
+                        return UsageError(error, "unknown option.");
+                    if (networkTuningPersist)
+                        return UsageError(error, "--persist may be specified only once.");
+                    networkTuningPersist = true;
                     break;
                 case "--check-secrets":
                     if (command != CliCommandKind.CheckConfig)
@@ -1146,6 +1224,19 @@ the default HTTP/2 lane over TLS 1.3 only.
             }
         }
 
+        if (networkTuning)
+        {
+            if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||
+                dnsTrustRootPath is not null || systemProxyConsent is not null || systemProxyAppData is not null ||
+                systemProxyService is not null || ruleSetStorePath is not null || bootstrapStorePath is not null || factsPath is not null)
+                return UsageError(error, "unknown option for this command.");
+            if (networkTuningMutation && !networkTuningConsent)
+                return UsageError(error, "network-tuning apply/restore requires --consent.");
+            options = new CliOptions(
+                command, null, null, false, null, null, null, null, null, null, null, null,
+                networkTuningConsent, networkTuningPersist);
+            return null;
+        }
         if (bootstrap)
         {
             if (configPath is not null || secretFileRoot is not null || checkSecrets || trustRootPath is not null ||

@@ -18,6 +18,7 @@ At a glance:
 | Name resolution | In-process custom DNS only when `dns.mode: custom` is configured; no DNS listener |
 | Routing | Ordered first-match policy rules, built-in protection, runtime-derived health, and native failover/load-balance selection |
 | System proxy | Explicit per-run consent with a transactional journal; foreground restore only |
+| TCP autotuning | Separate Linux-only, explicit-administrator `network-tuning` commands; never automatic |
 | Operations | `check-config`, `run`, offline `simulate-policy`, offline `rule-sets-bootstrap`, and journal-based restore/recover commands |
 
 The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. It adds no alternate egress path: only a policy `Route` decision to an eligible, connected TS1 exit is dispatched. Policy denials and carrier failures never fall back to a direct connection.
@@ -31,6 +32,7 @@ The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. 
 - **Offline policy what-if.** `simulate-policy` compiles the configured policy and evaluates a strict caller-supplied facts document. It prints the real decision and explanation without listening, connecting, resolving, or changing anything.
 - **Local rule sets.** The embedded rule-set catalog is the default. A pre-initialized store can be loaded read-only for checks and used with the foreground feed scheduler during `run`; updates require a restart.
 - **Managed OS proxy, opt-in only.** Windows current-user Internet Settings, per-user Linux GNOME settings, and a caller-selected macOS network service are available through explicit consent flags. No setting is changed without them.
+- **Explicit Linux TCP autotuning.** A separate administrator-only command group previews, applies, persists, restores and journals a bounded `net.ipv4.tcp_wmem`/`tcp_rmem` maximum raise. It is never part of `run` or `check-config`.
 
 ## Usage
 
@@ -52,6 +54,9 @@ tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> 
     [--system-proxy-service <name>]
 tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
     [--system-proxy-service <name>]
+tsubasa network-tuning status
+tsubasa network-tuning apply --consent [--persist]
+tsubasa network-tuning restore --consent
 tsubasa help
 ```
 
@@ -63,6 +68,9 @@ tsubasa help
 | `rule-sets-bootstrap` | Initialize a new app-owned rule-set store offline from the embedded v20261227 release. |
 | `system-proxy-restore` | Restore the previous OS proxy values recorded in the journal for the selected mode. |
 | `system-proxy-recover` | Resolve an interrupted system-proxy transaction from its journal. |
+| `network-tuning status` | Read-only Linux preview of current `tcp_wmem`/`tcp_rmem`, the bounded target, ownership and recovery state. |
+| `network-tuning apply --consent [--persist]` | Explicit effective-root Linux change: raise only the TCP autotune maximum to 32 MiB with verified read-back and a journal; optionally install the owned drop-in. |
+| `network-tuning restore --consent` | Explicit effective-root restore of the recorded exact previous vectors and removal of the owned drop-in and journal. |
 | `help` | Print the command syntax. |
 
 Exit status is `0` for an accepted plan, help, or a clean shutdown; `1` for a rejected plan or runtime failure; and `2` for a usage error. Diagnostics go to stderr as:
@@ -152,6 +160,31 @@ tsubasa system-proxy-recover --system-proxy-consent macos --system-proxy-service
 
 These explicit maintenance commands take the same consent, app-data, and (for macOS) service flags, reject `--config` and unrelated options, and do not open a listener. They report only the bounded result, return `0` only for a verified successful or already-complete outcome, and stop with a nonzero status if recovery is incomplete. On failure the journal is retained. Foreign changes and corrupt journals are refused without overwriting them; a clean directory is an idempotent no-op.
 
+## Explicit Linux TCP autotuning (administrator only)
+
+TCP autotuning is **not** part of `check-config` or `run` and is never triggered on startup. It is a separate, explicit-administrator, Linux-only command group. It changes the current Linux network namespace's TCP autotuning and is **host-global** there: every TCP socket in that namespace can be affected, not only TsubasaSharp.
+
+```bash
+tsubasa network-tuning status
+sudo tsubasa network-tuning apply --consent
+sudo tsubasa network-tuning apply --consent --persist
+sudo tsubasa network-tuning restore --consent
+```
+
+`status` is read-only, needs no root or `--consent`, and never creates a directory, journal, drop-in or sysctl value. `apply` and `restore` require effective root and an explicit `--consent`; the parser exits `2` for missing/duplicate consent or unrelated options, and a platform, permission, validation, read-back or conflict failure is a nonzero `1` with a bounded `cli.network_tuning_<code>` diagnostic. None of these commands accept `--config`, credential, system-proxy or rule-set options. Success prints the verified vectors and status line; apply also prints the host-global scope and explicit revert command.
+
+The only managed keys are `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem`, read from `/proc/sys/net/ipv4`. The plan preserves each key's current minimum and default and raises only a lower maximum to `33554432` bytes (32 MiB). An existing larger maximum is kept, and planning/apply never lowers a value. `net.core.*` is never read or written and is not needed for this autotuning. The library uses direct file APIs only: no shell, external `sysctl` process, arbitrary sysctl path, or config-selected value.
+
+`apply` first writes and read-back-verifies a SHA-256-sealed journal at `/var/lib/tsubasa-sharp/tcp-autotune/journal.json` containing the exact previous vectors and target. It writes each procfs vector in place, parses the read-back and compares it with the target. With `--persist`, it also writes the owned drop-in `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` (clear ownership marker, revert hint, only those two keys plus one owner id) and verifies its bytes. An existing drop-in at that path without an ownership journal is a `dropin_conflict`; a modified/missing owned drop-in is `dropin_tampered`. A current sysctl value that is neither the journal's recorded previous value nor its recorded target is `journal_conflict`. Corrupt/tampered journals, foreign drop-ins and foreign sysctl values are refused without overwriting them. A fresh apply next to any pre-existing file at the managed drop-in path is refused even if that file looks similar, because ownership is unknown.
+
+`apply` is idempotent for the same persistence mode: a repeat returns `already_applied` without writing. Applying when both maxima are already at target with no journal is `already_at_target` with no mutation. If a journal exists its `--persist` choice must match; changing it is `journal_conflict`. If any write or read-back fails, or the apply is cancelled after the journal exists, the manager attempts verified rollback of both previous vectors, the owned drop-in and the journal. The command then exits nonzero and reports the root-cause code and rollback. If automatic rollback cannot be verified, it reports `rollback_failed` and retains the journal; run `restore` to recover.
+
+`restore` records its phase in the journal, removes and verifies absence of only the exact owned drop-in, writes the recorded previous `tcp_wmem`/`tcp_rmem` with read-back verification, then removes the journal. It is resumable after cancellation or failure: the journal stays and a rerun continues. Repeating restore with no journal is a successful `nothing_to_restore` no-op (unless a foreign drop-in exists, which is a conflict). Restore never rolls values back to the target on failure.
+
+A runtime-only apply is **not** reapplied after reboot. Its journal remains and `status` reports `applied_inactive`; repeat `apply` with the same `--persist` choice to reactivate or `restore` to return to the recorded baseline. `--persist` relies on the distribution's boot-time sysctl loader (for example systemd-sysctl reading `/etc/sysctl.d`) and is not a guarantee; this CLI installs no service or boot hook. **No automatic restore occurs at reboot, logout, exit, crash or cancellation.** The operator must run `network-tuning restore --consent` explicitly. `status` reports `ready`, `already_at_target`, `applied`, `applied_inactive`, interrupted phases, or an error code; only the read-only status can return `0` for a not-yet-applied plan.
+
+There is no cross-process lock: run one administrator tuning command at a time. The manager does not switch network namespaces. The production file adapter is thin direct-file code; unit and CLI tests use the injected in-memory file-system/runtime seams and never read or change an actual host sysctl. See [TsubasaSharp.V1.SystemTuning](../TsubasaSharp.V1.SystemTuning/README.md) for the API and full safety contract.
+
 ## Transport and trust
 
 HTTP/2 over TLS 1.3 is the only carrier available in this CLI. `run` composes `HttpLaneClientHostComposer` with its default `HttpLaneClientHostOptions` (lane path `/api/stream` and the default packet and outbound-queue bounds). The loopback entry, policy, TCP exit, and UDP exit are shared with the other hosts.
@@ -229,6 +262,8 @@ The tests use synthetic tokens, placeholder endpoints, temporary owner-only file
 
 Rule-set tests use a synthetic 16-set store, a fake GitHub HTTP handler, and a manual time provider. They exercise offline `check-config`, update-to-catalog reload with the real `PolicyEvaluator`, preservation of the startup policy after a failed check, and the scheduler in an in-process composed host. Bootstrap tests cover fresh offline initialization, idempotent repeat, preservation of updated and rolled-back state, rejection of damaged or unknown destinations, and read-only checks. System-proxy tests use only a test-only in-memory backend; they cover consent, unsupported platforms, strict app-data validation, listener-ready before apply, restore before listener stop, cancellation, apply and restore failures, recovery, stale journals, foreign changes, and non-disclosure of sentinel values. They do not exercise a real OS adapter. A compiled-process test separately verifies that enabled system proxy without explicit consent fails before listening and without OS mutation.
 
+TCP-autotuning tests use an injected in-memory file system and fixed clock. They cover maximum-only planning, consent/platform/administrator gates, runtime and persisted apply, read-back verification, idempotence, partial-write and read-back rollback, cancellation in apply and restore, failed rollback recovery, journal corruption/conflict, foreign drop-ins/values, ownership and exact restore. Hosted CLI tests use an injected runtime to check help, parser errors, no-consent behavior, truthful exit codes and scope warnings. No test reads or changes an actual host sysctl; the production file adapter has not been exercised against a live Linux host in this suite.
+
 Offline simulation tests run the real CLI with explicit compiled rules, embedded rule sets, and an active store bundle. They cover block, reject, route, default-pool, unknown-fact, protected-address, private-default, and Fake-IP fail-closed decisions; strict facts rejection; read-only store use and no fallback; deterministic output; and no secret, environment, socket, or runtime-only dependency. A runtime socket-event observer confirms that simulation opens no network resources.
 
 Loopback end-to-end tests run the compiled CLI against a real `ServerHost` HTTPS/TLS 1.3 HTTP/2 lane and TCP exit:
@@ -249,4 +284,5 @@ They drive `run` with SOCKS5 or HTTP CONNECT, environment or owner-only file cre
 - [TsubasaSharp.Entry](../TsubasaSharp.Entry/README.md) — loopback SOCKS5 and HTTP CONNECT server.
 - [TsubasaSharp.Policy](../TsubasaSharp.Policy/README.md) and [TsubasaSharp.Policy.RuleSets](../TsubasaSharp.Policy.RuleSets/README.md) — routing engine and rule-set adapters.
 - [TsubasaSharp.SystemProxy.Host](../TsubasaSharp.SystemProxy.Host/README.md) — transactional managed-proxy backends.
+- [TsubasaSharp.V1.SystemTuning](../TsubasaSharp.V1.SystemTuning/README.md) — explicit-administrator Linux TCP autotune plan, journal, apply and restore.
 - [Security model](../../docs/en/security.md), [current status](../../docs/en/status.md), and [development guide](../../docs/en/development.md).
