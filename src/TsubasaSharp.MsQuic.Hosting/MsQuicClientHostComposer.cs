@@ -29,8 +29,8 @@ public static class MsQuicClientHostComposer
         ArgumentNullException.ThrowIfNull(secrets);
         ArgumentNullException.ThrowIfNull(options);
         if (options.TimeProvider is null) throw new ArgumentException("A time provider is required.", nameof(options));
-        if (options.HandshakeTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "The handshake timeout must be positive.");
-        if (options.IdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), "The idle timeout must be positive.");
+        MsQuicHostTimeouts.RequireBoundedPositive(options.HandshakeTimeout, nameof(options));
+        MsQuicHostTimeouts.RequireBoundedPositive(options.IdleTimeout, nameof(options));
         if (options.MaxPacketSize is < Ts1FrameCodec.MinimumMaxPacketSize or > Ts1FrameCodec.MaximumMaxPacketSize)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxPacketSize must be between 64 and 65535 bytes.");
 

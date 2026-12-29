@@ -226,6 +226,10 @@ public sealed class MsQuicHostingValidationTests
             new MsQuicClientHostOptions { TrustRoots = [fixture.Root], HandshakeTimeout = TimeSpan.Zero }));
         Assert.Throws<ArgumentOutOfRangeException>(() => MsQuicClientHostComposer.Bind(plan, secrets,
             new MsQuicClientHostOptions { TrustRoots = [fixture.Root], IdleTimeout = TimeSpan.Zero }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MsQuicClientHostComposer.Bind(plan, secrets,
+            new MsQuicClientHostOptions { TrustRoots = [fixture.Root], HandshakeTimeout = TimeSpan.FromDays(31) }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MsQuicClientHostComposer.Bind(plan, secrets,
+            new MsQuicClientHostOptions { TrustRoots = [fixture.Root], IdleTimeout = TimeSpan.FromDays(31) }));
         Assert.Throws<ArgumentException>(() => MsQuicClientHostComposer.Bind(plan, secrets,
             new MsQuicClientHostOptions { TrustRoots = [fixture.Root], TimeProvider = null! }));
     }
@@ -292,6 +296,10 @@ public sealed class MsQuicHostingValidationTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, MaxConcurrentSessions = 1025 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, AuthenticationTimeout = TimeSpan.Zero }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, IdleTimeout = TimeSpan.Zero }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, AuthenticationTimeout = TimeSpan.FromDays(31) }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, IdleTimeout = TimeSpan.FromDays(31) }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, ShutdownTimeout = TimeSpan.Zero }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, ShutdownTimeout = TimeSpan.FromDays(31) }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, TickIntervalMs = 0 }.Validate());
         Assert.Throws<ArgumentException>(() => new MsQuicServerOptions { Authenticator = authenticator, Handler = handler, ServerCertificate = fixture.Leaf, SessionOptions = null! }.Validate());
     }

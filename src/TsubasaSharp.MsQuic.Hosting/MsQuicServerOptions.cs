@@ -51,6 +51,12 @@ public sealed class MsQuicServerOptions
     /// <summary>QUIC connection idle timeout. Defaults to 120 seconds.</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
+    /// <summary>
+    /// Bound for connection teardown after admission or handler exit. Defaults to 10 seconds.
+    /// Must be greater than zero and no greater than 30 days.
+    /// </summary>
+    public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
     /// <summary>TS1 session options passed to <see cref="Ts1ServerSession.Create"/>.</summary>
     public Ts1SessionOptions SessionOptions { get; init; } = new();
 
@@ -70,8 +76,9 @@ public sealed class MsQuicServerOptions
             throw new ArgumentOutOfRangeException(nameof(MaxPacketSize), "MaxPacketSize must be between 64 and 65535 bytes.");
         if (MaxConcurrentSessions is < 1 or > MaximumConcurrentSessions)
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrentSessions), "MaxConcurrentSessions must be between 1 and 1024.");
-        if (AuthenticationTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(AuthenticationTimeout), "AuthenticationTimeout must be positive.");
-        if (IdleTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(IdleTimeout), "IdleTimeout must be positive.");
+        MsQuicHostTimeouts.RequireBoundedPositive(AuthenticationTimeout, nameof(AuthenticationTimeout));
+        MsQuicHostTimeouts.RequireBoundedPositive(IdleTimeout, nameof(IdleTimeout));
+        MsQuicHostTimeouts.RequireBoundedPositive(ShutdownTimeout, nameof(ShutdownTimeout));
         if (TickIntervalMs < 1) throw new ArgumentOutOfRangeException(nameof(TickIntervalMs), "TickIntervalMs must be positive.");
         if (SessionOptions is null) throw new ArgumentException("TS1 session options are required.", nameof(SessionOptions));
         if (!requireCertificate) return;
@@ -94,6 +101,7 @@ public sealed class MsQuicServerOptions
             MaxConcurrentSessions = MaxConcurrentSessions,
             AuthenticationTimeout = AuthenticationTimeout,
             IdleTimeout = IdleTimeout,
+            ShutdownTimeout = ShutdownTimeout,
             SessionOptions = SessionOptions,
             TickIntervalMs = TickIntervalMs,
         };

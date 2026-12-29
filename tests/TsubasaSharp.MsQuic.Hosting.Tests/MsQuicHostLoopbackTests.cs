@@ -1,7 +1,11 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Exit;
@@ -114,6 +118,209 @@ public sealed class MsQuicHostLoopbackTests
         Assert.Equal(0, Volatile.Read(ref harness.AcceptedFlows));
         Assert.Empty(harness.HandlerErrors);
         Assert.False(sessionSeen(harness));
+    }
+
+    [MsQuicHostFact]
+    public async Task Accepted_response_is_written_before_the_authenticated_ts1_session_is_created()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ServerHarness harness = await ServerHarness.StartAsync(ct);
+        MsQuicSessionServer server = harness.Server.DirectServer;
+        var gateEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.BeforeAcceptedResponse = async token =>
+        {
+            gateEntered.TrySetResult();
+            await releaseGate.Task.WaitAsync(token);
+        };
+
+        var validator = new MsQuicStrictCertificateValidator([harness.Certificates.Root], ServerHarness.Hostname, TimeProvider.System);
+        var options = new MsQuicClientConnectionOptions
+        {
+            RemoteEndPoint = harness.Server.DirectEndPoint,
+            IdleTimeout = TimeSpan.FromSeconds(30),
+            ClientAuthenticationOptions = new SslClientAuthenticationOptions
+            {
+                TargetHost = ServerHarness.Hostname,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                ApplicationProtocols = [MsQuicHostProtocol.Alpn],
+                RemoteCertificateValidationCallback = validator.Callback,
+            },
+        };
+
+        MsQuicConnection? connection = null;
+        MsQuicStream? stream = null;
+        try
+        {
+            connection = await MsQuicConnection.ConnectAsync(options, ct);
+            Assert.Equal(MsQuicHostProtocol.AlpnText, connection.NegotiatedApplicationProtocol.ToString());
+            stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, ct);
+            await MsQuicHostProtocol.WriteAdmissionRequestAsync(stream, harness.Token, ct);
+            await gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            // Authentication succeeded, but the Accepted byte has not been handed to the
+            // stream writer yet. No Ts1ServerSession/carrier/receive loop may exist.
+            Assert.Equal(0, server.AcceptedSessions);
+            Assert.Equal(0, server.ActiveSessions);
+            Assert.Equal(0, Volatile.Read(ref harness.HandlerCalls));
+            Assert.False(harness.SessionSeen.Task.IsCompleted);
+
+            releaseGate.TrySetResult();
+            Assert.Equal(MsQuicHostProtocol.Accepted, await MsQuicHostProtocol.ReadAdmissionResponseAsync(stream, ct));
+            Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                () => server.AcceptedSessions == 1 && Volatile.Read(ref harness.HandlerCalls) == 1,
+                TimeSpan.FromSeconds(10)), "The server did not create the TS1 session after writing Accepted.");
+            Assert.Equal(0, server.DeniedConnections);
+        }
+        finally
+        {
+            releaseGate.TrySetResult();
+            if (stream is not null) await stream.DisposeAsync();
+            if (connection is not null) await connection.DisposeAsync();
+        }
+    }
+
+    [MsQuicHostFact]
+    public async Task Disposing_server_with_a_live_peer_escalates_to_native_silent_shutdown()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ServerHarness harness = await ServerHarness.StartAsync(ct);
+        MsQuicSessionServer server = harness.Server.DirectServer;
+        await using ClientHostType host = CreateClientHost(harness, harness.Token, ServerHarness.Hostname, harness.Certificates.Root);
+        await host.StartAsync(ct);
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => server.AcceptedSessions == 1 && server.ActiveSessions == 1,
+            TimeSpan.FromSeconds(10)));
+
+        Stopwatch clock = Stopwatch.StartNew();
+        await server.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(15), ct);
+        clock.Stop();
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), "Server disposal with a live direct peer exceeded the bounded test window.");
+        Assert.True(server.SilentEscalations >= 1,
+            "The server closed a live direct peer without using the native SILENT escalation. " +
+            $"escalations={server.SilentEscalations}, fallbacks={server.SilentEscalationFallbacks}.");
+        Assert.Equal(0, server.SilentEscalationFallbacks);
+        Assert.Equal(0, server.ActiveAdmissionSlots);
+        Assert.Equal(0, server.WaitingForDrain);
+        Assert.Equal(0, server.ConnectionRunCount);
+        Assert.Equal(0, server.TrackedTaskCount);
+    }
+
+    [MsQuicHostFact]
+    public async Task Stalled_teardown_does_not_block_recovered_admission_capacity_and_dispose_reports_timeout()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ServerHarness harness = await ServerHarness.StartAsync(
+            ct, maxConcurrentSessions: 1, shutdownTimeout: TimeSpan.FromSeconds(5));
+        harness.TolerateDisposalFailure = true;
+        MsQuicSessionServer server = harness.Server.DirectServer;
+        Task? disposalTask = null;
+        var firstTeardownEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTeardown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int interceptions = 0;
+        server.CloseConnectionInterceptor = async (connection, closeCode, proceed) =>
+        {
+            Interlocked.Increment(ref interceptions);
+            firstTeardownEntered.TrySetResult();
+            await releaseTeardown.Task.WaitAsync(ct);
+            await proceed();
+        };
+
+        try
+        {
+            await using (ClientHostType host1 = CreateClientHost(harness, harness.Token, ServerHarness.Hostname, harness.Certificates.Root))
+            {
+                await host1.StartAsync(ct);
+                Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                    () => server.AcceptedSessions == 1 && server.ActiveSessions == 1,
+                    TimeSpan.FromSeconds(10)));
+                await host1.StopAsync().WaitAsync(TimeSpan.FromSeconds(15), ct);
+            }
+
+            await firstTeardownEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                () => server.ActiveAdmissionSlots == 0 && server.ActiveSessions == 0 && server.AvailableDrainSlots == 0,
+                TimeSpan.FromSeconds(5)));
+            Assert.Equal(0, server.ActiveAdmissionSlots);
+            Assert.Equal(0, server.AvailableDrainSlots);
+
+            // The first teardown slot is pinned by the interceptor. The admission slot was
+            // already released, so a fresh authenticated TS1 session can still connect and echo.
+            await using (ClientHostType host2 = CreateClientHost(harness, harness.Token, ServerHarness.Hostname, harness.Certificates.Root))
+            {
+                await host2.StartAsync(ct);
+                Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                    () => server.AcceptedSessions == 2 && Volatile.Read(ref harness.HandlerCalls) == 2,
+                    TimeSpan.FromSeconds(10)), "Stalled teardown prevented capacity recovery for a valid direct session.");
+                Assert.Equal(0, server.AvailableDrainSlots);
+
+                using (TcpClient tcp = await ConnectSocks5Async(host2.Status.LocalProxyEndPoint!.Port, ct))
+                {
+                    byte[] payload = CreatePayload(4096 + 11);
+                    NetworkStream stream = tcp.GetStream();
+                    await stream.WriteAsync(payload, ct);
+                    tcp.Client.Shutdown(SocketShutdown.Send);
+                    byte[] echoed = await ReadToEndAsync(stream, ct);
+                    Assert.True(payload.AsSpan().SequenceEqual(echoed), "The recovered direct session could not carry the TS1 echo.");
+                }
+                Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                    () => host2.Status.ActiveConnections == 0, TimeSpan.FromSeconds(5)));
+                await host2.StopAsync().WaitAsync(TimeSpan.FromSeconds(15), ct);
+            }
+
+            Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                () => server.WaitingForDrain == 1 && server.ActiveAdmissionSlots == 0 && server.ActiveSessions == 0,
+                TimeSpan.FromSeconds(10)), "The second completed handler did not enter the bounded teardown wait.");
+            Assert.Equal(0, server.AvailableDrainSlots);
+            Assert.Equal(1, server.WaitingForDrain);
+            Assert.Equal(0, server.ActiveAdmissionSlots);
+            Assert.Equal(2, server.AcceptedSessions);
+            Assert.Equal(2, Volatile.Read(ref harness.HandlerCalls));
+            Assert.Equal(0, server.DeniedConnections);
+            Assert.Equal(2, server.ConnectionRunCount);
+            Assert.Equal(2, server.TrackedTaskCount);
+            Assert.True(Volatile.Read(ref interceptions) >= 1);
+
+            // Shutdown must return at its deadline with a report, not wait forever for the
+            // gated teardown or silently claim success while owned state remains.
+            Stopwatch clock = Stopwatch.StartNew();
+            disposalTask = server.DisposeAsync().AsTask();
+            Assert.Same(disposalTask, server.DisposeAsync().AsTask());
+            TimeoutException expired = await Assert.ThrowsAsync<TimeoutException>(() => disposalTask);
+            clock.Stop();
+            Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(20));
+            Assert.Contains("ShutdownTimeout", expired.Message, StringComparison.Ordinal);
+            Assert.Contains("tracked task", expired.Message, StringComparison.Ordinal);
+            Assert.Equal(0, server.ActiveAdmissionSlots);
+            Assert.Equal(1, server.WaitingForDrain);
+            Assert.Equal(0, server.AvailableDrainSlots);
+
+            // A second DisposeAsync (also what await using issues) must re-observe the same
+            // faulted disposal task instead of reporting success while tasks remain.
+            Task repeatedDisposal = server.DisposeAsync().AsTask();
+            Assert.Same(disposalTask, repeatedDisposal);
+            TimeoutException repeated = await Assert.ThrowsAsync<TimeoutException>(() => repeatedDisposal);
+            Assert.Same(expired, repeated);
+            Assert.Equal(1, server.WaitingForDrain);
+            Assert.Equal(0, server.AvailableDrainSlots);
+        }
+        finally
+        {
+            releaseTeardown.TrySetResult();
+        }
+
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => server.WaitingForDrain == 0 && server.AvailableDrainSlots == 1 &&
+                  server.ActiveAdmissionSlots == 0 && server.ConnectionRunCount == 0 && server.TrackedTaskCount == 0,
+            TimeSpan.FromSeconds(20)), "Owned teardown did not finish after its gate was released.");
+
+        // The cached outcome remains the same after background cleanup finishes.
+        Task cachedDisposal = server.DisposeAsync().AsTask();
+        Assert.Same(disposalTask, cachedDisposal);
+        await Assert.ThrowsAsync<TimeoutException>(() => cachedDisposal);
     }
 
     private static bool sessionSeen(ServerHarness harness) => harness.SessionSeen.Task.IsCompleted;
@@ -252,6 +459,7 @@ public sealed class MsQuicHostLoopbackTests
         public required BearerTokenService Tokens { get; init; }
         public required IssuedBearerToken Issued { get; init; }
         public MsQuicServerHost Server { get; set; } = null!;
+        public bool TolerateDisposalFailure { get; set; }
         public int HandlerCalls;
         public int AcceptedFlows;
         public int EchoedBytes;
@@ -261,7 +469,7 @@ public sealed class MsQuicHostLoopbackTests
         private int _disposed;
         public string Token => Issued.RevealSecret();
 
-        public static async Task<ServerHarness> StartAsync(CancellationToken ct)
+        public static async Task<ServerHarness> StartAsync(CancellationToken ct, int maxConcurrentSessions = 4, TimeSpan? shutdownTimeout = null)
         {
             SyntheticCertFixture certificates = SyntheticCertFixture.Create(Hostname);
             string directory = Path.Combine(Path.GetTempPath(), "tsubasa-msquic-host-" + Guid.NewGuid().ToString("N"));
@@ -294,9 +502,10 @@ public sealed class MsQuicHostLoopbackTests
                     Authenticator = tokens,
                     Handler = harness.HandleSessionAsync,
                     MaxPacketSize = 16384,
-                    MaxConcurrentSessions = 4,
+                    MaxConcurrentSessions = maxConcurrentSessions,
                     AuthenticationTimeout = TimeSpan.FromSeconds(10),
                     IdleTimeout = TimeSpan.FromSeconds(30),
+                    ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(10),
                     TickIntervalMs = 10,
                     SessionOptions = new Ts1SessionOptions { PingIdleMs = 600_000, PingTimeoutMs = 600_000 },
                 };
@@ -402,6 +611,11 @@ public sealed class MsQuicHostLoopbackTests
             try
             {
                 if (Server is not null) await Server.DisposeAsync();
+            }
+            catch (TimeoutException) when (TolerateDisposalFailure)
+            {
+                // The stalled-teardown regression asserts and retains the cached timeout on
+                // the direct server; harness cleanup still releases its owned fixtures.
             }
             finally
             {

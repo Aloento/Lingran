@@ -12,10 +12,13 @@ public sealed class MsQuicClientHostOptions
     /// <summary>TS1 Mps for every node.</summary>
     public int MaxPacketSize { get; init; } = DefaultMaxPacketSize;
 
-    /// <summary>Bound for resolution, QUIC handshake, opening the stream, and the admission preamble.</summary>
+    /// <summary>
+    /// Bound for resolution, QUIC handshake, opening the stream, and the admission preamble.
+    /// Must be greater than zero and no greater than 30 days.
+    /// </summary>
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>QUIC connection idle timeout.</summary>
+    /// <summary>QUIC connection idle timeout. Must be greater than zero and no greater than 30 days.</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(120);
 
     /// <summary>Clock used for credential expiry checks.</summary>
