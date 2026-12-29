@@ -716,6 +716,7 @@ public sealed class ServerHostHttp3NativeTests
         using IssuedBearerToken expiredToken = await fixture.Tokens.IssueAsync("expired", TimeSpan.FromMilliseconds(1), ct);
         string expiredSecret = expiredToken.RevealSecret();
         await Task.Delay(150, ct);
+        // privacy-scan: allow-next-line secret.assignment reason="deliberately invalid bearer-length test sentinel; not a credential"
         string wrongLengthSecret = "too-short";
         string wrongSecret = new('A', 43);
 
