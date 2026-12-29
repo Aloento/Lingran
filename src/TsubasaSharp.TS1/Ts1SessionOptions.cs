@@ -4,12 +4,12 @@ namespace TsubasaSharp.TS1;
 
 /// <summary>
 /// Tunable TS1 session policy. The hard wire limits in <see cref="Ts1Limits"/> can never be exceeded.
-/// Defaults keep the 16 MiB reliable-flow window and matching send budgets inside the session
-/// 16 MiB send / 32 MiB receive ceilings. They are admission budgets, not eager allocations.
+/// Defaults keep the 32 MiB reliable-flow window and matching send budgets inside the session
+/// 32 MiB send / 64 MiB receive ceilings. They are admission budgets, not eager allocations.
 /// </summary>
 public sealed record Ts1SessionOptions
 {
-    internal const int DefaultReliableWindowBytes = 16 * 1024 * 1024;
+    internal const int DefaultReliableWindowBytes = 32 * 1024 * 1024;
     // One extra unit covers the full byte window at the maximum 1200-byte symbol size.
     internal const int DefaultReliableWindowUnits = (DefaultReliableWindowBytes + 1199) / 1200;
 
@@ -36,14 +36,14 @@ public sealed record Ts1SessionOptions
     public int MaxUnreliableTxQueueMessages { get; init; } = 256;
     public int MaxUnreliableRxQueueMessages { get; init; } = 256;
 
-    /// <summary>Session-wide admitted-but-unacknowledged outbound bytes; the default bounds one 16 MiB flow.</summary>
-    public long SessionSendBufferBytes { get; init; } = 16L * 1024 * 1024;
+    /// <summary>Session-wide admitted-but-unacknowledged outbound bytes; the default bounds one full reliable flow window.</summary>
+    public long SessionSendBufferBytes { get; init; } = 32L * 1024 * 1024;
     /// <summary>Per-flow admitted-but-unacknowledged bytes. Buffers grow only as data is accepted, never from this budget up front.</summary>
     public long FlowSendBufferBytes { get; init; } = DefaultReliableWindowBytes;
     /// <summary>Per-flow outbound unit cap matching the default window at 1200-byte symbols; bounds metadata for tiny units.</summary>
     public int FlowSendBufferUnits { get; init; } = DefaultReliableWindowUnits;
-    /// <summary>Session-wide receive-budget ceiling; the default covers two full 16 MiB flow windows.</summary>
-    public long SessionReceiveBufferBytes { get; init; } = 32L * 1024 * 1024;
+    /// <summary>Session-wide receive-budget ceiling; the default covers two full 32 MiB flow windows.</summary>
+    public long SessionReceiveBufferBytes { get; init; } = 64L * 1024 * 1024;
     public long FlowRepairBufferBytes { get; init; } = 4L * 1024 * 1024;
     public long MaxUnreliableAssemblyBytesPerFlow { get; init; } = 1024 * 1024;
     public long MaxUnreliableAssemblyBytesPerSession { get; init; } = 8L * 1024 * 1024;

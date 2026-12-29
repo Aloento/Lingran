@@ -65,6 +65,23 @@ public sealed partial class FabricSession
             Count("bytes_accepted", written);
         }
 
+        if (written < data.Length && flow.CanSendNew)
+        {
+            if (flow._txRightBytes <= flow._txAllocatedBytes || flow._txRightUnits <= flow._nextUnitSeq)
+            {
+                Count("peer_credit_blocked");
+            }
+            else if (_sessionTxBufferedBytes >= _options.SessionSendBufferBytes)
+            {
+                Count("session_send_buffer_blocked");
+            }
+            else if (flow._txBufferedBytes >= _options.FlowSendBufferBytes
+                     || flow._txUnits.Count >= _options.FlowSendBufferUnits)
+            {
+                Count("flow_send_buffer_blocked");
+            }
+        }
+
         return written;
     }
 
