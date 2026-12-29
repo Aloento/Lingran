@@ -30,11 +30,11 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 
 | 领域 | 树中已有的内容 | 状态 |
 | :--- | :--- | :--- |
-| **QUIC-STREAM/1 配置** | `TsubasaSharp.QuicStreams`：`QuicStreamServerHost`、`QuicStreamClientHostComposer`、`QuicStreamExitSession`。服务器宣告 max(66, MaxConcurrentFlowsPerConnection + 2) 条入站双向流、每连接 64 条活跃流、16 MiB 流 / 64 MiB 连接窗口、64 KiB 缓冲、5 s 开放头超时与 10 s 握手/认证/连接超时。客户端调优：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、CUBIC 或 BBR。 | 已接线：CLI 唯一载体、`ServerHost` 可选监听器（`quicStream`）、桌面运行时。不是 HTTP/3 或 WebTransport。45 项测试：11 项非门控 + 34 项门控 Windows x64 原生回环用例。 |
+| **QUIC-STREAM/1 配置** | `TsubasaSharp.QuicStreams`：`QuicStreamServerHost`、`QuicStreamClientHostComposer`、`QuicStreamExitSession`。服务器宣告 max(66, MaxConcurrentFlowsPerConnection + 2) 条入站双向流、每连接 64 条活跃流、16 MiB 流 / 64 MiB 连接窗口、64 KiB 缓冲、5 s 开放头超时与 10 s 握手/认证/连接超时。客户端调优：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、CUBIC 或 BBR。 | 已接线：CLI 唯一载体、`ServerHost` 可选监听器（`quicStream`）、桌面运行时。不是 HTTP/3 或 WebTransport。46 项测试：12 项非门控 + 34 项门控 Windows x64 原生回环用例。 |
 | **客户端入口与主机** | `Entry` 回环 SOCKS5 CONNECT 与 HTTP CONNECT；`ClientHost` 组合策略、注入的直连 TCP 出口、调用方提供的自定义 DNS（用于域名 TCP 目标）与运行时派生出口健康。 | 已接线。无 DNS 时仅数值 TCP；SOCKS5 UDP ASSOCIATE 被拒绝，`DispatchUdpAsync` 以 `Unavailable` 失败关闭。 |
 | **出口库** | `TcpExitProtocol` v1 线格式编解码、`TcpExitAuthorizationContext`、`ITcpExitAuthorizer`、`ITcpExitConnector`、`SocketTcpExitConnector`；为未来传输保留 UDP 协议/契约/连接器。 | TCP 通过 QUIC-STREAM/1 已接线。旧 `TcpExitService`/`UdpExitService` 已删除；**UDP 能力等待薄 DATAGRAM，目前不可用**。 |
 | **策略与规则集** | 不可变已编译快照、有序首命中规则、规则集匹配、失败关闭默认值、保护底线；内嵌规范规则集、受校验存储、feed 与离线 bootstrap。 | 通过显式参数接入 `ClientHost` 与 CLI。 |
-| **服务器主机** | HTTPS Cover 站点、bearer 令牌生命周期、可选的 `quicStream` QUIC-STREAM/1 监听器（真实 cover 主机 + 单独监听器、复制 cover 证书）与主机自持 ACME 生命周期。 | 边界明确的开发可执行程序。旧 `httpLane` 与 `Exit.Hosting` 已删除；`quicStream` 拒绝 `--tls12-compatibility`。未配置 `quicStream` 时仅提供 cover。 |
+| **服务器主机** | HTTPS Cover 站点、bearer 令牌生命周期、可选的 `quicStream` QUIC-STREAM/1 监听器（真实 cover 主机 + 单独监听器、可热重载的 cover 证书）与主机自持 ACME 生命周期。 | 边界明确的开发可执行程序。旧 `httpLane` 与 `Exit.Hosting` 已删除；`quicStream` 拒绝 `--tls12-compatibility`。未配置 `quicStream` 时仅提供 cover。 |
 | **桌面** | 共享进程内 `Desktop.Runtime` 的 Fluent 2 浅色/深色 Avalonia 壳：严格配置加载、生命周期、实时薄出口健康、已编译策略卡片、配置派生诊断，以及区分结构有效性与运行时准入的设置。 | 开发者预览；通过 `QuicStreamClientHostComposer` 组合 QUIC-STREAM/1。尚未打包。 |
 | **DNS** | DoH、DoT、UDP/TCP 上游、按池缓存、Fake-IP 与回环监听器。 | 库；CLI 只使用进程内自定义 DNS 路径处理域名 TCP 目标。 |
 | **平台集成** | Linux TUN 路由后端、Windows Wintun 设备与有界 IPv4 路由事务后端、系统代理计划/适配器、Linux TCP 自动调优命令。 | 多数为独立库，未端到端接线。Linux 自动调优要求显式 root + `--consent`，只用注入文件系统测试。 |
@@ -115,7 +115,7 @@ sudo tsubasa network-tuning restore --consent
 
 ## 验证与边界
 
-- **当前树：** 89 个项目（47 源代码、42 测试）。Release 解决方案构建成功；标准测试通过（3,649 通过、54 跳过、0 失败），设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>` 时原生门控运行也通过（3,700 通过、12 跳过、0 失败）。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`privacy-scan.py --tracked` 报告 0 项发现。
+- **当前树：** 89 个项目（47 源代码、42 测试）。Release 解决方案构建成功；标准测试通过（3,649 通过、54 跳过、0 失败），设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>` 时原生门控运行也通过（共 3,706 项，3,694 通过、12 跳过、0 失败）。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`privacy-scan.py --tracked` 报告 0 项发现。
 - **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控的 Windows x64 测试，需要运营者提供的 MsQuic 2.6.5 OpenSSL 运行时。此处不重新声明早先记录的原生运行结果；生产、远程节点、Linux/ARM64、有损网络与吞吐/抗检测资格均未验证。
 - **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
 - **密钥留在本地。** 令牌存储只保存摘要而非明文；配置凭据引用为环境变量或仅所有者可读文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限。

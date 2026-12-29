@@ -35,7 +35,7 @@ Entry  ──►  ClientHost（策略规则/规则集、域名目标自定义 DN
               │  后续每个双向流：一条 TcpExitProtocol 流
               ▼
          ServerHost: QuicStreamServerHost
-              │  独立 MsQuic 监听器，克隆 cover 证书
+              │  独立 MsQuic 监听器，每次新握手取当前 cover 证书
               │  按 token 存储执行 bearer 准入
               ▼
          Exit: TcpExitProtocol 打开头、授权器、SocketTcpExitConnector
@@ -54,7 +54,7 @@ Entry  ──►  ClientHost（策略规则/规则集、域名目标自定义 DN
 
 ## 服务端组合
 
-`ServerHost` 组合 `Cover`（Kestrel HTTPS）与 `Auth`，可选 `Acme.Hosting`。存在 `ServerConfig.quicStream` 时，`QuicStreamServerHost` 在 cover 服务旁启动**独立** MsQuic 监听器，共享 token 存储并使用 cover 证书副本。它校验 `bind`/`port`/`tokenStoreDirectory`/`allow`，执行流数与接收窗口边界，并在停止时清理监听器与证书副本。`quicStream` 与 `--tls12-compatibility` 冲突。未配置 `quicStream` 时仅提供 cover 站点。旧 `httpLane` 配置分支与 HTTP-lane 托管分支已移除。
+`ServerHost` 组合 `Cover`（Kestrel HTTPS）与 `Auth`，可选 `Acme.Hosting`。存在 `ServerConfig.quicStream` 时，`QuicStreamServerHost` 在 cover 服务旁启动**独立** MsQuic 监听器，共享 token 存储，并在每次新 QUIC 握手时选择 cover 宿主当前的证书快照。证书重载无需重启监听器即可作用于新的 QUIC 握手；已建立的连接保留其协商证书。它校验 `bind`/`port`/`tokenStoreDirectory`/`allow`，执行流数与接收窗口边界，并在停止时清理监听器与证书副本。`quicStream` 与 `--tls12-compatibility` 冲突。未配置 `quicStream` 时仅提供 cover 站点。旧 `httpLane` 配置分支与 HTTP-lane 托管分支已移除。
 
 ## 配置与存储
 

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Entry;
@@ -201,6 +203,34 @@ public sealed class QuicStreamProtocolTests
 
         var aboveMinimum = options with { MaxConcurrentFlowsPerConnection = 65 };
         Assert.Equal(67, QuicStreamSessionServer.CreateConnectionOptions(aboveMinimum).MaxInboundBidirectionalStreams);
+    }
+
+    [Fact]
+    public void Server_options_accept_a_certificate_source_and_expose_a_stable_fingerprint()
+    {
+        using var certificates = SyntheticCertFixture.Create("localhost");
+        var options = new QuicStreamServerOptions
+        {
+            CertificateSource = _ => ValueTask.FromResult(new QuicStreamServerCertificate(certificates.Leaf)),
+            Authenticator = new BearerTokenService(new InMemoryBearerTokenStore()),
+        };
+        options.Validate();
+
+        Assert.Throws<ArgumentException>(() => new QuicStreamServerOptions
+        {
+            Authenticator = new BearerTokenService(new InMemoryBearerTokenStore()),
+        }.Validate());
+
+        var selection = new QuicStreamServerCertificate(certificates.Leaf);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(certificates.Leaf.RawData)), selection.Fingerprint);
+        Meziantou.Framework.MsQuic.MsQuicServerConnectionOptions connection =
+            QuicStreamSessionServer.CreateConnectionOptions(options, selection.Certificate, selection.CertificateContext);
+        Assert.Same(selection.Certificate, connection.ServerAuthenticationOptions.ServerCertificate);
+        Assert.Equal(66, connection.MaxInboundBidirectionalStreams);
+        Assert.Equal([QuicStreamProtocol.AlpnText], connection.ServerAuthenticationOptions.ApplicationProtocols!.Select(static p => p.ToString()).ToArray());
+
+        using var publicOnly = X509CertificateLoader.LoadCertificate(certificates.Leaf.Export(X509ContentType.Cert));
+        Assert.Throws<ArgumentException>(() => new QuicStreamServerCertificate(publicOnly));
     }
 
     [Fact]

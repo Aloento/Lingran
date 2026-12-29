@@ -25,6 +25,14 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 Native-gated cases are Windows x64 loopback tests only; they do not exercise remote nodes, lossy networks, Linux or ARM64.
 
+The composed server's local active-probe baseline (frozen v0 observations plus JSON report) is
+repeatable with the native-gated acceptance test; see
+[ADR-0001](../adr/ADR-0001-anti-detect-hardening.md):
+
+```powershell
+./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json
+```
+
 ## Repository checks
 
 ```powershell
@@ -73,6 +81,7 @@ Outputs are generated under `artifacts/windows-x64/` (bundle directory, ZIP and 
 - [Security model](security.md) — trust boundaries and limits
 - [Module reference](modules.md) — every project by role
 - [Documentation index](index.md) · [README](../../README.md)
+- [ADR-0001: Anti-detection hardening of QUIC-STREAM/1](../adr/ADR-0001-anti-detect-hardening.md)
 
 ---
 

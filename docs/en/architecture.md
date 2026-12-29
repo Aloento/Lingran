@@ -35,7 +35,7 @@ Entry  ──►  ClientHost (policy rules/rule sets, custom DNS for domain targ
               │  each later bidi stream: one TcpExitProtocol flow
               ▼
          ServerHost: QuicStreamServerHost
-              │  separate MsQuic listener, copied cover certificate
+              │  separate MsQuic listener, current cover certificate per new handshake
               │  bearer admission against the token store
               ▼
          Exit: TcpExitProtocol open header, authorizer, SocketTcpExitConnector
@@ -54,7 +54,7 @@ Key properties:
 
 ## Server composition
 
-`ServerHost` composes `Cover` (Kestrel HTTPS) with `Auth` and optionally `Acme.Hosting`. When `ServerConfig.quicStream` is present, `QuicStreamServerHost` starts a **separate** MsQuic listener beside the cover server, sharing the token store and a copy of the cover certificate. It validates `bind`/`port`/`tokenStoreDirectory`/`allow`, enforces the flow and receive-window bounds, and cleans up the listener and certificate copy on stop. `quicStream` conflicts with `--tls12-compatibility`. Without `quicStream` the host serves only the cover site. The legacy `httpLane` configuration branch and HTTP-lane hosting branches are gone.
+`ServerHost` composes `Cover` (Kestrel HTTPS) with `Auth` and optionally `Acme.Hosting`. When `ServerConfig.quicStream` is present, `QuicStreamServerHost` starts a **separate** MsQuic listener beside the cover server, sharing the token store and selecting the cover host's current certificate snapshot for each new QUIC handshake. A certificate reload updates new QUIC handshakes without restarting the listener; established connections keep their negotiated certificate. It validates `bind`/`port`/`tokenStoreDirectory`/`allow`, enforces the flow and receive-window bounds, and cleans up the listener and certificate copies on stop. `quicStream` conflicts with `--tls12-compatibility`. Without `quicStream` the host serves only the cover site. The legacy `httpLane` configuration branch and HTTP-lane hosting branches are gone.
 
 ## Configuration and storage
 

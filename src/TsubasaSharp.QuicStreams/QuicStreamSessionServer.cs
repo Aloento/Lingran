@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Exit;
@@ -107,11 +108,12 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         MsQuicHostRuntime.EnsureSupported();
+        var connectionOptions = new ConnectionOptionsProvider(options);
         var listenerOptions = new MsQuicListenerOptions
         {
             ListenEndPoint = options.ListenEndPoint,
             ListenBacklog = Math.Max(64, options.MaxConcurrentSessions * 4),
-            ConnectionOptionsCallback = (_, _) => ValueTask.FromResult(CreateConnectionOptions(options)),
+            ConnectionOptionsCallback = connectionOptions.GetAsync,
         };
         listenerOptions.ApplicationProtocols.Add(QuicStreamProtocol.Alpn);
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
@@ -160,6 +162,10 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
     internal Exception? AcceptLoopFailure => Volatile.Read(ref _acceptLoopFailure);
 
     internal static MsQuicServerConnectionOptions CreateConnectionOptions(QuicStreamServerOptions options)
+        => CreateConnectionOptions(options, options.ServerCertificate!, options.ServerCertificateContext);
+
+    internal static MsQuicServerConnectionOptions CreateConnectionOptions(
+        QuicStreamServerOptions options, X509Certificate2 certificate, SslStreamCertificateContext? certificateContext)
     {
         return new MsQuicServerConnectionOptions
         {
@@ -177,12 +183,45 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
             StreamDisposeTimeout = TimeSpan.FromMilliseconds(Math.Max(50, Math.Min(1000, options.CleanupTimeout.TotalMilliseconds))),
             ServerAuthenticationOptions = new SslServerAuthenticationOptions
             {
-                ServerCertificate = options.ServerCertificate!,
-                ServerCertificateContext = options.ServerCertificateContext,
+                ServerCertificate = certificate,
+                ServerCertificateContext = certificateContext,
                 EnabledSslProtocols = SslProtocols.Tls13,
                 ApplicationProtocols = [QuicStreamProtocol.Alpn],
             },
         };
+    }
+
+    private sealed class ConnectionOptionsProvider
+    {
+        private readonly QuicStreamServerOptions _options;
+        private readonly MsQuicServerConnectionOptions? _staticOptions;
+        private readonly object _gate = new();
+        private MsQuicServerConnectionOptions? _cachedOptions;
+        private string? _cachedFingerprint;
+
+        internal ConnectionOptionsProvider(QuicStreamServerOptions options)
+        {
+            _options = options;
+            if (options.CertificateSource is null)
+                _staticOptions = CreateConnectionOptions(options);
+        }
+
+        internal async ValueTask<MsQuicServerConnectionOptions> GetAsync(SslClientHelloInfo clientHello, CancellationToken cancellationToken)
+        {
+            if (_staticOptions is not null) return _staticOptions;
+            QuicStreamServerCertificate certificate = await _options.CertificateSource!(cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("The QUIC-STREAM/1 certificate source returned null.");
+            lock (_gate)
+            {
+                if (_cachedOptions is null || !string.Equals(_cachedFingerprint, certificate.Fingerprint, StringComparison.Ordinal))
+                {
+                    MsQuicServerConnectionOptions next = CreateConnectionOptions(_options, certificate.Certificate, certificate.CertificateContext);
+                    _cachedOptions = next;
+                    _cachedFingerprint = certificate.Fingerprint;
+                }
+                return _cachedOptions;
+            }
+        }
     }
 
     /// <summary>
