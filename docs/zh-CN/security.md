@@ -25,7 +25,7 @@
 - **禁用特性：** 0-RTT 与 DATAGRAM（QUIC v0）。未实现 HTTP/3。不存在向其他载体的迁移。
 - **流 0** 在任何出口流前完成 bearer 准入（`TS1Q` 帧、单字节回复）。后续客户端发起的双向流各承载恰好一条 `TcpExitProtocol` 流：数值打开头（IPv4 9 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 回复，随后原始中继字节。
 - **边界：** 默认 66 条服务端入站双向流，上限 258（`max(66, MaxConcurrentFlowsPerConnection + 2)`）、每连接 64 条活动流、流接收窗口 16 MiB 与连接接收窗口 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。支持的客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、拥塞控制 `cubic`（默认）或 `bbr`。
-- **证书处理：** 通过 `MsQuic.Hosting` 保留的 `MsQuicStrictCertificateValidator` 与宿主协议辅助严格校验；服务端监听器克隆 cover 证书。证书校验失败对该次尝试为终止错误。
+- **证书处理：** 通过 `MsQuic.Hosting` 保留的 `MsQuicStrictCertificateValidator` 与宿主协议辅助严格校验；服务端监听器在每次新握手时选择 cover 宿主当前的证书快照，并可为新握手实时重载证书（已建立的连接保留其证书）。证书校验失败对该次尝试为终止错误。
 - **UDP 不可用：** 配置禁用 DATAGRAM，因此无法承载 UDP 出口。SOCKS5 UDP ASSOCIATE 被拒绝；保留的 `UdpExitProtocol`/连接器/授权器接口仅为编译期接缝。这是有文档的失败关闭行为，待 thin DATAGRAM 传输实现。
 
 ## 客户端宿主保证

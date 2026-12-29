@@ -12,7 +12,7 @@
 | Cover | `TsubasaSharp.Cover` site/cover behaviour, warnings and listeners |
 | Credentials | `TsubasaSharp.Auth` bearer-token issue, list, revoke and rotate over an atomic JSON token store |
 | Optional exit listener | Separate native MsQuic listener for `ts1-quic-stream/1` (QUIC v1 + TLS 1.3); TCP exit only; no DATAGRAM or UDP exit |
-| Certificates | Cover certificate reused (cloned) by the thin listener; optional host-owned ACME lifecycle |
+| Certificates | Cover certificate shared by cover TCP and new QUIC handshakes with live reload; optional host-owned ACME lifecycle |
 | State | Atomic JSON files for tokens and scalar state; keys unencrypted at rest in this pre-release |
 
 ## Running
@@ -27,7 +27,8 @@ Without a `quicStream` section the server is cover-only. The optional `quicStrea
 - `allow` — 1–32 explicit numeric CIDR + TCP port rules, default-deny, no wildcard;
 - optional receive-window, stream/flow concurrency, timeout and tuning bounds validated by Config.
 
-See the Config README for the exact fields and limits. Configuration changes require a restart.
+See the Config README for the exact fields and limits. Configuration changes require a restart;
+certificate material can rotate live through `ReloadCertificateAsync` (see below).
 
 ## Thin QUIC-STREAM/1 listener
 
@@ -37,10 +38,16 @@ When `quicStream` is present, `QuicStreamServerHost` starts a **separate** MsQui
 - Client stream 0 carries the `TS1Q` bearer admission preamble and a one-byte reply; the server checks the bearer token against the configured token store before admitting exit flows.
 - Every later client-initiated bidirectional stream carries exactly one `TcpExitProtocol` TCP exit flow: numeric open header (IPv4 9 / IPv6 21 bytes), two-byte `[1, TcpExitStatus]` reply, raw relay bytes. Authorization uses the configured numeric allow rules and the real `SocketTcpExitConnector`.
 - Defaults and bounds are enforced by `QuicStreamServerHost` and Config: 66 inbound bidirectional streams by default (up to 258), 64 live flows per connection by default, 16 MiB stream and 64 MiB connection receive windows within a 256 MiB budget, 64 KiB buffers, 5 s header timeout and 10 s handshake/admission/connect timeouts.
-- The listener clones the cover certificate at start and disposes both the listener and the certificate copy on stop. There is no certificate hot reload and no revocation check (`X509RevocationMode.NoCheck`).
+- Each new listener handshake uses the cover host's current certificate snapshot, so a cover
+  certificate reload is visible on UDP without restarting the listener. `ReloadCertificateAsync`
+  reloads the cover certificate; `CurrentCertificateFingerprint` reports the certificate selected
+  for new QUIC handshakes; existing connections keep their negotiated certificate; a failed reload
+  keeps the previous certificate active. Cloned certificate material is owned by the host and
+  disposed on stop. There is no SNI-based selection and no revocation check
+  (`X509RevocationMode.NoCheck`).
 - The operator must supply the MsQuic 2.6.5 OpenSSL x64 native runtime in the application directory; it is not committed and the shared .NET runtime's older 2.5.12 is not a substitute.
 
-The TUN/L3 path, HTTP/3, WebTransport, UDP exit and DATAGRAM are not implemented. The old `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond` and `Exit.Hosting` projects and their host branches/tests were removed in v1; retained schema names and `TcpExitProtocol`/`UdpExitProtocol` contracts do not imply a legacy runtime.
+The TUN/L3 path, HTTP/3, WebTransport, UDP exit and DATAGRAM are not implemented. The old `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond` and `Exit.Hosting` projects and their host branches/tests were removed in v1; retained schema names and `TcpExitProtocol`/`UdpExitProtocol` contracts do not imply a legacy runtime. See [ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md) for the proposed HTTP/3 cover profile and the recorded anti-detection gaps.
 
 ## ACME and tokens
 
@@ -56,7 +63,7 @@ The TUN/L3 path, HTTP/3, WebTransport, UDP exit and DATAGRAM are not implemented
 
 ## Tests
 
-`tests/TsubasaSharp.ServerHost.Tests` covers configuration and plan validation, `quicStream` composition/conflict rules, listener binding and cleanup scenarios, token lifecycle and cover/ACME hosting with fakes and loopback sockets. Release results for this tree: 111 passed, 3 skipped (environment-gated native cases). The former HTTP-lane server tests were removed with the runtime.
+`tests/TsubasaSharp.ServerHost.Tests` covers configuration and plan validation, `quicStream` composition/conflict rules, listener binding and cleanup scenarios, token lifecycle and cover/ACME hosting with fakes and loopback sockets, live certificate rotation, and the repeatable local active-probe baseline. Release results on Windows 10 x64 with the native gate enabled: 114 passed, 1 skipped (a real-Pebble ACME test); without the native gate the three thin QUIC native cases are skipped. The former HTTP-lane server tests were removed with the runtime.
 
 ## Related documentation
 

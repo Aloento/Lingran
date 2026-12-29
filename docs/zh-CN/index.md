@@ -27,7 +27,7 @@ Tsubasa-Sharp 是一个净室实现的网络传输与路由基础。当前唯一
 | **QUIC-STREAM/1 传输层** | `TsubasaSharp.QuicStreams` 在 QUIC v1 + TLS 1.3 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`。该配置禁用 0-RTT 与 DATAGRAM（v0），仅承载 TCP，并严格按调用方根证书校验证书。 |
 | **客户端路径** | `Entry` 回环 SOCKS5/HTTP CONNECT → `ClientHost` 策略 + 注入的 `IClientHostDirectTcpExit`（经 `QuicStreamClientHostComposer` 使用 `QuicStreamExitSession`）→ 在 QUIC 流上发送 `TcpExitProtocol` 请求。域名 TCP 目标可选自定义 DNS；SOCKS5 UDP ASSOCIATE 被拒绝。 |
 | **CLI** | `check-config`、`run`、离线 `simulate-policy`、`rule-sets-bootstrap`、系统代理 restore/recover、需显式管理员权限的 Linux `network-tuning` 与帮助。`run` 始终通过 `QuicStreamClientHostComposer.CreateHost` 组合 QUIC-STREAM/1；`run` 与 `check-config --check-secrets` 要求 `--trust-root`。 |
-| **ServerHost** | HTTPS Cover 站点、bearer-token 生命周期、可选 QUIC-STREAM/1 监听器（通过 `quicStream`，真实 cover 宿主 + 独立监听器、克隆 cover 证书、清理）以及宿主自持 ACME 生命周期。未配置 `quicStream` 时仅提供 cover。 |
+| **ServerHost** | HTTPS Cover 站点、bearer-token 生命周期、可选 QUIC-STREAM/1 监听器（通过 `quicStream`，真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理）以及宿主自持 ACME 生命周期。未配置 `quicStream` 时仅提供 cover。 |
 | **Desktop** | Fluent 2 浅色/深色 Avalonia 外壳，七个页面与共享进程内 `Desktop.Runtime`：严格配置校验、QUIC-STREAM/1 客户端会话、实时 thin 出口健康、编译后策略卡片与按需的配置派生诊断。尚未打包。 |
 | **策略、规则集、DNS** | 编译后策略快照与选择器；确定性规则集编译器/存储/订阅；DNS 工具包，CLI 仅在进程内使用自定义 DNS。 |
 | **平台集成** | TUN 规划/路由后端、事务化系统代理适配器、Linux `network-tuning`。未端到端接入；TUN/系统代理变更需显式启用，并以假实现测试。 |

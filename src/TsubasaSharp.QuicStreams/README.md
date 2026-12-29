@@ -9,8 +9,8 @@ and Desktop: `tsubasa run` and the Desktop runtime compose it through
 `QuicStreamClientHostComposer`, with a required trust root and no protocol selector or legacy
 TS1 fallback, and `check-config --check-secrets` composes and disposes the same host. The server
 `ServerConfig.quicStream` section wires the optional listener (`check-config` validates
-without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a cloned cover
-certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning. The legacy
+without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a live-reloadable
+cover certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning. The legacy
 HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or
 performance qualification, and no native binaries are committed.
 
@@ -23,9 +23,15 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
 - **Server host** — `QuicStreamServerHost.StartAsync(ServerConfig, QuicStreamServerOptions,
   ServerHostOptions?, CancellationToken)` starts the real `ServerHost` (cover HTTPS) and a
   separate QUIC-STREAM/1 listener on the options' `ListenEndPoint`, using a cloned snapshot of
-  the host's current cover certificate. `DirectServer` is the public `QuicStreamSessionServer`
+  the host's current cover certificate for each new handshake. `DirectServer` is the public `QuicStreamSessionServer`
   with its `Statistics` counters and `GetConnectionStatisticsSnapshots()`. A lower-level
   `QuicStreamSessionServer.StartAsync(QuicStreamServerOptions, CancellationToken)` is also public.
+  `ReloadCertificateAsync` reloads the cover certificate and the next QUIC handshake uses the
+  replacement; `CurrentCertificateFingerprint` reports the certificate currently selected for new
+  handshakes. Existing connections keep the certificate they negotiated with, and a failed reload
+  keeps the previous certificate active. Lower-level callers can supply a per-handshake
+  `QuicStreamServerOptions.CertificateSource` returning a `QuicStreamServerCertificate`; the
+  session server caches connection options by certificate fingerprint under a lock.
 - **Client side** — `QuicStreamClientHostComposer.CreateHost(plan, policySnapshot, secrets,
   QuicStreamClientOptions, ClientHostOptions?)` returns a real `ClientHost` whose exits are direct
   QUIC-STREAM/1 `IClientHostDirectTcpExit` sessions (`QuicStreamExitSession`).
@@ -142,9 +148,15 @@ session to `Unavailable` and refuses new flows.
 - No TS1 packets, TS1 sessions, HTTP/3, WebTransport or HTTP/3 cover on this path; no UDP exit.
 - DATAGRAM is disabled in v0, so pre-admission and unknown-flow datagram handling is not implemented;
   a connection cannot negotiate RFC 9221 datagrams with this profile.
-- No certificate hot reload (the cover certificate is cloned at start), no revocation check
-  (`X509RevocationMode.NoCheck`), no Linux/ARM64 or Schannel evidence, no congestion-control
-  performance comparison gated, and no production qualification.
+- No SNI-based certificate selection (every server name receives the same cover certificate), no
+  revocation check (`X509RevocationMode.NoCheck`), no Linux/ARM64 or Schannel evidence, no
+  congestion-control performance comparison gated, and no production qualification.
+- Anti-detection gaps are recorded in [ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md):
+  the v0 public listener still offers only the custom ALPN, lacks real HTTP/3 cover, answers
+  unauthenticated admission with distinct bytes/close codes/timers and has library-level
+  fingerprint differences. The implemented slice covers wire-neutral live certificate rotation
+  and a repeatable local active-probe acceptance check; the HTTP/3 cover profile is proposed but
+  not implemented.
 
 ## Runtime requirement
 
@@ -155,9 +167,10 @@ This is the same native runtime requirement as `TsubasaSharp.MsQuic` and `Tsubas
 
 ## Tests
 
-`tests/TsubasaSharp.QuicStreams.Tests` contains 45 tests: 11 ungated unit tests (wire constants,
+`tests/TsubasaSharp.QuicStreams.Tests` contains 46 tests: 12 ungated unit tests (wire constants,
 defaults and bounds, receive-window budget validation, client/server connection options,
-admission and `TcpExitProtocol` wire vectors, retained `ClientCarrierKind` numeric values, composer validation)
+admission and `TcpExitProtocol` wire vectors, retained `ClientCarrierKind` numeric values, composer validation,
+certificate source validation and fingerprint stability)
 and 34 environment-gated Windows x64 native tests (27 raw MsQuic loopback contract tests plus 7
 `QuicStreamExitSession` / real `ClientHost` / composer tests). Without the opt-in the 34
 gated tests are discovered and skipped; an ungated run does not constitute a native pass.
@@ -190,7 +203,7 @@ dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.
 
 Recorded evidence on Windows 10 x64, .NET 11.0.1, with the MsQuic 2.6.5 OpenSSL x64 DLL
 (SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`): the gated run reported
-**45 passed, 0 failed, 0 skipped** (11 unit + 27 raw loopback + 7 client). The test project
+**46 passed, 0 failed, 0 skipped** (12 unit + 27 raw loopback + 7 client). The test project
 adds a self-contained win-x64 runtime so the native cases load the supplied DLL rather than the
 shared framework's older runtime. These are same-process local Windows loopback results only;
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
@@ -201,9 +214,19 @@ recorded `TsubasaSharp.Cli.Tests` at **110 passed** (including six `ThinQuicFact
 real `check-config --check-secrets` thin composition with environment and owner-only file
 credentials, multi-node/default-pool reporting, custom DNS, valid trust-root handling without
 opening sockets, and the compiled `ServerHost serve` + `Cli run` SOCKS5→QUIC-STREAM/1→TCP-exit
-end-to-end case), `TsubasaSharp.ServerHost.Tests` at **145 passed with 11 unrelated skips**
-(two native thin cases), and `TsubasaSharp.Config.Tests` at **332 passed**. These are bounded
-local results, not production, remote-node, anti-detection or throughput qualification.
+end-to-end case) and `TsubasaSharp.Config.Tests` at **332 passed**. The current tree's
+`TsubasaSharp.ServerHost.Tests` native-gated Release run recorded **114 passed, 1 skipped**
+(the real-Pebble ACME case), including the certificate-rotation and active-probe native cases;
+`TsubasaSharp.QuicStreams.Tests` recorded **46 passed, 0 skipped**. These are bounded local
+results, not production, remote-node, anti-detection or throughput qualification.
+
+The composed server's active-probe baseline is repeatable through
+`tests/TsubasaSharp.ServerHost.Tests/AntiDetectProbeAcceptanceNativeTests.cs`. Set
+`TSUBASHARP_ANTI_DETECT_PROBE_REPORT` to a file path (or run
+`scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll <path>`) to write the JSON report while the test
+asserts the frozen v0 observations. See
+[ADR-0001](../../docs/adr/ADR-0001-anti-detect-hardening.md) for the baseline, the proposed HTTP/3
+cover profile and the remaining gaps.
 
 ## Attribution and licenses
 
