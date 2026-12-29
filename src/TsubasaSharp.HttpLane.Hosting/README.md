@@ -50,6 +50,7 @@ await using var sessions = new HttpLaneSessionServer(
 await using var cover = new CoverServer(new CoverServerOptions
 {
     Preprocessor = sessions.Lane.TryHandleAsync,
+    EnableHttpLaneHttp2Tuning = true,
     ConfigureServices = services =>
     {
         services.AddSingleton<IBearerTokenStore>(store);

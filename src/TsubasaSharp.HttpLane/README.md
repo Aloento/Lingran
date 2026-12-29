@@ -98,6 +98,7 @@ await using var cover = new CoverServer(new CoverServerOptions
         Domains = ["example.com"],
     },
     Preprocessor = lane.TryHandleAsync,
+    EnableHttpLaneHttp2Tuning = true, // opt in only on a listener that actually serves HttpLane
     ConfigureServices = services =>
     {
         services.AddSingleton<IBearerTokenStore>(store);

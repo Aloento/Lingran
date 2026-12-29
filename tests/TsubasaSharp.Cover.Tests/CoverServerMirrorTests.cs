@@ -161,7 +161,9 @@ public sealed class CoverServerMirrorTests
             {
                 Assert.Equal("data: first", await reader.ReadLineAsync(readTimeout.Token));
                 Assert.Equal(string.Empty, await reader.ReadLineAsync(readTimeout.Token));
-                Assert.True(firstEventSent.Task.IsCompleted);
+                // The flushed bytes can reach the test client before the upstream request's continuation
+                // records that its write completed. Await the signal instead of observing it too early.
+                await firstEventSent.Task.WaitAsync(readTimeout.Token);
                 // The second event has not even been written by the upstream, yet the first is already
                 // visible to the TLS client: the mirror is streaming rather than buffering the response.
                 Assert.False(releaseSecondEvent.Task.IsCompleted);

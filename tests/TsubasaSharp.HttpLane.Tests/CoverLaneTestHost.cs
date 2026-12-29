@@ -60,6 +60,7 @@ internal sealed class CoverLaneTestHost : IAsyncDisposable
                 ExplicitlyAllowSelfSigned = true,
             },
             Preprocessor = lane.TryHandleAsync,
+            EnableHttpLaneHttp2Tuning = true,
             ConfigureServices = services =>
             {
                 services.AddSingleton<IBearerTokenStore>(Store);
