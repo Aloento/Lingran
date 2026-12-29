@@ -26,7 +26,10 @@ tests; the thin profile negotiates `ts1-quic-stream/1`.
 
 Native calls use the operator-supplied **MsQuic 2.6.5 OpenSSL x64** runtime beside the
 application. The repository does not commit the DLL. `MsQuicHostRuntime.EnsureSupported()` checks
-the loaded library version before a native host starts.
+the loaded library version before a native host starts. The optional Windows x64 reference packaging
+script (`packaging/windows-x64/build.ps1`) validates the operator-supplied DLL and stages it
+app-locally in the generated bundle; ordinary builds and tests require the operator to place the
+DLL beside the executable.
 
 ## Verification
 
@@ -39,4 +42,4 @@ gated native loopback tests (set `TSUBASHARP_MSQUIC_INTEGRATION=1` and build wit
 
 See the repository [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md) and
 [`../TsubasaSharp.MsQuic/README.md`](../TsubasaSharp.MsQuic/README.md) for Meziantou and MsQuic
-license references. The native runtime is supplied by the operator, not committed or redistributed.
+license references. The native runtime is supplied by the operator and is not committed; `packaging/windows-x64/build.ps1` stages that operator-supplied DLL only into the generated Windows x64 reference bundle and copies the MsQuic license texts into its `licenses/` directory.

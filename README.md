@@ -20,7 +20,7 @@ Tsubasa-Sharp is a network transport and routing foundation whose only wired car
 | Aspect | Current state |
 | :--- | :--- |
 | **Stage** | Clean-room pre-release foundation; active development |
-| **Release** | No v1.0.0 tag, package, installer or service |
+| **Release** | No v1.0.0 tag, published package, installer or service |
 | **Carrier** | QUIC-STREAM/1 (`ts1-quic-stream/1`) over QUIC v1 and TLS 1.3, bearer admission on stream 0, one reliable TCP exit flow per later client bidirectional stream. DATAGRAM, UDP exit and 0-RTT are disabled (v0). Legacy TS1 session/runtime and HTTP-lane/HTTP2 carrier projects were removed. |
 | **Hosts** | `tsubasa` client CLI, `ServerHost` development server, Avalonia desktop shell backed by `Desktop.Runtime` — all thin QUIC-STREAM/1 only |
 | **Runtime requirement** | Operator-supplied native MsQuic **2.6.5 OpenSSL x64** (not committed); `--trust-root` is required by `run` and `check-config --check-secrets` |
@@ -91,6 +91,17 @@ dotnet run --project src/TsubasaSharp.Desktop
 ```
 
 `ServerConfig.quicStream` enables the separate QUIC-STREAM/1 listener beside Cover HTTPS; without it the server is cover-only. Client `quicStream` tuning and server bounds are optional. `tsubasa simulate-policy --config client.json --facts flow-facts.json` evaluates strict synthetic facts offline without sockets, DNS, secrets or settings changes.
+
+### Windows x64 reference bundle
+
+A tracked packaging slice for a self-contained Windows x64 CLI + ServerHost reference deliverable lives in [packaging/windows-x64](packaging/windows-x64/README.md). It stages the operator-supplied pinned MsQuic 2.6.5 OpenSSL runtime app-locally, copies the committed Wintun 0.14.1 DLL, emits `manifest.json`, a CycloneDX SBOM and `SHA256SUMS`, and includes a smoke script covering hashes, CLI help/config and the loopback QUIC-STREAM/1 flow:
+
+```powershell
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\windows-x64\tsubasa-sharp-0.7.0-win-x64
+```
+
+This is one reference platform slice, not an installer or the six-platform gate; Desktop and TUN wiring are not included.
 
 ### Administrator commands
 

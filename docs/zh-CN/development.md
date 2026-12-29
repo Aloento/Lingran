@@ -37,6 +37,17 @@ python scripts/v1/privacy-scan.py --tracked
 - `check-docs.py` — 校验中英文配对页面、相对链接可解析与文档集一致。
 - `privacy-scan.py --tracked` — 扫描受跟踪文件中的禁止私有/敏感内容；必须为 0 发现。
 
+## Windows x64 参考打包
+
+Windows x64 参考包由 `packaging/windows-x64/build.ps1` 从干净的受跟踪工作树生成；要求、部署布局、验证方式与已知缺口见 [packaging/windows-x64/README.md](../../packaging/windows-x64/README.md)。需要 PowerShell 7、Python 3.10+、固定的 .NET SDK（11.0.101），以及操作者提供的 MsQuic 2.6.5 OpenSSL x64 输入（官方 NuGet 包或完全相同的 `msquic.dll`；DLL 未提交）。构建与 smoke：
+
+```powershell
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 -MsQuicPackage <path-to-Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg>
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\windows-x64\tsubasa-sharp-0.7.0-win-x64
+```
+
+产物生成在 `artifacts/windows-x64/` 下（包目录、ZIP 与 `.sha256` 边车文件），不提交入库。脚本生成 `manifest.json`、`sbom.cdx.json` 与 `SHA256SUMS`；smoke 脚本覆盖哈希/固定项校验、CLI 帮助、`check-config` 与回环 QUIC-STREAM/1 TCP 回显流程。这是单平台参考切片，不是六平台发布版本或 CI 任务。
+
 ## 仓库布局
 
 | 目录 | 用途 |

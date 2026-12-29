@@ -4,7 +4,9 @@
 
 TsubasaSharp.Tun is a library, not a daemon. It supplies the operating-system boundary beneath
 `TsubasaSharp.SplitTun`: Linux has a TUN device and an `iproute2` route backend; Windows has a
-Wintun device wrapper and a bounded IPv4 route adapter; macOS has neither. It does not start a
+Wintun device wrapper and a bounded IPv4 route adapter; macOS has a utun device implementation in
+`TsubasaSharp.Tun.Primitives` (`MacOsUtunDevice`, returned by `TunDeviceFactory`) but no platform
+route backend in this library. It does not start a
 proxy, resolve DNS, allocate Fake-IP addresses, implement a policy engine, configure DNS or forward
 packets to a remote server. The capture and protection decisions in `TsubasaSharp.SplitTun` remain
 authoritative.
@@ -16,12 +18,13 @@ authoritative.
 | Surface | Linux | Windows | macOS |
 | --- | --- | --- | --- |
 | Planning and platform-neutral contracts | compiles | compiles | compiles |
-| TUN device | `/dev/net/tun` device | Wintun device with official `wintun.dll` | Not implemented |
-| Platform route backend | `iproute2` backend | Bounded IPv4 NetTCPIP backend; mutations tested only with a fake runner | Not implemented |
+| TUN device | `/dev/net/tun` device | Wintun device with official `wintun.dll` | `utun` device (`MacOsUtunDevice` in `TsubasaSharp.Tun.Primitives`) |
+| Platform route backend | `iproute2` backend | Bounded IPv4 NetTCPIP backend; mutations tested only with a fake runner | Not implemented (no macOS route backend) |
 
-`LinuxTunDevice` and `LinuxTunPlatformBackend` throw `PlatformNotSupportedException` off Linux;
-`WindowsTunDevice` and `WindowsTunPlatformBackend` do the same off Windows. There is no WFP, utun
-or macOS routing implementation, and Windows routing support is limited to the IPv4 subset below.
+The platform-specific device and route implementations throw `PlatformNotSupportedException` off
+their target OS. There is no WFP or macOS routing implementation; macOS device support lives only in
+`MacOsUtunDevice` in `TsubasaSharp.Tun.Primitives`, which has no route backend, host wiring or live
+validation in this tree. Windows routing support is limited to the IPv4 subset below.
 Shared contracts and the in-memory transaction manager are plain BCL code and can be built and
 unit-tested on any supported .NET host.
 
@@ -330,7 +333,8 @@ because it was not running on Linux.
 
 Remaining unverified: real Windows adapter creation and traffic, live interface configuration,
 route, DNS and firewall integration, abrupt-exit cleanup, service lifecycle, performance, the
-Linux backend on a live kernel, and macOS support. The current validation covers the ordinary
+Linux backend on a live kernel, live macOS utun device behaviour, and any macOS route support (none
+is implemented). The current validation covers the ordinary
 suites, the non-creating real-DLL probe and the read-only snapshot probe; it does not establish a
 production tunnel or data path.
 
