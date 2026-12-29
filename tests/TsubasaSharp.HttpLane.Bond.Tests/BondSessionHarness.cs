@@ -42,8 +42,31 @@ internal sealed class BondSessionHarness : IAsyncDisposable
         DrainTimeoutMs = 60_000,
     };
 
-    public static async Task<BondSessionHarness> CreateAsync(int laneCount, int inboundWindow = 64)
+    public static Task<BondSessionHarness> CreateAsync(int laneCount, int inboundWindow = 64)
+        => CreateAsync(laneCount, new BondCarrierOptions
+        {
+            LaneCount = laneCount,
+            InboundWindowPackets = inboundWindow,
+        });
+
+    public static async Task<BondSessionHarness> CreateAsync(
+        int laneCount,
+        BondCarrierOptions bondOptions,
+        TimeProvider? serverTimeProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(bondOptions);
+        if (bondOptions.LaneCount != laneCount)
+            throw new ArgumentException("The option lane count must match the harness lane count.", nameof(bondOptions));
+        bondOptions.Validate();
+        BondCarrierOptions CopyOptions() => new()
+        {
+            LaneCount = bondOptions.LaneCount,
+            InboundWindowPackets = bondOptions.InboundWindowPackets,
+            InboundWindowBytes = bondOptions.InboundWindowBytes,
+            GapExpiryMs = bondOptions.GapExpiryMs,
+            RetireFailedLanes = bondOptions.RetireFailedLanes,
+        };
+
         var clientChildren = new TestChildCarrier[laneCount];
         var serverChildren = new TestChildCarrier[laneCount];
         var clientFactories = new TestCarrierFactory[laneCount];
@@ -58,13 +81,14 @@ internal sealed class BondSessionHarness : IAsyncDisposable
                 (_, _) => ValueTask.FromResult<ITs1CarrierConnection>(lane));
         }
 
-        var factoryOptions = new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = inboundWindow };
+        var factoryOptions = CopyOptions();
         var clientFactory = new BondCarrierFactory(clientFactories, factoryOptions);
         var context = new Ts1CarrierConnectContext(Generation: 1, AttemptNumber: 1);
         var clientBond = (BondCarrierConnection)await clientFactory.ConnectAsync(context);
         var serverBond = new BondCarrierConnection(
             serverChildren.Cast<ITs1CarrierConnection>().ToArray(),
-            new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = inboundWindow });
+            CopyOptions(),
+            serverTimeProvider ?? TimeProvider.System);
         Ts1SessionOptions options = FastOptions();
         Ts1Session server = Ts1ServerSession.Create(serverBond, options, tickIntervalMs: 10);
         Ts1Session client = new(clientBond, options, tickIntervalMs: 10);

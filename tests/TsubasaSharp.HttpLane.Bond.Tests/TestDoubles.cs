@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
+using TsubasaSharp.TS1.Wire;
 
 namespace TsubasaSharp.HttpLane.Bond.Tests;
 
@@ -25,6 +26,86 @@ internal static class TestWait
     }
 }
 
+/// <summary>Test-only clock that queues one-shot timers for explicit, deterministic firing.</summary>
+internal sealed class ManualTimeProvider : TimeProvider
+{
+    private readonly object _gate = new();
+    private readonly List<ManualTimer> _timers = new();
+    private long _sequence;
+
+    public int ArmedCount
+    {
+        get
+        {
+            lock (_gate) return _timers.Count(timer => !timer.Disposed && !timer.Fired);
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        if (dueTime == Timeout.InfiniteTimeSpan || dueTime < TimeSpan.Zero)
+            throw new InvalidOperationException("The manual clock only supports finite due times.");
+        var timer = new ManualTimer(this, callback, state, Interlocked.Increment(ref _sequence));
+        lock (_gate) _timers.Add(timer);
+        return timer;
+    }
+
+    public bool FireNext()
+    {
+        ManualTimer? next;
+        lock (_gate)
+        {
+            next = _timers.Where(timer => !timer.Disposed && !timer.Fired)
+                .OrderBy(timer => timer.Sequence).FirstOrDefault();
+            if (next is null) return false;
+            next.Fired = true;
+        }
+
+        next.Fire();
+        return true;
+    }
+
+    private void Remove(ManualTimer timer)
+    {
+        lock (_gate) _timers.Remove(timer);
+    }
+
+    private sealed class ManualTimer : ITimer
+    {
+        private readonly ManualTimeProvider _owner;
+        private readonly TimerCallback _callback;
+        private readonly object? _state;
+
+        public ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state, long sequence)
+        {
+            _owner = owner;
+            _callback = callback;
+            _state = state;
+            Sequence = sequence;
+        }
+
+        public long Sequence { get; }
+        public bool Fired;
+        public bool Disposed;
+        public void Fire() => _callback(_state);
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => false;
+
+        public void Dispose()
+        {
+            if (Disposed) return;
+            Disposed = true;
+            _owner.Remove(this);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+}
+
 internal sealed class TestChildCarrier : ITs1CarrierConnection
 {
     private readonly object _gate = new();
@@ -44,6 +125,7 @@ internal sealed class TestChildCarrier : ITs1CarrierConnection
     private int _disposeCalls;
     private int _attachCalls;
     private bool _holdNext;
+    private Func<byte[], bool>? _holdPredicate;
     private byte[]? _heldDelivery;
     private TaskCompletionSource<bool> _heldReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -157,9 +239,10 @@ internal sealed class TestChildCarrier : ITs1CarrierConnection
                 return Ts1CarrierSendResult.Closed;
             _sent.Add(copy);
             Interlocked.Increment(ref _sendCount);
-            if (_holdNext)
+            if (_holdNext && (_holdPredicate is null || _holdPredicate(copy)))
             {
                 _holdNext = false;
+                _holdPredicate = null;
                 _heldDelivery = copy;
                 _heldReady.TrySetResult(true);
                 held = true;
@@ -203,13 +286,31 @@ internal sealed class TestChildCarrier : ITs1CarrierConnection
         }
     }
 
-    public void HoldNextDelivery()
+    public void HoldNextDelivery(Func<byte[], bool>? predicate = null)
     {
         lock (_gate)
         {
             _holdNext = true;
+            _holdPredicate = predicate;
             _heldDelivery = null;
             _heldReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    public void HoldNextDataDelivery()
+    {
+        HoldNextDelivery(packet =>
+        {
+            DecodedPacket decoded = PacketCodec.Decode(packet, _mps);
+            return decoded.IsOk && decoded.Records.Any(record => record is DataReliableRecord);
+        });
+    }
+
+    public byte[]? HeldDelivery
+    {
+        get
+        {
+            lock (_gate) return _heldDelivery?.ToArray();
         }
     }
 
@@ -241,6 +342,18 @@ internal sealed class TestChildCarrier : ITs1CarrierConnection
         }
         observer.OnPacket(packet);
         return true;
+    }
+
+    /// <summary>Test seam for a transport stack that invokes a callback already in flight after reporting closure.</summary>
+    internal void DeliverLateRawPacketToObserver(ReadOnlyMemory<byte> packet)
+    {
+        ITs1CarrierObserver observer;
+        lock (_gate)
+        {
+            observer = _observer ?? throw new InvalidOperationException("The test child has no observer attached.");
+        }
+
+        observer.OnPacket(packet);
     }
 
     public void SimulateClose(Ts1CarrierCloseReason reason = Ts1CarrierCloseReason.TransportFailure, string? detail = null)

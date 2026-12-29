@@ -15,6 +15,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     private readonly ITs1CarrierConnection[] _children;
     private readonly LaneState[] _lanes;
     private readonly BondCarrierOptions _options;
+    private readonly TimeProvider _timeProvider;
     private readonly object _gate = new();
     private readonly List<TaskCompletionSource<bool>> _allowanceWaiters = new();
     private readonly CancellationTokenSource _lifetime = new();
@@ -31,7 +32,17 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     private uint _inboundNextSequence;
     private int _nextLane;
     private Task? _disposeTask;
+    private ITimer? _gapTimer;
+    private long _gapTimerGeneration;
+    private bool _gapTimerArmed;
     private long _reorderedInboundPackets;
+    private long _inboundPendingBytes;
+    private long _inboundReadyBytes;
+    private long _maxInboundBufferedBytes;
+    private long _expiredGaps;
+    private long _skippedGapPackets;
+    private long _lateDuplicatePackets;
+    private int _retiredLaneCount;
     private int _maxInboundBufferedPackets;
 
     /// <summary>
@@ -39,9 +50,16 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     /// Child observers are attached immediately and inbound packets are buffered until <see cref="Attach"/>.
     /// </summary>
     public BondCarrierConnection(IReadOnlyList<ITs1CarrierConnection> children, BondCarrierOptions options)
+        : this(children, options, TimeProvider.System)
+    {
+    }
+
+    internal BondCarrierConnection(
+        IReadOnlyList<ITs1CarrierConnection> children, BondCarrierOptions options, TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(children);
         ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(timeProvider);
         options.Validate();
         if (children.Count != options.LaneCount)
         {
@@ -79,13 +97,14 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
         _children = copy;
         _options = options;
+        _timeProvider = timeProvider;
         _mps = mps;
         _security = new Ts1CarrierSecurityEvidence(
             tls13 ? Ts1TransportSecurity.VerifiedTls13 : Ts1TransportSecurity.Unknown, authenticated, zeroRtt);
         _lanes = new LaneState[copy.Length];
         for (int i = 0; i < _lanes.Length; i++)
         {
-            _lanes[i] = new LaneState(copy[i]);
+            _lanes[i] = new LaneState(copy[i], new CancellationTokenSource());
         }
 
         _closure = new Ts1CarrierClosure(Ts1CarrierCloseReason.LocalClose, "The bonded carrier is open.");
@@ -144,7 +163,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
             if (_terminal) return 0;
             for (int i = 0; i < _lanes.Length; i++)
             {
-                if (_lanes[i].InFlight) continue;
+                if (_lanes[i].InFlight || _lanes[i].Retired) continue;
                 int allowance;
                 try
                 {
@@ -164,7 +183,9 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
         if (failureLane >= 0)
         {
-            FailLane(failureLane, "allowance read failed");
+            // If the failed lane is retired the bond stays usable; this call conservatively reports no allowance,
+            // and the next call (or WaitForTxAllowanceAsync) observes the remaining healthy lanes.
+            _ = HandleLaneFailure(failureLane, "allowance read failed");
             return 0;
         }
 
@@ -173,7 +194,9 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
     /// <summary>
     /// Places one complete, unsplit TS1 packet on the next idle lane in round-robin order. The lane remains
-    /// reserved until its child reports allowance again. Closed or throwing children fail the whole bond closed.
+    /// reserved until its child reports allowance again. With retirement disabled, closed or throwing children fail
+    /// the whole bond closed. With retirement enabled a transport-failed lane is retired and the unsent packet is
+    /// reported as Accepted so TS1 can retransmit its units in a new packet; this method never resends that encoded packet.
     /// </summary>
     public async ValueTask<Ts1CarrierSendResult> SendPacketAsync(
         ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
@@ -192,7 +215,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
             for (int offset = 0; offset < _lanes.Length; offset++)
             {
                 int index = (_nextLane + offset) % _lanes.Length;
-                if (_lanes[index].InFlight) continue;
+                if (_lanes[index].InFlight || _lanes[index].Retired) continue;
                 int allowance;
                 try
                 {
@@ -220,8 +243,9 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
         if (failureLane >= 0)
         {
-            FailLane(failureLane, "allowance read failed");
-            return Ts1CarrierSendResult.Closed;
+            return HandleLaneFailure(failureLane, "allowance read failed")
+                ? Ts1CarrierSendResult.Accepted
+                : Ts1CarrierSendResult.Closed;
         }
 
         if (selected < 0)
@@ -242,14 +266,16 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
         }
         catch
         {
-            FailLane(selected, "send threw");
-            return Ts1CarrierSendResult.Closed;
+            return HandleLaneFailure(selected, "send threw")
+                ? Ts1CarrierSendResult.Accepted
+                : Ts1CarrierSendResult.Closed;
         }
 
         if (result != Ts1CarrierSendResult.Accepted)
         {
-            FailLane(selected, "send reported a closed lane");
-            return Ts1CarrierSendResult.Closed;
+            return HandleLaneFailure(selected, "send reported a closed lane")
+                ? Ts1CarrierSendResult.Accepted
+                : Ts1CarrierSendResult.Closed;
         }
 
         StartLaneReleaseObservation(selected);
@@ -262,59 +288,62 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     /// </summary>
     public async ValueTask WaitForTxAllowanceAsync(CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        TaskCompletionSource<bool>? waiter = null;
-        int failureLane = -1;
-        lock (_gate)
+        while (true)
         {
-            if (_terminal) return;
-            for (int i = 0; i < _lanes.Length; i++)
-            {
-                if (_lanes[i].InFlight) continue;
-                int allowance;
-                try
-                {
-                    allowance = _lanes[i].Connection.GetTxAllowanceBytes();
-                }
-                catch
-                {
-                    failureLane = i;
-                    break;
-                }
-
-                if (allowance > 0) return;
-            }
-
-            if (failureLane < 0)
-            {
-                waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _allowanceWaiters.Add(waiter);
-            }
-        }
-
-        if (failureLane >= 0)
-        {
-            FailLane(failureLane, "allowance read failed");
-            return;
-        }
-
-        if (waiter is null) return;
-        using CancellationTokenRegistration registration = cancellationToken.Register(
-            static state =>
-            {
-                var pair = (Tuple<TaskCompletionSource<bool>, CancellationToken>)state!;
-                pair.Item1.TrySetCanceled(pair.Item2);
-            },
-            Tuple.Create(waiter, cancellationToken));
-        try
-        {
-            await waiter.Task.ConfigureAwait(false);
-        }
-        finally
-        {
+            cancellationToken.ThrowIfCancellationRequested();
+            TaskCompletionSource<bool>? waiter = null;
+            int failureLane = -1;
             lock (_gate)
             {
-                _allowanceWaiters.Remove(waiter);
+                if (_terminal) return;
+                for (int i = 0; i < _lanes.Length; i++)
+                {
+                    if (_lanes[i].InFlight || _lanes[i].Retired) continue;
+                    int allowance;
+                    try
+                    {
+                        allowance = _lanes[i].Connection.GetTxAllowanceBytes();
+                    }
+                    catch
+                    {
+                        failureLane = i;
+                        break;
+                    }
+
+                    if (allowance > 0) return;
+                }
+
+                if (failureLane < 0)
+                {
+                    waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _allowanceWaiters.Add(waiter);
+                }
+            }
+
+            if (failureLane >= 0)
+            {
+                if (HandleLaneFailure(failureLane, "allowance read failed")) continue;
+                return;
+            }
+
+            if (waiter is null) return;
+            using CancellationTokenRegistration registration = cancellationToken.Register(
+                static state =>
+                {
+                    var pair = (Tuple<TaskCompletionSource<bool>, CancellationToken>)state!;
+                    pair.Item1.TrySetCanceled(pair.Item2);
+                },
+                Tuple.Create(waiter, cancellationToken));
+            try
+            {
+                await waiter.Task.ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _allowanceWaiters.Remove(waiter);
+                }
             }
         }
     }
@@ -352,12 +381,60 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
         }
     }
 
+    internal long InboundBufferedBytes
+    {
+        get
+        {
+            lock (_gate) return _inboundPendingBytes + _inboundReadyBytes;
+        }
+    }
+
+    internal long MaxInboundBufferedBytes
+    {
+        get
+        {
+            lock (_gate) return _maxInboundBufferedBytes;
+        }
+    }
+
+    internal long ExpiredGaps
+    {
+        get
+        {
+            lock (_gate) return _expiredGaps;
+        }
+    }
+
+    internal long SkippedGapPackets
+    {
+        get
+        {
+            lock (_gate) return _skippedGapPackets;
+        }
+    }
+
+    internal long LateDuplicatePackets
+    {
+        get
+        {
+            lock (_gate) return _lateDuplicatePackets;
+        }
+    }
+
+    internal int RetiredLaneCount
+    {
+        get
+        {
+            lock (_gate) return _retiredLaneCount;
+        }
+    }
+
     private void StartLaneReleaseObservation(int index)
     {
         long generation;
         lock (_gate)
         {
-            if (_terminal || _lanes[index].AllowanceObservationRunning) return;
+            if (_terminal || _lanes[index].Retired || _lanes[index].AllowanceObservationRunning) return;
             _lanes[index].AllowanceObservationRunning = true;
             generation = ++_lanes[index].ObservationGeneration;
         }
@@ -368,12 +445,14 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     private async Task ObserveLaneAllowanceAsync(int index, long generation)
     {
         ITs1CarrierConnection child = _children[index];
-        CancellationToken token = _lifetime.Token;
+        CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(
+            _lifetime.Token, _lanes[index].Lifetime.Token);
+        CancellationToken token = linked.Token;
         try
         {
             while (true)
             {
-                token.ThrowIfCancellationRequested();
+                if (token.IsCancellationRequested) return;
                 int allowance;
                 try
                 {
@@ -381,7 +460,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                 }
                 catch
                 {
-                    FailLane(index, "allowance read failed");
+                    _ = HandleLaneFailure(index, "allowance read failed");
                     return;
                 }
 
@@ -401,7 +480,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                 }
                 catch
                 {
-                    FailLane(index, "allowance wait failed");
+                    _ = HandleLaneFailure(index, "allowance wait failed");
                     return;
                 }
 
@@ -417,13 +496,14 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                 }
                 catch
                 {
-                    FailLane(index, "allowance read failed");
+                    _ = HandleLaneFailure(index, "allowance read failed");
                     return;
                 }
             }
         }
         finally
         {
+            linked.Dispose();
             lock (_gate)
             {
                 // ReleaseLane invalidates this generation before another send can start a fresh observation.
@@ -438,6 +518,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
         TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
         lock (_gate)
         {
+            if (_lanes[index].Retired) return;
             _lanes[index].InFlight = false;
             if (_lanes[index].AllowanceObservationRunning)
             {
@@ -491,6 +572,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                 if (_inboundReady.Count > 0)
                 {
                     packet = _inboundReady.Dequeue();
+                    _inboundReadyBytes -= packet.Length;
                 }
                 else if (_terminal && !_closureDelivered)
                 {
@@ -538,6 +620,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     private void FailFromDrain()
     {
         TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
+        ITimer? timerToDispose;
         bool start;
         lock (_gate)
         {
@@ -550,10 +633,14 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
             _inboundPending.Clear();
             _inboundReady.Clear();
+            _inboundPendingBytes = 0;
+            _inboundReadyBytes = 0;
             waiters = TakeWaitersLocked();
+            timerToDispose = DisarmGapTimerLocked();
             start = StartInboundDrainLocked();
         }
 
+        timerToDispose?.Dispose();
         _lifetime.Cancel();
         SignalWaiters(waiters);
         if (start) _ = DrainInboundAsync();
@@ -562,41 +649,58 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
     private void OfferInbound(int lane, ReadOnlyMemory<byte> packet)
     {
+        lock (_gate)
+        {
+            if (_terminal || _lanes[lane].Retired) return;
+        }
+
         if (packet.Length < Ts1Limits.PacketHeaderSize || packet.Length > _mps || packet.Span[0] != Ts1Limits.ProtocolVersion)
         {
             FailFromChild(lane, new Ts1CarrierClosure(
                 Ts1CarrierCloseReason.ProtocolError,
-                $"Bond lane {lane} delivered a packet that is not a TS1 v1 packet within the bond MPS."));
+                $"Bond lane {lane} delivered a packet that is not a TS1 v1 packet within the bond MPS."),
+                ignoreRetiredLane: true);
             return;
         }
 
         uint sequence = BinaryPrimitives.ReadUInt32BigEndian(packet.Span.Slice(4, 4));
         byte[] copy = packet.ToArray();
         TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
+        ITimer? timerToDispose = null;
         bool fault = false;
         bool start = false;
         lock (_gate)
         {
             if (_terminal) return;
+            if (_lanes[lane].Retired) return;
             int delta = unchecked((int)(sequence - _inboundNextSequence));
             bool accepted = false;
-            string detail;
-            if (_inboundPending.Count + _inboundReady.Count >= _options.InboundWindowPackets)
+            bool retained = false;
+            string detail = string.Empty;
+            int buffered = _inboundPending.Count + _inboundReady.Count;
+            long bufferedBytes = _inboundPendingBytes + _inboundReadyBytes;
+
+            if (delta < 0 && _options.GapExpiryMs > 0 && delta >= -_options.InboundWindowPackets)
             {
-                detail = $"the inbound buffer limit ({_options.InboundWindowPackets}) was exceeded";
+                // A late copy of a sequence already delivered or skipped after a gap expiry is harmless. Its bounded
+                // recent-range window is the same configured packet window; anything older remains a terminal fault.
+                _lateDuplicatePackets++;
+                accepted = true;
+            }
+            else if (buffered >= _options.InboundWindowPackets ||
+                     bufferedBytes + copy.Length > _options.InboundWindowBytes)
+            {
+                detail = $"the inbound buffer limit ({_options.InboundWindowPackets} packets / {_options.InboundWindowBytes} bytes) was exceeded";
             }
             else if (delta == 0)
             {
                 _inboundReady.Enqueue(copy);
+                _inboundReadyBytes += copy.Length;
                 _inboundNextSequence = unchecked(_inboundNextSequence + 1);
-                while (_inboundPending.Remove(_inboundNextSequence, out byte[]? contiguous))
-                {
-                    _inboundReady.Enqueue(contiguous);
-                    _inboundNextSequence = unchecked(_inboundNextSequence + 1);
-                }
-
+                DrainContiguousPendingLocked();
                 accepted = true;
-                detail = string.Empty;
+                retained = true;
+                if (_inboundPending.Count == 0) timerToDispose = DisarmGapTimerLocked();
             }
             else if (delta > 0 && delta <= _options.InboundWindowPackets)
             {
@@ -607,9 +711,11 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                 else
                 {
                     _inboundPending.Add(sequence, copy);
+                    _inboundPendingBytes += copy.Length;
                     _reorderedInboundPackets++;
                     accepted = true;
-                    detail = string.Empty;
+                    retained = true;
+                    if (_options.GapExpiryMs > 0 && !_gapTimerArmed) ArmGapTimerLocked();
                 }
             }
             else
@@ -627,17 +733,23 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                     Ts1CarrierCloseReason.ProtocolError, $"Bond inbound ordering error: {detail}.");
                 _inboundPending.Clear();
                 _inboundReady.Clear();
+                _inboundPendingBytes = 0;
+                _inboundReadyBytes = 0;
                 waiters = TakeWaitersLocked();
+                timerToDispose = DisarmGapTimerLocked();
                 start = StartInboundDrainLocked();
             }
-            else
+            else if (retained)
             {
-                int buffered = _inboundPending.Count + _inboundReady.Count;
-                if (buffered > _maxInboundBufferedPackets) _maxInboundBufferedPackets = buffered;
+                int nowBuffered = _inboundPending.Count + _inboundReady.Count;
+                if (nowBuffered > _maxInboundBufferedPackets) _maxInboundBufferedPackets = nowBuffered;
+                long nowBytes = _inboundPendingBytes + _inboundReadyBytes;
+                if (nowBytes > _maxInboundBufferedBytes) _maxInboundBufferedBytes = nowBytes;
                 start = StartInboundDrainLocked();
             }
         }
 
+        timerToDispose?.Dispose();
         if (fault)
         {
             _lifetime.Cancel();
@@ -648,20 +760,90 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
         if (start) _ = DrainInboundAsync();
     }
 
-    private void FailFromChild(int lane, Ts1CarrierClosure closure)
+    private void DrainContiguousPendingLocked()
     {
-        TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
+        while (_inboundPending.Remove(_inboundNextSequence, out byte[]? contiguous))
+        {
+            _inboundPendingBytes -= contiguous.Length;
+            _inboundReady.Enqueue(contiguous);
+            _inboundReadyBytes += contiguous.Length;
+            _inboundNextSequence = unchecked(_inboundNextSequence + 1);
+        }
+    }
+
+    private void ArmGapTimerLocked()
+    {
+        long generation = ++_gapTimerGeneration;
+        _gapTimerArmed = true;
+        _gapTimer = _timeProvider.CreateTimer(
+            _ => OnGapTimer(generation), null,
+            TimeSpan.FromMilliseconds(_options.GapExpiryMs), Timeout.InfiniteTimeSpan);
+    }
+
+    private ITimer? DisarmGapTimerLocked()
+    {
+        ITimer? timer = _gapTimer;
+        _gapTimer = null;
+        _gapTimerArmed = false;
+        _gapTimerGeneration++;
+        return timer;
+    }
+
+    private void OnGapTimer(long generation)
+    {
+        ITimer? timerToDispose = null;
         bool start;
         lock (_gate)
         {
-            if (_terminal) return;
-            _terminal = true;
-            _closure = closure;
-            _inboundPending.Clear();
-            waiters = TakeWaitersLocked();
+            if (_terminal || !_gapTimerArmed || generation != _gapTimerGeneration) return;
+            _gapTimerArmed = false;
+            timerToDispose = _gapTimer;
+            _gapTimer = null;
+            _gapTimerGeneration++;
+            if (_inboundPending.Count > 0)
+            {
+                int skipped = 0;
+                // Advance ONLY over sequence numbers with no buffered packet. Stop at the oldest real pending packet
+                // and drain its contiguous run. This loop scans at most the configured packet window once per gap.
+                while (_inboundPending.Count > 0 && !_inboundPending.ContainsKey(_inboundNextSequence))
+                {
+                    _inboundNextSequence = unchecked(_inboundNextSequence + 1);
+                    skipped++;
+                }
+
+                _skippedGapPackets += skipped;
+                _expiredGaps++;
+                DrainContiguousPendingLocked();
+                if (_inboundPending.Count > 0) ArmGapTimerLocked();
+            }
+
             start = StartInboundDrainLocked();
         }
 
+        timerToDispose?.Dispose();
+        if (start) _ = DrainInboundAsync();
+    }
+
+    private void FailFromChild(int lane, Ts1CarrierClosure closure, bool ignoreRetiredLane = false)
+    {
+        TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
+        ITimer? timerToDispose;
+        bool start;
+        lock (_gate)
+        {
+            // Inbound bytes from a lane retired after a concurrent callback began must not fail the surviving bond.
+            // Local send cancellations call FailLane without this exemption and remain terminal.
+            if (_terminal || (ignoreRetiredLane && _lanes[lane].Retired)) return;
+            _terminal = true;
+            _closure = closure;
+            _inboundPending.Clear();
+            _inboundPendingBytes = 0;
+            waiters = TakeWaitersLocked();
+            timerToDispose = DisarmGapTimerLocked();
+            start = StartInboundDrainLocked();
+        }
+
+        timerToDispose?.Dispose();
         _lifetime.Cancel();
         SignalWaiters(waiters);
         if (start) _ = DrainInboundAsync();
@@ -674,9 +856,95 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
             Ts1CarrierCloseReason.TransportFailure, $"Bond lane {lane} failed: {detail}."));
     }
 
+    private bool HandleLaneFailure(int lane, string detail)
+    {
+        return TryRetireOrFail(lane, Ts1CarrierCloseReason.TransportFailure,
+            $"Bond lane {lane} failed: {detail}.", retirable: true);
+    }
+
+    private bool TryRetireOrFail(int lane, Ts1CarrierCloseReason reason, string detail, bool retirable)
+    {
+        TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
+        ITimer? timerToDispose = null;
+        CancellationTokenSource? laneLifetime = null;
+        bool retired = false;
+        bool start = false;
+        lock (_gate)
+        {
+            if (_terminal) return false;
+            LaneState state = _lanes[lane];
+            if (state.Retired) return true;
+            if (retirable && _options.RetireFailedLanes && _lanes.Length - _retiredLaneCount > 1)
+            {
+                state.Retired = true;
+                state.InFlight = false;
+                state.AllowanceObservationRunning = false;
+                state.ObservationGeneration++;
+                _retiredLaneCount++;
+                laneLifetime = state.Lifetime;
+                waiters = TakeWaitersLocked();
+                retired = true;
+                // Reserve ownership under the same lock that flips Retired. A concurrent DisposeCoreAsync can then
+                // always observe and await this task instead of returning while the child teardown is still running.
+                state.RetirementDisposeTask ??= Task.Run(() => DisposeRetiredLaneAsync(lane));
+            }
+            else
+            {
+                _terminal = true;
+                _closure = new Ts1CarrierClosure(reason, detail);
+                _inboundPending.Clear();
+                _inboundPendingBytes = 0;
+                waiters = TakeWaitersLocked();
+                timerToDispose = DisarmGapTimerLocked();
+                start = StartInboundDrainLocked();
+            }
+        }
+
+        if (retired)
+        {
+            try
+            {
+                laneLifetime!.Cancel();
+            }
+            catch
+            {
+            }
+
+            SignalWaiters(waiters);
+            return true;
+        }
+
+        timerToDispose?.Dispose();
+        _lifetime.Cancel();
+        SignalWaiters(waiters);
+        if (start) _ = DrainInboundAsync();
+        _ = EnsureDisposeStarted();
+        return false;
+    }
+
     private void OnChildClosed(int lane, Ts1CarrierClosure closure)
     {
-        FailFromChild(lane, new Ts1CarrierClosure(closure.Reason, $"Bond lane {lane} closed."));
+        bool retirable = closure.Reason is Ts1CarrierCloseReason.TransportFailure or Ts1CarrierCloseReason.TimedOut;
+        _ = TryRetireOrFail(lane, closure.Reason, $"Bond lane {lane} closed.", retirable);
+    }
+
+    private async Task DisposeRetiredLaneAsync(int index)
+    {
+        try
+        {
+            _children[index].Abort();
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            await _children[index].DisposeAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+        }
     }
 
     private Task EnsureDisposeStarted()
@@ -690,6 +958,7 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     private async Task DisposeCoreAsync()
     {
         TaskCompletionSource<bool>[] waiters = Array.Empty<TaskCompletionSource<bool>>();
+        ITimer? timerToDispose;
         bool start;
         lock (_gate)
         {
@@ -700,36 +969,62 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
                     Ts1CarrierCloseReason.LocalClose, "The bonded carrier was disposed.");
                 _inboundPending.Clear();
                 _inboundReady.Clear();
+                _inboundPendingBytes = 0;
+                _inboundReadyBytes = 0;
                 waiters = TakeWaitersLocked();
             }
 
+            timerToDispose = DisarmGapTimerLocked();
             start = StartInboundDrainLocked();
         }
 
+        timerToDispose?.Dispose();
         _lifetime.Cancel();
-        SignalWaiters(waiters);
-        if (start) _ = DrainInboundAsync();
-        foreach (ITs1CarrierConnection child in _children)
+        foreach (LaneState lane in _lanes)
         {
             try
             {
-                child.Abort();
+                lane.Lifetime.Cancel();
             }
             catch
             {
             }
         }
 
-        await DisposeChildrenBestEffortAsync().ConfigureAwait(false);
-    }
-
-    private async Task DisposeChildrenBestEffortAsync()
-    {
-        foreach (ITs1CarrierConnection child in _children)
+        SignalWaiters(waiters);
+        if (start) _ = DrainInboundAsync();
+        foreach (LaneState lane in _lanes)
         {
+            if (lane.Retired) continue;
             try
             {
-                await child.DisposeAsync().ConfigureAwait(false);
+                lane.Connection.Abort();
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (LaneState lane in _lanes)
+        {
+            if (lane.Retired && lane.RetirementDisposeTask is { } retirement)
+            {
+                try
+                {
+                    await retirement.ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        foreach (LaneState lane in _lanes)
+        {
+            if (lane.Retired) continue;
+            try
+            {
+                await lane.Connection.DisposeAsync().ConfigureAwait(false);
             }
             catch
             {
@@ -739,13 +1034,20 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
 
     private sealed class LaneState
     {
-        public LaneState(ITs1CarrierConnection connection) => Connection = connection;
+        public LaneState(ITs1CarrierConnection connection, CancellationTokenSource lifetime)
+        {
+            Connection = connection;
+            Lifetime = lifetime;
+        }
 
         public ITs1CarrierConnection Connection { get; }
+        public CancellationTokenSource Lifetime { get; }
         public ITs1CarrierObserver? Observer { get; set; }
         public bool InFlight;
         public bool AllowanceObservationRunning;
         public long ObservationGeneration;
+        public bool Retired;
+        public Task? RetirementDisposeTask;
     }
 
     private sealed class LaneObserver(BondCarrierConnection owner, int lane) : ITs1CarrierObserver
