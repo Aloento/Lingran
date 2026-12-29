@@ -95,7 +95,6 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
-| [TsubasaSharp.Crypto](../../src/TsubasaSharp.Crypto/) | AES-256-GCM 辅助与原生封装。 | 密码学原语，不是一般性的安全审查。 |
 | [TsubasaSharp.NetemBench](../../src/TsubasaSharp.NetemBench/) | 网络仿真基准测试工具。 | 只是基准工具；结果不构成生产证据。 |
 | [TsubasaSharp.UdpIoBench](../../src/TsubasaSharp.UdpIoBench/) | UDP I/O 基准测试工具。 | 只是基准工具；结果不构成生产证据。 |
 

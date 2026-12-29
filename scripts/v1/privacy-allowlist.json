@@ -332,16 +332,6 @@
       "reason": "Synthetic SOCKS5 test hostname that is never deployed or resolved"
     },
     {
-      "rule": "email.address",
-      "value": "eay@cryptsoft.com",
-      "reason": "Public copyright notice contact in the bundled AWS-LC license text"
-    },
-    {
-      "rule": "email.address",
-      "value": "smueller@chronox.de",
-      "reason": "Public copyright notice contact in the bundled AWS-LC license text"
-    },
-    {
       "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.Socks5.Tests/Socks5RobustnessTests.cs",
       "reason": "Reviewed synthetic password/secret fixtures in this test file only; no production values"

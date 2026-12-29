@@ -95,7 +95,6 @@ Tsubasa-Sharp is split into small projects so each boundary can be reviewed and 
 
 | Project | Role | Boundary |
 | :--- | :--- | :--- |
-| [TsubasaSharp.Crypto](../../src/TsubasaSharp.Crypto/) | AES-256-GCM helpers and a native wrapper. | Cryptographic primitives, not a general security review. |
 | [TsubasaSharp.NetemBench](../../src/TsubasaSharp.NetemBench/) | Network-emulation benchmark harness. | A benchmark tool; its output is not production evidence. |
 | [TsubasaSharp.UdpIoBench](../../src/TsubasaSharp.UdpIoBench/) | UDP I/O benchmark tool. | A benchmark tool; its output is not production evidence. |
 

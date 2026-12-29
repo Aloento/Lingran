@@ -1,5 +1,4 @@
 <Solution>
-  <Project Path="src/TsubasaSharp.Crypto/TsubasaSharp.Crypto.csproj" />
   <Project Path="src/TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj" />
   <Project Path="src/TsubasaSharp.Dns/TsubasaSharp.Dns.csproj" />
   <Project Path="src/TsubasaSharp.Firewall/TsubasaSharp.Firewall.csproj" />
@@ -19,7 +18,6 @@
   <Project Path="src/TsubasaSharp.Policy/TsubasaSharp.Policy.csproj" />
   <Project Path="src/TsubasaSharp.Dns.Host/TsubasaSharp.Dns.Host.csproj" />
   <Project Path="src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
-  <Project Path="tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Firewall.Tests/TsubasaSharp.Firewall.Tests.csproj" />

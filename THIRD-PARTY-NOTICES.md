@@ -15,7 +15,6 @@ Tsubasa-Sharp is under active development and has no release yet. This notice co
 | Yarp.ReverseProxy | 2.3.0 | HTTP forwarding in the TsubasaSharp.Cover reverse-proxy library | MIT | [src/TsubasaSharp.Cover/TsubasaSharp.Cover.csproj](src/TsubasaSharp.Cover/TsubasaSharp.Cover.csproj) and the NuGet package metadata |
 | VpnHood.Net.TcpStack, VpnHood.Net.TcpStack.Abstractions, VpnHood.Net.Packets, VpnHood.Net.Toolkit | 9.1.908 | Managed TCP/IP stack packages referenced by the TcpStack project | LGPL-2.1-only | [src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj](src/TsubasaSharp.TcpStack/TsubasaSharp.TcpStack.csproj) and the package metadata |
 | Microsoft.Extensions.Configuration, Configuration.Binder, DependencyInjection, Logging, Logging.Configuration, Logging.Console, Options.ConfigurationExtensions | 11.0.1 | Transitive configuration, logging and options dependencies of VpnHood.Net.TcpStack | MIT | NuGet package metadata restored with VpnHood.Net.TcpStack 9.1.908 |
-| AWS-LC | v5.19.0, commit `99ba05918ab9a80159d7404f8aefc2c21fb668ed` | AES-256-GCM native backend used by the Crypto library. Prebuilt shared libraries are checked in under `native/<rid>/`; the source tree is not vendored. Managed AES-GCM is the fallback. | New AWS-LC code: Apache-2.0 OR ISC; BoringSSL-derived code: ISC; OpenSSL-derived code: Apache-2.0 | [native/PROVENANCE.md](native/PROVENANCE.md); `LICENSE.aws-lc` and `NOTICE.aws-lc` in each RID directory |
 | .NET SDK and runtime | SDK 11.0.101 pinned in [global.json](global.json); runtime 11.0.1 | Build and run prerequisite. Not bundled in this repository. | MIT | [global.json](global.json) and the license shipped with the .NET installation |
 
 ## Additional assets and version pins
@@ -38,6 +37,5 @@ The repository also stores the following native assets and records version pins 
 ## Full license texts
 
 - Tsubasa-Sharp itself: [LICENSE](LICENSE) (GNU AGPL v3.0 only).
-- AWS-LC: `LICENSE.aws-lc` and `NOTICE.aws-lc` in each directory under `native/`, with provenance in [native/PROVENANCE.md](native/PROVENANCE.md).
 - Wintun: `native/win-x64/wintun/LICENSE.txt` and `native/win-arm64/wintun/LICENSE.txt`, with provenance in [native/PROVENANCE.md](native/PROVENANCE.md).
 - NuGet dependencies: the license file or metadata included in each restored package.

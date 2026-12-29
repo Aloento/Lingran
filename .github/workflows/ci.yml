@@ -80,6 +80,4 @@ jobs:
         run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo
 
       - name: Test current v1 solution (Release)
-        env:
-          TSUBASA_AEAD_REQUIRE_NATIVE: "1"
         run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"

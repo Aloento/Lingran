@@ -2,7 +2,6 @@
   "solution": {
     "path": "TsubasaSharp.slnx",
     "projects": [
-      "src/TsubasaSharp.Crypto/TsubasaSharp.Crypto.csproj",
       "src/TsubasaSharp.Client.Net/TsubasaSharp.Client.Net.csproj",
       "src/TsubasaSharp.Dns/TsubasaSharp.Dns.csproj",
       "src/TsubasaSharp.Firewall/TsubasaSharp.Firewall.csproj",
@@ -22,7 +21,6 @@
       "src/TsubasaSharp.Policy/TsubasaSharp.Policy.csproj",
       "src/TsubasaSharp.Dns.Host/TsubasaSharp.Dns.Host.csproj",
       "src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj",
-      "tests/TsubasaSharp.Crypto.Tests/TsubasaSharp.Crypto.Tests.csproj",
       "tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj",
       "tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj",
       "tests/TsubasaSharp.Firewall.Tests/TsubasaSharp.Firewall.Tests.csproj",
