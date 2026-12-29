@@ -47,8 +47,25 @@ internal sealed class CarrierInboundDispatcher
 
     public void OfferPacket(ReadOnlyMemory<byte> packet)
     {
-        // Lane callbacks lend a frame buffer that is reused after the callback. The observer contract requires
-        // copying before returning, so the adapter takes one pooled copy for its bounded pre-attach queue.
+        // Fast path: a single attached observer with no queued work consumes the borrowed lane frame directly.
+        // The observer contract requires it to copy before returning. The adapter only rents a pooled copy when
+        // it must buffer (before Attach) or serialize a concurrent/reentrant offer behind another callback.
+        ITs1CarrierObserver? directObserver = null;
+        lock (_gate)
+        {
+            if (_terminal) return;
+            if (_attached && !_draining && _pending.Count == 0)
+            {
+                _draining = true;
+                directObserver = _observer;
+            }
+        }
+        if (directObserver is not null)
+        {
+            DeliverDirect(directObserver, packet);
+            return;
+        }
+
         PooledPacket copy = PooledPacket.Copy(packet);
         Ts1CarrierClosure fault = default;
         bool overflow = false;
@@ -84,6 +101,34 @@ internal sealed class CarrierInboundDispatcher
         }
         if (overflow) OnFault(fault);
         if (start) Drain();
+    }
+
+    private void DeliverDirect(ITs1CarrierObserver observer, ReadOnlyMemory<byte> packet)
+    {
+        Ts1CarrierClosure? fault = null;
+        try
+        {
+            observer.OnPacket(packet);
+        }
+        catch
+        {
+            fault = new(
+                Ts1CarrierCloseReason.ProtocolError,
+                "The carrier observer threw while processing a packet.");
+            lock (_gate)
+            {
+                if (!_terminal)
+                {
+                    _terminal = true;
+                    _closure = fault.Value;
+                }
+                ReturnPendingLocked();
+            }
+        }
+        if (fault is Ts1CarrierClosure failed) OnFault(failed);
+        // _draining remains set while this callback runs. Drain delivers anything another producer buffered during
+        // it, then the terminal closure (at most once), and finally clears _draining.
+        Drain();
     }
 
     public void Close(Ts1CarrierClosure closure, bool dropPending)

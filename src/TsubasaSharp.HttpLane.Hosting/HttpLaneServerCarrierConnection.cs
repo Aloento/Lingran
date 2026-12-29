@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using TsubasaSharp.TS1;
 using TsubasaSharp.Session;
 
@@ -6,8 +5,9 @@ namespace TsubasaSharp.HttpLane.Hosting;
 
 /// <summary>
 /// Server-side TS1 carrier over an already authenticated <see cref="HttpLaneServerLane"/>. Inbound lane packets
-/// are copied into a bounded dispatcher until the single observer attaches; outbound packets use a one-packet
-/// reservation pump so this adapter never claims allowance for a packet that the lane has not accepted.
+/// are delivered directly to the attached observer without an intermediate copy; only pre-attach and concurrently
+/// queued offers rent a bounded pooled copy. Outbound packets are handed to the lane's encoder immediately, with one
+/// advertised reservation until that handoff completes and no adapter-owned packet copy or handoff channel.
 /// </summary>
 public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
 {
@@ -16,10 +16,9 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
     private readonly Ts1CarrierSecurityEvidence _security;
     private readonly object _gate = new();
     private readonly CarrierInboundDispatcher _inbound;
-    private readonly Channel<PooledPacket> _handoff;
-    private readonly CancellationTokenSource _pumpCts = new();
+    private readonly CancellationTokenSource _sendLifetimeCts = new();
     private readonly List<TaskCompletionSource<bool>> _allowanceWaiters = new();
-    private readonly Task _pumpTask;
+    private Task _sendTask = Task.CompletedTask;
     private bool _terminal;
     private bool _hasReservation;
     private Task? _disposeTask;
@@ -29,16 +28,8 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
         _lane = lane;
         _security = security;
         _inbound = new CarrierInboundDispatcher(PreAttachPacketCapacity, OnInboundFault);
-        _handoff = Channel.CreateBounded<PooledPacket>(new BoundedChannelOptions(1)
-        {
-            SingleReader = true,
-            SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait,
-            AllowSynchronousContinuations = false,
-        });
         _lane.PacketReceived += OnLanePacket;
         _lane.Closed += OnLaneClosed;
-        _pumpTask = PumpAsync();
         // A caller may hand over a lane that already completed before these subscriptions existed.
         if (!_lane.IsOpen && _lane.Closure is { } closure)
         {
@@ -116,15 +107,101 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
                 throw new InvalidOperationException("A send was attempted without the advertised carrier allowance.");
             }
             _hasReservation = true;
-            PooledPacket copy = PooledPacket.Copy(packet);
-            if (!_handoff.Writer.TryWrite(copy))
-            {
-                copy.Return();
-                _hasReservation = false;
-                return ValueTask.FromResult(Ts1CarrierSendResult.Closed);
-            }
         }
+
+        ValueTask laneSend;
+        try
+        {
+            // EncodePacketPooled copies synchronously before the lane awaits queue space. From that point the lane
+            // owns the complete frame, so this adapter can return Accepted without retaining the caller's buffer.
+            laneSend = _lane.SendPacketAsync(packet, _sendLifetimeCts.Token);
+        }
+        catch (Exception exception)
+        {
+            return ValueTask.FromResult(FailSend(exception));
+        }
+
+        if (laneSend.IsCompletedSuccessfully)
+        {
+            try
+            {
+                laneSend.GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                return ValueTask.FromResult(FailSend(exception));
+            }
+            return ValueTask.FromResult(CompleteSendSuccess());
+        }
+
+        Task observed = ObserveSendAsync(laneSend);
+        // Track the handoff even if termination raced with it; disposal best-effort awaits the latest visible task.
+        // The token source is intentionally not disposed: a send that passed the terminal check before teardown may
+        // still be completing its cancellation registration. The source owns no timers or unmanaged resources.
+        lock (_gate) _sendTask = observed;
         return ValueTask.FromResult(Ts1CarrierSendResult.Accepted);
+    }
+
+    private async Task ObserveSendAsync(ValueTask laneSend)
+    {
+        try
+        {
+            await laneSend.ConfigureAwait(false);
+            CompleteSendSuccess();
+        }
+        catch (Exception exception)
+        {
+            FailSend(exception);
+        }
+    }
+
+    private Ts1CarrierSendResult CompleteSendSuccess()
+    {
+        TaskCompletionSource<bool>[] waiters;
+        lock (_gate)
+        {
+            if (_terminal) return Ts1CarrierSendResult.Accepted;
+            _hasReservation = false;
+            waiters = TakeAllowanceWaitersLocked();
+        }
+        Signal(waiters);
+        return Ts1CarrierSendResult.Accepted;
+    }
+
+    private Ts1CarrierSendResult FailSend(Exception exception)
+    {
+        if (exception is OperationCanceledException && _sendLifetimeCts.IsCancellationRequested)
+        {
+            return Ts1CarrierSendResult.Closed;
+        }
+        if (exception is HttpLaneClosedException { Reason: HttpLaneCloseReason.TokenInvalidated })
+        {
+            Terminate(
+                new Ts1CarrierClosure(Ts1CarrierCloseReason.AuthenticationFailed, "The HTTP lane credential is no longer active."),
+                dropInbound: true,
+                abortLane: true);
+            return Ts1CarrierSendResult.Closed;
+        }
+
+        HttpLaneClosure? laneClosure = _lane.Closure;
+        Ts1CarrierClosure closure = laneClosure is not null
+            ? CarrierClosureMap.FromLane(laneClosure)
+            : new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, "The HTTP lane could not accept an outbound frame.");
+        Terminate(closure, dropInbound: true, abortLane: true);
+        return Ts1CarrierSendResult.Closed;
+    }
+
+    private TaskCompletionSource<bool>[] TakeAllowanceWaitersLocked()
+    {
+        if (_allowanceWaiters.Count == 0) return [];
+        TaskCompletionSource<bool>[] waiters = _allowanceWaiters.ToArray();
+        _allowanceWaiters.Clear();
+        return waiters;
+    }
+
+    private static void Signal(TaskCompletionSource<bool>[] waiters)
+    {
+        foreach (TaskCompletionSource<bool> waiter in waiters) waiter.TrySetResult(true);
     }
 
     /// <inheritdoc />
@@ -164,98 +241,14 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
     private async Task DisposeCoreAsync()
     {
         Abort();
+        Task pending;
+        lock (_gate) pending = _sendTask;
         try
         {
-            await _pumpTask.ConfigureAwait(false);
+            await pending.ConfigureAwait(false);
         }
         catch
         {
-        }
-    }
-
-    private async Task PumpAsync()
-    {
-        try
-        {
-            while (await _handoff.Reader.WaitToReadAsync(_pumpCts.Token).ConfigureAwait(false))
-            {
-                while (_handoff.Reader.TryRead(out PooledPacket packet))
-                {
-                    try
-                    {
-                        lock (_gate)
-                        {
-                            if (_terminal) return;
-                        }
-                        try
-                        {
-                            await _lane.SendPacketAsync(packet.Memory, _pumpCts.Token).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) when (_pumpCts.IsCancellationRequested)
-                        {
-                            return;
-                        }
-                        catch (HttpLaneClosedException exception) when (exception.Reason == HttpLaneCloseReason.TokenInvalidated)
-                        {
-                            Terminate(
-                                new Ts1CarrierClosure(Ts1CarrierCloseReason.AuthenticationFailed, "The HTTP lane credential is no longer active."),
-                                dropInbound: true,
-                                abortLane: true);
-                            return;
-                        }
-                        catch
-                        {
-                            HttpLaneClosure? laneClosure = _lane.Closure;
-                            Ts1CarrierClosure closure = laneClosure is not null
-                                ? CarrierClosureMap.FromLane(laneClosure)
-                                : new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, "The HTTP lane could not accept an outbound frame.");
-                            Terminate(closure, dropInbound: true, abortLane: true);
-                            return;
-                        }
-
-                        TaskCompletionSource<bool>[] waiters;
-                        lock (_gate)
-                        {
-                            _hasReservation = false;
-                            if (_terminal) return;
-                            if (_allowanceWaiters.Count == 0) waiters = [];
-                            else
-                            {
-                                waiters = _allowanceWaiters.ToArray();
-                                _allowanceWaiters.Clear();
-                            }
-                        }
-                        foreach (TaskCompletionSource<bool> waiter in waiters) waiter.TrySetResult(true);
-                    }
-                    finally
-                    {
-                        packet.Return();
-                    }
-                }
-            }
-        }
-        catch (OperationCanceledException) when (_pumpCts.IsCancellationRequested)
-        {
-        }
-        catch
-        {
-            Terminate(
-                new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, "The outbound HTTP lane pump failed."),
-                dropInbound: true,
-                abortLane: true);
-        }
-        finally
-        {
-            while (_handoff.Reader.TryRead(out PooledPacket leftover)) leftover.Return();
-            bool unexpected;
-            lock (_gate) unexpected = !_terminal;
-            if (unexpected)
-            {
-                Terminate(
-                    new Ts1CarrierClosure(Ts1CarrierCloseReason.TransportFailure, "The outbound HTTP lane pump stopped unexpectedly."),
-                    dropInbound: true,
-                    abortLane: true);
-            }
         }
     }
 
@@ -289,18 +282,16 @@ public sealed class HttpLaneServerCarrierConnection : ITs1CarrierConnection
             if (_terminal) return;
             _terminal = true;
             _hasReservation = false;
-            waiters = _allowanceWaiters.ToArray();
-            _allowanceWaiters.Clear();
-            _handoff.Writer.TryComplete();
+            waiters = TakeAllowanceWaitersLocked();
         }
         try
         {
-            _pumpCts.Cancel();
+            _sendLifetimeCts.Cancel();
         }
         catch (ObjectDisposedException)
         {
         }
-        foreach (TaskCompletionSource<bool> waiter in waiters) waiter.TrySetResult(true);
+        Signal(waiters);
         _inbound.Close(closure, dropInbound);
         if (abortLane)
         {

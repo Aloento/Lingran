@@ -19,7 +19,6 @@ namespace TsubasaSharp.HttpLane;
 /// </summary>
 public sealed class HttpLaneClient
 {
-    private const int MaximumReadBufferSize = 64 * 1024;
     private readonly Ts1FrameCodec _codec;
     private readonly Channel<PooledFrame> _outbound;
     private readonly CancellationTokenSource _lifetimeCts = new();
@@ -361,7 +360,8 @@ public sealed class HttpLaneClient
     private async Task ReadLoopAsync(Stream stream)
     {
         Ts1FrameDecoder decoder = _codec.CreateDecoder();
-        int bufferSize = Math.Min(_codec.MaxFrameLength, MaximumReadBufferSize);
+        // A body read may contain several complete frames while the decoder still bounds every individual frame.
+        int bufferSize = _codec.GetReceiveBufferSize();
         byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         HttpLaneCloseReason reason = HttpLaneCloseReason.Completed;
         Exception? error = null;
