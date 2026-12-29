@@ -602,7 +602,7 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             _pendingReason = null;
             _pendingFromCarrier = null;
 
-            _status = _status with
+            Ts1RuntimeStatus connectedStatus = _status with
             {
                 State = Ts1RuntimeState.Connected,
                 CurrentCarrier = kind,
@@ -616,14 +616,14 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
             };
             if (reason is { } reconnectReason)
             {
-                _status = _status with
+                connectedStatus = connectedStatus with
                 {
                     LastReconnectReason = reconnectReason,
                     LastReconnectAtMs = successNow,
                 };
                 if (previous is { } oldKind && oldKind != kind)
                 {
-                    _status = _status with
+                    connectedStatus = connectedStatus with
                     {
                         PreviousCarrier = oldKind,
                         LastSwitchReason = reconnectReason,
@@ -631,6 +631,9 @@ public sealed class Ts1SessionRuntime : IAsyncDisposable
                     };
                 }
             }
+            // Publish the connected generation and its reconnect metadata together. Readers such as
+            // status monitors and hosting tests otherwise observe Connected before the reason arrives.
+            _status = connectedStatus;
             return true;
         }
 
