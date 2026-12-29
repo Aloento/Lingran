@@ -1,11 +1,11 @@
 # TsubasaSharp.Cli
 
-**A bounded, foreground client host for the TsubasaSharp TS1 data path.**
+**A bounded, foreground client host for the TsubasaSharp QUIC-STREAM/1 thin TCP-exit data path.**
 
-`tsubasa` validates a strict client configuration, composes its TLS 1.3 HTTP/2 carrier, and exposes the client host's loopback SOCKS5 and HTTP CONNECT listener. It can also evaluate routing policy, use an explicit in-process DNS responder, and apply a managed operating-system proxy setting for the duration of a foreground run.
+`tsubasa` validates a strict client configuration, composes the thin QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) TCP-exit carrier, and exposes the client host's loopback SOCKS5 and HTTP CONNECT listener. It can also evaluate routing policy, use an explicit in-process DNS responder, and apply a managed operating-system proxy setting for the duration of a foreground run.
 
 > [!IMPORTANT]
-> TsubasaSharp is the clean-room TS1 rewrite foundation; this is not a released, installable v1.0.0 product. The CLI is a development host, not an installer, system service, or unattended daemon. It does not provide TUN, Fake-IP, implicit OS-proxy configuration, OS DNS changes, or proxy auto-configuration, and a real remote-node deployment has not been exercised.
+> TsubasaSharp is the clean-room TS1 rewrite foundation; this is not a released, installable v1.0.0 product. The CLI is a development host, not an installer, system service, or unattended daemon. It does not provide TUN, Fake-IP, UDP exit, implicit OS-proxy configuration, OS DNS changes, or proxy auto-configuration, and a real remote-node deployment has not been exercised.
 
 ## Overview
 
@@ -13,21 +13,21 @@ At a glance:
 
 | Surface | What you get |
 | --- | --- |
-| Transport | Loopback SOCKS5 TCP CONNECT, SOCKS5 UDP ASSOCIATE, and HTTP CONNECT |
-| Transport | TLS 1.3 over HTTP/2; HTTP/3 is not implemented and the experimental native MsQuic library is not wired into this CLI |
+| Transport | Loopback SOCKS5 TCP CONNECT and HTTP CONNECT; TCP exits only, so SOCKS5 UDP ASSOCIATE is unavailable |
+| Transport | TLS 1.3 over QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) with a required caller-supplied trust anchor; no legacy TS1 fallback and no HTTP/3 |
 | Name resolution | In-process custom DNS only when `dns.mode: custom` is configured; no DNS listener |
 | Routing | Ordered first-match policy rules, built-in protection, runtime-derived health, and native failover/load-balance selection |
 | System proxy | Explicit per-run consent with a transactional journal; foreground restore only |
 | TCP autotuning | Separate Linux-only, explicit-administrator `network-tuning` commands; never automatic |
 | Operations | `check-config`, `run`, offline `simulate-policy`, offline `rule-sets-bootstrap`, and journal-based restore/recover commands |
 
-The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. It adds no alternate egress path: only a policy `Route` decision to an eligible, connected TS1 exit is dispatched. Policy denials and carrier failures never fall back to a direct connection.
+The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts through `QuicStreamClientHostComposer.CreateHost`. It adds no alternate egress path: only a policy `Route` decision to an eligible, connected exit is dispatched. Policy denials and carrier failures never fall back to a direct connection.
 
 ## Capabilities
 
-- **Strict configuration and diagnostics.** A versioned, schema-checked client document is required. Unknown fields, unsupported capabilities, and inconsistent combinations fail closed with stable, sanitized diagnostics.
-- **TLS 1.3 HTTP/2 carrier.** The host uses the real HTTP lane composer and supports no other carrier. HTTP/3 is not implemented. A standalone experimental native MsQuic TS1 carrier library exists elsewhere in the repository, but the CLI neither configures nor composes it; unsupported carrier choices fail closed. No substitute protocol is offered.
-- **Real loopback entry.** SOCKS5 and HTTP CONNECT accept numeric TCP destinations; SOCKS5 UDP ASSOCIATE accepts numeric IPv4 and IPv6 datagrams. Explicit domain targets work through the configured custom DNS resolver and are re-evaluated per returned address.
+- **Strict configuration and diagnostics.** A versioned, schema-checked client document is required. Unknown fields, unsupported capabilities, and inconsistent combinations fail closed with stable, sanitized diagnostics. Optional client `quicStream` tuning selects receive windows and congestion control; omission uses the defaults.
+- **QUIC-STREAM/1 thin carrier only.** `run` always composes QUIC-STREAM/1 via `QuicStreamClientHostComposer.CreateHost`; there is no protocol selector and no legacy TS1 fallback. After `TS1Q` bearer admission on client stream 0, each later client bidirectional stream carries one TCP exit flow. HTTP/3 is not implemented. The CLI has zero `HttpLane`/`ClientHost.Http2` references; the old HTTP/2 lane libraries remain in the solution for Desktop and the legacy server path, and the lower-level MsQuic libraries also remain in the solution, unused by this CLI.
+- **Real loopback entry.** SOCKS5 and HTTP CONNECT accept numeric TCP destinations. SOCKS5 UDP ASSOCIATE and UDP datagrams are unavailable because the thin profile carries TCP exits only and v0 has DATAGRAM disabled. Explicit domain targets work through the configured custom DNS resolver and are re-evaluated per returned address.
 - **Ordered policy routing.** Explicit `policy.rules` are evaluated in order with first-match semantics. The terminal route uses `policy.defaultPool` subject to the protection boundary. Runtime health is observed from the live TS1 session, not by probing destinations.
 - **Offline policy what-if.** `simulate-policy` compiles the configured policy and evaluates a strict caller-supplied facts document. It prints the real decision and explanation without listening, connecting, resolving, or changing anything.
 - **Local rule sets.** The embedded rule-set catalog is the default. A pre-initialized store can be loaded read-only for checks and used with the foreground feed scheduler during `run`; updates require a restart.
@@ -38,12 +38,12 @@ The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. 
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-    [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
+    [--dns-trust-root <file>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
 
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
-    [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
+    [--dns-trust-root <file>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
 
@@ -85,10 +85,10 @@ Status and summary lines go to stdout. Warnings stay visible and do not reject a
 
 ```bash
 tsubasa check-config --config ./client.json
-tsubasa check-config --config ./client.json --check-secrets
+tsubasa check-config --config ./client.json --check-secrets --trust-root ./pki/ts1-ca.pem
 ```
 
-`check-config` loads the explicit JSON file through `ConfigCodec` and the client-host loader, checks every capability check, compiles the policy, and probes its default-route shape. It prints an accepted plan summary. Without `--check-secrets` it does not resolve credentials; it does validate explicitly supplied trust-root inputs. With `--check-secrets` it resolves credentials, composes and disposes the real selected host, and reports `secrets: resolved` and `composition: accepted`. It does not open a listener or connect to a carrier.
+`check-config` loads the explicit JSON file through `ConfigCodec` and the client-host loader, checks every capability check, compiles the policy, and probes its default-route shape. It prints an accepted plan summary with carrier `QUIC-STREAM/1`. Without `--check-secrets` it does not resolve credentials; it does validate explicitly supplied trust-root inputs. With `--check-secrets` it requires `--trust-root`, resolves credentials, composes and disposes the real thin host (`QuicStreamClientHostComposer.CreateHost`), and reports `secrets: resolved` and `composition: accepted`. It does not open a listener or bind a carrier.
 
 ### Simulate a policy decision offline
 
@@ -128,18 +128,18 @@ With no `--rule-set-store`, rule-set references compile against the embedded cat
 ### Run the host
 
 ```bash
-tsubasa run --config ./client.json
+tsubasa run --config ./client.json --trust-root ./pki/ts1-ca.pem
 tsubasa run --config ./client.json --trust-root ./pki/ts1-ca.pem
 ```
 
-`run` performs the same validation and then starts the host. It prints the bound loopback listener and exit states. Ctrl+C stops it cleanly and prints `run: stopping` and `run: stopped`. A rejected startup prints a sanitized diagnostic and exits `1`.
+`run` requires `--trust-root <file>`; omitting it fails with `cli.trust_root_required` before any listener or carrier activity. It performs the same validation, always composes the thin QUIC-STREAM/1 host through `QuicStreamClientHostComposer.CreateHost`, and starts it. It prints the bound loopback listener and exit states. Ctrl+C stops it cleanly and prints `run: stopping` and `run: stopped`. A rejected startup prints a sanitized diagnostic and exits `1`.
 
 ### Initialize and use a rule-set store
 
 ```bash
 tsubasa rule-sets-bootstrap --store ./state/rule-sets
 tsubasa check-config --config ./client.json --rule-set-store ./state/rule-sets
-tsubasa run --config ./client.json --rule-set-store ./state/rule-sets
+tsubasa run --config ./client.json --rule-set-store ./state/rule-sets --trust-root ./pki/ts1-ca.pem
 ```
 
 `rule-sets-bootstrap` accepts only `--store`, needs no configuration or credentials, and makes no network request. The destination may be absent, empty, or contain only recognizable store-owned `bundles` and `staging` leftovers. A file or any other non-empty destination is rejected untouched. It validates and compiles all 16 embedded v20261227 sets before committing `state.json`, creates the pinned bundle `v20261227-7d40a8d226eb171c`, and prints `rule-sets: bootstrap initialized ...` on first use. Repeating the command on a verified initialized store revalidates it without resetting `Current`, `Previous`, or a rollback marker; a damaged store is rejected rather than repaired.
@@ -187,26 +187,33 @@ There is no cross-process lock: run one administrator tuning command at a time. 
 
 ## Transport and trust
 
-HTTP/2 over TLS 1.3 is the only carrier available in this CLI. `run` composes `HttpLaneClientHostComposer` with `HttpLaneClientHostOptions` (lane path `/api/stream`, the default packet and outbound-queue bounds, and the stream receive window described below). The loopback entry, policy, TCP exit, and UDP exit are shared with the other hosts.
+QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) over TLS 1.3 is the only carrier available in this CLI. `run` always composes the thin host with `QuicStreamClientHostComposer.CreateHost`; `check-config --check-secrets` composes and disposes the same host. There is no protocol selector and no legacy TS1 fallback. The profile uses one QUIC bidirectional stream per TCP exit flow after `TS1Q` bearer admission on client stream 0; admission failures do not fall back to another carrier. The loopback TCP entry and policy are shared with the other hosts, but UDP exit is not wired on this path (v0 has `EnableDatagrams=false`). The old HTTP/2 lane libraries remain in the solution for Desktop and the legacy server path, and the lower-level MsQuic libraries also remain in the solution; this CLI does not reference them, and the old `--http2-stream-window-mib` option has been removed.
 
-`--http2-stream-window-mib <16|32>` is available only on `check-config` and `run`. It selects the per-stream HTTP/2 receive window for the owned client handlers. The default `16` leaves any pre-existing process environment untouched and keeps the existing 16 MiB `InitialHttp2StreamWindowSize`. Choosing `32` first sets `DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE=33554432` in the CLI process, before any `SocketsHttpHandler` can initialize, and only then passes `InitialHttp2StreamWindowSize = 33554432` through the existing `HttpLaneClientHostComposer`. The variable raises the .NET HTTP/2 flow-control ceiling for every stream in the process and may increase receive memory; the CLI owns that process environment state and libraries never read or change it. For in-process calls the CLI restores any pre-existing value on return, including after rejection; a normal CLI process has one command and exits afterwards. Values other than exactly `16` or `32` are usage errors (exit `2`), never clamped. `check-config` validates the choice and composition without opening TLS or listening. Maintenance, bootstrap, simulation, and network-tuning commands reject the option with an error and the usage text.
+Optional client `quicStream` tuning in the configuration adjusts the thin profile; omitting it, or omitting a field, uses the defaults:
+
+| Field | Default | Accepted values |
+| --- | --- | --- |
+| `streamReceiveWindowBytes` | `16777216` (16 MiB) | power of two from 1 MiB to 64 MiB |
+| `streamReceiveBufferBytes` | `65536` (64 KiB) | 4 KiB to 1 MiB |
+| `connectionFlowControlWindowBytes` | `67108864` (64 MiB) | power of two from 4 KiB to 256 MiB, at least the stream window |
+| `congestionControl` | `cubic` | `cubic` or `bbr` |
 
 > [!CAUTION]
-> HTTP/3 is not implemented and the CLI has no such carrier. The standalone experimental native MsQuic TS1 library is not composed into the CLI. There is no helper, sidecar, or substitute protocol.
+> HTTP/3 is not implemented and the CLI has no such carrier. UDP exit/DATAGRAM and TUN/L3 are not implemented or wired on the CLI path. There is no helper, sidecar, or substitute protocol.
 
-`--trust-root <file>` is an optional explicit trust bundle for the HTTP/2 lane. It accepts 1–64 PEM `CERTIFICATE` blocks within a 1 MiB file. Without the option, platform trust is used. With it, the bundle replaces platform trust for every configured node. Non-certificate blocks, private keys, malformed or non-UTF-8 content, and unreadable or oversized files fail closed with a sanitized diagnostic before credential lookup. The bundle never relaxes HTTPS, TLS 1.3, certificate validity, or configured hostname verification.
+`--trust-root <file>` is required by `run` and `check-config --check-secrets` and is never read from configuration. It accepts 1–64 PEM `CERTIFICATE` blocks within a 1 MiB file. The bundle replaces platform trust for every configured node; platform trust is never used implicitly for the thin carrier. Non-certificate blocks, private keys, malformed or non-UTF-8 content, and unreadable or oversized files fail closed with a sanitized diagnostic before credential lookup. The bundle never relaxes TLS 1.3, certificate validity, or configured hostname verification.
 
 `--dns-trust-root <file>` is a separate input used only by the in-process DNS host. It is required whenever any DNS pool contains a `doh` or `dot` upstream and is rejected when custom DNS is not configured (`cli.dns_trust_root_unexpected`). It uses the same strict 1–64 PEM bundle validation, and the explicit bundle is installed as the DNS host's only trust roots: the platform store is never used implicitly. Certificate validity, hostname verification, and TLS are not relaxed.
 
 ## Explicit DNS and domain targets
 
-Custom DNS is available only when the document sets `dns.mode` to `custom` with one or more pools and a default pool. The CLI then creates a restricted in-process `DnsHost` from the validated `dns` section and injects its `DnsHostDomainResolver` through `ClientHostOptions.DomainResolver` into the composed client host. The host reuses the configured DNS router, cache, pools, and UDP, TCP, DoH, or DoT transports. It never starts a DNS listener and opens no DNS socket or port. `check-config` makes no DNS query; no query is sent before the first domain TCP CONNECT or SOCKS5 UDP datagram.
+Custom DNS is available only when the document sets `dns.mode` to `custom` with one or more pools and a default pool. The CLI then creates a restricted in-process `DnsHost` from the validated `dns` section and injects its `DnsHostDomainResolver` through `ClientHostOptions.DomainResolver` into the composed client host. The host reuses the configured DNS router, cache, pools, and upstream transports. It never starts a DNS listener and opens no DNS socket or port. `check-config` makes no DNS query; no query is sent before the first domain TCP CONNECT.
 
-Policy is evaluated on the requested name first. Only a name routed to a usable exit is resolved; the resolver tries A then AAAA records. Each returned address is re-evaluated by the real compiled policy before use. An address routed to a policy exit is then sent through the configured TS1 exit and default pool. A negative answer, resolution failure, timeout, invalid answer, or empty result fails the request through the normal entry error path: TCP SOCKS5 and HTTP CONNECT receive their protocol error, while a UDP datagram receives no reply. There is no OS-resolver fallback, direct connection, or A-only retry. Without custom DNS, domain-name TCP and UDP targets fail closed, and `dns.mode: system` does not enable DNS in this host.
+Policy is evaluated on the requested name first. Only a name routed to a usable exit is resolved; the resolver tries A then AAAA records. Each returned address is re-evaluated by the real compiled policy before use. An address routed to a policy exit is then sent through the selected exit and default pool. A negative answer, resolution failure, timeout, invalid answer, or empty result fails the request through the normal entry error path: TCP SOCKS5 and HTTP CONNECT receive their protocol error. There is no OS-resolver fallback, direct connection, or A-only retry. Without custom DNS, domain-name TCP targets fail closed, and `dns.mode: system` does not enable DNS in this host.
 
 Custom DNS with Fake-IP is rejected as `cli.dns_fakeip_unsupported` before a listener opens or credentials are resolved. `--dns-trust-root` without custom DNS is rejected as `cli.dns_trust_root_unexpected`. A hostname DoH or DoT upstream requires a bootstrap address, which the current client schema does not carry, so the DNS host rejects it with `bootstrap_required` rather than using an OS resolver. An IP-literal DoH or DoT upstream with `--dns-trust-root` passes validation; no loopback DoH or DoT exchange is tested.
 
-Domain UDP keeps one flow per original association destination and preserves the original domain in replies. It is datagram-oriented and unreliable: there is no re-resolution, TTL tracking, migration between addresses, or retransmission. Numeric UDP is routed by policy without DNS. UDP/53 is not special; it is an ordinary policy-routed datagram and is never diverted to the system resolver or sent direct. No local DNS server, TUN, rule-set reference, LAN sharing, OS DNS setting, IPv6 OS environment configuration, route, or transparent capture is created by these options.
+The thin CLI path carries TCP exit flows only: UDP exit/DATAGRAM is not implemented, the CLI's old HTTP/2 and UDP end-to-end paths were removed, and SOCKS5 UDP ASSOCIATE is unavailable and fails closed. Domain UDP is therefore not wired either. DNS upstream selection (UDP, TCP, DoH or DoT) is part of the custom DNS host and does not provide a proxy UDP egress path. No local DNS server, TUN, rule-set reference, LAN sharing, OS DNS setting, IPv6 OS environment configuration, route, or transparent capture is created by these options.
 
 ## Managed system proxy
 
@@ -237,17 +244,17 @@ The automated lifecycle tests use an injected in-memory backend and a loopback-o
 
 The CLI builds one compiled rule-based policy. Explicit `policy.rules` are evaluated in declared order by the first-match-wins engine; the first matching rule can block, reject, or route to its named pool. Missing or unknown facts skip only conditions that require them rather than matching broadly. When no explicit rule matches, the terminal match-all route sends the flow to `policy.defaultPool`, subject to the protection boundary. Pools use the selector kinds Auto, Smart, Manual, Failover, and LoadBalance. See [TsubasaSharp.Policy](../TsubasaSharp.Policy/README.md) for the rule model and selector semantics.
 
-Startup policy probes use synthetic all-Healthy observations with unknown latency only to validate the compiled rule and pool shape. These are not runtime health and are never installed on the host. At each TCP or UDP flow decision, and at each resolved-address decision, `ClientHost` replaces the evaluation context's health with a fresh snapshot derived from the live TS1 session runtimes; caller-supplied static health cannot override it. Only a `Connected` runtime with an open session is `Healthy`. `Unavailable`, `Faulted`, and `Closed` are `Unhealthy`; `Idle`, `Connecting`, and `Reconnecting` are `Unknown`. A `Connected` runtime with a missing or closed session is also `Unknown`. Health is never `Degraded`, and no destination, latency, or exit-acceptance probe is performed. `run` prints runtime exit health; `check-config` and initial validation use the separate synthetic healthy context for shape probes only.
+Startup policy probes use synthetic all-Healthy observations with unknown latency only to validate the compiled rule and pool shape. These are not runtime health and are never installed on the host. At each TCP flow decision, and at each resolved-address decision, `ClientHost` replaces the evaluation context's health with a fresh snapshot derived from the live exit runtimes (TS1 sessions or thin direct exits); caller-supplied static health cannot override it. For a TS1 session only a `Connected` runtime with an open session is `Healthy`; `Unavailable`, `Faulted`, and `Closed` are `Unhealthy`, and `Idle`, `Connecting`, and `Reconnecting` are `Unknown`. A `Connected` runtime with a missing or closed session is also `Unknown`. Health is never `Degraded`, and no destination, latency, or exit-acceptance probe is performed. `run` prints runtime exit health; `check-config` and initial validation use the separate synthetic healthy context for shape probes only.
 
 With no eligible connected candidate, routing fails closed without direct fallback. Manual selection and LoadBalance sticky affinity remain while the chosen runtime is usable; a selection changes only for a later flow or address decision. Once an exit accepts a flow or its payload, that flow is never silently rerouted to another node; an unusable selection reports failure, and a narrow pre-dispatch race fails cleanly. There is no multi-node retry or supervisor; the session runtime's own reconnect behavior is used as shipped.
 
-`run` exposes the real `ClientHost` entry listener: SOCKS5 and HTTP CONNECT for numeric TCP destinations, SOCKS5 UDP ASSOCIATE for explicit numeric IPv4 and IPv6 datagrams, and, with explicit custom DNS, domain-name TCP CONNECT and domain-name SOCKS5 UDP targets resolved in process. Each DNS answer for a domain UDP flow is re-evaluated against the real policy before dispatch; a denied or protected answer never reaches the exit or a direct path. Domain UDP replies from the exit preserve the original domain header. The policy bridge validates a numeric UDP probe alongside the TCP probe against the same compiled rules and protection policy. Only a route to a policy exit is dispatched. Direct decisions never authorize CLI egress, and policy or server denial never falls back to direct.
+`run` exposes the real `ClientHost` entry listener: SOCKS5 and HTTP CONNECT for numeric TCP destinations and, with explicit custom DNS, domain-name TCP CONNECT resolved in process. Each DNS answer for a domain TCP flow is re-evaluated against the real policy before dispatch; a denied or protected answer never reaches the exit or a direct path. SOCKS5 UDP ASSOCIATE is not available on the thin path: UDP exit is not carried and fails closed. Only a route to a policy exit is dispatched. Direct decisions never authorize CLI egress, and policy or server denial never falls back to direct.
 
-The current `ClientHost` supplies domain, address, port, and transport facts but not interface-address sets, so local classification is limited to facts it actually has — for example, equal source and destination addresses. An unmatched private destination that reaches the terminal route keeps its protection decision instead of selecting the default pool. An explicit rule may route private destinations to a pool, while destinations classified as platform-protected or local by available facts keep their built-in protection decision. UDP/53 is routed as an ordinary UDP destination through the selected TS1 exit. Entry and exit limits govern associations, per-destination flows, and datagram sizes; oversized datagrams are dropped rather than truncated, and closing an association cleans up its flows.
+The current `ClientHost` supplies domain, address, port, and transport facts but not interface-address sets, so local classification is limited to facts it actually has — for example, equal source and destination addresses. An unmatched private destination that reaches the terminal route keeps its protection decision instead of selecting the default pool. An explicit rule may route private destinations to a pool, while destinations classified as platform-protected or local by available facts keep their built-in protection decision. Entry and exit limits govern connections and per-destination flows; there is no UDP datagram or UDP/53 routing path in this CLI.
 
 ## Configuration and secrets
 
-The config path is mandatory and is not echoed. Parsing, validation, size, and unknown-field rules come from the config and client-host modules. The CLI accepts the explicit custom DNS form and the explicit `systemProxy.enabled` opt-in, and additionally rejects `SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing, and other capabilities not wired into this host fail closed through `ClientHostConfigLoader` with diagnostics before a listener opens. The CLI owns the system-proxy check so the loader cannot silently ignore `systemProxy.enabled`: enabling it without per-run flags is rejected. There is no direct, plaintext, or unconfigured fallback. See [TsubasaSharp.Config](../TsubasaSharp.Config/README.md) for the document schema.
+The config path is mandatory and is not echoed. Parsing, validation, size, and unknown-field rules come from the config and client-host modules. The CLI accepts the optional client `quicStream` tuning section (receive windows and congestion control; omission uses the defaults), the explicit custom DNS form and the explicit `systemProxy.enabled` opt-in, and additionally rejects `SecretReferenceKind.Store`. Fake-IP, TUN, LAN sharing, and other capabilities not wired into this host fail closed through `ClientHostConfigLoader` with diagnostics before a listener opens. The CLI owns the system-proxy check so the loader cannot silently ignore `systemProxy.enabled`: enabling it without per-run flags is rejected. There is no direct, plaintext, or unconfigured fallback. See [TsubasaSharp.Config](../TsubasaSharp.Config/README.md) for the document schema.
 
 Only environment and file credential references are resolved, by the CLI itself. An environment reference names the variable; a file reference names one bare file under the explicit `--secret-file-root`. The root must exist. Files must be regular, non-reparse, owner-only files within 4096 bytes, UTF-8, with an optional trailing CR or LF removed, and must not grant group, other, or broad non-owner ACL access. Resolved values are held in managed memory, passed to `ClientHostSecretLoader` as TS1 credentials, cleared on disposal, and never printed. Diagnostics omit reference names, values, and filesystem paths. No plaintext token belongs in config, command line, or committed fixtures.
 
@@ -260,7 +267,7 @@ dotnet build src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release
 dotnet test tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj -c Release
 ```
 
-The tests use synthetic tokens, placeholder endpoints, temporary owner-only files, and loopback sockets only. They exercise strict config and trust-root rejection, credential handling, real composer validation, the policy bridge, and a test-injected real `ClientHost` over loopback. The policy bridge tests include truthful UDP probe facts and verify that local or private UDP destinations do not select a policy exit. DNS tests cover the CLI checks, strict DNS trust roots, typed rejections, and a loopback `DnsHost` over a UDP upstream through the test connector seam; they do not prove a production carrier or encrypted-DNS exchange.
+The tests use synthetic tokens, placeholder endpoints, temporary owner-only files, and loopback sockets only. They exercise strict config and trust-root rejection (including the required `--trust-root` for `run` and `check-config --check-secrets`), client `quicStream` tuning/bounds, credential handling, real thin composer validation, the policy bridge, and a test-injected real `ClientHost` over loopback. The policy bridge tests include truthful UDP probe facts and verify that local or private UDP destinations do not select a policy exit at the library layer. DNS tests cover the CLI checks, strict DNS trust roots, typed rejections, and a loopback `DnsHost` over a UDP upstream through the test connector seam; they do not prove a production carrier or encrypted-DNS exchange.
 
 Rule-set tests use a synthetic 16-set store, a fake GitHub HTTP handler, and a manual time provider. They exercise offline `check-config`, update-to-catalog reload with the real `PolicyEvaluator`, preservation of the startup policy after a failed check, and the scheduler in an in-process composed host. Bootstrap tests cover fresh offline initialization, idempotent repeat, preservation of updated and rolled-back state, rejection of damaged or unknown destinations, and read-only checks. System-proxy tests use only a test-only in-memory backend; they cover consent, unsupported platforms, strict app-data validation, listener-ready before apply, restore before listener stop, cancellation, apply and restore failures, recovery, stale journals, foreign changes, and non-disclosure of sentinel values. They do not exercise a real OS adapter. A compiled-process test separately verifies that enabled system proxy without explicit consent fails before listening and without OS mutation.
 
@@ -268,22 +275,23 @@ TCP-autotuning tests use an injected in-memory file system and fixed clock. They
 
 Offline simulation tests run the real CLI with explicit compiled rules, embedded rule sets, and an active store bundle. They cover block, reject, route, default-pool, unknown-fact, protected-address, private-default, and Fake-IP fail-closed decisions; strict facts rejection; read-only store use and no fallback; deterministic output; and no secret, environment, socket, or runtime-only dependency. A runtime socket-event observer confirms that simulation opens no network resources.
 
-Loopback end-to-end tests run the compiled CLI against a real `ServerHost` HTTPS/TLS 1.3 HTTP/2 lane and TCP exit:
+Loopback end-to-end tests run the compiled `ServerHost` and the compiled CLI through a real QUIC-STREAM/1 listener and TCP exit. The gated tests require Windows x64, an operator-supplied, approved app-local MsQuic 2.6.5 OpenSSL DLL, `TSUBASHARP_MSQUIC_INTEGRATION=1` and `-p:MsQuicNativeDll=<path>`; without all of them they are skipped, and skipped tests are not passes:
 
 ```bash
-dotnet test tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests
+dotnet test tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj -c Release --filter FullyQualifiedName~CliThinQuicEndToEndTests -p:MsQuicNativeDll=<path>
 ```
 
-They drive `run` with SOCKS5 or HTTP CONNECT, environment or owner-only file credentials, an explicit trust root, echoed traffic, and shutdown cleanup. Additional facts cover explicit loopback DNS, IPv4 and IPv6 UDP ASSOCIATE echoes, a 65,497-byte boundary payload, server allowlist denial, loopback UDP rejection, association cleanup, and token non-disclosure. Three compiled-CLI facts exercise a real TLS 1.3 HTTP/2 echo with the default window, explicit `16`, and explicit `32`; the default and explicit 16 arms still use the original 16 MiB path. HTTP/2 TLS facts — including DNS domain, UDP, and stream-window facts — skip on platforms that cannot negotiate TLS 1.3, for example Windows 10. Skipped tests are not passes. No network access beyond loopback is used.
+The thin end-to-end case drives `ServerHost serve --config <server.json>` and `tsubasa run --trust-root <file> --config <client.json>`, then sends a SOCKS5 TCP CONNECT flow through the loopback listener, the QUIC-STREAM/1 listener and the TCP exit to an echo endpoint, and verifies shutdown cleanup without disclosing tokens. The six `ThinQuicFact` cases in the CLI suite cover real `check-config --check-secrets` thin composition with environment and owner-only file credentials, multiple nodes/default-pool reporting, custom DNS composition without queries, valid trust-root handling without opening sockets, and the server-CLI/client-CLI end-to-end flow above. The old CLI HTTP/2 and UDP end-to-end tests and the stream-window option unit tests were removed with the legacy CLI paths; lower-layer tests still cover loopback UDP for legacy TS1 lanes. No network access beyond loopback is used.
 
-The CLI stream-window unit tests cover default and explicit 16 leaving a pre-set environment value untouched, explicit 32 setting the ceiling at entry and restoring the previous value (including after a rejected config), forwarding of the selected 16 or 32 MiB value through `ComposeHostAsync`, invalid values exiting `2` before config or secrets are read or a listener opens, rejection by other commands, and help text. A compiled-process test also verifies the invalid-value exit `2` without TLS. The compiled TLS 1.3 stream-window facts are platform-gated as described above.
+After the merge, a local Windows x64 Release run with the native gate recorded 110 passing CLI tests (including the thin end-to-end case), 45 passing QuicStreams tests (11 ungated unit plus 34 native), and 332 passing Config tests. These are bounded local results, not production, remote-node, anti-detection or throughput qualification.
 
-**Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. HTTP/2 over TLS 1.3 is the only carrier this CLI wires. HTTP/3 is not implemented and the experimental native MsQuic library is not composed here; there is no substitute transport. A real remote-node deployment, real OS proxy adapter operation, and production performance or security qualification remain outside the validated scope.
+**Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, UDP exit, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. QUIC-STREAM/1 over TLS 1.3 is the only carrier this CLI wires, always through `QuicStreamClientHostComposer.CreateHost`; there is no protocol selector or legacy fallback. HTTP/3 is not implemented, TUN/L3 is not wired, and UDP exit/DATAGRAM is unavailable. A real remote-node deployment, real OS proxy adapter operation, and production performance, anti-detection or security qualification remain outside the validated scope.
 
 ## Related documentation
 
 - [TsubasaSharp.ClientHost](../TsubasaSharp.ClientHost/README.md) — shared client composition, entries, policy, and health.
-- [TsubasaSharp.ClientHost.Http2](../TsubasaSharp.ClientHost.Http2/README.md) — the TLS 1.3 HTTP/2 carrier composer.
+- [TsubasaSharp.QuicStreams](../TsubasaSharp.QuicStreams/README.md) — the thin QUIC-STREAM/1 server/client composition and exit protocol.
+- [TsubasaSharp.ServerHost](../TsubasaSharp.ServerHost/README.md) — the `quicStream` server configuration, cover host and listener.
 - [TsubasaSharp.Config](../TsubasaSharp.Config/README.md) — versioned client and server contract.
 - [TsubasaSharp.Entry](../TsubasaSharp.Entry/README.md) — loopback SOCKS5 and HTTP CONNECT server.
 - [TsubasaSharp.Policy](../TsubasaSharp.Policy/README.md) and [TsubasaSharp.Policy.RuleSets](../TsubasaSharp.Policy.RuleSets/README.md) — routing engine and rule-set adapters.

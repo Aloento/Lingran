@@ -1,11 +1,15 @@
 # TsubasaSharp.ServerHost
 
-**A config-driven Kestrel HTTPS cover server with opt-in authenticated HTTP/2 exit lanes.**
+**A config-driven Kestrel HTTPS cover server with an opt-in QUIC-STREAM/1 thin TCP-exit listener and legacy authenticated HTTP/2 exit lanes.**
 
 TsubasaSharp.ServerHost turns an explicit, strictly validated `ServerConfig` into a real Kestrel
 HTTPS `CoverServer`. It adds configuration loading, certificate-material policy, secret-resolver
 seams and a `serve` / `check-config` executable. It is not a complete product host: the default is a
-cover-only site, and any HTTP exit lane must be explicitly configured or supplied by the caller.
+cover-only site, and any exit path must be explicitly configured. The optional `quicStream` section
+turns on a separate QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) TLS 1.3 thin TCP-exit listener beside
+the real cover host; it is the carrier the CLI composes. Without `quicStream`, the legacy
+`httpLane` section or caller-supplied `ServerHostOptions.HttpLane` path remains available and
+Desktop still uses HTTP/2.
 
 ## Overview
 
@@ -16,7 +20,8 @@ cover-only site, and any HTTP exit lane must be explicitly configured or supplie
 | Executable | `TsubasaSharp.ServerHost` — `serve`, `check-config` and `token` commands |
 | Public listener | Kestrel HTTPS; HTTP/1.1 and HTTP/2; TLS 1.3 by default |
 | Cover modes | `welcome`, `static` and `mirror`, mapped directly from configuration |
-| Optional lane | One authenticated HTTP/2 TS1 lane per configured listener, with an explicit numeric allowlist for TCP exit and optional UDP exit |
+| Optional thin TCP exit | `quicStream` starts a separate QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) TLS 1.3 listener beside the real cover host, with a real bearer store and explicit numeric TCP allowlist; no UDP. Conflicts with `httpLane` and `--tls12-compatibility`. |
+| Optional legacy lane | When `quicStream` is absent, one authenticated HTTP/2 TS1 lane per configured listener or library composition, with an explicit numeric allowlist for TCP exit and optional UDP exit |
 | Certificates | Manual PEM/PFX (opt-in), acknowledged self-signed, or host-managed ACME |
 | Not included | An always-on VPN, TUN, firewall, account system, installer, GUI, OS service or management status port |
 
@@ -34,15 +39,24 @@ cover-only site, and any HTTP exit lane must be explicitly configured or supplie
   explicit listeners, with the existing Cover mode handlers and certificate warnings.
 - **Explicit TLS policy.** TLS 1.3 only by default; a warning-marked compatibility flag can add
   TLS 1.2 for legacy or test interoperability.
-- **Authenticated HTTP/2 lane.** Opt-in configuration can compose a bearer-protected TS1 lane on
-  the same HTTPS listener and certificate. The lane can serve allowlisted numeric TCP exit and,
-  only when separately opted in, bounded UDP exit.
+- **QUIC-STREAM/1 thin TCP exit.** The optional `quicStream` section carries bind address/port,
+  an existing host-local token store, an explicit numeric TCP allowlist and bounded receive
+  windows, congestion control and session/flow limits. `check-config` validates it and the store
+  without binding; `serve` composes `QuicStreamServerHost`: a real cover host plus a separate
+  QUIC-STREAM/1 listener using a cloned cover certificate, with cleanup on failure and shutdown.
+  `quicStream` cannot be combined with `httpLane` or `--tls12-compatibility`. There is no UDP
+  exit or DATAGRAM on this path.
+- **Legacy authenticated HTTP/2 lane.** When `quicStream` is absent, opt-in `httpLane`
+  configuration can compose a bearer-protected TS1 lane on the same HTTPS listener and
+  certificate; library composition remains available through `ServerHostOptions.HttpLane`. The
+  lane can serve allowlisted numeric TCP exit and, only when separately opted in, bounded UDP exit.
 - **Operator credential CLI.** `token issue`, `list`, `revoke` and `rotate` manage local bearer
   records through `TsubasaSharp.Auth`.
 - **ACME lifecycle.** Explicit consent-gated configuration supports stored-certificate adoption,
   challenge responders, renewal and certificate rollover through Cover.
 - **Read-only preflight.** `check-config` applies the same plan, certificate preflight and lane
-  store validation without binding a listener.
+  store validation without binding a listener; with `quicStream` it validates the thin options
+  and token store and reports carrier `QUIC-STREAM/1` without starting the native listener.
 
 ## Usage
 
@@ -63,20 +77,25 @@ The configuration path is always explicit and is never echoed in diagnostics. Ho
 | --- | --- |
 | `--allow-external-certificate-files` | Explicit opt-in for `manualPem` and `manualPfx` certificate material, whether referenced by path or by secret. Required even when a secret resolver would return a path. |
 | `--secret-file-root <directory>` | Enables `SecretReferenceKind.File` with a resolver rooted at this directory. Without it, the file resolver is not configured. |
-| `--tls12-compatibility` | Adds TLS 1.2 to the otherwise TLS 1.3-only public transport for legacy or test use. Reported as a warning; not anti-detection eligible and incompatible with the configured HTTP lane. |
+| `--tls12-compatibility` | Adds TLS 1.2 to the otherwise TLS 1.3-only public transport for legacy or test use. Reported as a warning; not anti-detection eligible and incompatible with the configured HTTP lane or `quicStream`. |
 | `--ephemeral-ports-for-testing` | Maps every configured listener port to 0 for loopback tests. Not for deployment. |
 
 `check-config` validates the schema, host policy and certificate material without binding a
 listener. It reports the planned effective listeners (including port 0 when overridden) and the
-certificate preflight status. Acceptance does not reserve ports, guarantee a later bind, or mean
-production readiness; warnings such as self-signed and TLS 1.2 warnings remain visible. On failure,
-both subcommands print sanitized diagnostics to stderr and a rejected line to stdout, then exit 1.
+certificate preflight status. When the document has `quicStream`, it validates the thin options
+and the existing token store without binding a QUIC listener and prints the `QUIC-STREAM/1`
+carrier and ALPN. Acceptance does not reserve ports, guarantee a later bind, or mean production
+readiness; warnings such as self-signed and TLS 1.2 warnings remain visible. On failure, both
+subcommands print sanitized diagnostics to stderr and a rejected line to stdout, then exit 1.
 Usage errors exit 2; help exits 0.
 
 `serve` starts the real `CoverServer`, prints the actual bound listeners, TLS protocol set, mode
-and certificate status, and blocks until cancellation. On Ctrl+C it stops Kestrel, prints
-`serve: stopping` and `serve: stopped`, and returns 0. A startup or bind failure is reported with
-a host diagnostic; the partially started server is stopped and no listener is left bound.
+and certificate status, and blocks until cancellation. With `quicStream`, it starts
+`QuicStreamServerHost`: the real cover host plus a separate QUIC-STREAM/1 listener whose
+certificate is cloned from the cover host; failures before or during startup clean up both, and
+disposal stops the thin listener and cover host. On Ctrl+C it stops, prints `serve: stopping`
+and `serve: stopped`, and returns 0. A startup or bind failure is reported with a host
+diagnostic; the partially started server is stopped and no listener is left bound.
 
 ### Operator token commands
 
@@ -191,12 +210,67 @@ control. The state directory contains plaintext private key material; keep it pr
 service account. Renewal checks run after the HTTPS listener is serving and use the persistent
 renewal runner and lease. A rejected reload rolls back to the previous certificate.
 
-### HTTP lane: configured exit
+### QUIC-STREAM/1 thin TCP exit (`quicStream`)
 
-There are two explicit ways to host one TS1 lane beside the cover site: a strict `httpLane` section
-in `ServerConfig`, or the library `ServerHostOptions.HttpLane` composition point with a
-caller-supplied handler and store. Do not set both: `ServerHost.CreateAsync` rejects the
-combination. The default is cover-only.
+Add the optional `quicStream` section to the server document to serve the thin TCP-exit profile
+beside the cover site:
+
+```json
+"quicStream": {
+  "bind": "127.0.0.1",
+  "port": 7443,
+  "tokenStoreDirectory": "/srv/tsubasa/example-tokens",
+  "allow": [
+    { "cidr": "127.0.0.1/32", "ports": [8443] }
+  ]
+}
+```
+
+Use real absolute paths and numeric destinations in a document. `bind` must be an IP literal and
+`port` is 1–65535. `tokenStoreDirectory` must be an existing, readable, absolute directory when
+`serve` or `check-config` runs; ServerHost never creates it, so prepare it with
+`token issue --store` first. `allow` is mandatory with no implicit or wildcard default and has
+the same explicit shape as `httpLane.allow`: 1–32 rules, each a canonical numeric CIDR with host
+bits clear and not `/0`, and a non-empty list of up to 64 distinct TCP ports in 1–65535. Only
+numeric TCP destinations are authorized before any connector or socket attempt.
+
+Tuning and limits are optional; omitting a field uses its default:
+
+| Field | Default | Accepted values |
+| --- | --- | --- |
+| `streamReceiveWindowBytes` | `16777216` (16 MiB) | power of two from 1 MiB to 64 MiB |
+| `streamReceiveBufferBytes` | `65536` (64 KiB) | 4 KiB to 1 MiB |
+| `connectionFlowControlWindowBytes` | `67108864` (64 MiB) | power of two from 4 KiB to 256 MiB, at least the stream window |
+| `receiveWindowBudgetBytes` | `268435456` (256 MiB) | 64 MiB to `long.MaxValue / 2`; `maxConcurrentSessions × connectionFlowControlWindowBytes` must not exceed it |
+| `congestionControl` | `cubic` | `cubic` or `bbr` |
+| `maxConcurrentSessions` | `4` | 1–32 |
+| `maxConcurrentFlowsPerConnection` | `64` | 1–256 |
+| `maxConcurrentFlows` | `64` | 1–4096 |
+
+`check-config` validates the section, the existing token store and the options without binding or
+starting a listener; it prints the `QUIC-STREAM/1` carrier and ALPN. `serve` calls
+`QuicStreamServerHost.StartAsync`: a real cover host plus a separate QUIC-STREAM/1 listener using
+a cloned snapshot of the cover certificate. The listener is not hot-reloaded when the cover
+certificate reloads; restart picks up the new certificate. Failures before or during startup and
+disposal clean up both the thin server and the cover host. The thin listener admits `TS1Q` bearer
+tokens through the existing `BearerTokenService`, authorizes each TCP flow against `allow`
+through the existing `ITcpExitAuthorizer` and dials through the existing exit connector. UDP
+exit/DATAGRAM is not carried (disabled in v0), and TUN/L3 is not wired.
+
+`quicStream` and `httpLane` conflict (`host.quic_stream_http_lane_conflict`), as do
+`quicStream` and `--tls12-compatibility` / `AllowTls12Compatibility`
+(`host.quic_stream_tls12_conflict`). Other thin-path failures use
+`host.quic_stream_options_invalid`, `host.quic_stream_credential_store_unavailable`,
+`host.quic_stream_runtime_unavailable` or `host.quic_stream_start_failed`. Without
+`quicStream`, the legacy paths below are unchanged.
+
+### Legacy HTTP lane: configured exit
+
+When the server document has no `quicStream`, there are two explicit ways to host one legacy TS1
+lane beside the cover site: a strict `httpLane` section in `ServerConfig`, or the library
+`ServerHostOptions.HttpLane` composition point with a caller-supplied handler and store. Do not
+set both: `ServerHost.CreateAsync` rejects the combination. The default is cover-only. Desktop
+still composes this legacy HTTP/2 path; the CLI no longer does.
 
 Add the optional `httpLane` member to the server document. It requires all members except the
 optional path:
@@ -269,10 +343,11 @@ hard-closes that lane; a denied destination never reaches the connector. There i
 to an open proxy, a domain connector, a less restrictive authorizer or an unauthenticated
 application handler. The separate public cover site continues to serve.
 
-### HTTP lane: library composition
+### Legacy HTTP lane: library composition
 
 Set `ServerHostOptions.HttpLane` instead of a configured `httpLane` section when the application
-supplies its own handler and token store. The default (null) is cover-only.
+supplies its own handler and token store. The default (null) is cover-only. `httpLane` and
+`ServerHostOptions.HttpLane` cannot be combined with `quicStream`.
 
 ```csharp
 var created = await ServerHost.CreateAsync(config, new ServerHostOptions
@@ -382,11 +457,14 @@ Cover warnings use the optional `LoggerFactory` or the default stderr logger.
 
 - **Not a VPN or full server.** There is no TUN device, firewall or WFP modification, account
   system, OS service or installer, GUI, general IP forwarding, tunnel integration or default VPN
-  policy. The HTTP lane is an explicit authenticated exit path, not a full network stack.
-- **HTTP/3 is not implemented and the native candidate is not wired here.** There is no HTTP/3
-  listener, no h3 option, and no alternative protocol substituted for it. The standalone
-  experimental `TsubasaSharp.MsQuic` library is not composed into ServerHost. HTTP/2 over TLS 1.3
-  remains the only wired carrier for authenticated lanes.
+  policy. The thin and legacy lanes are explicit authenticated exit paths, not a full network
+  stack.
+- **HTTP/3 is not implemented and the native MsQuic TS1 candidate is not wired here.** There is no
+  HTTP/3 listener, no h3 option, and no alternative protocol substituted for it. The standalone
+  `TsubasaSharp.MsQuic` / `MsQuic.Hosting` TS1 carrier is not composed into ServerHost.
+  QUIC-STREAM/1 thin TCP exit is available only through the separate explicit `quicStream` path
+  (`TsubasaSharp.QuicStreams`); without it, HTTP/2 over TLS 1.3 remains the legacy authenticated
+  lane carrier. The thin listener has no UDP exit or DATAGRAM and no fallback to the legacy lane.
 - **TLS and certificate limits.** The configured lane requires TLS 1.3 exactly; no h2c or TLS 1.2
   fallback exists. The TLS 1.2 compatibility flag is for legacy or test use only and is not
   anti-detection eligible. Self-signed material is high risk and not publicly trusted.
@@ -413,6 +491,17 @@ dotnet test tests/TsubasaSharp.ServerHost.Tests/TsubasaSharp.ServerHost.Tests.cs
 Tests use synthetic certificates, loopback sockets, reserved documentation addresses and temporary
 directories only. They cover configuration policy, secret seams, real Kestrel TLS loopback through
 host APIs and a child CLI process, certificate reload, failure diagnostics and port release.
+Thin-path tests cover `quicStream` configuration and bounds, existing token-store checks,
+`check-config` validation without binding, rejection when combined with `httpLane` or
+`--tls12-compatibility`, and two environment-gated Windows x64 native cases: real
+`QuicStreamServerHost` startup with cover-certificate cloning and port/certificate release on
+dispose, and `serve` starting the thin listener beside the cover site and stopping on
+cancellation. Those native cases require `TSUBASHARP_MSQUIC_INTEGRATION=1`, an operator-supplied
+app-local MsQuic 2.6.5 OpenSSL DLL and `-p:MsQuicNativeDll=<path>`; they skip by default. After
+the merge, a local Windows x64 Release run with the native gate recorded `ServerHost.Tests` at
+**145 passed with 11 unrelated skips**; these are bounded local results, not production or
+remote-node qualification. Without `quicStream`, the legacy lane and library composition tests
+below still apply.
 Configured-lane policy, missing or corrupt token-store startup failures and the credential CLI have
 unit coverage. The HTTP lane's TLS 1.3 loopback path covers authentication, TS1 and TCP exit, and
 an explicitly configured TCP plus UDP exit path with independent allowlists on one admitted
@@ -436,6 +525,8 @@ TLS 1.3 negotiation is not claimed from hosts where Schannel refuses it.
 - [TsubasaSharp.Cover](../TsubasaSharp.Cover/README.md) — cover modes and certificate sources.
 - [TsubasaSharp.Auth](../TsubasaSharp.Auth/README.md) — bearer token store and revalidation.
 - [TsubasaSharp.Acme](../TsubasaSharp.Acme/README.md) — ACME state and challenge machinery.
+- [TsubasaSharp.QuicStreams](../TsubasaSharp.QuicStreams/README.md) — QUIC-STREAM/1 thin listener, admission and TCP-exit protocol.
+- [TsubasaSharp.Cli](../TsubasaSharp.Cli/README.md) — the CLI that always composes QUIC-STREAM/1 and requires `--trust-root`.
 - [TsubasaSharp.HttpLane.Hosting](../TsubasaSharp.HttpLane.Hosting/README.md) — HTTP lane session host.
 - [TsubasaSharp.Exit.Hosting](../TsubasaSharp.Exit.Hosting/README.md) — numeric TCP/UDP exit services.
 - [Architecture](../../docs/en/architecture.md) and [documentation index](../../docs/en/index.md).

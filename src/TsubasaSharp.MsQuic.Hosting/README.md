@@ -3,10 +3,13 @@
 This project wires the existing pure-C# direct MsQuic TS1 carrier into the real
 `ClientHost` and `ServerHost` compositions with TLS 1.3 certificate validation, a bounded
 bearer admission preamble, and the existing TS1 session/flow runtime. It is **opt-in only**:
-the default CLI and configuration remain HTTP/2 and are not changed by this project. Nothing
+this project's direct MsQuic TS1 carrier is not selected by the CLI or configuration. The CLI
+and server `quicStream` section instead compose the separate thin QUIC-STREAM/1 profile
+(`ts1-quic-stream/1`) from `TsubasaSharp.QuicStreams`; Desktop remains on HTTP/2. Nothing
 here is a production security or performance qualification, and no native binaries are committed.
 
-The project is part of the solution but is not wired into the CLI or configuration.
+The project is part of the solution but is not wired into the CLI or configuration; the CLI's
+thin path comes from `TsubasaSharp.QuicStreams`, not from this library.
 No ordinary HTTP/3 or WebTransport cover is needed for this carrier. The default direct carrier
 sends TS1 frames on one QUIC bidirectional byte stream. An explicit, double-sided opt-in
 (`EnableUnreliableDatagrams = true` on both hosts) selects a distinct ALPN and the experimental
@@ -322,8 +325,10 @@ reservation and the full limitations.
   provided here. Pure-datagram carrier mode is still only a lower-level `MsQuicTs1Carrier`
   factory and is not selected by the hosts. No lossy network or packet-loss experiment was
   run for the hybrid path, and no throughput claim is made for it.
-- Default CLI/config are unchanged (HTTP/2). Opt-in requires code calling this project
-  explicitly; it is not selected by the CLI or configuration.
+- This project's direct TS1 MsQuic carrier is not selected by the CLI or configuration. The
+  CLI and server `quicStream` configuration use the separate thin QUIC-STREAM/1 profile in
+  `TsubasaSharp.QuicStreams`; Desktop remains on HTTP/2. Using this project requires code
+  calling it explicitly.
 - The direct listener is not hot-reloaded when `ServerHost.ReloadCertificateAsync` changes
   the cover certificate. Dispose and recreate the `MsQuicServerHost` to pick up a new
   certificate.

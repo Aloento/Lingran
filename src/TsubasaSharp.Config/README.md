@@ -6,18 +6,18 @@
 
 ## Overview
 
-The schema deliberately stays above transports and engines. It contains no carrier, FEC, or congestion-control tuning, no third-party proxy protocols, no cloud identity, sync, or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
+The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (client receive-window/congestion-control tuning and the optional server thin listener with its allowlist and limits) plus the legacy `httpLane`, but no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
 
 | Property | Contract |
 | --- | --- |
 | Schema version | `1` only; version `0` is reported as `config.legacy_version` and is never migrated |
-| Server document | Domains, listeners, certificate, cover, and an optional HTTP lane |
-| Client document | Local proxy, TS1 nodes, exit pools, policy, DNS, TUN intent, system-proxy intent, and LAN sharing |
+| Server document | Domains, listeners, certificate, cover, optional legacy `httpLane`, and optional QUIC-STREAM/1 `quicStream` thin listener |
+| Client document | Local proxy, nodes, exit pools, policy, DNS, TUN intent, system-proxy intent, LAN sharing, and optional QUIC-STREAM/1 `quicStream` tuning |
 | I/O | None; parsing, validation, serialization, and path planning are pure functions |
 | Target | `net11.0`, C# 15, nullable enabled, warnings as errors; no runtime package dependencies |
 
 > [!NOTE]
-> HTTP/2 over TLS 1.3 is the only wired carrier. HTTP/3 is not implemented; the experimental native MsQuic TS1 carrier is a standalone library not configured here. Configuration does not expose an HTTP/3 or native MsQuic carrier option.
+> The CLI's carrier is QUIC-STREAM/1 over TLS 1.3 (ALPN `ts1-quic-stream/1`), configured through the optional server `quicStream` section and optional client `quicStream` tuning. There is no protocol selector and no legacy TS1 fallback. HTTP/2 remains the legacy path used by Desktop and by ServerHost when `quicStream` is absent. HTTP/3 is not implemented, and the standalone `TsubasaSharp.MsQuic` / `MsQuic.Hosting` TS1 carrier is not configured here. Configuration exposes neither an HTTP/3 option nor a carrier selector.
 
 ## Usage
 
@@ -44,7 +44,7 @@ var plan = LocalDataPathPlanner.Plan(ConfigPlatform.Linux, "/home/example");
 
 ## Server document (version 1)
 
-Top-level fields in canonical order: `version`, `domains`, `listeners`, `certificate`, `cover`, and optional `httpLane`. Unknown, duplicate, and missing required fields are errors.
+Top-level fields in canonical order: `version`, `domains`, `listeners`, `certificate`, `cover`, optional `httpLane`, and optional `quicStream`. Unknown, duplicate, and missing required fields are errors.
 
 | Field | Shape and rules |
 | --- | --- |
@@ -54,6 +54,7 @@ Top-level fields in canonical order: `version`, `domains`, `listeners`, `certifi
 | `certificate` | Discriminated by `kind`: `manualPem`, `manualPfx`, `selfSigned`, or `acme`. |
 | `cover` | Discriminated by `mode`: `welcome`, `static`, or `mirror`; only the matching section may be present. |
 | `httpLane` | Optional HTTP lane and optional nested `udpExit` allowlist; described below. |
+| `quicStream` | Optional QUIC-STREAM/1 thin TCP-exit listener; described below. Mutually exclusive with `httpLane` at the host. |
 
 ### Certificate sources
 
@@ -77,9 +78,20 @@ After `cover`, a server document may include an optional `httpLane` section. It 
 - `httpLane`: optional `path` (default `/api/stream`, must start with `/`), required `tokenStoreDirectory` (absolute path), and required `allow`. Each `allow` rule has a canonical numeric `cidr` and a non-empty `ports` list of distinct TCP ports (UDP ports in `udpExit`). The allowlist is required and default-deny, with no wildcard, hostname, or implicit permit.
 - `httpLane` is opt-in server configuration, not a CLI flag. Host-side conflicts and runtime rules are enforced by `TsubasaSharp.ServerHost`.
 
+### Optional QUIC-STREAM/1 thin TCP listener
+
+After `httpLane`, a server document may include an optional `quicStream` section. When present, its non-tuning members are required:
+
+- `bind` — required IP literal for the separate QUIC UDP listener; `port` — required integer 1–65535.
+- `tokenStoreDirectory` — required absolute path to the host-local bearer token store. Config validates syntax only and never reads or creates the directory; ServerHost checks that it exists and is readable when `serve` or `check-config` runs.
+- `allow` — required 1–32 rules, each with a canonical numeric `cidr` (no host bits, not `/0`) and a non-empty list of up to 64 distinct TCP ports in 1–65535. It is explicit and default-deny with no wildcard; only numeric TCP destinations are authorized and UDP exit is never part of this profile.
+- Optional `streamReceiveWindowBytes` (default `16777216`; power of two, 1–64 MiB), `streamReceiveBufferBytes` (default `65536`; 4 KiB–1 MiB), `connectionFlowControlWindowBytes` (default `67108864`; power of two, 4 KiB–256 MiB, at least the stream window), `receiveWindowBudgetBytes` (default `268435456`; 64 MiB to `long.MaxValue / 2`; `maxConcurrentSessions × connectionFlowControlWindowBytes` must not exceed it), `congestionControl` (`cubic` default or `bbr`), `maxConcurrentSessions` (default `4`; 1–32), `maxConcurrentFlowsPerConnection` (default `64`; 1–256) and `maxConcurrentFlows` (default `64`; 1–4096).
+
+An absent `quicStream` leaves the cover-only or legacy `httpLane` path unchanged. Config does not enforce runtime conflicts or read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with `httpLane` or with TLS 1.2 compatibility, and reads/enforces the allowlist when the host runs. The QUIC native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
+
 ## Client document (version 1)
 
-Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, `policy`, `dns`, `tun`, `systemProxy`, `lanShare`. `nodes`, `pools`, and `policy` are required on the wire; the other sections use the defaults below when omitted.
+Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, `policy`, `dns`, `tun`, `systemProxy`, `lanShare`, and optional `quicStream`. `nodes`, `pools`, and `policy` are required on the wire; the other sections use the defaults below when omitted.
 
 ### Local proxy, nodes, pools, and policy
 
@@ -106,9 +118,17 @@ Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, 
 - **`systemProxy`** — `{ "enabled": false }` by default. Enabling it records intent only; this library changes no OS proxy or PAC setting.
 - **`lanShare`** — disabled by default with loopback bind `127.0.0.1` and port `7891`. When enabled, `authentication` defaults to `required`. `authentication: "none"` additionally requires `acknowledgeUnauthenticatedRisk: true`; a non-loopback bind additionally requires non-empty `allowedSources` CIDRs. `port`, `maxConnections` (1–4096, default 64), and optional `maxBytesPerSecond` (1–1,000,000,000) are bounded. A LAN bind that overlaps the local proxy on the same port is rejected. WAN-wide or firewall-opening behaviour is not implied or implemented.
 
+### QUIC-STREAM/1 tuning
+
+- **`quicStream`** — optional tuning for the client QUIC-STREAM/1 carrier (ALPN `ts1-quic-stream/1`). The CLI always composes QUIC-STREAM/1 through `QuicStreamClientHostComposer.CreateHost`; omitting the section or a field keeps the measured defaults. It has no protocol selector and never stores trust anchors: the CLI requires `--trust-root <file>` for `run` and `check-config --check-secrets`.
+  - `streamReceiveWindowBytes` — default `16777216`; power of two in 1–64 MiB.
+  - `streamReceiveBufferBytes` — default `65536`; 4 KiB–1 MiB.
+  - `connectionFlowControlWindowBytes` — default `67108864`; power of two in 4 KiB–256 MiB and at least `streamReceiveWindowBytes`.
+  - `congestionControl` — `cubic` (default) or `bbr`; BBR is explicit A/B only.
+
 ### Defaults and limits
 
-`ConfigDefaults` exports product defaults: `SchemaVersion` 1, local proxy `127.0.0.1:7890`, LAN share `127.0.0.1:7891`, ports 853 and 53, and LAN connections 64. They are defaults only and are not substituted for range checks on explicitly supplied values.
+`ConfigDefaults` exports product defaults: `SchemaVersion` 1, local proxy `127.0.0.1:7890`, LAN share `127.0.0.1:7891`, ports 853 and 53, LAN connections 64, and the QUIC-STREAM/1 defaults (16 MiB stream window, 64 KiB stream buffer, 64 MiB connection window, 256 MiB server receive budget, CUBIC, 4 concurrent sessions, 64 flows per connection and 64 flows overall). They are defaults only and are not substituted for range checks on explicitly supplied values.
 
 `ConfigLimits` fixes parser and schema bounds: 262,144 UTF-8 bytes; JSON depth 32; text 1,024 characters; URLs 2,048; paths 1,024; hostnames 253; IDs 64; secret names 256; 32 domains; 8 listeners; 256 nodes; 64 pools and members per pool; 64 rule-set references; 128 client rules; 64 values per match field; 16 DNS pools; 8 upstreams per pool; 8 Fake-IP prefixes; 128 TUN routes; 32 LAN source CIDRs. List lower and upper bounds report `config.list_too_short` and `config.list_too_long`; value bounds use specific codes such as `config.invalid_port`, `config.out_of_range`, or `config.invalid_cidr`.
 
@@ -147,8 +167,8 @@ Linux defaults are `~/.config`, `~/.local/share`, `~/.cache`, and `~/.local/stat
 | `ConfigCodec` | `ParseServer` / `ParseClient` (string or UTF-8 bytes), `Serialize`, `SerializeRedacted`. |
 | `ConfigValidator` | In-memory `Validate(ServerConfig)` / `Validate(ClientConfig)` returning diagnostics. |
 | `ConfigResult<T>`, `ConfigDiagnostic`, `ConfigValidationException` | Parse outcome, stable diagnostic triple, and thrown validation failure. |
-| `ServerConfig`, `ListenerConfig`, `CertificateConfig` and its concrete records, `ExternalReference`, `CoverConfig` and its concrete records | Server schema. |
-| `ClientConfig`, `LocalProxyConfig`, `NodeConfig`, `ExitPoolConfig`, `ClientPolicyConfig`, `DnsConfig`, `DnsPoolConfig`, `DnsUpstreamConfig`, `FakeIpConfig`, `TunConfig`, `SystemProxyConfig`, `LanShareConfig` | Client schema; records are immutable with `init` properties. |
+| `ServerConfig`, `ListenerConfig`, `CertificateConfig` and its concrete records, `ExternalReference`, `CoverConfig` and its concrete records, `ServerHttpLaneConfig`, `ServerQuicStreamConfig`, `HttpLaneAllowRuleConfig`, `QuicStreamCongestionControl` | Server schema. |
+| `ClientConfig`, `LocalProxyConfig`, `NodeConfig`, `ExitPoolConfig`, `ClientPolicyConfig`, `DnsConfig`, `DnsPoolConfig`, `DnsUpstreamConfig`, `FakeIpConfig`, `TunConfig`, `SystemProxyConfig`, `LanShareConfig`, `ClientQuicStreamConfig` | Client schema; records are immutable with `init` properties. |
 | `SecretValue`, `SecretReference`, `SecretReferenceKind` | Masked secret marker and external handle. |
 | `ConfigDefaults`, `ConfigLimits`, `ConfigErrorCodes` | Product defaults, explicit schema bounds, and stable codes/localization keys. |
 | `LocalDataPathPlanner`, `LocalDataPathEnvironment`, `LocalDataPathPlan`, `ConfigPlatform` | Pure per-OS path planning. |
@@ -157,7 +177,7 @@ Linux defaults are `~/.config`, `~/.local/share`, `~/.cache`, and `~/.local/stat
 
 - No file, environment, secret-manager, OS keychain, or certificate loading; no TLS, ACME, DNS, Fake-IP, TUN, system-proxy, or LAN-server implementation. No bind, listen, probe, or network operation is performed.
 - No host, CLI, or GUI binding, persistence, migration, import from legacy documents, process supervision, firewall rules, privilege escalation, or rollback. Those belong to separate bounded adapters.
-- No lower-level transport tuning or engine choice — carrier, FEC, congestion control, DNS bootstrap strictness, Fake-IP TTLs, per-worker limits, or telemetry. Those need separate validated module contracts and must not leak into this high-level document.
+- Bounded `quicStream` fields are part of this contract (receive windows, stream buffer, connection window, server receive-window budget, `cubic`/`bbr`, and server session/flow caps). No other lower-level transport tuning or engine choice — carrier selector, FEC, DNS bootstrap strictness, Fake-IP TTLs, per-worker limits, or telemetry — is exposed. The contract itself reads no token store, trust root, or native runtime.
 - Desktop path policy covers Windows, macOS, and Linux only. Mobile, container-sandbox, and external-storage policies are not modelled; no filesystem permissions or symlink policy is enforced by the planner.
 - Schema validation is not a security enforcement point for resolved secrets, certificates, post-DNS URLs, or a running host. The host must resolve handles only at point of use, keep them out of logs, enforce egress restrictions, and fail closed when enforcement is unavailable.
 
@@ -168,7 +188,7 @@ dotnet build src/TsubasaSharp.Config/TsubasaSharp.Config.csproj --nologo
 dotnet test tests/TsubasaSharp.Config.Tests/TsubasaSharp.Config.Tests.csproj -c Release --nologo
 ```
 
-The xUnit suite covers required and optional fields, type, range, string, and list boundaries, unknown and duplicate fields, wrong versions, invalid JSON and depth/size limits, certificate and cover variants, DNS, TUN, and selector variants, reference and port conflicts, redaction and log-safe `ToString` canaries, diagnostics that do not echo input, canonical round-trips and determinism, and Windows, macOS, and Linux path planning including overrides, traversal, and separator normalization. All tests are pure: no real servers, credentials, or filesystem writes.
+The xUnit suite covers required and optional fields, type, range, string, and list boundaries, unknown and duplicate fields, wrong versions, invalid JSON and depth/size limits, certificate and cover variants, DNS, TUN, selector and `quicStream` variants (bounds, budget and allowlist shape), reference and port conflicts, redaction and log-safe `ToString` canaries, diagnostics that do not echo input, canonical round-trips and determinism, and Windows, macOS, and Linux path planning including overrides, traversal, and separator normalization. All tests are pure: no real servers, credentials, or filesystem writes. After the merge, a local Windows x64 Release run recorded **332 passed** Config tests; this is bounded local evidence, not production qualification.
 
 ## Related documentation
 

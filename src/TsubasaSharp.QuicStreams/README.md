@@ -1,13 +1,19 @@
-# TsubasaSharp.QuicStreams — experimental QUIC-STREAM/1 TCP-exit profile
+# TsubasaSharp.QuicStreams — QUIC-STREAM/1 thin TCP-exit profile
 
-This project implements the QUIC-STREAM/1 profile (ALPN `ts1-quic-stream/1`) as a real,
-opt-in host path for TCP exit over native QUIC. It is pure C# on top of the managed
+This project implements the QUIC-STREAM/1 profile (ALPN `ts1-quic-stream/1`) as the thin
+host path for TCP exit over native QUIC. It is pure C# on top of the managed
 `Meziantou.Framework.MsQuic` binding, reuses the existing certificate validation, bearer
 authentication, `TcpExitProtocol`, `ITcpExitAuthorizer` and exit connectors, and is composed
-into real `ClientHost`, `ServerHost` and `TcpExitService` instances from explicit code.
-It is **opt-in only**: the CLI, configuration, default hosts and Desktop do not select it and
-there are no CLI flags or configuration keys. Nothing here is a production security or
-performance qualification, and no native binaries are committed.
+into real `ClientHost`, `ServerHost` and `TcpExitService` instances. It is the CLI's only
+carrier: `tsubasa run` always composes it through `QuicStreamClientHostComposer.CreateHost`
+with a required `--trust-root` and no protocol selector or legacy TS1 fallback, and
+`check-config --check-secrets` composes and disposes the same host. The server
+`ServerConfig.quicStream` section wires the optional listener (`check-config` validates
+without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a cloned cover
+certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning. Desktop has not
+migrated and remains on the legacy HTTP/2 path; the old HTTP/2 and MsQuic libraries remain in
+the solution for now. Nothing here is a production security or performance qualification, and
+no native binaries are committed.
 
 The profile does not carry TS1 sessions, `TS1_PACKET` frames, WDRR, acknowledgements or
 sequence numbers. QUIC owns ordering, retransmission, flow control and congestion control;
@@ -127,10 +133,11 @@ session to `Unavailable` and refuses new flows.
 
 ## Limitations and gaps
 
-- Experimental v0 profile, default off, not in the CLI, configuration, default hosts or Desktop.
-  Wiring is the separate `QuicStreamServerHost` listener and `QuicStreamClientHostComposer` client
-  composition only; there is no CLI flag or config key and no performance claim is recorded for
-  this profile. Opt-in stays code-only until measurements justify more.
+- v0 profile, wired into the CLI and the optional server `quicStream` section, but not into
+  Desktop (which stays on HTTP/2). Wiring is the `QuicStreamServerHost` listener and the
+  `QuicStreamClientHostComposer` client composition; there is no CLI protocol selector, and
+  client configuration exposes tuning only, never trust anchors. No remote or production
+  performance, anti-detection or A1 claim is recorded for this profile.
 - No TS1 packets, TS1 sessions, HTTP/3, WebTransport or HTTP/3 cover on this path; no UDP exit.
 - DATAGRAM is disabled in v0, so pre-admission and unknown-flow datagram handling is not implemented;
   a connection cannot negotiate RFC 9221 datagrams with this profile.
@@ -187,6 +194,15 @@ adds a self-contained win-x64 runtime so the native cases load the supplied DLL 
 shared framework's older runtime. These are same-process local Windows loopback results only;
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
 no throughput, fairness or anti-detection threshold is claimed.
+
+After the CLI/config wiring merged, local Windows x64 Release runs with the native gate also
+recorded `TsubasaSharp.Cli.Tests` at **110 passed** (including six `ThinQuicFact` cases:
+real `check-config --check-secrets` thin composition with environment and owner-only file
+credentials, multi-node/default-pool reporting, custom DNS, valid trust-root handling without
+opening sockets, and the compiled `ServerHost serve` + `Cli run` SOCKS5→QUIC-STREAM/1→TCP-exit
+end-to-end case), `TsubasaSharp.ServerHost.Tests` at **145 passed with 11 unrelated skips**
+(two native thin cases), and `TsubasaSharp.Config.Tests` at **332 passed**. These are bounded
+local results, not production, remote-node, anti-detection or throughput qualification.
 
 ## Attribution and licenses
 
