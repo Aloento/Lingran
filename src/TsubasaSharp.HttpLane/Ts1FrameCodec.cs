@@ -101,7 +101,7 @@ public sealed class Ts1FrameCodec
     public int MaxFrameLength => checked(MaxPacketSize + 1);
 
     /// <summary>Bounded body-read scratch size: normally 64 KiB, growing only when one header-inclusive maximum frame is larger.</summary>
-    internal int GetReceiveBufferSize() => Math.Max(64 * 1024, checked(HeaderSize + MaxFrameLength));
+    internal int GetReceiveBufferSize() => Math.Max(64 * 1024, checked(HeaderSize + MaxPacketSize));
 
     /// <summary>Creates an independent incremental decoder for this frame format.</summary>
     public Ts1FrameDecoder CreateDecoder() => new(MaxPacketSize);
