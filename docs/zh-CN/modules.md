@@ -17,7 +17,7 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.Session](../../src/TsubasaSharp.Session/) | 开发主机使用的不依赖载体的会话运行时与载体接口；负责流的建立、生命周期与投递。 | 不做监听、发现或策略；需要注入的载体与对端身份。 |
 | [TsubasaSharp.HttpLane](../../src/TsubasaSharp.HttpLane/README.md) | 面向 TS1 包记录的认证 HTTP/2 全双工通道成帧、bearer 准入与 TLS 1.3 要求。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时合批写入。 | 每个连接一条通道；不做路由、出口选择或会话策略。批次只含完整的已编码帧且至少需要一个（MaxPacketSize + 5 字节；默认包长时为 16,389 字节）；借用的回调视图仅在回调期间有效；保留内存更大但有界。 |
 | [TsubasaSharp.HttpLane.Hosting](../../src/TsubasaSharp.HttpLane.Hosting/README.md) | 把 HTTP/2 通道接入会话运行时：HTTPS 客户端栈、托管适配器与凭据轮询。 | 唯一已接通的 TS1 载体适配器。 |
-| [TsubasaSharp.V1.MsQuic](../../src/TsubasaSharp.V1.MsQuic/README.md) | 基于 MIT 许可的 Meziantou.Framework.MsQuic 1.0.4 绑定、经原生 MsQuic 直接承载 TS1 的实验性载体：每个 QUIC 数据报一个 TS1 包，或在一条双向流上承载 `TS1_PACKET` 帧。不是 HTTP/3 或 WebTransport。 | 独立库候选；未组合进任何主机或 CLI。调用方必须在提交 `Ts1CarrierSecurityEvidence` 前校验 TLS 1.3、信任链、主机名与 serverAuth EKU；包装器本身不验证证书。数据报大小遵循两端协商的最大值，不截断、不回退到流。需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交。只有本机 Windows 回环测试；未达到生产级验证。 |
+| [TsubasaSharp.MsQuic](../../src/TsubasaSharp.MsQuic/README.md) | 基于 MIT 许可的 Meziantou.Framework.MsQuic 1.0.4 绑定、经原生 MsQuic 直接承载 TS1 的实验性载体：每个 QUIC 数据报一个 TS1 包，或在一条双向流上承载 `TS1_PACKET` 帧。不是 HTTP/3 或 WebTransport。 | 独立库候选；未组合进任何主机或 CLI。调用方必须在提交 `Ts1CarrierSecurityEvidence` 前校验 TLS 1.3、信任链、主机名与 serverAuth EKU；包装器本身不验证证书。数据报大小遵循两端协商的最大值，不截断、不回退到流。需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交。只有本机 Windows 回环测试；未达到生产级验证。 |
 | [TsubasaSharp.Client.Net](../../src/TsubasaSharp.Client.Net/) | IP 包、流、包写入器与拦截原语。 | 只是构件；不是主机或完整 TCP/IP 栈。 |
 | [TsubasaSharp.TcpStack](../../src/TsubasaSharp.TcpStack/) | TCP 终止辅助与统计。 | 只是辅助库，不是集成的网络栈。 |
 

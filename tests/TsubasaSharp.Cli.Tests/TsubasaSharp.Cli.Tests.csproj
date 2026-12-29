@@ -13,7 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\TsubasaSharp.Cli\TsubasaSharp.Cli.csproj" />
     <ProjectReference Include="..\..\src\TsubasaSharp.RuleSets.Feed\TsubasaSharp.RuleSets.Feed.csproj" />
-    <ProjectReference Include="..\..\src\TsubasaSharp.V1.SystemTuning\TsubasaSharp.V1.SystemTuning.csproj" />
+    <ProjectReference Include="..\..\src\TsubasaSharp.SystemTuning\TsubasaSharp.SystemTuning.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\TsubasaSharp.ClientHost.Tests\ClientHostTestData.cs" Link="Shared\ClientHostTestData.cs" />

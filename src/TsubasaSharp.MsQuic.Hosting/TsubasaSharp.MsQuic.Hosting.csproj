@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.MsQuic.Hosting</RootNamespace>
+    <AssemblyName>TsubasaSharp.MsQuic.Hosting</AssemblyName>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>Opt-in direct MsQuic composition for TsubasaSharp TS1: bounded bearer admission, strict TLS 1.3 trust, ClientHost and ServerHost wiring.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Meziantou.Framework.MsQuic" Version="1.0.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj" />
+    <ProjectReference Include="../TsubasaSharp.ClientHost/TsubasaSharp.ClientHost.csproj" />
+    <ProjectReference Include="../TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
+    <ProjectReference Include="../TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Cover/TsubasaSharp.Cover.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Hosting.Tests" />
+  </ItemGroup>
+</Project>

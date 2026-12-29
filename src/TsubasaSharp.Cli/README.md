@@ -183,7 +183,7 @@ The only managed keys are `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem`, read from
 
 A runtime-only apply is **not** reapplied after reboot. Its journal remains and `status` reports `applied_inactive`; repeat `apply` with the same `--persist` choice to reactivate or `restore` to return to the recorded baseline. `--persist` relies on the distribution's boot-time sysctl loader (for example systemd-sysctl reading `/etc/sysctl.d`) and is not a guarantee; this CLI installs no service or boot hook. **No automatic restore occurs at reboot, logout, exit, crash or cancellation.** The operator must run `network-tuning restore --consent` explicitly. `status` reports `ready`, `already_at_target`, `applied`, `applied_inactive`, interrupted phases, or an error code; only the read-only status can return `0` for a not-yet-applied plan.
 
-There is no cross-process lock: run one administrator tuning command at a time. The manager does not switch network namespaces. The production file adapter is thin direct-file code; unit and CLI tests use the injected in-memory file-system/runtime seams and never read or change an actual host sysctl. See [TsubasaSharp.V1.SystemTuning](../TsubasaSharp.V1.SystemTuning/README.md) for the API and full safety contract.
+There is no cross-process lock: run one administrator tuning command at a time. The manager does not switch network namespaces. The production file adapter is thin direct-file code; unit and CLI tests use the injected in-memory file-system/runtime seams and never read or change an actual host sysctl. See [TsubasaSharp.SystemTuning](../TsubasaSharp.SystemTuning/README.md) for the API and full safety contract.
 
 ## Transport and trust
 
@@ -284,5 +284,5 @@ They drive `run` with SOCKS5 or HTTP CONNECT, environment or owner-only file cre
 - [TsubasaSharp.Entry](../TsubasaSharp.Entry/README.md) — loopback SOCKS5 and HTTP CONNECT server.
 - [TsubasaSharp.Policy](../TsubasaSharp.Policy/README.md) and [TsubasaSharp.Policy.RuleSets](../TsubasaSharp.Policy.RuleSets/README.md) — routing engine and rule-set adapters.
 - [TsubasaSharp.SystemProxy.Host](../TsubasaSharp.SystemProxy.Host/README.md) — transactional managed-proxy backends.
-- [TsubasaSharp.V1.SystemTuning](../TsubasaSharp.V1.SystemTuning/README.md) — explicit-administrator Linux TCP autotune plan, journal, apply and restore.
+- [TsubasaSharp.SystemTuning](../TsubasaSharp.SystemTuning/README.md) — explicit-administrator Linux TCP autotune plan, journal, apply and restore.
 - [Security model](../../docs/en/security.md), [current status](../../docs/en/status.md), and [development guide](../../docs/en/development.md).

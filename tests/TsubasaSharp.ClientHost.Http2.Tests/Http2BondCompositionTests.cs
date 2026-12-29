@@ -3,7 +3,7 @@ using TsubasaSharp.HttpLane.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
-using TsubasaSharp.V1.HttpLane.Bond;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ClientHost.Http2.Tests;
 

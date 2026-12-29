@@ -64,7 +64,7 @@ dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 | `.github/workflows/` | 持续集成定义。 |
 | `assets/` | README 使用的品牌资源。 |
 
-项目名按层分组：传输层的 `TS1`、`Session`、`HttpLane` 与 `HttpLane.Hosting`，以及独立的实验性 `TsubasaSharp.V1.MsQuic` 原生载体候选；客户端路径的 `Entry`、`ClientHost` 与 `Cli`；服务器边缘的 `ServerHost`、`Cover`、`Auth`、`Exit` 与 `Acme`；路由数据的 `Policy` 与 `RuleSets*`；支撑约定的 `Dns*`、`Config`、`Nodes` 与 `Identity`；平台边界的 `Tun*`、`SplitTun` 与 `SystemProxy.Host`；本地洞察的 `Diagnostics*` 与 `Desktop*`。完整清单见[模块参考](modules.md)。
+项目名按层分组：传输层的 `TS1`、`Session`、`HttpLane` 与 `HttpLane.Hosting`，以及独立的实验性 `TsubasaSharp.MsQuic` 原生载体候选；客户端路径的 `Entry`、`ClientHost` 与 `Cli`；服务器边缘的 `ServerHost`、`Cover`、`Auth`、`Exit` 与 `Acme`；路由数据的 `Policy` 与 `RuleSets*`；支撑约定的 `Dns*`、`Config`、`Nodes` 与 `Identity`；平台边界的 `Tun*`、`SplitTun` 与 `SystemProxy.Host`；本地洞察的 `Diagnostics*` 与 `Desktop*`。完整清单见[模块参考](modules.md)。
 
 ## 测试覆盖什么
 

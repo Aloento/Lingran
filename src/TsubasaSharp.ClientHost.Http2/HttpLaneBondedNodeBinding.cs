@@ -1,6 +1,6 @@
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.HttpLane.Hosting;
-using TsubasaSharp.V1.HttpLane.Bond;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ClientHost.Http2;
 

@@ -9,7 +9,7 @@ using TsubasaSharp.Policy.RuleSets;
 using TsubasaSharp.RuleSets.Feed;
 using TsubasaSharp.RuleSets.Update;
 using TsubasaSharp.SystemProxy.Host;
-using TsubasaSharp.V1.SystemTuning;
+using TsubasaSharp.SystemTuning;
 using ClientHostType = TsubasaSharp.ClientHost.ClientHost;
 
 namespace TsubasaSharp.Cli;

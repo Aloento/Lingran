@@ -64,7 +64,7 @@ Launch the desktop shell from a desktop-capable environment with `dotnet run --p
 | `.github/workflows/` | Continuous integration definitions. |
 | `assets/` | Brand assets used by the READMEs. |
 
-Project names group by layer: `TS1`, `Session`, `HttpLane` and `HttpLane.Hosting` for transport, plus the standalone experimental `TsubasaSharp.V1.MsQuic` native carrier candidate; `Entry`, `ClientHost` and `Cli` for the client path; `ServerHost`, `Cover`, `Auth`, `Exit` and `Acme` for the server edge; `Policy` and `RuleSets*` for routing data; `Dns*`, `Config`, `Nodes` and `Identity` for supporting contracts; `Tun*`, `SplitTun` and `SystemProxy.Host` for platform boundaries; `Diagnostics*` and `Desktop*` for local insight. See the [module reference](modules.md) for every project.
+Project names group by layer: `TS1`, `Session`, `HttpLane` and `HttpLane.Hosting` for transport, plus the standalone experimental `TsubasaSharp.MsQuic` native carrier candidate; `Entry`, `ClientHost` and `Cli` for the client path; `ServerHost`, `Cover`, `Auth`, `Exit` and `Acme` for the server edge; `Policy` and `RuleSets*` for routing data; `Dns*`, `Config`, `Nodes` and `Identity` for supporting contracts; `Tun*`, `SplitTun` and `SystemProxy.Host` for platform boundaries; `Diagnostics*` and `Desktop*` for local insight. See the [module reference](modules.md) for every project.
 
 ## What the tests cover
 

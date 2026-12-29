@@ -1,4 +1,4 @@
-using TsubasaSharp.V1.SystemTuning;
+using TsubasaSharp.SystemTuning;
 
 namespace TsubasaSharp.Cli;
 

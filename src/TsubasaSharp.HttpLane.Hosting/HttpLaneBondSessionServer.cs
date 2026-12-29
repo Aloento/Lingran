@@ -2,7 +2,7 @@ using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
-using TsubasaSharp.V1.HttpLane.Bond;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.HttpLane.Hosting;
 

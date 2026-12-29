@@ -60,7 +60,7 @@ flowchart LR
     Exit --> Target["Destination"]
 ```
 
-This is the slice that exists today, not a complete VPN design. There is no HTTP/3 carrier. The standalone experimental `TsubasaSharp.V1.MsQuic` candidate is a native-QUIC TS1 carrier library, not HTTP/3 or WebTransport, and is not composed into any host. It relies on an operator-supplied native MsQuic 2.6.5 OpenSSL runtime; the native DLL is not committed. No external-language helper process or substitute protocol is part of the product.
+This is the slice that exists today, not a complete VPN design. There is no HTTP/3 carrier. The standalone experimental `TsubasaSharp.MsQuic` candidate is a native-QUIC TS1 carrier library, not HTTP/3 or WebTransport, and is not composed into any host. It relies on an operator-supplied native MsQuic 2.6.5 OpenSSL runtime; the native DLL is not committed. No external-language helper process or substitute protocol is part of the product.
 
 1. **Entry** accepts a loopback SOCKS5 or HTTP CONNECT request and turns it into a typed flow request.
 2. **ClientHost** evaluates it against a compiled policy snapshot, applies any explicit custom-DNS resolution and opens a TS1 session over HTTP/2.

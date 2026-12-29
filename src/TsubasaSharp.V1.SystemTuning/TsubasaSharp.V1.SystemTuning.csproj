@@ -1,7 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <RootNamespace>TsubasaSharp.V1.SystemTuning</RootNamespace>
-    <AssemblyName>TsubasaSharp.V1.SystemTuning</AssemblyName>
-    <Description>Explicit-administrator Linux TCP autotuning: bounded preview, verified runtime apply, optional sysctl drop-in, exact restore and crash-safe journal.</Description>
-  </PropertyGroup>
-</Project>

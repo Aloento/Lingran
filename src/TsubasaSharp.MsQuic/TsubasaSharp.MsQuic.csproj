@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.MsQuic</RootNamespace>
+    <AssemblyName>TsubasaSharp.MsQuic</AssemblyName>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <Description>Direct native MsQuic carrier for TsubasaSharp TS1: framed reliable QUIC streams and TS1 unreliable messages over RFC 9221 QUIC DATAGRAM.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Meziantou.Framework.MsQuic" Version="1.0.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
+    <ProjectReference Include="../TsubasaSharp.HttpLane/TsubasaSharp.HttpLane.csproj" />
+  </ItemGroup>
+</Project>

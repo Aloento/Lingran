@@ -4,7 +4,7 @@ using TsubasaSharp.HttpLane.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
 using TsubasaSharp.Session;
-using TsubasaSharp.V1.HttpLane.Bond;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ClientHost.Http2;
 

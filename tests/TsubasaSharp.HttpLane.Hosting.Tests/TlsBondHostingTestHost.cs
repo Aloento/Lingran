@@ -17,7 +17,7 @@ using Microsoft.Extensions.Logging;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
-using TsubasaSharp.V1.HttpLane.Bond;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.HttpLane.Hosting.Tests;
 

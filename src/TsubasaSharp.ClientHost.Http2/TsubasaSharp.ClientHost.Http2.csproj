@@ -11,6 +11,6 @@
     <ProjectReference Include="../TsubasaSharp.Nodes/TsubasaSharp.Nodes.csproj" />
     <ProjectReference Include="../TsubasaSharp.Policy/TsubasaSharp.Policy.csproj" />
     <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
-    <ProjectReference Include="../TsubasaSharp.V1.HttpLane.Bond/TsubasaSharp.V1.HttpLane.Bond.csproj" />
+    <ProjectReference Include="../TsubasaSharp.HttpLane.Bond/TsubasaSharp.HttpLane.Bond.csproj" />
   </ItemGroup>
 </Project>

@@ -96,14 +96,14 @@
       "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
       "tests/TsubasaSharp.Desktop.Runtime.Tests/TsubasaSharp.Desktop.Runtime.Tests.csproj",
       "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj",
-      "src/TsubasaSharp.V1.MsQuic/TsubasaSharp.V1.MsQuic.csproj",
-      "tests/TsubasaSharp.V1.MsQuic.Tests/TsubasaSharp.V1.MsQuic.Tests.csproj",
-      "src/TsubasaSharp.V1.HttpLane.Bond/TsubasaSharp.V1.HttpLane.Bond.csproj",
-      "tests/TsubasaSharp.V1.HttpLane.Bond.Tests/TsubasaSharp.V1.HttpLane.Bond.Tests.csproj",
-      "src/TsubasaSharp.V1.MsQuic.Hosting/TsubasaSharp.V1.MsQuic.Hosting.csproj",
-      "tests/TsubasaSharp.V1.MsQuic.Hosting.Tests/TsubasaSharp.V1.MsQuic.Hosting.Tests.csproj",
-      "src/TsubasaSharp.V1.SystemTuning/TsubasaSharp.V1.SystemTuning.csproj",
-      "tests/TsubasaSharp.V1.SystemTuning.Tests/TsubasaSharp.V1.SystemTuning.Tests.csproj"
+      "src/TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj",
+      "tests/TsubasaSharp.MsQuic.Tests/TsubasaSharp.MsQuic.Tests.csproj",
+      "src/TsubasaSharp.HttpLane.Bond/TsubasaSharp.HttpLane.Bond.csproj",
+      "tests/TsubasaSharp.HttpLane.Bond.Tests/TsubasaSharp.HttpLane.Bond.Tests.csproj",
+      "src/TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj",
+      "tests/TsubasaSharp.MsQuic.Hosting.Tests/TsubasaSharp.MsQuic.Hosting.Tests.csproj",
+      "src/TsubasaSharp.SystemTuning/TsubasaSharp.SystemTuning.csproj",
+      "tests/TsubasaSharp.SystemTuning.Tests/TsubasaSharp.SystemTuning.Tests.csproj"
     ]
   }
 }

@@ -15,7 +15,7 @@ Tsubasa-Sharp 把四个问题分开：本地应用如何请求一条流？策略
 | **策略与命名** | 依据已编译快照选择出口；仅在显式配置时解析域名 | Policy、Policy.RuleSets、Dns.Host | 在限定范围内接入 CLI |
 | **会话** | 流的建立、流类型、窗口、生命周期与可选修复 | TS1、Session | 由开发主机使用的库 |
 | **载体** | 通过认证的流承载会话帧 | HttpLane、HttpLane.Hosting | 唯一已接通的载体：经 TLS 1.3 的 HTTP/2 |
-| **原生载体候选** | 直接通过原生 MsQuic 承载 TS1 帧或数据报 | TsubasaSharp.V1.MsQuic | 仅实验性库；未接入任何主机，也不是 HTTP/3 |
+| **原生载体候选** | 直接通过原生 MsQuic 承载 TS1 帧或数据报 | TsubasaSharp.MsQuic | 仅实验性库；未接入任何主机，也不是 HTTP/3 |
 | **出口** | 授权并连接数值目标；提供 UDP 数据报 | Exit、Exit.Hosting | 库；在 `ServerHost` 通道中可选 |
 | **服务器基础设施** | HTTPS、Cover 内容、令牌与证书生命周期 | Cover、Auth、Acme、ServerHost | 边界明确的开发可执行程序 |
 | **平台** | TUN 规划、操作系统路由设备与事务式系统代理设置 | Tun、SplitTun、SystemProxy.Host | 多为独立组件；尚未端到端接通 |
@@ -84,7 +84,7 @@ flowchart LR
 - **传输安全。** HTTP/2 通道要求 HTTPS 与协商出的 TLS 1.3。会话安全证据是 TLS 1.3、认证以及不使用 0-RTT。使用 Schannel 的 Windows 10 无法协商 TLS 1.3，因此不能作为兼容的通道端点。不存在隐式的 TLS 1.2 回退。
 - **证书。** `ServerHost` 自持证书生命周期：手动 PEM/PFX 材料、需显式确认风险的开发自签名选项，或 ACME。ACME 路径包含账户密钥、订单、HTTP-01、手动 DNS-01、TLS-ALPN-01 与 Cloudflare DNS-01 适配器。它只在本地测试机构与模拟环境中验证，未使用公共 CA。ACME 密钥以明文存储并依赖主机文件权限，也没有 ACME CLI。
 - **系统代理。** 应用代理是单次运行的 CLI 显式选项，且在本地监听器就绪后才会发生；需要 `systemProxy.enabled`、`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <directory>`（macOS 还需要 `--system-proxy-service <name>`）。`system-proxy-restore` 与 `system-proxy-recover` 是显式的维护命令。正常退出或 Ctrl+C 时还原。没有崩溃看门狗或自动崩溃恢复，也只用注入的内存后端测试过。平台细节见[安全模型](security.md)。
-- **实验性原生 MsQuic 载体。** `TsubasaSharp.V1.MsQuic` 是独立的实验性载体，通过 MIT 许可的 `Meziantou.Framework.MsQuic` 1.0.4 绑定调用原生 MsQuic，并实现 `ITs1CarrierConnection`。它可以把一个 `TS1_PACKET` 放在一条 QUIC 双向流上，或把每个 RFC 9221 数据报承载一个 TS1 包；它不是 HTTP/3 或 WebTransport，也不增加 HTTP/3 覆盖。它尚未组合进 `ClientHost`、CLI、配置、`ServerHost` 或 Desktop。调用方提供已经过 TLS 1.3、对端认证与无 0-RTT 校验的连接或流，并提交 `Ts1CarrierSecurityEvidence`；载体本身不验证证书。数据报负载必须适应两端当前协商的最大值，不截断，也不回退到流。测试需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交，不能使用 .NET 共享运行时附带的较旧 2.5.12 版本。已记录证据仅为单元测试与环境开关控制的本机 Windows 回环测试，不是有损网络、Linux、Schannel 或生产级验证。产品不包含其他语言的辅助进程。
+- **实验性原生 MsQuic 载体。** `TsubasaSharp.MsQuic` 是独立的实验性载体，通过 MIT 许可的 `Meziantou.Framework.MsQuic` 1.0.4 绑定调用原生 MsQuic，并实现 `ITs1CarrierConnection`。它可以把一个 `TS1_PACKET` 放在一条 QUIC 双向流上，或把每个 RFC 9221 数据报承载一个 TS1 包；它不是 HTTP/3 或 WebTransport，也不增加 HTTP/3 覆盖。它尚未组合进 `ClientHost`、CLI、配置、`ServerHost` 或 Desktop。调用方提供已经过 TLS 1.3、对端认证与无 0-RTT 校验的连接或流，并提交 `Ts1CarrierSecurityEvidence`；载体本身不验证证书。数据报负载必须适应两端当前协商的最大值，不截断，也不回退到流。测试需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交，不能使用 .NET 共享运行时附带的较旧 2.5.12 版本。已记录证据仅为单元测试与环境开关控制的本机 Windows 回环测试，不是有损网络、Linux、Schannel 或生产级验证。产品不包含其他语言的辅助进程。
 
 ## 设计原则
 

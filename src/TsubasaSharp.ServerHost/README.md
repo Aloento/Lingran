@@ -372,7 +372,7 @@ Cover warnings use the optional `LoggerFactory` or the default stderr logger.
   policy. The HTTP lane is an explicit authenticated exit path, not a full network stack.
 - **HTTP/3 is not implemented and the native candidate is not wired here.** There is no HTTP/3
   listener, no h3 option, and no alternative protocol substituted for it. The standalone
-  experimental `TsubasaSharp.V1.MsQuic` library is not composed into ServerHost. HTTP/2 over TLS 1.3
+  experimental `TsubasaSharp.MsQuic` library is not composed into ServerHost. HTTP/2 over TLS 1.3
   remains the only wired carrier for authenticated lanes.
 - **TLS and certificate limits.** The configured lane requires TLS 1.3 exactly; no h2c or TLS 1.2
   fallback exists. The TLS 1.2 compatibility flag is for legacy or test use only and is not

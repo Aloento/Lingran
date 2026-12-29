@@ -60,7 +60,7 @@ flowchart LR
     Exit --> Target["目标"]
 ```
 
-这是今天实际存在的切片，不是完整的 VPN 设计。没有 HTTP/3 载体。独立的实验性 `TsubasaSharp.V1.MsQuic` 候选是基于原生 QUIC 的 TS1 载体库，不是 HTTP/3 或 WebTransport，也未组合进任何主机。它依赖运营者提供的原生 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交进仓库。产品不包含其他语言的辅助进程，也不会用替代协议填位。
+这是今天实际存在的切片，不是完整的 VPN 设计。没有 HTTP/3 载体。独立的实验性 `TsubasaSharp.MsQuic` 候选是基于原生 QUIC 的 TS1 载体库，不是 HTTP/3 或 WebTransport，也未组合进任何主机。它依赖运营者提供的原生 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交进仓库。产品不包含其他语言的辅助进程，也不会用替代协议填位。
 
 1. **入口**接受回环 SOCKS5 或 HTTP CONNECT 请求，并将其转换为有类型的流请求。
 2. **ClientHost**依据已编译的策略快照评估请求，按需执行显式自定义 DNS 解析，再通过 HTTP/2 建立 TS1 会话。
