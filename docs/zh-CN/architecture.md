@@ -15,7 +15,7 @@ Tsubasa-Sharp 把四个问题分开：本地应用如何请求一条流？策略
 | **策略与命名** | 依据已编译快照选择出口；仅在显式配置时解析域名 | Policy、Policy.RuleSets、Dns.Host | 在限定范围内接入 CLI |
 | **会话** | 流的建立、流类型、窗口、生命周期与可选修复 | TS1、Session | 由开发主机使用的库 |
 | **载体** | 通过认证的流承载会话帧 | HttpLane、HttpLane.Hosting | 默认宿主只用经 TLS 1.3 的 HTTP/2；分组 HTTP/2 通道是显式实验性库选项。 |
-| **原生 MsQuic 载体** | 通过原生 MsQuic 承载仅流的直接 TS1，或使用较低层流/数据报载体 | TsubasaSharp.MsQuic、TsubasaSharp.MsQuic.Hosting | 仅通过显式代码组合的实验性库；不在 CLI、配置或 Desktop 中；不是 HTTP/3 |
+| **原生 MsQuic 载体** | 通过原生 MsQuic 承载仅流的直接 TS1，或使用较低层流/数据报载体 | TsubasaSharp.MsQuic、TsubasaSharp.MsQuic.Hosting | 仅通过显式代码组合的实验性库；不在 CLI、配置或 Desktop 中；不是 HTTP/3；`TsubasaSharp.QuicStreams` 在同一原生运行时上增加单独的 QUIC-STREAM/1 TCP 出口配置，同样只从代码调用 |
 | **出口** | 授权并连接数值目标；提供 UDP 数据报 | Exit、Exit.Hosting | 库；在 `ServerHost` 通道中可选 |
 | **服务器基础设施** | HTTPS、Cover 内容、令牌与证书生命周期 | Cover、Auth、Acme、ServerHost | 边界明确的开发可执行程序 |
 | **平台** | TUN 规划、操作系统路由设备与事务式系统代理设置 | Tun、SplitTun、SystemProxy.Host | 多为独立组件；尚未端到端接通 |
@@ -47,7 +47,7 @@ flowchart LR
 
 1. **入口**接受回环 SOCKS5 或 HTTP CONNECT 请求，转换成一条有类型的流请求。
 2. **ClientHost** 用已编译的策略快照评估该请求。只有显式配置自定义 DNS 时，CLI 才会解析域名。
-3. **TS1 会话**在默认宿主中经所选出口、通过 HTTP/2 通道建立。出口健康来自实时会话状态，而不是探针。可选 MsQuic.Hosting 库则通过显式调用方代码组合仅流的原生 QUIC 直连载体。
+3. **TS1 会话**在默认宿主中经所选出口、通过 HTTP/2 通道建立。出口健康来自实时会话状态，而不是探针。可选 MsQuic.Hosting 库则通过显式调用方代码组合仅流的原生 QUIC 直连载体。`TsubasaSharp.QuicStreams` 库同样通过显式调用方代码组合单独的直连 QUIC 监听器与客户端出口；它只承载 TCP 出口流，不在原生载体上承载 TS1 会话。
 4. **ServerHost** 只有在配置了 `httpLane` 时才准入 HTTP/2 通道，重新校验 bearer 凭据，并把 TS1 会话交给出口适配器。
 5. **出口**接受数值目标，向调用方提供的授权器询问，再通过调用方提供的连接器拨号。它从不做 DNS，也没有自动直连回退。
 ### 传输预算
@@ -86,14 +86,14 @@ flowchart LR
 - **证书。** `ServerHost` 自持证书生命周期：手动 PEM/PFX 材料、需显式确认风险的开发自签名选项，或 ACME。ACME 路径包含账户密钥、订单、HTTP-01、手动 DNS-01、TLS-ALPN-01 与 Cloudflare DNS-01 适配器。它只在本地测试机构与模拟环境中验证，未使用公共 CA。ACME 密钥以明文存储并依赖主机文件权限，也没有 ACME CLI。
 - **Linux TCP 自动调优（仅管理员）。** 单独的 `tsubasa network-tuning status|apply --consent [--persist]|restore --consent` 命令组从不会被 `run` 或 `check-config` 调用。在 Linux 上要求有效 root 与显式同意。它只作用于当前网络命名空间，因此在该空间内是宿主全局的；只把 `net.ipv4.tcp_wmem` 与 `tcp_rmem` 的最大值提高至至多 32 MiB，保留当前最小值/默认值及原本更大的最大值，且绝不改动 `net.core.*`。`TsubasaSharp.SystemTuning` 写入带 SHA-256 封条的日志并读回校验、验证回滚；`--persist` 只安装自有的 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in。外来值、篡改与冲突都会失败关闭。没有守护进程、看门狗、自动还原、命名空间切换或跨进程锁；测试使用注入文件系统，真实 Linux 适配器尚未经实机验证。
 - **系统代理。** 应用代理是单次运行的 CLI 显式选项，且在本地监听器就绪后才会发生；需要 `systemProxy.enabled`、`--system-proxy-consent <windows|linux-gnome|macos>` 与 `--system-proxy-app-data <directory>`（macOS 还需要 `--system-proxy-service <name>`）。`system-proxy-restore` 与 `system-proxy-recover` 是显式的维护命令。正常退出或 Ctrl+C 时还原。没有崩溃看门狗或自动崩溃恢复，也只用注入的内存后端测试过。平台细节见[安全模型](security.md)。
-- **实验性原生 MsQuic 载体。** `TsubasaSharp.MsQuic` 是独立的实验性载体，通过 MIT 许可的 `Meziantou.Framework.MsQuic` 1.0.4 绑定调用原生 MsQuic，并实现 `ITs1CarrierConnection`。它可以把一个 `TS1_PACKET` 放在一条 QUIC 双向流上，或把每个 RFC 9221 数据报承载一个 TS1 包；它不是 HTTP/3 或 WebTransport，也不增加 HTTP/3 覆盖。可选的 `TsubasaSharp.MsQuic.Hosting` 库增加了只从代码调用的组合，使用真实 `ClientHost`、`ServerHost` 与单独的直连 QUIC 监听器；CLI、配置与 Desktop 不会选择它。该宿主路径仅支持流（`EnableDatagrams=false`），在 TS1 会话或处理器之前通过 `BearerTokenService` 进行真实 bearer 准入；服务器容量受 `MaxConcurrentSessions` 限制（默认 4，范围 1–1024）。它要求非空的调用方 `TrustRoots`，只按这些信任根进行 TLS 1.3、精确主机名与 serverAuth EKU 校验，不做吊销检查，并使用 cover 证书快照且不热重载。较低层载体本身不验证证书。调用方提供已经过 TLS 1.3、对端认证与无 0-RTT 校验的连接或流，并提交 `Ts1CarrierSecurityEvidence`；载体本身不验证证书。数据报负载必须适应两端当前协商的最大值，不截断，也不回退到流。测试需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交，不能使用 .NET 共享运行时附带的较旧 2.5.12 版本。已记录证据为单元测试以及环境开关控制的本机 Windows x64 回环测试（使用获准的 2.6.5 OpenSSL 运行时时，三项较低层与两项 MsQuic.Hosting 原生集成测试）；Linux、ARM64、Schannel、有损网络与生产级验证均未验证。产品不包含其他语言的辅助进程。
+- **实验性原生 MsQuic 载体。** `TsubasaSharp.MsQuic` 是独立的实验性载体，通过 MIT 许可的 `Meziantou.Framework.MsQuic` 1.0.4 绑定调用原生 MsQuic，并实现 `ITs1CarrierConnection`。它可以把一个 `TS1_PACKET` 放在一条 QUIC 双向流上，或把每个 RFC 9221 数据报承载一个 TS1 包；它不是 HTTP/3 或 WebTransport，也不增加 HTTP/3 覆盖。可选的 `TsubasaSharp.MsQuic.Hosting` 库增加了只从代码调用的组合，使用真实 `ClientHost`、`ServerHost` 与单独的直连 QUIC 监听器；CLI、配置与 Desktop 不会选择它。该宿主路径仅支持流（`EnableDatagrams=false`），在 TS1 会话或处理器之前通过 `BearerTokenService` 进行真实 bearer 准入；服务器容量受 `MaxConcurrentSessions` 限制（默认 4，范围 1–1024）。它要求非空的调用方 `TrustRoots`，只按这些信任根进行 TLS 1.3、精确主机名与 serverAuth EKU 校验，不做吊销检查，并使用 cover 证书快照且不热重载。较低层载体本身不验证证书。调用方提供已经过 TLS 1.3、对端认证与无 0-RTT 校验的连接或流，并提交 `Ts1CarrierSecurityEvidence`；载体本身不验证证书。数据报负载必须适应两端当前协商的最大值，不截断，也不回退到流。测试需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交，不能使用 .NET 共享运行时附带的较旧 2.5.12 版本。已记录证据为单元测试以及环境开关控制的本机 Windows x64 回环测试（使用获准的 2.6.5 OpenSSL 运行时时，三项较低层与两项 MsQuic.Hosting 原生集成测试）；Linux、ARM64、Schannel、有损网络与生产级验证均未验证。产品不包含其他语言的辅助进程。另一个实验性模块 `TsubasaSharp.QuicStreams` 实现 QUIC-STREAM/1 TCP 出口配置（ALPN `ts1-quic-stream/1`，仅 QUIC v1 与 TLS 1.3，无 0-RTT），作为可选、仅从代码调用的组合接入真实 `ClientHost`、`ServerHost` 与 `TcpExitService`。客户端 0 号双向流必须承载既有 `TS1Q` bearer 准入帧并接收单字节状态；之后每条客户端发起的双向流是一条可靠 TCP 出口流，以既有 `TcpExitProtocol` 开放头与两字节状态开头，随后是原始中继字节；FIN 表示半关闭，流重置码为 0x2001–0x2005，连接关闭码为 0x1001–0x1005。它复用现有证书校验、bearer 认证、授权器与连接器；v0 禁用数据报与 UDP 出口，服务器入站双向流上限 66，每连接活跃流上限 64（全局默认 64），每连接畸形开放头达到三次即关闭 0x1003，接收窗口为 16 MiB 流 / 64 MiB 连接、预算 256 MiB。CLI、配置、默认宿主与 Desktop 不会选择它。只有在发送任何 bearer 之前出现显式 `no_application_protocol`（0x178）握手失败时才回退到旧 TS1 载体；证书或主机名失败是致命的。它没有 CLI 或配置接线，也未达到生产级验证。
 
 ## 设计原则
 
 - **在边界失败关闭。** 拒绝不是路由；缺失事实不算命中；出口不可用时会失败，而非回退直连。
 - **窄接口。** 策略、命名、载体、出口授权与操作系统集成通过小型接口相接，敏感部分由调用方提供。
 - **资源有界。** 队列、表、超时、请求大小与策略集合都有上限。域名匹配使用非回溯模式，并在超时时失败关闭。
-- **托管实现与一个原生候选依赖。** Tsubasa-Sharp 用 .NET 上的 C# 编写，没有其他语言的辅助进程。实验性 MsQuic 载体是对运营者提供的第三方原生运行时的托管绑定，仅通过显式选择、只从代码调用的宿主库提供，不属于默认宿主。
+- **托管实现与一个原生候选依赖。** Tsubasa-Sharp 用 .NET 上的 C# 编写，没有其他语言的辅助进程。实验性 MsQuic 载体是对运营者提供的第三方原生运行时的托管绑定，仅通过显式选择、只从代码调用的宿主库提供，不属于默认宿主；实验性 `TsubasaSharp.QuicStreams` QUIC-STREAM/1 TCP 出口库同样如此。
 - **证据与结论相称。** 伪运行器就称为伪运行器；回环测试不会被称为真实网络或操作系统集成。见[开发与测试](development.md)。
 
 ## 今天尚未接通的部分

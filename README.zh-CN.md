@@ -24,7 +24,7 @@ Tsubasa-Sharp 是面向现代、会话式代理路径的网络传输与路由基
 | **阶段** | v1 净室基础；积极开发中 |
 | **发布** | 尚无 v1.0.0 标签、软件包、安装器或托管服务 |
 | **协议核心** | TS1 会话与流运行时，支持可靠字节流、可靠 IP 包流与不可靠消息流 |
-| **载体** | 经 TLS 1.3 的 HTTP/2 是 CLI 与默认宿主使用的载体；服务器只在显式配置时提供。实验性的 `TsubasaSharp.MsQuic.Hosting` 可选库可通过代码把仅流的直连 QUIC 载体组合进真实客户端与服务器宿主；CLI、配置与 Desktop 不选择它。 |
+| **载体** | 经 TLS 1.3 的 HTTP/2 是 CLI 与默认宿主使用的载体；服务器只在显式配置时提供。实验性的 `TsubasaSharp.MsQuic.Hosting` 可选库可通过代码把仅流的直连 QUIC 载体组合进真实客户端与服务器宿主；CLI、配置与 Desktop 不选择它。另一个实验性的、仅从代码调用的 `TsubasaSharp.QuicStreams` 库在同一原生运行时上增加 QUIC-STREAM/1 TCP 出口配置（`ts1-quic-stream/1`），只承载 TCP 出口流；CLI、配置与 Desktop 同样不会选择它。 |
 | **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由进程内运行时支撑的 Avalonia 桌面壳 |
 | **许可** | AGPL-3.0-only |
 
@@ -61,11 +61,11 @@ flowchart LR
     Exit --> Target["目标"]
 ```
 
-这是今天实际存在的切片，不是完整的 VPN 设计。没有 HTTP/3 载体。实验性 `TsubasaSharp.MsQuic` 库是基于原生 QUIC 的 TS1 载体，不是 HTTP/3 或 WebTransport。配套的 `TsubasaSharp.MsQuic.Hosting` 库可通过显式代码把它组合进真实 ClientHost 与 ServerHost 实例，使用单独的直连 QUIC 监听器及每条连接一条双向流（`EnableDatagrams=false`）；CLI、配置与 Desktop 不会选择它，也不提供回退。两者都依赖运营者提供的原生 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交进仓库。
+这是今天实际存在的切片，不是完整的 VPN 设计。没有 HTTP/3 载体。实验性 `TsubasaSharp.MsQuic` 库是基于原生 QUIC 的 TS1 载体，不是 HTTP/3 或 WebTransport。配套的 `TsubasaSharp.MsQuic.Hosting` 库可通过显式代码把它组合进真实 ClientHost 与 ServerHost 实例，使用单独的直连 QUIC 监听器及每条连接一条双向流（`EnableDatagrams=false`）；CLI、配置与 Desktop 不会选择它，也不提供回退。两者都依赖运营者提供的原生 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交进仓库。独立的实验性 `TsubasaSharp.QuicStreams` 库实现了 QUIC-STREAM/1 TCP 出口配置（`ts1-quic-stream/1`），作为另一种仅从代码调用的组合：专用的直连 QUIC 监听器与客户端出口先承载一条 `TS1Q` bearer 准入流，之后每条客户端双向流承载一条可靠 TCP 出口流，沿用既有 `TcpExitProtocol` 开放头、授权器、连接器与严格证书校验。v0 在该路径上禁用数据报、0-RTT 与 UDP 出口；CLI、配置与 Desktop 不会选择它，并且需要相同的 MsQuic 2.6.5 运行时。
 
 1. **入口**接受回环 SOCKS5 或 HTTP CONNECT 请求，并将其转换为有类型的流请求。
 2. **ClientHost**依据已编译的策略快照评估请求，按需执行显式自定义 DNS 解析，再通过 HTTP/2 建立 TS1 会话。
-3. **TS1** 通过经认证的 HTTP/2 通道承载该流。默认宿主不使用其他 TS1 载体；可选的 MsQuic 宿主库则从显式代码组合仅流的直连 QUIC 载体。
+3. **TS1** 通过经认证的 HTTP/2 通道承载该流。默认宿主不使用其他 TS1 载体；可选的 MsQuic 宿主库则从显式代码组合仅流的直连 QUIC 载体。实验性 `TsubasaSharp.QuicStreams` 库增加了一条独立的、仅从代码调用的 `ts1-quic-stream/1` TCP 出口路径，它不承载 TS1 包。
 4. **出口**收到数值目标，通过调用方提供的连接器与授权器拨号。这里不做 DNS，也不会自动回退直连。
 
 关于组件分层与组合规则，请读[架构](docs/zh-CN/architecture.md)；关于每个项目，请读[模块参考](docs/zh-CN/modules.md)。
@@ -97,7 +97,7 @@ CLI 只监听回环地址，并通过 HTTP/2 转发数值 TCP CONNECT 与 SOCKS5
 | **规则集存储与订阅** | `--rule-set-store <dir>`。新存储请用 `tsubasa rule-sets-bootstrap --store <dir>` 做一次离线初始化。 |
 | **系统代理应用与还原** | `systemProxy.enabled: true`，再加上单次运行的同意参数与应用数据目录；确切参数见架构页。 |
 
-CLI 没有载体选择参数。服务器端用 `serve --config server.json` 启动 Cover HTTPS；只有当服务器文档中配置了 `httpLane` 时，才会出现 TS1 通道。组合规则见[架构](docs/zh-CN/architecture.md)，运行命令见[开发与测试](docs/zh-CN/development.md)。
+CLI 没有载体选择参数，也没有任何 CLI 或配置参数选择 QUIC-STREAM/1 TCP 出口库。服务器端用 `serve --config server.json` 启动 Cover HTTPS；只有当服务器文档中配置了 `httpLane` 时，才会出现 TS1 通道。组合规则见[架构](docs/zh-CN/architecture.md)，运行命令见[开发与测试](docs/zh-CN/development.md)。
 
 ### 显式管理员命令与仅库组合
 
@@ -109,7 +109,7 @@ sudo tsubasa network-tuning apply --consent [--persist]
 sudo tsubasa network-tuning restore --consent
 ```
 
-apply 与 restore 要求 Linux 有效 root 和 `--consent`；`run` 与 `check-config` 从不调优。它只允许把当前网络命名空间的 `net.ipv4.tcp_wmem` 与 `tcp_rmem` 最大值提高至至多 32 MiB；保留最小值、默认值及原本更大的最大值，也绝不改动 `net.core.*`。apply 以 SHA-256 封条记录精确基线，读回校验并在失败时回滚。`--persist` 拥有 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`，其生效取决于发行版的启动加载器；没有自动还原、守护进程、看门狗或跨进程锁。测试使用注入文件系统；真实 Linux 适配器尚未经实机验证。原生 MsQuic 宿主组合同样仅限库：调用方需显式使用 `MsQuicServerHost`、`MsQuicClientHostComposer` 或 `MsQuicSessionServer`，它不在 CLI、配置或 Desktop 中。
+apply 与 restore 要求 Linux 有效 root 和 `--consent`；`run` 与 `check-config` 从不调优。它只允许把当前网络命名空间的 `net.ipv4.tcp_wmem` 与 `tcp_rmem` 最大值提高至至多 32 MiB；保留最小值、默认值及原本更大的最大值，也绝不改动 `net.core.*`。apply 以 SHA-256 封条记录精确基线，读回校验并在失败时回滚。`--persist` 拥有 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`，其生效取决于发行版的启动加载器；没有自动还原、守护进程、看门狗或跨进程锁。测试使用注入文件系统；真实 Linux 适配器尚未经实机验证。原生 MsQuic 宿主组合同样仅限库：调用方需显式使用 `MsQuicServerHost`、`MsQuicClientHostComposer` 或 `MsQuicSessionServer`，它不在 CLI、配置或 Desktop 中。`TsubasaSharp.QuicStreams` 库同样仅限库：调用方需显式使用 `QuicStreamServerHost`、`QuicStreamClientHostComposer` 或 `QuicStreamExitSession` 来组合 QUIC-STREAM/1 TCP 出口配置；它不在 CLI、配置或 Desktop 中。
 
 ## 验证与当前状态
 
@@ -123,7 +123,7 @@ apply 与 restore 要求 Linux 有效 root 和 `--consent`；`run` 与 `check-co
 - [ ] 端到端接通的 TUN、中继或网关，或在 GUI 中接入的网络/操作系统诊断探针（其中只开放配置派生检查）
 - [ ] Windows 实际路由变更、生产级验证、独立安全审计，以及性能、公平性或抗检测门禁
 
-传输默认值现在使用更大但有界的资源：自有的 HTTP/2 客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时写入批次，且至少需要一个完整的已编码帧（总共 `MaxPacketSize + 5` 字节，在默认包长下为 16,389 字节）。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）选择采用更大的 Kestrel 服务器窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的监听器保留 Kestrel 的普通窗口，因为未认证的 cover 访问者共享其连接信用。TS1 可靠流默认使用 32 MiB（27,963 单位）的接收窗口与发送预算，处于会话级 32 MiB 发送与 64 MiB 接收字节预算之内，并按需惰性分配。这些计入字节预算不含每流单元簿记与修复元数据，不是严格的总内存上限。在本机原始 h2c 回环的调优测试中，上传/下载中位数在较早基线为 2,581.74/2,038.12 Mbps，在调优测试配置中为 5,589.80/5,082.91 Mbps，仅启用合批并使用较小窗口时为 4,263.10/5,232.85 Mbps。更早一次每次单向延迟 60 ms 的回环下行实验使用 16 MiB TS1 窗口测得 262.5 与 271.7 Mbps，对照的旧 2 MiB 预算为 93.6 与 93.2 Mbps；这些数字早于当前的 32 MiB 默认值。以上只是不同测试配置下的本机描述性观测，不是生产、远程网络或受门禁约束的性能结论。实验性原生 MsQuic 载体提供可选的库宿主组合（不在 CLI、配置或 Desktop 中）；较低层载体与该宿主库的证据均为使用运营者提供的 2.6.5 OpenSSL 运行时的本机 Windows 回环证据。分组 HTTP/2 通道与 Linux TCP 自动调优命令是后续的可选增补，只有有界测试覆盖；不作生产性能主张。[状态页](docs/zh-CN/status.md)是面向读者的权威总结。
+传输默认值现在使用更大但有界的资源：自有的 HTTP/2 客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时写入批次，且至少需要一个完整的已编码帧（总共 `MaxPacketSize + 5` 字节，在默认包长下为 16,389 字节）。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）选择采用更大的 Kestrel 服务器窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的监听器保留 Kestrel 的普通窗口，因为未认证的 cover 访问者共享其连接信用。TS1 可靠流默认使用 32 MiB（27,963 单位）的接收窗口与发送预算，处于会话级 32 MiB 发送与 64 MiB 接收字节预算之内，并按需惰性分配。这些计入字节预算不含每流单元簿记与修复元数据，不是严格的总内存上限。在本机原始 h2c 回环的调优测试中，上传/下载中位数在较早基线为 2,581.74/2,038.12 Mbps，在调优测试配置中为 5,589.80/5,082.91 Mbps，仅启用合批并使用较小窗口时为 4,263.10/5,232.85 Mbps。更早一次每次单向延迟 60 ms 的回环下行实验使用 16 MiB TS1 窗口测得 262.5 与 271.7 Mbps，对照的旧 2 MiB 预算为 93.6 与 93.2 Mbps；这些数字早于当前的 32 MiB 默认值。以上只是不同测试配置下的本机描述性观测，不是生产、远程网络或受门禁约束的性能结论。实验性原生 MsQuic 载体提供可选的库宿主组合（不在 CLI、配置或 Desktop 中）；较低层载体与该宿主库的证据均为使用运营者提供的 2.6.5 OpenSSL 运行时的本机 Windows 回环证据。实验性 QUIC-STREAM/1 TCP 出口库有 11 项非门控单元测试与 31 项环境开关控制的本机 Windows x64 回环用例，使用同一运行时；它不在 CLI、配置或 Desktop 中，也不作吞吐主张。分组 HTTP/2 通道与 Linux TCP 自动调优命令是后续的可选增补，只有有界测试覆盖；不作生产性能主张。[状态页](docs/zh-CN/status.md)是面向读者的权威总结。
 
 桌面的证据包括自动调色板与对比度检查、真实 Avalonia 窗口的 Skia 无头渲染，以及在默认尺寸窗口上记录的原生 Windows 10 走查。真实指针与 Invoke 操作切换了浅色/深色外观，并将 Dashboard 从中文切换为英文；原生无障碍树暴露了七个导航入口、Light/Dark/System 主题单选控件与语言控件。这不是完整的键盘、读屏或 DPI 审计，原生覆盖也仅限于默认尺寸窗口。无头渲染与原生走查早于当前检查卡片；尚无这些新卡片的原生截图。自动测试覆盖真实运行时的检查数据绑定与生命周期保护。本机 Windows 10 上尚未验证真实对外连接成功。
 
@@ -134,7 +134,7 @@ apply 与 restore 要求 Linux 有效 root 和 `--consent`；`run` 与 `check-co
 - **信任必须显式声明。** 认证通道使用 TLS 1.3 与 bearer 凭据，不使用 0-RTT。自定义 DNS 有独立的信任根设置，不存在隐式的系统 DNS 回退。
 - **密钥留在本地。** 令牌存储只保存摘要，不保存令牌明文。配置中的密钥引用来自环境变量或仅所有者可读的文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限；项目不附带密钥保护器。
 - **不是 VPN。** TUN 抓取尚未接入 CLI 或完整主机，默认也不会修改系统级 DNS、防火墙或路由。Linux TCP 自动调优只在显式管理员命令下运行；它在当前网络命名空间内是宿主全局的，永不属于 `run` 或 `check-config`。系统代理变更需要单次运行的同意，并且只在注入后端上测试过。
-- **不使用其他语言的载体。** 不存在 Go 辅助进程，也不使用替代协议。默认宿主使用托管代码实现的 HTTP/2 通道。`MsQuic.Hosting` 可选库为显式调用方组合实验性原生运行时载体；它需要运营者提供原生运行时，尚未达到生产级验证。
+- **不使用其他语言的载体。** 不存在 Go 辅助进程，也不使用替代协议。默认宿主使用托管代码实现的 HTTP/2 通道。`MsQuic.Hosting` 可选库为显式调用方组合实验性原生运行时载体；它需要运营者提供原生运行时，尚未达到生产级验证。实验性 `TsubasaSharp.QuicStreams` 库以同样方式组合 QUIC-STREAM/1 TCP 出口配置：以 C# 运行在同一运营者提供的运行时之上，仅限显式调用方，尚未达到生产级验证。
 
 信任边界、资源限制与验证证据的确切含义见[安全模型](docs/zh-CN/security.md)。
 

@@ -43,11 +43,11 @@ public sealed class QuicStreamLoopbackTests
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() => exit is not null, TimeSpan.FromSeconds(5)), "Connector was not called after a successful open.");
         Assert.Equal(1, harness.Authorizer.Calls);
         Assert.Equal(1, connector.Calls);
-        TcpExitAuthorizationContext authorization = Assert.Single(harness.Authorizer.Contexts);
-        Assert.Equal((uint)flow.Id, authorization.FlowId);
-        Assert.Null(authorization.Session);
-        Assert.Equal(DestinationAddress, authorization.Request.DestinationAddress);
-        Assert.Equal(443, authorization.Request.DestinationPort);
+        TcpExitAuthorizationContext context = Assert.Single(harness.Authorizer.Contexts);
+        Assert.Equal((uint)flow.Id, context.FlowId);
+        Assert.Null(context.Session);
+        Assert.Equal(DestinationAddress, context.Request.DestinationAddress);
+        Assert.Equal(443, context.Request.DestinationPort);
         TcpExitRequest request = Assert.Single(connector.Requests);
         Assert.Equal(DestinationAddress, request.DestinationAddress);
         Assert.Equal(443, request.DestinationPort);
@@ -798,5 +798,125 @@ public sealed class QuicStreamLoopbackTests
         await harness.Server.DisposeAsync();
         MsQuicException closed = await closedTask;
         Assert.Equal(QuicStreamProtocol.ServerShutdownCloseCode, closed.ApplicationErrorCode);
+    }
+
+    [ThinQuicFact]
+    public async Task Relay_backpressure_keeps_one_outstanding_write_and_preserves_byte_order()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var writerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int writeCalls = 0;
+        int attemptedBytes = 0;
+        ScriptedExitConnection? exit = null;
+        var connector = new TestConnector();
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: true)
+            {
+                OnWrite = async (data, token) =>
+                {
+                    Interlocked.Increment(ref writeCalls);
+                    Interlocked.Add(ref attemptedBytes, data.Length);
+                    writerEntered.TrySetResult();
+                    await releaseWriter.Task.WaitAsync(token);
+                },
+            };
+            return ValueTask.FromResult<ITcpExitConnection>(exit);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(connector: connector, cancellationToken: ct);
+        await using RawThinClient client = await harness.ConnectRawAsync(cancellationToken: ct);
+        await client.AdmitAsync(harness.Token, ct);
+
+        MsQuicStream flow = await client.OpenBidiAsync(ct);
+        byte[] payload = ThinQuicTestData.Payload((128 * 1024) + 123);
+        await RawIo.WriteAsync(flow, Ipv4Open, cancellationToken: ct);
+        byte[] status = await RawIo.ReadExactlyAsync(flow, TcpExitProtocol.ResponseLength, ct);
+        Assert.Equal(new byte[] { 1, 0 }, status);
+        await RawIo.WriteAsync(flow, payload, cancellationToken: ct);
+
+        await writerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        int callsAtGate = Volatile.Read(ref writeCalls);
+        int bytesAtGate = Volatile.Read(ref attemptedBytes);
+        Assert.Equal(1, callsAtGate);
+        Assert.InRange(bytesAtGate, 1, QuicStreamProtocol.DefaultStreamBufferSize);
+
+        // While the exit socket has not accepted the first relay buffer, the pump must stay
+        // parked in that single WriteAsync: no second buffer is read from the client stream and
+        // no extra send queue or overlapping write is created.
+        await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
+        Assert.Equal(1, Volatile.Read(ref writeCalls));
+        Assert.Equal(bytesAtGate, Volatile.Read(ref attemptedBytes));
+
+        releaseWriter.TrySetResult();
+        await RawIo.WriteAsync(flow, ReadOnlyMemory<byte>.Empty, completeWrites: true, cancellationToken: ct);
+        byte[] echoed = await RawIo.ReadToEndAsync(flow, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "Echoed relay bytes differ from the client payload.");
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(5)));
+        Assert.True(payload.AsSpan().SequenceEqual(exit!.ReceivedBytes), "Exit socket received bytes differ from the client payload.");
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(1, stats.AcceptedFlows);
+        Assert.Equal(0, stats.ClientAborts);
+        Assert.Equal(0, stats.ExitIoErrors);
+    }
+
+    [ThinQuicFact]
+    public async Task Malformed_open_header_counter_is_not_reset_by_successful_flows()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
+        await using RawThinClient client = await harness.ConnectRawAsync(cancellationToken: ct);
+        await client.AdmitAsync(harness.Token, ct);
+
+        // First malformed open: bad address family 9 -> per-flow reset 0x2003, counter = 1.
+        MsQuicStream firstBad = await client.OpenBidiAsync(ct);
+        await RawIo.WriteAsync(firstBad, new byte[] { 1, 1, 9, 0, 80 }, cancellationToken: ct);
+        await RawIo.ExpectResetCodeAsync(firstBad, QuicStreamProtocol.FlowOpenMalformedCode, ct);
+        Assert.Equal(1, harness.Server.Statistics.MalformedOpenHeaders);
+
+        // Successful flows between malformed opens must not reset the per-connection counter.
+        for (int round = 0; round < 2; round++)
+        {
+            MsQuicStream good = await client.OpenBidiAsync(ct);
+            byte[] payload = ThinQuicTestData.Payload(257 + round);
+            await RawIo.WriteAsync(good, Ipv4Open, cancellationToken: ct);
+            Assert.Equal(new byte[] { 1, 0 }, await RawIo.ReadExactlyAsync(good, TcpExitProtocol.ResponseLength, ct));
+            await RawIo.WriteAsync(good, payload, completeWrites: true, cancellationToken: ct);
+            byte[] goodEchoed = await RawIo.ReadToEndAsync(good, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(goodEchoed), "Echoed relay bytes differ from the client payload.");
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.CompletedFlows == round + 1, TimeSpan.FromSeconds(5)));
+            Assert.Equal(round + 1, harness.Server.Statistics.AcceptedFlows);
+            Assert.Equal(round + 1, harness.Server.Statistics.MalformedOpenHeaders);
+            if (round == 0)
+            {
+                // Second malformed open: truncated IPv6 header -> reset 0x2003, counter = 2.
+                MsQuicStream secondBad = await client.OpenBidiAsync(ct);
+                await RawIo.WriteAsync(secondBad, new byte[] { 1, 1, 6, 0x20, 0xFB }, completeWrites: true, cancellationToken: ct);
+                await RawIo.ExpectResetCodeAsync(secondBad, QuicStreamProtocol.FlowOpenMalformedCode, ct);
+                Assert.Equal(2, harness.Server.Statistics.MalformedOpenHeaders);
+            }
+        }
+
+        // Third malformed open, after two successful flows, still crosses the per-connection threshold.
+        MsQuicStream thirdBad = await client.OpenBidiAsync(ct);
+        Task<MsQuicException> closedTask = client.WaitClosedAsync(ct);
+        await RawIo.WriteAsync(thirdBad, new byte[] { 2, 1, 4, 0, 80, 127, 0, 0, 1 }, cancellationToken: ct);
+        try
+        {
+            await RawIo.ExpectResetCodeAsync(thirdBad, QuicStreamProtocol.FlowOpenMalformedCode, ct);
+        }
+        catch (MsQuicException exception) when (exception.ApplicationErrorCode == QuicStreamProtocol.ProtocolViolationCloseCode)
+        {
+        }
+        MsQuicException closed = await closedTask;
+        Assert.Equal(QuicStreamProtocol.ProtocolViolationCloseCode, closed.ApplicationErrorCode);
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(3, stats.MalformedOpenHeaders);
+        Assert.Equal(2, stats.AcceptedFlows);
+        Assert.Equal(2, stats.CompletedFlows);
+        Assert.Equal(2, harness.Authorizer.Calls);
+        Assert.Equal(2, harness.Connector.Calls);
     }
 }
