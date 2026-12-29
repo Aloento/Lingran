@@ -6,6 +6,8 @@ namespace TsubasaSharp.TS1;
 /// Tunable TS1 session policy. The hard wire limits in <see cref="Ts1Limits"/> can never be exceeded.
 /// Defaults keep the 32 MiB reliable-flow window and matching send budgets inside the session
 /// 32 MiB send / 64 MiB receive ceilings. They are admission budgets, not eager allocations.
+/// Receive budgets charge retained payload and repair bytes plus deterministic metadata weights;
+/// these weights are conservative accounting units, not an exact CLR heap measurement.
 /// </summary>
 public sealed record Ts1SessionOptions
 {
@@ -42,8 +44,13 @@ public sealed record Ts1SessionOptions
     public long FlowSendBufferBytes { get; init; } = DefaultReliableWindowBytes;
     /// <summary>Per-flow outbound unit cap matching the default window at 1200-byte symbols; bounds metadata for tiny units.</summary>
     public int FlowSendBufferUnits { get; init; } = DefaultReliableWindowUnits;
-    /// <summary>Session-wide receive-budget ceiling; the default covers two full 32 MiB flow windows.</summary>
+    /// <summary>
+    /// Session-wide receive-budget ceiling shared by retained payload, pending repair bytes, and
+    /// deterministic metadata charges for known lengths, reordered units and repair state.
+    /// The default covers two full 32 MiB flow windows.
+    /// </summary>
     public long SessionReceiveBufferBytes { get; init; } = 64L * 1024 * 1024;
+    /// <summary>Per-flow repair ceiling shared by retained repair bytes and decoder/equation metadata charges.</summary>
     public long FlowRepairBufferBytes { get; init; } = 4L * 1024 * 1024;
     public long MaxUnreliableAssemblyBytesPerFlow { get; init; } = 1024 * 1024;
     public long MaxUnreliableAssemblyBytesPerSession { get; init; } = 8L * 1024 * 1024;
