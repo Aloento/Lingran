@@ -6,11 +6,13 @@ namespace TsubasaSharp.HttpLane;
 
 /// <summary>
 /// A duplex-friendly request body that stays pending while no frames are queued, so the HTTP/2 response headers can
-/// arrive before any request DATA is written. Each frame is flushed as it is dequeued from the bounded channel.
+/// arrive before any request DATA is written. Immediately available frames are coalesced into bounded pooled batches;
+/// the first frame is written without waiting for a timer.
 /// </summary>
 internal sealed class HttpLaneRequestContent : HttpContent
 {
-    private readonly ChannelReader<byte[]> _frames;
+    private readonly ChannelReader<PooledFrame> _frames;
+    private readonly int _maxBatchBytes;
     private readonly Action<Exception> _onSerializeFailed;
     private readonly CancellationTokenSource _stop = new();
     private int _serializationCompleted;
@@ -18,9 +20,10 @@ internal sealed class HttpLaneRequestContent : HttpContent
     /// <summary>True only after the complete request frame sequence was written and the HTTP body serialization returned normally.</summary>
     internal bool SerializationCompleted => Volatile.Read(ref _serializationCompleted) != 0;
 
-    public HttpLaneRequestContent(ChannelReader<byte[]> frames, Action<Exception> onSerializeFailed)
+    public HttpLaneRequestContent(ChannelReader<PooledFrame> frames, int maxBatchBytes, Action<Exception> onSerializeFailed)
     {
         _frames = frames;
+        _maxBatchBytes = maxBatchBytes;
         _onSerializeFailed = onSerializeFailed;
         Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
     }
@@ -57,12 +60,13 @@ internal sealed class HttpLaneRequestContent : HttpContent
             // HttpContent while the content serializer is awaiting its first write. Flush once before
             // waiting so the server can authenticate and answer 200 before any T1 frame is queued.
             // Without this, reused HTTP/2 connections can stall before request headers leave the client.
-            await stream.FlushAsync(linked.Token).ConfigureAwait(false);
-            await foreach (byte[] frame in _frames.ReadAllAsync(linked.Token).ConfigureAwait(false))
-            {
-                await stream.WriteAsync(frame, linked.Token).ConfigureAwait(false);
-                await stream.FlushAsync(linked.Token).ConfigureAwait(false);
-            }
+            await HttpLaneFrameBatcher.WriteAsync(
+                _frames,
+                stream,
+                _maxBatchBytes,
+                flushBeforeFirstFrame: true,
+                stopBeforeWrite: null,
+                linked.Token).ConfigureAwait(false);
             Volatile.Write(ref _serializationCompleted, 1);
         }
         catch (OperationCanceledException)

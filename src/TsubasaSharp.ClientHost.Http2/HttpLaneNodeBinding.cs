@@ -17,7 +17,9 @@ public sealed class HttpLaneNodeBinding
         HttpLaneAuthenticationGate authenticationGate,
         ClientHostExit exit,
         int maxPacketSize,
-        int outboundQueueCapacity)
+        int outboundQueueCapacity,
+        int maxWriteBatchBytes,
+        int initialHttp2StreamWindowSize)
     {
         NodeId = nodeId;
         Endpoint = endpoint;
@@ -26,6 +28,8 @@ public sealed class HttpLaneNodeBinding
         Exit = exit;
         MaxPacketSize = maxPacketSize;
         OutboundQueueCapacity = outboundQueueCapacity;
+        MaxWriteBatchBytes = maxWriteBatchBytes;
+        InitialHttp2StreamWindowSize = initialHttp2StreamWindowSize;
     }
 
     /// <summary>The plan node id this binding belongs to.</summary>
@@ -49,8 +53,15 @@ public sealed class HttpLaneNodeBinding
     /// <summary>The validated outbound lane queue capacity passed to the carrier factory.</summary>
     public int OutboundQueueCapacity { get; }
 
+    /// <summary>The validated largest coalesced write passed to the carrier factory.</summary>
+    public int MaxWriteBatchBytes { get; }
+
+    /// <summary>The validated per-stream receive window passed to the owned client handler.</summary>
+    public int InitialHttp2StreamWindowSize { get; }
+
     /// <summary>Returns a diagnostic description that never contains credential material.</summary>
     public override string ToString() =>
         $"HttpLaneNodeBinding {{ NodeId = {NodeId}, Endpoint = {Endpoint.AbsoluteUri}, " +
-        $"MaxPacketSize = {MaxPacketSize}, OutboundQueueCapacity = {OutboundQueueCapacity}, Credentials = [redacted] }}";
+        $"MaxPacketSize = {MaxPacketSize}, OutboundQueueCapacity = {OutboundQueueCapacity}, " +
+        $"MaxWriteBatchBytes = {MaxWriteBatchBytes}, InitialHttp2StreamWindowSize = {InitialHttp2StreamWindowSize}, Credentials = [redacted] }}";
 }

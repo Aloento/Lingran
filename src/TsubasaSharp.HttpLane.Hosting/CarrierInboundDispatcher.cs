@@ -9,7 +9,7 @@ namespace TsubasaSharp.HttpLane.Hosting;
 internal sealed class CarrierInboundDispatcher
 {
     private readonly object _gate = new();
-    private readonly Queue<byte[]> _pending = new();
+    private readonly Queue<PooledPacket> _pending = new();
     private readonly int _capacity;
     private readonly Action<Ts1CarrierClosure> _onFault;
     private ITs1CarrierObserver? _observer;
@@ -47,23 +47,28 @@ internal sealed class CarrierInboundDispatcher
 
     public void OfferPacket(ReadOnlyMemory<byte> packet)
     {
-        // Lane callbacks may hand out a frame buffer that is reused by the caller. The observer contract
-        // allows it to retain packets, so the adapter owns one bounded copy until delivery.
-        byte[] copy = packet.ToArray();
+        // Lane callbacks lend a frame buffer that is reused after the callback. The observer contract requires
+        // copying before returning, so the adapter takes one pooled copy for its bounded pre-attach queue.
+        PooledPacket copy = PooledPacket.Copy(packet);
         Ts1CarrierClosure fault = default;
         bool overflow = false;
         bool start = false;
         lock (_gate)
         {
-            if (_terminal) return;
+            if (_terminal)
+            {
+                copy.Return();
+                return;
+            }
             if (_pending.Count >= _capacity)
             {
+                copy.Return();
                 fault = new Ts1CarrierClosure(
                     Ts1CarrierCloseReason.ProtocolError,
                     $"More than {_capacity} inbound packets arrived before the carrier was consumed.");
                 _terminal = true;
                 _closure = fault;
-                _pending.Clear();
+                ReturnPendingLocked();
                 overflow = true;
             }
             else
@@ -89,7 +94,7 @@ internal sealed class CarrierInboundDispatcher
             if (_terminal) return;
             _terminal = true;
             _closure = closure;
-            if (dropPending) _pending.Clear();
+            if (dropPending) ReturnPendingLocked();
             if (_attached && !_closureDelivered && !_draining)
             {
                 start = true;
@@ -111,12 +116,20 @@ internal sealed class CarrierInboundDispatcher
         }
     }
 
+    private void ReturnPendingLocked()
+    {
+        while (_pending.Count > 0)
+        {
+            _pending.Dequeue().Return();
+        }
+    }
+
     private void Drain()
     {
         while (true)
         {
             ITs1CarrierObserver? observer = null;
-            byte[]? packet = null;
+            PooledPacket? packet = null;
             Ts1CarrierClosure? closed = null;
             lock (_gate)
             {
@@ -143,15 +156,16 @@ internal sealed class CarrierInboundDispatcher
                 }
             }
 
-            if (packet is not null)
+            if (packet is PooledPacket current)
             {
+                Ts1CarrierClosure? fault = null;
                 try
                 {
-                    observer.OnPacket(packet);
+                    observer.OnPacket(current.Memory);
                 }
                 catch
                 {
-                    Ts1CarrierClosure fault = new(
+                    fault = new(
                         Ts1CarrierCloseReason.ProtocolError,
                         "The carrier observer threw while processing a packet.");
                     lock (_gate)
@@ -159,12 +173,16 @@ internal sealed class CarrierInboundDispatcher
                         if (!_terminal)
                         {
                             _terminal = true;
-                            _closure = fault;
+                            _closure = fault.Value;
                         }
-                        _pending.Clear();
+                        ReturnPendingLocked();
                     }
-                    OnFault(fault);
                 }
+                finally
+                {
+                    current.Return();
+                }
+                if (fault is Ts1CarrierClosure failed) OnFault(failed);
                 continue;
             }
 

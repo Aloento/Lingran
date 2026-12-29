@@ -14,8 +14,31 @@ public sealed class HttpLaneClientOptions
     /// <summary>The session-wide Mps in bytes. Must match the server lane.</summary>
     public int MaxPacketSize { get; init; } = Ts1FrameCodec.DefaultMaxPacketSize;
 
-    /// <summary>Maximum number of encoded request frames waiting for the HTTP body writer. Full queues apply send backpressure.</summary>
-    public int OutboundQueueCapacity { get; init; } = 32;
+    /// <summary>Default maximum number of encoded request frames waiting for the HTTP body writer.</summary>
+    public const int DefaultOutboundQueueCapacity = 256;
+
+    /// <summary>Default largest coalesced request-body batch.</summary>
+    public const int DefaultMaxWriteBatchBytes = 256 * 1024;
+
+    /// <summary>Default per-stream HTTP/2 receive window for the owned handler.</summary>
+    public const int DefaultInitialHttp2StreamWindowSize = 16 * 1024 * 1024;
+
+    /// <summary>Maximum number of encoded request frames waiting for the HTTP body writer. Full queues apply send backpressure. Defaults to 256.</summary>
+    public int OutboundQueueCapacity { get; init; } = DefaultOutboundQueueCapacity;
+
+    /// <summary>
+    /// Largest coalesced request-body write. Immediately queued frames are copied into one pooled buffer and sent with
+    /// one HTTP/2 write and flush; the first frame is never held for a timer. Defaults to 256 KiB and must be at least
+    /// one encoded frame including its five-byte header (16,389 bytes at the default MPS) and at most 16 MiB.
+    /// </summary>
+    public int MaxWriteBatchBytes { get; init; } = DefaultMaxWriteBatchBytes;
+
+    /// <summary>
+    /// Per-stream HTTP/2 receive window for the owned <see cref="System.Net.Http.SocketsHttpHandler"/>. Defaults to
+    /// 16 MiB so one high-bandwidth/high-RTT lane is not limited to the 65,535-byte initial default. The handler's
+    /// connection window is 64 MiB. A caller-supplied HttpClient keeps its own window settings.
+    /// </summary>
+    public int InitialHttp2StreamWindowSize { get; init; } = DefaultInitialHttp2StreamWindowSize;
 
     /// <summary>
     /// Opt-in for plaintext HTTP/2 (h2c) on a loopback address. Defaults to false. This exists only for local
@@ -38,8 +61,9 @@ public sealed class HttpLaneClientOptions
     public IReadOnlyList<X509Certificate2>? TrustRoots { get; init; }
 
     /// <summary>
-    /// Optional callback registered before connecting; it receives complete, valid response TS1 packets. Prefer this
-    /// over the post-connect event when the server may send or close immediately after the 200 headers.
+    /// Optional callback registered before connecting; it receives complete, valid response TS1 packets as a borrowed
+    /// view valid only during the callback (copy it to retain it). Prefer this over the post-connect event when the
+    /// server may send or close immediately after the 200 headers.
     /// </summary>
     public Action<HttpLaneClient, ReadOnlyMemory<byte>>? OnPacketReceived { get; init; }
 
@@ -91,10 +115,20 @@ public sealed class HttpLaneClientOptions
             }
         }
 
-        _ = new Ts1FrameCodec(MaxPacketSize);
+        var codec = new Ts1FrameCodec(MaxPacketSize);
         if (OutboundQueueCapacity is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(OutboundQueueCapacity), OutboundQueueCapacity, "OutboundQueueCapacity must be between 1 and 1024.");
+        }
+
+        if (MaxWriteBatchBytes < codec.MaxFrameLength + Ts1FrameCodec.HeaderSize || MaxWriteBatchBytes > 16 * 1024 * 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxWriteBatchBytes), MaxWriteBatchBytes, "MaxWriteBatchBytes must hold at least one encoded frame and be at most 16 MiB.");
+        }
+
+        if (InitialHttp2StreamWindowSize < 65_535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(InitialHttp2StreamWindowSize), InitialHttp2StreamWindowSize, "InitialHttp2StreamWindowSize must be at least 65,535 bytes.");
         }
     }
 }

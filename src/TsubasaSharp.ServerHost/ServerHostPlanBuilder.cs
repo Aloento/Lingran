@@ -452,6 +452,7 @@ internal static class ServerHostPlanBuilder
             MaxPacketSize = configured.MaxPacketSize,
             MaxConcurrentLanes = configured.MaxConcurrentLanes,
             OutboundQueueCapacity = configured.OutboundQueueCapacity,
+            MaxWriteBatchBytes = configured.MaxWriteBatchBytes,
             TokenRevalidationInterval = configured.TokenRevalidationInterval,
             RequireHttps = true,
             OnLaneStartedAsync = null,
@@ -498,6 +499,12 @@ internal static class ServerHostPlanBuilder
             return InvalidHttpLaneOption("$.httpLane.laneOptions.maxConcurrentLanes", "MaxConcurrentLanes must be between 1 and 1024.");
         if (laneOptions.OutboundQueueCapacity is < 1 or > 1024)
             return InvalidHttpLaneOption("$.httpLane.laneOptions.outboundQueueCapacity", "OutboundQueueCapacity must be between 1 and 1024.");
+        if (laneOptions.MaxWriteBatchBytes < laneOptions.MaxPacketSize + Ts1FrameCodec.HeaderSize
+            || laneOptions.MaxWriteBatchBytes > 16 * 1024 * 1024)
+        {
+            return InvalidHttpLaneOption("$.httpLane.laneOptions.maxWriteBatchBytes",
+                "MaxWriteBatchBytes must hold at least one encoded frame for the configured MaxPacketSize and be at most 16 MiB.");
+        }
         if (laneOptions.TokenRevalidationInterval < TimeSpan.FromMilliseconds(50)
             || laneOptions.TokenRevalidationInterval > TimeSpan.FromMinutes(5))
         {

@@ -3,7 +3,7 @@ using System.Buffers.Binary;
 namespace TsubasaSharp.HttpLane;
 
 /// <summary>
-/// Incremental, single-frame-bounded decoder for T1 <c>TS1_PACKET</c> frames. Call <see cref="Feed"/> with
+/// Incremental, single-frame-bounded decoder for T1 <c>TS1_PACKET</c> frames. Call <see cref="Feed(ReadOnlySpan{byte}, Ts1PacketHandler)"/> with
 /// arbitrary byte chunks from the HTTP/2 body, then <see cref="Complete"/> at stream EOF. A malformed header is
 /// rejected before any payload buffer is allocated, and malformed payloads are never passed to the handler.
 /// </summary>
@@ -20,6 +20,7 @@ public sealed class Ts1FrameDecoder
     private bool _awaitingPayload;
     private bool _failed;
     private bool _completed;
+    private ReadOnlyMemory<byte> _currentPayload;
 
     internal Ts1FrameDecoder(int maxPacketSize)
     {
@@ -45,6 +46,28 @@ public sealed class Ts1FrameDecoder
     public void Feed(ReadOnlySpan<byte> bytes, Ts1PacketHandler onPacket)
     {
         ArgumentNullException.ThrowIfNull(onPacket);
+        FeedCore(bytes, ReadOnlyMemory<byte>.Empty, onPacket);
+    }
+
+    /// <summary>
+    /// Internal zero-copy form for a body read buffer. The callback receives memory valid only during that callback.
+    /// </summary>
+    internal void Feed(ReadOnlyMemory<byte> bytes, Action<ReadOnlyMemory<byte>> onPacket)
+    {
+        ArgumentNullException.ThrowIfNull(onPacket);
+        try
+        {
+            FeedCore(bytes.Span, bytes, _ => onPacket(_currentPayload));
+        }
+        finally
+        {
+            // Never retain a caller's read buffer after the feed returns or throws.
+            _currentPayload = ReadOnlyMemory<byte>.Empty;
+        }
+    }
+
+    private void FeedCore(ReadOnlySpan<byte> bytes, ReadOnlyMemory<byte> backingMemory, Ts1PacketHandler onPacket)
+    {
         ThrowIfUnusable();
 
         int offset = 0;
@@ -75,6 +98,7 @@ public sealed class Ts1FrameDecoder
                 if (_payloadLength == 0)
                 {
                     ResetFrame();
+                    _currentPayload = ReadOnlyMemory<byte>.Empty;
                     onPacket(ReadOnlySpan<byte>.Empty);
                     continue;
                 }
@@ -86,6 +110,7 @@ public sealed class Ts1FrameDecoder
             if (_payloadBuffer is null && available >= remaining)
             {
                 ReadOnlySpan<byte> payload = bytes.Slice(offset, remaining);
+                _currentPayload = backingMemory.IsEmpty ? ReadOnlyMemory<byte>.Empty : backingMemory.Slice(offset, remaining);
                 offset += remaining;
                 ResetFrame();
                 onPacket(payload);
@@ -102,6 +127,7 @@ public sealed class Ts1FrameDecoder
             {
                 int payloadLength = _payloadLength;
                 byte[] payloadBuffer = _payloadBuffer;
+                _currentPayload = payloadBuffer.AsMemory(0, payloadLength);
                 ResetFrame();
                 onPacket(payloadBuffer.AsSpan(0, payloadLength));
             }

@@ -13,7 +13,7 @@ namespace TsubasaSharp.HttpLane;
 public sealed class HttpLaneServerLane
 {
     private readonly Ts1FrameCodec _codec;
-    private readonly Channel<byte[]> _outbound;
+    private readonly Channel<PooledFrame> _outbound;
     private CancellationTokenSource? _lifetimeCts;
     private Action? _abortHttp;
     private int _closed;
@@ -30,7 +30,7 @@ public sealed class HttpLaneServerLane
         TokenId = user.FindFirstValue(BearerTokenClaimTypes.TokenId) ?? string.Empty;
         DeviceId = user.FindFirstValue(BearerTokenClaimTypes.DeviceId) ?? string.Empty;
         DeviceLabel = user.FindFirstValue(BearerTokenClaimTypes.DeviceLabel) ?? string.Empty;
-        _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.OutboundQueueCapacity)
+        _outbound = Channel.CreateBounded<PooledFrame>(new BoundedChannelOptions(options.OutboundQueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
@@ -64,8 +64,9 @@ public sealed class HttpLaneServerLane
     public HttpLaneClosure? Closure => Volatile.Read(ref _closure);
 
     /// <summary>
-    /// Raised synchronously for each complete, valid <c>TS1_PACKET</c> payload. The memory is a per-frame copy valid
-    /// for the callback and afterwards only if the handler retains it. An exception closes the lane with CallbackError.
+    /// Raised synchronously for each complete, valid <c>TS1_PACKET</c> payload. The memory is a borrowed view of the
+    /// lane's read or decoder buffer and is valid only during the callback; copy it to retain it. An exception closes
+    /// the lane with CallbackError.
     /// </summary>
     public event Action<HttpLaneServerLane, ReadOnlyMemory<byte>>? PacketReceived;
 
@@ -80,11 +81,13 @@ public sealed class HttpLaneServerLane
     public async ValueTask SendPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
     {
         ThrowIfUnavailable();
-        byte[] frame = _codec.EncodePacket(packet.Span);
-        ThrowIfUnavailable();
+        PooledFrame frame = _codec.EncodePacketPooled(packet.Span);
+        bool queued = false;
         try
         {
+            ThrowIfUnavailable();
             await _outbound.Writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+            queued = true;
         }
         catch (ChannelClosedException exception) when (IsTokenInvalidated)
         {
@@ -93,6 +96,13 @@ public sealed class HttpLaneServerLane
         catch (ChannelClosedException exception)
         {
             throw new HttpLaneClosedException(Closure?.Reason ?? HttpLaneCloseReason.Completed, "The lane send direction is closed.", exception);
+        }
+        finally
+        {
+            if (!queued)
+            {
+                frame.Return();
+            }
         }
     }
 
@@ -134,7 +144,7 @@ public sealed class HttpLaneServerLane
         }
     }
 
-    internal ChannelReader<byte[]> OutboundReader => _outbound.Reader;
+    internal ChannelReader<PooledFrame> OutboundReader => _outbound.Reader;
 
     internal HttpLaneCloseReason? RequestedAbortReason
     {

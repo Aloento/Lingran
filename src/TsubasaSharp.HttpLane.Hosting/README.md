@@ -81,13 +81,13 @@ var factory = new HttpLaneCarrierFactory(new HttpLaneClientOptions
     Endpoint = new Uri("https://example.com/api/stream"),
     BearerToken = issuedTokenValue,
     MaxPacketSize = 16384,
-    OutboundQueueCapacity = 32,
+    OutboundQueueCapacity = 256,
 });
 ITs1CarrierFactory[] factories = [factory];
 // Use Ts1SessionRuntime's normal StartAsync and carrier policy with this factory.
 ```
 
-Omit the optional `HttpClient` constructor argument to let the lane create its owned `SocketsHttpHandler` (HTTPS, HTTP/2 exactly, TLS 1.3 only, normal certificate validation). That dedicated connection is required by the one-lane-per-HTTP/2-connection server rule. A caller-supplied standard `HttpClient` is caller-owned and never disposed by the adapter; its evidence is reported as unverified even if it happens to use TLS 1.3.
+Omit the optional `HttpClient` constructor argument to let the lane create its owned `SocketsHttpHandler` (HTTPS, HTTP/2 exactly, TLS 1.3 only, normal certificate validation). That dedicated connection is required by the one-lane-per-HTTP/2-connection server rule. The factory copies all lane options, including the client's default 16 MiB per-stream receive window, 256-frame outbound queue and 256 KiB write-batch target. Its server-side carrier forwards the supplied `HttpLaneServerOptions`, whose queue and write-batch defaults are also 256 frames and 256 KiB. A caller-supplied standard `HttpClient` retains its own receive window and is caller-owned and never disposed by the adapter. Its evidence is reported as unverified even if it happens to use TLS 1.3. Covers or another host applying `CoverServerOptions` already gets the recommended Kestrel HTTP/2 windows; a host embedding `HttpLaneSessionServer` directly must call `UseHttpLaneHttp2Windows()` in its `ConfigureKestrel`. Low-window values are test overrides and do not change the production defaults.
 
 `ConnectAsync` uses the lane's pre-2xx handshake rule and returns only after an HTTP/2 2xx `application/octet-stream` response. Failure mapping:
 
@@ -111,7 +111,7 @@ Both adapters use one bounded handoff slot and one relay pump. This makes the ad
 - `WaitForTxAllowanceAsync` completes only when the slot is released or the connection becomes terminal. It honors cancellation while waiting; cancelling a wait does not close a healthy lane. Cancelling a send before it reserves throws and leaves the connection usable. The runtime's actor awaits this signal between packets.
 - Teardown clears the reservation and waiters, completes handoff, cancels the relay and aborts only when required: local abort, pump failure or adapter fault. `Abort()` is prompt and non-blocking; `DisposeAsync()` is idempotent and also tears down the lane.
 
-Inbound lane payloads are copied out of lane buffers into a bounded pre-attach dispatcher of 64 packets. They are delivered to the single observer in arrival order, and `OnClosed` is delivered once after previously accepted packets. Attaching a second observer throws. Overflowing the pre-attach bound, a throwing `OnPacket` observer or an outbound pump error fails the carrier closed: queued packets are dropped, the lane is aborted and the observer receives the terminal closure through the runtime's normal path. A throwing `OnClosed` cannot change the final closure. Local abort or overflow drops pending inbound packets; a normal carrier closure preserves accepted pending packets.
+Inbound lane payloads are copied into pooled entries in a bounded pre-attach dispatcher of 64 packets. They are delivered as borrowed views to the single observer in arrival order, and `OnClosed` is delivered once after previously accepted packets. The observer must copy a packet before returning, as required by `ITs1CarrierObserver`; the dispatcher then returns the pooled buffer. Attaching a second observer throws. Overflowing the pre-attach bound, a throwing `OnPacket` observer or an outbound pump error fails the carrier closed: queued packets are dropped, the lane is aborted and the observer receives the terminal closure through the runtime's normal path. A throwing `OnClosed` cannot change the final closure. Local abort or overflow drops pending inbound packets; a normal carrier closure preserves accepted pending packets.
 
 | Lane closure reason | TS1 carrier reason |
 | --- | --- |
@@ -154,6 +154,7 @@ The tests use a real loopback Kestrel HTTP/2 host, opaque bearer issuance and ve
 - A runtime reconnect through a new lane, session and connection after a server lane abort, with a usable flow afterwards. This is new-lane reconnection, not a loss-expansion or pooling test.
 - Revocation of an established flow: the lane and flow hard-close, the runtime becomes `Faulted`, active counts return to zero, and a single transport-triggered reconnect attempt with the revoked token is refused fatally without invoking the handler again.
 - A raw client that first consumes a legitimate terminal TS1 error, then a raw reply, before revocation observes the hard closure and no further accepted frames.
+- The lane tuning tests check pooled and coalesced writes without reordering, immediate first-frame flush, copied factory options and validation of batch and window limits; low-window tests explicitly override Kestrel and the client connection to exercise backpressure.
 - Real HTTP/2 flow-control backpressure: with reduced stream/connection windows, allowance reaches zero and sends wait; data arrives in order after the peer reads, allowance returns, and a cancelled wait leaves the lane healthy.
 - A 1.5 MB established flow held behind a paused Kestrel reader; allowance stays at zero without disconnecting, then the same lane and session drain it unchanged when reads resume.
 - Evidence mapping for owned HTTPS, supplied `HttpClient` and plaintext loopback, invalid-bearer handling, default TLS 1.3 guard behavior, refusal of h2c evidence by the public runtime, and rejection of caller-supplied `OnLaneStartedAsync`.
@@ -165,7 +166,7 @@ The tests use a real loopback Kestrel HTTP/2 host, opaque bearer issuance and ve
 
 - **Credential invalidation is bounded by revalidation.** Built-in Auth stores notify local revoke, device revoke and rotation; every lane also polls `GetActiveAsync` at `TokenRevalidationInterval` (default one second) and no later than expiry. Custom stores without `IBearerTokenInvalidationSource` and changes by another process are detected by polling. Store failures and missing records fail closed. A handler or callback that ignores cancellation can delay cleanup.
 - **Pool policy is outside this project.** The runtime owns carrier selection, backoff, stable-connection and switch policy. This adapter reports slot, queue and closure facts; there is no independent congestion window, retransmission, fairness, loss shaping or connection-count-under-loss proof.
-- **Pathological timing and scale are not stress-tested.** Tests use bounded waits and a small real HTTP/2 window; they are not a long soak or fuzz campaign. `CODED_BLOCK` and reassembly remain unsupported.
+- **Pathological timing and scale are not stress-tested.** Backpressure tests deliberately use bounded waits and a small real HTTP/2 window (overriding the production defaults for that test); they are not a long soak or fuzz campaign. `CODED_BLOCK` and reassembly remain unsupported.
 - No standalone host, CLI, deployment recipe or production configuration is provided.
 
 ## Related documentation

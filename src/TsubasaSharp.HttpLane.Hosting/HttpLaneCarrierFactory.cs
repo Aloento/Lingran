@@ -154,7 +154,7 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
         {
             throw new ArgumentException("BearerToken is required.", nameof(options));
         }
-        _ = new Ts1FrameCodec(options.MaxPacketSize);
+        var codec = new Ts1FrameCodec(options.MaxPacketSize);
         if (options.TrustRoots is not null)
         {
             if (options.Endpoint.Scheme != Uri.UriSchemeHttps)
@@ -179,6 +179,14 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
         {
             throw new ArgumentOutOfRangeException(nameof(options), "OutboundQueueCapacity must be between 1 and 1024.");
         }
+        if (options.MaxWriteBatchBytes < codec.MaxFrameLength + Ts1FrameCodec.HeaderSize || options.MaxWriteBatchBytes > 16 * 1024 * 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxWriteBatchBytes must hold at least one encoded frame and be at most 16 MiB.");
+        }
+        if (options.InitialHttp2StreamWindowSize < 65_535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "InitialHttp2StreamWindowSize must be at least 65,535 bytes.");
+        }
     }
 
     private static HttpLaneClientOptions Copy(HttpLaneClientOptions options) => new()
@@ -187,6 +195,8 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
         BearerToken = options.BearerToken,
         MaxPacketSize = options.MaxPacketSize,
         OutboundQueueCapacity = options.OutboundQueueCapacity,
+        MaxWriteBatchBytes = options.MaxWriteBatchBytes,
+        InitialHttp2StreamWindowSize = options.InitialHttp2StreamWindowSize,
         AllowInsecureLoopback = options.AllowInsecureLoopback,
         TrustRoots = options.TrustRoots?.ToArray(),
     };
@@ -199,6 +209,8 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
             BearerToken = source.BearerToken,
             MaxPacketSize = source.MaxPacketSize,
             OutboundQueueCapacity = source.OutboundQueueCapacity,
+            MaxWriteBatchBytes = source.MaxWriteBatchBytes,
+            InitialHttp2StreamWindowSize = source.InitialHttp2StreamWindowSize,
             AllowInsecureLoopback = source.AllowInsecureLoopback,
             TrustRoots = source.TrustRoots,
             OnPacketReceived = (_, packet) => connection().AcceptPacket(packet),

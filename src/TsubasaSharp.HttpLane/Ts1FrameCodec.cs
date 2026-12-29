@@ -127,6 +127,23 @@ public sealed class Ts1FrameCodec
         destination.Advance(HeaderSize + packet.Length);
     }
 
+    internal PooledFrame EncodePacketPooled(ReadOnlySpan<byte> packet)
+    {
+        ValidatePacketForSending(packet);
+        int frameLength = checked(HeaderSize + packet.Length);
+        byte[] frame = ArrayPool<byte>.Shared.Rent(frameLength);
+        try
+        {
+            WriteFrame(frame, packet);
+            return new PooledFrame(frame, frameLength);
+        }
+        catch
+        {
+            ArrayPool<byte>.Shared.Return(frame);
+            throw;
+        }
+    }
+
     private void WriteFrame(Span<byte> frame, ReadOnlySpan<byte> packet)
     {
         BinaryPrimitives.WriteUInt32BigEndian(frame, checked((uint)(packet.Length + 1)));

@@ -128,6 +128,25 @@ public sealed class HostingAdapterTests
         }
     }
 
+    [Theory]
+    [InlineData(64, 64, 16_777_216)]
+    [InlineData(16384, 19, 16_777_216)]
+    [InlineData(16384, 16_388, 16_777_216)]
+    [InlineData(16384, 262_144, 65_534)]
+    public void Factory_RejectsInvalidWriteBatchAndInitialStreamWindowOptions(int mps, int maxWriteBatchBytes, int initialStreamWindow)
+    {
+        var options = new HttpLaneClientOptions
+        {
+            Endpoint = new Uri("https://example.com/api/stream"),
+            BearerToken = "synthetic-not-a-real-token",
+            MaxPacketSize = mps,
+            MaxWriteBatchBytes = maxWriteBatchBytes,
+            InitialHttp2StreamWindowSize = initialStreamWindow,
+        };
+
+        Assert.Throws<ArgumentOutOfRangeException>("options", () => new HttpLaneCarrierFactory(options));
+    }
+
     [Fact]
     public void EvidenceFor_OnlyOwnedTls13ProducesProductionEvidence_AndSuppliedOrPlaintextDoNot()
     {
