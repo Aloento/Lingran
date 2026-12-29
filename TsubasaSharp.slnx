@@ -15,7 +15,6 @@
   <Project Path="src/TsubasaSharp.SplitTun/TsubasaSharp.SplitTun.csproj" />
   <Project Path="src/TsubasaSharp.Policy/TsubasaSharp.Policy.csproj" />
   <Project Path="src/TsubasaSharp.Dns.Host/TsubasaSharp.Dns.Host.csproj" />
-  <Project Path="src/TsubasaSharp.TS1/TsubasaSharp.TS1.csproj" />
   <Project Path="tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Firewall.Tests/TsubasaSharp.Firewall.Tests.csproj" />
@@ -30,7 +29,6 @@
   <Project Path="tests/TsubasaSharp.SplitTun.Tests/TsubasaSharp.SplitTun.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Policy.Tests/TsubasaSharp.Policy.Tests.csproj" />
   <Project Path="tests/TsubasaSharp.Dns.Host.Tests/TsubasaSharp.Dns.Host.Tests.csproj" />
-  <Project Path="tests/TsubasaSharp.TS1.Tests/TsubasaSharp.TS1.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Relay/TsubasaSharp.Relay.csproj" />
   <Project Path="tests/TsubasaSharp.Relay.Tests/TsubasaSharp.Relay.Tests.csproj" />
   <Project Path="src/TsubasaSharp.RuleSets/TsubasaSharp.RuleSets.csproj" />
@@ -54,8 +52,6 @@
   <Project Path="tests/TsubasaSharp.Nodes.Tests/TsubasaSharp.Nodes.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Entry/TsubasaSharp.Entry.csproj" />
   <Project Path="tests/TsubasaSharp.Entry.Tests/TsubasaSharp.Entry.Tests.csproj" />
-  <Project Path="src/TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
-  <Project Path="tests/TsubasaSharp.Session.Tests/TsubasaSharp.Session.Tests.csproj" />
   <Project Path="src/TsubasaSharp.KernelGateway/TsubasaSharp.KernelGateway.csproj" />
   <Project Path="tests/TsubasaSharp.KernelGateway.Tests/TsubasaSharp.KernelGateway.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Gateway/TsubasaSharp.Gateway.csproj" />

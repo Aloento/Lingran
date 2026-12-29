@@ -7,14 +7,12 @@
 
 ## 概览
 
-Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 100 个项目：51 个源代码项目与 48 个测试项目。
+Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 89 个项目：47 个源代码项目与 42 个测试项目。
 
 ### 传输与会话
 
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
-| [TsubasaSharp.TS1](../../src/TsubasaSharp.TS1/) | TS1 核心协议：流类型、帧、窗口、会话生命周期、ping/pong 与可选修复。可靠流接收窗口与发送预算默认为 32 MiB（27,963 单位），处于会话级 32 MiB 发送与 64 MiB 接收字节预算之内，并按需惰性分配；不含簿记与修复元数据。 | 定义协议，不是主机。会话运行时提供载体、时间与执行；每流硬上限为 64 MiB（1,048,576 单位）。 |
-| [TsubasaSharp.Session](../../src/TsubasaSharp.Session/) | 开发主机使用的不依赖载体的会话运行时与载体接口；负责流的建立、生命周期与投递。 | 不做监听、发现或策略；需要注入的载体与对端身份。 |
 | [TsubasaSharp.MsQuic](../../src/TsubasaSharp.MsQuic/README.md) | 通过 MIT 许可的 Meziantou.Framework.MsQuic 1.0.4 绑定为 QUIC-STREAM/1 主机提供原生 MsQuic 连接统计快照（`MsQuicConnectionStatisticsSnapshot`）。 | 不是载体；旧的原生直连 TS1 载体与数据报辅助器已删除。需要运营者提供位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交。 |
 | [TsubasaSharp.MsQuic.Hosting](../../src/TsubasaSharp.MsQuic.Hosting/README.md) | 为 QUIC-STREAM/1 保留的共享原生 MsQuic 主机辅助器：运行时加载、绑定异常、严格证书校验、主机超时与 bearer 准入协议。 | 仅辅助库；旧的 TS1 宿主组合器、会话服务器与旧宿主测试已删除。需要运营者提供位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时，不随包附带。 |
 | [TsubasaSharp.QuicStreams](../../src/TsubasaSharp.QuicStreams/README.md) | QUIC-STREAM/1 薄 TCP 出口配置（ALPN `ts1-quic-stream/1`）：`QuicStreamServerHost`、`QuicStreamClientHostComposer` 与 `QuicStreamExitSession` 把单独的 QUIC 监听器和客户端出口组合进真实 ServerHost/ClientHost，并复用现有授权器、连接器与严格证书校验。0 号客户端流上的准入沿用 bearer 准入格式（`TS1Q` 形式并返回单字节状态）；之后每条客户端双向流承载一个既有 `TcpExitProtocol` 开放头（IPv4 9 字节 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 状态与原始中继字节。 | CLI 唯一的载体（`run` 与 Desktop 运行时通过 `QuicStreamClientHostComposer` 组合；`check-config --check-secrets` 也会组合并释放同一主机），也是 `ServerHost` 通过服务器 `quicStream` 段提供的可选路径（`check-config` 只校验不绑定；`serve` 启动真实 cover 主机加单独监听器、复制 cover 证书并清理；`--tls12-compatibility` 与 quicStream 一起使用时被拒绝）。客户端 `quicStream` 调优可选；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root`。不承载旧 TS1 包、UDP 出口、0-RTT 或 DATAGRAM（v0 禁用）；不是 HTTP/3 或 WebTransport。需要运营者提供位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时。45 项测试：11 项非门控单元测试与 34 项环境开关控制的 Windows x64 原生用例；Linux/ARM64 与生产级验证未验证。 |
@@ -39,7 +37,7 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.Auth](../../src/TsubasaSharp.Auth/README.md) | 不透明 bearer 令牌：仅存摘要、过期、轮换、撤销，以及可选的回环管理 API。 | 不是账户系统，也不含 OAuth、限流或 TLS 终止；活动凭据通过轮询收敛。 |
 | [TsubasaSharp.Acme](../../src/TsubasaSharp.Acme/README.md) | ACME v2 证书操作：账户与订单处理、挑战模型与持久的本地状态。 | 只针对本地测试机构验证，未对公共 CA 验证。密钥在磁盘上未加密；没有 ACME CLI。 |
 | [TsubasaSharp.Acme.Hosting](../../src/TsubasaSharp.Acme.Hosting/) | ACME 路径的挑战应答托管，以及证书选择与重载辅助。 | 由 ServerHost 使用的构件，不是独立服务。 |
-| [TsubasaSharp.Exit](../../src/TsubasaSharp.Exit/README.md) | 可靠字节流上的数值 TCP 请求/状态协议，以及不可靠消息上的 UDP 数据报出口。 | 由调用方提供授权器与连接器，默认拒绝；QUIC-STREAM/1 薄路径只使用 TCP 出口协议。不做 DNS、NAT 或防火墙；UDP 没有可靠回退，属于旧 TS1 通道。 |
+| [TsubasaSharp.Exit](../../src/TsubasaSharp.Exit/README.md) | 版本 1 数值 TCP/UDP 出口线格式编解码、授权器/连接器契约与套接字连接器。 | 由调用方提供授权器与连接器，默认拒绝；QUIC-STREAM/1 薄路径直接驱动 TCP 协议。绑定 TS1 的出口服务已删除，UDP 出口等待薄 DATAGRAM 传输而当前不可用；不做 DNS、NAT 或防火墙。 |
 
 ### 策略、规则集与命名
 
@@ -76,9 +74,9 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.SystemProxy.Host](../../src/TsubasaSharp.SystemProxy.Host/README.md) | 校验系统代理计划、记录原始值，并在 Windows、GNOME、macOS 与子进程环境覆盖层上以事务方式应用、还原或恢复设置。 | 需要显式同意；只有注入后端，真实操作系统行为未验证。没有看门狗、管理员范围、WinINet/WPAD/PAC。 |
 | [TsubasaSharp.SystemTuning](../../src/TsubasaSharp.SystemTuning/README.md) | 仅 Linux 的显式管理员 TCP 自动调优，位于 `tsubasa network-tuning` 背后：只把 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB，保留最小值与默认值，写入带 SHA-256 封条的日志并读回校验与回滚，可选安装自有的 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in。 | 要求有效 root 与同意，作用于当前网络命名空间（在该空间内为宿主全局），绝不改动 `net.core.*`；没有自动还原、守护进程、看门狗、跨进程锁或命名空间切换。测试只用注入文件系统；真实 Linux 适配器尚未经实机验证。 |
 | [TsubasaSharp.Firewall](../../src/TsubasaSharp.Firewall/) | Linux nftables 泛洪防护辅助。 | 只是辅助库；尚未接入。 |
-| [TsubasaSharp.Gateway](../../src/TsubasaSharp.Gateway/) | 部分的 TS1 可靠 IP 包网关适配器与监听声明。 | 尚未接入；只在内存中测试。 |
+| [TsubasaSharp.Gateway](../../src/TsubasaSharp.Gateway/) | 不依赖载体的 L3 策略、五元组/流绑定模型、IP 包处理、流挂接与监听防火墙声明。 | 尚未接入；绑定 TS1 的 L3 适配器已删除，不再有数据包转发网关运行时。只在内存中测试。 |
 | [TsubasaSharp.KernelGateway](../../src/TsubasaSharp.KernelGateway/) | 部分的 Linux 内核网关 TUN、路由与防火墙辅助，带日志。 | 尚未接入；没有特权端到端验证。 |
-| [TsubasaSharp.Relay](../../src/TsubasaSharp.Relay/README.md) | 不依赖主机的 TS1 ReliableBytes 中继内核：严格的路由封套、逐跳授权与单个已编译下一跳。 | 每一跳都能看到明文；失败关闭，没有通配或兜底。尚未接入。 |
+| [TsubasaSharp.Relay](../../src/TsubasaSharp.Relay/README.md) | 中继路由封套、拓扑、标识符与分享授权模型。 | 不再有逐跳运行时、端点或载体接线：`RelayHopNode` 与 TS1 对端认证接缝已删除。尚未接入；失败关闭。 |
 
 ### 诊断与桌面
 
@@ -86,9 +84,9 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | :--- | :--- | :--- |
 | [TsubasaSharp.Diagnostics](../../src/TsubasaSharp.Diagnostics/README.md) | 25 项检查目录、证据分类、双语消息、报告生成、泄漏防护评估（不是强制）、修复预览，以及内存中的报告存储。 | 不附带探针，不做网络 I/O，也没有修复执行器。脱敏是尽力而为；导出需要确认。 |
 | [TsubasaSharp.Diagnostics.Host](../../src/TsubasaSharp.Diagnostics.Host/README.md) | 白名单式主机探针适配器：默认只有规则快照，最多一个 TLS 探针、一个本地代理探针，以及五个可选的配置派生检查。 | 25 项检查中最多八项能有探针；它从不读取密钥，也不能证明执行、连通性或信任；未接入 CLI；桌面运行时只显式组合配置派生探针，绝不使用网络探针。 |
-| [TsubasaSharp.Desktop](../../src/TsubasaSharp.Desktop/README.md) | Fluent 2 浅色/深色 Avalonia 壳：七个页面、会话级主题与共享进程内运行时。Nodes 显示实时已配置 TS1 出口及经核实的载体/健康；Policy 显示已编译快照、出口池、选择器与规则；Tools 显式运行配置派生诊断并展示全部 25 项结果，不可用或不确定的状态如实保留。Settings 区分结构有效性与运行时准入。 | 自动化调色板/对比度检查、无头渲染与默认窗口的 Windows 10 原生走查，不是完整的键盘、读屏或 DPI 审计。这些渲染与走查早于检查卡片，尚无新卡片的原生截图。尚未迁移到 QUIC-STREAM/1（仍使用 HTTP/2 TLS 1.3）；不含 HTTP/3、TUN、系统代理变更、Fake-IP、LAN 共享、流量指标、网络/操作系统诊断、修复或持久化设置；没有打包构建。GUI 的信任根与规则集存储选项以及等待完成的窗口退出清理仍暂缓。Windows 10 上真实对外连接成功尚未验证。 |
+| [TsubasaSharp.Desktop](../../src/TsubasaSharp.Desktop/README.md) | Fluent 2 浅色/深色 Avalonia 壳：七个页面、会话级主题与共享进程内运行时。Nodes 显示实时已配置的薄 QUIC-STREAM/1 出口及经核实的载体/健康；Policy 显示已编译快照、出口池、选择器与规则；Tools 显式运行配置派生诊断并展示全部 25 项结果，不可用或不确定的状态如实保留。Settings 区分结构有效性与运行时准入。 | 自动化调色板/对比度检查、无头渲染与默认窗口的 Windows 10 原生走查，不是完整的键盘、读屏或 DPI 审计。这些渲染与走查早于检查卡片，尚无新卡片的原生截图。不含 HTTP/3、TUN、系统代理变更、Fake-IP、LAN 共享、流量指标、网络/操作系统诊断、修复或持久化设置；没有打包构建。GUI 的信任根与规则集存储选项以及等待完成的窗口退出清理仍暂缓。Windows 10 上真实对外连接成功尚未验证。 |
 | [TsubasaSharp.Desktop.Core](../../src/TsubasaSharp.Desktop.Core/) | 桌面壳背后的本地工作区、配置、快照与导入预览模型。 | 与 UI 无关，也不联网。 |
-| [TsubasaSharp.Desktop.Runtime](../../src/TsubasaSharp.Desktop.Runtime/README.md) | 桌面壳背后的进程内控制器：严格配置加载与校验、策略与密钥准入、进程内 DNS、真实 HTTP/2 TLS 1.3 ClientHost 组合、生命周期控制、脱敏快照、已编译规则检查、真实 TS1 出口健康，以及仅限配置派生的诊断。 | 仅一个回环 SOCKS5/HTTP 入口。不运行网络或操作系统探针，也不执行修复。尚未迁移到 QUIC-STREAM/1，仍使用 HTTP/2 TLS 1.3；不进行 HTTP/3、QUIC-STREAM/1、系统代理、TUN、Fake-IP、LAN 或中继变更，也不持久化设置。取消校验会释放已组合资源；宿主或经核实出口丢失时，Refresh 会清除过期的 Connected/载体状态；只有全部出口均为 Healthy 时汇总健康才为 Healthy。预期失败返回结构化结果；日志有界，快照不含密钥。本机 Windows 10 宿主尚未验证真实 TLS 1.3 对外连接成功。 |
+| [TsubasaSharp.Desktop.Runtime](../../src/TsubasaSharp.Desktop.Runtime/README.md) | 桌面壳背后的进程内控制器：严格配置加载与校验、策略与密钥准入、进程内 DNS、真实 QUIC-STREAM/1 ClientHost 组合、生命周期控制、脱敏快照、已编译规则检查、薄直连出口健康，以及仅限配置派生的诊断。 | 仅一个回环 SOCKS5/HTTP TCP 入口。不运行网络或操作系统探针，也不执行修复。不含 HTTP/3、UDP、TUN、系统代理、Fake-IP、LAN 或中继变更，也不持久化设置。取消校验会释放已组合资源；宿主或经核实出口丢失时，Refresh 会清除过期的 Connected/载体状态；只有全部出口均为 Healthy 时汇总健康才为 Healthy。预期失败返回结构化结果；日志有界，快照不含密钥。本机 Windows 10 宿主尚未验证真实 QUIC-STREAM/1 对外连接成功。 |
 
 ### 支持性库与工具
 
