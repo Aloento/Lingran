@@ -41,7 +41,8 @@ internal sealed record CliOptions(
     string? BootstrapStorePath = null,
     string? FactsPath = null,
     bool NetworkTuningConsent = false,
-    bool NetworkTuningPersist = false);
+    bool NetworkTuningPersist = false,
+    int Http2StreamWindowMib = CliHttp2StreamWindow.DefaultMib);
 
 internal static class CliCommandLine
 {
@@ -50,12 +51,12 @@ TsubasaSharp v1 client CLI
 
 Usage:
   tsubasa check-config --config <file> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-      [--dns-trust-root <file>]
+      [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
-      [--dns-trust-root <file>]
+      [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
   tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -99,6 +100,14 @@ Options:
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
   --dns-trust-root <file>      PEM CERTIFICATE bundle (1-64 anchors) for DoH/DoT DNS upstreams; required
                                when a custom DNS configuration uses either encrypted upstream type.
+  --http2-stream-window-mib <16|32>
+                               (check-config and run only) Per-stream HTTP/2 receive window for every
+                               owned client handler: 16 (default) or 32. Choosing 32 also sets
+                               DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE=33554432
+                               in this process before any SocketsHttpHandler initializes. That raises the
+                               .NET HTTP/2 flow-control ceiling for every HTTP/2 stream in the process and
+                               may increase receive memory. The default 16 leaves the environment untouched.
+                               Any other value is a usage error (exit 2) and is never clamped.
   --system-proxy-consent <windows|linux-gnome|macos>
                                Explicit per-run consent for managed OS proxy changes. Required
                                together with systemProxy.enabled=true; never implied by config.
@@ -168,7 +177,8 @@ the default HTTP/2 lane over TLS 1.3 only.
         CancellationToken cancellationToken = default,
         CliSystemProxyRuntime? systemProxyRuntime = null,
         CliRuleSetRuntime? ruleSetRuntime = null,
-        ICliNetworkTuningRuntime? networkTuningRuntime = null)
+        ICliNetworkTuningRuntime? networkTuningRuntime = null,
+        Action? onEntryEnvironmentPrepared = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -176,6 +186,11 @@ the default HTTP/2 lane over TLS 1.3 only.
         int? parseExitCode = Parse(args, output, error, out CliOptions? options);
         if (parseExitCode is int earlyExit)
             return earlyExit;
+        // The caller owns this process: when the operator asks for 32 MiB, raise the .NET
+        // HTTP/2 flow-control ceiling here, before any command code can compose a client host
+        // or otherwise initialize SocketsHttpHandler. The default 16 leaves the environment alone.
+        using CliHttp2StreamWindowScope http2StreamWindowScope = CliHttp2StreamWindowScope.Enter(options!.Http2StreamWindowMib);
+        onEntryEnvironmentPrepared?.Invoke();
         CliSystemProxyRuntime runtime = systemProxyRuntime ?? CliSystemProxyRuntime.Live;
         CliRuleSetRuntime feedRuntime = ruleSetRuntime ?? CliRuleSetRuntime.Live;
         try
@@ -386,7 +401,8 @@ the default HTTP/2 lane over TLS 1.3 only.
         CliOptions options,
         IReadOnlyList<X509Certificate2>? trustRoots = null,
         CancellationToken cancellationToken = default,
-        IClientHostDomainResolver? domainResolver = null)
+        IClientHostDomainResolver? domainResolver = null,
+        Action<HttpLaneClientHostOptions>? observeLaneOptions = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(policy);
@@ -413,6 +429,12 @@ the default HTTP/2 lane over TLS 1.3 only.
         }
 
         ClientHostSecrets secrets = secretResult.Secrets;
+        HttpLaneClientHostOptions laneOptions = new()
+        {
+            TrustRoots = trustRoots,
+            InitialHttp2StreamWindowSize = CliHttp2StreamWindow.BytesFromMib(options.Http2StreamWindowMib),
+        };
+        observeLaneOptions?.Invoke(laneOptions);
         bool ownershipTransferred = false;
         try
         {
@@ -420,7 +442,7 @@ the default HTTP/2 lane over TLS 1.3 only.
                 plan,
                 policy.Snapshot,
                 secrets,
-                new HttpLaneClientHostOptions { TrustRoots = trustRoots },
+                laneOptions,
                 new ClientHostOptions { PolicyContext = policy.RuntimeContext, DomainResolver = domainResolver });
             ownershipTransferred = true;
             return (host, []);
@@ -1098,6 +1120,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         string? secretFileRoot = null;
         string? trustRootPath = null;
         string? dnsTrustRootPath = null;
+        int? http2StreamWindowMib = null;
         bool checkSecrets = false;
         CliSystemProxyConsent? systemProxyConsent = null;
         string? systemProxyAppData = null;
@@ -1173,6 +1196,18 @@ the default HTTP/2 lane over TLS 1.3 only.
                     if (!TryReadOptionValue(args, index, out string? dnsTrustRootValue))
                         return UsageError(error, "--dns-trust-root requires a non-empty PEM file path.");
                     dnsTrustRootPath = dnsTrustRootValue;
+                    index++;
+                    break;
+                case "--http2-stream-window-mib":
+                    if (command is not (CliCommandKind.CheckConfig or CliCommandKind.Run))
+                        return UsageError(error, "--http2-stream-window-mib is supported only by check-config and run.");
+                    if (http2StreamWindowMib is not null)
+                        return UsageError(error, "--http2-stream-window-mib may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? http2StreamWindowValue))
+                        return UsageError(error, "--http2-stream-window-mib requires 16 or 32.");
+                    if (!CliHttp2StreamWindow.TryParseMib(http2StreamWindowValue!, out int parsedHttp2StreamWindowMib))
+                        return UsageError(error, "--http2-stream-window-mib must be 16 or 32.");
+                    http2StreamWindowMib = parsedHttp2StreamWindowMib;
                     index++;
                     break;
                 case "--system-proxy-consent":
@@ -1278,7 +1313,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
-            null, factsPath);
+            null, factsPath, Http2StreamWindowMib: http2StreamWindowMib ?? CliHttp2StreamWindow.DefaultMib);
         return null;
     }
 

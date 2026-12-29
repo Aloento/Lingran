@@ -38,12 +38,12 @@ The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. 
 
 ```text
 tsubasa check-config --config <client.json> [--secret-file-root <directory>] [--check-secrets] [--trust-root <file>]
-    [--dns-trust-root <file>]
+    [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
 
 tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-root <file>]
-    [--dns-trust-root <file>]
+    [--dns-trust-root <file>] [--http2-stream-window-mib <16|32>]
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
 
@@ -187,7 +187,9 @@ There is no cross-process lock: run one administrator tuning command at a time. 
 
 ## Transport and trust
 
-HTTP/2 over TLS 1.3 is the only carrier available in this CLI. `run` composes `HttpLaneClientHostComposer` with its default `HttpLaneClientHostOptions` (lane path `/api/stream` and the default packet and outbound-queue bounds). The loopback entry, policy, TCP exit, and UDP exit are shared with the other hosts.
+HTTP/2 over TLS 1.3 is the only carrier available in this CLI. `run` composes `HttpLaneClientHostComposer` with `HttpLaneClientHostOptions` (lane path `/api/stream`, the default packet and outbound-queue bounds, and the stream receive window described below). The loopback entry, policy, TCP exit, and UDP exit are shared with the other hosts.
+
+`--http2-stream-window-mib <16|32>` is available only on `check-config` and `run`. It selects the per-stream HTTP/2 receive window for the owned client handlers. The default `16` leaves any pre-existing process environment untouched and keeps the existing 16 MiB `InitialHttp2StreamWindowSize`. Choosing `32` first sets `DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE=33554432` in the CLI process, before any `SocketsHttpHandler` can initialize, and only then passes `InitialHttp2StreamWindowSize = 33554432` through the existing `HttpLaneClientHostComposer`. The variable raises the .NET HTTP/2 flow-control ceiling for every stream in the process and may increase receive memory; the CLI owns that process environment state and libraries never read or change it. For in-process calls the CLI restores any pre-existing value on return, including after rejection; a normal CLI process has one command and exits afterwards. Values other than exactly `16` or `32` are usage errors (exit `2`), never clamped. `check-config` validates the choice and composition without opening TLS or listening. Maintenance, bootstrap, simulation, and network-tuning commands reject the option with an error and the usage text.
 
 > [!CAUTION]
 > HTTP/3 is not implemented and the CLI has no such carrier. The standalone experimental native MsQuic TS1 library is not composed into the CLI. There is no helper, sidecar, or substitute protocol.
@@ -272,7 +274,9 @@ Loopback end-to-end tests run the compiled CLI against a real `ServerHost` HTTPS
 dotnet test tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj -c Release --filter FullyQualifiedName~CliEndToEndTests
 ```
 
-They drive `run` with SOCKS5 or HTTP CONNECT, environment or owner-only file credentials, an explicit trust root, echoed traffic, and shutdown cleanup. Additional facts cover explicit loopback DNS, IPv4 and IPv6 UDP ASSOCIATE echoes, a 65,497-byte boundary payload, server allowlist denial, loopback UDP rejection, association cleanup, and token non-disclosure. HTTP/2 TLS facts — including DNS domain and UDP facts — skip on platforms that cannot negotiate TLS 1.3, for example Windows 10. Skipped tests are not passes. No network access beyond loopback is used.
+They drive `run` with SOCKS5 or HTTP CONNECT, environment or owner-only file credentials, an explicit trust root, echoed traffic, and shutdown cleanup. Additional facts cover explicit loopback DNS, IPv4 and IPv6 UDP ASSOCIATE echoes, a 65,497-byte boundary payload, server allowlist denial, loopback UDP rejection, association cleanup, and token non-disclosure. Three compiled-CLI facts exercise a real TLS 1.3 HTTP/2 echo with the default window, explicit `16`, and explicit `32`; the default and explicit 16 arms still use the original 16 MiB path. HTTP/2 TLS facts — including DNS domain, UDP, and stream-window facts — skip on platforms that cannot negotiate TLS 1.3, for example Windows 10. Skipped tests are not passes. No network access beyond loopback is used.
+
+The CLI stream-window unit tests cover default and explicit 16 leaving a pre-set environment value untouched, explicit 32 setting the ceiling at entry and restoring the previous value (including after a rejected config), forwarding of the selected 16 or 32 MiB value through `ComposeHostAsync`, invalid values exiting `2` before config or secrets are read or a listener opens, rejection by other commands, and help text. A compiled-process test also verifies the invalid-value exit `2` without TLS. The compiled TLS 1.3 stream-window facts are platform-gated as described above.
 
 **Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. HTTP/2 over TLS 1.3 is the only carrier this CLI wires. HTTP/3 is not implemented and the experimental native MsQuic library is not composed here; there is no substitute transport. A real remote-node deployment, real OS proxy adapter operation, and production performance or security qualification remain outside the validated scope.
 
