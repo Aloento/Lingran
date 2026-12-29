@@ -163,7 +163,7 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
     {
         return new MsQuicServerConnectionOptions
         {
-            MaxInboundBidirectionalStreams = QuicStreamProtocol.ServerMaxInboundBidirectionalStreams,
+            MaxInboundBidirectionalStreams = QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(options.MaxConcurrentFlowsPerConnection),
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
             EnableDatagrams = false,
             IdleTimeout = options.IdleTimeout,
@@ -681,8 +681,24 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
             {
                 await stream.WriteAsync(TcpExitProtocol.EncodeResponse(TcpExitStatus.Success), completeWrites: false, flowCts.Token).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (flowCts.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (MsQuicException ex)
+            {
+                long code = MapStreamExceptionCode(ex);
+                failureCode = code;
+                if (code == QuicStreamProtocol.ClientAbortCode)
+                    Interlocked.Increment(ref _clientAborts);
+                else
+                    Interlocked.Increment(ref _exitIoErrors);
+                return;
+            }
             catch (Exception)
             {
+                failureCode = QuicStreamProtocol.ExitIoErrorCode;
+                Interlocked.Increment(ref _exitIoErrors);
                 return;
             }
 

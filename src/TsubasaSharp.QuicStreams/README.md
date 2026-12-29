@@ -24,10 +24,8 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
 - **Client side** — `QuicStreamClientHostComposer.CreateHost(plan, policySnapshot, secrets,
   QuicStreamClientOptions, ClientHostOptions?)` returns a real `ClientHost` whose exits are direct
   QUIC-STREAM/1 `IClientHostDirectTcpExit` sessions (`QuicStreamExitSession`).
-  `CreateHostWithLegacyFallback(plan, policySnapshot, secrets, QuicStreamClientOptions,
-  MsQuicClientHostOptions, ClientHostOptions?)` additionally binds the existing `MsQuic.Hosting`
-  direct TS1 carrier as a fallback that is used only when the thin ALPN is explicitly refused
-  before any bearer bytes are sent. `Bind`, `BindWithLegacyFallback`, `BindExits` and the
+  The QUIC-STREAM/1 profile is the only transport bound on those nodes: no legacy TS1 carrier,
+  authentication gate, runtime or fallback is attached. `Bind`, `BindExits` and the
   `out IReadOnlyList<QuicStreamNodeBinding>` overloads expose the validated per-node bindings.
 - **Client exit session** — `QuicStreamExitSession(nodeId, endpoint, serverName, credential,
   QuicStreamClientOptions)` is itself an `IClientHostDirectTcpExit`: `StartAsync` resolves the
@@ -46,10 +44,11 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
 - **Transport** — QUIC v1 with TLS 1.3 only and the single ALPN `ts1-quic-stream/1`. 0-RTT is
   never offered or accepted. DATAGRAM is disabled in v0 (`EnableDatagrams=false` on both sides);
   datagrams, UDP exit and the optional profile DATAGRAM extension are not negotiated or handled.
-- **Stream limits** — the server advertises 66 inbound bidirectional streams (admission + 64 flows +
-  slack); the client advertises 0 inbound bidirectional streams; both advertise 0 inbound
-  unidirectional streams. The server never opens a stream; each client-initiated bidirectional
-  stream after admission is one flow, and unidirectional streams are a protocol violation.
+- **Stream limits** — the server advertises `max(66, MaxConcurrentFlowsPerConnection + 2)` inbound
+  bidirectional streams (66 at the default 64 flows; 258 at the maximum 256 flows). The client
+  advertises 0 inbound bidirectional streams; both advertise 0 inbound unidirectional streams. The
+  server never opens a stream; each client-initiated bidirectional stream after admission is one
+  flow, and unidirectional streams are a protocol violation.
 - **Admission** — the first client-initiated bidirectional stream must be stream id 0 and must
   carry the existing bounded `TS1Q` admission frame (magic `TS1Q`, version 1, reserved 0, big-endian
   token length 1..43, canonical bearer token), authenticated through the existing
@@ -57,9 +56,10 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
   after authentication. Success writes the single byte `0x00` and FINs the admission stream; the
   client reads exactly one byte and sends no control frames afterwards. A rejected or timed-out
   bearer writes `0x01`, FINs and closes with `0x1001`; no admission slot closes with `0x1002`;
-  a malformed preamble, a non-admission frame on stream 0, extra bytes, or a flow opened before
-  admission closes with `0x1003` (the client opens no flow before Accepted). No flow state or exit
-  connect exists before authentication succeeds.
+  a malformed preamble, a non-admission frame on stream 0, or extra bytes closes with `0x1003`.
+  The client opens no flow before Accepted. The server creates no flow state, reads no flow bytes
+  and dials no exit before authentication succeeds; a flow stream opened early is deferred and, only
+  after `0x00 Accepted`, processed as an ordinary flow stream without closing the connection.
 - **Flow open** — after `0x00 Accepted`, each later client bidirectional stream begins with the
   existing `TcpExitProtocol` open header: 9 bytes for IPv4 or 21 bytes for IPv6. The server reads
   exactly that header within `HeaderReadTimeout` (5 s default), invokes the authorizer before the
@@ -87,12 +87,13 @@ or replay onto a new connection.
 - **Connection close codes** — `0x1001 AuthenticationRejected` (fatal, no retry),
   `0x1002 CapacityExceeded`, `0x1003 ProtocolViolation`, `0x1004 ServerShutdown`,
   `0x1005 HandlerFailure`.
-- **Legacy fallback** — only an explicit TLS/QUIC `no_application_protocol` handshake failure
-  (transport error `0x178`) observed by `QuicStreamExitSession` before any bearer bytes are sent
-  marks the direct exit as fallback-eligible (`AllowsLegacyFallback`). When legacy fallback was
-  bound, `ClientHost` then uses the existing `MsQuic.Hosting` direct TS1 carrier and reports its
-  effective state; otherwise the exit faults. Certificate, hostname and every other handshake or
-  admission failure are fatal. Legacy TS1 carriers, ALPNs and tests are untouched.
+- **Thin-only startup** — the profile never binds a legacy TS1 carrier, runtime, authentication
+  gate or fallback. An explicit `no_application_protocol` (transport error `0x178`) handshake
+  refusal leaves `QuicStreamExitSession` `Unavailable`, so `ClientHost.StartAsync` fails cleanly
+  with `client_host.no_eligible_carrier` without opening a local proxy, and sends zero bearer bytes
+  and creates zero legacy connections or authentication attempts. Certificate, hostname and every
+  other handshake or admission failure remain fatal or unavailable as before; nothing retries on an
+  old ALPN. Legacy TS1 carriers, ALPNs and their tests are untouched.
 
 ## Defaults, bounds and timeouts
 
@@ -104,7 +105,7 @@ or replay onto a new connection.
 | `ReceiveWindowBudgetBytes` (server) | 256 MiB | at least 64 MiB; `MaxConcurrentSessions × ConnectionFlowControlWindowBytes` must not exceed it or options are rejected at startup |
 | `CongestionControlAlgorithm` | `Cubic` | `Default`, `Cubic`, `Bbr` |
 | `MaxConcurrentSessions` (server) | 4 | 1–32, counting unauthenticated plus active admission slots |
-| `MaxConcurrentFlowsPerConnection` (server) | 64 | 1–256 |
+| `MaxConcurrentFlowsPerConnection` (server) | 64 | 1–256; the server advertises `max(66, this value + 2)` inbound bidirectional streams (66–258) |
 | `MaxConcurrentFlows` (server) | 64 | 1–4096, shared across connections |
 | `MaxMalformedOpenHeaders` (server) | 3 | 1–64 malformed opens per connection before closing `0x1003`; successful flows do not reset the counter |
 | `StreamBufferSize` (server relay buffer) | 16 KiB | 16 KiB–1 MiB per direction |
@@ -118,9 +119,11 @@ or replay onto a new connection.
 
 Each relay direction uses one buffer of `StreamBufferSize` (16 KiB default) and keeps at most one
 outstanding `WriteAsync`; there is no additional send queue. Flow and admission caps release on
-completion or reset. Server shutdown closes established connections with `0x1004` and waits up to
-the shutdown/cleanup bounds; `DisposeAsync` is idempotent. Client session shutdown moves a
-connected session to `Unavailable` and refuses new flows.
+completion or reset. A failed `Success`-status write completes that flow, releases its slot and
+counts it as a client abort (`0x2001`) or exit I/O error; it never leaks a flow slot or connection
+capacity. Server shutdown closes established connections with `0x1004` and waits up to the
+shutdown/cleanup bounds; `DisposeAsync` is idempotent. Client session shutdown moves a connected
+session to `Unavailable` and refuses new flows.
 
 ## Limitations and gaps
 
@@ -144,39 +147,42 @@ This is the same native runtime requirement as `TsubasaSharp.MsQuic` and `Tsubas
 
 ## Tests
 
-`tests/TsubasaSharp.QuicStreams.Tests` contains 42 tests: 11 ungated unit tests (wire constants,
+`tests/TsubasaSharp.QuicStreams.Tests` contains 45 tests: 11 ungated unit tests (wire constants,
 defaults and bounds, receive-window budget validation, client/server connection options,
 admission and `TcpExitProtocol` wire vectors, legacy `Ts1CarrierKind` values, composer validation)
-and 31 environment-gated Windows x64 native tests (24 raw MsQuic loopback contract tests plus 7
-`QuicStreamExitSession` / real `ClientHost` / legacy-fallback tests). Without the opt-in the 31
+and 34 environment-gated Windows x64 native tests (27 raw MsQuic loopback contract tests plus 7
+`QuicStreamExitSession` / real `ClientHost` / composer tests). Without the opt-in the 34
 gated tests are discovered and skipped; an ungated run does not constitute a native pass.
 
 The raw loopback contract tests cover positive admission and IPv4/IPv6 relay with half-close;
 pipelined payload only after `Success`; bad, revoked, expired and timed-out bearer tokens;
 malformed and extra admission bytes; wrong admission stream content, first-stream id rules and
-unidirectional-stream rejection; pre-admission flow isolation; header timeout, malformed headers
+unidirectional-stream rejection; pre-admission flow isolation; admission capacity closing with
+`0x1002` and recovering after a slot is released; header timeout, malformed headers
 and the non-resetting three-strike close; denied and failed connectors with status bytes and
 `STOP_SENDING`; 64 live flows plus the 65th `LimitExceeded`; the global flow cap across connections;
 client abort, exit I/O error reset and write-failure reset; one outstanding relay write under
-backpressure; and server shutdown `0x1004`. The client tests cover direct session relay and
-half-close; faulted state on rejected token, wrong server name and unknown root; fallback
-eligibility only on explicit `no_application_protocol`; composed `ClientHost` SOCKS5 TCP exit;
-startup failure with a bad bearer not binding the proxy; legacy carrier use only after thin ALPN
-refusal; and server shutdown moving a connected session to `Unavailable`.
+backpressure in both client-to-exit and exit-to-client directions; a failed `Success`-status
+write counting the abort and releasing the only flow slot; and server shutdown `0x1004`. The
+client tests cover direct session relay and half-close; faulted state on rejected token, wrong
+server name and unknown root; ALPN refusal reported as unavailable without bearer or legacy
+activity; composed `ClientHost` SOCKS5 TCP exit; thin-only host startup failure with no proxy
+bound or fallback; startup failure with a bad bearer not binding the proxy; and server shutdown
+moving a connected session to `Unavailable`.
 
 ```powershell
 # ungated: unit tests pass, native tests are skipped
-C:/Users/Aloento/.dotnet/dotnet.exe test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj -c Debug
+dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj -c Debug
 
 # Windows x64 native run with an operator-supplied MsQuic 2.6.5 OpenSSL DLL
 $env:TSUBASHARP_MSQUIC_INTEGRATION = "1"
-C:/Users/Aloento/.dotnet/dotnet.exe test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj -c Debug `
+dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj -c Debug `
   -p:MsQuicNativeDll=C:/path/to/msquic.dll
 ```
 
 Recorded evidence on Windows 10 x64, .NET 11.0.1, with the MsQuic 2.6.5 OpenSSL x64 DLL
 (SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`): the gated run reported
-**42 passed, 0 failed, 0 skipped** (11 unit + 24 raw loopback + 7 client). The test project
+**45 passed, 0 failed, 0 skipped** (11 unit + 27 raw loopback + 7 client). The test project
 adds a self-contained win-x64 runtime so the native cases load the supplied DLL rather than the
 shared framework's older runtime. These are same-process local Windows loopback results only;
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and

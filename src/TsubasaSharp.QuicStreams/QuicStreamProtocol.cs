@@ -20,8 +20,26 @@ public static class QuicStreamProtocol
     /// <summary>The only stream id accepted for the admission preamble (first client bidirectional stream).</summary>
     public const long AdmissionStreamId = 0;
 
-    /// <summary>Server inbound bidirectional stream limit: 64 flow streams + admission + slack.</summary>
+    /// <summary>
+    /// Minimum server inbound bidirectional stream limit: 64 flow streams + admission + slack.
+    /// A server with a larger configured per-connection flow cap advertises
+    /// <c>max(66, MaxConcurrentFlowsPerConnection + 2)</c> instead (see
+    /// <see cref="GetServerMaxInboundBidirectionalStreams"/>).
+    /// </summary>
     public const int ServerMaxInboundBidirectionalStreams = 66;
+
+    /// <summary>
+    /// Transport limit advertised by the server for inbound bidirectional streams: admission stream
+    /// 0 plus the configured per-connection application flow cap plus one slack stream, never below
+    /// 66. With the default cap of 64 this is 66; with the maximum cap of 256 it is 258. The
+    /// application live-flow cap is still enforced separately on every flow open.
+    /// </summary>
+    public static int GetServerMaxInboundBidirectionalStreams(int maxConcurrentFlowsPerConnection)
+    {
+        if (maxConcurrentFlowsPerConnection is < 1 or > MaximumConcurrentFlowsPerConnection)
+            throw new ArgumentOutOfRangeException(nameof(maxConcurrentFlowsPerConnection), maxConcurrentFlowsPerConnection, "MaxConcurrentFlowsPerConnection must be between 1 and 256.");
+        return Math.Max(ServerMaxInboundBidirectionalStreams, maxConcurrentFlowsPerConnection + 2);
+    }
 
     /// <summary>Client inbound bidirectional stream limit: the server never opens a stream.</summary>
     public const int ClientMaxInboundBidirectionalStreams = 0;
