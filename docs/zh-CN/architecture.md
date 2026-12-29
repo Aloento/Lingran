@@ -18,7 +18,7 @@ Tsubasa-Sharp 把四个问题分开：本地应用如何请求一条流？策略
 | **出口** | 授权并连接数值目标；提供 UDP 数据报 | Exit、Exit.Hosting | 库；在 `ServerHost` 通道中可选 |
 | **服务器基础设施** | HTTPS、Cover 内容、令牌与证书生命周期 | Cover、Auth、Acme、ServerHost | 边界明确的开发可执行程序 |
 | **平台** | TUN 规划、操作系统路由设备与事务式系统代理设置 | Tun、SplitTun、SystemProxy.Host | 多为独立组件；尚未端到端接通 |
-| **桌面** | 本地配置与客户端会话界面 | Desktop、Desktop.Core、Desktop.Runtime | 由有界真实客户端运行时支撑的本地优先 Avalonia 壳；预览，不是打包产品 |
+| **桌面** | 本地配置与客户端会话界面 | Desktop、Desktop.Core、Desktop.Runtime | 由有界真实客户端运行时支撑的本地优先 Avalonia 壳，提供实时 TS1 检查与按需配置派生诊断；预览，不是打包产品 |
 
 ## 工作方式
 
@@ -52,7 +52,7 @@ flowchart LR
 
 ### 策略与命名
 
-**策略**是在不可变快照上运行的纯进程内求值器。规则有序，首命中即生效；动作包括 direct、block、reject、DNS 与 route。route 指向一个池，池再根据调用方提供的健康观测挑选出口。保护底线与失败关闭的默认值会在接受终端路由前生效。在 CLI 中，direct 动作不会形成隐式出站路径。求值器自身不联网、不探测，也不做 DNS 分配。
+**策略**是在不可变快照上运行的纯进程内求值器。规则有序，首命中即生效；动作包括 direct、block、reject、DNS 与 route。route 指向一个池，池再根据调用方提供的健康观测挑选出口。保护底线与失败关闭的默认值会在接受终端路由前生效。在 CLI 中，direct 动作不会形成隐式出站路径。求值器自身不联网、不探测，也不做 DNS 分配。CLI 的离线 simulate-policy 命令通过同一份已编译策略与求值器评估严格合成的流事实（版本 1，至多 256 条流、262,144 字节），不启用宿主、解析器、套接字或密钥访问；只有带已选出口的 Route 才标记为 permit-route，这只是假设推演，并非准予连接。
 
 **命名必须显式开启。** 默认情况下，CLI 只接受数值 TCP 与 UDP 目标。客户端文档可以配置 `dns.mode: custom`，并给出命名池与默认池；CLI 随后构建进程内 `DnsHost`（不监听端口）和域名解析器。策略必须先放行域名，之后每一个解析得到的 A/AAAA 地址还要再次评估，才能进入数值 TS1 TCP 或 UDP 出口。DoH/DoT 上游若使用主机名，需要显式 bootstrap；DoH/DoT 池必须提供 `--dns-trust-root`。这里没有系统解析器，也没有直连回退。
 
@@ -74,7 +74,7 @@ flowchart LR
 
 - **服务器上的 HTTP/2 通道。** `ServerHost` 默认提供 Cover HTTPS。只有服务器文档包含 `httpLane` 时才存在 TS1 通道：需要已有的令牌存储目录，以及默认拒绝的白名单（规范数值 CIDR 与 TCP 端口），还可设置路径（默认 `/api/stream`）。添加 `httpLane.udpExit.allow` 才会独立地让已准入会话使用 UDP 出口；TCP 与 UDP 不会互相隐含。
 - **库组合。** `ServerHostOptions.HttpLane` 允许调用方提供处理器与令牌存储，而不是配置通道；两种形式不能混用。`ClientHost.Http2` 组合辅助器为每个出口把一个 HTTP/2 载体工厂绑定到一个凭据绑定的准入校验，自身不做网络 I/O。
-- **桌面运行时。** `TsubasaSharp.Desktop.Runtime` 位于 Avalonia 壳背后，组合严格配置加载、策略与密钥校验、进程内 DNS，以及真实的 HTTP/2 TLS 1.3 ClientHost。它提供显式的加载、校验、连接、断开、取消、刷新与释放操作，并只暴露脱敏快照。范围限于一个回环 SOCKS5/HTTP 入口；不会启用 HTTP/3 或 QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、诊断执行或持久化设置。由于 Schannel 不支持 TLS 1.3，本机 Windows 10 尚未验证真实对外连接成功。
+- **桌面运行时。** `TsubasaSharp.Desktop.Runtime` 位于 Avalonia 壳背后，组合严格配置加载、策略与密钥校验、进程内 DNS，以及真实的 HTTP/2 TLS 1.3 ClientHost。它提供显式的加载、校验、连接、断开、取消、刷新与释放操作，只暴露脱敏快照并支持实时检查。Nodes 视图把已配置出口与真实运行时 TS1 状态及健康合并；只有经核实的已连接出口才显示载体与健康，否则保持 Unknown。Policy 卡片读取已加载运行时的已编译快照，包括指纹、出口池、选择器与有序规则，不评估具体流。Tools 只能显式运行配置派生诊断探针（含规则集快照）：列出全部 25 项结果，没有探针的检查保持不可用或不确定，不执行网络或操作系统检查，也不实施修复。Settings 将结构有效性与运行时准入分开标注；运行时拒绝会清除结构有效的结论。如果运行中的宿主或经核实已连接的出口丢失，Refresh 会清除过期的 Connected/载体状态；汇总健康只有在全部出口均为 Healthy 时才显示 Healthy。取消 Validate 会释放已组合的运行时；释放后发起的操作返回有类型的已释放结果，不再登记工作。界面尚未提供信任根或规则集存储选项，窗口退出时的清理启动后不会等待完成；需要有序清理时应显式等待释放。范围仍限于一个回环 SOCKS5/HTTP 入口；不会启用 HTTP/3 或 QUIC、TUN、系统代理变更、Fake-IP、LAN 共享或持久化设置。由于 Schannel 不支持 TLS 1.3，本机 Windows 10 尚未验证真实对外连接成功。
 
 - **Bearer 凭据。** `Auth` 库签发不透明 256 位令牌，只存 SHA-256 摘要，并支持过期、轮换以及按令牌/按设备撤销。服务器通道通过轮询重新校验。`ServerHost` CLI 提供基于令牌存储的签发、列出、撤销和轮换命令。
 - **传输安全。** HTTP/2 通道要求 HTTPS 与协商出的 TLS 1.3。会话安全证据是 TLS 1.3、认证以及不使用 0-RTT。使用 Schannel 的 Windows 10 无法协商 TLS 1.3，因此不能作为兼容的通道端点。不存在隐式的 TLS 1.2 回退。
@@ -92,7 +92,7 @@ flowchart LR
 
 ## 今天尚未接通的部分
 
-以下内容仍只是库或未验证的构件，尚未组合进 `ServerHost`、CLI 或完整主机：TUN 抓取与路由激活、split-TUN 规划、中继、Gateway 与 KernelGateway、`Policy.Entry` 门、非回环 DNS 监听器、系统级 DNS 或路由变更，以及诊断主机探针。桌面壳的运行时接入仅限其显式客户端会话路径；TUN、系统代理变更、中继与诊断执行不属于该路径。
+以下内容仍只是库或未验证的构件，尚未组合进 `ServerHost`、CLI 或完整主机：TUN 抓取与路由激活、split-TUN 规划、中继、Gateway 与 KernelGateway、`Policy.Entry` 门、非回环 DNS 监听器，以及系统级 DNS 或路由变更。`Diagnostics.Host` 的网络探针（`net.tcp-tls` 与 `net.local-proxy`）尚未接入任何 GUI。桌面壳只显式组合配置派生诊断与实时检查；TUN、系统代理变更与中继仍不在其范围内。
 
 ## 相关文档
 

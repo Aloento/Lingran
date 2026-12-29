@@ -51,3 +51,5 @@ The tested revision has 84 passing Desktop.Tests in Release (0 failed, 0 skipped
 A recorded native Windows 10 walkthrough on the default-size window (1376×919 outer, 1362×912 client) exposed the seven navigation entries, Light/Dark/System theme radios and the language control through the real accessibility tree. Real pointer and Invoke actions changed the light/dark visuals and switched the Dashboard to English. Only the default-size window was exercised; this is not a full keyboard, screen-reader or DPI audit.
 
 The app is a desktop development build; no installer, service or auto-update channel is included. Platform packaging and mobile surfaces are outside this revision.
+
+The UI does not yet expose trust-root or rule-set-store file selection. Window-exit cleanup is started without being awaited by the app lifecycle; use explicit awaited disposal where orderly cleanup matters. The earlier headless renders and recorded native walkthrough predate the new inspection cards, and no native screenshot of those cards has been recorded.

@@ -135,6 +135,8 @@ public abstract class Flow
     internal readonly Dictionary<ulong, byte[]> _rxReorder = new();
     internal readonly Dictionary<ulong, RepairBlockDecoder> _rxDecoders = new();
     internal readonly Dictionary<ulong, int> _rxKnownLens = new();
+    internal ulong _rxWindowExtraBytes;
+    internal ulong _rxWindowHighExclusive;
     internal long _rxBufferedBytes;
     internal long _rxRepairBytes;
     internal readonly Dictionary<ulong, long> _rxRepairBytesByBlock = new();

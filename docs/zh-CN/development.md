@@ -35,6 +35,14 @@ dotnet run --project src/TsubasaSharp.Cli -- check-config --config client.json
 dotnet run --project src/TsubasaSharp.Cli -- run --config client.json
 ```
 
+用严格合成事实（版本 1，至多 256 条流、262,144 字节）离线评估策略 what-if：
+
+```bash
+dotnet run --project src/TsubasaSharp.Cli -- simulate-policy --config client.json --facts flow-facts.json
+```
+
+该命令输出真实已编译决定与有序解释，从不启动宿主或监听器，也不打开套接字、解析域名、读取密钥或修改设置。它只接受 `--config`、`--facts` 和可选的只读 `--rule-set-store`。凭据与信任根输入不会被解析或校验；仅运行时的 `systemProxy.enabled` 会被报告为已忽略，CLI 无法表示的配置形态仍会被拒绝。
+
 构建出的程序集名为 `tsubasa`。服务器配置也可用同样方式验证：
 
 ```bash
@@ -42,7 +50,7 @@ dotnet run --project src/TsubasaSharp.ServerHost -- check-config --config server
 dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 ```
 
-在具备桌面能力的环境中，可用 `dotnet run --project src/TsubasaSharp.Desktop` 启动桌面壳。Avalonia 界面共享真实的进程内 `Desktop.Runtime` 控制器：它可以加载经过严格校验的配置、显示配置诊断与节点/策略快照，并尝试经一个回环 SOCKS5/HTTP 入口、通过 TLS 1.3 HTTP/2 建立连接。界面提供连接、取消、断开、重试、刷新，并在连接期间展示运行时长等脱敏本地状态。运行时范围不包含 HTTP/3 与 QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、流量或延迟测量、界面内的诊断执行以及持久化设置。由于 Schannel 不支持 TLS 1.3，本机 Windows 10 尚未成功建立真实对外连接；失败的启动与生命周期转换经过测试，但不宣称实际连通。
+在具备桌面能力的环境中，可用 `dotnet run --project src/TsubasaSharp.Desktop` 启动桌面壳。Avalonia 界面共享真实的进程内 `Desktop.Runtime` 控制器：它可以加载经过严格校验的配置，并经一个回环 SOCKS5/HTTP 入口通过 TLS 1.3 HTTP/2 连接、取消、断开、重试与刷新。Nodes、Policy 与 Tools 检查同一运行时：实时已配置 TS1 出口与真实健康（只有经核实的已连接出口才显示载体与健康）、包含指纹、出口池、选择器与有序规则的已编译快照，以及显式运行配置派生检查后的全部 25 项诊断结果。这些检查含规则集快照；不可用或不确定的状态如实保留，不执行网络或操作系统探针，也不执行修复。Settings 把结构有效性与运行时准入门槛分开标注，运行时拒绝会清除 Valid 结论。Refresh 清除过期的 Connected/载体状态，只有全部出口均为 Healthy 时汇总健康才为 Healthy；取消校验会释放其组合资源，释放后的迟到操作会被拒绝或返回有类型的已释放结果。运行时范围不包含 HTTP/3 与 QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、流量或延迟测量以及持久化设置；GUI 的信任根与规则集存储选择以及等待完成的窗口退出清理仍暂缓。由于 Schannel 不支持 TLS 1.3，本机 Windows 10 尚未成功建立真实对外连接；失败的启动与生命周期转换经过测试，但不宣称实际连通。
 
 ## 仓库布局
 
@@ -60,9 +68,9 @@ dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 ## 测试覆盖什么
 
 - **协议与库测试。** 内存伪实现与回环套接字覆盖 TS1 会话与流、会话运行时、HTTP/2 通道成帧、策略求值、规则集编译与更新、配置、DNS、出口服务、认证、ACME、中继和平台规划器。
-- **宿主组合测试。** CLI 与 ServerHost 在严格配置校验、回环 SOCKS5 与 HTTP CONNECT、数字 TCP/UDP 出口、显式自定义 DNS、规则集存储与订阅调度、令牌生命周期等方面接受测试。这些测试不会访问真实远程节点。
+- **宿主组合测试。** CLI 与 ServerHost 在严格配置校验、回环 SOCKS5 与 HTTP CONNECT、数字 TCP/UDP 出口、显式自定义 DNS、规则集存储与订阅调度、令牌生命周期等方面接受测试。离线 `simulate-policy` 测试覆盖显式规则、内置目录与活动存储包，如实给出 block/reject/route/default/失败关闭决定，并检查严格事实拒绝、确定性输出和只读且不回退的存储使用。套接字事件观察器确证模拟不打开网络资源；它不创建宿主、不解析域名、不读取密钥、也不连接。宿主测试不会访问真实远程节点。
 - **平台边界。** Windows TUN 路由处理通过伪 PowerShell 运行器进行；只读快照探针解析真实命令输出。系统代理适配器使用注入后端。Windows 真实路由变更、Linux 内核往返和提权适配器测试需显式启用，不在默认套件内。
-- **桌面。** 自动检查覆盖 Fluent 2 浅色/深色调色板、对比度、无障碍元数据，以及对真实 Avalonia 窗口的 46 次 Skia 无头渲染。这些渲染覆盖双语七个页面、窄布局，以及已加载运行时和无效配置状态。一次记录在案的 Windows 10 原生走查随后在默认尺寸窗口上通过真实无障碍树看到了七个导航入口、Light/Dark/System 主题单选控件与语言控件；指针与 Invoke 操作切换了浅色/深色外观，并将 Dashboard 切换为英文。只截取并操作了默认尺寸窗口；这不是完整的键盘、读屏或 DPI 审计。跟随系统、浅色与深色的选项只作用于当前会话，不会持久化。运行时测试覆盖严格校验、对拒绝连接的回环端点进行失败启动清理，以及伪服务的成功/错误/取消状态转换；未声称在 Windows 10 上成功建立真实 TLS 1.3 连接。
+- **桌面。** 自动检查覆盖 Fluent 2 浅色/深色调色板、对比度、无障碍元数据，以及对真实 Avalonia 窗口的 46 次 Skia 无头渲染。这些渲染涵盖双语七个页面、窄布局、已加载运行时与无效配置状态，但早于新的检查卡片。一次记录在案的 Windows 10 原生走查在默认尺寸窗口上通过真实无障碍树看到了七个导航入口、主题单选控件与语言控件，指针与 Invoke 操作切换浅色/深色外观并将 Dashboard 切换为英文。该走查同样早于新的 Nodes、Policy 与 Tools 卡片，尚无这些卡片的原生截图。bc506cfb 上有针对性的本地 Release 运行通过了 51 项 Desktop.Runtime 测试与 84 项 Desktop 测试，涵盖真实运行时检查绑定、配置派生诊断与生命周期保护。只截取并操作了默认尺寸窗口，这不是完整的键盘、读屏或 DPI 审计；未声称在 Windows 10 上成功建立真实 TLS 1.3 连接。
 - **文档。** 链接检查器验证每个本地 Markdown 链接以及中英文页面配对关系。这些检查不能证明某一说法为真；这仍由评审负责。
 
 ## 文档与仓库检查
