@@ -104,7 +104,7 @@ Linux-only; apply/restore require effective root and explicit consent. Only `net
 
 ## Verification and boundaries
 
-- **Current tree:** 89 projects (47 source, 42 test). Release solution build succeeds; full solution tests pass with native gated cases skipped unless `TSUBASHARP_MSQUIC_INTEGRATION=1` and `-p:MsQuicNativeDll=<path>` are supplied. `check-v1-tree.py` passes, `check-docs.py` validates paired pages and links, and `privacy-scan.py --tracked` reports 0 findings.
+- **Current tree:** 89 projects (47 source, 42 test). Release solution build succeeds; the standard test run passes (3,649 passed, 54 skipped, 0 failed), and the native-gated run passes too (3,700 passed, 12 skipped, 0 failed) when `TSUBASHARP_MSQUIC_INTEGRATION=1` and `-p:MsQuicNativeDll=<path>` are supplied. `check-v1-tree.py` passes, `check-docs.py` validates paired pages and links, and `privacy-scan.py --tracked` reports 0 findings.
 - **Native evidence:** thin QUIC-STREAM/1 loopback tests are environment-gated Windows x64 tests requiring the operator-supplied MsQuic 2.6.5 OpenSSL runtime. Earlier recorded native runs are not re-claimed here; production, remote-node, Linux/ARM64, lossy-network and throughput/anti-detection qualification are unverified.
 - **Fail closed.** Only explicit ordered rules authorize traffic; protection floors apply; there is no direct fallback. TLS 1.3, exact hostname and serverAuth EKU are validated against supplied roots; 0-RTT is not used.
 - **Secrets stay local.** Token stores hold digests, not token plaintext; configuration credential references are environment variables or owner-restricted files. ACME and identity keys are unencrypted at rest and depend on host file permissions.

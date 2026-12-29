@@ -104,7 +104,7 @@ sudo tsubasa network-tuning restore --consent
 
 ## 验证与边界
 
-- **当前树：** 89 个项目（47 源代码、42 测试）。Release 解决方案构建成功；完整解决方案测试通过，未提供 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>` 时原生门控用例跳过。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`privacy-scan.py --tracked` 报告 0 项发现。
+- **当前树：** 89 个项目（47 源代码、42 测试）。Release 解决方案构建成功；标准测试通过（3,649 通过、54 跳过、0 失败），设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>` 时原生门控运行也通过（3,700 通过、12 跳过、0 失败）。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`privacy-scan.py --tracked` 报告 0 项发现。
 - **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控的 Windows x64 测试，需要运营者提供的 MsQuic 2.6.5 OpenSSL 运行时。此处不重新声明早先记录的原生运行结果；生产、远程节点、Linux/ARM64、有损网络与吞吐/抗检测资格均未验证。
 - **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
 - **密钥留在本地。** 令牌存储只保存摘要而非明文；配置凭据引用为环境变量或仅所有者可读文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限。

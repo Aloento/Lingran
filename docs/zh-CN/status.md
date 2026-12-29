@@ -36,7 +36,7 @@
 ## 本树已验证
 
 - 仓库检查通过：`check-v1-tree.py`（89 个项目，47 源码、42 测试，无已退役旧项目引用）、`check-docs.py`（六个配对页面，链接可解析）、`privacy-scan.py --tracked`（0 发现）。
-- Release 解决方案构建成功。完整解决方案测试通过：Config 300、Cover 248、ServerHost 111 通过/3 跳过、ClientHost 73、Cli 104 通过/6 跳过、QuicStreams 11 通过/34 跳过、MsQuic 21 通过/4 跳过、Desktop.Runtime 51、Desktop 84、Exit 37、Relay 13、Gateway 35、Entry 106，其余套件全部通过。未设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>` 时，原生门控用例被跳过；本次退役快照未重新运行它们。
+- Release 解决方案构建成功（0 警告、0 错误）。标准 Release 测试通过：42 个测试程序集共 3,703 项，3,649 通过、54 跳过、0 失败。设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并提供 `-p:MsQuicNativeDll=<path>`（MsQuic 2.6.5 OpenSSL）时，原生门控运行也通过：共 3,712 项，3,700 通过、12 跳过、0 失败（QuicStreams 45/45、Cli 110/110、ServerHost 112 通过/1 跳过）。
 - 测试套件覆盖严格配置校验、回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、TCP 的显式自定义 DNS、策略/规则集流程、auth/ACME、Cover 默认值、桌面运行时检视/生命周期、平台规划器以及注入的系统代理/TUN 后端。原 TS1/Session、HTTP-lane、旧出口服务、Relay 跳点/节点与 Gateway L3 适配器测试已随对应运行时移除。
 - 原生 QUIC-STREAM/1 测试用例为受环境门控的 Windows x64 回环测试。此前记录的原生证据不构成对远程节点、丢包网络、Linux/ARM64 或生产的声明。
 
