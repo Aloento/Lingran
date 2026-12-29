@@ -181,9 +181,10 @@ public sealed partial class FabricSession
             return;
         }
 
-        var keys = new List<ulong>(flow._txUnits.Keys);
-        keys.Sort();
-        foreach (ulong seq in keys)
+        // Send units occupy a contiguous sequence range starting at credit_unit.
+        // Walking that range is the same ascending order as copying and sorting
+        // all dictionary keys, without allocating a list on every Tick.
+        for (ulong seq = flow._txCreditUnit; seq < flow._nextUnitSeq; seq++)
         {
             if (flow._state != FlowPhase.Established)
             {

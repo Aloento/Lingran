@@ -268,24 +268,37 @@ public sealed partial class FabricSession
 
     private void ValidateByteWindow(Flow flow, ulong seq)
     {
-        ulong limit = flow._rxCreditBytes + flow._localRx.WindowBytes;
-        ulong sum = flow._rxCreditBytes;
-        ulong unknown = 0;
-        for (ulong s = flow._rxCreditUnit; s <= seq; s++)
+        // Cost at sequence s is the sum of known lengths and one byte for
+        // every unknown predecessor in [rx_credit_unit, s].  Every position
+        // adds at least one byte, so the cost is strictly increasing and only
+        // the end of the inspected range needs checking.  Keep the sum of
+        // (known_length - 1) plus the span length instead of rescanning all
+        // window entries for every unit.
+        ulong highExclusive = flow._rxWindowHighExclusive;
+        if (seq >= highExclusive)
         {
-            if (!flow._rxKnownLens.TryGetValue(s, out int len))
-            {
-                unknown++; // every unknown predecessor contributes at least one byte
-            }
-            else
-            {
-                sum += (ulong)len;
-            }
+            highExclusive = seq + 1;
+            flow._rxWindowHighExclusive = highExclusive;
+        }
 
-            if (sum + unknown > limit)
-            {
-                ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Received units exceed the advertised byte window.");
-            }
+        ulong span = highExclusive > flow._rxCreditUnit ? highExclusive - flow._rxCreditUnit : 0;
+        ulong windowBytes = flow._localRx.WindowBytes;
+        if (flow._rxWindowExtraBytes > windowBytes || span > windowBytes - flow._rxWindowExtraBytes)
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Received units exceed the advertised byte window.");
+        }
+    }
+
+    private static void RecordKnownLength(Flow flow, ulong seq, int length)
+    {
+        if (!flow._rxKnownLens.TryAdd(seq, length))
+        {
+            return;
+        }
+
+        if (seq >= flow._rxCreditUnit)
+        {
+            flow._rxWindowExtraBytes += (ulong)(length - 1);
         }
     }
 
@@ -339,7 +352,7 @@ public sealed partial class FabricSession
             ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
         }
 
-        flow._rxKnownLens[seq] = data.Length;
+        RecordKnownLength(flow, seq, data.Length);
         ValidateByteWindow(flow, seq);
         ValidateDataUnitForFlow(flow, data);
 
@@ -428,7 +441,7 @@ public sealed partial class FabricSession
             ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "DATA_RELIABLE length disagrees with REPAIR lens.");
         }
 
-        flow._rxKnownLens[seq] = data.Length;
+        RecordKnownLength(flow, seq, data.Length);
         ValidateByteWindow(flow, seq);
         ValidateDataUnitForFlow(flow, data);
 
@@ -437,21 +450,23 @@ public sealed partial class FabricSession
         ulong blockStart = seq - (seq % kAdvU);
         if (!flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder))
         {
-            decoder = new RepairBlockDecoder(kAdv, blockStart, c);
-            if (flow._peerFinReceived)
-            {
-                decoder.ConfirmFinal(flow._peerFinalUnits);
-            }
-
-            flow._rxDecoders.Add(blockStart, decoder);
+            // The direct DATA path needs no coding state while a block has no
+            // repair equations.  The units stay in _rxReorder, which the lazy
+            // decoder construction in HandleRepairRecord already seeds from.
+            // Creating and solving a k-source matrix for every intact block
+            // used to copy every unit again and run Gaussian elimination per
+            // block despite there being nothing to recover.
+            InsertReceivedUnit(flow, seq, data, now, fromRepair: false);
         }
-
-        int index = (int)(seq - blockStart);
-        decoder.AddSource(index, data);
-        InsertReceivedUnit(flow, seq, data, now, fromRepair: false);
-        foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
+        else
         {
-            InsertReceivedUnit(flow, blockStart + (ulong)decoded.Index, decoded.Data, now, fromRepair: true);
+            int index = (int)(seq - blockStart);
+            decoder.AddSource(index, data);
+            InsertReceivedUnit(flow, seq, data, now, fromRepair: false);
+            foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
+            {
+                InsertReceivedUnit(flow, blockStart + (ulong)decoded.Index, decoded.Data, now, fromRepair: true);
+            }
         }
 
         if (!flow._isOpener)
@@ -596,7 +611,7 @@ public sealed partial class FabricSession
         {
             for (int i = 0; i < k; i++)
             {
-                flow._rxKnownLens[blockStart + (ulong)i] = repair.Lens[i];
+                RecordKnownLength(flow, blockStart + (ulong)i, repair.Lens[i]);
             }
 
             ValidateByteWindow(flow, blockEnd - 1);
@@ -891,32 +906,30 @@ public sealed partial class FabricSession
             }
         }
 
-        ulong ackHighWater = report.AckUnit;
+        // Send units are allocated consecutively and only removed from the credited
+        // prefix, so an ACK can sweep the range directly instead of hashing every
+        // outstanding unit on each report. Credit was removed first above, exactly
+        // matching the old dictionary sweep for units below credit_unit.
+        flow._txCreditUnit = report.CreditUnit;
+        for (ulong s = flow._txCreditUnit; s < report.AckUnit; s++)
+        {
+            if (flow._txUnits.TryGetValue(s, out SendUnit? acked))
+            {
+                MarkUnitAcked(flow, acked);
+            }
+        }
+
         foreach (UnitRange range in report.Ranges)
         {
-            if (range.EndUnit > ackHighWater)
+            for (ulong s = range.StartUnit; s < range.EndUnit; s++)
             {
-                ackHighWater = range.EndUnit;
+                if (flow._txUnits.TryGetValue(s, out SendUnit? acked))
+                {
+                    MarkUnitAcked(flow, acked);
+                }
             }
         }
 
-        foreach (KeyValuePair<ulong, SendUnit> pair in flow._txUnits)
-        {
-            if (pair.Key >= report.AckUnit && !InRanges(pair.Key, report.Ranges))
-            {
-                continue;
-            }
-
-            if (!pair.Value.Acked)
-            {
-                pair.Value.Acked = true;
-                pair.Value.AckEvidenceVersion = flow._ackEvidenceVersion;
-                pair.Value.RetransmitQueued = false;
-                Count("units_acked");
-            }
-        }
-
-        flow._txCreditUnit = report.CreditUnit;
         flow._txRightBytes = report.CreditBytes + report.WindowBytes;
         flow._txRightUnits = report.CreditUnit + report.WindowUnits;
         flow._lastAckUnit = report.AckUnit;
@@ -948,21 +961,20 @@ public sealed partial class FabricSession
             flow._acceptTimerActive = false;
         }
 
-        _ = ackHighWater;
         _ = now;
     }
 
-    private static bool InRanges(ulong seq, UnitRange[] ranges)
+    private void MarkUnitAcked(Flow flow, SendUnit unit)
     {
-        for (int i = 0; i < ranges.Length; i++)
+        if (unit.Acked)
         {
-            if (seq >= ranges[i].StartUnit && seq < ranges[i].EndUnit)
-            {
-                return true;
-            }
+            return;
         }
 
-        return false;
+        unit.Acked = true;
+        unit.AckEvidenceVersion = flow._ackEvidenceVersion;
+        unit.RetransmitQueued = false;
+        Count("units_acked");
     }
 
     private void InferLossFromReport(Flow flow, long now)
@@ -972,47 +984,81 @@ public sealed partial class FabricSession
             return;
         }
 
+        int threshold = _options.GapThreshold;
         var candidates = new List<ulong>();
-        foreach (KeyValuePair<ulong, SendUnit> pair in flow._txUnits)
+        // Walk send units newest to oldest, remembering only the largest
+        // threshold ACK-evidence versions above the current unit. That is all
+        // the old all-pairs count needed to decide whether a unit qualifies.
+        long[] highestAcked = new long[threshold];
+        int highestCount = 0;
+        ulong seq = flow._nextUnitSeq;
+        while (seq > flow._txCreditUnit)
         {
-            SendUnit unit = pair.Value;
-            if (unit.Acked || !unit.Sent || unit.RetransmitQueued || unit.GapRetransmitUsed)
+            seq--;
+            if (!flow._txUnits.TryGetValue(seq, out SendUnit? unit))
             {
                 continue;
             }
 
-            int higherAcked = 0;
-            foreach (KeyValuePair<ulong, SendUnit> other in flow._txUnits)
+            if (!unit.Acked)
             {
-                // Historical cumulative SACKs already observed when this attempt
-                // was sent are not evidence of a second loss. A later transmission
-                // snapshots the then-current version, so only newer ACKs count.
-                if (other.Key > pair.Key && other.Value.Acked
-                    && other.Value.AckEvidenceVersion > unit.LastGapEvidenceVersion)
+                if (!unit.Sent || unit.RetransmitQueued || unit.GapRetransmitUsed)
                 {
-                    higherAcked++;
-                    if (higherAcked >= _options.GapThreshold)
+                    continue;
+                }
+
+                int higherAcked = 0;
+                for (int i = 0; i < highestCount; i++)
+                {
+                    if (highestAcked[i] > unit.LastGapEvidenceVersion)
                     {
-                        break;
+                        higherAcked++;
                     }
                 }
+
+                if (higherAcked >= threshold)
+                {
+                    candidates.Add(seq);
+                }
+
+                continue;
             }
 
-            if (higherAcked >= _options.GapThreshold)
+            // Historical cumulative SACKs already observed when a later
+            // transmission was sent must not count again. Keep the top values
+            // for subsequent older units.
+            long version = unit.AckEvidenceVersion;
+            int insertAt = 0;
+            while (insertAt < highestCount && highestAcked[insertAt] >= version)
             {
-                candidates.Add(pair.Key);
+                insertAt++;
+            }
+
+            if (insertAt < threshold)
+            {
+                if (highestCount < threshold)
+                {
+                    highestCount++;
+                }
+
+                for (int i = highestCount - 1; i > insertAt; i--)
+                {
+                    highestAcked[i] = highestAcked[i - 1];
+                }
+
+                highestAcked[insertAt] = version;
             }
         }
 
         candidates.Sort();
-        foreach (ulong seq in candidates)
+        foreach (ulong candidate in candidates)
         {
             if (flow._state != FlowPhase.Established)
             {
                 break;
             }
 
-            TryQueueRetransmit(flow, seq, now, gapInferred: true);
+            TryQueueRetransmit(flow, candidate, now, gapInferred: true);
         }
     }
 
@@ -1105,7 +1151,14 @@ public sealed partial class FabricSession
         flow._rxBufferedBytes -= length;
         _sessionRxBufferedBytes -= length;
         flow._rxReadOffset = 0;
-        flow._rxKnownLens.Remove(flow._rxCreditUnit - 1);
+        if (flow._rxKnownLens.Remove(flow._rxCreditUnit - 1, out int deliveredLen))
+        {
+            flow._rxWindowExtraBytes -= (ulong)(deliveredLen - 1);
+        }
+        if (flow._rxWindowHighExclusive <= flow._rxCreditUnit)
+        {
+            flow._rxWindowHighExclusive = flow._rxCreditUnit;
+        }
         if (flow._peerFinReceived && flow._rxCreditUnit >= flow._peerFinalUnits)
         {
             flow._drainStartedAtMs = -1;
