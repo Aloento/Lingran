@@ -1,13 +1,13 @@
-# TsubasaSharp.V1.MsQuic.Hosting — opt-in direct MsQuic hosts (candidate)
+# TsubasaSharp.V1.MsQuic.Hosting — opt-in direct MsQuic hosts
 
-This review candidate wires the existing pure-C# direct MsQuic TS1 carrier into the real
+This project wires the existing pure-C# direct MsQuic TS1 carrier into the real
 `ClientHost` and `ServerHost` compositions with TLS 1.3 certificate validation, a bounded
 bearer admission preamble, and the existing TS1 session/flow runtime. It is **opt-in only**:
 the default CLI and configuration remain HTTP/2 and are not changed by this project. Nothing
-here is a production security or performance gate, and no native binaries are committed.
+here is a production security or performance qualification, and no native binaries are committed.
 
-It is not registered in the root solution (root owns registration) and has not been wired into
-the CLI/configuration. No ordinary HTTP/3 or WebTransport cover is needed for this carrier:
+The project is part of the solution but is not wired into the CLI or configuration.
+No ordinary HTTP/3 or WebTransport cover is needed for this carrier:
 TS1 frames travel directly on one QUIC bidirectional byte stream. The normal ServerHost cover
 service still starts on its own listener; the direct carrier uses a separate explicit
 `MsQuicSessionServer`.
@@ -146,11 +146,11 @@ TS1 session/flow runtime and MsQuic carrier.
 
 ## Bounds, teardown and limitations
 
-- Reliable-stream only in this host slice. The lower-level carrier's datagram mode is tested in
+- Reliable-stream only in this host composition. The lower-level carrier's datagram mode is tested in
   `TsubasaSharp.V1.MsQuic.Tests` but is **not** wired into these hosts. No UDP exit semantics
   are provided here.
 - Default CLI/config are unchanged (HTTP/2). Opt-in requires code calling this project
-  explicitly; it is not registered in the root solution or CLI.
+  explicitly; it is not selected by the CLI or configuration.
 - The direct listener is not hot-reloaded when `ServerHost.ReloadCertificateAsync` changes
   the cover certificate. Dispose and recreate the `MsQuicServerHost` to pick up a new
   certificate.
@@ -161,9 +161,9 @@ TS1 session/flow runtime and MsQuic carrier.
   already loaded 2.5.12, the gate refuses it; start a new process with 2.6.5 resolvable first.
 - No revocation checking; synthetic tests use self-contained ECDSA roots. No real node
   endpoints, production keys, or credentials are used by the tests.
-- The accepted host slice has no A1/lossy-netem measurements. Windows same-process loopback
-  numbers from the carrier prototype are descriptive only and are not a production speed gate.
-- No claim of production readiness or security certification; root must review and register.
+- This host composition has no lossy wide-area performance measurements. Windows same-process
+  loopback numbers from the carrier prototype are descriptive only and do not qualify throughput.
+- This project is not security-certified or a production-readiness claim.
 
 ## Runtime requirement and Linux ARM64 note
 
@@ -236,4 +236,4 @@ Meziantou.Framework.MsQuic 1.0.4 (MIT, Copyright Gérald Barré) and the officia
 OpenSSL runtime (Microsoft, MIT, plus bundled OpenSSL/third-party notices). See
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and the verbatim license copies in
 [`../TsubasaSharp.V1.MsQuic/LICENSES/`](../TsubasaSharp.V1.MsQuic/LICENSES/). The runtime
-DLL is supplied by the operator, is not committed, and is not redistributed by this candidate.
+DLL is supplied by the operator, is not committed, and is not redistributed by this project.

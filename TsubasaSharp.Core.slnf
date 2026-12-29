@@ -99,7 +99,9 @@
       "src/TsubasaSharp.V1.MsQuic/TsubasaSharp.V1.MsQuic.csproj",
       "tests/TsubasaSharp.V1.MsQuic.Tests/TsubasaSharp.V1.MsQuic.Tests.csproj",
       "src/TsubasaSharp.V1.HttpLane.Bond/TsubasaSharp.V1.HttpLane.Bond.csproj",
-      "tests/TsubasaSharp.V1.HttpLane.Bond.Tests/TsubasaSharp.V1.HttpLane.Bond.Tests.csproj"
+      "tests/TsubasaSharp.V1.HttpLane.Bond.Tests/TsubasaSharp.V1.HttpLane.Bond.Tests.csproj",
+      "src/TsubasaSharp.V1.MsQuic.Hosting/TsubasaSharp.V1.MsQuic.Hosting.csproj",
+      "tests/TsubasaSharp.V1.MsQuic.Hosting.Tests/TsubasaSharp.V1.MsQuic.Hosting.Tests.csproj"
     ]
   }
 }

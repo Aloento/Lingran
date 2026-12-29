@@ -56,7 +56,7 @@ public static class MsQuicHostRuntime
         {
             throw new MsQuicHostRuntimeException(
                 UnavailableCode,
-                "The native MsQuic runtime could not be loaded. Place the official MsQuic 2.6.5 OpenSSL x64 msquic.dll app-local; no other runtime or carrier will be substituted.",
+                "The native MsQuic runtime could not be loaded. Place the official MsQuic 2.6.5 OpenSSL native library app-local (msquic.dll on Windows or libmsquic.so on Linux); no other runtime or carrier will be substituted.",
                 exception);
         }
 
@@ -74,17 +74,17 @@ public static class MsQuicHostRuntime
         if (!isSupported)
         {
             string detail = string.IsNullOrWhiteSpace(notSupportedReason) ? "no reason was reported" : notSupportedReason.Trim();
-            return new(false, UnsupportedCode, "The loaded MsQuic runtime is not supported: " + detail + ". This carrier requires the official 2.6.5 OpenSSL x64 runtime placed app-local.");
+            return new(false, UnsupportedCode, "The loaded MsQuic runtime is not supported: " + detail + ". This carrier requires the official 2.6.5 OpenSSL native runtime placed app-local.");
         }
 
         if (usesSchannel)
         {
-            return new(false, UnsupportedCode, "The loaded MsQuic runtime uses Schannel. This carrier requires the official 2.6.5 OpenSSL x64 runtime placed app-local.");
+            return new(false, UnsupportedCode, "The loaded MsQuic runtime uses Schannel. This carrier requires the official 2.6.5 OpenSSL native runtime placed app-local.");
         }
 
         if (!string.Equals(version, RequiredVersion, StringComparison.Ordinal))
         {
-            return new(false, UnsupportedCode, "The loaded MsQuic runtime version is " + (version ?? "unknown") + "; only the approved 2.6.5 OpenSSL runtime is accepted. Place the official 2.6.5 OpenSSL x64 msquic.dll app-local.");
+            return new(false, UnsupportedCode, "The loaded MsQuic runtime version is " + (version ?? "unknown") + "; only the approved 2.6.5 OpenSSL runtime is accepted. Place the official 2.6.5 OpenSSL native library app-local (msquic.dll on Windows or libmsquic.so on Linux).");
         }
 
         return new(true, null, null);

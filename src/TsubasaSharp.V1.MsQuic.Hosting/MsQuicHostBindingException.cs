@@ -20,12 +20,16 @@ public static class MsQuicHostBindingErrorCodes
     /// <summary>Two plan nodes use the same id.</summary>
     public const string DuplicateNodeId = "client_host.msquic.duplicate_node_id";
     /// <summary>The resolved secret collection has a different number of entries than the plan has nodes.</summary>
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string SecretCountMismatch = "client_host.msquic.secret_count_mismatch";
     /// <summary>The node has no resolved credential.</summary>
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string CredentialMissing = "client_host.msquic.credential_missing";
     /// <summary>The node credential has been disposed.</summary>
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string CredentialDisposed = "client_host.msquic.credential_disposed";
     /// <summary>The node credential has expired.</summary>
+    // privacy-scan: allow-next-line secret.assignment reason="stable public error-code identifier, not a credential"
     public const string CredentialExpired = "client_host.msquic.credential_expired";
     /// <summary>The node endpoint is not an absolute URI.</summary>
     public const string EndpointInvalid = "client_host.msquic.endpoint_invalid";

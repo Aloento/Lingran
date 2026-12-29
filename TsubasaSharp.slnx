@@ -97,4 +97,6 @@
   <Project Path="tests/TsubasaSharp.V1.MsQuic.Tests/TsubasaSharp.V1.MsQuic.Tests.csproj" />
   <Project Path="src/TsubasaSharp.V1.HttpLane.Bond/TsubasaSharp.V1.HttpLane.Bond.csproj" />
   <Project Path="tests/TsubasaSharp.V1.HttpLane.Bond.Tests/TsubasaSharp.V1.HttpLane.Bond.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.V1.MsQuic.Hosting/TsubasaSharp.V1.MsQuic.Hosting.csproj" />
+  <Project Path="tests/TsubasaSharp.V1.MsQuic.Hosting.Tests/TsubasaSharp.V1.MsQuic.Hosting.Tests.csproj" />
 </Solution>
