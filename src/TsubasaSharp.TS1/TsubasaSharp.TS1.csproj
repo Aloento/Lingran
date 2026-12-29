@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.TS1.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.Session" />
   </ItemGroup>
 </Project>

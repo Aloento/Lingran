@@ -22,6 +22,7 @@ public sealed partial class FabricSession
     private readonly Dictionary<uint, Tombstone> _tombstones = new();
     private readonly List<uint> _pendingAcceptIds = new();
     private readonly Queue<Ts1Record> _sessionControlQueue = new();
+    private readonly List<DecodedPacketEntry> _decodeEntries = new(32);
     private readonly Dictionary<string, long> _counters = new(StringComparer.Ordinal);
     private readonly object _counterLock = new();
     private readonly Dictionary<uint, long> _deficits = new();
@@ -121,6 +122,7 @@ public sealed partial class FabricSession
 
     /// <summary>Flow ids waiting for an application accept/refuse decision, in arrival order.</summary>
     public IReadOnlyList<uint> PendingAcceptFlowIds => _pendingAcceptIds.ToArray();
+    internal IReadOnlyList<uint> PendingAcceptFlowIdsView => _pendingAcceptIds;
 
     /// <summary>Reliable transmit bytes buffered across active flows (unacknowledged/uncredited).</summary>
     public long PendingSendBytes => _sessionTxBufferedBytes;
@@ -176,6 +178,20 @@ public sealed partial class FabricSession
         {
             return _counters.TryGetValue(name, out long value) ? value : 0;
         }
+    }
+
+    internal long GetCounterSum(ReadOnlySpan<string> names)
+    {
+        long total = 0;
+        lock (_counterLock)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (_counters.TryGetValue(names[i], out long value)) total += value;
+            }
+        }
+
+        return total;
     }
 
     public IReadOnlyDictionary<string, long> GetCountersSnapshot()
@@ -1053,7 +1069,7 @@ public sealed partial class FabricSession
         DecodedPacket decoded;
         try
         {
-            decoded = PacketCodec.Decode(datagram, _mps);
+            decoded = PacketCodec.Decode(datagram, _mps, _decodeEntries);
         }
         catch (Exception)
         {

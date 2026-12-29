@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Threading.Channels;
 using TsubasaSharp.TS1;
 using TsubasaSharp.TS1.Wire;
@@ -80,15 +81,15 @@ public sealed class Ts1Session : IAsyncDisposable
 
         _connection = connection;
         _clock = clock ?? new StopwatchClock();
-        _tickIntervalMs = tickIntervalMs;
-        _sessionId = Interlocked.Increment(ref s_nextSessionId);
-        _adapter = new CarrierAdapter(this, connection);
         _inbox = Channel.CreateUnbounded<ActorWork>(new UnboundedChannelOptions
         {
             SingleReader = true,
             SingleWriter = false,
             AllowSynchronousContinuations = false,
         });
+        _tickIntervalMs = tickIntervalMs;
+        _sessionId = Interlocked.Increment(ref s_nextSessionId);
+        _adapter = new CarrierAdapter(this, connection);
         _fabric = new FabricSession(_adapter, options, _clock);
         RefreshFromFabric();
 
@@ -516,15 +517,39 @@ public sealed class Ts1Session : IAsyncDisposable
 
     private void RefreshFromFabric()
     {
-        _pendingAcceptIds = _fabric.PendingAcceptFlowIds.ToArray();
-        var pendingFlows = new List<Ts1PendingFlow>(_pendingAcceptIds.Length);
-        foreach (uint pendingId in _pendingAcceptIds)
+        IReadOnlyList<uint> pending = _fabric.PendingAcceptFlowIdsView;
+        if (pending.Count == 0)
         {
-            if (_fabric.TryGetFlow(pendingId, out Flow? pending) && pending is not null)
-                pendingFlows.Add(new Ts1PendingFlow(pendingId, pending.Kind));
+            if (_pendingAcceptIds.Length != 0) _pendingAcceptIds = Array.Empty<uint>();
+            if (_pendingAcceptFlows.Length != 0) _pendingAcceptFlows = Array.Empty<Ts1PendingFlow>();
         }
-        _pendingAcceptFlows = pendingFlows.ToArray();
-        foreach (Ts1Flow flow in _flows.Values.ToArray())
+        else
+        {
+            bool changed = pending.Count != _pendingAcceptIds.Length;
+            if (!changed)
+            {
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    if (pending[i] != _pendingAcceptIds[i]) { changed = true; break; }
+                }
+            }
+
+            if (changed)
+            {
+                _pendingAcceptIds = new uint[pending.Count];
+                var pendingFlows = new Ts1PendingFlow[pending.Count];
+                for (int i = 0; i < pending.Count; i++)
+                {
+                    uint pendingId = pending[i];
+                    _pendingAcceptIds[i] = pendingId;
+                    if (_fabric.TryGetFlow(pendingId, out Flow? found) && found is not null)
+                        pendingFlows[i] = new Ts1PendingFlow(pendingId, found.Kind);
+                }
+                _pendingAcceptFlows = pendingFlows;
+            }
+        }
+
+        foreach (Ts1Flow flow in _flows.Values)
         {
             flow.Refresh();
         }
@@ -537,13 +562,7 @@ public sealed class Ts1Session : IAsyncDisposable
             }
         }
 
-        long progress = 0;
-        foreach (string name in ProgressCounterNames)
-        {
-            progress += _fabric.GetCounter(name);
-        }
-
-        _progressSequence = progress;
+        _progressSequence = _fabric.GetCounterSum(ProgressCounterNames);
         int allowance = 0;
         try
         {
@@ -634,8 +653,13 @@ public sealed class Ts1Session : IAsyncDisposable
             return;
         }
 
-        byte[] copy = packet.ToArray();
-        _inbox.Writer.TryWrite(ActorWork.FromPacket(copy));
+        int length = packet.Length;
+        byte[] copy = ArrayPool<byte>.Shared.Rent(length);
+        packet.Span.CopyTo(copy.AsSpan(0, length));
+        if (!_inbox.Writer.TryWrite(ActorWork.FromPacket(copy, length)))
+        {
+            ArrayPool<byte>.Shared.Return(copy);
+        }
     }
 
     private void OnClosedObserved(Ts1CarrierClosure closure)
@@ -701,7 +725,7 @@ public sealed class Ts1Session : IAsyncDisposable
                 if (work.IsPacket)
                 {
                     int processed = 0;
-                    ProcessInboundPacket(work.Packet!);
+                    ProcessInboundPacket(work.Packet!, work.Length);
                     processed++;
                     // Read ahead instead of peeking: TryPeek validates the item and then
                     // TryRead has to dequeue it again. Hold a non-packet item locally so it
@@ -715,7 +739,7 @@ public sealed class Ts1Session : IAsyncDisposable
                             break;
                         }
 
-                        ProcessInboundPacket(next.Packet!);
+                        ProcessInboundPacket(next.Packet!, next.Length);
                         processed++;
                     }
 
@@ -750,25 +774,32 @@ public sealed class Ts1Session : IAsyncDisposable
         }
     }
 
-    private void ProcessInboundPacket(byte[] packet)
+    private void ProcessInboundPacket(byte[] packet, int length)
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            return;
-        }
-
         try
         {
-            _fabric.OnPacketReceived(packet);
-        }
-        catch
-        {
-            // OnPacketReceived owns protocol-error handling; an unexpected failure still must not kill the actor.
-            _closedByCarrier = true;
-            if (!_fabric.IsClosed)
+            if (Volatile.Read(ref _disposed) != 0)
             {
-                _fabric.OnCarrierClosed(Ts1ErrorCode.ProtocolError);
+                return;
             }
+
+            try
+            {
+                _fabric.OnPacketReceived(packet.AsSpan(0, length));
+            }
+            catch
+            {
+                // OnPacketReceived owns protocol-error handling; an unexpected failure still must not kill the actor.
+                _closedByCarrier = true;
+                if (!_fabric.IsClosed)
+                {
+                    _fabric.OnCarrierClosed(Ts1ErrorCode.ProtocolError);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(packet);
         }
     }
 
@@ -780,20 +811,22 @@ public sealed class Ts1Session : IAsyncDisposable
 
     private readonly struct ActorWork
     {
-        private ActorWork(ActorWorkKind kind, Func<Task>? action, byte[]? packet)
+        private ActorWork(ActorWorkKind kind, Func<Task>? action, byte[]? packet, int length = 0)
         {
             Kind = kind;
             Action = action;
             Packet = packet;
+            Length = length;
         }
 
         public ActorWorkKind Kind { get; }
         public Func<Task>? Action { get; }
         public byte[]? Packet { get; }
+        public int Length { get; }
         public bool IsPacket => Kind == ActorWorkKind.Packet;
 
         public static ActorWork FromAction(Func<Task> action) => new(ActorWorkKind.Action, action, null);
-        public static ActorWork FromPacket(byte[] packet) => new(ActorWorkKind.Packet, null, packet);
+        public static ActorWork FromPacket(byte[] packet, int length) => new(ActorWorkKind.Packet, null, packet, length);
     }
 
     private async Task TimerLoopAsync(TimeSpan interval)
