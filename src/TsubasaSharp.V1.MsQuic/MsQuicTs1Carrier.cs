@@ -105,7 +105,7 @@ public sealed class MsQuicTs1Carrier : ITs1CarrierConnection
         Ts1CarrierSecurityEvidence security)
         => new(connection, MsQuicTs1CarrierTransport.Datagram, null, mps, security);
 
-    public Ts1CarrierKind Kind => Ts1CarrierKind.QuicHttp3;
+    public Ts1CarrierKind Kind => Ts1CarrierKind.QuicNative;
     public int Mps => _mps;
     public Ts1CarrierSecurityEvidence Security => _security;
     public MsQuicTs1CarrierTransport Transport => _transport;

@@ -5,9 +5,10 @@ through the MIT-licensed `Meziantou.Framework.MsQuic` 1.0.4 binding. It is **not
 WebTransport or HTTP/3 wrapper: TS1 packets are carried either as product TS1_PACKET frames on
 one QUIC bidirectional byte stream, or one TS1 packet per RFC 9221 QUIC DATAGRAM.
 
-**Status:** review candidate. It builds and has been exercised only by the ignored loopback
-prototype harness (see "Loopback evidence"). It is not registered in the solution and is not
-wired into any host yet.
+**Status:** review candidate. It builds, has committed env-gated native loopback tests
+(`tests/TsubasaSharp.V1.MsQuic.Tests`), and has been exercised by the ignored loopback prototype
+harness (see "Loopback evidence"). It is not registered in the solution and is not wired into any
+host yet.
 
 ## API
 
@@ -66,8 +67,8 @@ and call `carrier.StartReceiving()` after the session exists.
   `Ts1CarrierSecurityEvidence` (verified TLS 1.3 transport, authenticated, no 0-RTT) and
   refuses anything else. The carrier **does not validate certificates itself**: the caller
   must enforce TLS 1.3, a trusted chain, exact hostname matching and serverAuth EKU before
-  reporting evidence. `Kind` currently reports `Ts1CarrierKind.QuicHttp3` because the session
-  contract has no direct-MsQuic value yet; a new enum member is left to the root review.
+  reporting evidence. `Kind` reports the dedicated `Ts1CarrierKind.QuicNative` value; the
+  session runtime accepts it for factory registration and `PreferredCarrier`.
 - **Close.** `Abort()` or `DisposeAsync()` cancels the receive loop, rejects later sends
   with `Ts1CarrierSendResult.Closed`, and reports a single closure to the observer. Caller
   still owns the `MsQuicConnection` and, for reliable mode, the `MsQuicStream`.
@@ -114,13 +115,38 @@ Runtime facts verified by the prototype: `MsQuicLibrary.Version == 2.6.5`,
 SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
 The DLL is not checked into this project.
 
+## Tests
+
+`tests/TsubasaSharp.V1.MsQuic.Tests` contains the committed native loopback tests: datagram
+maximum boundary and oversize rejection without stream fallback, reliable-stream TS1 frame
+boundaries (8/1000/1200 bytes) and malformed-EOF failure, and single-observer /
+single-receive-loop / idempotent-close contract validation. They use only an in-memory synthetic
+root and leaf (CN=localhost, SAN localhost, serverAuth EKU, exact leaf SHA-256 pin), TLS 1.3
+and strict hostname validation — never production certificates or real node addresses.
+
+The tests are env-gated because they need Windows x64 and the MsQuic 2.6.5 OpenSSL runtime:
+
+```powershell
+$env:TSUBASHARP_MSQUIC_INTEGRATION = "1"
+dotnet test tests/TsubasaSharp.V1.MsQuic.Tests/TsubasaSharp.V1.MsQuic.Tests.csproj -c Release `
+  -p:MsQuicNativeDll=C:/path/to/msquic.dll
+```
+
+When `MsQuicNativeDll` is set, the test project adds a self-contained win-x64 runtime and copies
+that DLL into its output as `msquic.dll`, so the wrapper's runtime-directory lookup loads 2.6.5
+instead of the shared framework's 2.5.12. Without `MsQuicNativeDll` or without
+`TSUBASHARP_MSQUIC_INTEGRATION=1`, all three tests are discovered and skipped. The test project
+is deliberately not added to the root solution (root owns registration). Local runs against the
+2.6.5 runtime above: 3/3 passed, repeated three times; the test output's `msquic.dll` SHA-256
+equalled `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
+
 ## Loopback evidence (descriptive only — not a performance gate)
 
 Harness: `tmp/v1.0.0-run/prototypes/msquic-native` (ignored, not part of the change). Windows
 10 x64, .NET 11.0.1. Synthetic in-memory CA and leaf (CN=localhost, SAN localhost, serverAuth
 EKU, exact leaf-SHA pin, custom root trust); TLS 1.3; custom ALPN; wrong TargetHost
 (`wrong.invalid`) is rejected with RemoteCertificateNameMismatch. It ran 42 assertions: 42
-passed on the promoted carrier (log `logs/run-4-product.log`). Both endpoints ran in one
+passed on the promoted carrier before merging main (log `logs/run-4-product.log`). Both endpoints ran in one
 process on 127.0.0.1, so CPU is process aggregate and does not model NIC/kernel NIC queues.
 
 Measured clean run for an echo of 64 MiB in each direction (128 MiB echoed), single connection
@@ -152,11 +178,28 @@ messages were payload-exact, and an Mps boundary at the negotiated maximum was a
 exact received length; the over-maximum attempt was rejected before any stream bytes were
 sent (`StreamBytesSent == 0`).
 
-Known gaps / next steps for the root: no A1/stageB or lossy-netem claims; not validated on
-Linux or with MsQuic's Schannel build; Kind enum value; only the ignored prototype harness
-exists (no committed test project). The measured TS1 tier is clearly slower than raw QUIC on
-loopback and much slower than the upstream targets seen in the wider v1 effort; treat this
-candidate as a feasible transport seam, not a speed result.
+### After merging current main (TS1 fast paths)
+
+Merged `main` (commit `efde10c8`) and rebuilt/re-ran the same harness and 42 assertions
+(`logs/run-5-post-merge.log`, 42/42 passed):
+
+| tier | elapsed ms | aggregate Mbps | CPU-s per GB | allocated MiB | peak working set MiB |
+|---|---:|---:|---:|---:|---:|
+| raw MsQuic stream echo | 728 | 1475.5 | 15.9 | 133.7 | 177.6 |
+| Ts1FrameCodec frame echo on raw stream | 661 | 1623.7 | 17.0 | 329.5 | 182.3 |
+| Ts1Session + Ts1Flow over MsQuic framed stream | 1062 | 1010.8 | 34.3 | 1000.0 | 171.3 |
+
+The TS1 session tier rose from 480.0 to 1010.8 Mbps aggregate (2.11×) after main's TS1 fast
+paths, and its CPU cost fell from 53.3 to 34.3 CPU-s per GB. It is now about 68% of the same-run
+raw echo and uses about 2.1× the raw control's CPU per byte (peak GC heap 76.7 MiB). These are
+still single-machine, same-process Windows loopback measurements — descriptive only, not a gate.
+
+Known gaps / next steps for the root: no A1/stageB or lossy-netem claims; only single-machine,
+same-process Windows loopback evidence; not validated on Linux or with MsQuic's Schannel build;
+no host registration or host wiring in this change (root owns that). The committed tests cover
+the carrier directly and are env-gated; they do not establish lossy/Internet throughput. This
+candidate is a feasible transport seam, not a production speed result. The wider upstream/lossy
+network measurement still belongs to root.
 
 ## Attribution and licenses
 
