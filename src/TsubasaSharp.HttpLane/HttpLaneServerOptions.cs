@@ -39,6 +39,13 @@ public sealed class HttpLaneServerOptions
     public bool RequireHttps { get; init; } = true;
 
     /// <summary>
+    /// Opt-in for authenticated lanes that present a valid group presentation (group id, capability, lane index and
+    /// count). Defaults to false: ordinary servers reject those headers. Enabling this only admits the presentation;
+    /// a composing host must still bind every lane to one principal and enforce whole-group failure semantics.
+    /// </summary>
+    public bool AllowGroupedLanes { get; init; }
+
+    /// <summary>
     /// Invoked after the authenticated 200 response headers have been flushed and before request-body frames are
     /// read. Use this to subscribe to <see cref="HttpLaneServerLane.PacketReceived"/> and
     /// <see cref="HttpLaneServerLane.Closed"/> and optionally start sending. Return promptly; long-running work belongs

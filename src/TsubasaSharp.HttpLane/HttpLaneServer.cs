@@ -133,6 +133,34 @@ public sealed class HttpLaneServer
             return true;
         }
 
+        HttpLaneGroupAdmission? group = null;
+        bool anyGroupHeader = context.Request.Headers[HttpLaneGroupAdmission.GroupIdHeader].Count != 0
+            || context.Request.Headers[HttpLaneGroupAdmission.CapabilityHeader].Count != 0
+            || context.Request.Headers[HttpLaneGroupAdmission.LaneIndexHeader].Count != 0
+            || context.Request.Headers[HttpLaneGroupAdmission.LaneCountHeader].Count != 0;
+        if (anyGroupHeader)
+        {
+            if (!_options.AllowGroupedLanes)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "Grouped lanes are not enabled.", setupCts.Token).ConfigureAwait(false);
+                return true;
+            }
+            if (context.Request.Headers[HttpLaneGroupAdmission.GroupIdHeader].Count != 1
+                || context.Request.Headers[HttpLaneGroupAdmission.CapabilityHeader].Count != 1
+                || context.Request.Headers[HttpLaneGroupAdmission.LaneIndexHeader].Count != 1
+                || context.Request.Headers[HttpLaneGroupAdmission.LaneCountHeader].Count != 1
+                || !HttpLaneGroupAdmission.TryParse(
+                    context.Request.Headers[HttpLaneGroupAdmission.GroupIdHeader].ToString(),
+                    context.Request.Headers[HttpLaneGroupAdmission.CapabilityHeader].ToString(),
+                    context.Request.Headers[HttpLaneGroupAdmission.LaneIndexHeader].ToString(),
+                    context.Request.Headers[HttpLaneGroupAdmission.LaneCountHeader].ToString(),
+                    out group))
+            {
+                await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "Invalid lane group presentation.", setupCts.Token).ConfigureAwait(false);
+                return true;
+            }
+        }
+
         bool duplicateConnection;
         lock (_connectionGate)
         {
@@ -179,7 +207,7 @@ public sealed class HttpLaneServer
                 pair.Server.RemoveConnection(pair.ConnectionId);
             }, (this, connectionId));
 
-            var lane = new HttpLaneServerLane(_options, _codec, context, principal);
+            var lane = new HttpLaneServerLane(_options, _codec, context, principal, group);
             credentialLease.Bind(lane.InvalidateToken);
 
             context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();

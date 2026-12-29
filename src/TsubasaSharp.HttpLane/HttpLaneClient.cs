@@ -126,6 +126,13 @@ public sealed class HttpLaneClient
             };
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.BearerToken);
             request.Headers.Accept.ParseAdd("application/octet-stream");
+            if (options.Group is { } group)
+            {
+                request.Headers.TryAddWithoutValidation(HttpLaneGroupAdmission.GroupIdHeader, group.GroupId);
+                request.Headers.TryAddWithoutValidation(HttpLaneGroupAdmission.CapabilityHeader, group.Capability);
+                request.Headers.TryAddWithoutValidation(HttpLaneGroupAdmission.LaneIndexHeader, group.LaneIndex.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                request.Headers.TryAddWithoutValidation(HttpLaneGroupAdmission.LaneCountHeader, group.LaneCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             lane._request = request;
             lane._content = content;
 

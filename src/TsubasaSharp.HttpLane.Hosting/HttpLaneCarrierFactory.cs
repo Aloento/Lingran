@@ -199,6 +199,7 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
         InitialHttp2StreamWindowSize = options.InitialHttp2StreamWindowSize,
         AllowInsecureLoopback = options.AllowInsecureLoopback,
         TrustRoots = options.TrustRoots?.ToArray(),
+        Group = options.Group,
     };
 
     private static HttpLaneClientOptions WithCallbacks(HttpLaneClientOptions source, Func<HttpLaneCarrierConnection> connection)
@@ -213,6 +214,7 @@ public sealed class HttpLaneCarrierFactory : ITs1CarrierFactory
             InitialHttp2StreamWindowSize = source.InitialHttp2StreamWindowSize,
             AllowInsecureLoopback = source.AllowInsecureLoopback,
             TrustRoots = source.TrustRoots,
+            Group = source.Group,
             OnPacketReceived = (_, packet) => connection().AcceptPacket(packet),
             OnClosed = (_, closure) => connection().AcceptClosure(closure),
         };

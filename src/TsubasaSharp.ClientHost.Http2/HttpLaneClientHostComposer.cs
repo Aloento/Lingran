@@ -4,6 +4,7 @@ using TsubasaSharp.HttpLane.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
 using TsubasaSharp.Session;
+using TsubasaSharp.V1.HttpLane.Bond;
 
 namespace TsubasaSharp.ClientHost.Http2;
 
@@ -152,6 +153,115 @@ public static class HttpLaneClientHostComposer
         }
 
         return bindings.ToArray();
+    }
+
+    /// <summary>
+    /// Experimental, default-off composition: validates the same plan and credentials as <see cref="Bind"/>, then
+    /// replaces each node's single carrier factory with one <see cref="BondCarrierFactory"/> over exactly
+    /// <paramref name="laneCount"/> independent owned-handler HTTPS HTTP/2 lane factories. All child factories for
+    /// one node carry a fresh random group presentation with the same group id/capability and distinct indexes;
+    /// they share the node's one explicit authentication gate and credential. No connection is opened here, and
+    /// the ordinary <see cref="Bind"/> path is untouched.
+    /// </summary>
+    public static IReadOnlyList<HttpLaneBondedNodeBinding> BindBonded(
+        ClientHostPlan plan,
+        ClientHostSecrets secrets,
+        HttpLaneClientHostOptions options,
+        int laneCount,
+        int inboundWindowPackets = 64)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(secrets);
+        ArgumentNullException.ThrowIfNull(options);
+        if (laneCount is not (2 or 4 or 8))
+        {
+            throw new ArgumentOutOfRangeException(nameof(laneCount), "An experimental grouped bond supports 2, 4 or 8 lanes.");
+        }
+        if (inboundWindowPackets is < 1 or > 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(inboundWindowPackets), "The inbound packet window must be in 1..1024.");
+        }
+
+        // Reuse the existing plan, endpoint, credential and option validation; discard the single-lane factories.
+        IReadOnlyList<HttpLaneNodeBinding> validated = Bind(plan, secrets, options);
+        HttpLaneBondedNodeBinding[] bonded = new HttpLaneBondedNodeBinding[validated.Count];
+        for (int nodeIndex = 0; nodeIndex < validated.Count; nodeIndex++)
+        {
+            HttpLaneNodeBinding single = validated[nodeIndex];
+            ClientHostNode node = plan.Nodes[nodeIndex];
+            if (!secrets.TryGetCredential(node.Id, out Ts1Credential? credential) || credential is null)
+            {
+                throw new HttpLaneBindingException(HttpLaneBindingErrorCodes.CredentialMissing, "The credential for the HTTP lane node is missing.");
+            }
+
+            string groupId = HttpLaneGroupAdmission.NewGroupId();
+            string capability = HttpLaneGroupAdmission.NewCapability();
+            HttpLaneCarrierFactory[] children = new HttpLaneCarrierFactory[laneCount];
+            for (int lane = 0; lane < laneCount; lane++)
+            {
+                HttpLaneClientOptions laneOptions = new()
+                {
+                    Endpoint = single.Endpoint,
+                    BearerToken = credential.RevealToken(),
+                    MaxPacketSize = options.MaxPacketSize,
+                    OutboundQueueCapacity = options.OutboundQueueCapacity,
+                    MaxWriteBatchBytes = options.MaxWriteBatchBytes,
+                    InitialHttp2StreamWindowSize = options.InitialHttp2StreamWindowSize,
+                    AllowInsecureLoopback = false,
+                    TrustRoots = options.TrustRoots,
+                    Group = HttpLaneGroupAdmission.Create(groupId, capability, lane, laneCount),
+                };
+                children[lane] = new HttpLaneCarrierFactory(laneOptions);
+            }
+
+            var bondFactory = new BondCarrierFactory(
+                children,
+                new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = inboundWindowPackets });
+            var exit = new ClientHostExit(node.Id, new ITs1CarrierFactory[] { bondFactory }, single.AuthenticationGate);
+            bonded[nodeIndex] = new HttpLaneBondedNodeBinding(
+                node.Id,
+                single.Endpoint,
+                bondFactory,
+                children,
+                single.AuthenticationGate,
+                exit,
+                options.MaxPacketSize,
+                options.OutboundQueueCapacity,
+                options.MaxWriteBatchBytes,
+                options.InitialHttp2StreamWindowSize,
+                laneCount,
+                inboundWindowPackets);
+        }
+        return bonded;
+    }
+
+    /// <summary>Returns one exit per plan node carrying one composite bond factory and the shared node gate.</summary>
+    public static IReadOnlyList<ClientHostExit> BindBondedExits(
+        ClientHostPlan plan,
+        ClientHostSecrets secrets,
+        HttpLaneClientHostOptions options,
+        int laneCount,
+        int inboundWindowPackets = 64)
+    {
+        IReadOnlyList<HttpLaneBondedNodeBinding> bindings = BindBonded(plan, secrets, options, laneCount, inboundWindowPackets);
+        ClientHostExit[] exits = new ClientHostExit[bindings.Count];
+        for (int index = 0; index < bindings.Count; index++) exits[index] = bindings[index].Exit;
+        return exits;
+    }
+
+    /// <summary>Experimental grouped counterpart of <see cref="CreateHost"/>; opens no connection.</summary>
+    public static ClientHost CreateHostBonded(
+        ClientHostPlan plan,
+        CompiledPolicySnapshot policySnapshot,
+        ClientHostSecrets secrets,
+        HttpLaneClientHostOptions options,
+        int laneCount,
+        int inboundWindowPackets = 64,
+        ClientHostOptions? hostOptions = null)
+    {
+        ArgumentNullException.ThrowIfNull(policySnapshot);
+        IReadOnlyList<ClientHostExit> exits = BindBondedExits(plan, secrets, options, laneCount, inboundWindowPackets);
+        return ClientHost.Create(plan, policySnapshot, exits, secrets, hostOptions);
     }
 
     /// <summary>

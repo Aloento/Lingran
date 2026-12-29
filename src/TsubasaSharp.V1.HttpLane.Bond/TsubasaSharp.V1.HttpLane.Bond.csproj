@@ -9,5 +9,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.V1.HttpLane.Bond.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.HttpLane.Hosting.Tests" />
   </ItemGroup>
 </Project>

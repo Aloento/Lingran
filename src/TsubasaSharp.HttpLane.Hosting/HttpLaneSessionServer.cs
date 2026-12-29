@@ -47,6 +47,10 @@ public sealed class HttpLaneSessionServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(sessionFactory);
+        if (options.AllowGroupedLanes)
+        {
+            throw new ArgumentException("Grouped lanes require an explicitly grouped session host; this single-lane host does not aggregate them.", nameof(options));
+        }
         if (options.OnLaneStartedAsync is not null)
         {
             throw new ArgumentException("OnLaneStartedAsync is managed by HttpLaneSessionServer; use the handler parameter instead.", nameof(options));

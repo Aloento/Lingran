@@ -13,9 +13,16 @@ public sealed class BondCarrierFactory : ITs1CarrierFactory
 {
     private readonly ITs1CarrierFactory[] _factories;
     private readonly BondCarrierOptions _options;
+    private readonly bool _allowUnverifiedCarrierTest;
 
     /// <summary>Creates a factory over exactly one child factory per configured lane.</summary>
     public BondCarrierFactory(IReadOnlyList<ITs1CarrierFactory> factories, BondCarrierOptions options)
+        : this(factories, options, allowUnverifiedCarrierTest: false)
+    {
+    }
+
+    /// <summary>Test-only overload. The flag is internal and never part of configuration or production entry points.</summary>
+    internal BondCarrierFactory(IReadOnlyList<ITs1CarrierFactory> factories, BondCarrierOptions options, bool allowUnverifiedCarrierTest)
     {
         ArgumentNullException.ThrowIfNull(factories);
         ArgumentNullException.ThrowIfNull(options);
@@ -41,6 +48,7 @@ public sealed class BondCarrierFactory : ITs1CarrierFactory
 
         _factories = copy;
         _options = options;
+        _allowUnverifiedCarrierTest = allowUnverifiedCarrierTest;
     }
 
     /// <inheritdoc />
@@ -153,7 +161,7 @@ public sealed class BondCarrierFactory : ITs1CarrierFactory
                 Ts1CarrierConnectFailure.SecurityPolicy, $"Bond lane {lane} is not a T1 TLS HTTP/2 carrier.");
         }
 
-        if (!connection.Security.IsProductionReady)
+        if (!_allowUnverifiedCarrierTest && !connection.Security.IsProductionReady)
         {
             await DisposeConnectionAsync(connection).ConfigureAwait(false);
             throw new Ts1CarrierConnectException(
