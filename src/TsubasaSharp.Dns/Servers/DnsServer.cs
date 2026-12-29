@@ -145,39 +145,43 @@ public sealed class DnsServer : IAsyncDisposable
         Socket? tcp = null;
         try
         {
-            const int maxEphemeralBindAttempts = 64;
+            const int maxEphemeralBindAttempts = 256;
             for (int attempt = 1; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // Let TCP choose first when the two listeners need a matching ephemeral port.
+                // On Windows, UDP's ephemeral choice can land on a port that TCP cannot bind
+                // (another TCP listener, or a reserved/excluded range). Choosing TCP first avoids
+                // the much more common TCP-only collision; UDP is then checked against that port.
+                if (_options.EnableTcp)
+                {
+                    int tcpPort = _options.Port != 0 ? _options.Port : 0;
+                    tcp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                    tcp.Bind(new IPEndPoint(_options.ListenAddress, tcpPort));
+                    tcp.Listen(128);
+                }
+
+                int udpPort = _options.Port != 0
+                    ? _options.Port
+                    : tcp?.LocalEndPoint is IPEndPoint bound ? bound.Port : 0;
                 if (_options.EnableUdp)
                 {
                     udp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
-                    udp.Bind(new IPEndPoint(_options.ListenAddress, _options.Port));
-                }
-
-                int tcpPort = _options.Port != 0
-                    ? _options.Port
-                    : udp?.LocalEndPoint is IPEndPoint bound ? bound.Port : 0;
-                if (_options.EnableTcp)
-                {
-                    tcp = new Socket(_options.ListenAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
                     try
                     {
-                        tcp.Bind(new IPEndPoint(_options.ListenAddress, tcpPort));
-                        tcp.Listen(128);
+                        udp.Bind(new IPEndPoint(_options.ListenAddress, udpPort));
                     }
                     catch (SocketException ex) when (
                         _options.Port == 0 && _options.EnableUdp &&
                         attempt < maxEphemeralBindAttempts &&
                         ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
                     {
-                        // Port zero lets the kernel choose the UDP port. Its matching TCP
-                        // port can already be occupied, or on Windows reserved in an excluded
-                        // port range (bind reports AccessDenied), so try a fresh ephemeral pair.
-                        tcp.Dispose();
-                        tcp = null;
+                        // The TCP-selected port may already have a UDP listener or be reserved for
+                        // UDP (bind reports AccessDenied), so try a fresh ephemeral pair.
                         udp?.Dispose();
                         udp = null;
+                        tcp?.Dispose();
+                        tcp = null;
                         continue;
                     }
                 }

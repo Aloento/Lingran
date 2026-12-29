@@ -69,7 +69,7 @@ Prefix validation rejects loopback, RFC 1918, CGNAT, link-local, multicast, IPv4
 
 `DnsServer` enables UDP by default on loopback; TCP is opt-in and uses two-byte length framing. UDP replies honour the client's EDNS size with a 512-byte floor and the configured ceiling, and fall back to an empty `TC=1` response when needed. TCP replies are not truncated. Client admission defaults to loopback; wider binding is an explicit caller action and is not prevented. Concurrency and request timeouts are bounded. Recursion must be requested; `ANY` and unsupported opcodes are refused or not implemented, and unanswered questions fail safely.
 
-When both UDP and TCP listeners are configured with port 0, `DnsServer.StartAsync` retries a fresh ephemeral pair after an `AddressAlreadyInUse` or `AccessDenied` TCP bind failure, up to 64 attempts. Windows can report `AccessDenied` for ports reserved in an excluded range. Other bind failures are not retried, and a stopped server instance cannot be restarted.
+When both UDP and TCP listeners are configured with port 0, `DnsServer.StartAsync` lets TCP choose the ephemeral port first and then binds UDP to it. If the UDP bind reports `AddressAlreadyInUse` or `AccessDenied`, it retries a fresh pair up to 256 attempts. Choosing TCP first avoids the common Windows case where UDP's independently chosen port is already owned by a TCP listener or sits in an excluded TCP range; the UDP check still rejects a port already in use for datagrams. Other bind failures are not retried, and a stopped server instance cannot be restarted.
 
 ## Usage
 
