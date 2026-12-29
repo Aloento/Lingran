@@ -168,6 +168,7 @@ public sealed class HttpLaneBondTls13Tests
         }
 
         // Unknown bearer credentials cannot create pending state even with a complete syntactic presentation.
+        // privacy-scan: allow-next-line secret.assignment reason="deliberately meaningless synthetic invalid bearer for negative test; not a credential"
         string unknownToken = "synthetic-invalid-bearer-token";
         using (HttpRequestMessage request = CreateRawRequest(
                    host.Endpoint,
