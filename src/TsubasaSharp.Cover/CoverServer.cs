@@ -313,7 +313,9 @@ public sealed class CoverServer : IAsyncDisposable
 
     internal static void ConfigureHttpLaneHttp2Windows(KestrelServerOptions kestrel)
     {
-        kestrel.Limits.Http2.InitialStreamWindowSize = 16 * 1024 * 1024;
+        // Only reached from ConfigureHttp2WindowTuning when EnableHttpLaneHttp2Tuning is explicitly enabled.
+        // Cover-only listeners retain Kestrel's normal per-stream and connection credit.
+        kestrel.Limits.Http2.InitialStreamWindowSize = 32 * 1024 * 1024;
         kestrel.Limits.Http2.InitialConnectionWindowSize = 64 * 1024 * 1024;
     }
 

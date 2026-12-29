@@ -48,8 +48,13 @@ public sealed class HttpLaneClientHostOptions
 
     /// <summary>
     /// Per-stream HTTP/2 receive window for each owned client handler. Defaults to
-    /// <see cref="DefaultInitialHttp2StreamWindowSize"/> (16 MiB) so a high-bandwidth/high-RTT lane is not capped by
-    /// the 65,535-byte transport default. Must be at least 65,535 bytes; the carrier factory validates the range.
+    /// <see cref="DefaultInitialHttp2StreamWindowSize"/> (16 MiB), the .NET 11 default runtime maximum, so a
+    /// high-bandwidth/high-RTT lane is not capped by the 65,535-byte transport default. Must be at least 65,535 bytes;
+    /// the carrier factory validates the lower bound and the owned handler enforces the active process-wide maximum.
+    /// An explicit 32 MiB experiment additionally requires the operator to set
+    /// <c>DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE=33554432</c> before runtime
+    /// initialization. That raises the ceiling for every SocketsHttpHandler HTTP/2 stream in the process, including
+    /// dynamic window growth and its potential receive memory; the composer never changes process state.
     /// </summary>
     public int InitialHttp2StreamWindowSize { get; init; } = DefaultInitialHttp2StreamWindowSize;
 

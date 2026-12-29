@@ -38,7 +38,7 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
 | [TsubasaSharp.ServerHost](../../src/TsubasaSharp.ServerHost/README.md) | 把严格的 ServerConfig 变成 Kestrel HTTPS 开发主机：Cover 站点、令牌 CLI、可选 HTTP/2 通道与可选的主机自持 ACME 生命周期。 | 没有应用处理器、API 网关、TUN、服务管理器或通用热重载。配置与库 HTTP/2 通道沿用队列与合批默认值；ServerHost 只在接通已认证的 HTTP/2 通道时启用 Cover 的较大 Kestrel 窗口（`CoverServerOptions.EnableHttpLaneHttp2Tuning`），因此仅 cover 的服务保留 Kestrel 的普通窗口。 |
-| [TsubasaSharp.Cover](../../src/TsubasaSharp.Cover/README.md) | Kestrel HTTPS 站点，支持欢迎页、静态目录或只读镜像模式；含证书加载、校验与热重载。 | 是库，不是独立可执行程序。TLS 1.2 与自签名模式是需要显式确认的测试选项。仅当显式设置 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 false）时，才在启动前一次性启用更大的 Kestrel HTTP/2 流与连接窗口（16 MiB/64 MiB）；否则 Kestrel 保留普通窗口。 |
+| [TsubasaSharp.Cover](../../src/TsubasaSharp.Cover/README.md) | Kestrel HTTPS 站点，支持欢迎页、静态目录或只读镜像模式；含证书加载、校验与热重载。 | 是库，不是独立可执行程序。TLS 1.2 与自签名模式是需要显式确认的测试选项。仅当显式设置 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 false）时，才在启动前一次性启用更大的 Kestrel HTTP/2 流与连接窗口（32 MiB/64 MiB）；否则 Kestrel 保留普通窗口。 |
 | [TsubasaSharp.Auth](../../src/TsubasaSharp.Auth/README.md) | 不透明 bearer 令牌：仅存摘要、过期、轮换、撤销，以及可选的回环管理 API。 | 不是账户系统，也不含 OAuth、限流或 TLS 终止；活动凭据通过轮询收敛。 |
 | [TsubasaSharp.Acme](../../src/TsubasaSharp.Acme/README.md) | ACME v2 证书操作：账户与订单处理、挑战模型与持久的本地状态。 | 只针对本地测试机构验证，未对公共 CA 验证。密钥在磁盘上未加密；没有 ACME CLI。 |
 | [TsubasaSharp.Acme.Hosting](../../src/TsubasaSharp.Acme.Hosting/) | ACME 路径的挑战应答托管，以及证书选择与重载辅助。 | 由 ServerHost 使用的构件，不是独立服务。 |

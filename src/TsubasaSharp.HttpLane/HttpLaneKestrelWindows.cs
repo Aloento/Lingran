@@ -5,10 +5,13 @@ namespace TsubasaSharp.HttpLane;
 /// <summary>HTTP/2 receive-window defaults for a host that serves HTTP lanes from Kestrel.</summary>
 public static class HttpLaneKestrelWindows
 {
-    /// <summary>Per-stream receive window: 16 MiB, enough for one 1 Gbit/s stream at roughly 120 ms RTT.</summary>
-    public const int DefaultInitialStreamWindowSize = 16 * 1024 * 1024;
+    /// <summary>
+    /// Per-stream receive window: 32 MiB. This is the opt-in high-throughput lane target, giving one stream
+    /// twice the previous 16 MiB credit ceiling. It is flow-control credit, not an initial buffer allocation.
+    /// </summary>
+    public const int DefaultInitialStreamWindowSize = 32 * 1024 * 1024;
 
-    /// <summary>Connection receive window: 64 MiB, covering up to four configured lanes at the stream target.</summary>
+    /// <summary>Connection receive window: 64 MiB, twice the stream target for one lane on its HTTP/2 connection.</summary>
     public const int DefaultInitialConnectionWindowSize = 64 * 1024 * 1024;
 
     /// <summary>Smallest Kestrel HTTP/2 receive window accepted by this helper.</summary>
@@ -20,7 +23,7 @@ public static class HttpLaneKestrelWindows
     /// This only tunes flow-control capacity: it does not change authentication, TLS admission, frame limits or queue bounds.
     /// </summary>
     /// <param name="options">The host Kestrel options.</param>
-    /// <param name="initialStreamWindowSize">Per-stream window, default 16 MiB.</param>
+    /// <param name="initialStreamWindowSize">Per-stream window, default 32 MiB.</param>
     /// <param name="initialConnectionWindowSize">Connection window, default 64 MiB; must be at least the stream window.</param>
     public static void UseHttpLaneHttp2Windows(
         this KestrelServerOptions options,
