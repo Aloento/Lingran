@@ -1,11 +1,11 @@
 # TsubasaSharp.Cli
 
-**A bounded, foreground client host for the TsubasaSharp QUIC-STREAM/1 thin TCP-exit data path.**
+**A bounded, foreground client host for the TsubasaSharp QUIC-STREAM/1 thin TCP-exit data path with optional UDP DATAGRAM exit.**
 
 `tsubasa` validates a strict client configuration, composes the thin QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) TCP-exit carrier, and exposes the client host's loopback SOCKS5 and HTTP CONNECT listener. It can also evaluate routing policy, use an explicit in-process DNS responder, and apply a managed operating-system proxy setting for the duration of a foreground run.
 
 > [!IMPORTANT]
-> TsubasaSharp is a clean-room transport foundation; this is not a released, installable v1.0.0 product. The CLI is a development host, not an installer, system service, or unattended daemon. It does not provide TUN, Fake-IP, UDP exit, implicit OS-proxy configuration, OS DNS changes, or proxy auto-configuration, and a real remote-node deployment has not been exercised.
+> TsubasaSharp is a clean-room transport foundation; this is not a released, installable v1.0.0 product. The CLI is a development host, not an installer, system service, or unattended daemon. UDP exit is opt-in and available only when both the client `enableDatagrams` and server `udpExit` are configured; it does not provide TUN, Fake-IP, implicit OS-proxy configuration, OS DNS changes, or proxy auto-configuration, and a real remote-node deployment has not been exercised.
 
 ## Overview
 
@@ -13,7 +13,7 @@ At a glance:
 
 | Surface | What you get |
 | --- | --- |
-| Transport | Loopback SOCKS5 TCP CONNECT and HTTP CONNECT; TCP exits only, so SOCKS5 UDP ASSOCIATE is unavailable |
+| Transport | Loopback SOCKS5 TCP CONNECT and HTTP CONNECT always; SOCKS5 UDP ASSOCIATE only when the QUIC-STREAM/1 exit negotiates DATAGRAM and the client enables it |
 | Transport | TLS 1.3 over QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) with a required caller-supplied trust anchor; no legacy TS1 fallback and no HTTP/3 |
 | Name resolution | In-process custom DNS only when `dns.mode: custom` is configured; no DNS listener |
 | Routing | Ordered first-match policy rules, built-in protection, runtime-derived health, and native failover/load-balance selection |
@@ -25,9 +25,9 @@ The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts t
 
 ## Capabilities
 
-- **Strict configuration and diagnostics.** A versioned, schema-checked client document is required. Unknown fields, unsupported capabilities, and inconsistent combinations fail closed with stable, sanitized diagnostics. Optional client `quicStream` tuning selects receive windows and congestion control; omission uses the defaults.
+- **Strict configuration and diagnostics.** A versioned, schema-checked client document is required. Unknown fields, unsupported capabilities, and inconsistent combinations fail closed with stable, sanitized diagnostics. Optional client `quicStream` tuning selects receive windows and congestion control and can opt in to DATAGRAM with `enableDatagrams: true` (default false); omission uses the defaults.
 - **QUIC-STREAM/1 thin carrier only.** `run` always composes QUIC-STREAM/1 via `QuicStreamClientHostComposer.CreateHost`; there is no protocol selector and no legacy TS1 fallback. After `TS1Q` bearer admission on client stream 0, each later client bidirectional stream carries one TCP exit flow. HTTP/3 is not implemented. The legacy HTTP-lane, TS1 and Session projects were removed in v1; QUIC-STREAM/1 via `TsubasaSharp.QuicStreams` (backed by `TsubasaSharp.MsQuic`) is the only carrier in the tree.
-- **Real loopback entry.** SOCKS5 and HTTP CONNECT accept numeric TCP destinations. SOCKS5 UDP ASSOCIATE and UDP datagrams are unavailable because the thin profile carries TCP exits only and v0 has DATAGRAM disabled. Explicit domain targets work through the configured custom DNS resolver and are re-evaluated per returned address.
+- **Real loopback entry.** SOCKS5 and HTTP CONNECT accept numeric TCP destinations. SOCKS5 UDP ASSOCIATE and UDP datagrams are available only when the client config sets `quicStream.enableDatagrams: true`, the server config enables `quicStream.udpExit`, and the QUIC peers negotiate RFC 9221 DATAGRAM; otherwise UDP fails closed as unavailable and the TCP path is unchanged. Explicit domain targets work through the configured custom DNS resolver and are re-evaluated per returned address (for both TCP and UDP).
 - **Ordered policy routing.** Explicit `policy.rules` are evaluated in order with first-match semantics. The terminal route uses `policy.defaultPool` subject to the protection boundary. Runtime health is observed from the live QUIC-STREAM/1 exit session, not by probing destinations.
 - **Offline policy what-if.** `simulate-policy` compiles the configured policy and evaluates a strict caller-supplied facts document. It prints the real decision and explanation without listening, connecting, resolving, or changing anything.
 - **Local rule sets.** The embedded rule-set catalog is the default. A pre-initialized store can be loaded read-only for checks and used with the foreground feed scheduler during `run`; updates require a restart.
@@ -187,7 +187,7 @@ There is no cross-process lock: run one administrator tuning command at a time. 
 
 ## Transport and trust
 
-QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) over TLS 1.3 is the only carrier available in this CLI. `run` always composes the thin host with `QuicStreamClientHostComposer.CreateHost`; `check-config --check-secrets` composes and disposes the same host. There is no protocol selector and no legacy TS1 fallback. The profile uses one QUIC bidirectional stream per TCP exit flow after `TS1Q` bearer admission on client stream 0; admission failures do not fall back to another carrier. The loopback TCP entry and policy are shared with the other hosts, but UDP exit is not wired on this path (v0 has `EnableDatagrams=false`). The old HTTP/2 lane libraries remain in the solution for Desktop and the legacy server path, and the lower-level MsQuic libraries also remain in the solution; this CLI does not reference them, and the old `--http2-stream-window-mib` option has been removed.
+QUIC-STREAM/1 (ALPN `ts1-quic-stream/1`) over TLS 1.3 is the only carrier available in this CLI. `run` always composes the thin host with `QuicStreamClientHostComposer.CreateHost` (passing `quicStream.enableDatagrams` as the DATAGRAM opt-in); `check-config --check-secrets` composes and disposes the same host. There is no protocol selector and no legacy TS1 fallback. The profile uses one QUIC bidirectional stream per TCP exit flow after `TS1Q` bearer admission on client stream 0; admission failures do not fall back to another carrier. When configured on both sides, an optional UDP exit uses a tagged reliable control stream and best-effort RFC 9221 DATAGRAMs with the existing UDP exit authorizer/connector; without negotiation UDP fails closed. The loopback TCP entry and policy are shared with the other hosts. The old HTTP/2 lane libraries remain in the solution for Desktop and the legacy server path, and the lower-level MsQuic libraries also remain in the solution; this CLI does not reference them, and the old `--http2-stream-window-mib` option has been removed.
 
 Optional client `quicStream` tuning in the configuration adjusts the thin profile; omitting it, or omitting a field, uses the defaults:
 
@@ -199,7 +199,7 @@ Optional client `quicStream` tuning in the configuration adjusts the thin profil
 | `congestionControl` | `cubic` | `cubic` or `bbr` |
 
 > [!CAUTION]
-> HTTP/3 is not implemented and the CLI has no such carrier. UDP exit/DATAGRAM and TUN/L3 are not implemented or wired on the CLI path. There is no helper, sidecar, or substitute protocol.
+> HTTP/3 is not implemented and the CLI has no such carrier. UDP exit/DATAGRAM is an optional thin QUIC-STREAM/1 extension (disabled unless configured on both peers); TUN/L3 is not implemented or wired on the CLI path. There is no helper, sidecar, or substitute protocol.
 
 `--trust-root <file>` is required by `run` and `check-config --check-secrets` and is never read from configuration. It accepts 1–64 PEM `CERTIFICATE` blocks within a 1 MiB file. The bundle replaces platform trust for every configured node; platform trust is never used implicitly for the thin carrier. Non-certificate blocks, private keys, malformed or non-UTF-8 content, and unreadable or oversized files fail closed with a sanitized diagnostic before credential lookup. The bundle never relaxes TLS 1.3, certificate validity, or configured hostname verification.
 
@@ -213,7 +213,7 @@ Policy is evaluated on the requested name first. Only a name routed to a usable 
 
 Custom DNS with Fake-IP is rejected as `cli.dns_fakeip_unsupported` before a listener opens or credentials are resolved. `--dns-trust-root` without custom DNS is rejected as `cli.dns_trust_root_unexpected`. A hostname DoH or DoT upstream requires a bootstrap address, which the current client schema does not carry, so the DNS host rejects it with `bootstrap_required` rather than using an OS resolver. An IP-literal DoH or DoT upstream with `--dns-trust-root` passes validation; no loopback DoH or DoT exchange is tested.
 
-The thin CLI path carries TCP exit flows only: UDP exit/DATAGRAM is not implemented, the CLI's old HTTP/2 and UDP end-to-end paths were removed, and SOCKS5 UDP ASSOCIATE is unavailable and fails closed. Domain UDP is therefore not wired either. DNS upstream selection (UDP, TCP, DoH or DoT) is part of the custom DNS host and does not provide a proxy UDP egress path. No local DNS server, TUN, rule-set reference, LAN sharing, OS DNS setting, IPv6 OS environment configuration, route, or transparent capture is created by these options.
+The thin CLI path always carries TCP exit flows and can carry optional UDP DATAGRAM exit flows when the client sets `quicStream.enableDatagrams: true` and the server exposes `quicStream.udpExit` with a matching UDP allowlist; when either side does not negotiate DATAGRAM, SOCKS5 UDP ASSOCIATE fails closed and is unavailable. The old HTTP/2 and reliable-UDP paths were removed; there is no reliable UDP fallback. Domain UDP uses the same explicit custom DNS resolver and per-address UDP policy evaluation as TCP; without a resolver, domain UDP ASSOCIATE fails closed. DNS upstream selection (UDP, TCP, DoH or DoT) is part of the custom DNS host and does not provide a proxy UDP egress path. No local DNS server, TUN, rule-set reference, LAN sharing, OS DNS setting, IPv6 OS environment configuration, route, or transparent capture is created by these options.
 
 ## Managed system proxy
 
@@ -248,9 +248,9 @@ Startup policy probes use synthetic all-Healthy observations with unknown latenc
 
 With no eligible connected candidate, routing fails closed without direct fallback. Manual selection and LoadBalance sticky affinity remain while the chosen runtime is usable; a selection changes only for a later flow or address decision. Once an exit accepts a flow or its payload, that flow is never silently rerouted to another node; an unusable selection reports failure, and a narrow pre-dispatch race fails cleanly. There is no multi-node retry or supervisor; the session runtime's own reconnect behavior is used as shipped.
 
-`run` exposes the real `ClientHost` entry listener: SOCKS5 and HTTP CONNECT for numeric TCP destinations and, with explicit custom DNS, domain-name TCP CONNECT resolved in process. Each DNS answer for a domain TCP flow is re-evaluated against the real policy before dispatch; a denied or protected answer never reaches the exit or a direct path. SOCKS5 UDP ASSOCIATE is not available on the thin path: UDP exit is not carried and fails closed. Only a route to a policy exit is dispatched. Direct decisions never authorize CLI egress, and policy or server denial never falls back to direct.
+`run` exposes the real `ClientHost` entry listener: SOCKS5 and HTTP CONNECT for numeric TCP destinations and, with explicit custom DNS, domain-name TCP CONNECT resolved in process. Each DNS answer for a domain TCP flow is re-evaluated against the real policy before dispatch; a denied or protected answer never reaches the exit or a direct path. SOCKS5 UDP ASSOCIATE is advertised only when the composed QUIC-STREAM/1 direct exit has `enableDatagrams` negotiated; otherwise it is refused/unavailable and fails closed. When enabled, UDP destination policy is evaluated with UDP transport facts, including per-address evaluation for resolved domain targets. Only a route to a policy exit is dispatched. Direct decisions never authorize CLI egress, and policy or server denial never falls back to direct.
 
-The current `ClientHost` supplies domain, address, port, and transport facts but not interface-address sets, so local classification is limited to facts it actually has — for example, equal source and destination addresses. An unmatched private destination that reaches the terminal route keeps its protection decision instead of selecting the default pool. An explicit rule may route private destinations to a pool, while destinations classified as platform-protected or local by available facts keep their built-in protection decision. Entry and exit limits govern connections and per-destination flows; there is no UDP datagram or UDP/53 routing path in this CLI.
+The current `ClientHost` supplies domain, address, port, and transport facts but not interface-address sets, so local classification is limited to facts it actually has — for example, equal source and destination addresses. An unmatched private destination that reaches the terminal route keeps its protection decision instead of selecting the default pool. An explicit rule may route private destinations to a pool, while destinations classified as platform-protected or local by available facts keep their built-in protection decision. Entry and exit limits govern connections and per-destination flows (TCP and UDP share the server's flow caps); UDP exit is limited to best-effort datagrams over a negotiated RFC 9221 QUIC-STREAM/1 association when configured.
 
 ## Configuration and secrets
 
@@ -285,7 +285,7 @@ The thin end-to-end case drives `ServerHost serve --config <server.json>` and `t
 
 After the merge, a local Windows x64 Release run with the native gate recorded 110 passing CLI tests (including the thin end-to-end case), 45 passing QuicStreams tests (11 ungated unit plus 34 native), and 332 passing Config tests. These are bounded local results, not production, remote-node, anti-detection or throughput qualification.
 
-**Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, UDP exit, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. QUIC-STREAM/1 over TLS 1.3 is the only carrier this CLI wires, always through `QuicStreamClientHostComposer.CreateHost`; there is no protocol selector or legacy fallback. HTTP/3 is not implemented, TUN/L3 is not wired, and UDP exit/DATAGRAM is unavailable. A real remote-node deployment, real OS proxy adapter operation, and production performance, anti-detection or security qualification remain outside the validated scope.
+**Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. QUIC-STREAM/1 over TLS 1.3 is the only carrier this CLI wires, always through `QuicStreamClientHostComposer.CreateHost`; there is no protocol selector or legacy fallback. HTTP/3 is not implemented, TUN/L3 is not wired, and UDP exit/DATAGRAM is an optional thin QUIC-STREAM/1 extension that is disabled unless both peers are configured for it. A real remote-node deployment, real OS proxy adapter operation, and production performance, anti-detection or security qualification remain outside the validated scope.
 
 ## Related documentation
 

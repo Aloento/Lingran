@@ -1,6 +1,6 @@
 # TsubasaSharp.ServerHost
 
-**A config-driven Kestrel HTTPS cover server with an opt-in QUIC-STREAM/1 thin TCP-exit listener.**
+**A config-driven Kestrel HTTPS cover server with an opt-in QUIC-STREAM/1 thin TCP-exit listener and optional UDP DATAGRAM exit.**
 
 `TsubasaSharp.ServerHost` is a bounded development host and library. It composes `Cover`, `Auth`, `Acme.Hosting` and — only when requested by configuration — the QUIC-STREAM/1 thin listener from `TsubasaSharp.QuicStreams` and its managed MsQuic dependency. There is no legacy authenticated HTTP/2 lane, no `httpLane` configuration branch, no `ServerHostOptions.HttpLane`, and no direct-TS1 MsQuic host.
 
@@ -11,7 +11,7 @@
 | Public listener | Kestrel HTTPS; HTTP/1.1 and HTTP/2; TLS 1.3 by default |
 | Cover | `TsubasaSharp.Cover` site/cover behaviour, warnings and listeners |
 | Credentials | `TsubasaSharp.Auth` bearer-token issue, list, revoke and rotate over an atomic JSON token store |
-| Optional exit listener | Separate native MsQuic listener for `ts1-quic-stream/1` (QUIC v1 + TLS 1.3); TCP exit only; no DATAGRAM or UDP exit |
+| Optional exit listener | Separate native MsQuic listener for `ts1-quic-stream/1` (QUIC v1 + TLS 1.3); TCP exit always, optional RFC 9221 DATAGRAM UDP exit when `quicStream.udpExit` is configured |
 | Certificates | Cover certificate reused (cloned) by the thin listener; optional host-owned ACME lifecycle |
 | State | Atomic JSON files for tokens and scalar state; keys unencrypted at rest in this pre-release |
 
@@ -25,6 +25,7 @@ Without a `quicStream` section the server is cover-only. The optional `quicStrea
 - `port` — listener port;
 - `tokenStoreDirectory` — existing host-local bearer token store (validated by the host, never created by Config);
 - `allow` — 1–32 explicit numeric CIDR + TCP port rules, default-deny, no wildcard;
+- `udpExit` — optional object with a required `allow` list of numeric CIDR + UDP port rules; when present it enables DATAGRAM and maps to `UdpExitAllowlistAuthorizer` and `SocketUdpExitConnector` (omitted means UDP disabled);
 - optional receive-window, stream/flow concurrency, timeout and tuning bounds validated by Config.
 
 See the Config README for the exact fields and limits. Configuration changes require a restart.
@@ -33,14 +34,14 @@ See the Config README for the exact fields and limits. Configuration changes req
 
 When `quicStream` is present, `QuicStreamServerHost` starts a **separate** MsQuic listener beside the real cover host:
 
-- ALPN `ts1-quic-stream/1` over QUIC v1 and TLS 1.3; 0-RTT and DATAGRAM (v0) are disabled.
+- ALPN `ts1-quic-stream/1` over QUIC v1 and TLS 1.3; 0-RTT is disabled. RFC 9221 DATAGRAM is enabled only when `quicStream.udpExit` is configured.
 - Client stream 0 carries the `TS1Q` bearer admission preamble and a one-byte reply; the server checks the bearer token against the configured token store before admitting exit flows.
-- Every later client-initiated bidirectional stream carries exactly one `TcpExitProtocol` TCP exit flow: numeric open header (IPv4 9 / IPv6 21 bytes), two-byte `[1, TcpExitStatus]` reply, raw relay bytes. Authorization uses the configured numeric allow rules and the real `SocketTcpExitConnector`.
+- Every later client-initiated bidirectional stream carries either an untagged `TcpExitProtocol` TCP exit flow (numeric open header IPv4 9 / IPv6 21 bytes, two-byte `[1, TcpExitStatus]` reply, raw relay bytes) or, when the first byte is `0x02`, a tagged UDP control open (`0x02 | UdpExitProtocol.EncodeOpen`) with a three-byte `UdpExitProtocol.EncodeStatus` reply and sibling DATAGRAM payloads (`u32 flow_id | version=1 | kind=0x02 | payload`). TCP authorization uses the configured `allow` numeric rules and `SocketTcpExitConnector`; UDP authorization uses the independent `udpExit.allow` rules and `SocketUdpExitConnector`.
 - Defaults and bounds are enforced by `QuicStreamServerHost` and Config: 66 inbound bidirectional streams by default (up to 258), 64 live flows per connection by default, 16 MiB stream and 64 MiB connection receive windows within a 256 MiB budget, 64 KiB buffers, 5 s header timeout and 10 s handshake/admission/connect timeouts.
 - The listener clones the cover certificate at start and disposes both the listener and the certificate copy on stop. There is no certificate hot reload and no revocation check (`X509RevocationMode.NoCheck`).
 - The operator must supply the MsQuic 2.6.5 OpenSSL x64 native runtime in the application directory; it is not committed and the shared .NET runtime's older 2.5.12 is not a substitute.
 
-The TUN/L3 path, HTTP/3, WebTransport, UDP exit and DATAGRAM are not implemented. The old `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond` and `Exit.Hosting` projects and their host branches/tests were removed in v1; retained schema names and `TcpExitProtocol`/`UdpExitProtocol` contracts do not imply a legacy runtime.
+The TUN/L3 path, HTTP/3 and WebTransport are not implemented. UDP exit/DATAGRAM is a best-effort optional thin QUIC-STREAM/1 extension, disabled unless `quicStream.udpExit` is configured; there is no reliable-UDP or legacy fallback. The old `HttpLane`, `HttpLane.Hosting`, `HttpLane.Bond` and `Exit.Hosting` projects and their host branches/tests were removed in v1.
 
 ## ACME and tokens
 

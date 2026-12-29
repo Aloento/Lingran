@@ -54,7 +54,7 @@ Top-level fields in canonical order: `version`, `domains`, `listeners`, `certifi
 | `certificate` | Discriminated by `kind`: `manualPem`, `manualPfx`, `selfSigned`, or `acme`. |
 | `cover` | Discriminated by `mode`: `welcome`, `static`, or `mirror`; only the matching section may be present. |
 | `httpLane` | Optional HTTP lane and optional nested `udpExit` allowlist; described below. |
-| `quicStream` | Optional QUIC-STREAM/1 thin TCP-exit listener; described below. Mutually exclusive with `httpLane` at the host. |
+| `quicStream` | Optional QUIC-STREAM/1 thin TCP-exit listener with optional UDP DATAGRAM exit; described below. Mutually exclusive with `httpLane` at the host. |
 
 ### Certificate sources
 
@@ -78,13 +78,14 @@ After `cover`, a server document may include an optional `httpLane` section. It 
 - `httpLane`: optional `path` (default `/api/stream`, must start with `/`), required `tokenStoreDirectory` (absolute path), and required `allow`. Each `allow` rule has a canonical numeric `cidr` and a non-empty `ports` list of distinct TCP ports (UDP ports in `udpExit`). The allowlist is required and default-deny, with no wildcard, hostname, or implicit permit.
 - `httpLane` is opt-in server configuration, not a CLI flag. Host-side conflicts and runtime rules are enforced by `TsubasaSharp.ServerHost`.
 
-### Optional QUIC-STREAM/1 thin TCP listener
+### Optional QUIC-STREAM/1 thin TCP/UDP listener
 
 After `httpLane`, a server document may include an optional `quicStream` section. When present, its non-tuning members are required:
 
 - `bind` — required IP literal for the separate QUIC UDP listener; `port` — required integer 1–65535.
 - `tokenStoreDirectory` — required absolute path to the host-local bearer token store. Config validates syntax only and never reads or creates the directory; ServerHost checks that it exists and is readable when `serve` or `check-config` runs.
-- `allow` — required 1–32 rules, each with a canonical numeric `cidr` (no host bits, not `/0`) and a non-empty list of up to 64 distinct TCP ports in 1–65535. It is explicit and default-deny with no wildcard; only numeric TCP destinations are authorized and UDP exit is never part of this profile.
+- `allow` — required 1–32 rules, each with a canonical numeric `cidr` (no host bits, not `/0`) and a non-empty list of up to 64 distinct TCP ports in 1–65535. It is explicit and default-deny with no wildcard; only numeric TCP destinations are authorized.
+- `udpExit` — optional object enabling the QUIC-STREAM/1 RFC 9221 DATAGRAM UDP exit. It contains only a required `allow` list (same rule shape and bounds as `allow`, but ports are UDP destination ports 1–65535). Omitting `udpExit` leaves DATAGRAM and UDP exit disabled; the TCP `allow` list never authorizes UDP, and the UDP allowlist never authorizes TCP.
 - Optional `streamReceiveWindowBytes` (default `16777216`; power of two, 1–64 MiB), `streamReceiveBufferBytes` (default `65536`; 4 KiB–1 MiB), `connectionFlowControlWindowBytes` (default `67108864`; power of two, 4 KiB–256 MiB, at least the stream window), `receiveWindowBudgetBytes` (default `268435456`; 64 MiB to `long.MaxValue / 2`; `maxConcurrentSessions × connectionFlowControlWindowBytes` must not exceed it), `congestionControl` (`cubic` default or `bbr`), `maxConcurrentSessions` (default `4`; 1–32), `maxConcurrentFlowsPerConnection` (default `64`; 1–256) and `maxConcurrentFlows` (default `64`; 1–4096).
 
 An absent `quicStream` leaves a cover-only server (no exit listener). Config does not enforce runtime conflicts or read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with TLS 1.2 compatibility, and reads/enforces the allowlist when the host runs. The QUIC native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
@@ -125,6 +126,7 @@ Top-level fields in canonical order: `version`, `localProxy`, `nodes`, `pools`, 
   - `streamReceiveBufferBytes` — default `65536`; 4 KiB–1 MiB.
   - `connectionFlowControlWindowBytes` — default `67108864`; power of two in 4 KiB–256 MiB and at least `streamReceiveWindowBytes`.
   - `congestionControl` — `cubic` (default) or `bbr`; BBR is explicit A/B only.
+  - `enableDatagrams` — default `false`; opt in to RFC 9221 DATAGRAM for the optional thin UDP exit. It never enables UDP by itself: both peers must negotiate DATAGRAM and the server must expose `udpExit`.
 
 ### Defaults and limits
 
