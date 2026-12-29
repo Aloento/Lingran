@@ -1,3 +1,4 @@
+using TsubasaSharp.TS1.Coding;
 using TsubasaSharp.TS1.Wire;
 using Xunit;
 
@@ -58,13 +59,13 @@ public sealed class ReceiveAccountingTests
             RawTestHelpers.DeliverRecords(h.B, h.Mps, repair);
         }
 
-        // Each new block charges 64 for its known length, 608 for the k=4 decoder,
-        // 98 for its equation and one payload byte: 771. The old code charged only one.
+        // Each numbered block retains its known lengths, decoder arrays, equation buffers
+        // and payload byte under the deterministic accounting weights (774 each here).
         Assert.Equal(FlowPhase.Established, b.State);
         Assert.Equal(5, b._rxDecoders.Count);
         Assert.Equal(5, h.B.GetCounter("repairs_applied"));
         Assert.Equal(95, h.B.GetCounter("repairs_dropped_limit"));
-        Assert.Equal(5 * 771, h.B.SessionReceiveChargeBytes);
+        Assert.Equal(5 * 774, h.B.SessionReceiveChargeBytes);
         Assert.True(h.B.SessionReceiveChargeBytes <= 4096);
 
         b.Reset(Ts1ErrorCode.Cancelled);
@@ -77,7 +78,7 @@ public sealed class ReceiveAccountingTests
     public async Task Data_and_repair_share_one_budget_and_freed_data_admits_repair()
     {
         var rx = new FlowReceiveParameters(65536, 512, 200, 1, 0, 0);
-        var h = new Harness(reliableRx: rx, configure: o => o with { SessionReceiveBufferBytes = 65400 });
+        var h = new Harness(reliableRx: rx, configure: o => o with { SessionReceiveBufferBytes = 65500 });
         (_, ReliableBytesFlow b) = await h.OpenReliableBytesAsync();
         for (int i = 0; i < 180; i++)
         {
@@ -151,5 +152,108 @@ public sealed class ReceiveAccountingTests
         Assert.Equal(1, third.Read(byteResult));
         Assert.Equal(9, byteResult[0]);
         Assert.Equal(FlowPhase.Established, first.State);
+    }
+
+    [Fact]
+    public async Task Duplicate_pad_growth_is_rejected_before_growing_existing_basis_rows()
+    {
+        var rx = new FlowReceiveParameters(16 * 1024 * 1024, 1024, 4096, 255, 0, 0);
+        var h = new Harness(mps: 8192, reliableRx: rx, configure: o => o with
+        {
+            SessionReceiveBufferBytes = 300_000,
+            FlowRepairBufferBytes = 300_000,
+        });
+        (_, ReliableBytesFlow b) = await h.OpenReliableBytesAsync();
+        ushort[] lens = new ushort[254];
+        Array.Fill(lens, (ushort)1);
+        for (int i = 0; i < 254; i++)
+        {
+            byte[] coeff = new byte[254];
+            coeff[i] = 1;
+            RawTestHelpers.DeliverRecords(h.B, h.Mps,
+                new RepairReliableRecord(0, 0, 254, 1, 1, lens, coeff, [1]));
+            RepairBlockDecoder decoder = Assert.Single(b._rxDecoders).Value;
+            Assert.True(h.B.SessionReceiveChargeBytes >= decoder.AccountingCharge);
+        }
+
+        RepairBlockDecoder d = Assert.Single(b._rxDecoders).Value;
+        long charged = h.B.SessionReceiveChargeBytes;
+        long accounting = d.AccountingCharge;
+        byte[] duplicate = new byte[254];
+        duplicate[0] = 1;
+        RawTestHelpers.DeliverRecords(h.B, h.Mps,
+            new RepairReliableRecord(0, 0, 254, 1, 4096, lens, duplicate, new byte[4096]));
+
+        Assert.Equal(254, d.Rank);
+        Assert.Equal(accounting, d.AccountingCharge);
+        Assert.Equal(charged, h.B.SessionReceiveChargeBytes);
+        Assert.Equal(1, h.B.GetCounter("repairs_dropped_limit"));
+        Assert.True(d.AccountingCharge >= 254L * 255 + 254);
+        Assert.True(h.B.SessionReceiveChargeBytes <= 300_000);
+    }
+
+    [Fact]
+    public async Task Accepted_pad_growth_charges_every_retained_basis_row()
+    {
+        var rx = new FlowReceiveParameters(16 * 1024 * 1024, 1024, 4096, 255, 0, 0);
+        var h = new Harness(mps: 8192, reliableRx: rx, configure: o => o with
+        {
+            SessionReceiveBufferBytes = 4 * 1024 * 1024,
+            FlowRepairBufferBytes = 4 * 1024 * 1024,
+        });
+        (_, ReliableBytesFlow b) = await h.OpenReliableBytesAsync();
+        ushort[] lens = new ushort[254];
+        Array.Fill(lens, (ushort)1);
+        for (int i = 0; i < 254; i++)
+        {
+            byte[] coeff = new byte[254];
+            coeff[i] = 1;
+            RawTestHelpers.DeliverRecords(h.B, h.Mps,
+                new RepairReliableRecord(0, 0, 254, 1, 1, lens, coeff, [1]));
+        }
+        RepairBlockDecoder d = Assert.Single(b._rxDecoders).Value;
+        long charged = h.B.SessionReceiveChargeBytes;
+        byte[] duplicate = new byte[254];
+        duplicate[0] = 1;
+        byte[] consistent = new byte[4096];
+        consistent[0] = 1;
+        RawTestHelpers.DeliverRecords(h.B, h.Mps,
+            new RepairReliableRecord(0, 0, 254, 1, 4096, lens, duplicate, consistent));
+
+        Assert.Equal(1, h.B.GetCounter("repairs_dropped_dependent"));
+        Assert.Equal(FlowPhase.Established, b.State);
+        Assert.True(h.B.SessionReceiveChargeBytes - charged >= 254L * 4095);
+        Assert.True(d.AccountingCharge >= 254L * (255 + 4096));
+        Assert.True(h.B.SessionReceiveChargeBytes >= d.AccountingCharge);
+    }
+
+    [Fact]
+    public async Task Seeded_source_and_later_source_growth_are_charged_before_mutation()
+    {
+        var rx = new FlowReceiveParameters(65536, 64, 64, 4, 0, 0);
+        var reject = new Harness(reliableRx: rx, configure: o => o with { SessionReceiveBufferBytes = 1070 });
+        (_, ReliableBytesFlow r) = await reject.OpenReliableBytesAsync();
+        RawTestHelpers.DeliverRecords(reject.B, reject.Mps, new DataReliableRecord(0, 0, [5]));
+        Assert.Equal(161, reject.B.SessionReceiveChargeBytes);
+        RawTestHelpers.DeliverRecords(reject.B, reject.Mps,
+            new RepairReliableRecord(0, 0, 4, 1, 1, [1, 1, 1, 1], [1, 0, 0, 0], [1]));
+        Assert.Equal(FlowPhase.Established, r.State);
+        Assert.Equal(1, reject.B.GetCounter("repairs_dropped_limit"));
+        Assert.Empty(r._rxDecoders);
+        Assert.Equal(161, reject.B.SessionReceiveChargeBytes);
+
+        var h = new Harness(reliableRx: rx, configure: o => o with { SessionReceiveBufferBytes = 1501 });
+        (_, ReliableBytesFlow b) = await h.OpenReliableBytesAsync();
+        RawTestHelpers.DeliverRecords(h.B, h.Mps, new DataReliableRecord(0, 0, [5]));
+        RawTestHelpers.DeliverRecords(h.B, h.Mps,
+            new RepairReliableRecord(0, 0, 1, 1, 1, [1], [1], [5]));
+        RepairBlockDecoder d = Assert.Single(b._rxDecoders).Value;
+        Assert.Equal(1037, h.B.SessionReceiveChargeBytes);
+        Assert.True(h.B.SessionReceiveChargeBytes >= d.AccountingCharge);
+
+        RawTestHelpers.DeliverRecords(h.B, h.Mps, new DataReliableRecord(0, 1, new byte[64]));
+        Assert.Equal(FlowPhase.Closed, b.State);
+        Assert.Equal((ushort)Ts1ErrorCode.Limit, b.CloseReason);
+        Assert.Equal(0, h.B.SessionReceiveChargeBytes);
     }
 }

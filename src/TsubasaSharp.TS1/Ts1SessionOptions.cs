@@ -6,8 +6,10 @@ namespace TsubasaSharp.TS1;
 /// Tunable TS1 session policy. The hard wire limits in <see cref="Ts1Limits"/> can never be exceeded.
 /// Defaults keep the 32 MiB reliable-flow window and matching send budgets inside the session
 /// 32 MiB send / 64 MiB receive ceilings. They are admission budgets, not eager allocations.
-/// Receive budgets charge retained payload and repair bytes plus deterministic metadata weights;
-/// these weights are conservative accounting units, not an exact CLR heap measurement.
+/// Receive budgets charge retained payload and repair bytes plus deterministic metadata weights.
+/// Repair admission projects cumulative decoder allocations (including row padding growth,
+/// seeded sources, solution arrays and decoded insertions) before mutation. These weights
+/// are conservative accounting units, not an exact CLR heap measurement.
 /// </summary>
 public sealed record Ts1SessionOptions
 {

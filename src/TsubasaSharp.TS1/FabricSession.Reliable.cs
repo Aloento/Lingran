@@ -284,9 +284,6 @@ public sealed partial class FabricSession
     private static long RepairDecoderMetadataCharge(int blockSymbols)
         => 512L + 24L * blockSymbols;
 
-    private static long RepairEquationMetadataCharge(int k, int padLen)
-        => 96L + k + padLen;
-
     private bool SessionReceiveBudgetExceeded(long extra)
     {
         long remaining = _options.SessionReceiveBufferBytes;
@@ -550,10 +547,6 @@ public sealed partial class FabricSession
             ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "DATA_RELIABLE length disagrees with REPAIR lens.");
         }
 
-        RecordKnownLength(flow, seq, data.Length);
-        ValidateByteWindow(flow, seq);
-        ValidateDataUnitForFlow(flow, data);
-
         int kAdv = flow._localRx.BlockSymbols;
         ulong kAdvU = (ulong)kAdv;
         ulong blockStart = seq - (seq % kAdvU);
@@ -565,12 +558,30 @@ public sealed partial class FabricSession
             // Creating and solving a k-source matrix for every intact block
             // used to copy every unit again and run Gaussian elimination per
             // block despite there being nothing to recover.
+            RecordKnownLength(flow, seq, data.Length);
+            ValidateByteWindow(flow, seq);
+            ValidateDataUnitForFlow(flow, data);
             InsertReceivedUnit(flow, seq, data, now, fromRepair: false);
         }
         else
         {
             int index = (int)(seq - blockStart);
+            long knownCharge = flow._rxKnownLens.ContainsKey(seq) ? 0 : KnownLengthMetadataCharge;
+            (long accounting, long decodedInsertion) = decoder.ProjectAddSourceAccounting(
+                index, data.Length, ReorderUnitMetadataCharge);
+            long total = knownCharge + accounting + decodedInsertion
+                + data.Length + ReorderUnitMetadataCharge;
+            if (FlowRepairBudgetExceeded(flow, accounting) || SessionReceiveBudgetExceeded(total))
+            {
+                ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
+            }
+
+            long before = decoder.AccountingCharge;
+            RecordKnownLength(flow, seq, data.Length);
+            ValidateByteWindow(flow, seq);
+            ValidateDataUnitForFlow(flow, data);
             decoder.AddSource(index, data);
+            ChargeRepairMetadata(flow, blockStart, Math.Max(0, decoder.AccountingCharge - before));
             InsertReceivedUnit(flow, seq, data, now, fromRepair: false);
             foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
             {
@@ -690,57 +701,116 @@ public sealed partial class FabricSession
 
         flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder);
         long decoderCharge = decoder is null ? RepairDecoderMetadataCharge(kAdv) : 0;
-        long equationCharge = RepairEquationMetadataCharge(k, repair.PadLen);
-        long repairSpecificCharge = repair.PadLen + decoderCharge + equationCharge;
-        if (FlowRepairBudgetExceeded(flow, repairSpecificCharge)
-            || SessionReceiveBudgetExceeded(repairSpecificCharge + newKnownLens * KnownLengthMetadataCharge))
-        {
-            Count("repairs_dropped_limit");
-            return;
-        }
-
+        long newKnownCharge = newKnownLens * KnownLengthMetadataCharge;
+        long decoderBefore;
         if (decoder is null)
         {
+            int prospectiveLength = kAdv;
+            if (flow._peerFinReceived)
+            {
+                prospectiveLength = (int)Math.Min((ulong)kAdv, flow._peerFinalUnits - blockStart);
+            }
+            Span<int> seedLens = stackalloc int[kAdv];
+            seedLens.Clear();
+            for (int i = 0; i < prospectiveLength; i++)
+            {
+                if (flow._rxReorder.TryGetValue(blockStart + (ulong)i, out byte[]? seeded))
+                {
+                    seedLens[i] = seeded.Length;
+                }
+            }
+            long seedCharge = RepairBlockDecoder.ProjectNewDecoderSeedingAccounting(kAdv, prospectiveLength, seedLens);
+            long setup = decoderCharge + seedCharge + newKnownCharge + repair.PadLen;
+            if (FlowRepairBudgetExceeded(flow, setup) || SessionReceiveBudgetExceeded(setup))
+            {
+                Count("repairs_dropped_limit");
+                return;
+            }
+
             decoder = new RepairBlockDecoder(kAdv, blockStart, c);
             if (flow._peerFinReceived && decoder.ConfirmFinal(flow._peerFinalUnits))
             {
                 Count("repairs_bad_tail_k");
             }
-
             int limit = decoder.BlockLength;
             for (int i = 0; i < limit; i++)
             {
-                ulong seq = blockStart + (ulong)i;
-                if (flow._rxReorder.TryGetValue(seq, out byte[]? source))
+                if (flow._rxReorder.TryGetValue(blockStart + (ulong)i, out byte[]? source))
                 {
                     decoder.AddSource(i, source);
                 }
             }
-
+            long seedDelta = decoder.AccountingCharge;
+            (long accounting, long decodedInsertion) = decoder.ProjectRepairAccounting(
+                k, repair.Lens, repair.PadLen, ReorderUnitMetadataCharge);
+            long projected = decoderCharge + seedDelta + repair.PadLen + accounting
+                + newKnownCharge + decodedInsertion;
+            if (FlowRepairBudgetExceeded(flow, decoderCharge + seedDelta + repair.PadLen + accounting)
+                || SessionReceiveBudgetExceeded(projected))
+            {
+                Count("repairs_dropped_limit");
+                return;
+            }
             flow._rxDecoders.Add(blockStart, decoder);
-            ChargeRepairMetadata(flow, blockStart, decoderCharge);
+            ChargeRepairMetadata(flow, blockStart, decoderCharge + seedDelta);
+            decoderBefore = decoder.AccountingCharge;
         }
-        else if (flow._peerFinReceived && !decoder.FinalKnown && decoder.ConfirmFinal(flow._peerFinalUnits))
+        else
         {
-            Count("repairs_bad_tail_k");
+            long beforeConfirm = decoder.AccountingCharge;
+            if (flow._peerFinReceived && !decoder.FinalKnown)
+            {
+                long confirmCharge = decoder.ProjectConfirmFinalAccounting(flow._peerFinalUnits);
+                long confirmInsertion = decoder.ProjectConfirmFinalInsertion(
+                    flow._peerFinalUnits, ReorderUnitMetadataCharge);
+                if (confirmCharge + confirmInsertion > 0
+                    && (FlowRepairBudgetExceeded(flow, confirmCharge)
+                        || SessionReceiveBudgetExceeded(confirmCharge + confirmInsertion
+                            + newKnownCharge + repair.PadLen)))
+                {
+                    Count("repairs_dropped_limit");
+                    return;
+                }
+                if (decoder.ConfirmFinal(flow._peerFinalUnits))
+                {
+                    Count("repairs_bad_tail_k");
+                }
+                long confirmDelta = Math.Max(0, decoder.AccountingCharge - beforeConfirm);
+                if (confirmDelta > 0)
+                {
+                    ChargeRepairMetadata(flow, blockStart, confirmDelta);
+                }
+            }
+            (long accounting, long decodedInsertion) = decoder.ProjectRepairAccounting(
+                k, repair.Lens, repair.PadLen, ReorderUnitMetadataCharge);
+            long projected = repair.PadLen + accounting + newKnownCharge + decodedInsertion;
+            if (FlowRepairBudgetExceeded(flow, repair.PadLen + accounting)
+                || SessionReceiveBudgetExceeded(projected))
+            {
+                Count("repairs_dropped_limit");
+                return;
+            }
+            decoderBefore = decoder.AccountingCharge;
         }
 
         RepairIngestStatus status = decoder.AddRepair(repair.Coefficients, repair.Lens, repair.PadLen, repair.Payload);
         if (status != RepairIngestStatus.DroppedMismatchedK)
         {
+            long actualDelta = Math.Max(0, decoder.AccountingCharge - decoderBefore);
+            if (actualDelta > 0)
+            {
+                ChargeRepairMetadata(flow, blockStart, actualDelta);
+            }
             for (int i = 0; i < k; i++)
             {
                 RecordKnownLength(flow, blockStart + (ulong)i, repair.Lens[i]);
             }
 
             ValidateByteWindow(flow, blockEnd - 1);
-            // GrowPad may retain more bytes than one equation's payload (the largest L seen so far).
-            // Charge every ingested equation that can reach the decoder to keep that growth bounded.
             flow._rxRepairBytes += repair.PadLen;
             _sessionRxRepairBytes += repair.PadLen;
             flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
             flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
-            ChargeRepairMetadata(flow, blockStart, equationCharge);
         }
 
         switch (status)
