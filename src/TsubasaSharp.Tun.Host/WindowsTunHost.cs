@@ -39,6 +39,7 @@ public sealed class WindowsTunHost : IAsyncDisposable
     private readonly object _statusLock = new();
     private ITunPlatformBackend? _backend;
     private PlatformTunTransactionManager? _manager;
+    private IPlatformJournalStore? _journalStore;
     private PlatformTransactionJournal? _journal;
     private TunPipeline? _pipeline;
     private VpnHoodTcpTerminator? _terminator;
@@ -110,7 +111,8 @@ public sealed class WindowsTunHost : IAsyncDisposable
                 {
                     throw new WindowsTunHostException("tun.backend_unavailable", "The Windows TUN platform backend could not be created.", exception);
                 }
-                _manager = new PlatformTunTransactionManager(_backend, _options.JournalStore ?? new InMemoryPlatformJournalStore());
+                _journalStore = _options.JournalStore ?? new InMemoryPlatformJournalStore();
+                _manager = new PlatformTunTransactionManager(_backend, _journalStore);
 
                 WindowsTunOpenOptions openOptions = new()
                 {
@@ -149,14 +151,23 @@ public sealed class WindowsTunHost : IAsyncDisposable
                     throw new WindowsTunHostException("tun.plan_rejected", "The split-TUN capture plan or local protection policy was rejected.", exception);
                 }
 
+                PlatformTunTransaction? transaction = null;
                 try
                 {
-                    PlatformTunTransaction transaction = await _manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
+                    transaction = await _manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
+                    _transactionId = transaction.TransactionId;
                     _journal = await _manager.ApplyAsync(transaction, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
+                }
+                catch (PlatformTransactionRollbackException rollbackException)
+                {
+                    _transactionId = rollbackException.TransactionId;
+                    _journal = await LoadFailedApplyJournalAsync(transaction, rollbackException.TransactionId).ConfigureAwait(false);
+                    throw new WindowsTunHostException("tun.route_apply_failed",
+                        "The Windows TUN route transaction could not be applied; its rollback did not complete and the journal is retained for recovery.", rollbackException);
                 }
                 catch (Exception exception)
                 {
@@ -247,7 +258,7 @@ public sealed class WindowsTunHost : IAsyncDisposable
         {
             try
             {
-                await StopAsync().ConfigureAwait(false);
+                await StopAsyncCore(ignorePipelineFault: failure?.Code == "tun.pipeline_failed").ConfigureAwait(false);
             }
             catch (Exception stopException)
             {
@@ -271,7 +282,9 @@ public sealed class WindowsTunHost : IAsyncDisposable
     /// still open, then disposes the pipeline (and its owned device). Safe to call after failed start or more
     /// than once. A failed rollback retains the journal, marks the host Faulted, and throws.
     /// </summary>
-    public async Task StopAsync()
+    public Task StopAsync() => StopAsyncCore(ignorePipelineFault: false);
+
+    private async Task StopAsyncCore(bool ignorePipelineFault)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
@@ -294,6 +307,7 @@ public sealed class WindowsTunHost : IAsyncDisposable
             if (pipelineTask is not null)
             {
                 try { await pipelineTask.ConfigureAwait(false); }
+                catch (Exception) when (ignorePipelineFault) { }
                 catch (Exception exception) { cleanupFailure = new WindowsTunHostException("tun.pipeline_failed", "The TUN packet pipeline faulted during shutdown.", exception); }
             }
             if (_terminator is not null)
@@ -396,25 +410,70 @@ public sealed class WindowsTunHost : IAsyncDisposable
         return failure;
     }
 
+    private async ValueTask<PlatformTransactionJournal> LoadFailedApplyJournalAsync(PlatformTunTransaction? transaction, string transactionId)
+    {
+        try
+        {
+            if (_journalStore is not null)
+            {
+                PlatformTransactionJournal? persisted = await _journalStore.LoadAsync(transactionId, CancellationToken.None).ConfigureAwait(false);
+                if (persisted is not null)
+                    return persisted;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        if (transaction is not null)
+            return transaction.Journal with { Status = PlatformTransactionStatus.RollbackFailed };
+        return new PlatformTransactionJournal
+        {
+            TransactionId = transactionId,
+            PlatformId = _backend?.PlatformId ?? "unknown",
+            Description = "TUN route apply rollback failure",
+            Status = PlatformTransactionStatus.RollbackFailed,
+            Entries = System.Collections.Immutable.ImmutableArray<PlatformJournalEntry>.Empty,
+        };
+    }
+
     private async ValueTask RecoverStaleJournalsAsync(CancellationToken cancellationToken)
     {
         try
         {
-            PlatformRecoveryReport report = await _manager!.RecoverAsync(cancellationToken).ConfigureAwait(false);
-            if (report.UnresolvedTransactionIds.Length != 0)
-                throw new WindowsTunHostException("tun.recovery_failed", "An incomplete TUN transaction could not be restored; the journal is retained.");
-            if (_options.JournalStore is ITunJournalInventory inventory)
+            if (_journalStore is ITunJournalInventory inventory)
             {
-                IReadOnlyList<PlatformTransactionJournal> all = await inventory.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+                IReadOnlyList<PlatformTransactionJournal> all = await inventory.LoadAllAsync(cancellationToken).ConfigureAwait(false)
+                    ?? throw new InvalidOperationException("The TUN journal inventory returned null.");
                 foreach (PlatformTransactionJournal journal in all)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!string.Equals(journal.PlatformId, _backend!.PlatformId, StringComparison.Ordinal))
+                    if (journal is null)
+                        throw new InvalidOperationException("The TUN journal inventory returned a null journal.");
+                    if (!string.Equals(journal.PlatformId, _backend!.PlatformId, StringComparison.Ordinal)
+                        || !JournalBelongsToCurrentAdapter(journal))
                         continue;
-                    if (journal.Status == PlatformTransactionStatus.Applied)
-                        await _manager.RollbackAsync(journal, cancellationToken).ConfigureAwait(false);
+                    switch (journal.Status)
+                    {
+                        case PlatformTransactionStatus.RolledBack:
+                            break;
+                        case PlatformTransactionStatus.Prepared:
+                            await _journalStore!.SaveAsync(journal with { Status = PlatformTransactionStatus.RolledBack }, cancellationToken).ConfigureAwait(false);
+                            break;
+                        case PlatformTransactionStatus.Applied:
+                        case PlatformTransactionStatus.Applying:
+                        case PlatformTransactionStatus.RollingBack:
+                        case PlatformTransactionStatus.RollbackFailed:
+                            await _manager!.RollbackAsync(journal, cancellationToken).ConfigureAwait(false);
+                            break;
+                        default:
+                            throw new InvalidOperationException("A stored TUN journal has an unsupported status.");
+                    }
                 }
+                return;
             }
+            PlatformRecoveryReport report = await _manager!.RecoverAsync(cancellationToken).ConfigureAwait(false);
+            if (report.UnresolvedTransactionIds.Length != 0)
+                throw new WindowsTunHostException("tun.recovery_failed", "An incomplete TUN transaction could not be restored; the journal is retained.");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -429,6 +488,9 @@ public sealed class WindowsTunHost : IAsyncDisposable
             throw new WindowsTunHostException("tun.recovery_failed", "A previous TUN route transaction could not be recovered before startup; the journal is retained.", exception);
         }
     }
+
+    private bool JournalBelongsToCurrentAdapter(PlatformTransactionJournal journal) =>
+        _backend is not ITunJournalAdapterScope scope || scope.OwnsJournal(journal, _options.InterfaceName);
 
     private async ValueTask<PlatformTunPlan> BuildPlanAsync(CancellationToken cancellationToken)
     {
@@ -536,6 +598,17 @@ public sealed class WindowsTunHost : IAsyncDisposable
             throw new WindowsTunHostException("tun.invalid_options", "Platform-reserved prefixes must be initialized CIDR prefixes.");
         if (_options.OpenTcpFlow is null)
             throw new WindowsTunHostException("tun.invalid_options", "A TCP flow opener is required for the TUN host.");
+        if (_options.TcpOptions is not null)
+        {
+            try
+            {
+                _options.TcpOptions.Validate();
+            }
+            catch (ArgumentException exception)
+            {
+                throw new WindowsTunHostException("tun.invalid_options", "The TCP terminator limits are invalid; no device or route was touched.", exception);
+            }
+        }
     }
 
     private static bool IsMulticast(IPAddress address)

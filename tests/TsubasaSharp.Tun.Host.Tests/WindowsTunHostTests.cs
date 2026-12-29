@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net;
 using System.Text;
 using TsubasaSharp.Client.Net;
@@ -152,6 +153,59 @@ public sealed class WindowsTunHostTests
     }
 
     [Fact]
+    public async Task Startup_apply_and_internal_rollback_failure_reports_rollback_failed_and_retains_journal()
+    {
+        string directory = CreateStateDirectory();
+        try
+        {
+            var backend = new RecordingPlatformBackend
+            {
+                FailApplyKeyContains = "test.route.capture",
+                FailRollbackKeyContains = "test.route.capture",
+            };
+            FakeWintunDevice device = NewDevice();
+            using FilePlatformJournalStore store = FilePlatformJournalStore.Open(directory);
+            await using var host = new WindowsTunHost(HostTestPackets.Options(backend, device, store: store));
+
+            WindowsTunHostException exception = await Assert.ThrowsAsync<WindowsTunHostException>(() => host.StartAsync());
+
+            Assert.Equal("tun.rollback_failed", exception.Code);
+            Assert.Equal(WindowsTunHostState.Faulted, host.Status.State);
+            Assert.Equal("tun.rollback_failed", host.Status.LastCleanupErrorCode);
+            string transactionId = Assert.IsType<string>(host.Status.TransactionId);
+            Assert.True(backend.State.Count > 0, "The failed compensation must leave the already-mutated backend state visible.");
+            Assert.Equal(12, backend.State.Count);
+            Assert.Contains("test:test.interface.mtu", backend.State.Keys);
+            Assert.True(device.Disposed);
+            AggregateException aggregate = Assert.IsType<AggregateException>(exception.InnerException);
+            WindowsTunHostException applyFailure = Assert.Single(aggregate.InnerExceptions.OfType<WindowsTunHostException>(), error => error.Code == "tun.route_apply_failed");
+            Assert.IsType<PlatformTransactionRollbackException>(applyFailure.InnerException);
+            WindowsTunHostException cleanupFailure = Assert.Single(aggregate.InnerExceptions.OfType<WindowsTunHostException>(), error => error.Code == "tun.rollback_failed");
+            Assert.IsType<PlatformTransactionRollbackException>(cleanupFailure.InnerException);
+            PlatformTransactionJournal retained = Assert.IsType<PlatformTransactionJournal>(await store.LoadAsync(transactionId));
+            Assert.Equal(PlatformTransactionStatus.RollbackFailed, retained.Status);
+            Assert.Contains(await store.LoadIncompleteAsync(), journal => journal.TransactionId == transactionId && journal.Status == PlatformTransactionStatus.RollbackFailed);
+
+            backend.FailApplyKeyContains = null;
+            backend.FailRollbackKeyContains = null;
+            FakeWintunDevice secondDevice = NewDevice();
+            await using var secondHost = new WindowsTunHost(
+                HostTestPackets.Options(backend, secondDevice, store: store, capture: "198.18.0.0/24"));
+            await secondHost.StartAsync();
+
+            Assert.Equal(WindowsTunHostState.Running, secondHost.Status.State);
+            PlatformTransactionJournal recovered = Assert.IsType<PlatformTransactionJournal>(await store.LoadAsync(transactionId));
+            Assert.Equal(PlatformTransactionStatus.RolledBack, recovered.Status);
+            await secondHost.StopAsync();
+            Assert.Empty(backend.State);
+        }
+        finally
+        {
+            DeleteStateDirectory(directory);
+        }
+    }
+
+    [Fact]
     public async Task Rollback_failure_retains_durable_journal_and_reports_faulted_state()
     {
         string directory = CreateStateDirectory();
@@ -225,6 +279,112 @@ public sealed class WindowsTunHostTests
     }
 
     [Fact]
+    public async Task Startup_recovers_incomplete_journals_newest_first_for_the_current_adapter()
+    {
+        string directory = CreateStateDirectory();
+        try
+        {
+            var backend = new RecordingPlatformBackend();
+            using FilePlatformJournalStore store = FilePlatformJournalStore.Open(directory);
+            PlatformTransactionJournal older = ManualJournal("windows-tun:recover-older", "scripted plan for ts-tun-test",
+                "recover.older", "orig-older", "older-new", PlatformTransactionStatus.Applying);
+            PlatformTransactionJournal newer = ManualJournal("windows-tun:recover-newer", "scripted plan for ts-tun-test",
+                "recover.newer", "orig-newer", "newer-new", PlatformTransactionStatus.RollbackFailed);
+            await store.SaveAsync(older);
+            string journalsDirectory = Path.Combine(directory, "journals");
+            string olderPath = Assert.Single(Directory.GetFiles(journalsDirectory, "*.json"));
+            await store.SaveAsync(newer);
+            string newerPath = Assert.Single(Directory.GetFiles(journalsDirectory, "*.json"), path => !string.Equals(path, olderPath, StringComparison.Ordinal));
+            File.SetLastWriteTimeUtc(olderPath, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            File.SetLastWriteTimeUtc(newerPath, new DateTime(2026, 1, 1, 0, 0, 1, DateTimeKind.Utc));
+            backend.WriteLog.Clear();
+            FakeWintunDevice device = NewDevice();
+            await using var host = new WindowsTunHost(HostTestPackets.Options(backend, device, store: store));
+
+            await host.StartAsync();
+
+            int newerIndex = backend.WriteLog.FindIndex(static line => line.Contains("test:recover.newer=orig-newer", StringComparison.Ordinal));
+            int olderIndex = backend.WriteLog.FindIndex(static line => line.Contains("test:recover.older=orig-older", StringComparison.Ordinal));
+            Assert.True(newerIndex >= 0 && olderIndex > newerIndex,
+                "Recovery must restore the newest incomplete journal first: " + string.Join(" | ", backend.WriteLog));
+            Assert.Equal(PlatformTransactionStatus.RolledBack, Assert.IsType<PlatformTransactionJournal>(await store.LoadAsync(older.TransactionId)).Status);
+            Assert.Equal(PlatformTransactionStatus.RolledBack, Assert.IsType<PlatformTransactionJournal>(await store.LoadAsync(newer.TransactionId)).Status);
+            await host.StopAsync();
+        }
+        finally
+        {
+            DeleteStateDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Startup_leaves_another_adapters_applied_journal_untouched()
+    {
+        string directory = CreateStateDirectory();
+        try
+        {
+            var backend = new RecordingPlatformBackend();
+            using FilePlatformJournalStore store = FilePlatformJournalStore.Open(directory);
+            PlatformTransactionJournal foreign = ManualJournal("windows-tun:other-adapter", "scripted plan for other-tun",
+                "foreign.route", null, "foreign-new", PlatformTransactionStatus.Applied);
+            await store.SaveAsync(foreign);
+            backend.State["test:foreign.route"] = "foreign-new";
+            backend.WriteLog.Clear();
+            FakeWintunDevice device = NewDevice();
+            await using var host = new WindowsTunHost(HostTestPackets.Options(backend, device, store: store));
+
+            await host.StartAsync();
+
+            Assert.Equal("foreign-new", backend.State["test:foreign.route"]);
+            Assert.Equal(PlatformTransactionStatus.Applied, Assert.IsType<PlatformTransactionJournal>(await store.LoadAsync(foreign.TransactionId)).Status);
+            Assert.DoesNotContain(backend.WriteLog, static line => line.Contains("foreign.route", StringComparison.Ordinal));
+            await host.StopAsync();
+            Assert.Equal("foreign-new", backend.State["test:foreign.route"]);
+            Assert.Equal(PlatformTransactionStatus.Applied, Assert.IsType<PlatformTransactionJournal>(await store.LoadAsync(foreign.TransactionId)).Status);
+        }
+        finally
+        {
+            DeleteStateDirectory(directory);
+        }
+    }
+
+    [Fact]
+    public async Task Full_ipv4_capture_opts_in_nonprotected_private_ranges_and_keeps_protections_bypassed()
+    {
+        var backend = new RecordingPlatformBackend();
+        FakeWintunDevice device = NewDevice();
+        WindowsTunHostOptions options = HostTestPackets.Options(backend, device) with
+        {
+            Capture = CaptureConfiguration.Split(IpPrefix.Parse("0.0.0.0/0")),
+        };
+        await using var host = new WindowsTunHost(options);
+
+        await host.StartAsync();
+
+        PlatformTunPlan plan = Assert.Single(backend.Plans);
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("8.8.8.8")));
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("10.1.2.3")));
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("172.16.5.5")));
+        // privacy-scan: allow-next-line ip.private reason="Synthetic RFC 1918 fixture used only to verify full-capture planning"
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("192.168.50.50")));
+        // privacy-scan: allow-next-line ip.cgnat reason="Synthetic shared-address fixture used only to verify full-capture planning"
+        Assert.True(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("100.64.1.1")));
+        Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("198.51.100.10")));
+        Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("192.168.1.20")));
+        Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("192.168.1.255")));
+        Assert.False(plan.CapturePlan.Capture.CapturesDestination(IPAddress.Parse("10.77.0.1")));
+        string[] bypass = plan.BypassRoutes.Select(static route => route.Prefix.ToString()).ToArray();
+        Assert.Contains("198.51.100.10/32", bypass);
+        Assert.Contains("192.168.1.20/32", bypass);
+        Assert.Contains("192.168.1.255/32", bypass);
+        Assert.Contains("10.77.0.1/32", bypass);
+        Assert.Equal(ProtectionKind.RelayEndpoint, plan.CapturePlan.Protections.Match(IPAddress.Parse("198.51.100.10"))!.Kind);
+        Assert.Equal(ProtectionKind.LocalHost, plan.CapturePlan.Protections.Match(IPAddress.Parse("192.168.1.20"))!.Kind);
+        await host.StopAsync();
+        Assert.Empty(backend.State);
+    }
+
+    [Fact]
     public async Task Invalid_options_are_rejected_before_opening_the_device_or_touching_routes()
     {
         var cases = new (string Code, Func<WindowsTunHostOptions, WindowsTunHostOptions> Mutate)[]
@@ -233,6 +393,7 @@ public sealed class WindowsTunHostTests
             ("tun.invalid_options", options => options with { Mtu = 575 }),
             ("tun.invalid_options", options => options with { TunnelIPv4Address = IPAddress.Loopback }),
             ("tun.invalid_options", options => options with { OpenTcpFlow = null! }),
+            ("tun.invalid_options", options => options with { TcpOptions = new TcpStack.VpnHoodTcpTerminatorOptions { MaxConcurrentConnections = 0 } }),
             ("tun.ipv6_unsupported", options => options with { Capture = CaptureConfiguration.FullTunnel }),
             ("tun.ipv6_unsupported", options => options with { Capture = CaptureConfiguration.Split(IpPrefix.Parse("fd00::/8")) }),
             ("tun.no_capture_routes", options => options with { Capture = CaptureConfiguration.SplitEmpty }),
@@ -398,6 +559,22 @@ public sealed class WindowsTunHostTests
         return PlatformTunPlan.Create(capturePlan,
             new TunInterfaceRequest("ts-tun-test", IPAddress.Parse("10.77.0.1"), ipv6Address: null, mtu: 1500));
     }
+
+    private static PlatformTransactionJournal ManualJournal(
+        string transactionId, string description, string keyName, string? original, string applied, PlatformTransactionStatus status) =>
+        new()
+        {
+            TransactionId = transactionId,
+            PlatformId = "windows-tun",
+            Description = description,
+            Status = status,
+            Entries = ImmutableArray.Create(new PlatformJournalEntry
+            {
+                Key = new PlatformResourceKey("test", keyName),
+                OriginalValue = original,
+                NewValue = applied,
+            }),
+        };
 
     private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
     {

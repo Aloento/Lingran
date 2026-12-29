@@ -22,7 +22,7 @@ namespace TsubasaSharp.Tun.Windows;
 /// creation/enablement, and it does not create the Wintun device. It is validated only through a scripted fake runner;
 /// no live Windows route/address/MTU path has been exercised by this repository's ordinary tests.
 /// </summary>
-public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
+public sealed class WindowsTunPlatformBackend : ITunPlatformBackend, ITunJournalAdapterScope
 {
     public const string DefaultPowerShellPath = @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
     internal const string WintunDescriptionPrefix = "Wintun Userspace Tunnel";
@@ -158,6 +158,47 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
             }
         }
         return interfaces;
+    }
+
+    /// <inheritdoc />
+    public bool OwnsJournal(PlatformTransactionJournal journal, string interfaceName)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        if (string.IsNullOrWhiteSpace(interfaceName) || journal.Entries.IsDefault
+            || !string.Equals(journal.PlatformId, PlatformId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        bool found = false;
+        foreach (PlatformJournalEntry entry in journal.Entries)
+        {
+            if (entry is null)
+                return false;
+            string? alias = entry.Key.Area switch
+            {
+                InterfaceMtuArea or InterfaceMetricArea or AddressArea => LeadingAlias(entry.Key.Name),
+                RouteArea => CaptureRouteAlias(entry.Key.Name),
+                _ => null,
+            };
+            if (alias is null)
+                continue;
+            if (!string.Equals(alias, interfaceName, StringComparison.OrdinalIgnoreCase))
+                return false;
+            found = true;
+        }
+        return found;
+    }
+
+    private static string? LeadingAlias(string name)
+    {
+        int separator = name.IndexOf('|');
+        return separator > 0 ? name[..separator] : null;
+    }
+
+    private static string? CaptureRouteAlias(string name)
+    {
+        string[] parts = name.Split('|');
+        return parts.Length == 5 && parts[0] == CaptureRole ? parts[2] : null;
     }
 
     public async ValueTask<PlatformChangeSet> PrepareAsync(PlatformTunPlan plan, CancellationToken cancellationToken = default)

@@ -271,15 +271,15 @@ Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not 
 no throughput, fairness or anti-detection threshold is claimed.
 
 On the same local native-gated run after merging main (including the Windows TUN host slice),
-`TsubasaSharp.Cli.Tests` recorded **116 passed** (including six `ThinQuicFact` cases covering
+`TsubasaSharp.Cli.Tests` recorded **117 passed** (including six `ThinQuicFact` cases covering
 `check-config --check-secrets` thin composition, multi-node/default-pool reporting, custom DNS,
 trust-root handling and the compiled `ServerHost serve` + `Cli run`
-SOCKS5→QUIC-STREAM/1→TCP-exit end-to-end case, plus six injected-double TUN CLI tests),
+SOCKS5→QUIC-STREAM/1→TCP-exit end-to-end case, plus seven injected-double TUN CLI tests),
 `TsubasaSharp.Config.Tests` recorded **303 passed**, `TsubasaSharp.Tun.Host.Tests` recorded
-**12 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **115 passed, 1 skipped** (the
+**17 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **115 passed, 1 skipped** (the
 real-Pebble ACME case), including the certificate-rotation and active-probe native cases. The
-full solution native-gated run recorded **3,751 passed, 12 skipped, 0 failed of 3,763** across 43
-assemblies; the ungated Release run recorded **3,696 passed, 67 skipped, 0 failed of 3,763**.
+full solution native-gated run recorded **3,758 passed, 12 skipped, 0 failed of 3,770** across 43
+assemblies; the ungated Release run recorded **3,703 passed, 67 skipped, 0 failed of 3,770**.
 These are bounded local results, not production, remote-node, anti-detection or throughput
 qualification.
 

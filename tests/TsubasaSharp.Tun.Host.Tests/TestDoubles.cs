@@ -14,7 +14,7 @@ using TunParsedIpPacket = TsubasaSharp.Tun.Packets.ParsedIpPacket;
 
 namespace TsubasaSharp.Tun.Host.Tests;
 
-internal sealed class RecordingPlatformBackend : ITunPlatformBackend
+internal sealed class RecordingPlatformBackend : ITunPlatformBackend, ITunJournalAdapterScope
 {
     public string PlatformId { get; set; } = "windows-tun";
     public List<PlatformTunPlan> Plans { get; } = [];
@@ -24,6 +24,9 @@ internal sealed class RecordingPlatformBackend : ITunPlatformBackend
     public string? FailRollbackKeyContains { get; set; }
     public int WriteCalls { get; private set; }
     private bool _failedApply;
+
+    public bool OwnsJournal(PlatformTransactionJournal journal, string interfaceName) =>
+        journal.Description.Contains(interfaceName, StringComparison.Ordinal);
 
     public ValueTask<PlatformChangeSet> PrepareAsync(PlatformTunPlan plan, CancellationToken cancellationToken = default)
     {

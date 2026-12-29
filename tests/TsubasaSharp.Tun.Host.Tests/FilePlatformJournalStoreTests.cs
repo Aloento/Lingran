@@ -76,6 +76,31 @@ public sealed class FilePlatformJournalStoreTests
     }
 
     [Fact]
+    public async Task Stored_journal_filename_must_be_the_canonical_transaction_hash()
+    {
+        string directory = CreateStateDirectory();
+        try
+        {
+            using FilePlatformJournalStore store = FilePlatformJournalStore.Open(directory);
+            await store.SaveAsync(Journal("tx-canonical", PlatformTransactionStatus.Applied));
+            string journalsDirectory = Path.Combine(directory, "journals");
+            string saved = Assert.Single(Directory.GetFiles(journalsDirectory, "*.json"));
+            string nonCanonical = Path.Combine(journalsDirectory, "not-the-canonical-hash.json");
+            File.Copy(saved, nonCanonical);
+
+            WindowsTunHostException exception = await Assert.ThrowsAsync<WindowsTunHostException>(() => store.LoadAllAsync().AsTask());
+
+            Assert.Equal("tun.journal_corrupt", exception.Code);
+            File.Delete(nonCanonical);
+            Assert.Single(await store.LoadAllAsync());
+        }
+        finally
+        {
+            DeleteStateDirectory(directory);
+        }
+    }
+
+    [Fact]
     public async Task Save_rejects_an_uninitialized_or_duplicate_entry_journal()
     {
         string directory = CreateStateDirectory();

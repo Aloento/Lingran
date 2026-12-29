@@ -211,6 +211,11 @@ public sealed class FilePlatformJournalStore : IPlatformJournalStore, ITunJourna
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 PlatformTransactionJournal journal = await ReadJournalAsync(path, cancellationToken).ConfigureAwait(false);
+                if (!string.Equals(Path.GetFileName(path), Path.GetFileName(JournalPath(journal.TransactionId)), StringComparison.Ordinal))
+                {
+                    throw new WindowsTunHostException("tun.journal_corrupt", "A stored TUN transaction journal filename does not match its transaction id.",
+                        new InvalidDataException("A stored TUN journal filename does not match its transaction id."));
+                }
                 result.Add(journal);
             }
             return result;

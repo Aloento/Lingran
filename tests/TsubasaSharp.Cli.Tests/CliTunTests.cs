@@ -286,6 +286,58 @@ public sealed class CliTunTests
         }
     }
 
+    [Fact]
+    public async Task Opt_in_cli_run_reports_rollback_failed_when_apply_and_compensation_both_fail()
+    {
+        using var directory = new CliTempDirectory();
+        HostBuild build = await ClientHostTestData.CreateHostAsync();
+        try
+        {
+            JsonObject document = CliTestConfig.SingleNode(port: build.Port);
+            AddTun(document);
+            string path = directory.WriteConfig(document);
+            string stateDirectory = directory.FilePath("tun-state");
+            var backend = new CliTestPlatformBackend
+            {
+                FailApplyKeyContains = "test:interface",
+                FailRollbackKeyContains = "test:interface",
+            };
+            var device = new CliTestTunDevice("ts-tun-test", 1500);
+            var runtime = new CliTunRuntime
+            {
+                ComposeHost = (_, _, _, _, _, _, _) => Task.FromResult<(TsubasaSharp.ClientHost.ClientHost? Host, IReadOnlyList<CliDiagnostic> Diagnostics)>((build.Host, [])),
+                CreateHost = options => new WindowsTunHost(options with
+                {
+                    Backend = backend,
+                    OpenDevice = _ => device,
+                }),
+            };
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            CliHarnessResult result = await CliHarness.RunAsync(
+                ["run", "--config", path, "--tun-adapter", "ts-tun-test", "--tun-state-dir", stateDirectory],
+                cancellation.Token, tunRuntime: runtime);
+
+            Assert.Equal(1, result.ExitCode);
+            Assert.Contains("tun: starting adapter=ts-tun-test mode=open-existing", result.StandardOutput);
+            Assert.DoesNotContain("tun: ready", result.AllOutput);
+            Assert.Contains("error: cli.tun_rollback_failed", result.StandardError);
+            Assert.Contains("run: rejected", result.StandardError);
+            Assert.True(device.Disposed);
+            using (FilePlatformJournalStore store = FilePlatformJournalStore.Open(stateDirectory))
+            {
+                PlatformTransactionJournal journal = Assert.Single(await store.LoadAllAsync());
+                Assert.Equal(PlatformTransactionStatus.RollbackFailed, journal.Status);
+                Assert.Contains(await store.LoadIncompleteAsync(), item => item.TransactionId == journal.TransactionId && item.Status == PlatformTransactionStatus.RollbackFailed);
+            }
+            ClientHostTestData.AssertLoopbackPortAvailable(build.Port);
+        }
+        finally
+        {
+            await build.DisposeAsync();
+        }
+    }
+
     private static void AddTun(JsonObject document)
     {
         document["tun"] = new JsonObject
@@ -323,6 +375,7 @@ public sealed class CliTunTests
         public Dictionary<string, string> State { get; } = new(StringComparer.Ordinal);
         public List<PlatformTunPlan> Plans { get; } = [];
         public string? FailApplyKeyContains { get; init; }
+        public string? FailRollbackKeyContains { get; init; }
         public bool FailedApply { get; private set; }
 
         public ValueTask<PlatformChangeSet> PrepareAsync(PlatformTunPlan plan, CancellationToken cancellationToken = default)
@@ -354,6 +407,11 @@ public sealed class CliTunTests
             {
                 FailedApply = true;
                 throw new IOException("Injected TUN route apply failure.");
+            }
+            if (value is null && FailRollbackKeyContains is not null
+                && key.ToString().Contains(FailRollbackKeyContains, StringComparison.Ordinal))
+            {
+                throw new IOException("Injected TUN rollback failure.");
             }
             if (value is null)
                 State.Remove(key.ToString());

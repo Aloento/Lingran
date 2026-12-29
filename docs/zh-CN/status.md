@@ -36,7 +36,7 @@
 ## 本树已验证
 
 - 仓库检查通过：`check-v1-tree.py`（91 个项目，48 源码、43 测试，无已退役旧项目引用）、`check-docs.py`（七个配对页面，链接可解析）、`check-privacy.py` 与 `privacy-scan.py --tracked`（0 发现）。
-- 本地 Windows x64 Release 构建与运行成功，0 警告、0 错误。非门控运行通过：43 个测试程序集共 3,763 项，3,696 通过、67 跳过、0 失败。设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备的 MsQuic 2.6.5 OpenSSL x64 DLL 时，原生门控运行也通过：共 3,763 项，3,751 通过、12 跳过、0 失败（QuicStreams 72/72、CLI 116/116、ServerHost 115 通过/1 跳过、Tun.Host 12/12）。
+- 本地 Windows x64 Release 构建与运行成功，0 警告、0 错误。非门控运行通过：43 个测试程序集共 3,770 项，3,703 通过、67 跳过、0 失败。设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备的 MsQuic 2.6.5 OpenSSL x64 DLL 时，原生门控运行也通过：共 3,770 项，3,758 通过、12 跳过、0 失败（QuicStreams 72/72、CLI 117/117、ServerHost 115 通过/1 跳过、Tun.Host 17/17）。
 - 测试套件覆盖严格配置校验、回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、TCP 的显式自定义 DNS、策略/规则集流程、auth/ACME、Cover 默认值、桌面运行时检视/生命周期、平台规划器以及注入的系统代理/TUN 后端，还覆盖可选 UDP DATAGRAM 回环用例（带标签控制流、同连接数据报、未协商失败关闭、共享并发上限、准入前/未知流/格式错误数据报丢弃、控制流 FIN/RESET 退役、空闲/生命周期到期、载荷边界、上游重置 `0x2002`，以及真实 `ClientHost` + `EntryServer` SOCKS5 UDP ASSOCIATE 中继）。它还覆盖显式启用的 Windows TUN 宿主切片（真实宿主、规划、持久化文件日志、`TunPipeline` 与 `VpnHoodTcpTerminator` 配合注入后端/设备/流替身，另有 CLI 与 `ClientHost` 接线测试）。原 TS1/Session、HTTP-lane、旧出口服务、Relay 跳点/节点与 Gateway L3 适配器测试已随对应运行时移除。
 - 原生 QUIC-STREAM/1 测试用例为受环境门控的回环测试；本机记录证据为 Windows x64。CI 暂存固定的 2.6.5 OpenSSL 运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件；由于没有固定 dylib，macOS 运行器仅做纯托管构建/测试；ARM64 库仅暂存并交叉构建，不执行。此前记录的原生证据不构成对远程节点、丢包网络、Linux/macOS/ARM64 原生执行或生产的声明。
 - Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`。本产品仅记录这一要求，绝不修改 `net.core.*` sysctl。
