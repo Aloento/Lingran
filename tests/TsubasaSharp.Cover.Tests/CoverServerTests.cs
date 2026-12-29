@@ -18,13 +18,13 @@ public sealed class CoverServerTests
 {
     private static string Fingerprint(X509Certificate2 certificate) => Convert.ToHexStringLower(SHA256.HashData(certificate.RawData));
 
-    private static CoverServerOptions WelcomeOptions(ICertificateSource source, string[] domains, bool allowSelfSigned = true) => new()
+    private static CoverServerOptions WelcomeOptions(ICertificateSource source, string[] domains, bool allowSelfSigned = true, SslProtocols? tlsProtocols = null) => new()
     {
         Mode = CoverSiteMode.Welcome,
         ListenAddress = IPAddress.Loopback,
         ListenPort = 0,
         ManagementPort = 0,
-        TlsProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+        TlsProtocols = tlsProtocols ?? (SslProtocols.Tls12 | SslProtocols.Tls13),
         Certificates = new CoverCertificateOptions
         {
             Source = source,
@@ -89,10 +89,13 @@ public sealed class CoverServerTests
     }
 
     // .NET 11's Network.framework SslStream adapter drops a peer's first TLS flight when it arrives
-    // before the framer starts; in-process TLS 1.3 server/client handshakes consequently stall or fail
-    // (dotnet/runtime#138774). dotnet/runtime#134260 fixes this only on main for .NET 12, not release/11.0.
-    // On that runtime, use the TLS 1.2 compatibility path for this test's transport assertions and
-    // gate only its positive TLS 1.3 handshake; Linux and .NET 12+ keep the TLS 1.3 positive coverage.
+    // before the framer starts; any NW-eligible in-process TLS handshake can consequently stall or fail
+    // (dotnet/runtime#138774), not only TLS 1.3. dotnet/runtime#134260 fixes this only on main for
+    // .NET 12, not release/11.0. The PAL admits only None/Tls13/Tls12|Tls13 to Network.framework, so
+    // explicit TLS 1.2 is routed to SecureTransport on both sides. Under that runtime this test uses
+    // the TLS 1.2 compatibility configuration to keep HTTP/2, HTTP/1.1, raw keep-alive and management
+    // coverage running, and gates only its positive TLS 1.3 handshake. Linux and .NET 12+ Network.framework
+    // keep the default TLS 1.3 + TLS 1.2 configuration and positive TLS 1.3 assertion.
     private static bool IsMacOsNetworkFrameworkNet11Runtime() =>
         OperatingSystem.IsMacOS() && IsMacOsNetworkFrameworkEnabled() && Environment.Version.Major < 12;
 
@@ -100,7 +103,11 @@ public sealed class CoverServerTests
     public async Task WelcomeMode_ServesTlsHttp2AndHttp11_WithPersistentSelfSignedRiskVisible()
     {
         var logs = new TestLoggerFactory();
-        await using var server = new CoverServer(WelcomeOptions(SelfSignedCertificateSource.Create(["cover.example"]), ["cover.example"]), logs);
+        var options = WelcomeOptions(
+            SelfSignedCertificateSource.Create(["cover.example"]),
+            ["cover.example"],
+            tlsProtocols: IsMacOsNetworkFrameworkNet11Runtime() ? SslProtocols.Tls12 : null);
+        await using var server = new CoverServer(options, logs);
         await server.StartAsync();
 
         Assert.True(server.BoundPort > 0);
@@ -113,7 +120,10 @@ public sealed class CoverServerTests
         Assert.Equal("127.0.0.1", status.ListenAddress);
         Assert.Equal(server.BoundPort, status.ListenPort);
         Assert.Equal(new[] { "HTTP/1.1", "HTTP/2" }, status.HttpProtocols);
-        Assert.Equal(new[] { "TLS 1.3", "TLS 1.2" }, status.TlsProtocols);
+        var expectedTlsProtocols = IsMacOsNetworkFrameworkNet11Runtime()
+            ? new[] { "TLS 1.2" }
+            : new[] { "TLS 1.3", "TLS 1.2" };
+        Assert.Equal(expectedTlsProtocols, status.TlsProtocols);
         Assert.True(status.HighRiskSelfSignedInUse);
         Assert.False(status.AntiDetectionEligible);
         Assert.True(status.Certificate.HasActiveCertificate);
@@ -156,9 +166,9 @@ public sealed class CoverServerTests
         Assert.Equal("http/1.1", raw.NegotiatedApplicationProtocol.ToString());
         Assert.NotNull(raw.RemoteLeaf);
         Assert.Equal(status.Certificate.Sha256Fingerprint, Fingerprint(raw.RemoteLeaf!));
-        // The server is configured for both TLS 1.2 and TLS 1.3. Which one is selected is
-        // platform-dependent: Windows 10 Schannel negotiates TLS 1.2, while OpenSSL and newer
-        // Schannel versions prefer TLS 1.3. Both are valid outcomes of this configuration.
+        // On the .NET 11 Network.framework path the server and client are explicit TLS 1.2
+        // (SecureTransport fallback). Elsewhere the server offers both TLS 1.2 and TLS 1.3: Windows 10
+        // Schannel negotiates TLS 1.2, while OpenSSL and newer Schannel versions prefer TLS 1.3.
         Assert.True(raw.SslProtocol is SslProtocols.Tls12 or SslProtocols.Tls13);
         await raw.SendRequestAsync("GET", "/contact", "cover.example");
         var contact = await raw.ReadResponseAsync();
@@ -205,7 +215,8 @@ public sealed class CoverServerTests
             Assert.Equal("Welcome", root.GetProperty("mode").GetString());
             Assert.True(root.GetProperty("highRiskSelfSignedInUse").GetBoolean());
             Assert.False(root.GetProperty("antiDetectionEligible").GetBoolean());
-            Assert.Contains(root.GetProperty("tlsProtocols").EnumerateArray(), item => item.GetString() == "TLS 1.3");
+            var expectedActiveTls = IsMacOsNetworkFrameworkNet11Runtime() ? "TLS 1.2" : "TLS 1.3";
+            Assert.Contains(root.GetProperty("tlsProtocols").EnumerateArray(), item => item.GetString() == expectedActiveTls);
             var certificate = root.GetProperty("certificate");
             Assert.Equal("SelfSigned", certificate.GetProperty("trustLevel").GetString());
             Assert.True(certificate.GetProperty("highRiskSelfSignedInUse").GetBoolean());
