@@ -37,6 +37,26 @@ internal static class BuiltinDiagnosticMessages
         c.Add("diagnostic.cached-observed-at-missing", "Cached evidence has no observation time, so its conclusion cannot be relied on.", "缓存证据没有观测时间，其结论不可依赖。");
         c.Add("diagnostic.invalid-evidence", "At least one evidence item was malformed and dropped.", "至少一条证据格式不完整，已被丢弃。");
 
+
+        // Config-derived probe limitation text (desktop Tools check cards).
+        c.Add("config.dns-fake-ip.config-and-facts-only", "Evaluates the validated client fake-IP settings and caller-supplied occupied CIDRs only; it does not inspect DNS listeners, OS routes, interfaces or live queries.", "仅评估通过校验的客户端 Fake-IP 设置与调用方提供的已占用 CIDR；不检查 DNS 监听器、操作系统路由、网络接口或实时查询。");
+        c.Add("config.dns-fake-ip.occupied-ranges-required", "Fake-IP is enabled but no occupied CIDR ranges were supplied, so overlap with local resolvers, loopback services or reserved ranges cannot be assessed.", "Fake-IP 已启用，但未提供已占用 CIDR 范围，因此无法评估是否与本地解析器、回环服务或保留范围重叠。");
+        c.Add("config.dns-fake-ip.invalid-facts", "The caller-supplied occupied prefixes are malformed or exceed the fixed limit; only counts are reported.", "调用方提供的已占用前缀格式有误或超过固定上限；仅报告计数。");
+        c.Add("config.dns-fake-ip.invalid-config", "The client configuration carried a malformed fake-IP prefix.", "客户端配置包含格式有误的 Fake-IP 前缀。");
+        c.Add("config.encrypted-dns.config-and-facts-only", "Combines validated client DNS settings with caller-supplied observations only; it performs no DNS resolution, TLS handshake, trust-store access or live fallback check.", "仅结合通过校验的客户端 DNS 设置与调用方提供的观测；不执行 DNS 解析、TLS 握手、信任库访问或实时回退检查。");
+        c.Add("config.encrypted-dns.not-configured", "The client uses system DNS, so there is no encrypted upstream configuration for this check to evaluate.", "客户端使用系统 DNS，因此没有可供此检查评估的加密上游配置。");
+        c.Add("config.encrypted-dns.observations-missing", "Encrypted upstream configuration is present but caller observations for certificate validation, bootstrap resolution or plaintext fallback are incomplete.", "存在加密上游配置，但调用方关于证书校验、引导解析或明文回退的观测不完整。");
+        c.Add("config.ts1-auth.config-and-facts-only", "Reads credential references (not their contents) from the validated client configuration and combines them with caller-supplied observations only; it does not read secrets, verify certificates or check a clock.", "仅从通过校验的客户端配置读取凭据引用（而非其内容），并结合调用方提供的观测；不读取密钥、不验证证书，也不检查时钟。");
+        c.Add("config.ts1-auth.observations-missing", "Credential references are present but caller observations for certificate identity, authentication material or clock validity are incomplete.", "存在凭据引用，但调用方关于证书身份、认证材料或时钟有效性的观测不完整。");
+        c.Add("config.ts1-auth.invalid-config", "The validated client configuration did not resolve its default pool members to nodes.", "通过校验的客户端配置未能把默认出口池成员解析为节点。");
+        c.Add("config.local-ports-acl.config-and-facts-only", "Evaluates the validated local listener plan against caller-supplied observations only; it does not inspect sockets, firewall rules, ACLs, processes or users.", "仅根据调用方提供的观测评估通过校验的本地监听计划；不检查套接字、防火墙规则、ACL、进程或用户。");
+        c.Add("config.local-ports-acl.observations-missing", "Listener or access-control observations are incomplete, so actual binding and admission cannot be compared with the client plan.", "监听器或访问控制观测不完整，无法将实际绑定与准入情况与客户端计划进行比较。");
+        c.Add("config.system-proxy.plan-and-facts-only", "Compares the validated system-proxy plan with caller-supplied observations only; it does not read or change operating-system proxy settings, PAC files or environment variables.", "仅将通过校验的系统代理计划与调用方提供的观测进行比较；不读取也不更改操作系统代理设置、PAC 文件或环境变量。");
+        c.Add("config.system-proxy.invalid-facts", "The caller-supplied system-proxy applied state is not a recognized value.", "调用方提供的系统代理已应用状态不是可识别的值。");
+        c.Add("config.rules-snapshot.builtin-only", "Validates only the embedded built-in catalog (all-or-nothing hash, shape and load checks). It does not inspect an active, modified or downloaded snapshot and makes no signature-trust or legal-review claim.", "仅验证内嵌的内置规则目录（哈希、结构和加载的全有或全无检查）。不检查正在使用的、被修改的或下载的快照，也不作签名信任或法律审查方面的宣称。");
+        c.Add("net.local-proxy.listener-only", "Only the configured loopback listener was contacted. This checks a no-auth SOCKS5 greeting or an asterisk-form HTTP OPTIONS response; it does not verify forwarding, outbound path, authentication configuration or leak prevention.", "仅联系已配置的回环监听器。此检查发送无认证的 SOCKS5 问候或星号形式的 HTTP OPTIONS 请求；不验证转发、出站路径、认证配置或泄漏防护。");
+        c.Add("net.tcp-tls.handshake-only", "Only TCP reachability and TLS certificate validation are exercised. Certificate revocation is not checked. No HTTP request, proxy or application data is sent.", "仅测试 TCP 可达性与 TLS 证书验证。不检查证书吊销。不发送任何 HTTP 请求、代理或应用数据。");
+
         c.Add("export.title", "Tsubasa Sharp diagnostic report", "Tsubasa Sharp 诊断报告");
         c.Add("export.field.group", "Group", "分组");
         c.Add("group.configuration", "Configuration checks", "配置检查");

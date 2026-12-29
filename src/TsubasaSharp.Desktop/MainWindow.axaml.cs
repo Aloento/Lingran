@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
@@ -30,6 +31,7 @@ public partial class MainWindow : Window
         _initialized = true;
         if (DataContext is MainWindowViewModel viewModel)
         {
+            viewModel.PropertyChanged += OnViewModelPropertyChanged;
             viewModel.UpdateWindowWidth(ClientSize.Width);
             _runtimeTimer.Start();
             await viewModel.InitializeAsync();
@@ -46,8 +48,21 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        if (DataContext is MainWindowViewModel viewModel)
+        {
+            viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        }
+
         _runtimeTimer.Stop();
         _runtimeTimer.Tick -= OnRuntimeTimerTick;
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.CurrentPage))
+        {
+            PageScrollViewer.Offset = default;
+        }
     }
 
     private void OnSizeChanged(object? sender, SizeChangedEventArgs e)
