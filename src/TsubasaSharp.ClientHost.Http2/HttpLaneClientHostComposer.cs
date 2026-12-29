@@ -127,11 +127,13 @@ public static class HttpLaneClientHostComposer
                 BearerToken = credential.RevealToken(),
                 MaxPacketSize = options.MaxPacketSize,
                 OutboundQueueCapacity = options.OutboundQueueCapacity,
+                MaxWriteBatchBytes = options.MaxWriteBatchBytes,
+                InitialHttp2StreamWindowSize = options.InitialHttp2StreamWindowSize,
                 AllowInsecureLoopback = false,
                 TrustRoots = options.TrustRoots,
             };
 
-            // The existing carrier factory validates MaxPacketSize and OutboundQueueCapacity using
+            // The existing carrier factory validates packet, queue, batch and receive-window options using
             // the same APIs as a direct caller. Validation failures surface as ArgumentOutOfRangeException.
             HttpLaneCarrierFactory factory = new(laneOptions);
             HttpLaneAuthenticationGate gate = new(secrets, node.Id, credential, options.TimeProvider);
@@ -144,7 +146,9 @@ public static class HttpLaneClientHostComposer
                 gate,
                 exit,
                 options.MaxPacketSize,
-                options.OutboundQueueCapacity));
+                options.OutboundQueueCapacity,
+                options.MaxWriteBatchBytes,
+                options.InitialHttp2StreamWindowSize));
         }
 
         return bindings.ToArray();

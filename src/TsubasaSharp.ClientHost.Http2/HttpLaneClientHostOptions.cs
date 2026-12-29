@@ -12,8 +12,14 @@ public sealed class HttpLaneClientHostOptions
     /// <summary>The default decoded request path of the HTTP lane, matching the lane/host convention.</summary>
     public const string DefaultLanePath = "/api/stream";
 
-    /// <summary>The default bounded outbound lane queue capacity.</summary>
-    public const int DefaultOutboundQueueCapacity = 32;
+    /// <summary>The default bounded outbound lane queue capacity (tuned HTTP lane default).</summary>
+    public const int DefaultOutboundQueueCapacity = HttpLaneClientOptions.DefaultOutboundQueueCapacity;
+
+    /// <summary>The default largest coalesced request-body write.</summary>
+    public const int DefaultMaxWriteBatchBytes = HttpLaneClientOptions.DefaultMaxWriteBatchBytes;
+
+    /// <summary>The default per-stream HTTP/2 receive window for each owned client handler.</summary>
+    public const int DefaultInitialHttp2StreamWindowSize = HttpLaneClientOptions.DefaultInitialHttp2StreamWindowSize;
 
     /// <summary>
     /// The decoded absolute lane path appended below each node's endpoint path. Defaults to
@@ -35,6 +41,19 @@ public sealed class HttpLaneClientHostOptions
     public int OutboundQueueCapacity { get; init; } = DefaultOutboundQueueCapacity;
 
     /// <summary>
+    /// Largest coalesced request-body write for every lane. Defaults to <see cref="DefaultMaxWriteBatchBytes"/> (256 KiB).
+    /// Must hold at least one encoded frame and be at most 16 MiB; the carrier factory validates the effective bound.
+    /// </summary>
+    public int MaxWriteBatchBytes { get; init; } = DefaultMaxWriteBatchBytes;
+
+    /// <summary>
+    /// Per-stream HTTP/2 receive window for each owned client handler. Defaults to
+    /// <see cref="DefaultInitialHttp2StreamWindowSize"/> (16 MiB) so a high-bandwidth/high-RTT lane is not capped by
+    /// the 65,535-byte transport default. Must be at least 65,535 bytes; the carrier factory validates the range.
+    /// </summary>
+    public int InitialHttp2StreamWindowSize { get; init; } = DefaultInitialHttp2StreamWindowSize;
+
+    /// <summary>
     /// Time source used to evaluate credential expiry at composition and again at each authorization.
     /// Defaults to <see cref="System.TimeProvider.System"/>.
     /// </summary>
@@ -50,5 +69,6 @@ public sealed class HttpLaneClientHostOptions
     /// <summary>Returns a diagnostic description that never contains credential material.</summary>
     public override string ToString() =>
         $"HttpLaneClientHostOptions {{ LanePath = {LanePath}, MaxPacketSize = {MaxPacketSize}, " +
-        $"OutboundQueueCapacity = {OutboundQueueCapacity}, TimeProvider = {TimeProvider?.GetType().Name ?? "null"} }}";
+        $"OutboundQueueCapacity = {OutboundQueueCapacity}, MaxWriteBatchBytes = {MaxWriteBatchBytes}, " +
+        $"InitialHttp2StreamWindowSize = {InitialHttp2StreamWindowSize}, TimeProvider = {TimeProvider?.GetType().Name ?? "null"} }}";
 }

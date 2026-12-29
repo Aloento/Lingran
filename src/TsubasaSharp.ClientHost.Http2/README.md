@@ -34,7 +34,7 @@ var options = new HttpLaneClientHostOptions
 {
     LanePath = HttpLaneClientHostOptions.DefaultLanePath, // "/api/stream"
     MaxPacketSize = 16384,
-    OutboundQueueCapacity = 32,
+    OutboundQueueCapacity = 256,
     TimeProvider = TimeProvider.System,
 };
 
@@ -58,11 +58,13 @@ await using ClientHost host = HttpLaneClientHostComposer.CreateHost(
 | --- | --- | --- |
 | `LanePath` | `/api/stream` | Canonical absolute path; see endpoint mapping below. |
 | `MaxPacketSize` | `16384` | Accepted range `64..65535`. |
-| `OutboundQueueCapacity` | `32` | Accepted range `1..1024`. |
+| `OutboundQueueCapacity` | `256` | Accepted range `1..1024`. |
+| `MaxWriteBatchBytes` | `262144` | Largest coalesced request write; at least one encoded frame and at most 16 MiB. |
+| `InitialHttp2StreamWindowSize` | `16777216` | Per-stream HTTP/2 receive window for each owned client handler; at least 65,535 bytes. |
 | `TimeProvider` | `TimeProvider.System` | Used for time-based checks during binding. |
 | `TrustRoots` | `null` | `null` uses normal platform certificate validation; otherwise a non-empty list of at most 64 explicit `X509Certificate2` trust anchors. |
 
-The composer copies the trust-root list into each owned factory. Cloning for a connection and disposal belong to the HTTP lane client. The options still require HTTPS, HTTP/2, TLS 1.3, and endpoint hostname validation. There are no callback, supplied-client, plaintext, transport-selection, or fallback options. The composer always sets `AllowInsecureLoopback = false` and creates the factory with its owned HTTPS handler.
+The composer copies the tuning values and trust-root list into each owned factory. These defaults are forwarded to the real client host: the owned handler uses a 16 MiB per-stream receive window (64 MiB connection window), the bounded queue holds 256 frames and immediately available frames are coalesced into 256 KiB pooled writes. Cloning for a connection and disposal belong to the HTTP lane client. The options still require HTTPS, HTTP/2, TLS 1.3, and endpoint hostname validation. There are no callback, supplied-client, plaintext, transport-selection, or fallback options. The composer always sets `AllowInsecureLoopback = false` and creates the factory with its owned HTTPS handler.
 
 ## Endpoint and server-name mapping
 
@@ -94,7 +96,7 @@ The carrier API accepts `BearerToken` as a `string`, and `Ts1Credential.RevealTo
 dotnet test tests/TsubasaSharp.ClientHost.Http2.Tests/TsubasaSharp.ClientHost.Http2.Tests.csproj -c Release --nologo --verbosity minimal
 ```
 
-The suite uses synthetic credentials, reserved documentation hostnames, and no sockets. It covers single- and multiple-node composition, factory and owned-handler wiring, mapped endpoints, packet and queue options, one factory per exit, gate-to-node and credential binding, explicit trust-root propagation and snapshotting, default and boundary sizes, endpoint traversal rejection, non-HTTPS, userinfo, query and fragment rejection, server-name mismatch and matching including IPv6 and IDN, missing, disposed, expired and post-bind-expiry refusal, duplicate ids, null arguments, secret count mismatch, token absence from exception and diagnostics, and preservation of caller-owned secrets. `CreateHost` is exercised with the existing host and a compiled policy to confirm the composed exits are accepted and ownership transfers on success.
+The suite uses synthetic credentials, reserved documentation hostnames, and no sockets. It covers single- and multiple-node composition, factory and owned-handler wiring, mapped endpoints, packet, queue, write-batch and receive-window options, one factory per exit, gate-to-node and credential binding, explicit trust-root propagation and snapshotting, default and boundary sizes, endpoint traversal rejection, non-HTTPS, userinfo, query and fragment rejection, server-name mismatch and matching including IPv6 and IDN, missing, disposed, expired and post-bind-expiry refusal, duplicate ids, null arguments, secret count mismatch, token absence from exception and diagnostics, and preservation of caller-owned secrets. `CreateHost` is exercised with the existing host and a compiled policy to confirm the composed exits are accepted and ownership transfers on success.
 
 These are local composition tests only. No TCP or HTTP request is made, so they do not establish TLS 1.3 interoperability, certificate or hostname validation, server-side admission, or h2c behavior. A controlled TLS 1.3 endpoint, an actual handshake with certificate validation, and the server-side HTTP lane remain separate integration checks.
 
