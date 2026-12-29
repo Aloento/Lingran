@@ -810,6 +810,8 @@ public sealed partial class FabricSession
         flow._rxReorder.Clear();
         flow._rxDecoders.Clear();
         flow._rxKnownLens.Clear();
+        flow._rxWindowExtraBytes = 0;
+        flow._rxWindowHighExclusive = flow._rxCreditUnit;
         flow._controlQueue.Clear();
         flow._dataQueue.Clear();
         flow._assemblies.Clear();
@@ -1791,6 +1793,14 @@ public sealed partial class FabricSession
     {
         int nMax = MaxReportRangesForMps;
         if (nMax == 0 || flow._rxReorder.Count == 0)
+        {
+            return Array.Empty<UnitRange>();
+        }
+
+        // With no received unit above the cumulative ACK there is no SACK range.
+        // This is the normal in-order case; sorting every buffered key there
+        // costs O(receive window) for a result already known to be empty.
+        if (ackUnit >= flow._rxHighestReceivedPlusOne)
         {
             return Array.Empty<UnitRange>();
         }
