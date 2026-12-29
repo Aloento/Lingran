@@ -20,13 +20,34 @@ public sealed class ServerHostLoopbackIntegrationTests
 
     private static bool IsPlatformTls13Unsupported(Exception exception)
     {
-        if (!OperatingSystem.IsWindows()) return false;
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
-            if (current is Win32Exception { NativeErrorCode: unchecked((int)0x80090331) }) return true;
-            if (current is AuthenticationException && current.Message.Contains("ALGORITHMS", StringComparison.OrdinalIgnoreCase)) return true;
+            if (OperatingSystem.IsWindows())
+            {
+                if (current is Win32Exception { NativeErrorCode: unchecked((int)0x80090331) }) return true;
+                if (current is AuthenticationException && current.Message.Contains("ALGORITHMS", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            // .NET 11 macOS defaults to SecureTransport (TLS 1.2 maximum), where explicit TLS 1.3
+            // is rejected. The Network.framework opt-in supports TLS 1.3; when enabled, failures
+            // must surface rather than be treated as an unsupported platform.
+            if (OperatingSystem.IsMacOS() && !IsMacOsNetworkFrameworkEnabled() &&
+                current is PlatformNotSupportedException &&
+                current.Message.Contains("security protocol", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
         return false;
+    }
+
+    private static bool IsMacOsNetworkFrameworkEnabled()
+    {
+        if (!OperatingSystem.IsMacOS()) return false;
+        if (AppContext.TryGetSwitch("System.Net.Security.UseNetworkFramework", out bool enabled) && enabled)
+            return true;
+        string? value = Environment.GetEnvironmentVariable("DOTNET_SYSTEM_NET_SECURITY_USENETWORKFRAMEWORK");
+        return string.Equals(value, "1", StringComparison.Ordinal) ||
+            string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Fingerprint(X509Certificate2 certificate)
