@@ -16,6 +16,7 @@ namespace TsubasaSharp.Cli;
 internal enum CliCommandKind
 {
     CheckConfig,
+    SimulatePolicy,
     Run,
     SystemProxyRestore,
     SystemProxyRecover,
@@ -33,7 +34,8 @@ internal sealed record CliOptions(
     string? SystemProxyAppData = null,
     string? SystemProxyService = null,
     string? RuleSetStorePath = null,
-    string? BootstrapStorePath = null);
+    string? BootstrapStorePath = null,
+    string? FactsPath = null);
 
 internal static class CliCommandLine
 {
@@ -45,6 +47,7 @@ Usage:
       [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
+  tsubasa simulate-policy --config <file> --facts <file> [--rule-set-store <directory>]
   tsubasa run --config <file> [--secret-file-root <directory>] [--trust-root <file>]
       [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
@@ -59,6 +62,10 @@ Usage:
 Commands:
   check-config  Parse, validate and probe the default route policy. With --check-secrets,
                 also resolve credentials and validate host composition without opening sockets.
+  simulate-policy  Offline what-if only: evaluate caller-supplied synthetic flow facts against
+                the compiled policy and print the decision with its ordered explanation. Uses
+                synthetic all-Healthy exits, reads no secrets, opens no sockets or listeners,
+                sends no DNS query or rule-set feed request, and never connects.
   run           Compose the real client host for the HTTP/2 lane, start the loopback
                 SOCKS5/HTTP CONNECT listener and wait for Ctrl+C.
   system-proxy-restore  Explicitly restore the captured values from the journal, then return.
@@ -69,6 +76,8 @@ Commands:
 
 Options:
   --config <file>              Client configuration JSON file.
+  --facts <file>               (simulate-policy) Strict synthetic flow-facts JSON document. Omitted
+                               flow fields stay unknown; no resolution or probing is performed.
   --secret-file-root <dir>     Owner-only directory containing file credential references.
   --check-secrets              (check-config) Resolve credentials and validate composition.
   --trust-root <file>          PEM CERTIFICATE bundle (1-64 anchors) replacing platform trust for the lane.
@@ -82,6 +91,7 @@ Options:
   --system-proxy-service <name> macOS networksetup service name; valid only with macos consent.
   --rule-set-store <directory> Compile the active bundle of an initialized local update store instead of
                                the embedded rule sets. check-config validates it without network access.
+                               simulate-policy loads it read-only without any feed access.
                                run also checks the authorized public GitHub feed when due; a successful
                                update is compiled into the store for the next run (restart), not hot reloaded.
   --store <directory>          (rule-sets-bootstrap) Destination for the explicit offline initialization.
@@ -137,6 +147,7 @@ the default HTTP/2 lane over TLS 1.3 only.
             return options!.Command switch
             {
                 CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
+                CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
@@ -514,6 +525,99 @@ the default HTTP/2 lane over TLS 1.3 only.
                 output.WriteLine("dns: custom in-process");
             return 0;
         }
+    }
+
+    private static async Task<int> SimulatePolicyAsync(
+        CliOptions options,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken,
+        CliRuleSetRuntime ruleSetRuntime)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "simulate-policy");
+        if (loaded is null)
+            return 1;
+        ClientHostPlan plan = loaded.Plan;
+        IReadOnlyList<CliDiagnostic> gates = CliConfigurationGate.Validate(plan);
+        if (gates.Count != 0)
+        {
+            WriteDiagnostics(error, gates);
+            error.WriteLine("simulate-policy: rejected");
+            return 1;
+        }
+
+        CliRuleSetActivation? ruleSetActivation = null;
+        if (options.RuleSetStorePath is not null)
+        {
+            (ruleSetActivation, CliDiagnostic? ruleSetDiagnostic) =
+                await LoadRuleSetActivationAsync(options.RuleSetStorePath, ruleSetRuntime, writable: false, cancellationToken).ConfigureAwait(false);
+            if (ruleSetDiagnostic is not null)
+            {
+                WriteDiagnostics(error, [ruleSetDiagnostic]);
+                error.WriteLine("simulate-policy: rejected");
+                return 1;
+            }
+        }
+
+        CliPolicyBuild policy = CliPolicyBridge.Build(plan, ruleSetActivation?.Catalog);
+        WriteWarnings(error, policy.Warnings);
+        if (!policy.IsValid)
+        {
+            WriteDiagnostics(error, policy.Errors);
+            error.WriteLine("simulate-policy: rejected");
+            return 1;
+        }
+
+        CliPolicyFactsLoadResult facts = CliPolicyFacts.LoadFile(options.FactsPath!);
+        if (!facts.IsValid)
+        {
+            WriteDiagnostics(error, facts.Diagnostics);
+            error.WriteLine("simulate-policy: rejected");
+            return 1;
+        }
+
+        CompiledPolicySnapshot snapshot = policy.Snapshot!;
+        PolicyEvaluationContext validationContext = policy.ValidationContext!;
+        var steps = new List<PolicySimulationStep>(facts.Flows.Count);
+        foreach (FlowFacts flow in facts.Flows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            PolicySimulationReport report = PolicySimulator.Simulate(
+                snapshot, [flow], validationContext, isolateStickyState: true);
+            steps.Add(report.Steps[0]);
+        }
+
+        output.WriteLine("simulate-policy: offline what-if only; no network, DNS, sockets, listeners, process scan, rule-set feed or OS changes.");
+        output.WriteLine($"policy: id={snapshot.PolicyId} mode={snapshot.Mode} rules={snapshot.RuleCount.ToString(CultureInfo.InvariantCulture)} fingerprint={snapshot.Fingerprint}");
+        if (ruleSetActivation is not null)
+        {
+            output.WriteLine($"rule-sets: active {ruleSetActivation.Catalog.Version} sets={ruleSetActivation.Catalog.Entries.Count.ToString(CultureInfo.InvariantCulture)} bundle={ruleSetActivation.Catalog.Descriptor.BundleId} (loaded read-only; no feed access)");
+        }
+        else
+        {
+            output.WriteLine("rule-sets: embedded catalog when the policy references a rule set");
+        }
+        if (loaded.SystemProxyEnabled)
+            output.WriteLine("runtime-only: systemProxy.enabled is present in the config and ignored by this offline policy simulation; it does not authorize an OS change.");
+        output.WriteLine("assumptions: synthetic exit context = all Healthy, unknown latency/success measurements, fresh sticky state per flow; no runtime health is observed.");
+        output.WriteLine("facts: caller supplied only; no DNS resolution or address correlation is performed. A domain plus destinationAddress models a separate post-resolution what-if fact, not a verified DNS answer.");
+        output.WriteLine("dispatch: the CLI host dispatches only a Route to a Selected exit. Block, Reject, Direct, Dns and FailClosed are not dispatched; a simulated Route is not authorization to connect.");
+        output.WriteLine("flows: " + facts.Flows.Count.ToString(CultureInfo.InvariantCulture));
+
+        for (int index = 0; index < steps.Count; index++)
+        {
+            PolicyDecision decision = steps[index].Decision;
+            bool hostPermits = !decision.IsFailClosed && decision.UsesPolicyExit && decision.Exit is not null;
+            output.WriteLine();
+            output.WriteLine("flow [" + index.ToString(CultureInfo.InvariantCulture) + "]: " +
+                CliPolicySimulation.SummarizeDecision(decision, hostPermits));
+            output.Write(steps[index].Explanation);
+            if (!steps[index].Explanation.EndsWith('\n'))
+                output.WriteLine();
+        }
+        output.WriteLine("simulate-policy: completed");
+        return 0;
     }
 
     private static async Task<int> RunHostCommandAsync(
@@ -897,6 +1001,9 @@ the default HTTP/2 lane over TLS 1.3 only.
             case "check-config":
                 command = CliCommandKind.CheckConfig;
                 break;
+            case "simulate-policy":
+                command = CliCommandKind.SimulatePolicy;
+                break;
             case "run":
                 command = CliCommandKind.Run;
                 break;
@@ -914,6 +1021,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         }
         bool maintenance = command is CliCommandKind.SystemProxyRestore or CliCommandKind.SystemProxyRecover;
         bool bootstrap = command == CliCommandKind.RuleSetsBootstrap;
+        bool simulate = command == CliCommandKind.SimulatePolicy;
 
         for (int index = 1; index < args.Length; index++)
         {
@@ -934,6 +1042,7 @@ the default HTTP/2 lane over TLS 1.3 only.
         string? systemProxyService = null;
         string? ruleSetStorePath = null;
         string? bootstrapStorePath = null;
+        string? factsPath = null;
         for (int index = 1; index < args.Length; index++)
         {
             string argument = args[index];
@@ -945,6 +1054,16 @@ the default HTTP/2 lane over TLS 1.3 only.
                     if (!TryReadOptionValue(args, index, out string? configValue))
                         return UsageError(error, "--config requires a non-empty file path.");
                     configPath = configValue;
+                    index++;
+                    break;
+                case "--facts":
+                    if (!simulate)
+                        return UsageError(error, "unknown option.");
+                    if (factsPath is not null)
+                        return UsageError(error, "--facts may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? factsValue))
+                        return UsageError(error, "--facts requires a non-empty file path.");
+                    factsPath = factsValue;
                     index++;
                     break;
                 case "--secret-file-root":
@@ -1044,10 +1163,15 @@ the default HTTP/2 lane over TLS 1.3 only.
         if (maintenance && (configPath is not null || secretFileRoot is not null || trustRootPath is not null ||
             dnsTrustRootPath is not null || checkSecrets || ruleSetStorePath is not null))
             return UsageError(error, "unknown option for this command.");
+        if (simulate && (secretFileRoot is not null || trustRootPath is not null || dnsTrustRootPath is not null ||
+            systemProxyConsent is not null || systemProxyAppData is not null || systemProxyService is not null))
+            return UsageError(error, "unknown option for this command.");
         if (!maintenance)
         {
             if (configPath is null)
                 return UsageError(error, "--config <file> is required.");
+            if (simulate && factsPath is null)
+                return UsageError(error, "--facts <file> is required.");
         }
         if (maintenance)
         {
@@ -1062,7 +1186,8 @@ the default HTTP/2 lane over TLS 1.3 only.
             return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
-            systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath);
+            systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
+            null, factsPath);
         return null;
     }
 
