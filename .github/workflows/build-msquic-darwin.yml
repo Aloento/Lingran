@@ -76,6 +76,7 @@ jobs:
           path: |
             artifacts/native/libmsquic-2.6.5-${{ matrix.rid }}.dylib
             artifacts/native/libmsquic-2.6.5-${{ matrix.rid }}.dylib.otool-L.txt
+            artifacts/native/libmsquic-2.6.5-${{ matrix.rid }}.dylib.otool-D.txt
             artifacts/native/build-info-${{ matrix.rid }}.txt
           if-no-files-found: error
           retention-days: 30

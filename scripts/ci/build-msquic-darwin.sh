@@ -87,11 +87,13 @@ if [ "$ACTUAL_ARCHS" != "$EXPECTED_ARCH" ]; then
   exit 1
 fi
 file "$OUT"
-otool -D "$OUT"
+otool -D "$OUT" | tee "${OUT}.otool-D.txt"
 otool -L "$OUT" | tee "${OUT}.otool-L.txt"
 
 # Only system libraries may be linked. OpenSSL is linked statically by MsQuic's bundled build.
-UNEXPECTED="$(otool -L "$OUT" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
+# otool -L repeats the dylib's own LC_ID_DYLIB install name as the first dependency; ignore only that.
+SELF_ID="$(otool -D "$OUT" | tail -n +2 | head -n 1)"
+UNEXPECTED="$(otool -L "$OUT" | tail -n +2 | awk '{print $1}' | awk -v self="$SELF_ID" '$0 != self' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
 if [ -n "$UNEXPECTED" ]; then
   echo "unexpected non-system dylib dependencies:" >&2
   echo "$UNEXPECTED" >&2
