@@ -245,7 +245,12 @@ public static class PacketCodec
     /// A non-Ok status is session-level: the caller must not process any record from that packet.
     /// </summary>
     public static DecodedPacket Decode(ReadOnlySpan<byte> datagram, int mps)
+        => Decode(datagram, mps, new List<DecodedPacketEntry>(32));
+
+    internal static DecodedPacket Decode(ReadOnlySpan<byte> datagram, int mps, List<DecodedPacketEntry> entries)
     {
+        ArgumentNullException.ThrowIfNull(entries);
+        entries.Clear();
         ValidateMps(mps);
         if (datagram.Length < Ts1Limits.PacketHeaderSize)
         {
@@ -266,29 +271,8 @@ public static class PacketCodec
         }
 
         int offset = Ts1Limits.PacketHeaderSize;
-        // Pre-size the decoded list from the (already length-validated) record
-        // headers. This is a capacity hint only: the main pass below still
-        // performs every validation and reports the same failures in order.
-        int capacity = 0;
-        int scan = offset;
-        while (scan < datagram.Length && capacity < Ts1Limits.MaxRecordsPerPacket)
-        {
-            if (datagram.Length - scan < Ts1Limits.RecordHeaderSize)
-            {
-                break;
-            }
-
-            int scanBodyLength = BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(scan + 2, 2));
-            if (scanBodyLength > datagram.Length - scan - Ts1Limits.RecordHeaderSize)
-            {
-                break;
-            }
-
-            scan += Ts1Limits.RecordHeaderSize + scanBodyLength;
-            capacity++;
-        }
-
-        var entries = new List<DecodedPacketEntry>(capacity);
+        // The session reuses this buffer across packets. Its capacity was set once at construction;
+        // keeping it here is only a hint, and List still grows safely if more entries arrive.
         int recordIndex = 0;
         while (offset < datagram.Length)
         {
