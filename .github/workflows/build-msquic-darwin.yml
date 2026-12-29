@@ -1,0 +1,77 @@
+name: Build pinned MsQuic 2.6.5 (macOS)
+
+# Produces the two macOS MsQuic 2.6.5 OpenSSL dylibs from pinned source archives.
+# Run manually; the hashes of the uploaded artifacts are then pinned in
+# native/msquic/manifest.json and documented in native/msquic/PROVENANCE.md.
+# This workflow does not publish a release.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  build:
+    name: Build libmsquic (${{ matrix.rid }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: osx-arm64
+            arch: arm64
+            runner: macos-15
+          - rid: osx-x64
+            arch: x64
+            runner: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build pinned MsQuic 2.6.5 OpenSSL
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci/build-msquic-darwin.sh "${{ matrix.arch }}" \
+            "artifacts/native/libmsquic-2.6.5-${{ matrix.rid }}.dylib"
+
+      - name: Record runner and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/native
+          {
+            echo "rid: ${{ matrix.rid }}"
+            echo "runner: ${{ matrix.runner }}"
+            echo "runner_os: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            uname -a
+            sw_vers
+            xcodebuild -version 2>&1 || true
+            clang --version 2>&1 | head -n 1 || true
+            cmake --version 2>&1 | head -n 1 || true
+            pwsh --version 2>&1 || true
+            perl -v 2>&1 | grep -m 2 'This is perl' || true
+            git --version
+            echo "github_sha: ${{ github.sha }}"
+            echo "github_run_id: ${{ github.run_id }}"
+          } > "artifacts/native/build-info-${{ matrix.rid }}.txt"
+          cat "artifacts/native/build-info-${{ matrix.rid }}.txt"
+
+      - name: Upload dylib and build evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: msquic-2.6.5-${{ matrix.rid }}
+          path: |
+            artifacts/native/libmsquic-2.6.5-${{ matrix.rid }}.dylib
+            artifacts/native/libmsquic-2.6.5-${{ matrix.rid }}.dylib.otool-L.txt
+            artifacts/native/build-info-${{ matrix.rid }}.txt
+          if-no-files-found: error
+          retention-days: 30
