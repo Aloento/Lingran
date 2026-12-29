@@ -48,6 +48,7 @@ public static class HostErrorCodes
     public const string QuicStreamHttpLaneConflict = "host.quic_stream_http_lane_conflict";
     public const string QuicStreamTls12Conflict = "host.quic_stream_tls12_conflict";
     public const string QuicStreamOptionsInvalid = "host.quic_stream_options_invalid";
+    // privacy-scan: allow-next-line secret.assignment reason="stable diagnostic code constant, not a credential"
     public const string QuicStreamCredentialStoreUnavailable = "host.quic_stream_credential_store_unavailable";
     public const string QuicStreamRuntimeUnavailable = "host.quic_stream_runtime_unavailable";
     public const string QuicStreamStartFailed = "host.quic_stream_start_failed";
