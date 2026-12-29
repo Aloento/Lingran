@@ -27,7 +27,7 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.Entry](../../src/TsubasaSharp.Entry/README.md) | 本地监听入口：把 SOCKS5 CONNECT、SOCKS5 UDP ASSOCIATE 与 HTTP/1.1 CONNECT 转成一条有类型的流请求。 | 不做 DNS、拨号或策略。默认仅回环；LAN 需要显式白名单与校验器。 |
 | [TsubasaSharp.ClientHost](../../src/TsubasaSharp.ClientHost/README.md) | CLI 背后的库：在回环 SOCKS5 与 HTTP CONNECT 后面组合策略快照、注入的出口准入校验与 TS1 会话。 | 从不自动发现载体或修改系统；调用方提供的域名解析器是唯一的域名解析路径。 |
 | [TsubasaSharp.ClientHost.Http2](../../src/TsubasaSharp.ClientHost.Http2/README.md) | 组合辅助器：把已校验的客户端计划绑定到 HTTP/2 通道载体，并为每个出口绑定一个凭据受限的准入校验。 | 不做网络 I/O，也没有隐式的载体选择。 |
-| [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、rule-set bootstrap、system-proxy restore/recover 与 help。仅回环，仅 HTTP/2。 | 不是服务、安装器或 GUI。不支持 TUN、LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。 |
+| [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、离线 simulate-policy、rule-set bootstrap、system-proxy restore/recover 与 help。仅回环，仅 HTTP/2。 | 不是服务、安装器或 GUI。`simulate-policy` 用真实已编译求值器评估严格的版本 1 合成事实（至多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥；只有带已选出口的 Route 才标记为 permit-route。不支持 TUN、LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。 |
 | [TsubasaSharp.Socks5](../../src/TsubasaSharp.Socks5/) | SOCKS5 与 HTTP 代理协议的解析与应答辅助。 | 只是协议辅助库。 |
 
 ### 服务器边缘
@@ -85,10 +85,10 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
 | [TsubasaSharp.Diagnostics](../../src/TsubasaSharp.Diagnostics/README.md) | 25 项检查目录、证据分类、双语消息、报告生成、泄漏防护评估（不是强制）、修复预览，以及内存中的报告存储。 | 不附带探针，不做网络 I/O，也没有修复执行器。脱敏是尽力而为；导出需要确认。 |
-| [TsubasaSharp.Diagnostics.Host](../../src/TsubasaSharp.Diagnostics.Host/README.md) | 白名单式主机探针适配器：默认只有规则快照，最多一个 TLS 探针、一个本地代理探针，以及五个可选的配置派生检查。 | 25 项检查中最多八项能有探针；它从不读取密钥，也不能证明执行、连通性或信任；未接入 CLI。 |
-| [TsubasaSharp.Desktop](../../src/TsubasaSharp.Desktop/README.md) | Fluent 2 浅色/深色 Avalonia 壳：七个页面、会话级的跟随系统/浅色/深色偏好，以及共享的进程内运行时，用于配置校验、实时客户端会话、节点快照、策略状态与诊断目录。 | 自动化调色板/对比度检查、无头渲染与默认窗口的 Windows 10 原生走查；不是完整的键盘、读屏或 DPI 审计。不含 HTTP/3/QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、流量指标、诊断执行或持久化设置；没有打包构建。Windows 10 上真实对外连接成功尚未验证。 |
+| [TsubasaSharp.Diagnostics.Host](../../src/TsubasaSharp.Diagnostics.Host/README.md) | 白名单式主机探针适配器：默认只有规则快照，最多一个 TLS 探针、一个本地代理探针，以及五个可选的配置派生检查。 | 25 项检查中最多八项能有探针；它从不读取密钥，也不能证明执行、连通性或信任；未接入 CLI；桌面运行时只显式组合配置派生探针，绝不使用网络探针。 |
+| [TsubasaSharp.Desktop](../../src/TsubasaSharp.Desktop/README.md) | Fluent 2 浅色/深色 Avalonia 壳：七个页面、会话级主题与共享进程内运行时。Nodes 显示实时已配置 TS1 出口及经核实的载体/健康；Policy 显示已编译快照、出口池、选择器与规则；Tools 显式运行配置派生诊断并展示全部 25 项结果，不可用或不确定的状态如实保留。Settings 区分结构有效性与运行时准入。 | 自动化调色板/对比度检查、无头渲染与默认窗口的 Windows 10 原生走查，不是完整的键盘、读屏或 DPI 审计。这些渲染与走查早于检查卡片，尚无新卡片的原生截图。不含 HTTP/3/QUIC、TUN、系统代理变更、Fake-IP、LAN 共享、流量指标、网络/操作系统诊断、修复或持久化设置；没有打包构建。GUI 的信任根与规则集存储选项以及等待完成的窗口退出清理仍暂缓。Windows 10 上真实对外连接成功尚未验证。 |
 | [TsubasaSharp.Desktop.Core](../../src/TsubasaSharp.Desktop.Core/) | 桌面壳背后的本地工作区、配置、快照与导入预览模型。 | 与 UI 无关，也不联网。 |
-| [TsubasaSharp.Desktop.Runtime](../../src/TsubasaSharp.Desktop.Runtime/README.md) | 桌面壳背后的进程内控制器：严格配置加载与校验、策略与密钥准入、进程内 DNS、真实 HTTP/2 TLS 1.3 ClientHost 组合、生命周期控制、脱敏快照与节点/出口健康。 | 仅一个回环 SOCKS5/HTTP 入口。不进行 HTTP/3/QUIC、系统代理、TUN、Fake-IP、LAN 或中继变更，不执行诊断，也不持久化设置。预期失败返回结构化结果；日志有界，快照不含密钥。本机 Windows 10 宿主尚未验证真实 TLS 1.3 对外连接成功。 |
+| [TsubasaSharp.Desktop.Runtime](../../src/TsubasaSharp.Desktop.Runtime/README.md) | 桌面壳背后的进程内控制器：严格配置加载与校验、策略与密钥准入、进程内 DNS、真实 HTTP/2 TLS 1.3 ClientHost 组合、生命周期控制、脱敏快照、已编译规则检查、真实 TS1 出口健康，以及仅限配置派生的诊断。 | 仅一个回环 SOCKS5/HTTP 入口。不运行网络或操作系统探针，也不执行修复。不进行 HTTP/3/QUIC、系统代理、TUN、Fake-IP、LAN 或中继变更，也不持久化设置。取消校验会释放已组合资源；宿主或经核实出口丢失时，Refresh 会清除过期的 Connected/载体状态；只有全部出口均为 Healthy 时汇总健康才为 Healthy。预期失败返回结构化结果；日志有界，快照不含密钥。本机 Windows 10 宿主尚未验证真实 TLS 1.3 对外连接成功。 |
 
 ### 支持性库与工具
 

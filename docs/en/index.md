@@ -28,11 +28,11 @@ This is the map of the handbook. Start with the question you need answered.
 | :--- | :--- |
 | **TS1 session runtime** | Library slice used by the development client and server hosts; reliable byte flows, reliable IP-packet flows and unreliable message flows. |
 | **HTTP/2 carrier** | The only wired TS1 carrier: an authenticated full-duplex lane over TLS 1.3. CLI default; server opt-in through `httpLane`. |
-| **Client CLI** | Bounded developer host for loopback SOCKS5 and HTTP CONNECT, numeric TCP/UDP targets and an explicit custom-DNS scope for domain targets. |
+| **Client CLI** | Bounded developer host for loopback SOCKS5 and HTTP CONNECT, numeric TCP/UDP targets, explicit custom-DNS domain targets, and an offline `simulate-policy` what-if over strict synthetic facts through the real compiled evaluator. |
 | **ServerHost** | HTTPS Cover site, bearer-token lifecycle, optional HTTP/2 TS1 lane and a host-owned ACME certificate lifecycle. |
 | **Policy and rule sets** | Ordered first-match routing, rule-set matching, validation and opt-in feed updates wired through supported CLI flags. |
 | **DNS** | Toolkit and host library: DoH, DoT, UDP/TCP upstreams, caches, Fake-IP and loopback listeners. CLI use is limited to in-process custom DNS. |
-| **Desktop shell** | Fluent 2 Light/Dark Avalonia shell with a session-scoped theme choice, seven pages and a shared in-process runtime for strict config loading, TLS 1.3 HTTP/2 client sessions through one loopback SOCKS5/HTTP entry, node snapshots, policy status and the diagnostics catalog. No H3/QUIC, TUN, system-proxy control, metrics or packaged build. |
+| **Desktop shell** | Fluent 2 Light/Dark Avalonia shell with a session-scoped theme choice, seven pages and a shared in-process runtime for strict config loading, TLS 1.3 HTTP/2 client sessions through one loopback SOCKS5/HTTP entry, live TS1 exit health, compiled policy cards, and Tools that explicitly runs only config-derived diagnostics with all 25 results shown honestly. Settings separates schema validity from runtime acceptance. No H3/QUIC, TUN, system-proxy control, network/OS diagnostics, metrics or packaged build; GUI trust-root/store options and awaited window-exit cleanup are deferred. |
 | **Platform integration** | TUN planning and route backends, Windows Wintun device and bounded IPv4 route transaction backend, and transactional system-proxy adapters. Not wired end to end. |
 | **HTTP/3 and QUIC** | Explicitly disabled: a .NET-native or direct-library implementation with proven standard interoperability is not available. No substitute protocol is used. |
 
