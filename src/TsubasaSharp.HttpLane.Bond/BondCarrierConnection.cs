@@ -357,6 +357,29 @@ public sealed class BondCarrierConnection : ITs1CarrierConnection
     /// <summary>Idempotent asynchronous teardown of the bond and every child carrier.</summary>
     public ValueTask DisposeAsync() => new(EnsureDisposeStarted());
 
+    /// <summary>The validated immutable policy applied by this connection.</summary>
+    public BondCarrierOptions Options => _options;
+
+    /// <summary>Returns a value-free snapshot of reorder, gap-expiry and lane-retirement counters. No payload or credential is included.</summary>
+    public BondCarrierStatus GetStatus()
+    {
+        lock (_gate)
+        {
+            return new BondCarrierStatus(
+                _lanes.Length,
+                _terminal ? 0 : _lanes.Length - _retiredLaneCount,
+                _inboundPending.Count + _inboundReady.Count,
+                _maxInboundBufferedPackets,
+                _inboundPendingBytes + _inboundReadyBytes,
+                _maxInboundBufferedBytes,
+                _reorderedInboundPackets,
+                _expiredGaps,
+                _skippedGapPackets,
+                _lateDuplicatePackets,
+                _retiredLaneCount);
+        }
+    }
+
     internal int InboundBufferedPackets
     {
         get

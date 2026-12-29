@@ -33,6 +33,10 @@ public sealed class Http2BondCompositionTests
         Assert.Equal("edge-a.example.com", binding.Endpoint.Host);
         Assert.Equal(4, binding.LaneCount);
         Assert.Equal(32, binding.InboundWindowPackets);
+        Assert.Equal(BondCarrierOptions.DefaultInboundWindowBytes, binding.InboundWindowBytes);
+        Assert.Equal(0, binding.GapExpiryMs);
+        Assert.False(binding.RetireFailedLanes);
+        Assert.Same(binding.BondOptions, binding.CarrierFactory.Options);
         Assert.Equal(4096, binding.MaxPacketSize);
         Assert.Equal(7, binding.OutboundQueueCapacity);
         Assert.Equal(64 * 1024, binding.MaxWriteBatchBytes);
@@ -104,13 +108,49 @@ public sealed class Http2BondCompositionTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(1025)]
+    [InlineData(65537)]
     public async Task Bonded_bind_rejects_out_of_range_inbound_window(int inboundWindowPackets)
     {
         ClientHostPlan plan = Http2TestData.Plan(Http2TestData.Node(Http2TestData.NodeA));
         using ClientHostSecrets secrets = await Http2TestData.ResolveSecretsAsync(plan, Http2TestData.SyntheticToken());
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             HttpLaneClientHostComposer.BindBonded(plan, secrets, new HttpLaneClientHostOptions(), 2, inboundWindowPackets));
+    }
+
+    [Fact]
+    public async Task Bonded_bind_forwards_full_validated_p0_policy_without_clamping()
+    {
+        ClientHostPlan plan = Http2TestData.Plan(Http2TestData.Node(Http2TestData.NodeA));
+        using ClientHostSecrets secrets = await Http2TestData.ResolveSecretsAsync(plan, Http2TestData.SyntheticToken());
+        var policy = new BondCarrierOptions
+        {
+            LaneCount = 8,
+            InboundWindowPackets = 30000,
+            InboundWindowBytes = 5 * 1024 * 1024 + 7,
+            GapExpiryMs = 175,
+            RetireFailedLanes = true,
+        };
+
+        HttpLaneBondedNodeBinding binding = Assert.Single(
+            HttpLaneClientHostComposer.BindBonded(plan, secrets, new HttpLaneClientHostOptions(), policy));
+
+        Assert.Equal(8, binding.LaneCount);
+        Assert.Equal(30000, binding.InboundWindowPackets);
+        Assert.Equal(policy.InboundWindowBytes, binding.InboundWindowBytes);
+        Assert.Equal(175, binding.GapExpiryMs);
+        Assert.True(binding.RetireFailedLanes);
+        Assert.Same(policy, binding.BondOptions);
+        Assert.Same(policy, binding.CarrierFactory.Options);
+        Assert.Equal(8, binding.ChildCarrierFactories.Count);
+        string rendered = binding.ToString();
+        Assert.Contains("GapExpiryMs = 175", rendered);
+        Assert.Contains("RetireFailedLanes = True", rendered);
+        Assert.DoesNotContain("BearerToken", rendered, StringComparison.OrdinalIgnoreCase);
+
+        ClientHostExit exit = Assert.Single(
+            HttpLaneClientHostComposer.BindBondedExits(plan, secrets, new HttpLaneClientHostOptions(), policy));
+        BondCarrierFactory factory = Assert.IsType<BondCarrierFactory>(Assert.Single(exit.CarrierFactories));
+        Assert.Same(policy, factory.Options);
     }
 
     [Fact]

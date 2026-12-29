@@ -293,13 +293,25 @@ and `OnLaneStartedAsync` must be null, because `HttpLaneSessionServer` owns that
 `AllowTls12Compatibility` with `HttpLane` is rejected; omit `HttpLane` to use the cover-only TLS 1.2
 compatibility opt-in. Do not set both the options object and `httpLane` in config.
 
+Programmatic `ServerHostHttpLaneOptions.BondOptions` opts into the experimental grouped host
+instead of the ordinary single-lane composition. It accepts `LaneCount` values 2, 4 or 8; `LaneOptions`
+must allow at least that many concurrent lanes, and the host sets the grouped-lane admission requirements.
+The policy is forwarded unchanged: inbound window defaults are 8192 packets / 16 MiB (limits 65536 / 64 MiB),
+`GapExpiryMs` defaults to 0 (strict fail-closed) and `RetireFailedLanes` is off. Setting a positive gap expiry
+allows skips only of absent sequence numbers after expiry; enabling retirement also requires a positive gap
+expiry and retires only a transport-failed or timed-out member while another lane remains healthy.
+Authentication, protocol and caller-cancellation faults remain terminal; the last lane failure closes the bond.
+Invalid policy is reported as `host.http_lane_options_invalid` (for example `$.httpLane.bondOptions` or
+`$.httpLane.laneOptions.maxConcurrentLanes`) before certificate material is requested. `BondOptions` is not
+available in the `httpLane` config document or CLI.
+
 For a library-composed lane that wants both exits, assign a
 `TcpUdpExitHttpLaneSessionHandler(tcpAuthorizer, tcpConnector, udpAuthorizer, udpConnector).HandleAsync`
 method group to `ServerHostHttpLaneOptions.Handler`. The host treats that as caller-supplied policy
 and never infers UDP permission from the TCP allowlist.
 
-The host creates one `HttpLaneSessionServer` and passes its `Lane.TryHandleAsync` to Cover as the
-request preprocessor. It registers the supplied store as the singleton `IBearerTokenStore` and the
+The host creates one `HttpLaneSessionServer` (or one `HttpLaneBondSessionServer` when `BondOptions` is set)
+and passes its `Lane.TryHandleAsync` to Cover as the request preprocessor. It registers the supplied store as the singleton `IBearerTokenStore` and the
 opaque bearer authentication services in the cover application. A request reaches `Handler` only
 after an HTTPS HTTP/2 lane on TLS 1.3 has passed opaque bearer authentication and
 `HttpLaneSessionServer` has created its `Ts1Session`. The handler receives that session, the lane
@@ -327,7 +339,8 @@ cleanup can delay teardown; it remains responsible for additional authorization 
 cancellation.
 
 `HttpLaneEnabled`, `ActiveHttpLaneSessions` and `ActiveHttpLanes` expose safe composition and
-activity state. Lane exceptions are confined to that lane and do not stop the cover site.
+activity state. For the grouped host, `HttpLaneGroupedEnabled`, `HttpLaneBondOptions`,
+`PendingHttpLaneGroups` and the redacted `ActiveHttpLaneBondStatuses` snapshots expose it explicitly. Lane exceptions are confined to that lane and do not stop the cover site.
 `StopAsync` and disposal stop and dispose lane sessions before Kestrel, and a failed listener start
 disposes the lane server as part of rollback. There is no application-level traffic shutdown
 semantics beyond disposal and the handler cancellation token. ACME is independent of the lane, and

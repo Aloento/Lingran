@@ -4,6 +4,7 @@ using TsubasaSharp.Config;
 using TsubasaSharp.Cover.Certificates;
 using TsubasaSharp.HttpLane;
 using TsubasaSharp.HttpLane.Hosting;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -68,6 +69,16 @@ public sealed class ServerHostHttpLaneOptions
     /// server owns that callback.
     /// </summary>
     public HttpLaneServerOptions? LaneOptions { get; init; } = new();
+
+    /// <summary>
+    /// Experimental explicit opt-in to grouped HTTP lanes. Null (the default) composes the ordinary
+    /// single-lane <see cref="HttpLaneSessionServer"/> unchanged. When set, this host composes a
+    /// <see cref="HttpLaneBondSessionServer"/> with TLS 1.3 required and the exact validated
+    /// <see cref="BondCarrierOptions"/> (fixed 2/4/8 lanes, bounded reorder byte/packet windows and optional
+    /// GapExpiryMs/RetireFailedLanes). It is a programmatic host option only; no configuration-file/CLI setting
+    /// is added by this experimental path.
+    /// </summary>
+    public BondCarrierOptions? BondOptions { get; init; }
 }
 
 /// <summary>Input supplied to an <see cref="ICertificateMaterialProvider"/> after config validation.</summary>

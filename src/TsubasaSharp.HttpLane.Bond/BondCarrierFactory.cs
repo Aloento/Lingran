@@ -54,6 +54,9 @@ public sealed class BondCarrierFactory : ITs1CarrierFactory
     /// <inheritdoc />
     public Ts1CarrierKind Kind => Ts1CarrierKind.T1TlsHttp2;
 
+    /// <summary>The validated immutable bond policy applied to every connection this factory creates.</summary>
+    public BondCarrierOptions Options => _options;
+
     /// <summary>Returns true only when every lane factory reports healthy; child exceptions fail closed as unhealthy.</summary>
     public async ValueTask<bool> IsHealthyAsync(CancellationToken cancellationToken = default)
     {

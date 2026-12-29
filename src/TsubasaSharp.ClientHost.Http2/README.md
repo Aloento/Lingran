@@ -7,7 +7,7 @@
 > [!NOTE]
 > HTTP/2 over TLS 1.3 is the carrier used by this ordinary composition and the CLI; HTTP/3 is not implemented. The separate experimental opt-in `TsubasaSharp.MsQuic.Hosting` library composes a direct native-QUIC ClientHost from explicit code and is not selected by configuration or the CLI.
 
-An experimental grouped HTTP/2 path is exposed by `BindBonded`, `BindBondedExits` and `CreateHostBonded`: each node uses exactly one, two, four or eight independent owned-handler lanes and one shared credential-bound gate. Binding performs no network I/O and the default single-lane API is unchanged. All child connections must prove TLS 1.3, authentication and no 0-RTT; any child failure closes the whole bond, with no fallback to a single lane.
+An experimental grouped HTTP/2 path is exposed by `BindBonded`, `BindBondedExits` and `CreateHostBonded`: each node uses two, four or eight independent owned-handler lanes and one shared credential-bound gate. Binding performs no network I/O and the default single-lane API is unchanged. All child connections must prove TLS 1.3, authentication and no 0-RTT. Grouped overloads accept a validated `BondCarrierOptions` policy and forward it without clamping (defaults: 8192 packets / 16 MiB inbound window, up to 65536 packets / 64 MiB; strict `GapExpiryMs = 0` and no retirement by default). Opt-in gap expiry and transport-only lane retirement follow the policy; auth/protocol faults remain terminal, the last lane closes the whole bond, and there is no fallback to a single lane or reconnection. The integer-window compatibility overload retains its original interface and defaults.
 
 ## Overview
 

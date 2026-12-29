@@ -9,10 +9,13 @@ namespace TsubasaSharp.HttpLane.Hosting;
 /// <summary>
 /// Experimental default-off host that aggregates exactly N authenticated HTTP lanes into one TS1 server session
 /// through <see cref="BondCarrierConnection"/>. Every lane must belong to the same device and bearer token (jti),
-/// present the same group id/capability, and carry a distinct index. Failure, cancellation, or closure of any member
-/// closes the whole logical carrier; there is no reconnect or per-block lane replacement.
+/// present the same group id/capability, and carry a distinct index. By default (GapExpiryMs = 0,
+/// RetireFailedLanes = false) failure, cancellation, or closure of any member closes the whole logical carrier.
+/// The explicit P0 opt-ins may skip bounded missing packet sequences after GapExpiryMs and retire only a
+/// transport-failed or timed-out child while a healthy lane remains; authentication, protocol and ordinary
+/// peer/local closure still close the bond. There is no reconnect or per-block lane replacement.
 /// </summary>
-public sealed class HttpLaneBondSessionServer : IAsyncDisposable
+public sealed class HttpLaneBondSessionServer : IAsyncDisposable, IHttpLaneSessionHost
 {
     private readonly HttpLaneServer _lane;
     private readonly HttpLaneSessionHandler _handler;
@@ -57,10 +60,9 @@ public sealed class HttpLaneBondSessionServer : IAsyncDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(bondOptions), "A grouped host requires LaneCount 2, 4 or 8.");
         }
-        if (bondOptions.InboundWindowPackets is < 1 or > 1024)
-        {
-            throw new ArgumentOutOfRangeException(nameof(bondOptions), "InboundWindowPackets must be in 1..1024.");
-        }
+        // Validate and retain the caller's exact policy: no field is silently clamped and the same values
+        // reach every BondCarrierConnection in PrepareGroupLocked.
+        bondOptions.Validate();
         if (options.MaxConcurrentLanes < bondOptions.LaneCount)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "MaxConcurrentLanes must admit at least one complete group.");
@@ -97,6 +99,9 @@ public sealed class HttpLaneBondSessionServer : IAsyncDisposable
     /// <summary>The underlying lane handler, suitable for Cover's Preprocessor or an equivalent Kestrel pipeline.</summary>
     public HttpLaneServer Lane => _lane;
 
+    /// <summary>The exact validated P0 policy forwarded to every formed bond (immutable init-only values).</summary>
+    public BondCarrierOptions BondOptions => _bond;
+
     /// <summary>Number of fully formed grouped sessions whose run task has not yet finished cleanup.</summary>
     public int ActiveSessions
     {
@@ -107,6 +112,18 @@ public sealed class HttpLaneBondSessionServer : IAsyncDisposable
     public int PendingGroups
     {
         get { lock (_gate) return _pending.Count; }
+    }
+
+    /// <summary>Value-free snapshots for currently active bonds; empty when no grouped session is active.</summary>
+    public IReadOnlyList<BondCarrierStatus> ActiveBondStatuses
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _runs.Values.Select(static run => run.Connection.GetStatus()).ToArray();
+            }
+        }
     }
 
     private async ValueTask OnLaneStartedAsync(HttpLaneServerLane lane, CancellationToken cancellationToken)

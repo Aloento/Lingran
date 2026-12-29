@@ -89,7 +89,8 @@ internal sealed class TlsBondHostingTestHost : IAsyncDisposable
         HttpLaneSessionHandler handler,
         int laneCount,
         TimeSpan? formationTimeout = null,
-        int maxPendingGroups = 16)
+        int maxPendingGroups = 16,
+        BondCarrierOptions? bondOptions = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         (X509Certificate2 root, X509Certificate2 leaf) = CreateCertificates();
@@ -128,7 +129,9 @@ internal sealed class TlsBondHostingTestHost : IAsyncDisposable
             AllowGroupedLanes = true,
             TokenRevalidationInterval = TimeSpan.FromSeconds(1),
         };
-        var bondOptions = new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = 64 };
+        bondOptions ??= new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = 64 };
+        if (bondOptions.LaneCount != laneCount)
+            throw new ArgumentException("The supplied bond policy must match laneCount.", nameof(bondOptions));
         var server = new HttpLaneBondSessionServer(options, bondOptions, handler, formationTimeout, maxPendingGroups);
         IssuedBearerToken issued = await tokens.IssueAsync("real tls13 grouped hosting integration test").ConfigureAwait(false);
         WebApplication? application = null;
@@ -340,7 +343,7 @@ internal sealed class TlsBondedClient : IAsyncDisposable
         PrimaryGroup = primaryGroup;
     }
 
-    public static async Task<TlsBondedClient> ConnectAsync(TlsBondHostingTestHost host, int laneCount)
+    public static async Task<TlsBondedClient> ConnectAsync(TlsBondHostingTestHost host, int laneCount, BondCarrierOptions? bondOptions = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         string groupId = HttpLaneGroupAdmission.NewGroupId();
@@ -362,9 +365,8 @@ internal sealed class TlsBondedClient : IAsyncDisposable
             };
             children[index] = new HttpLaneCarrierFactory(options);
         }
-        var factory = new BondCarrierFactory(
-            children,
-            new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = 64 });
+        bondOptions ??= new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = 64 };
+        var factory = new BondCarrierFactory(children, bondOptions);
         ITs1CarrierConnection opened = await factory.ConnectAsync(new Ts1CarrierConnectContext(Generation: 1, AttemptNumber: 1))
             .AsTask().WaitAsync(TimeSpan.FromSeconds(25)).ConfigureAwait(false);
         BondCarrierConnection bond = opened as BondCarrierConnection
