@@ -14,14 +14,14 @@
 | v1.0.0 是否发布？ | 否。没有 tag、包、安装器、服务或完整可部署宿主。 |
 | 基础是什么？ | 基于 QUIC v1 + TLS 1.3 的 QUIC-STREAM/1 thin TCP 出口配置（`ts1-quic-stream/1`），与 `ClientHost`、`Entry`、`ServerHost` 和 `TcpExitProtocol` 组合；以及策略、规则集、DNS、Config、Auth/ACME、Nodes 与平台库。 |
 | 从源码可实际运行什么？ | `tsubasa` CLI 与 `ServerHost`：回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、域名 TCP 目标的显式自定义 DNS、策略/规则集流程、离线 `simulate-policy`；Desktop 的检视与生命周期控制走同一 thin 路径。 |
-| 什么被禁用或未验证？ | UDP 出口与 SOCKS5 UDP ASSOCIATE（尚无 thin DATAGRAM 传输；失败关闭）、HTTP/3、TUN/L3 接入、中继跳点、网关数据包转发、远程节点与生产级验证。原生 MsQuic 测试用例有环境门控，需操作者自行提供 2.6.5 OpenSSL 运行时。 |
+| 什么被禁用或未验证？ | UDP 出口与 SOCKS5 UDP ASSOCIATE（尚无 thin DATAGRAM 传输；失败关闭）、HTTP/3、TUN/L3 接入、中继跳点、网关数据包转发、远程节点与生产级验证。原生 MsQuic 测试用例有环境门控，需要位于应用目录的 2.6.5 OpenSSL 运行时；可由操作者提供，或经 `scripts/ci/stage-msquic.py` 从固定工件暂存；macOS dylib 尚未提供。 |
 | 不作哪些声明？ | 生产就绪、独立安全审计、性能/公平性/抗检测阈值、丢包网络或跨平台验证，或完整 VPN。 |
 
 ## 能力矩阵
 
 | 能力 | 已实现的库切片 | 已接入宿主或 CLI | 显式不支持或未验证 |
 | :--- | :--- | :--- | :--- |
-| **QUIC-STREAM/1 TCP 出口配置** | `TsubasaSharp.QuicStreams` 在原生 MsQuic 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`，并与真实 `ServerHost`/`ClientHost` 组合。客户端流 0 用 `TS1Q` bearer 帧与单字节回复准入；后续每个客户端双向流承载一个 `TcpExitProtocol` 打开头（IPv4 9 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 回复与原始中继字节。默认：服务端入站双向流 66（max(66, MaxConcurrentFlowsPerConnection + 2)，上限 258）、每连接 64 条活动流、流接收窗口 16 MiB / 连接 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、`cubic`（默认）或 `bbr`。 | CLI 的唯一传输层：`run` 始终经 `QuicStreamClientHostComposer.CreateHost` 组合，`check-config --check-secrets` 组合并释放同一宿主；`--trust-root <file>`（1–64 个 PEM 锚）必需且绝不存入配置。`ServerConfig.quicStream` 可选：必填 `bind` IP 字面量、`port`、已存在的 `tokenStoreDirectory`、非空数值 `allow` 列表；可选边界/调优。`check-config` 仅校验不绑定；`serve` 使用 `QuicStreamServerHost`（真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理；证书重载无需重启监听器即可作用于新的 QUIC 握手）。Desktop 运行时组合同一 composer。 | 实验性 v0 配置；0-RTT 与 DATAGRAM 禁用；该路径不携带 TS1 包，因此无法承载 UDP ASSOCIATE。需操作者提供的应用本地 MsQuic 2.6.5 OpenSSL x64 运行时（未入库）。TUN/L3 未接入。无生产级验证、远程节点运行或吞吐/抗检测声明。Linux/ARM64 未验证。原生测试用例受环境门控。 |
+| **QUIC-STREAM/1 TCP 出口配置** | `TsubasaSharp.QuicStreams` 在原生 MsQuic 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`，并与真实 `ServerHost`/`ClientHost` 组合。客户端流 0 用 `TS1Q` bearer 帧与单字节回复准入；后续每个客户端双向流承载一个 `TcpExitProtocol` 打开头（IPv4 9 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 回复与原始中继字节。默认：服务端入站双向流 66（max(66, MaxConcurrentFlowsPerConnection + 2)，上限 258）、每连接 64 条活动流、流接收窗口 16 MiB / 连接 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、`cubic`（默认）或 `bbr`。 | CLI 的唯一传输层：`run` 始终经 `QuicStreamClientHostComposer.CreateHost` 组合，`check-config --check-secrets` 组合并释放同一宿主；`--trust-root <file>`（1–64 个 PEM 锚）必需且绝不存入配置。`ServerConfig.quicStream` 可选：必填 `bind` IP 字面量、`port`、已存在的 `tokenStoreDirectory`、非空数值 `allow` 列表；可选边界/调优。`check-config` 仅校验不绑定；`serve` 使用 `QuicStreamServerHost`（真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理；证书重载无需重启监听器即可作用于新的 QUIC 握手）。Desktop 运行时组合同一 composer。 | 实验性 v0 配置；0-RTT 与 DATAGRAM 禁用；该路径不携带 TS1 包，因此无法承载 UDP ASSOCIATE。需要应用本地 MsQuic 2.6.5 OpenSSL 运行时（由 `scripts/ci/stage-msquic.py` 暂存，未入库）。CI 为 Windows x64 与 Ubuntu 24.04 x64 接入原生测试，macOS 仅做纯托管构建/测试，ARM64 只交叉构建不执行。TUN/L3 未接入。无生产级验证、远程节点运行或吞吐/抗检测声明；本机原生证据仅限 Windows x64，Linux/macOS/ARM64 原生执行未验证。原生测试用例受环境门控。 |
 | **客户端入口与 CLI** | `Entry`（SOCKS5 CONNECT、HTTP CONNECT；UDP ASSOCIATE 禁用）、带注入直连 TCP 出口的 `ClientHost`、策略评估、运行时派生的实时出口健康、域名 TCP 目标的显式自定义 DNS、严格配置/密钥校验、规则集存储/订阅、离线 `simulate-policy`、系统代理命令与 Linux `network-tuning`。 | 回环 TCP 入口；CLI 仅承载 TCP 出口流。`simulate-policy` 用真实评估器评估严格版本 1 合成事实（最多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥，且仅对选中出口的 `Route` 标记 permit-route。 | UDP 出口/DATAGRAM 不可用；CLI 无 LAN 共享、本地 DNS 监听器、安装器或服务；无 OS 解析器回退；TUN 未接入。`network-tuning` 需有效 root 的 Linux + `--consent`，绝不由 `run`/`check-config` 调用，仅有假文件系统测试。 |
 | **出口库** | 版本 1 数值化 TCP 与 UDP 线协议编解码、`ITcpExitAuthorizer`/`IUdpExitAuthorizer`、`ITcpExitConnector`/`IUdpExitConnector`、`SocketTcpExitConnector`/`SocketUdpExitConnector`。 | TCP 协议、授权器与连接器由 `QuicStreamExitSession` 使用。 | 旧 `TcpExitService`/`UdpExitService` 已移除。**UDP 出口待 thin DATAGRAM 尚不可用**；保留的 UDP 契约仅为编译期接缝。无 DNS、NAT 或防火墙；无可靠 UDP 回退。 |
 | **策略与路由** | 不可变快照、三值匹配、有序规则、池、保护下限与失败关闭默认值。 | ClientHost 与 CLI 中的有序 `policy.rules`/`policy.ruleSetIds`；基于实时出口状态的新流故障转移。 | 无主动延迟/目标/出口探测；无流内重路由；无直连回退；ClientHost 不支持接口地址集合。 |
@@ -36,9 +36,9 @@
 ## 本树已验证
 
 - 仓库检查通过：`check-v1-tree.py`（89 个项目，47 源码、42 测试，无已退役旧项目引用）、`check-docs.py`（六个配对页面，链接可解析）、`privacy-scan.py --tracked`（0 发现）。
-- Release 解决方案构建成功（0 警告、0 错误）。标准 Release 测试通过：42 个测试程序集共 3,703 项，3,649 通过、54 跳过、0 失败。设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并提供 `-p:MsQuicNativeDll=<path>`（MsQuic 2.6.5 OpenSSL）时，原生门控运行也通过：共 3,712 项，3,700 通过、12 跳过、0 失败（QuicStreams 45/45、Cli 110/110、ServerHost 112 通过/1 跳过）。
+- Release 解决方案构建成功（0 警告、0 错误）。纯托管 Release 测试：42 个测试程序集共 3,706 项，3,650 通过、56 跳过、0 失败；设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并提供 `-p:MsQuicNativeDll=<已暂存 MsQuic 2.6.5 OpenSSL 文件>` 时，原生门控运行：3,706 项中 3,694 通过、12 跳过、0 失败。（更早一次原生门控尝试曾出现两项时序敏感失败，单独重跑及完整重跑均通过。）
 - 测试套件覆盖严格配置校验、回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、TCP 的显式自定义 DNS、策略/规则集流程、auth/ACME、Cover 默认值、桌面运行时检视/生命周期、平台规划器以及注入的系统代理/TUN 后端。原 TS1/Session、HTTP-lane、旧出口服务、Relay 跳点/节点与 Gateway L3 适配器测试已随对应运行时移除。
-- 原生 QUIC-STREAM/1 测试用例为受环境门控的 Windows x64 回环测试。此前记录的原生证据不构成对远程节点、丢包网络、Linux/ARM64 或生产的声明。
+- 原生 QUIC-STREAM/1 测试用例为受环境门控的回环测试；本机已记录证据为 Windows x64。CI 暂存固定的 2.6.5 OpenSSL 运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件；由于尚无固定 dylib，macOS 运行器仅做纯托管构建/测试，ARM64 库仅暂存/交叉构建、不执行。此前记录的原生证据不构成对远程节点、丢包网络、Linux/macOS/ARM64 原生执行或生产的声明。
 
 ## 未展示
 

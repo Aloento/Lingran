@@ -10,3 +10,7 @@ Wintun 0.14.1 is vendored from the official prebuilt release archive at https://
 | win-arm64 | wintun.dll | bin/arm64/wintun.dll | 222488 | f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80 | 0xaa64 (ARM64) |
 
 The official archive contains no separate driver binary; the platform-specific `wintun.dll` is the complete Wintun runtime payload. The Windows TUN backend in `TsubasaSharp.Tun.Primitives` loads these files. No current build target copies `wintun.dll` into the build output automatically.
+
+## MsQuic native binaries provenance
+
+MsQuic 2.6.5 OpenSSL runtimes are not committed. Pinned official NuGet and Microsoft package-feed sources, per-member SHA-256 values, license texts, the staging helper (`scripts/ci/stage-msquic.py`), and the macOS gap are documented in [`msquic/PROVENANCE.md`](msquic/PROVENANCE.md) and `msquic/manifest.json`.

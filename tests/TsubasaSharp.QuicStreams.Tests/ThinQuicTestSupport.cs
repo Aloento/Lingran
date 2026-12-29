@@ -30,7 +30,7 @@ internal sealed class ThinQuicFactAttribute : FactAttribute
         if (!string.Equals(Environment.GetEnvironmentVariable(EnableEnvironmentVariable), "1", StringComparison.Ordinal))
         {
             Skip = "Native QUIC-STREAM/1 loopback contract test. Set " + EnableEnvironmentVariable +
-                   "=1 and build with -p:MsQuicNativeDll=<path-to-MsQuic-2.6.5-msquic.dll> to run.";
+                   "=1 and build with -p:MsQuicNativeDll=<path-to-MsQuic-2.6.5-library> to run.";
         }
     }
 }

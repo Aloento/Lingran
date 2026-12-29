@@ -20,7 +20,7 @@
 
 ## QUIC-STREAM/1 配置
 
-- 载体：QUIC v1 over TLS 1.3，原生 MsQuic 2.6.5 OpenSSL x64 由操作者提供（未入库）。
+- 载体：QUIC v1 over TLS 1.3，原生 MsQuic 2.6.5 OpenSSL 运行时由操作者放在应用本地，或经 `scripts/ci/stage-msquic.py` 从固定工件暂存（未入库）。
 - ALPN：本配置仅 `ts1-quic-stream/1`。客户端绝不回退旧直连 TS1 ALPN；测试断言拒绝仅提供 `ts1-msquic-direct/1` 的服务端。
 - **禁用特性：** 0-RTT 与 DATAGRAM（QUIC v0）。未实现 HTTP/3。不存在向其他载体的迁移。
 - **流 0** 在任何出口流前完成 bearer 准入（`TS1Q` 帧、单字节回复）。后续客户端发起的双向流各承载恰好一条 `TcpExitProtocol` 流：数值打开头（IPv4 9 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 回复，随后原始中继字节。

@@ -20,7 +20,7 @@
 
 ## QUIC-STREAM/1 profile
 
-- Carrier: QUIC v1 over TLS 1.3, native MsQuic 2.6.5 OpenSSL x64 supplied by the operator (not committed).
+- Carrier: QUIC v1 over TLS 1.3, native MsQuic 2.6.5 OpenSSL runtime supplied app-locally by the operator or staged from pinned artifacts via `scripts/ci/stage-msquic.py` (not committed).
 - ALPN: `ts1-quic-stream/1` only for this profile. The client never falls back to the old direct-TS1 ALPN; tests assert refusal of a server offering only `ts1-msquic-direct/1`.
 - **Disabled features:** 0-RTT and DATAGRAM (QUIC v0). HTTP/3 is not implemented. No migration to another carrier exists.
 - **Stream 0** performs bearer admission (`TS1Q` frame, one-byte reply) before any exit flow. Later client-initiated bidirectional streams carry exactly one `TcpExitProtocol` flow each: numeric open header (IPv4 9 / IPv6 21 bytes), two-byte `[1, TcpExitStatus]` reply, then raw relay bytes.
