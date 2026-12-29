@@ -265,8 +265,30 @@ public static class PacketCodec
             return DecodedPacket.Fail(PacketDecodeStatus.UnsupportedVersion, Ts1ErrorCode.UnsupportedVersion, flags, reserved, packetSeq);
         }
 
-        var entries = new List<DecodedPacketEntry>();
         int offset = Ts1Limits.PacketHeaderSize;
+        // Pre-size the decoded list from the (already length-validated) record
+        // headers. This is a capacity hint only: the main pass below still
+        // performs every validation and reports the same failures in order.
+        int capacity = 0;
+        int scan = offset;
+        while (scan < datagram.Length && capacity < Ts1Limits.MaxRecordsPerPacket)
+        {
+            if (datagram.Length - scan < Ts1Limits.RecordHeaderSize)
+            {
+                break;
+            }
+
+            int scanBodyLength = BinaryPrimitives.ReadUInt16BigEndian(datagram.Slice(scan + 2, 2));
+            if (scanBodyLength > datagram.Length - scan - Ts1Limits.RecordHeaderSize)
+            {
+                break;
+            }
+
+            scan += Ts1Limits.RecordHeaderSize + scanBodyLength;
+            capacity++;
+        }
+
+        var entries = new List<DecodedPacketEntry>(capacity);
         int recordIndex = 0;
         while (offset < datagram.Length)
         {

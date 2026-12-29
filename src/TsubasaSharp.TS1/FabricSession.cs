@@ -40,6 +40,9 @@ public sealed partial class FabricSession
     private long _lastSessionActivityMs;
     private long _lastValidRxMs;
     private long _sessionTxBufferedBytes;
+    private long _gapInferenceScans;
+
+    internal long GapInferenceScans => Volatile.Read(ref _gapInferenceScans);
     private long _sessionRxBufferedBytes;
     private long _sessionRxRepairBytes;
     private long _sessionAssemblyBytes;

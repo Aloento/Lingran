@@ -678,25 +678,44 @@ public sealed class Ts1Session : IAsyncDisposable
         (ushort)Ts1ErrorCode.UnsupportedVersion or (ushort)Ts1ErrorCode.ProtocolError or
         (ushort)Ts1ErrorCode.TooManyRecords;
 
+
     private async Task LoopAsync()
     {
         while (await _inbox.Reader.WaitToReadAsync().ConfigureAwait(false))
         {
-            while (_inbox.Reader.TryRead(out ActorWork work))
+            ActorWork carried = default;
+            bool hasCarried = false;
+            while (true)
             {
+                ActorWork work;
+                if (hasCarried)
+                {
+                    work = carried;
+                    hasCarried = false;
+                }
+                else if (!_inbox.Reader.TryRead(out work))
+                {
+                    break;
+                }
+
                 if (work.IsPacket)
                 {
                     int processed = 0;
                     ProcessInboundPacket(work.Packet!);
                     processed++;
-                    while (processed < PacketBatchLimit && _inbox.Reader.TryPeek(out ActorWork next) && next.IsPacket)
+                    // Read ahead instead of peeking: TryPeek validates the item and then
+                    // TryRead has to dequeue it again. Hold a non-packet item locally so it
+                    // still runs only after this packet batch has been driven.
+                    while (processed < PacketBatchLimit && _inbox.Reader.TryRead(out ActorWork next))
                     {
-                        if (!_inbox.Reader.TryRead(out ActorWork consumed) || !consumed.IsPacket)
+                        if (!next.IsPacket)
                         {
+                            carried = next;
+                            hasCarried = true;
                             break;
                         }
 
-                        ProcessInboundPacket(consumed.Packet!);
+                        ProcessInboundPacket(next.Packet!);
                         processed++;
                     }
 

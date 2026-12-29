@@ -129,4 +129,36 @@ public sealed class FastPathEquivalenceTests
         Assert.Equal(new ulong[] { 0, 1, 4, 5 }, retransmitted);
         Assert.Equal(FlowPhase.Established, a.State);
     }
+
+    [Fact]
+    public async Task Cumulative_only_reports_skip_gap_inference_until_a_selective_ack_arrives()
+    {
+        var h = new Harness();
+        (ReliableBytesFlow a, ReliableBytesFlow _) = await h.OpenReliableBytesAsync();
+        await h.PumpAsync();
+        Assert.Equal(320, a.Write(new byte[320]));
+        await h.A.PumpAsync();
+        long scansBefore = h.A.GapInferenceScans;
+
+        RawTestHelpers.DeliverRecords(h.A, h.Mps, new FlowReportRecord(
+            0, 1000, 0, 0, ackUnit: 1, creditUnit: 1, creditBytes: 64,
+            windowBytes: 512, windowUnits: 8, []));
+        Assert.Equal(scansBefore, h.A.GapInferenceScans);
+        Assert.Equal(1, h.A.GetCounter("units_acked"));
+        Assert.Equal(0, h.A.GetCounter("retransmits_queued"));
+
+        // A selective acknowledgement is new higher-unit evidence. Keep running
+        // gap inference after the first such report, including later ACK-only reports.
+        RawTestHelpers.DeliverRecords(h.A, h.Mps, new FlowReportRecord(
+            0, 1001, 0, 0, ackUnit: 1, creditUnit: 1, creditBytes: 64,
+            windowBytes: 512, windowUnits: 8, [new UnitRange(2, 4)]));
+        Assert.Equal(scansBefore + 1, h.A.GapInferenceScans);
+        Assert.Equal(3, h.A.GetCounter("units_acked"));
+
+        RawTestHelpers.DeliverRecords(h.A, h.Mps, new FlowReportRecord(
+            0, 1002, 0, 0, ackUnit: 5, creditUnit: 3, creditBytes: 192,
+            windowBytes: 512, windowUnits: 8, []));
+        Assert.Equal(scansBefore + 2, h.A.GapInferenceScans);
+        Assert.Equal(FlowPhase.Established, a.State);
+    }
 }
