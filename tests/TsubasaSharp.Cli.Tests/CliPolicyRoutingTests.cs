@@ -361,7 +361,7 @@ public sealed class CliPolicyRoutingTests
         var exits = new List<ClientHostExit>();
         foreach (ClientHostNode node in plan.Nodes)
         {
-            var factory = new TestOnlyDirectExit();
+            var factory = new TestOnlyDirectExit(node.Id);
             factories[node.Id] = factory;
             exits.Add(new ClientHostExit(node.Id, factory));
         }

@@ -17,7 +17,7 @@ The schema deliberately stays above transport implementations. It does carry the
 | Target | `net11.0`, C# 15, nullable enabled, warnings as errors; no runtime package dependencies |
 
 > [!NOTE]
-> The only carrier in the tree is QUIC-STREAM/1 over TLS 1.3 (ALPN `ts1-quic-stream/1`) on native MsQuic, configured through the optional server `quicStream` section and optional client `quicStream` tuning. There is no protocol selector and no legacy TS1 or HTTP-lane fallback. Legacy HTTP-lane records and branches were removed in v1. HTTP/3 is not implemented, and configuration exposes neither an HTTP/3 option nor a carrier selector.
+> The only carrier in the tree is QUIC-STREAM/1 over TLS 1.3 (ALPN `ts1-quic-stream/1`) on native MsQuic, configured through the optional server `quicStream` section (with optional `udpExit`) and optional client `quicStream` tuning and `enableDatagrams` opt-in. There is no protocol selector and no legacy TS1 or HTTP-lane fallback. Legacy HTTP-lane records and branches were removed in v1. HTTP/3 is not implemented, and configuration exposes neither an HTTP/3 option nor a carrier selector.
 
 ## Usage
 

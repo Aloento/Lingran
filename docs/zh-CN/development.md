@@ -25,6 +25,13 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 原生门控用例仅为 Windows x64 回环测试，不覆盖远程节点、丢包网络、Linux 或 ARM64。
 
+组合服务端的本地主动探测基线（冻结的 v0 观测与 JSON 报告）可通过原生门控验收测试重复执行；
+设计见 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md)（英文）：
+
+```powershell
+./scripts/v1/anti-detect-probe.ps1 -MsQuicNativeDll $msquic -ReportPath tmp/anti-detect/probe-report.json
+```
+
 ## 仓库检查
 
 ```powershell
@@ -62,6 +69,7 @@ python scripts/v1/privacy-scan.py --tracked
 - [安全模型](security.md) — 信任边界与局限
 - [模块参考](modules.md) — 按角色列出每个项目
 - [文档索引](index.md) · [README](../../README.zh-CN.md)
+- [ADR-0001：QUIC-STREAM/1 抗检测加固](../adr/ADR-0001-anti-detect-hardening.md)
 
 ---
 

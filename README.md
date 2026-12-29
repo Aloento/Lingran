@@ -4,7 +4,7 @@
   <img src="assets/branding/Tsubasa-Sharp.jpeg" alt="Tsubasa-Sharp logo" width="160" />
 </p>
 
-**A clean-room, thin QUIC-STREAM/1 TCP-exit foundation, built in bounded, testable slices.**
+**A clean-room, thin QUIC-STREAM/1 TCP/UDP-exit foundation, built in bounded, testable slices.**
 
 **English** | [简体中文](README.zh-CN.md) · [Documentation](docs/en/index.md) · [Project status](docs/en/status.md)
 
@@ -13,7 +13,7 @@
 
 ## Overview
 
-Tsubasa-Sharp is a network transport and routing foundation whose only wired carrier is **QUIC-STREAM/1** (`ts1-quic-stream/1`, QUIC v1 over TLS 1.3) on native MsQuic. Around it sit policy evaluation, loopback proxy entry points, a numeric TCP exit protocol and explicit connector/authorizer seams — each a small library with a clear boundary. The CLI, `ServerHost` and the desktop runtime all compose the thin TCP-exit path. UDP exit is currently unavailable pending a thin DATAGRAM transport and fails closed.
+Tsubasa-Sharp is a network transport and routing foundation whose only wired carrier is **QUIC-STREAM/1** (`ts1-quic-stream/1`, QUIC v1 over TLS 1.3) on native MsQuic. Around it sit policy evaluation, loopback proxy entry points, numeric TCP/UDP exit protocols and explicit connector/authorizer seams — each a small library with a clear boundary. The CLI, `ServerHost` and the desktop runtime compose the thin TCP-exit path, and the CLI can opt into a thin UDP DATAGRAM exit. UDP DATAGRAM is disabled by default, requires both the client (`quicStream.enableDatagrams: true`) and server (`quicStream.udpExit.allow`) to opt in, and otherwise fails closed as unavailable.
 
 ### At a glance
 
@@ -21,7 +21,7 @@ Tsubasa-Sharp is a network transport and routing foundation whose only wired car
 | :--- | :--- |
 | **Stage** | Clean-room pre-release foundation; active development |
 | **Release** | No v1.0.0 tag, package, installer or service |
-| **Carrier** | QUIC-STREAM/1 (`ts1-quic-stream/1`) over QUIC v1 and TLS 1.3, bearer admission on stream 0, one reliable TCP exit flow per later client bidirectional stream. DATAGRAM, UDP exit and 0-RTT are disabled (v0). Legacy TS1 session/runtime and HTTP-lane/HTTP2 carrier projects were removed. |
+| **Carrier** | QUIC-STREAM/1 (`ts1-quic-stream/1`) over QUIC v1 and TLS 1.3, bearer admission on stream 0, one reliable TCP exit flow per later client bidirectional stream, plus an optional best-effort RFC 9221 DATAGRAM UDP exit when both peers opt in. 0-RTT is disabled (v0). Legacy TS1 session/runtime and HTTP-lane/HTTP2 carrier projects were removed. |
 | **Hosts** | `tsubasa` client CLI, `ServerHost` development server, Avalonia desktop shell backed by `Desktop.Runtime` — all thin QUIC-STREAM/1 only |
 | **Runtime requirement** | Operator-supplied native MsQuic **2.6.5 OpenSSL x64** (not committed); `--trust-root` is required by `run` and `check-config --check-secrets` |
 | **License** | AGPL-3.0-only |
@@ -30,11 +30,11 @@ Tsubasa-Sharp is a network transport and routing foundation whose only wired car
 
 | Area | What exists in the tree | State |
 | :--- | :--- | :--- |
-| **QUIC-STREAM/1 profile** | `TsubasaSharp.QuicStreams`: `QuicStreamServerHost`, `QuicStreamClientHostComposer`, `QuicStreamExitSession`. Server advertises max(66, MaxConcurrentFlowsPerConnection + 2) inbound bidirectional streams, 64 live flows per connection, 16 MiB stream / 64 MiB connection windows, 64 KiB buffer, 5 s header timeout and 10 s handshake/auth/connect timeouts. Client tuning: 16 MiB stream window, 64 KiB buffer, 64 MiB connection window, CUBIC or BBR. | Wired: CLI's only carrier, optional `ServerHost` listener (`quicStream`), Desktop runtime. Not HTTP/3 or WebTransport. 45 tests: 11 ungated + 34 gated Windows x64 native loopback cases. |
-| **Client entry and host** | `Entry` loopback SOCKS5 CONNECT and HTTP CONNECT; `ClientHost` composes policy, injected direct TCP exits, caller-supplied custom DNS for domain TCP targets and runtime-derived exit health. | Wired. Numeric TCP only without DNS; SOCKS5 UDP ASSOCIATE is refused and `DispatchUdpAsync` fails closed as `Unavailable`. |
-| **Exit library** | `TcpExitProtocol` v1 wire codec, `TcpExitAuthorizationContext`, `ITcpExitAuthorizer`, `ITcpExitConnector`, `SocketTcpExitConnector`; retained UDP protocol/contracts/connector for a future transport. | TCP wired through QUIC-STREAM/1. Old `TcpExitService`/`UdpExitService` removed; **UDP capability is unavailable pending thin DATAGRAM**. |
+| **QUIC-STREAM/1 profile** | `TsubasaSharp.QuicStreams`: `QuicStreamServerHost`, `QuicStreamClientHostComposer`, `QuicStreamExitSession`. Server advertises max(66, MaxConcurrentFlowsPerConnection + 2) inbound bidirectional streams, 64 live flows per connection, 16 MiB stream / 64 MiB connection windows, 64 KiB buffer, 5 s header timeout and 10 s handshake/auth/connect timeouts. Client tuning: 16 MiB stream window, 64 KiB buffer, 64 MiB connection window, CUBIC or BBR. Optional UDP DATAGRAM adds a `0x02`-tagged reliable control stream (`0x02 | UdpExitProtocol.EncodeOpen`), 3-byte `UdpExitProtocol.EncodeStatus` reply, and 6-byte-header best-effort datagrams (`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`); no FEC, ordering, retransmit or fragmentation. UDP bounds: max payload `min(65507, MaxDatagramSendSize - 6)`, 32-datagram pre-admission queue, 16 pending datagrams per flow, open/auth 5 s, connect 10 s, idle 60 s, max lifetime 5 min, cleanup 5 s, shared flow caps. | Wired: CLI's only carrier (TCP plus opt-in UDP DATAGRAM), optional `ServerHost` listener (`quicStream`, optional `udpExit.allow`), Desktop runtime (TCP only; it leaves DATAGRAM disabled). Not HTTP/3 or WebTransport. 72 tests: 27 ungated + 45 gated Windows x64 native loopback cases. |
+| **Client entry and host** | `Entry` loopback SOCKS5 CONNECT, HTTP CONNECT and opt-in SOCKS5 UDP ASSOCIATE; `ClientHost` composes policy, injected direct TCP exits with optional UDP capability, caller-supplied custom DNS for domain targets and runtime-derived exit health. | Wired. Numeric TCP and opt-in UDP; `ClientHost` enables SOCKS5 UDP ASSOCIATE only when the selected direct exit advertises UDP and both peers negotiated RFC 9221 DATAGRAM (`quicStream.enableDatagrams: true` + server `udpExit.allow`), otherwise it refuses/fails closed as `Unavailable`. Domain targets require explicit custom DNS and per-address policy evaluation. |
+| **Exit library** | `TcpExitProtocol` / `UdpExitProtocol` v1 wire codecs, authorizer/connector contracts and socket connectors (`SocketTcpExitConnector`, `SocketUdpExitConnector`). | TCP and optional UDP are wired through QUIC-STREAM/1 (`QuicStreamExitSession`); UDP is best-effort DATAGRAM only with no reliable fallback. Old `TcpExitService`/`UdpExitService` removed. |
 | **Policy and rule sets** | Immutable compiled snapshots, ordered first-match rules, rule-set matching, fail-closed defaults, protection floor; embedded canonical rule sets, validated store, feed and offline bootstrap. | Wired into `ClientHost` and CLI through explicit flags. |
-| **Server host** | HTTPS Cover site, bearer-token lifecycle, optional QUIC-STREAM/1 listener via `quicStream` (real cover host + separate listener, cloned cover certificate) and host-owned ACME lifecycle. | Bounded development executable. Legacy `httpLane` and `Exit.Hosting` were removed; `quicStream` rejects `--tls12-compatibility`. Without `quicStream` the server is cover-only. |
+| **Server host** | HTTPS Cover site, bearer-token lifecycle, optional QUIC-STREAM/1 listener via `quicStream` (real cover host + separate listener, live-reloadable cover certificate; optional `udpExit.allow` enables the UDP DATAGRAM exit) and host-owned ACME lifecycle. | Bounded development executable. Legacy `httpLane` and `Exit.Hosting` were removed; `quicStream` rejects `--tls12-compatibility`. Without `quicStream` the server is cover-only. |
 | **Desktop** | Fluent 2 Light/Dark Avalonia shell sharing an in-process `Desktop.Runtime`: strict config loading, lifecycle, live thin exit health, compiled policy cards, config-derived diagnostics and settings separating schema validity from runtime acceptance. | Developer preview; composes QUIC-STREAM/1 via `QuicStreamClientHostComposer`. Not packaged. |
 | **DNS** | DoH, DoT, UDP/TCP upstreams, per-pool caches, Fake-IP and loopback listeners. | Library; CLI uses only the in-process custom-DNS path for domain TCP targets. |
 | **Platform integration** | Linux TUN route backend, Windows Wintun device and bounded IPv4 route transaction backend, system-proxy plans/adapters, Linux TCP autotuning commands. | Mostly standalone libraries, not wired end to end. Linux autotuning requires explicit root + `--consent` and fake-filesystem tests only. |
@@ -47,18 +47,18 @@ See the [capability matrix](docs/en/status.md) and [module reference](docs/en/mo
 
 ```mermaid
 flowchart LR
-    App["Proxy-aware application"] --> Entry["Entry<br/>SOCKS5 CONNECT · HTTP CONNECT"]
-    Host["ClientHost\npolicy + injected direct TCP exits"] --> Entry
+    App["Proxy-aware application"] --> Entry["Entry<br/>SOCKS5 CONNECT · UDP ASSOCIATE · HTTP CONNECT"]
+    Host["ClientHost\npolicy + injected direct TCP/UDP exits"] --> Entry
     CLI["tsubasa CLI / Desktop.Runtime"] --> Host
-    Host -- "QUIC-STREAM/1 · ts1-quic-stream/1\nQUIC v1 + TLS 1.3 · bearer admission" --> Thin["ServerHost + quicStream\nCover HTTPS + QUIC-STREAM/1 listener"]
-    Thin --> Exit["TcpExitProtocol\nauthorizer + connector"]
-    Exit --> Target["Numeric TCP destination"]
+    Host -- "QUIC-STREAM/1 · ts1-quic-stream/1\nQUIC v1 + TLS 1.3 · bearer admission" --> Thin["ServerHost + quicStream\nCover HTTPS + QUIC-STREAM/1 listener\noptional RFC 9221 DATAGRAM"]
+    Thin --> Exit["TcpExitProtocol / UdpExitProtocol\nauthorizer + connector"]
+    Exit --> Target["Numeric TCP destination / UDP datagram"]
 ```
 
-1. **Entry** accepts loopback SOCKS5 or HTTP CONNECT and produces a typed flow request; UDP ASSOCIATE is rejected.
-2. **ClientHost** evaluates the compiled policy, resolves explicit domains only through a caller-supplied resolver, re-evaluates each answer and opens a `TcpExitRequest` through the selected connected direct exit.
-3. **QUIC-STREAM/1** authenticates one bearer token on stream 0 and maps each later bidirectional stream to one TCP exit flow using the existing `TcpExitProtocol` header/status and raw relay bytes.
-4. **Exit** authorizes the numeric destination and dials it through an injected connector. There is no DNS, open relay or direct fallback.
+1. **Entry** accepts loopback SOCKS5 CONNECT, HTTP CONNECT and, only when advertised by the composed exit, SOCKS5 UDP ASSOCIATE, producing a typed flow request.
+2. **ClientHost** evaluates the compiled policy with the matching transport facts, resolves explicit domains only through a caller-supplied resolver, re-evaluates each answer and opens a `TcpExitRequest` or `UdpExitRequest` through the selected connected direct exit.
+3. **QUIC-STREAM/1** authenticates one bearer token on stream 0. Each later bidirectional stream is either an untagged TCP exit flow using `TcpExitProtocol` header/status and raw relay bytes, or a `0x02`-tagged UDP control stream (`UdpExitProtocol.EncodeOpen`/`EncodeStatus`) with best-effort sibling RFC 9221 DATAGRAMs carrying `flow_id | version=1 | kind=0x02 | payload`.
+4. **Exit** authorizes the numeric destination against the TCP or independent UDP allowlist and dials it through an injected connector. There is no DNS, open relay or direct fallback; UDP remains unavailable unless both peers explicitly enable DATAGRAM.
 
 Read [Architecture](docs/en/architecture.md) for planes and composition rules.
 
@@ -80,7 +80,7 @@ tsubasa check-config --config client.json --check-secrets --trust-root ./pki/ca.
 tsubasa run --config client.json --trust-root ./pki/ca.pem
 ```
 
-`--trust-root <file>` is a UTF-8 PEM bundle of 1–64 `CERTIFICATE` anchors (at most 1 MiB) that replaces platform trust for QUIC-STREAM/1 and is never stored in configuration. Credentials come from environment variables or owner-only files under `--secret-file-root`. The CLI listens on loopback only and carries TCP CONNECT flows; SOCKS5 UDP ASSOCIATE is unavailable.
+`--trust-root <file>` is a UTF-8 PEM bundle of 1–64 `CERTIFICATE` anchors (at most 1 MiB) that replaces platform trust for QUIC-STREAM/1 and is never stored in configuration. Credentials come from environment variables or owner-only files under `--secret-file-root`. The CLI listens on loopback only and carries TCP CONNECT flows plus opt-in SOCKS5 UDP ASSOCIATE datagrams when both peers are configured for DATAGRAM (`quicStream.enableDatagrams: true` on the client and `quicStream.udpExit.allow` on the server); otherwise UDP is unavailable and fails closed.
 
 Server and desktop from source:
 
@@ -90,7 +90,7 @@ dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 dotnet run --project src/TsubasaSharp.Desktop
 ```
 
-`ServerConfig.quicStream` enables the separate QUIC-STREAM/1 listener beside Cover HTTPS; without it the server is cover-only. Client `quicStream` tuning and server bounds are optional. `tsubasa simulate-policy --config client.json --facts flow-facts.json` evaluates strict synthetic facts offline without sockets, DNS, secrets or settings changes.
+`ServerConfig.quicStream` enables the separate QUIC-STREAM/1 listener beside Cover HTTPS; without it the server is cover-only. Client `quicStream` tuning and `enableDatagrams` (default `false`), and server bounds and `udpExit.allow` (independent numeric UDP allowlist), are optional; omitting `udpExit` leaves DATAGRAM and UDP exit disabled. `tsubasa simulate-policy --config client.json --facts flow-facts.json` evaluates strict synthetic facts offline without sockets, DNS, secrets or settings changes.
 
 ### Administrator commands
 
@@ -102,13 +102,15 @@ sudo tsubasa network-tuning restore --consent
 
 Linux-only; apply/restore require effective root and explicit consent. Only `net.ipv4.tcp_wmem`/`tcp_rmem` maxima may rise (up to 32 MiB) in the current network namespace; a SHA-256-sealed journal supports read-back and rollback. `run` and `check-config` never invoke it. Tests use injected file systems only.
 
+**Linux throughput note:** high-throughput Linux deployments of the thin QUIC DATAGRAM exit need the operator to set `net.core.rmem_max >= 32 MiB`. MsQuic sets `SO_RCVBUF` itself; this product only documents the requirement and never modifies `net.core.*` sysctls (`network-tuning` manages only `net.ipv4.tcp_wmem`/`tcp_rmem`).
+
 ## Verification and boundaries
 
-- **Current tree:** 89 projects (47 source, 42 test). Release solution build succeeds; full solution tests pass with native gated cases skipped unless `TSUBASHARP_MSQUIC_INTEGRATION=1` and `-p:MsQuicNativeDll=<path>` are supplied. `check-v1-tree.py` passes, `check-docs.py` validates paired pages and links, and `privacy-scan.py --tracked` reports 0 findings.
+- **Current tree:** 89 projects (47 source, 42 test). The solution builds with 0 warnings and 0 errors. Local Windows x64 runs on the native-capable output (MsQuic 2.6.5 OpenSSL x64 DLL; `-p:MsQuicNativeDll=<path>` on build and test) recorded: ungated **3,673 passed, 67 skipped, 0 failed of 3,740**; native-gated with `TSUBASHARP_MSQUIC_INTEGRATION=1` **3,728 passed, 12 skipped, 0 failed of 3,740** (QuicStreams 72/72, CLI 110/110, ServerHost 115 passed/1 skipped). `check-v1-tree.py` passes, `check-docs.py` validates paired pages and links, and `privacy-scan.py --tracked` reports 0 findings.
 - **Native evidence:** thin QUIC-STREAM/1 loopback tests are environment-gated Windows x64 tests requiring the operator-supplied MsQuic 2.6.5 OpenSSL runtime. Earlier recorded native runs are not re-claimed here; production, remote-node, Linux/ARM64, lossy-network and throughput/anti-detection qualification are unverified.
-- **Fail closed.** Only explicit ordered rules authorize traffic; protection floors apply; there is no direct fallback. TLS 1.3, exact hostname and serverAuth EKU are validated against supplied roots; 0-RTT is not used.
+- **Fail closed.** Only explicit ordered rules authorize traffic; protection floors apply; there is no direct fallback. UDP DATAGRAM is opt-in on both peers and has no reliable-stream fallback. TLS 1.3, exact hostname and serverAuth EKU are validated against supplied roots; 0-RTT is not used.
 - **Secrets stay local.** Token stores hold digests, not token plaintext; configuration credential references are environment variables or owner-restricted files. ACME and identity keys are unencrypted at rest and depend on host file permissions.
-- **Not a VPN.** TUN capture, relay hops, the gateway L3 adapter and network/OS diagnostic probes are not wired end to end. No legacy TS1/HTTP-lane compatibility path remains. UDP capability is unavailable pending thin DATAGRAM.
+- **Not a VPN.** TUN capture, relay hops, the gateway L3 adapter and network/OS diagnostic probes are not wired end to end. No legacy TS1/HTTP-lane compatibility path remains. The thin UDP exit is a best-effort DATAGRAM extension without FEC, fragmentation, ordering or retransmission guarantees; HTTP/3 is not implemented.
 
 ## Related documentation
 
