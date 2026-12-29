@@ -11,7 +11,6 @@
     <ProjectReference Include="..\TsubasaSharp.Exit\TsubasaSharp.Exit.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Nodes\TsubasaSharp.Nodes.csproj" />
     <ProjectReference Include="..\TsubasaSharp.Policy\TsubasaSharp.Policy.csproj" />
-    <ProjectReference Include="..\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.ClientHost.Tests" />

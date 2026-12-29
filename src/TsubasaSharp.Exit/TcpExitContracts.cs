@@ -1,6 +1,6 @@
 namespace TsubasaSharp.Exit;
 
-/// <summary>Limits and deadlines for one <see cref="TcpExitService"/> instance.</summary>
+/// <summary>Reserved limits and deadlines for a future carrier-neutral TCP exit service.</summary>
 public sealed class TcpExitServiceOptions
 {
     /// <summary>Maximum number of admitted exit flows handled concurrently. Further pending flows are refused.</summary>
@@ -38,7 +38,7 @@ public sealed class TcpExitServiceOptions
     }
 }
 
-/// <summary>Snapshot of a <see cref="TcpExitService"/> instance counters.</summary>
+/// <summary>Reserved snapshot of carrier-neutral TCP exit service counters.</summary>
 public sealed record TcpExitServiceStatistics
 {
     internal TcpExitServiceStatistics(long acceptedFlows, long refusedFlows, long completedFlows, int activeFlows)
@@ -88,7 +88,7 @@ public sealed record TcpExitAuthorizationContext
 public interface ITcpExitAuthorizer
 {
     /// <summary>Returns true only when the exit may connect to the supplied destination.</summary>
-    /// <param name="context">The flow, destination and session being authorized.</param>
+    /// <param name="context">The flow and destination being authorized.</param>
     /// <param name="cancellationToken">Cancels the authorization wait when the service is stopping.</param>
     ValueTask<bool> AuthorizeAsync(TcpExitAuthorizationContext context, CancellationToken cancellationToken = default);
 }

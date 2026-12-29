@@ -84,7 +84,7 @@ public sealed class CliHostTests
         string stderr = error.ToString();
         Assert.Contains("run: starting", stdout);
         Assert.Contains("run: listening on 127.0.0.1:" + build.Port.ToString(CultureInfo.InvariantCulture), stdout);
-        Assert.Contains("exit: edge-a state=Connected carrier=TlsHttp2", stdout);
+        Assert.Contains("exit: edge-a state=Connected carrier=QuicStream", stdout);
         Assert.Contains("run: stopping", stdout);
         Assert.Contains("run: stopped", stdout);
         Assert.Equal("", stderr);
@@ -96,10 +96,10 @@ public sealed class CliHostTests
     }
 
     [Fact]
-    public async Task Serve_host_reports_a_gate_failure_without_claiming_the_listener_is_up()
+    public async Task Serve_host_reports_a_direct_exit_authentication_fault_without_claiming_the_listener_is_up()
     {
         await using HostBuild build = await ClientHostTestData.CreateHostAsync();
-        build.Gate.Failure = new InvalidOperationException("synthetic gate failure sentinel");
+        build.Factory.State = ClientRuntimeState.Faulted;
         using var output = new StringWriter(CultureInfo.InvariantCulture);
         using var error = new StringWriter(CultureInfo.InvariantCulture);
 
@@ -113,7 +113,6 @@ public sealed class CliHostTests
         Assert.DoesNotContain("run: listening", stdout);
         Assert.Contains("error: client_host.authentication_or_security_fault [$]", stderr);
         Assert.Contains("run: rejected", stderr);
-        Assert.DoesNotContain("synthetic gate failure sentinel", stdout + stderr);
         Assert.Equal(ClientHostState.Faulted, build.Host.Status.State);
         Assert.Null(build.Host.Status.LocalProxyEndPoint);
         ClientHostTestData.AssertLoopbackPortAvailable(build.Port);

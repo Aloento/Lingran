@@ -4,16 +4,15 @@ This project implements the QUIC-STREAM/1 profile (ALPN `ts1-quic-stream/1`) as 
 host path for TCP exit over native QUIC. It is pure C# on top of the managed
 `Meziantou.Framework.MsQuic` binding, reuses the existing certificate validation, bearer
 authentication, `TcpExitProtocol`, `ITcpExitAuthorizer` and exit connectors, and is composed
-into real `ClientHost`, `ServerHost` and `TcpExitService` instances. It is the CLI's only
-carrier: `tsubasa run` always composes it through `QuicStreamClientHostComposer.CreateHost`
-with a required `--trust-root` and no protocol selector or legacy TS1 fallback, and
-`check-config --check-secrets` composes and disposes the same host. The server
+into real `ClientHost` and `ServerHost` instances. It is the only carrier supported by the CLI
+and Desktop: `tsubasa run` and the Desktop runtime compose it through
+`QuicStreamClientHostComposer`, with a required trust root and no protocol selector or legacy
+TS1 fallback, and `check-config --check-secrets` composes and disposes the same host. The server
 `ServerConfig.quicStream` section wires the optional listener (`check-config` validates
 without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a cloned cover
-certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning. Desktop has not
-migrated and remains on the legacy HTTP/2 path; the old HTTP/2 and MsQuic libraries remain in
-the solution for now. Nothing here is a production security or performance qualification, and
-no native binaries are committed.
+certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning. The legacy
+HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or
+performance qualification, and no native binaries are committed.
 
 The profile does not carry TS1 sessions, `TS1_PACKET` frames, WDRR, acknowledgements or
 sequence numbers. QUIC owns ordering, retransmission, flow control and congestion control;
@@ -43,7 +42,8 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
 - **Exit seam** — each flow is authorized through the existing `ITcpExitAuthorizer` with the new
   `TcpExitAuthorizationContext(uint FlowId, TcpExitRequest Request)` (no TS1 session; `FlowId` is the
   QUIC stream id) and dialed through the existing exit connector with its `ConnectTimeout`.
-  Multi-address and UDP exit features of the existing exit services are untouched.
+  UDP exit is unavailable on this profile; the retained UDP protocol/contracts have no thin
+  DATAGRAM transport yet.
 
 ## Protocol
 

@@ -2,7 +2,6 @@ using System.Net;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.ClientHost;
 
@@ -19,9 +18,8 @@ public enum ClientHostState
 
 /// <summary>
 /// A deliberately safe status projection; raw runtime error text is not exposed. Health is
-/// derived from the live exit runtime (never a network probe): only Connected with a live
-/// session is Healthy; Idle, Connecting and Reconnecting are Unknown; Unavailable, Faulted
-/// and Closed are Unhealthy.
+/// derived from the live direct exit (never a network probe): only Connected is Healthy;
+/// Idle, Connecting and Reconnecting are Unknown; Unavailable, Faulted and Closed are Unhealthy.
 /// </summary>
 public sealed record ClientHostExitStatus(
     string NodeId,
@@ -47,7 +45,7 @@ public sealed class ClientHostStartException : Exception
     public string Code { get; }
 }
 
-/// <summary>Bounded relay and session settings for the local host slice.</summary>
+/// <summary>Bounded relay settings for the local host slice.</summary>
 public sealed class ClientHostOptions
 {
     /// <summary>
@@ -57,12 +55,10 @@ public sealed class ClientHostOptions
     /// </summary>
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
     public ClientRuntimeOptions RuntimeOptions { get; init; } = new();
-    /// <summary>Legacy TS1 runtime tuning retained only while the TS1 runtime is still compiled in.</summary>
-    public Ts1SessionRuntimeOptions? LegacyRuntimeOptions { get; init; }
     /// <summary>
-    /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and SOCKS5 UDP ASSOCIATE entries.
+    /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT entries.
     /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
-    /// never falls back to an operating-system lookup.
+    /// never falls back to an operating-system lookup. SOCKS5 UDP ASSOCIATE is unavailable on the thin profile.
     /// </summary>
     public IClientHostDomainResolver? DomainResolver { get; init; }
     public TimeSpan FlowEstablishTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -94,9 +90,9 @@ public sealed class ClientHostOptions
 }
 
 /// <summary>
-/// Optional direct TCP-exit transport owned by one configured node (for example the QUIC-STREAM/1 profile).
-/// ClientHost consults it only after the same plan, policy and runtime-health checks as TS1 carriers; it
-/// carries no UDP flows and never exposes a path around policy, domain resolution or exit selection.
+/// Direct TCP-exit transport owned by one configured node (for example the QUIC-STREAM/1 profile).
+/// ClientHost consults it only after the same plan, policy and runtime-health checks; it carries
+/// no UDP flows and never exposes a path around policy, domain resolution or exit selection.
 /// </summary>
 public interface IClientHostDirectTcpExit : IAsyncDisposable
 {
@@ -109,35 +105,13 @@ public interface IClientHostDirectTcpExit : IAsyncDisposable
 }
 
 /// <summary>
-/// Caller-owned TS1 carrier factories and authentication gate, or a direct TCP-exit transport, for
-/// exactly one configured node. A node is wired to either the TS1 carrier path or the direct path,
-/// never both, so ClientHost has no hidden fallback carrier. ClientHost never creates a carrier,
-/// discovers endpoints, or substitutes a test or direct path.
+/// Caller-owned direct TCP-exit transport for exactly one configured node. ClientHost has no other
+/// carrier path and no hidden fallback: it never creates a carrier, discovers endpoints, or substitutes
+/// a test or direct path.
 /// </summary>
 public sealed class ClientHostExit
 {
-    private readonly ITs1CarrierFactory[] _carrierFactories;
-
-    public ClientHostExit(
-        string nodeId,
-        IEnumerable<ITs1CarrierFactory> carrierFactories,
-        ITs1AuthenticationGate authenticationGate)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        ArgumentNullException.ThrowIfNull(carrierFactories);
-        ArgumentNullException.ThrowIfNull(authenticationGate);
-        ITs1CarrierFactory[] factories = carrierFactories.ToArray();
-        if (factories.Length == 0)
-            throw new ArgumentException("At least one injected carrier factory is required for a TS1 exit.", nameof(carrierFactories));
-        if (factories.Any(static factory => factory is null))
-            throw new ArgumentException("A carrier factory entry cannot be null.", nameof(carrierFactories));
-        NodeId = nodeId;
-        _carrierFactories = factories;
-        AuthenticationGate = authenticationGate;
-        DirectTcpExit = null;
-    }
-
-    /// <summary>Wires a direct TCP-exit transport (for example QUIC-STREAM/1) for one node, with no TS1 carriers or authentication gate.</summary>
+    /// <summary>Wires a direct TCP-exit transport (for example QUIC-STREAM/1) for one node.</summary>
     public ClientHostExit(string nodeId, IClientHostDirectTcpExit directTcpExit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
@@ -145,15 +119,11 @@ public sealed class ClientHostExit
         if (!string.Equals(directTcpExit.NodeId, nodeId, StringComparison.Ordinal))
             throw new ArgumentException("The direct TCP exit belongs to a different node.", nameof(directTcpExit));
         NodeId = nodeId;
-        _carrierFactories = [];
-        AuthenticationGate = null;
         DirectTcpExit = directTcpExit;
     }
 
     public string NodeId { get; }
-    public IReadOnlyList<ITs1CarrierFactory> CarrierFactories => _carrierFactories;
-    public ITs1AuthenticationGate? AuthenticationGate { get; }
-    public IClientHostDirectTcpExit? DirectTcpExit { get; }
+    public IClientHostDirectTcpExit DirectTcpExit { get; }
 
     public override string ToString() => $"client host exit wiring for {NodeId}";
 }

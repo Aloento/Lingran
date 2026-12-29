@@ -16,7 +16,6 @@ using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
-using TsubasaSharp.TS1;
 using ExitSelectorKind = TsubasaSharp.Config.ExitSelectorKind;
 
 namespace TsubasaSharp.QuicStreams.Tests;

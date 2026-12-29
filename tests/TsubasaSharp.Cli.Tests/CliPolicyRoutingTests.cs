@@ -296,12 +296,12 @@ public sealed class CliPolicyRoutingTests
     {
         public required TsubasaSharp.ClientHost.ClientHost Host { get; init; }
         public required int Port { get; init; }
-        public required Dictionary<string, TestOnlyCarrierFactory> Factories { get; init; }
+        public required Dictionary<string, TestOnlyDirectExit> Factories { get; init; }
 
         public async ValueTask DisposeAsync()
         {
             await Host.DisposeAsync();
-            foreach (TestOnlyCarrierFactory factory in Factories.Values)
+            foreach (TestOnlyDirectExit factory in Factories.Values)
                 await factory.DisposeAsync();
         }
     }
@@ -357,14 +357,13 @@ public sealed class CliPolicyRoutingTests
         var secretResolver = new TestOnlySecretResolver();
         ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, secretResolver);
         Assert.True(secretResult.IsValid, string.Join(" | ", secretResult.Diagnostics));
-        var factories = new Dictionary<string, TestOnlyCarrierFactory>(StringComparer.Ordinal);
+        var factories = new Dictionary<string, TestOnlyDirectExit>(StringComparer.Ordinal);
         var exits = new List<ClientHostExit>();
         foreach (ClientHostNode node in plan.Nodes)
         {
-            var factory = new TestOnlyCarrierFactory();
-            var gate = new TestOnlyAuthenticationGate();
+            var factory = new TestOnlyDirectExit();
             factories[node.Id] = factory;
-            exits.Add(new ClientHostExit(node.Id, [factory], gate));
+            exits.Add(new ClientHostExit(node.Id, factory));
         }
 
         TsubasaSharp.ClientHost.ClientHost host = TsubasaSharp.ClientHost.ClientHost.Create(

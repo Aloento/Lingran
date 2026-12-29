@@ -134,17 +134,16 @@ public sealed class ClientHostConfigTests
             build.Plan.Pools,
             build.Plan.DefaultPoolId,
             build.Plan.RuleSetIds);
-        var unusedFactory = new TestOnlyCarrierFactory();
-        var unusedGate = new TestOnlyAuthenticationGate();
+        var unusedExit = new TestOnlyDirectExit();
 
         ArgumentException ex = Assert.Throws<ArgumentException>(() => ClientHost.Create(
             badPlan,
             ClientHostTestData.CompilePolicy(TestPolicyKind.RouteAll),
-            [new ClientHostExit(ClientHostTestData.NodeId, [unusedFactory], unusedGate)],
+            [new ClientHostExit(ClientHostTestData.NodeId, unusedExit)],
             build.Secrets));
 
         Assert.Contains("loopback", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, unusedFactory.ConnectCalls);
+        Assert.Equal(0, unusedExit.StartCalls);
     }
 
     private const string DnsSection = """

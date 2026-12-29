@@ -1,20 +1,19 @@
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.ClientHost;
 
 /// <summary>
-/// Runtime-derived exit health for policy selection. This observes only the injected exit
-/// runtimes: it sends no network probe and has no latency or success-rate measurement.
+/// Runtime-derived exit health for policy selection. This observes only the injected direct exits:
+/// it sends no network probe and has no latency or success-rate measurement.
 /// </summary>
 internal static class ClientHostRuntimeExitHealth
 {
     /// <summary>
-    /// Maps a runtime state to policy health. Only Connected is Healthy (and only after the
-    /// caller also checks the current session is live). Idle, Connecting and Reconnecting are
-    /// Unknown because there is no usable session; Unavailable, Faulted and Closed are
-    /// Unhealthy. Degraded is never emitted: Smart treats Degraded as eligible, while a
-    /// reconnecting runtime has no session to select.
+    /// Maps an exit state to policy health. Only Connected is Healthy (and the caller also checks
+    /// the selected exit is live before dispatch). Idle, Connecting and Reconnecting are Unknown
+    /// because there is no usable connection; Unavailable, Faulted and Closed are Unhealthy.
+    /// Degraded is never emitted: Smart treats Degraded as eligible, while a reconnecting exit has
+    /// no live connection to select.
     /// </summary>
     internal static ExitHealth Classify(ClientRuntimeState state) => state switch
     {
@@ -26,26 +25,13 @@ internal static class ClientHostRuntimeExitHealth
 
     internal static ExitHealth Observe(ClientRuntimeState state) => Classify(state);
 
-    internal static ExitHealth Observe(Ts1RuntimeStatus status, Ts1Session? session)
-    {
-        ExitHealth health = Classify(ClientHostLegacyRuntimeAdapter.ToNeutral(status.State));
-        // A runtime can briefly report Connected after its current session closed. Do not
-        // advertise that window as Healthy; ResolveExit keeps its own final connectivity gate.
-        if (health == ExitHealth.Healthy && (session is null || session.IsClosed))
-            return ExitHealth.Unknown;
-        return health;
-    }
-
-    internal static ExitHealthSnapshot Capture(string[] nodeIds, Ts1SessionRuntime?[] runtimes, IClientHostDirectTcpExit?[] directExits)
+    internal static ExitHealthSnapshot Capture(string[] nodeIds, IClientHostDirectTcpExit?[] directExits)
     {
         var observations = new ExitObservation[nodeIds.Length];
         for (int i = 0; i < observations.Length; i++)
         {
             IClientHostDirectTcpExit? direct = directExits[i];
-            Ts1SessionRuntime? runtime = runtimes[i];
-            ExitHealth health = direct is not null
-                ? Observe(direct.State)
-                : runtime is not null ? Observe(runtime.Status, runtime.CurrentSession) : ExitHealth.Unknown;
+            ExitHealth health = direct is not null ? Observe(direct.State) : ExitHealth.Unknown;
             observations[i] = new ExitObservation(nodeIds[i], health);
         }
         return new ExitHealthSnapshot(observations);

@@ -6,6 +6,5 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\TsubasaSharp.Identity\TsubasaSharp.Identity.csproj" />
-    <ProjectReference Include="..\TsubasaSharp.Session\TsubasaSharp.Session.csproj" />
   </ItemGroup>
 </Project>

@@ -1,10 +1,8 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using TsubasaSharp.TS1;
 using TsubasaSharp.Nodes;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 
 namespace TsubasaSharp.ClientHost.Tests;
 
@@ -18,8 +16,7 @@ internal enum TestPolicyKind
 internal sealed class HostBuild : IAsyncDisposable
 {
     public required ClientHost Host { get; init; }
-    public required TestOnlyCarrierFactory Factory { get; init; }
-    public required TestOnlyAuthenticationGate Gate { get; init; }
+    public required TestOnlyDirectExit Factory { get; init; }
     public required TestOnlySecretResolver Resolver { get; init; }
     public required ClientHostSecrets Secrets { get; init; }
     public required ClientHostPlan Plan { get; init; }
@@ -93,12 +90,6 @@ internal static class ClientHostTestData
         return result.GetPlanOrThrow();
     }
 
-    public static Ts1SessionOptions CreateSessionOptions() => new()
-    {
-        PingIdleMs = 600_000,
-        PingTimeoutMs = 600_000,
-    };
-
     public static ClientRuntimeOptions CreateRuntimeOptions() => new()
     {
         TickIntervalMs = 10,
@@ -108,21 +99,6 @@ internal static class ClientHostTestData
         MaxBackoffMs = 400,
         MaxConnectRounds = 3,
         StableConnectionMs = 600_000,
-    };
-
-    public static Ts1SessionRuntimeOptions CreateLegacyRuntimeOptions(ClientRuntimeOptions options, Ts1SessionOptions? sessionOptions = null) => new()
-    {
-        PreferredCarrier = options.PreferredCarrier is { } kind ? (Ts1CarrierKind)(int)kind : null,
-        SessionOptions = sessionOptions ?? CreateSessionOptions(),
-        TickIntervalMs = options.TickIntervalMs,
-        NoProgressTimeoutMs = options.NoProgressTimeoutMs,
-        SwitchWindowMs = options.SwitchWindowMs,
-        MaxSwitchesPerWindow = options.MaxSwitchesPerWindow,
-        MaxConnectRounds = options.MaxConnectRounds,
-        InitialBackoffMs = options.InitialBackoffMs,
-        MaxBackoffMs = options.MaxBackoffMs,
-        StableConnectionMs = options.StableConnectionMs,
-        ConnectTimeoutMs = options.ConnectTimeoutMs,
     };
 
     public static PolicyEvaluationContext HealthyContext() => new()
@@ -136,12 +112,10 @@ internal static class ClientHostTestData
         PolicyEvaluationContext? context = null,
         TimeSpan? flowEstablishTimeout = null,
         TimeSpan? handshakeTimeout = null,
-        Ts1SessionOptions? sessionOptions = null,
         IClientHostDomainResolver? domainResolver = null) => new()
     {
         PolicyContext = context ?? HealthyContext(),
         RuntimeOptions = CreateRuntimeOptions(),
-        LegacyRuntimeOptions = CreateLegacyRuntimeOptions(CreateRuntimeOptions(), sessionOptions),
         FlowEstablishTimeout = flowEstablishTimeout ?? TimeSpan.FromSeconds(5),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
         RelayBufferSize = 4096,
@@ -181,20 +155,18 @@ internal static class ClientHostTestData
         ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver);
         Assert.True(secretResult.IsValid, string.Join(" | ", secretResult.Diagnostics));
         ClientHostSecrets secrets = secretResult.GetSecretsOrThrow();
-        var factory = new TestOnlyCarrierFactory();
-        var gate = new TestOnlyAuthenticationGate();
+        var factory = new TestOnlyDirectExit();
         CompiledPolicySnapshot policy = CompilePolicy(policyKind);
         ClientHost host = ClientHost.Create(
             plan,
             policy,
-            [new ClientHostExit(NodeId, [factory], gate)],
+            [new ClientHostExit(NodeId, factory)],
             secrets,
             options ?? CreateOptions());
         return new HostBuild
         {
             Host = host,
             Factory = factory,
-            Gate = gate,
             Resolver = resolver,
             Secrets = secrets,
             Plan = plan,

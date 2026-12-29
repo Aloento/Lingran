@@ -16,19 +16,17 @@ public sealed class ClientHostDomainTests
         ClientHostSecretResult secretResult = await ClientHostSecretLoader.ResolveAsync(plan, resolver);
         Assert.True(secretResult.IsValid, string.Join(" | ", secretResult.Diagnostics));
         ClientHostSecrets secrets = secretResult.GetSecretsOrThrow();
-        var factory = new TestOnlyCarrierFactory();
-        var gate = new TestOnlyAuthenticationGate();
+        var factory = new TestOnlyDirectExit();
         ClientHost host = ClientHost.Create(
             plan,
             policy,
-            [new ClientHostExit(ClientHostTestData.NodeId, [factory], gate)],
+            [new ClientHostExit(ClientHostTestData.NodeId, factory)],
             secrets,
             options);
         return new HostBuild
         {
             Host = host,
             Factory = factory,
-            Gate = gate,
             Resolver = resolver,
             Secrets = secrets,
             Plan = plan,

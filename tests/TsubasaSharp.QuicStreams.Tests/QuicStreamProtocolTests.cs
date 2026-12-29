@@ -294,8 +294,6 @@ public sealed class QuicStreamProtocolTests
         Assert.Equal(ClientRuntimeState.Idle, binding.Session.State);
         Assert.Equal(ClientCarrierKind.QuicStream, binding.Session.CarrierKind);
         Assert.Same(binding.Session, binding.Exit.DirectTcpExit);
-        Assert.Empty(binding.Exit.CarrierFactories);
-        Assert.Null(binding.Exit.AuthenticationGate);
 
         MsQuicHostBindingException noRoots = Assert.Throws<MsQuicHostBindingException>(() =>
             QuicStreamClientHostComposer.Bind(plan, secrets, new QuicStreamClientOptions()));
@@ -336,8 +334,6 @@ public sealed class QuicStreamProtocolTests
         var matching = new FakeDirectExit { NodeId = "edge-a" };
         var exit = new ClientHostExit("edge-a", matching);
         Assert.Same(matching, exit.DirectTcpExit);
-        Assert.Empty(exit.CarrierFactories);
-        Assert.Null(exit.AuthenticationGate);
 
         var mismatched = new FakeDirectExit { NodeId = "edge-b" };
         Assert.Throws<ArgumentException>(() => new ClientHostExit("edge-a", mismatched));

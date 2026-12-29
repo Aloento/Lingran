@@ -3,7 +3,6 @@ using TsubasaSharp.Config;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.Policy;
-using TsubasaSharp.Session;
 using ConfigExitSelectorKind = TsubasaSharp.Config.ExitSelectorKind;
 using PolicyExitSelectorKind = TsubasaSharp.Policy.ExitSelectorKind;
 
@@ -14,7 +13,7 @@ public sealed class ClientHostRuntimeHealthTests
     private static readonly string[] TwoNodes = ["edge-a", "edge-b"];
 
     [Fact]
-    public void Runtime_state_mapping_is_conservative_and_requires_a_live_session_for_healthy()
+    public void Runtime_state_mapping_is_conservative_and_requires_a_connected_direct_exit_for_healthy()
     {
         Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Idle));
         Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Classify(ClientRuntimeState.Connecting));
@@ -27,8 +26,8 @@ public sealed class ClientHostRuntimeHealthTests
         foreach (ClientRuntimeState state in Enum.GetValues<ClientRuntimeState>())
             Assert.NotEqual(ExitHealth.Degraded, ClientHostRuntimeExitHealth.Classify(state));
 
-        Assert.Equal(ExitHealth.Unknown,
-            ClientHostRuntimeExitHealth.Observe(new Ts1RuntimeStatus { State = Ts1RuntimeState.Connected }, null));
+        Assert.Equal(ExitHealth.Healthy, ClientHostRuntimeExitHealth.Observe(ClientRuntimeState.Connected));
+        Assert.Equal(ExitHealth.Unknown, ClientHostRuntimeExitHealth.Observe(ClientRuntimeState.Reconnecting));
     }
 
     [Theory]
@@ -76,61 +75,36 @@ public sealed class ClientHostRuntimeHealthTests
 
         EntryFlowDispatchException failure = await DispatchFailureAsync(build);
         Assert.Equal(EntryFlowFailure.Denied, failure.Failure);
-        Assert.Contains("policy does not select a permitted TS1 exit", failure.Message);
+        Assert.Contains("policy does not select a permitted exit", failure.Message);
         Assert.Equal(0, build.Factory("edge-a").AcceptedFlowCount);
         Assert.Equal(0, build.Factory("edge-b").AcceptedFlowCount);
     }
 
     [Fact]
-    public async Task Reconnecting_runtime_is_unknown_then_reconnected_runtime_is_healthy_again()
+    public async Task Reconnecting_direct_exit_is_unknown_and_failover_uses_the_healthy_node()
     {
-        ClientRuntimeOptions runtimeOptions = ClientHostTestData.CreateRuntimeOptions() with
-        {
-            InitialBackoffMs = 500,
-            MaxBackoffMs = 500,
-            MaxConnectRounds = 10,
-        };
-        await using RuntimeHealthHost build = await StartAsync(
-            ExitSelector.Failover(), runtimeOptions: runtimeOptions);
+        await using RuntimeHealthHost build = await StartAsync(ExitSelector.Failover());
         await ExchangeTcpAsync(build);
 
-        TestOnlyCarrierFactory factory = build.Factory("edge-a");
-        Ts1Session original = Assert.IsType<Ts1Session>(factory.LastServerSession);
-        // A real peer close starts reconnection. Hold the runtime's honest IsHealthyAsync step
-        // so its Reconnecting state is observable instead of racing the synchronous test carrier.
-        var healthGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        factory.HealthGate = healthGate;
-        await original.CloseAsync();
-
-        Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit("edge-a").State == ClientRuntimeState.Reconnecting,
-            TimeSpan.FromSeconds(10)), "edge-a did not enter a stalled reconnect.");
-
-        ClientHostExitStatus reconnecting = build.Exit("edge-a");
-        Assert.Equal(ClientRuntimeState.Reconnecting, reconnecting.State);
-        Assert.Equal(ExitHealth.Unknown, reconnecting.Health);
+        TestOnlyDirectExit factory = build.Factory("edge-a");
+        factory.State = ClientRuntimeState.Reconnecting;
+        AssertExit(build, "edge-a", ClientRuntimeState.Reconnecting, ExitHealth.Unknown);
         Assert.Equal(ExitHealth.Unknown, build.Host.CaptureExitHealth().GetOrUnknown("edge-a").Health);
 
         await ExchangeTcpAsync(build);
         Assert.Equal(1, factory.AcceptedFlowCount);
         Assert.Equal(1, build.Factory("edge-b").AcceptedFlowCount);
 
-        factory.HealthGate = null;
-        factory.Healthy = false;
-        healthGate.SetResult();
-        Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit("edge-a").State == ClientRuntimeState.Unavailable,
-            TimeSpan.FromSeconds(10)), "edge-a did not become unavailable after carrier health returned false.");
-
-        factory.Healthy = true;
-        Assert.True(await ClientHostTestData.WaitUntilAsync(
-            () => build.Exit("edge-a") is { State: ClientRuntimeState.Connected, Health: ExitHealth.Healthy },
-            TimeSpan.FromSeconds(10)), "edge-a did not reconnect after carrier health returned.");
-        Assert.Equal(ExitHealth.Healthy, build.Host.CaptureExitHealth().GetOrUnknown("edge-a").Health);
+        factory.State = ClientRuntimeState.Unavailable;
+        AssertExit(build, "edge-a", ClientRuntimeState.Unavailable, ExitHealth.Unhealthy);
 
         await ExchangeTcpAsync(build);
-        Assert.Equal(2, factory.AcceptedFlowCount);
-        Assert.Equal(1, build.Factory("edge-b").AcceptedFlowCount);
+        Assert.Equal(1, factory.AcceptedFlowCount);
+        Assert.Equal(2, build.Factory("edge-b").AcceptedFlowCount);
+
+        factory.State = ClientRuntimeState.Connected;
+        AssertExit(build, "edge-a", ClientRuntimeState.Connected, ExitHealth.Healthy);
+        Assert.Equal(ExitHealth.Healthy, build.Host.CaptureExitHealth().GetOrUnknown("edge-a").Health);
     }
 
     [Fact]
@@ -162,7 +136,7 @@ public sealed class ClientHostRuntimeHealthTests
         EntryFlowDispatchException failure = await DispatchFailureAsync(build);
         Assert.Equal(EntryFlowFailure.Unavailable, failure.Failure);
         string diagnostic = Assert.IsType<string>(build.Host.LastTcpDispatchDiagnostic);
-        Assert.StartsWith("precheck: runtime=Unavailable", diagnostic);
+        Assert.StartsWith("precheck: direct=Unavailable", diagnostic);
         Assert.Equal(0, build.Factory("edge-a").AcceptedFlowCount);
         Assert.Equal(0, build.Factory("edge-b").AcceptedFlowCount);
     }
@@ -197,7 +171,7 @@ public sealed class ClientHostRuntimeHealthTests
     public async Task Selected_exit_failure_is_reported_without_rerouting_to_another_healthy_node()
     {
         await using RuntimeHealthHost build = await StartAsync(ExitSelector.Failover(), AllHealthy(TwoNodes));
-        TestOnlyCarrierFactory first = build.Factory("edge-a");
+        TestOnlyDirectExit first = build.Factory("edge-a");
         first.ExitStatus = TcpExitStatus.Denied;
 
         EntryFlowDispatchException failure = await DispatchFailureAsync(build);
@@ -256,7 +230,7 @@ public sealed class ClientHostRuntimeHealthTests
     {
         int port = ClientHostTestData.ReserveLoopbackPort();
         var nodes = new ClientHostNode[TwoNodes.Length];
-        var factories = new Dictionary<string, TestOnlyCarrierFactory>(StringComparer.Ordinal);
+        var factories = new Dictionary<string, TestOnlyDirectExit>(StringComparer.Ordinal);
         var exits = new ClientHostExit[TwoNodes.Length];
         for (int i = 0; i < TwoNodes.Length; i++)
         {
@@ -267,9 +241,9 @@ public sealed class ClientHostRuntimeHealthTests
                 new Uri("https://" + id + ".example.test:8443/ts1"),
                 id + ".example.test",
                 new SecretReference(SecretReferenceKind.Environment, new SecretValue("health_failover_synthetic_" + id)));
-            var factory = new TestOnlyCarrierFactory();
+            var factory = new TestOnlyDirectExit(id);
             factories.Add(id, factory);
-            exits[i] = new ClientHostExit(id, [factory], new TestOnlyAuthenticationGate());
+            exits[i] = new ClientHostExit(id, factory);
         }
 
         var pool = new ClientHostPool(
@@ -304,8 +278,6 @@ public sealed class ClientHostRuntimeHealthTests
         {
             PolicyContext = defaults.PolicyContext,
             RuntimeOptions = runtimeOptions ?? (ClientHostTestData.CreateRuntimeOptions() with { MaxConnectRounds = 1 }),
-            LegacyRuntimeOptions = ClientHostTestData.CreateLegacyRuntimeOptions(
-                runtimeOptions ?? (ClientHostTestData.CreateRuntimeOptions() with { MaxConnectRounds = 1 })),
             DomainResolver = defaults.DomainResolver,
             FlowEstablishTimeout = defaults.FlowEstablishTimeout,
             RelayPollInterval = defaults.RelayPollInterval,
@@ -338,12 +310,8 @@ public sealed class ClientHostRuntimeHealthTests
 
     private static async Task DisconnectAsync(RuntimeHealthHost build, string nodeId)
     {
-        TestOnlyCarrierFactory factory = build.Factory(nodeId);
+        TestOnlyDirectExit factory = build.Factory(nodeId);
         factory.Healthy = false;
-        // A real peer TS1 session close drives the runtime's reconnect path. Aborting only the
-        // in-memory carrier records IsClosed but does not signal its observer.
-        Ts1Session serverSession = Assert.IsType<Ts1Session>(factory.LastServerSession);
-        await serverSession.CloseAsync();
         Assert.True(await ClientHostTestData.WaitUntilAsync(
             () => build.Exit(nodeId) is { State: ClientRuntimeState.Unavailable, Health: ExitHealth.Unhealthy },
             TimeSpan.FromSeconds(15)), nodeId + " did not become unavailable; last status: " + build.Exit(nodeId));
@@ -371,7 +339,7 @@ public sealed class ClientHostRuntimeHealthTests
             while (offset < echoed.Length)
             {
                 int read = await flow.ReadAsync(echoed.AsMemory(offset), timeout.Token);
-                Assert.True(read > 0, "The selected TS1 flow closed before echoing the payload.");
+                Assert.True(read > 0, "The selected direct exit flow closed before echoing the payload.");
                 offset += read;
             }
             Assert.Equal(payload, echoed);
@@ -395,9 +363,9 @@ internal sealed class RuntimeHealthHost : IAsyncDisposable
 {
     public required ClientHost Host { get; init; }
     public required int Port { get; init; }
-    public required Dictionary<string, TestOnlyCarrierFactory> Factories { get; init; }
+    public required Dictionary<string, TestOnlyDirectExit> Factories { get; init; }
 
-    public TestOnlyCarrierFactory Factory(string nodeId) => Factories[nodeId];
+    public TestOnlyDirectExit Factory(string nodeId) => Factories[nodeId];
 
     public ClientHostExitStatus Exit(string nodeId) =>
         Host.Status.Exits.Single(exit => string.Equals(exit.NodeId, nodeId, StringComparison.Ordinal));
@@ -410,7 +378,7 @@ internal sealed class RuntimeHealthHost : IAsyncDisposable
         }
         finally
         {
-            foreach (TestOnlyCarrierFactory factory in Factories.Values)
+            foreach (TestOnlyDirectExit factory in Factories.Values)
                 await factory.DisposeAsync();
         }
     }
