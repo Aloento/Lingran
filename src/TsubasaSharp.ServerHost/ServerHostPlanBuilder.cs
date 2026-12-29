@@ -17,7 +17,7 @@ internal sealed class ServerHostPlan
     public ServerConfig? Configuration { get; init; }
     public ServerHostOptions? Options { get; init; }
     public CoverServerOptions? CoverOptions { get; init; }
-    public HttpLaneSessionServer? HttpLaneSessions { get; init; }
+    public IHttpLaneSessionHost? HttpLaneSessions { get; init; }
     public AcmeHostCertificateCoordinator? Acme { get; init; }
     public IReadOnlyList<HostDiagnostic> Diagnostics { get; init; } = [];
     public bool Succeeded => CoverOptions is not null && Diagnostics.Count == 0;
@@ -119,7 +119,7 @@ internal static class ServerHostPlanBuilder
                 "The certificate material source kind does not match the configured certificate kind."));
         }
 
-        HttpLaneSessionServer? httpLaneSessions = null;
+        IHttpLaneSessionHost? httpLaneSessions = null;
         if (options.HttpLane is not null)
         {
             try
@@ -274,7 +274,7 @@ internal static class ServerHostPlanBuilder
                 "The ACME certificate source could not be initialized (" + exception.GetType().Name + ")."));
         }
 
-        HttpLaneSessionServer? httpLaneSessions = null;
+        IHttpLaneSessionHost? httpLaneSessions = null;
         if (options.HttpLane is not null)
         {
             try { httpLaneSessions = CreateHttpLaneSessionServer(options.HttpLane); }
@@ -351,7 +351,7 @@ internal static class ServerHostPlanBuilder
 
     private static CoverServerOptions CreateCoverOptions(
         ServerConfig configuration, ServerHostOptions options, ICertificateSource source,
-        HttpLaneSessionServer? httpLaneSessions)
+        IHttpLaneSessionHost? httpLaneSessions)
     {
         var mode = configuration.Cover.Mode switch
         {
@@ -444,9 +444,10 @@ internal static class ServerHostPlanBuilder
         services.AddOpaqueBearerToken();
     }
 
-    private static HttpLaneSessionServer CreateHttpLaneSessionServer(ServerHostHttpLaneOptions httpLane)
+    private static IHttpLaneSessionHost CreateHttpLaneSessionServer(ServerHostHttpLaneOptions httpLane)
     {
         var configured = httpLane.LaneOptions!;
+        bool grouped = httpLane.BondOptions is not null;
         var laneOptions = new HttpLaneServerOptions
         {
             Path = configured.Path,
@@ -456,9 +457,13 @@ internal static class ServerHostPlanBuilder
             MaxWriteBatchBytes = configured.MaxWriteBatchBytes,
             TokenRevalidationInterval = configured.TokenRevalidationInterval,
             RequireHttps = true,
+            AllowGroupedLanes = grouped,
+            RequireGroupedLanes = grouped,
             OnLaneStartedAsync = null,
         };
-        return new HttpLaneSessionServer(laneOptions, httpLane.Handler!);
+        return grouped
+            ? new HttpLaneBondSessionServer(laneOptions, httpLane.BondOptions!, httpLane.Handler!)
+            : new HttpLaneSessionServer(laneOptions, httpLane.Handler!);
     }
 
     private static HostDiagnostic? ValidateHttpLaneOptions(ServerHostOptions options)
@@ -512,6 +517,24 @@ internal static class ServerHostPlanBuilder
             return InvalidHttpLaneOption("$.httpLane.laneOptions.tokenRevalidationInterval",
                 "TokenRevalidationInterval must be between 50 milliseconds and five minutes.");
         }
+        if (httpLane.BondOptions is { } bondOptions)
+        {
+            if (bondOptions.LaneCount is not (2 or 4 or 8))
+            {
+                return InvalidHttpLaneOption("$.httpLane.bondOptions.laneCount",
+                    "A grouped HTTP lane host requires BondOptions.LaneCount 2, 4 or 8.");
+            }
+            try { bondOptions.Validate(); }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                return InvalidHttpLaneOption("$.httpLane.bondOptions", exception.Message);
+            }
+            if (laneOptions.MaxConcurrentLanes < bondOptions.LaneCount)
+            {
+                return InvalidHttpLaneOption("$.httpLane.laneOptions.maxConcurrentLanes",
+                    "MaxConcurrentLanes must admit at least one complete grouped bond.");
+            }
+        }
         return null;
     }
 
@@ -524,7 +547,7 @@ internal static class ServerHostPlanBuilder
         catch (Exception) { /* Best-effort cleanup; do not mask the primary diagnostic. */ }
     }
 
-    internal static async ValueTask DisposeQuietlyAsync(HttpLaneSessionServer httpLaneSessions)
+    internal static async ValueTask DisposeQuietlyAsync(IHttpLaneSessionHost httpLaneSessions)
     {
         try { await httpLaneSessions.DisposeAsync().ConfigureAwait(false); }
         catch (Exception) { /* Best-effort cleanup; do not mask the primary diagnostic. */ }

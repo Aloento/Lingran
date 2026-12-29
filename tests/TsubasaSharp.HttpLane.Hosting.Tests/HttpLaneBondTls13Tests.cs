@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Security.Authentication;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Http;
+using TsubasaSharp.HttpLane.Bond;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
 
@@ -103,6 +104,87 @@ public sealed class HttpLaneBondTls13Tests
         Assert.DoesNotContain("X-Tsubasa-Group", logs, StringComparison.OrdinalIgnoreCase);
         // ASP.NET Core may log the authentication scheme name ("Bearer was not authenticated");
         // the actual token, group identifier and capability values are checked above.
+    }
+
+    [Tls13PlatformFact]
+    public async Task Real_tls13_grouped_host_forwards_opt_in_gap_policy_and_exchanges_bytes()
+    {
+        var captured = new TaskCompletionSource<CapturedSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var accepted = Channel.CreateUnbounded<Ts1Flow>();
+        int handlerCalls = 0;
+        HttpLaneSessionHandler handler = async (session, lane, cancellationToken) =>
+        {
+            Interlocked.Increment(ref handlerCalls);
+            captured.TrySetResult(new CapturedSession(session, lane));
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested)
+                {
+                    foreach (uint flowId in session.PendingAcceptFlowIds)
+                    {
+                        try
+                        {
+                            Ts1Flow flow = await session.AcceptFlowAsync(flowId, cancellationToken: cancellationToken);
+                            accepted.Writer.TryWrite(flow);
+                        }
+                        catch (Ts1SessionException)
+                        {
+                        }
+                    }
+                    await Task.Delay(5, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        };
+        var policy = new BondCarrierOptions
+        {
+            LaneCount = 2,
+            InboundWindowPackets = 4096,
+            InboundWindowBytes = 512 * 1024,
+            GapExpiryMs = 250,
+            RetireFailedLanes = true,
+        };
+
+        await using TlsBondHostingTestHost host = await TlsBondHostingTestHost.StartAsync(handler, laneCount: 2, bondOptions: policy);
+        await using TlsBondedClient client = await TlsBondedClient.ConnectAsync(host, laneCount: 2, bondOptions: policy);
+        CapturedSession server = await captured.Task.WaitAsync(TestTimeout);
+        await HostingTestWait.UntilAsync(() => host.Server.ActiveSessions == 1);
+        Assert.Same(policy, client.Connection.Options);
+        Assert.Same(policy, host.Server.BondOptions);
+        Assert.Equal(4096, host.Server.BondOptions.InboundWindowPackets);
+        Assert.Equal(512 * 1024, host.Server.BondOptions.InboundWindowBytes);
+        Assert.Equal(250, host.Server.BondOptions.GapExpiryMs);
+        Assert.True(host.Server.BondOptions.RetireFailedLanes);
+        Assert.True(client.Connection.Security.IsProductionReady);
+        Assert.Equal(1, Volatile.Read(ref handlerCalls));
+
+        Ts1Flow clientFlow = await client.Session.OpenReliableBytesAsync().WaitAsync(TestTimeout);
+        Ts1Flow serverFlow = await AcceptedForAsync(accepted.Reader, clientFlow.FlowId);
+        await clientFlow.WaitUntilEstablishedAsync().WaitAsync(TestTimeout);
+        BondCarrierStatus status = Assert.Single(host.Server.ActiveBondStatuses);
+        Assert.Equal(2, status.LaneCount);
+        Assert.Equal(2, status.HealthyLaneCount);
+        Assert.Equal(0, status.RetiredLaneCount);
+        byte[] request = Pattern(12288 + 37, 23);
+        byte[] response = Pattern(8192 + 53, 71);
+        await Task.WhenAll(WriteAllAsync(clientFlow, request), WriteAllAsync(serverFlow, response));
+        Assert.Equal(request, await ReadAllAsync(serverFlow, request.Length));
+        Assert.Equal(response, await ReadAllAsync(clientFlow, response.Length));
+        Assert.Equal(1, Volatile.Read(ref handlerCalls));
+        Assert.All(host.Observations, observation =>
+        {
+            Assert.Equal("HTTP/2", observation.HttpProtocol);
+            Assert.Equal(SslProtocols.Tls13, observation.TlsProtocol);
+            Assert.True(observation.HasAuthorizationHeader);
+            Assert.True(observation.HasGroupHeaders);
+        });
+        Assert.Equal(2, host.Observations.Select(observation => observation.ConnectionId).Distinct(StringComparer.Ordinal).Count());
+        Assert.DoesNotContain(host.Token, host.LogText, StringComparison.Ordinal);
+        Assert.DoesNotContain(client.PrimaryGroup.GroupId, host.LogText, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(client.PrimaryGroup.Capability, host.LogText, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(server.Lane.Group);
     }
 
     [Tls13PlatformFact]

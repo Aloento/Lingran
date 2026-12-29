@@ -20,7 +20,7 @@ public delegate ValueTask HttpLaneSessionHandler(
 /// Setting RequireHttps=false yields conservative Unknown evidence, so the public TS1 factory fails closed; only
 /// the integration-test assembly can opt into the internal loopback-functional gate.
 /// </summary>
-public sealed class HttpLaneSessionServer : IAsyncDisposable
+public sealed class HttpLaneSessionServer : IAsyncDisposable, IHttpLaneSessionHost
 {
     private readonly HttpLaneServer _lane;
     private readonly HttpLaneSessionHandler _handler;

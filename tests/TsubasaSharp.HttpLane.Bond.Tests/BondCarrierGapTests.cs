@@ -324,6 +324,107 @@ public sealed class BondCarrierGapTests
         Assert.Equal(1, laneB.DisposeCalls);
     }
 
+    [Fact]
+    public async Task GapExpiry_WithPendingPackets_ContinuesAfterSingleLaneRetirement_AndSkipsOnlyAbsentSequences()
+    {
+        var clock = new ManualTimeProvider();
+        var laneA = new TestChildCarrier(mps: 64);
+        var laneB = new TestChildCarrier(mps: 64);
+        await using var bond = new BondCarrierConnection(
+            new ITs1CarrierConnection[] { laneA, laneB },
+            new BondCarrierOptions
+            {
+                LaneCount = 2,
+                InboundWindowPackets = 8,
+                GapExpiryMs = 40,
+                RetireFailedLanes = true,
+            }, clock);
+        var observer = new RecordingObserver();
+        bond.Attach(observer);
+        byte[][] packets = Enumerable.Range(0, 7)
+            .Select(i => TestPackets.Synthetic((uint)i, fill: (byte)(0x40 + i))).ToArray();
+
+        // Sequence 0 drains; the real packets 2 and 4 span both lanes and share one pending gap timer.
+        Assert.True(laneA.DeliverToObserver(packets[0]));
+        await TestWait.UntilAsync(() => observer.Packets.Length == 1, "packet zero drains before the gap");
+        Assert.True(laneA.DeliverToObserver(packets[2]));
+        Assert.True(laneB.DeliverToObserver(packets[4]));
+        Assert.Equal(1, clock.ArmedCount);
+        Assert.Equal(2, bond.InboundBufferedPackets);
+        Assert.Equal(32L, bond.InboundBufferedBytes);
+
+        // Retiring the lane that carried packet 2 must not discard packets already buffered in the bond,
+        // disarm the pending timer, or emit a closure while the survivor is healthy.
+        laneA.SimulateClose(Ts1CarrierCloseReason.TransportFailure, "synthetic pending-gap lane loss");
+        Assert.Equal(1, bond.RetiredLaneCount);
+        Assert.Equal(1, bond.GetStatus().HealthyLaneCount);
+        Assert.Equal(2, bond.GetStatus().InboundBufferedPackets);
+        Assert.Equal(1, clock.ArmedCount);
+        Assert.Equal(2, bond.InboundBufferedPackets);
+        Assert.Equal(32L, bond.InboundBufferedBytes);
+        Assert.Empty(observer.Closures);
+        await TestWait.UntilAsync(
+            () => laneA.AbortCalls == 1 && laneA.DisposeCalls == 1, "retired lane cleans up while gap stays pending");
+        Assert.Equal(0, laneB.DisposeCalls);
+
+        // Expiry skips only absent sequence 1; real packets 2 and 4 are delivered in order.
+        Assert.True(clock.FireNext());
+        await TestWait.UntilAsync(() => observer.Packets.Length == 2, "packet two delivered after first expiry");
+        Assert.Equal(packets[2], observer.Packets[1]);
+        Assert.Equal(1, clock.ArmedCount);
+        Assert.Equal(1, bond.ExpiredGaps);
+        Assert.Equal(1, bond.SkippedGapPackets);
+        Assert.Equal(1, bond.InboundBufferedPackets);
+        Assert.Equal(16L, bond.InboundBufferedBytes);
+        Assert.Empty(observer.Closures);
+
+        // New real traffic on the survivor fills the pending window and drains contiguously after expiry.
+        Assert.True(laneB.DeliverToObserver(packets[5]));
+        Assert.Equal(1, clock.ArmedCount);
+        Assert.Equal(2, bond.InboundBufferedPackets);
+        Assert.True(clock.FireNext());
+        await TestWait.UntilAsync(() => observer.Packets.Length == 4, "packets four and five drain after second expiry");
+        Assert.Equal(packets[4], observer.Packets[2]);
+        Assert.Equal(packets[5], observer.Packets[3]);
+        Assert.Equal(2, bond.ExpiredGaps);
+        Assert.Equal(2, bond.SkippedGapPackets);
+        Assert.Equal(0, clock.ArmedCount);
+        Assert.Equal(0, bond.InboundBufferedPackets);
+        Assert.Equal(0L, bond.InboundBufferedBytes);
+        Assert.Equal(1, bond.RetiredLaneCount);
+        Assert.Empty(observer.Closures);
+
+        // Late real copies from the survivor are ignored within the bounded recent window;
+        // an in-flight callback from the retired lane is ignored entirely and cannot consume a sequence.
+        Assert.True(laneB.DeliverToObserver(packets[1]));
+        Assert.True(laneB.DeliverToObserver(packets[3]));
+        await TestWait.UntilAsync(() => bond.LateDuplicatePackets == 2, "late copies after retired-gap recovery are ignored");
+        laneA.DeliverLateRawPacketToObserver(packets[1]);
+        laneA.DeliverLateRawPacketToObserver(new byte[] { 1, 2 });
+        Assert.Equal(4, observer.Packets.Length);
+        Assert.Empty(observer.Closures);
+
+        Assert.True(laneB.DeliverToObserver(packets[6]));
+        await TestWait.UntilAsync(() => observer.Packets.Length == 5, "survivor continues with next real sequence");
+        Assert.Equal(packets[6], observer.Packets[4]);
+        Assert.Equal(new[] { packets[0], packets[2], packets[4], packets[5], packets[6] }, observer.Packets);
+        Assert.Equal(64, bond.GetTxAllowanceBytes());
+        Assert.Equal(Ts1CarrierSendResult.Accepted, await bond.SendPacketAsync(TestPackets.Synthetic(7, length: 64)));
+        Assert.Equal(1, laneB.SendCount);
+        Assert.Equal(0, laneA.SendCount);
+        Assert.Empty(observer.Closures);
+
+        await bond.DisposeAsync().AsTask().WaitAsync(TestWait.Timeout);
+        Assert.Equal(0, clock.ArmedCount);
+        Assert.Equal(1, laneA.DisposeCalls);
+        Assert.Equal(1, laneB.DisposeCalls);
+        Assert.Equal(0, bond.GetStatus().HealthyLaneCount);
+        Assert.Equal(1, bond.GetStatus().RetiredLaneCount);
+        await TestWait.UntilAsync(() => observer.Closures.Length == 1, "dispose closes the surviving bond once");
+        Assert.Equal(Ts1CarrierCloseReason.LocalClose, observer.Closures[0].Reason);
+        Assert.Equal(0, observer.PacketsAfterClose);
+    }
+
     private sealed class BlockingObserver : ITs1CarrierObserver
     {
         public TaskCompletionSource<bool> Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

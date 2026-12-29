@@ -53,7 +53,8 @@ internal sealed class BondHostingTestHost : IAsyncDisposable
         int laneCount,
         Ts1SessionOptions? sessionOptions = null,
         TimeSpan? formationTimeout = null,
-        int maxPendingGroups = 16)
+        int maxPendingGroups = 16,
+        BondCarrierOptions? bondOptions = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         var builder = WebApplication.CreateSlimBuilder();
@@ -79,7 +80,9 @@ internal sealed class BondHostingTestHost : IAsyncDisposable
             AllowGroupedLanes = true,
             TokenRevalidationInterval = TimeSpan.FromSeconds(1),
         };
-        var bondOptions = new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = 64 };
+        bondOptions ??= new BondCarrierOptions { LaneCount = laneCount, InboundWindowPackets = 64 };
+        if (bondOptions.LaneCount != laneCount)
+            throw new ArgumentException("The supplied bond policy must match laneCount.", nameof(bondOptions));
         var server = new HttpLaneBondSessionServer(
             options,
             bondOptions,

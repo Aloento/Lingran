@@ -16,6 +16,7 @@ using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
 using TsubasaSharp.HttpLane;
 using TsubasaSharp.HttpLane.Hosting;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ServerHost.Tests;
 
@@ -208,6 +209,10 @@ public sealed class ServerHostHttpLaneTests
         Assert.True(result.Succeeded, HostConfigJson.Describe(result.Diagnostics));
         await using var host = result.Host!;
         Assert.True(host.HttpLaneEnabled);
+        Assert.False(host.HttpLaneGroupedEnabled);
+        Assert.Null(host.HttpLaneBondOptions);
+        Assert.Empty(host.ActiveHttpLaneBondStatuses);
+        Assert.Equal(0, host.PendingHttpLaneGroups);
         Assert.NotNull(host.HttpLaneSessions);
         Assert.False(host.GetStatus().Running);
         Assert.Equal(0, host.ActiveHttpLaneSessions);
@@ -220,6 +225,84 @@ public sealed class ServerHostHttpLaneTests
         Assert.Equal(4, options.MaxConcurrentLanes);
         Assert.Equal(256, options.OutboundQueueCapacity);
         Assert.Equal(256 * 1024, options.MaxWriteBatchBytes);
+    }
+
+    [Fact]
+    public async Task CreateAsync_HttpLaneBondOptions_ComposesGroupedHostAndForwardsPolicyWithoutClamp()
+    {
+        var policy = new BondCarrierOptions
+        {
+            LaneCount = 4,
+            InboundWindowPackets = 2048,
+            InboundWindowBytes = 2 * 1024 * 1024,
+            GapExpiryMs = 175,
+            RetireFailedLanes = true,
+        };
+        var result = await ServerHost.CreateAsync(Config(), new ServerHostOptions
+        {
+            UseEphemeralPortsForTesting = true,
+            HttpLane = new ServerHostHttpLaneOptions
+            {
+                Handler = (_, _, _) => ValueTask.CompletedTask,
+                BearerTokenStore = new InMemoryBearerTokenStore(),
+                LaneOptions = new HttpLaneServerOptions { MaxConcurrentLanes = 4 },
+                BondOptions = policy,
+            },
+        });
+
+        Assert.True(result.Succeeded, HostConfigJson.Describe(result.Diagnostics));
+        await using var host = result.Host!;
+        Assert.True(host.HttpLaneEnabled);
+        Assert.True(host.HttpLaneGroupedEnabled);
+        Assert.Same(policy, host.HttpLaneBondOptions);
+        Assert.Equal(0, host.ActiveHttpLaneSessions);
+        Assert.Equal(0, host.ActiveHttpLanes);
+        Assert.Equal(0, host.PendingHttpLaneGroups);
+        Assert.Empty(host.ActiveHttpLaneBondStatuses);
+        var sessions = Assert.IsType<HttpLaneBondSessionServer>(host.HttpLaneSessions);
+        Assert.Same(policy, sessions.BondOptions);
+        Assert.Equal(2048, sessions.BondOptions.InboundWindowPackets);
+        Assert.Equal(2 * 1024 * 1024, sessions.BondOptions.InboundWindowBytes);
+        Assert.Equal(175, sessions.BondOptions.GapExpiryMs);
+        Assert.True(sessions.BondOptions.RetireFailedLanes);
+        Assert.True(sessions.Lane.Options.AllowGroupedLanes);
+        Assert.True(sessions.Lane.Options.RequireGroupedLanes);
+        Assert.True(sessions.Lane.Options.RequireHttps);
+        Assert.Equal(4, sessions.Lane.Options.MaxConcurrentLanes);
+        Assert.NotNull(sessions.Lane.Options.OnLaneStartedAsync);
+    }
+
+    [Fact]
+    public async Task CreateAsync_HttpLaneInvalidBondOptions_FailBeforeCertificateProvider()
+    {
+        var cases = new (BondCarrierOptions Policy, HttpLaneServerOptions Lane, string Path)[]
+        {
+            (new BondCarrierOptions { LaneCount = 1 }, new HttpLaneServerOptions(), "$.httpLane.bondOptions.laneCount"),
+            (new BondCarrierOptions { LaneCount = 3 }, new HttpLaneServerOptions(), "$.httpLane.bondOptions.laneCount"),
+            (new BondCarrierOptions { LaneCount = 2, InboundWindowPackets = 0 }, new HttpLaneServerOptions(), "$.httpLane.bondOptions"),
+            (new BondCarrierOptions { LaneCount = 2, InboundWindowPackets = 65537 }, new HttpLaneServerOptions(), "$.httpLane.bondOptions"),
+            (new BondCarrierOptions { LaneCount = 2, InboundWindowBytes = 64L * 1024 * 1024 + 1 }, new HttpLaneServerOptions(), "$.httpLane.bondOptions"),
+            (new BondCarrierOptions { LaneCount = 2, GapExpiryMs = 60001 }, new HttpLaneServerOptions(), "$.httpLane.bondOptions"),
+            (new BondCarrierOptions { LaneCount = 2, GapExpiryMs = 0, RetireFailedLanes = true }, new HttpLaneServerOptions(), "$.httpLane.bondOptions"),
+            (new BondCarrierOptions { LaneCount = 8 }, new HttpLaneServerOptions { MaxConcurrentLanes = 4 }, "$.httpLane.laneOptions.maxConcurrentLanes"),
+        };
+        foreach (var item in cases)
+        {
+            var provider = UnexpectedProvider();
+            var options = new ServerHostOptions
+            {
+                CertificateMaterialProvider = provider,
+                HttpLane = new ServerHostHttpLaneOptions
+                {
+                    Handler = (_, _, _) => ValueTask.CompletedTask,
+                    BearerTokenStore = new InMemoryBearerTokenStore(),
+                    LaneOptions = item.Lane,
+                    BondOptions = item.Policy,
+                },
+            };
+            await AssertCreateFailureAsync(Config(), options, HostErrorCodes.HttpLaneOptionsInvalid, item.Path);
+            Assert.Equal(0, provider.Calls);
+        }
     }
 
     [Fact]

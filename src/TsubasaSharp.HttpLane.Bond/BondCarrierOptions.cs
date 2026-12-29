@@ -48,7 +48,8 @@ public sealed record BondCarrierOptions
     /// </summary>
     public bool RetireFailedLanes { get; init; }
 
-    internal void Validate()
+    /// <summary>Validates this opt-in policy against the fixed bounds before any carrier is created.</summary>
+    public void Validate()
     {
         if (LaneCount is not (1 or 2 or 4 or 8))
         {

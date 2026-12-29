@@ -4,6 +4,7 @@ using TsubasaSharp.Config;
 using TsubasaSharp.Cover;
 using TsubasaSharp.Cover.Certificates;
 using TsubasaSharp.HttpLane.Hosting;
+using TsubasaSharp.HttpLane.Bond;
 
 namespace TsubasaSharp.ServerHost;
 
@@ -42,12 +43,12 @@ public sealed class ServerHostStartException : Exception
 /// </summary>
 public sealed class ServerHost : IAsyncDisposable
 {
-    private readonly HttpLaneSessionServer? _httpLaneSessions;
+    private readonly IHttpLaneSessionHost? _httpLaneSessions;
     private readonly AcmeHostCertificateCoordinator? _acme;
 
     private ServerHost(
         ServerConfig configuration, ServerHostOptions options, CoverServer coverServer, CoverServerOptions coverOptions,
-        HttpLaneSessionServer? httpLaneSessions, AcmeHostCertificateCoordinator? acme)
+        IHttpLaneSessionHost? httpLaneSessions, AcmeHostCertificateCoordinator? acme)
     {
         Configuration = configuration;
         Options = options;
@@ -98,7 +99,20 @@ public sealed class ServerHost : IAsyncDisposable
     /// <summary>Number of in-flight authenticated HTTP lane requests.</summary>
     public int ActiveHttpLanes => _httpLaneSessions?.Lane.ActiveLaneCount ?? 0;
 
-    internal HttpLaneSessionServer? HttpLaneSessions => _httpLaneSessions;
+    /// <summary>True only when this host explicitly composed an experimental grouped HTTP-lane host.</summary>
+    public bool HttpLaneGroupedEnabled => _httpLaneSessions is HttpLaneBondSessionServer;
+
+    /// <summary>Number of incomplete lane groups awaiting members; zero for a single-lane or cover-only host.</summary>
+    public int PendingHttpLaneGroups => (_httpLaneSessions as HttpLaneBondSessionServer)?.PendingGroups ?? 0;
+
+    /// <summary>The grouped host's exact validated P0 policy, or null for single-lane/cover-only hosts.</summary>
+    public BondCarrierOptions? HttpLaneBondOptions => (_httpLaneSessions as HttpLaneBondSessionServer)?.BondOptions;
+
+    /// <summary>Redacted status snapshots for active grouped bonds; empty for other host modes.</summary>
+    public IReadOnlyList<BondCarrierStatus> ActiveHttpLaneBondStatuses
+        => (_httpLaneSessions as HttpLaneBondSessionServer)?.ActiveBondStatuses ?? [];
+
+    internal IHttpLaneSessionHost? HttpLaneSessions => _httpLaneSessions;
 
     /// <summary>Validates and composes, but does not start, a host. Diagnostics are value-free.</summary>
     public static async Task<ServerHostCreateResult> CreateAsync(
