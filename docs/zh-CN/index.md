@@ -26,7 +26,7 @@ Tsubasa-Sharp 是独立从零构建的网络传输与路由基础。它把不依
 
 | 层次 | 今天已有的内容 |
 | :--- | :--- |
-| **TS1 会话运行时** | 由开发客户端和服务器主机使用的库切片；支持可靠字节流、可靠 IP 包流与不可靠消息流。默认可靠流发送预算为 16 MiB（13,982 单位），按需惰性分配。 |
+| **TS1 会话运行时** | 由开发客户端和服务器主机使用的库切片；支持可靠字节流、可靠 IP 包流与不可靠消息流。默认可靠流接收窗口与发送预算为 32 MiB（27,963 单位），处于 32 MiB 会话发送与 64 MiB 会话接收上限之内，并按需惰性分配。 |
 | **HTTP/2 载体** | CLI 与默认宿主使用的载体：基于 TLS 1.3 的认证全双工通道。CLI 默认使用，服务器通过 `httpLane` 显式启用。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧使用 256 帧队列，并将至少一个完整的已编码帧（`Mps + 5` 字节，默认 16,389 字节）至多 256 KiB 即时合批写入。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）启用更大的 Kestrel 服务器窗口，`ServerHost` 只在接通 HTTP/2 通道时设置该选项；仅 cover 的服务保留 Kestrel 的普通窗口。调用方提供的 HttpClient 自行管理窗口设置。 |
 | **客户端 CLI** | 边界明确的开发主机：回环 SOCKS5 与 HTTP CONNECT、数值 TCP/UDP 目标、显式自定义 DNS 域名目标，以及通过真实已编译求值器对严格合成事实运行的离线 `simulate-policy` what-if。 |
 | **ServerHost** | HTTPS Cover 站点、bearer 令牌生命周期、可选 HTTP/2 TS1 通道，以及主机自持的 ACME 证书生命周期。 |
