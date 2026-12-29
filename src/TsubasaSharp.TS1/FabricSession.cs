@@ -261,8 +261,8 @@ public sealed partial class FabricSession
         }
 
         return new FlowReceiveParameters(
-            WindowBytes: 2u * 1024 * 1024,
-            WindowUnits: 4096,
+            WindowBytes: Ts1SessionOptions.DefaultReliableWindowBytes,
+            WindowUnits: Ts1SessionOptions.DefaultReliableWindowUnits,
             SymbolSize: (ushort)c,
             BlockSymbols: (ushort)k,
             MaxMessageSize: 0,
