@@ -316,7 +316,9 @@ public sealed class ToolsPageViewModel : PageViewModel
                 ? _messages.Get(Locale, "diagnostic.probe-unavailable")
                 : Text["tools.runtime.noLimitation"];
         }
-        return string.Join(" ", parts);
+        // Chinese sentences already end with a full-width stop; joining without an ASCII space
+        // keeps the localized rationale consistent with the rest of the Chinese copy.
+        return string.Join(Locale == "zh-CN" ? string.Empty : " ", parts);
     }
 
     private string StateText(MeasurementState state) => state switch
