@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.QuicStreams</RootNamespace>
+    <AssemblyName>TsubasaSharp.QuicStreams</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Description>QUIC-STREAM/1 (ALPN ts1-quic-stream/1): one QUIC bidirectional stream per reliable TCP exit flow, with strict TLS 1.3, bearer admission, existing TcpExit policy/connector and no TS1 framing.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TsubasaSharp.MsQuic/TsubasaSharp.MsQuic.csproj" />
+    <ProjectReference Include="../Meziantou.Framework.MsQuic/Meziantou.Framework.MsQuic.csproj" />
+    <ProjectReference Include="../TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj" />
+    <ProjectReference Include="../TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Exit/TsubasaSharp.Exit.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Entry/TsubasaSharp.Entry.csproj" />
+    <ProjectReference Include="../TsubasaSharp.ClientHost/TsubasaSharp.ClientHost.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />
+    <ProjectReference Include="../TsubasaSharp.Nodes/TsubasaSharp.Nodes.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.QuicStreams.Tests" />
+  </ItemGroup>
+</Project>

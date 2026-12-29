@@ -44,4 +44,26 @@ internal static class ClientHostRuntimeExitHealth
         }
         return new ExitHealthSnapshot(observations);
     }
+
+    internal static ExitHealth Observe(IClientHostDirectTcpExit direct, Ts1SessionRuntime? runtime)
+    {
+        if (direct.State == Ts1RuntimeState.Unavailable && direct.AllowsLegacyFallback && runtime is not null)
+            return Observe(runtime.Status, runtime.CurrentSession);
+        return Classify(direct.State);
+    }
+
+    internal static ExitHealthSnapshot Capture(string[] nodeIds, Ts1SessionRuntime?[] runtimes, IClientHostDirectTcpExit?[] directExits)
+    {
+        var observations = new ExitObservation[nodeIds.Length];
+        for (int i = 0; i < observations.Length; i++)
+        {
+            IClientHostDirectTcpExit? direct = directExits[i];
+            Ts1SessionRuntime? runtime = runtimes[i];
+            ExitHealth health = direct is not null
+                ? Observe(direct, runtime)
+                : runtime is not null ? Observe(runtime.Status, runtime.CurrentSession) : ExitHealth.Unknown;
+            observations[i] = new ExitObservation(nodeIds[i], health);
+        }
+        return new ExitHealthSnapshot(observations);
+    }
 }

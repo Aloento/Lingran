@@ -18,5 +18,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Hosting.Tests" />
+    <InternalsVisibleTo Include="TsubasaSharp.QuicStreams" />
+    <InternalsVisibleTo Include="TsubasaSharp.QuicStreams.Tests" />
   </ItemGroup>
 </Project>
