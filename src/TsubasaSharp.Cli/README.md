@@ -14,7 +14,7 @@ At a glance:
 | Surface | What you get |
 | --- | --- |
 | Transport | Loopback SOCKS5 TCP CONNECT, SOCKS5 UDP ASSOCIATE, and HTTP CONNECT |
-| Transport | TLS 1.3 over HTTP/2; HTTP/3 and QUIC are not available |
+| Transport | TLS 1.3 over HTTP/2; HTTP/3 is not implemented and the experimental native MsQuic library is not wired into this CLI |
 | Name resolution | In-process custom DNS only when `dns.mode: custom` is configured; no DNS listener |
 | Routing | Ordered first-match policy rules, built-in protection, runtime-derived health, and native failover/load-balance selection |
 | System proxy | Explicit per-run consent with a transactional journal; foreground restore only |
@@ -25,7 +25,7 @@ The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. 
 ## Capabilities
 
 - **Strict configuration and diagnostics.** A versioned, schema-checked client document is required. Unknown fields, unsupported capabilities, and inconsistent combinations fail closed with stable, sanitized diagnostics.
-- **TLS 1.3 HTTP/2 carrier.** The host uses the real HTTP lane composer and supports no other carrier. HTTP/3 and QUIC are explicitly disabled and fail closed: the product requires a .NET-native, directly supported transport, and the .NET-native HTTP/3 implementation and standard interoperability are not in place. No substitute protocol is offered.
+- **TLS 1.3 HTTP/2 carrier.** The host uses the real HTTP lane composer and supports no other carrier. HTTP/3 is not implemented. A standalone experimental native MsQuic TS1 carrier library exists elsewhere in the repository, but the CLI neither configures nor composes it; unsupported carrier choices fail closed. No substitute protocol is offered.
 - **Real loopback entry.** SOCKS5 and HTTP CONNECT accept numeric TCP destinations; SOCKS5 UDP ASSOCIATE accepts numeric IPv4 and IPv6 datagrams. Explicit domain targets work through the configured custom DNS resolver and are re-evaluated per returned address.
 - **Ordered policy routing.** Explicit `policy.rules` are evaluated in order with first-match semantics. The terminal route uses `policy.defaultPool` subject to the protection boundary. Runtime health is observed from the live TS1 session, not by probing destinations.
 - **Offline policy what-if.** `simulate-policy` compiles the configured policy and evaluates a strict caller-supplied facts document. It prints the real decision and explanation without listening, connecting, resolving, or changing anything.
@@ -157,7 +157,7 @@ These explicit maintenance commands take the same consent, app-data, and (for ma
 HTTP/2 over TLS 1.3 is the only carrier available in this CLI. `run` composes `HttpLaneClientHostComposer` with its default `HttpLaneClientHostOptions` (lane path `/api/stream` and the default packet and outbound-queue bounds). The loopback entry, policy, TCP exit, and UDP exit are shared with the other hosts.
 
 > [!CAUTION]
-> HTTP/3 and QUIC are not available. The required .NET-native HTTP/3 implementation and standard interoperability are not in place, so the carrier is explicitly disabled and fails closed. There is no helper, sidecar, or substitute protocol.
+> HTTP/3 is not implemented and the CLI has no such carrier. The standalone experimental native MsQuic TS1 library is not composed into the CLI. There is no helper, sidecar, or substitute protocol.
 
 `--trust-root <file>` is an optional explicit trust bundle for the HTTP/2 lane. It accepts 1–64 PEM `CERTIFICATE` blocks within a 1 MiB file. Without the option, platform trust is used. With it, the bundle replaces platform trust for every configured node. Non-certificate blocks, private keys, malformed or non-UTF-8 content, and unreadable or oversized files fail closed with a sanitized diagnostic before credential lookup. The bundle never relaxes HTTPS, TLS 1.3, certificate validity, or configured hostname verification.
 
@@ -239,7 +239,7 @@ dotnet test tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj
 
 They drive `run` with SOCKS5 or HTTP CONNECT, environment or owner-only file credentials, an explicit trust root, echoed traffic, and shutdown cleanup. Additional facts cover explicit loopback DNS, IPv4 and IPv6 UDP ASSOCIATE echoes, a 65,497-byte boundary payload, server allowlist denial, loopback UDP rejection, association cleanup, and token non-disclosure. HTTP/2 TLS facts — including DNS domain and UDP facts — skip on platforms that cannot negotiate TLS 1.3, for example Windows 10. Skipped tests are not passes. No network access beyond loopback is used.
 
-**Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. HTTP/2 over TLS 1.3 is the only carrier. HTTP/3 and QUIC are disabled and fail closed; there is no substitute transport. A real remote-node deployment, real OS proxy adapter operation, and production performance or security qualification remain outside the validated scope.
+**Current boundaries.** There is no installer, GUI, service, supervisor, TUN or route control, ACME, DNS listener, ICMP, Fake-IP, LAN sharing, or automatic proxy configuration. The managed system-proxy lifecycle is foreground-only. HTTP/2 over TLS 1.3 is the only carrier this CLI wires. HTTP/3 is not implemented and the experimental native MsQuic library is not composed here; there is no substitute transport. A real remote-node deployment, real OS proxy adapter operation, and production performance or security qualification remain outside the validated scope.
 
 ## Related documentation
 

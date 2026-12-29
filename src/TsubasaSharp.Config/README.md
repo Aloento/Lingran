@@ -17,7 +17,7 @@ The schema deliberately stays above transports and engines. It contains no carri
 | Target | `net11.0`, C# 15, nullable enabled, warnings as errors; no runtime package dependencies |
 
 > [!NOTE]
-> HTTP/2 over TLS 1.3 is the only carrier available in this build. HTTP/3 and QUIC are explicitly disabled and fail closed: a conforming .NET-native implementation and standard interoperability are not in place. Configuration does not expose an HTTP/3 option.
+> HTTP/2 over TLS 1.3 is the only wired carrier. HTTP/3 is not implemented; the experimental native MsQuic TS1 carrier is a standalone library not configured here. Configuration does not expose an HTTP/3 or native MsQuic carrier option.
 
 ## Usage
 

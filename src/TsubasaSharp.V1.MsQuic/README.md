@@ -5,10 +5,10 @@ through the MIT-licensed `Meziantou.Framework.MsQuic` 1.0.4 binding. It is **not
 WebTransport or HTTP/3 wrapper: TS1 packets are carried either as product TS1_PACKET frames on
 one QUIC bidirectional byte stream, or one TS1 packet per RFC 9221 QUIC DATAGRAM.
 
-**Status:** review candidate. It builds, has committed env-gated native loopback tests
-(`tests/TsubasaSharp.V1.MsQuic.Tests`), and has been exercised by the ignored loopback prototype
-harness (see "Loopback evidence"). It is not registered in the solution and is not wired into any
-host yet.
+**Experimental candidate.** It builds, has committed env-gated native loopback tests
+(`tests/TsubasaSharp.V1.MsQuic.Tests`), and is registered in the repository solution. It is not
+wired into ClientHost, the CLI, configuration, ServerHost or the desktop shell, and has no
+production qualification.
 
 ## API
 
@@ -136,17 +136,17 @@ When `MsQuicNativeDll` is set, the test project adds a self-contained win-x64 ru
 that DLL into its output as `msquic.dll`, so the wrapper's runtime-directory lookup loads 2.6.5
 instead of the shared framework's 2.5.12. Without `MsQuicNativeDll` or without
 `TSUBASHARP_MSQUIC_INTEGRATION=1`, all three tests are discovered and skipped. The test project
-is deliberately not added to the root solution (root owns registration). Local runs against the
+is registered in the solution alongside the carrier. Local runs against the
 2.6.5 runtime above: 3/3 passed, repeated three times; the test output's `msquic.dll` SHA-256
 equalled `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
 
 ## Loopback evidence (descriptive only — not a performance gate)
 
-Harness: `tmp/v1.0.0-run/prototypes/msquic-native` (ignored, not part of the change). Windows
+Harness: an ignored local prototype harness, not part of the repository. Windows
 10 x64, .NET 11.0.1. Synthetic in-memory CA and leaf (CN=localhost, SAN localhost, serverAuth
 EKU, exact leaf-SHA pin, custom root trust); TLS 1.3; custom ALPN; wrong TargetHost
 (`wrong.invalid`) is rejected with RemoteCertificateNameMismatch. It ran 42 assertions: 42
-passed on the promoted carrier before merging main (log `logs/run-4-product.log`). Both endpoints ran in one
+passed on the promoted carrier. Both endpoints ran in one
 process on 127.0.0.1, so CPU is process aggregate and does not model NIC/kernel NIC queues.
 
 Measured clean run for an echo of 64 MiB in each direction (128 MiB echoed), single connection
@@ -194,12 +194,11 @@ paths, and its CPU cost fell from 53.3 to 34.3 CPU-s per GB. It is now about 68%
 raw echo and uses about 2.1× the raw control's CPU per byte (peak GC heap 76.7 MiB). These are
 still single-machine, same-process Windows loopback measurements — descriptive only, not a gate.
 
-Known gaps / next steps for the root: no A1/stageB or lossy-netem claims; only single-machine,
-same-process Windows loopback evidence; not validated on Linux or with MsQuic's Schannel build;
-no host registration or host wiring in this change (root owns that). The committed tests cover
-the carrier directly and are env-gated; they do not establish lossy/Internet throughput. This
-candidate is a feasible transport seam, not a production speed result. The wider upstream/lossy
-network measurement still belongs to root.
+Known gaps: no A1/stageB or lossy-netem claims; only single-machine, same-process Windows
+loopback evidence; not validated on Linux or with MsQuic's Schannel build; no host wiring or
+production qualification. The committed tests cover the carrier directly and are env-gated;
+they do not establish lossy or Internet throughput. This candidate is a feasible transport
+seam, not a production speed result. Wider upstream and lossy-network measurements remain future work.
 
 ## Attribution and licenses
 
@@ -213,5 +212,4 @@ network measurement still belongs to root.
   `Microsoft.Native.Quic.MsQuic.OpenSSL` 2.6.5. Verbatim license and third-party notices:
   [LICENSES/MsQuic-LICENSE.txt](LICENSES/MsQuic-LICENSE.txt),
   [LICENSES/MsQuic-THIRD-PARTY-NOTICES.txt](LICENSES/MsQuic-THIRD-PARTY-NOTICES.txt).
-- Prototype harness, synthetic certificates and evidence live only in the ignored
-  `tmp/v1.0.0-run` tree and are not shipped.
+- The prototype harness, synthetic certificates and local evidence are not shipped.

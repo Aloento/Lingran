@@ -370,11 +370,10 @@ Cover warnings use the optional `LoggerFactory` or the default stderr logger.
 - **Not a VPN or full server.** There is no TUN device, firewall or WFP modification, account
   system, OS service or installer, GUI, general IP forwarding, tunnel integration or default VPN
   policy. The HTTP lane is an explicit authenticated exit path, not a full network stack.
-- **HTTP/3 and QUIC are disabled.** The repository requires .NET-native or directly consumable
-  library implementations, and a standards-interoperable HTTP/3 carrier is not implemented.
-  HTTP/3/QUIC is therefore unavailable and fails closed: there is no HTTP/3 listener, no h3
-  option and no alternative protocol substituted for it. HTTP/2 over TLS 1.3 remains the supported
-  carrier for authenticated lanes.
+- **HTTP/3 is not implemented and the native candidate is not wired here.** There is no HTTP/3
+  listener, no h3 option, and no alternative protocol substituted for it. The standalone
+  experimental `TsubasaSharp.V1.MsQuic` library is not composed into ServerHost. HTTP/2 over TLS 1.3
+  remains the only wired carrier for authenticated lanes.
 - **TLS and certificate limits.** The configured lane requires TLS 1.3 exactly; no h2c or TLS 1.2
   fallback exists. The TLS 1.2 compatibility flag is for legacy or test use only and is not
   anti-detection eligible. Self-signed material is high risk and not publicly trusted.

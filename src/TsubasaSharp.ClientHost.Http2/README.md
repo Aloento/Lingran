@@ -5,7 +5,7 @@
 `TsubasaSharp.ClientHost.Http2` maps a validated client plan to one `ClientHostExit` per node. Each exit contains exactly one `HttpLaneCarrierFactory` and one explicit `ITs1AuthenticationGate`. The composer does not add a transport fallback, enable h2c, accept a caller-supplied `HttpClient`, or perform network I/O while composing.
 
 > [!NOTE]
-> HTTP/2 over TLS 1.3 is the only carrier in this build. HTTP/3 and QUIC are explicitly disabled and fail closed; the required .NET-native implementation and standard interoperability are not in place.
+> HTTP/2 over TLS 1.3 is the only wired carrier. HTTP/3 is not implemented. The standalone experimental native MsQuic TS1 carrier is not composed into this client composition.
 
 ## Overview
 
@@ -59,7 +59,7 @@ await using ClientHost host = HttpLaneClientHostComposer.CreateHost(
 | `LanePath` | `/api/stream` | Canonical absolute path; see endpoint mapping below. |
 | `MaxPacketSize` | `16384` | Accepted range `64..65535`. |
 | `OutboundQueueCapacity` | `256` | Accepted range `1..1024`. |
-| `MaxWriteBatchBytes` | `262144` | Largest coalesced request write; at least one encoded frame and at most 16 MiB. |
+| `MaxWriteBatchBytes` | `262144` | Largest coalesced request write; must fit at least one complete encoded frame (`MaxPacketSize + 5` bytes; 16,389 at the default) and at most 16 MiB. |
 | `InitialHttp2StreamWindowSize` | `16777216` | Per-stream HTTP/2 receive window for each owned client handler; at least 65,535 bytes. |
 | `TimeProvider` | `TimeProvider.System` | Used for time-based checks during binding. |
 | `TrustRoots` | `null` | `null` uses normal platform certificate validation; otherwise a non-empty list of at most 64 explicit `X509Certificate2` trust anchors. |

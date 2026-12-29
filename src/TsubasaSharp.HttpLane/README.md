@@ -5,7 +5,7 @@
 `TsubasaSharp.HttpLane` owns the framed TS1 byte stream and the mechanics of one HTTP/2 request and response. It does not own session lifecycle, carrier selection, reconnection, flow routing or a connection pool — those stay in `TsubasaSharp.Session`. It is a transport building block, not a complete client or production qualification.
 
 > [!IMPORTANT]
-> **TLS 1.3 over HTTP/2 is the available TS1 carrier lane.** HTTP/3/QUIC is not available in this release: no .NET-native implementation with standard interoperability exists here, so that carrier is explicitly disabled and fails closed. Do not expect an H3 adapter, fallback or compatibility path. See [Project status](../../docs/en/status.md) for the wider scope.
+> **TLS 1.3 over HTTP/2 is the only wired TS1 carrier lane.** HTTP/3 is not implemented. The experimental native MsQuic TS1 carrier is a standalone library that does not use HttpLane and is not composed into it. Do not expect an H3 adapter, fallback or compatibility path. See [Project status](../../docs/en/status.md) for the wider scope.
 
 ## At a glance
 
@@ -190,7 +190,7 @@ Cover composition tests cover bearer success and rejection, five maximum-size fr
 > [!NOTE]
 > The recorded test host is Windows 10, whose Schannel lacks TLS 1.3. Its Cover HTTPS composition tests therefore negotiate TLS 1.2 with the test guard disabled; they are composition evidence only. **No successful TLS 1.3 handshake was executed on that host.** Production defaults enforce TLS 1.3 at both ends, but an end-to-end TLS 1.3 run with a trusted chain and host name, a real 0-RTT rejection check and session-level loss scenarios remain unverified before treating the lane as production-qualified.
 
-No real public IP addresses, production domains or credentials are used; examples use `example.com`, loopback and synthetic tokens. Adding tests for a capable TLS 1.3 host does not change the library's partial, opt-in status. HTTP/3/QUIC is not part of this release and receives no compatibility alias.
+No real public IP addresses, production domains or credentials are used; examples use `example.com`, loopback and synthetic tokens. Adding tests for a capable TLS 1.3 host does not change the library's partial, opt-in status. HTTP/3 is not implemented here and receives no compatibility alias; the standalone experimental native MsQuic library is not composed into this lane.
 
 ## Related documentation
 

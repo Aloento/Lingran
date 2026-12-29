@@ -13,10 +13,11 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
-| [TsubasaSharp.TS1](../../src/TsubasaSharp.TS1/) | TS1 核心协议：流类型、帧、窗口、会话生命周期、ping/pong 与可选修复。 | 定义协议，不是主机。会话运行时提供载体、时间与执行。 |
+| [TsubasaSharp.TS1](../../src/TsubasaSharp.TS1/) | TS1 核心协议：流类型、帧、窗口、会话生命周期、ping/pong 与可选修复。可靠流发送预算默认为 16 MiB（13,982 单位），并按需惰性分配。 | 定义协议，不是主机。会话运行时提供载体、时间与执行；每流硬上限为 64 MiB（1,048,576 单位）。 |
 | [TsubasaSharp.Session](../../src/TsubasaSharp.Session/) | 开发主机使用的不依赖载体的会话运行时与载体接口；负责流的建立、生命周期与投递。 | 不做监听、发现或策略；需要注入的载体与对端身份。 |
-| [TsubasaSharp.HttpLane](../../src/TsubasaSharp.HttpLane/README.md) | 面向 TS1 包记录的认证 HTTP/2 全双工通道路由：bearer 准入与 TLS 1.3 要求。 | 每个连接一条通道；不做路由、出口选择或会话策略。 |
+| [TsubasaSharp.HttpLane](../../src/TsubasaSharp.HttpLane/README.md) | 面向 TS1 包记录的认证 HTTP/2 全双工通道成帧、bearer 准入与 TLS 1.3 要求。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时合批写入。 | 每个连接一条通道；不做路由、出口选择或会话策略。批次只含完整的已编码帧且至少需要一个（MaxPacketSize + 5 字节；默认包长时为 16,389 字节）；借用的回调视图仅在回调期间有效；保留内存更大但有界。 |
 | [TsubasaSharp.HttpLane.Hosting](../../src/TsubasaSharp.HttpLane.Hosting/README.md) | 把 HTTP/2 通道接入会话运行时：HTTPS 客户端栈、托管适配器与凭据轮询。 | 唯一已接通的 TS1 载体适配器。 |
+| [TsubasaSharp.V1.MsQuic](../../src/TsubasaSharp.V1.MsQuic/README.md) | 基于 MIT 许可的 Meziantou.Framework.MsQuic 1.0.4 绑定、经原生 MsQuic 直接承载 TS1 的实验性载体：每个 QUIC 数据报一个 TS1 包，或在一条双向流上承载 `TS1_PACKET` 帧。不是 HTTP/3 或 WebTransport。 | 独立库候选；未组合进任何主机或 CLI。调用方必须在提交 `Ts1CarrierSecurityEvidence` 前校验 TLS 1.3、信任链、主机名与 serverAuth EKU；包装器本身不验证证书。数据报大小遵循两端协商的最大值，不截断、不回退到流。需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交。只有本机 Windows 回环测试；未达到生产级验证。 |
 | [TsubasaSharp.Client.Net](../../src/TsubasaSharp.Client.Net/) | IP 包、流、包写入器与拦截原语。 | 只是构件；不是主机或完整 TCP/IP 栈。 |
 | [TsubasaSharp.TcpStack](../../src/TsubasaSharp.TcpStack/) | TCP 终止辅助与统计。 | 只是辅助库，不是集成的网络栈。 |
 
@@ -26,7 +27,7 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | :--- | :--- | :--- |
 | [TsubasaSharp.Entry](../../src/TsubasaSharp.Entry/README.md) | 本地监听入口：把 SOCKS5 CONNECT、SOCKS5 UDP ASSOCIATE 与 HTTP/1.1 CONNECT 转成一条有类型的流请求。 | 不做 DNS、拨号或策略。默认仅回环；LAN 需要显式白名单与校验器。 |
 | [TsubasaSharp.ClientHost](../../src/TsubasaSharp.ClientHost/README.md) | CLI 背后的库：在回环 SOCKS5 与 HTTP CONNECT 后面组合策略快照、注入的出口准入校验与 TS1 会话。 | 从不自动发现载体或修改系统；调用方提供的域名解析器是唯一的域名解析路径。 |
-| [TsubasaSharp.ClientHost.Http2](../../src/TsubasaSharp.ClientHost.Http2/README.md) | 组合辅助器：把已校验的客户端计划绑定到 HTTP/2 通道载体，并为每个出口绑定一个凭据受限的准入校验。 | 不做网络 I/O，也没有隐式的载体选择。 |
+| [TsubasaSharp.ClientHost.Http2](../../src/TsubasaSharp.ClientHost.Http2/README.md) | 组合辅助器：把已校验的客户端计划绑定到 HTTP/2 通道载体，并为每个出口绑定一个凭据受限的准入校验。 | 不做网络 I/O，也没有隐式的载体选择。把调优后的窗口、队列与合批默认值复制进自有处理器；调用方提供的 HttpClient 自行管理窗口设置。 |
 | [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、离线 simulate-policy、rule-set bootstrap、system-proxy restore/recover 与 help。仅回环，仅 HTTP/2。 | 不是服务、安装器或 GUI。`simulate-policy` 用真实已编译求值器评估严格的版本 1 合成事实（至多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥；只有带已选出口的 Route 才标记为 permit-route。不支持 TUN、LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。 |
 | [TsubasaSharp.Socks5](../../src/TsubasaSharp.Socks5/) | SOCKS5 与 HTTP 代理协议的解析与应答辅助。 | 只是协议辅助库。 |
 
@@ -34,8 +35,8 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
-| [TsubasaSharp.ServerHost](../../src/TsubasaSharp.ServerHost/README.md) | 把严格的 ServerConfig 变成 Kestrel HTTPS 开发主机：Cover 站点、令牌 CLI、可选 HTTP/2 通道与可选的主机自持 ACME 生命周期。 | 没有应用处理器、API 网关、TUN、服务管理器或通用热重载。 |
-| [TsubasaSharp.Cover](../../src/TsubasaSharp.Cover/README.md) | Kestrel HTTPS 站点，支持欢迎页、静态目录或只读镜像模式；含证书加载、校验与热重载。 | 是库，不是独立可执行程序。TLS 1.2 与自签名模式是需要显式确认的测试选项。 |
+| [TsubasaSharp.ServerHost](../../src/TsubasaSharp.ServerHost/README.md) | 把严格的 ServerConfig 变成 Kestrel HTTPS 开发主机：Cover 站点、令牌 CLI、可选 HTTP/2 通道与可选的主机自持 ACME 生命周期。 | 没有应用处理器、API 网关、TUN、服务管理器或通用热重载。配置与库 HTTP/2 通道沿用队列与合批默认值；ServerHost 只在接通已认证的 HTTP/2 通道时启用 Cover 的较大 Kestrel 窗口（`CoverServerOptions.EnableHttpLaneHttp2Tuning`），因此仅 cover 的服务保留 Kestrel 的普通窗口。 |
+| [TsubasaSharp.Cover](../../src/TsubasaSharp.Cover/README.md) | Kestrel HTTPS 站点，支持欢迎页、静态目录或只读镜像模式；含证书加载、校验与热重载。 | 是库，不是独立可执行程序。TLS 1.2 与自签名模式是需要显式确认的测试选项。仅当显式设置 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 false）时，才在启动前一次性启用更大的 Kestrel HTTP/2 流与连接窗口（16 MiB/64 MiB）；否则 Kestrel 保留普通窗口。 |
 | [TsubasaSharp.Auth](../../src/TsubasaSharp.Auth/README.md) | 不透明 bearer 令牌：仅存摘要、过期、轮换、撤销，以及可选的回环管理 API。 | 不是账户系统，也不含 OAuth、限流或 TLS 终止；活动凭据通过轮询收敛。 |
 | [TsubasaSharp.Acme](../../src/TsubasaSharp.Acme/README.md) | ACME v2 证书操作：账户与订单处理、挑战模型与持久的本地状态。 | 只针对本地测试机构验证，未对公共 CA 验证。密钥在磁盘上未加密；没有 ACME CLI。 |
 | [TsubasaSharp.Acme.Hosting](../../src/TsubasaSharp.Acme.Hosting/) | ACME 路径的挑战应答托管，以及证书选择与重载辅助。 | 由 ServerHost 使用的构件，不是独立服务。 |

@@ -26,15 +26,15 @@ This is the map of the handbook. Start with the question you need answered.
 
 | Layer | What exists today |
 | :--- | :--- |
-| **TS1 session runtime** | Library slice used by the development client and server hosts; reliable byte flows, reliable IP-packet flows and unreliable message flows. |
-| **HTTP/2 carrier** | The only wired TS1 carrier: an authenticated full-duplex lane over TLS 1.3. CLI default; server opt-in through `httpLane`. |
+| **TS1 session runtime** | Library slice used by the development client and server hosts; reliable byte flows, reliable IP-packet flows and unreliable message flows. Default reliable-flow send budget is 16 MiB (13,982 units), allocated lazily. |
+| **HTTP/2 carrier** | The only wired TS1 carrier: an authenticated full-duplex lane over TLS 1.3. CLI default; server opt-in through `httpLane`. Owned client handlers default to 16 MiB stream and 64 MiB connection windows; both sides use 256-frame queues and immediate batches from one complete encoded frame (`Mps + 5` bytes, 16,389 by default) up to 256 KiB. Cover enables larger Kestrel server windows only via `CoverServerOptions.EnableHttpLaneHttp2Tuning` (default `false`), which `ServerHost` sets only when an HTTP/2 lane is wired; cover-only keeps Kestrel's normal windows. A caller-supplied HttpClient owns its window settings. |
 | **Client CLI** | Bounded developer host for loopback SOCKS5 and HTTP CONNECT, numeric TCP/UDP targets, explicit custom-DNS domain targets, and an offline `simulate-policy` what-if over strict synthetic facts through the real compiled evaluator. |
 | **ServerHost** | HTTPS Cover site, bearer-token lifecycle, optional HTTP/2 TS1 lane and a host-owned ACME certificate lifecycle. |
 | **Policy and rule sets** | Ordered first-match routing, rule-set matching, validation and opt-in feed updates wired through supported CLI flags. |
 | **DNS** | Toolkit and host library: DoH, DoT, UDP/TCP upstreams, caches, Fake-IP and loopback listeners. CLI use is limited to in-process custom DNS. |
 | **Desktop shell** | Fluent 2 Light/Dark Avalonia shell with a session-scoped theme choice, seven pages and a shared in-process runtime for strict config loading, TLS 1.3 HTTP/2 client sessions through one loopback SOCKS5/HTTP entry, live TS1 exit health, compiled policy cards, and Tools that explicitly runs only config-derived diagnostics with all 25 results shown honestly. Settings separates schema validity from runtime acceptance. No H3/QUIC, TUN, system-proxy control, network/OS diagnostics, metrics or packaged build; GUI trust-root/store options and awaited window-exit cleanup are deferred. |
 | **Platform integration** | TUN planning and route backends, Windows Wintun device and bounded IPv4 route transaction backend, and transactional system-proxy adapters. Not wired end to end. |
-| **HTTP/3 and QUIC** | Explicitly disabled: a .NET-native or direct-library implementation with proven standard interoperability is not available. No substitute protocol is used. |
+| **Experimental native MsQuic carrier** | Standalone library candidate that maps one TS1 packet per QUIC datagram or TS1_PACKET frames on a QUIC bidirectional stream. It is not HTTP/3 or WebTransport. Not wired into a host or CLI. Callers must verify TLS 1.3, trust, hostname and serverAuth EKU before supplying security evidence; datagrams never truncate or fall back to a stream. Requires an operator-supplied MsQuic 2.6.5 OpenSSL runtime. Local Windows loopback evidence only; no production qualification. |
 
 ## How to read the status language
 

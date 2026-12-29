@@ -17,7 +17,7 @@ The host is deliberately explicit. A caller supplies the validated plan, policy 
 | Health | Read from live TS1 session runtimes at decision time |
 
 > [!NOTE]
-> HTTP/2 over TLS 1.3 is the only carrier available in this build. HTTP/3 and QUIC are explicitly disabled and fail closed: a conforming .NET-native implementation and standard interoperability are not in place. No substitute transport is offered.
+> HTTP/2 over TLS 1.3 is the only wired carrier. HTTP/3 is not implemented; the experimental native MsQuic TS1 carrier is a standalone library and is not composed here. No substitute transport is offered.
 
 ## Capabilities
 

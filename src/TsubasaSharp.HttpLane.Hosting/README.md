@@ -5,7 +5,7 @@
 This project connects the wire and authentication rules of [`TsubasaSharp.HttpLane`](../TsubasaSharp.HttpLane/README.md) to the carrier abstraction and session runtime in `TsubasaSharp.Session`. It turns a lane into a TS1 carrier connection and turns the runtime's packet allowance into real backpressure. It is not a connection pool, a reconnect policy or an authentication store.
 
 > [!IMPORTANT]
-> The hosted carrier is HTTP/2 over TLS 1.3. HTTP/3/QUIC is not available in this release: it is disabled and fails closed because no .NET-native implementation with standard interoperability exists here. There is no H3 adapter, fallback or helper path to enable.
+> The hosted carrier is HTTP/2 over TLS 1.3. HTTP/3 is not implemented. The standalone experimental native MsQuic TS1 carrier is not composed into this adapter, and there is no H3 adapter, fallback or helper path.
 
 ## At a glance
 

@@ -63,7 +63,7 @@ These adapters only compose existing components. They do not authenticate a lane
 
 ## Verification and current status
 
-Build the library and run its dependent exit and lane tests. Coverage is provided through the exit, server-lane, and end-to-end test projects; there is no standalone Exit.Hosting test project. Integration tests exercise both TCP exit handling and the shared TCP/UDP session fixture. HTTP/2 over TLS 1.3 is the only available carrier; HTTP/3 and QUIC are disabled and fail closed.
+Build the library and run its dependent exit and lane tests. Coverage is provided through the exit, server-lane, and end-to-end test projects; there is no standalone Exit.Hosting test project. Integration tests exercise both TCP exit handling and the shared TCP/UDP session fixture. HTTP/2 over TLS 1.3 is the only wired carrier; HTTP/3 is not implemented and the experimental native MsQuic library is not composed into this adapter.
 
 ## Related documentation
 
