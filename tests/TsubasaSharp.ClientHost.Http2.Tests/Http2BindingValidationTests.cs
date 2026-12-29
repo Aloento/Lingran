@@ -137,6 +137,31 @@ public sealed class Http2BindingValidationTests
         Assert.False(credential!.IsDisposed);
     }
 
+    [Theory]
+    [InlineData(16384, 16_388, 16_777_216)]
+    [InlineData(16384, 16_777_217, 16_777_216)]
+    [InlineData(16384, 262_144, 65_534)]
+    public void Invalid_write_batch_and_initial_stream_window_are_rejected_without_taking_ownership(
+        int maxPacketSize, int maxWriteBatchBytes, int initialStreamWindow)
+    {
+        string token = Http2TestData.SyntheticToken();
+        using ClientHostSecrets secrets = Http2TestData.CreateSecrets((Http2TestData.NodeA, token, null));
+        var options = new HttpLaneClientHostOptions
+        {
+            MaxPacketSize = maxPacketSize,
+            MaxWriteBatchBytes = maxWriteBatchBytes,
+            InitialHttp2StreamWindowSize = initialStreamWindow,
+        };
+
+        ArgumentOutOfRangeException error = Assert.Throws<ArgumentOutOfRangeException>(
+            () => HttpLaneClientHostComposer.Bind(SingleNodePlan(), secrets, options));
+
+        Assert.Equal("options", error.ParamName);
+        Assert.DoesNotContain(token, error.ToString(), StringComparison.Ordinal);
+        Assert.True(secrets.TryGetCredential(Http2TestData.NodeA, out Ts1Credential? credential));
+        Assert.False(credential!.IsDisposed);
+    }
+
     [Fact]
     public void CreateHost_rejects_a_null_policy_or_null_secrets_without_taking_ownership()
     {

@@ -15,7 +15,13 @@ public sealed class Http2CompositionTests
         ClientHostNode node = Http2TestData.Node(Http2TestData.NodeA, Http2TestData.DefaultEndpoint, Http2TestData.DefaultServerName);
         ClientHostPlan plan = Http2TestData.Plan(node);
         using ClientHostSecrets secrets = await Http2TestData.ResolveSecretsAsync(plan, token);
-        var options = new HttpLaneClientHostOptions { MaxPacketSize = 4096, OutboundQueueCapacity = 7 };
+        var options = new HttpLaneClientHostOptions
+        {
+            MaxPacketSize = 4096,
+            OutboundQueueCapacity = 7,
+            MaxWriteBatchBytes = 64 * 1024,
+            InitialHttp2StreamWindowSize = 2 * 1024 * 1024,
+        };
 
         IReadOnlyList<HttpLaneNodeBinding> bindings = HttpLaneClientHostComposer.Bind(plan, secrets, options);
 
@@ -26,6 +32,8 @@ public sealed class Http2CompositionTests
         Assert.Equal(8443, binding.Endpoint.Port);
         Assert.Equal(4096, binding.MaxPacketSize);
         Assert.Equal(7, binding.OutboundQueueCapacity);
+        Assert.Equal(64 * 1024, binding.MaxWriteBatchBytes);
+        Assert.Equal(2 * 1024 * 1024, binding.InitialHttp2StreamWindowSize);
         Assert.Same(binding.CarrierFactory, Assert.Single(binding.Exit.CarrierFactories));
         Assert.Same(binding.AuthenticationGate, binding.Exit.AuthenticationGate);
         Assert.Equal(node.Id, binding.Exit.NodeId);
@@ -38,6 +46,8 @@ public sealed class Http2CompositionTests
         Assert.Equal(token, lane.BearerToken);
         Assert.Equal(4096, lane.MaxPacketSize);
         Assert.Equal(7, lane.OutboundQueueCapacity);
+        Assert.Equal(64 * 1024, lane.MaxWriteBatchBytes);
+        Assert.Equal(2 * 1024 * 1024, lane.InitialHttp2StreamWindowSize);
         Assert.False(lane.AllowInsecureLoopback);
         Assert.Null(lane.OnPacketReceived);
         Assert.Null(lane.OnClosed);
@@ -65,9 +75,13 @@ public sealed class Http2CompositionTests
         Assert.Equal("edge-a.example.com", binding.Endpoint.Host);
         Assert.Equal(443, binding.Endpoint.Port);
         Assert.Equal(HttpLaneClientHostOptions.DefaultOutboundQueueCapacity, binding.OutboundQueueCapacity);
+        Assert.Equal(HttpLaneClientHostOptions.DefaultMaxWriteBatchBytes, binding.MaxWriteBatchBytes);
+        Assert.Equal(HttpLaneClientHostOptions.DefaultInitialHttp2StreamWindowSize, binding.InitialHttp2StreamWindowSize);
         Assert.Equal(Ts1FrameCodec.DefaultMaxPacketSize, binding.MaxPacketSize);
         HttpLaneClientOptions lane = Http2TestData.LaneOptions(binding.CarrierFactory);
-        Assert.Equal(32, lane.OutboundQueueCapacity);
+        Assert.Equal(256, lane.OutboundQueueCapacity);
+        Assert.Equal(256 * 1024, lane.MaxWriteBatchBytes);
+        Assert.Equal(16 * 1024 * 1024, lane.InitialHttp2StreamWindowSize);
         Assert.Equal(16384, lane.MaxPacketSize);
     }
 

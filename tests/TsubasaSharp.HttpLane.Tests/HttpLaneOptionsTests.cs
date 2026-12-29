@@ -15,7 +15,9 @@ public sealed class HttpLaneOptionsTests
         Assert.Equal(new Uri("https://example.com/api/stream"), client.Endpoint);
         Assert.Null(client.BearerToken);
         Assert.Equal(16384, client.MaxPacketSize);
-        Assert.Equal(32, client.OutboundQueueCapacity);
+        Assert.Equal(256, client.OutboundQueueCapacity);
+        Assert.Equal(256 * 1024, client.MaxWriteBatchBytes);
+        Assert.Equal(16 * 1024 * 1024, client.InitialHttp2StreamWindowSize);
         Assert.False(client.AllowInsecureLoopback);
         Assert.Null(client.OnPacketReceived);
         Assert.Null(client.OnClosed);
@@ -26,7 +28,8 @@ public sealed class HttpLaneOptionsTests
         Assert.Equal("/api/stream", server.Options.Path);
         Assert.Equal(16384, server.Options.MaxPacketSize);
         Assert.Equal(4, server.Options.MaxConcurrentLanes);
-        Assert.Equal(32, server.Options.OutboundQueueCapacity);
+        Assert.Equal(256, server.Options.OutboundQueueCapacity);
+        Assert.Equal(256 * 1024, server.Options.MaxWriteBatchBytes);
         Assert.True(server.Options.RequireHttps);
         Assert.Null(server.Options.OnLaneStartedAsync);
         Assert.Equal(0, server.ActiveLaneCount);
@@ -196,5 +199,45 @@ public sealed class HttpLaneOptionsTests
         Assert.Equal("HTTPS with TLS 1.3 is required.", await response.Content.ReadAsStringAsync().WaitAsync(TestTimeout));
         Assert.Equal(0, Volatile.Read(ref startedCount));
         Assert.Equal(0, server.ActiveLaneCount);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(65534)]
+    public async Task Client_RejectsTooSmallInitialHttp2StreamWindow(int windowSize)
+    {
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await HttpLaneClient.ConnectAsync(new HttpLaneClientOptions
+            {
+                Endpoint = new Uri("https://example.com/api/stream"),
+                BearerToken = "synthetic-not-a-real-token",
+                InitialHttp2StreamWindowSize = windowSize,
+            }).AsTask());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(19)]
+    [InlineData(16_388)]
+    [InlineData(16 * 1024 * 1024 + 1)]
+    public async Task Client_RejectsBatchSizeSmallerThanAFrameOrAboveBound(int batchSize)
+    {
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await HttpLaneClient.ConnectAsync(new HttpLaneClientOptions
+            {
+                Endpoint = new Uri("https://example.com/api/stream"),
+                BearerToken = "synthetic-not-a-real-token",
+                MaxWriteBatchBytes = batchSize,
+            }).AsTask());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(20)]
+    [InlineData(16_388)]
+    [InlineData(16 * 1024 * 1024 + 1)]
+    public void Server_RejectsBatchSizeSmallerThanAFrameOrAboveBound(int batchSize)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HttpLaneServer(new HttpLaneServerOptions { MaxWriteBatchBytes = batchSize }));
     }
 }

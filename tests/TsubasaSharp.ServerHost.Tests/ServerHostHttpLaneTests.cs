@@ -127,6 +127,8 @@ public sealed class ServerHostHttpLaneTests
             ("concurrency over 1024", new HttpLaneServerOptions { MaxConcurrentLanes = 1025 }, "maxConcurrentLanes"),
             ("queue zero", new HttpLaneServerOptions { OutboundQueueCapacity = 0 }, "outboundQueueCapacity"),
             ("queue over 1024", new HttpLaneServerOptions { OutboundQueueCapacity = 1025 }, "outboundQueueCapacity"),
+            ("batch smaller than one frame", new HttpLaneServerOptions { MaxWriteBatchBytes = 16388 }, "maxWriteBatchBytes"),
+            ("batch over 16 MiB", new HttpLaneServerOptions { MaxWriteBatchBytes = 16 * 1024 * 1024 + 1 }, "maxWriteBatchBytes"),
             ("revalidation below 50 ms", new HttpLaneServerOptions { TokenRevalidationInterval = TimeSpan.FromMilliseconds(49) }, "tokenRevalidationInterval"),
             ("revalidation over five minutes", new HttpLaneServerOptions { TokenRevalidationInterval = TimeSpan.FromMinutes(5) + TimeSpan.FromTicks(1) }, "tokenRevalidationInterval"),
         };
@@ -216,7 +218,8 @@ public sealed class ServerHostHttpLaneTests
         Assert.NotNull(options.OnLaneStartedAsync);
         Assert.Equal(Ts1FrameCodec.DefaultMaxPacketSize, options.MaxPacketSize);
         Assert.Equal(4, options.MaxConcurrentLanes);
-        Assert.Equal(32, options.OutboundQueueCapacity);
+        Assert.Equal(256, options.OutboundQueueCapacity);
+        Assert.Equal(256 * 1024, options.MaxWriteBatchBytes);
     }
 
     [Fact]
@@ -228,6 +231,7 @@ public sealed class ServerHostHttpLaneTests
             MaxPacketSize = 4096,
             MaxConcurrentLanes = 2,
             OutboundQueueCapacity = 3,
+            MaxWriteBatchBytes = 64 * 1024,
             TokenRevalidationInterval = TimeSpan.FromMilliseconds(750),
             RequireHttps = true,
         };
@@ -249,6 +253,7 @@ public sealed class ServerHostHttpLaneTests
         Assert.Equal(configured.MaxPacketSize, actual.MaxPacketSize);
         Assert.Equal(configured.MaxConcurrentLanes, actual.MaxConcurrentLanes);
         Assert.Equal(configured.OutboundQueueCapacity, actual.OutboundQueueCapacity);
+        Assert.Equal(configured.MaxWriteBatchBytes, actual.MaxWriteBatchBytes);
         Assert.Equal(configured.TokenRevalidationInterval, actual.TokenRevalidationInterval);
         Assert.True(actual.RequireHttps);
         Assert.NotNull(actual.OnLaneStartedAsync);
