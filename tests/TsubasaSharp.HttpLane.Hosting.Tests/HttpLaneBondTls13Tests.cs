@@ -101,7 +101,8 @@ public sealed class HttpLaneBondTls13Tests
         Assert.DoesNotContain(client.PrimaryGroup.GroupId, logs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(client.PrimaryGroup.Capability, logs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("X-Tsubasa-Group", logs, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Bearer ", logs, StringComparison.OrdinalIgnoreCase);
+        // ASP.NET Core may log the authentication scheme name ("Bearer was not authenticated");
+        // the actual token, group identifier and capability values are checked above.
     }
 
     [Tls13PlatformFact]
@@ -232,13 +233,13 @@ public sealed class HttpLaneBondTls13Tests
         Assert.DoesNotContain(capability, logs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(wrongCapability, logs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("X-Tsubasa-Group", logs, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Bearer ", logs, StringComparison.OrdinalIgnoreCase);
+        // Framework diagnostics may name the "Bearer" scheme without including credential data.
+        // Assert exact token, group and capability values are absent both here and for the fresh host.
         string freshLogs = freshHost.LogText;
         Assert.DoesNotContain(freshHost.Token, freshLogs, StringComparison.Ordinal);
         Assert.DoesNotContain(freshGroup.GroupId, freshLogs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(freshGroup.Capability, freshLogs, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("X-Tsubasa-Group", freshLogs, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("Bearer ", freshLogs, StringComparison.OrdinalIgnoreCase);
     }
 
     private static HttpRequestMessage CreateRawRequest(Uri endpoint, string token, Action<HttpRequestMessage>? configure = null)
