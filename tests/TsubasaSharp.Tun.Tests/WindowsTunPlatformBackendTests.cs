@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -40,6 +41,38 @@ public sealed class WindowsTunPlatformBackendTests
         Assert.Empty(runner.AddressStrings(runner.TunIndex));
         Assert.Empty(runner.RoutesFor(runner.TunIndex));
         Assert.Equal(baselineRoutes, RouteLines(runner));
+    }
+
+    [Fact]
+    public void Journal_ownership_is_scoped_to_the_current_wintun_adapter_alias()
+    {
+        WindowsTunPlatformBackend backend = Backend(new FakeWindowsPowerShellRunner());
+        PlatformTransactionJournal journal = new()
+        {
+            TransactionId = "windows-tun:ownership",
+            PlatformId = "windows-tun",
+            Description = "Windows TUN plan for 'ts-tun0'",
+            Status = PlatformTransactionStatus.Applied,
+            Entries = ImmutableArray.Create(
+                new PlatformJournalEntry { Key = new PlatformResourceKey("windows.interface.mtu", "ts-tun0|1400|1380"), OriginalValue = "1400", NewValue = "1380" },
+                new PlatformJournalEntry { Key = new PlatformResourceKey("windows.address.v4", "ts-tun0|10.77.0.1/32"), NewValue = "10.77.0.1/32" },
+                new PlatformJournalEntry { Key = new PlatformResourceKey("windows.route.v4", "bypass|10.0.0.0/8|Ethernet|192.168.1.1|20"), NewValue = "10.0.0.0/8|Ethernet|192.168.1.1|20|NetMgmt" },
+                new PlatformJournalEntry { Key = new PlatformResourceKey("windows.route.v4", "capture|203.0.113.0/24|ts-tun0|0.0.0.0|5"), NewValue = "203.0.113.0/24|ts-tun0|0.0.0.0|5|NetMgmt" }),
+        };
+        PlatformTransactionJournal bypassOnly = journal with
+        {
+            Entries = ImmutableArray.Create(new PlatformJournalEntry
+            {
+                Key = new PlatformResourceKey("windows.route.v4", "bypass|10.0.0.0/8|Ethernet|192.168.1.1|20"),
+                NewValue = "10.0.0.0/8|Ethernet|192.168.1.1|20|NetMgmt",
+            }),
+        };
+
+        Assert.True(backend.OwnsJournal(journal, "ts-tun0"));
+        Assert.True(backend.OwnsJournal(journal, "TS-TUN0"));
+        Assert.False(backend.OwnsJournal(journal, "ts-tun1"));
+        Assert.False(backend.OwnsJournal(journal with { PlatformId = "other" }, "ts-tun0"));
+        Assert.False(backend.OwnsJournal(bypassOnly, "ts-tun0"));
     }
 
     [Fact]

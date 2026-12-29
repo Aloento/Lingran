@@ -7,7 +7,7 @@
 
 ## 概览
 
-Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 89 个项目：47 个源代码项目与 42 个测试项目。
+Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 91 个项目：48 个源代码项目与 43 个测试项目。
 
 ### 传输与会话
 
@@ -24,8 +24,8 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
 | [TsubasaSharp.Entry](../../src/TsubasaSharp.Entry/README.md) | 本地监听入口：把 SOCKS5 CONNECT、SOCKS5 UDP ASSOCIATE 与 HTTP/1.1 CONNECT 转成一条有类型的流请求。 | 不做 DNS、拨号或策略。默认仅回环；LAN 需要显式白名单与校验器。 |
-| [TsubasaSharp.ClientHost](../../src/TsubasaSharp.ClientHost/README.md) | CLI 与 Desktop 运行时背后的库：在回环 SOCKS5/HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE 后面组合策略快照与注入的直连 TCP 出口（可附带 UDP 能力）。 | 从不自动发现载体或修改系统；调用方提供的域名解析器是唯一的域名解析路径。仅当直连出口实现 `IClientHostDirectUdpExit`、`IsUdpEnabled=true` 且完成 RFC 9221 DATAGRAM 协商时才声明 SOCKS5 UDP ASSOCIATE；否则拒绝 UDP 并以 `Unavailable` 失败关闭，无旧载体或可靠流回退。 |
-| [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、离线 simulate-policy、rule-set bootstrap、system-proxy restore/recover、显式管理员 Linux network-tuning（status/apply/restore）与 help。仅回环；QUIC-STREAM/1 薄 TCP 出口与可选 UDP DATAGRAM 出口。 | 不是服务、安装器或 GUI。`run` 始终通过 `QuicStreamClientHostComposer.CreateHost` 组合 QUIC-STREAM/1，没有协议选择器，也没有旧 TS1 回退；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root`。客户端 `quicStream` 可选调优（默认 16 MiB 流窗口 / 64 KiB 缓冲 / 64 MiB 连接窗口 / CUBIC）与 `enableDatagrams`（默认 `false`）；仅当服务端也配置 `quicStream.udpExit.allow` 且协商 DATAGRAM 时才提供 UDP ASSOCIATE，否则失败关闭。没有任何 `HttpLane`/`ClientHost.Http2` 引用；TUN/L3 未接入。`simulate-policy` 用真实已编译求值器评估严格的版本 1 合成事实（至多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥；只有带已选出口的 Route 才标记为 permit-route。不支持 TUN、LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。`network-tuning` 从不在 `run`/`check-config` 中运行；它要求有效 root Linux 与 `--consent`，只把当前命名空间的 `tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB，绝不修改 `net.core.*`（Linux 高吞吐 QUIC DATAGRAM 需操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`），写入封条日志，且只用注入文件系统接缝测试。 |
+| [TsubasaSharp.ClientHost](../../src/TsubasaSharp.ClientHost/README.md) | CLI 与 Desktop 运行时背后的库：在回环 SOCKS5/HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE 后面组合策略快照与注入的直连 TCP 出口（可附带 UDP 能力）。还为显式启用的 Windows TUN 宿主暴露 `DispatchTunTcpAsync`（数值 IPv4 TCP 经同一策略/选中出口调度，无直连回退）与 `GetConnectedDirectExitEndPoints`（经 `IClientHostDirectExitEndpoint` 报告实际已连接中继端点）。 | 从不自动发现载体或修改系统；调用方提供的域名解析器是唯一的域名解析路径。仅当直连出口实现 `IClientHostDirectUdpExit`、`IsUdpEnabled=true` 且完成 RFC 9221 DATAGRAM 协商时才声明 SOCKS5 UDP ASSOCIATE；否则拒绝 UDP 并以 `Unavailable` 失败关闭，无旧载体或可靠流回退。TUN 调度不改变默认循环，也不新增 UDP。 |
+| [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、离线 simulate-policy、rule-set bootstrap、system-proxy restore/recover、显式管理员 Linux network-tuning（status/apply/restore）与 help。回环 QUIC-STREAM/1 薄 TCP 出口与可选 UDP DATAGRAM 出口；显式 Windows TUN 选项（`run --tun-adapter <name> --tun-state-dir <dir> [--tun-create] [--tun-wintun-dll <file>]`）经同一 `ClientHost` 承载来自 Wintun 的数值 IPv4 TCP。 | 不是服务、安装器或 GUI。`run` 始终通过 `QuicStreamClientHostComposer.CreateHost` 组合 QUIC-STREAM/1，没有协议选择器，也没有旧 TS1 回退；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root`。客户端 `quicStream` 可选调优（默认 16 MiB 流窗口 / 64 KiB 缓冲 / 64 MiB 连接窗口 / CUBIC）与 `enableDatagrams`（默认 `false`）；仅当服务端也配置 `quicStream.udpExit.allow` 且协商 DATAGRAM 时才提供 UDP ASSOCIATE，否则失败关闭。普通 `run` 与 `check-config` 仍拒绝配置了 `tun` 的文档；TUN 选项仅由 `run` 接受，要求成对的适配器/状态目录与 `tun` 配置（IPv4 split 或 full，不支持 IPv6），并使用已连接直连出口的中继地址。TUN 数据路径仅支持 IPv4 TCP，与 CLI 的 UDP DATAGRAM 选项相互独立：UDP/DNS/自定义 DNS、系统代理、规则集存储与 IPv6 均被拒绝，启动失败及正常/Ctrl+C/意外退出都会清理并回滚。尚未测试真实 Wintun/路由变更。没有任何 `HttpLane`/`ClientHost.Http2` 引用。`simulate-policy` 用真实已编译求值器评估严格的版本 1 合成事实（至多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥；只有带已选出口的 Route 才标记为 permit-route。不支持 LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。`network-tuning` 从不在 `run`/`check-config` 中运行；它要求有效 root Linux 与 `--consent`，只把当前命名空间的 `tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB，绝不修改 `net.core.*`（Linux 高吞吐 QUIC DATAGRAM 需操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`），写入封条日志，且只用注入文件系统接缝测试。 |
 | [TsubasaSharp.Socks5](../../src/TsubasaSharp.Socks5/) | SOCKS5 与 HTTP 代理协议的解析与应答辅助。 | 只是协议辅助库。 |
 
 ### 服务器边缘
@@ -68,9 +68,10 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 
 | 项目 | 职责 | 边界 |
 | :--- | :--- | :--- |
-| [TsubasaSharp.Tun](../../src/TsubasaSharp.Tun/README.md) | TUN 的操作系统路由适配器：Linux 的 iproute2 后端与 Windows 的有界 IPv4 NetTCPIP 后端。 | 是库，不是守护进程。Windows 路由变更只有伪运行器覆盖，外加一个只读快照探针；实际变更未测试。没有 macOS 路由后端。 |
-| [TsubasaSharp.Tun.Primitives](../../src/TsubasaSharp.Tun.Primitives/) | 共享的底层 TUN 原语与平台设备：Linux /dev/net/tun、Windows Wintun 与 macOS utun（`MacOsUtunDevice`），由 `TunDeviceFactory` 选择。 | 只是构件；没有主机接入它们，macOS 设备在本树中也没有路由后端或实际验证。 |
-| [TsubasaSharp.SplitTun](../../src/TsubasaSharp.SplitTun/README.md) | 完整与分流 TUN 的抓取规划、保护排除、Fake-IP 覆盖，以及事务日志状态机。 | 日志在内存中，不抗崩溃；没有主机组合该规划器。 |
+| [TsubasaSharp.Tun](../../src/TsubasaSharp.Tun/README.md) | TUN 的操作系统路由适配器：Linux 的 iproute2 后端与 Windows 的有界 IPv4 NetTCPIP 后端，另含只读本地 IPv4 接口清单（`ReadLocalInterfacesAsync`）。 | 是库，不是守护进程。Windows 路由变更只有伪运行器覆盖，外加一个只读快照探针；实际变更未测试。没有 macOS 路由后端。 |
+| [TsubasaSharp.Tun.Host](../../src/TsubasaSharp.Tun.Host/README.md) | 显式启用的前台 Windows TUN 宿主切片：打开 Wintun、规划分流 TUN 抓取/保护、应用带日志的 IPv4 路由事务、恢复/回滚陈旧状态，并以注入 TCP 流打开回调运行真实 `TunPipeline` + `VpnHoodTcpTerminator`。包含独占锁的持久化文件日志存储。 | 仅由 `run --tun-adapter ... --tun-state-dir ...` 使用；目标 IPv4 TCP 经 `ClientHost.DispatchTunTcpAsync` 与同一 QUIC-STREAM/1 策略/出口。UDP/DNS、ICMP、分片、IPv6 与受保护目标被丢弃；本地/中继/私有默认/平台保留保护生效；清理在适配器仍打开时回滚路由，回滚失败保留日志并标记宿主故障。没有服务、DNS/Fake-IP、UDP 传输、Desktop/ServerHost 集成或真实 Wintun/路由验证；测试使用注入替身。 |
+| [TsubasaSharp.Tun.Primitives](../../src/TsubasaSharp.Tun.Primitives/) | 共享的底层 TUN 原语与平台设备：Linux /dev/net/tun、Windows Wintun 与 macOS utun（`MacOsUtunDevice`），由 `TunDeviceFactory` 选择。 | 只是构件；显式启用的 `Tun.Host` Windows 切片使用 Windows Wintun 设备，macOS utun 设备在本树中也没有路由后端或实际验证。 |
+| [TsubasaSharp.SplitTun](../../src/TsubasaSharp.SplitTun/README.md) | 完整与分流 TUN 的抓取规划、保护排除、Fake-IP 覆盖，以及事务日志状态机。 | 库的默认日志存储在内存中；`TsubasaSharp.Tun.Host` 提供独占锁的持久化文件存储，并且是唯一组合该规划器的宿主（Windows CLI 显式启用路径）。其他宿主与 Desktop 路径均未组合。 |
 | [TsubasaSharp.SystemProxy.Host](../../src/TsubasaSharp.SystemProxy.Host/README.md) | 校验系统代理计划、记录原始值，并在 Windows、GNOME、macOS 与子进程环境覆盖层上以事务方式应用、还原或恢复设置。 | 需要显式同意；只有注入后端，真实操作系统行为未验证。没有看门狗、管理员范围、WinINet/WPAD/PAC。 |
 | [TsubasaSharp.SystemTuning](../../src/TsubasaSharp.SystemTuning/README.md) | 仅 Linux 的显式管理员 TCP 自动调优，位于 `tsubasa network-tuning` 背后：只把 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB，保留最小值与默认值，写入带 SHA-256 封条的日志并读回校验与回滚，可选安装自有的 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in。 | 要求有效 root 与同意，作用于当前网络命名空间（在该空间内为宿主全局），绝不改动 `net.core.*`；没有自动还原、守护进程、看门狗、跨进程锁或命名空间切换。测试只用注入文件系统；真实 Linux 适配器尚未经实机验证。 |
 | [TsubasaSharp.Firewall](../../src/TsubasaSharp.Firewall/) | Linux nftables 泛洪防护辅助。 | 只是辅助库；尚未接入。 |

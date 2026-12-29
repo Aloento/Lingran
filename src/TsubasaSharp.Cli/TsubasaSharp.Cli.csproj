@@ -17,6 +17,9 @@
     <ProjectReference Include="..\TsubasaSharp.RuleSets.Feed\TsubasaSharp.RuleSets.Feed.csproj" />
     <ProjectReference Include="..\TsubasaSharp.SystemProxy.Host\TsubasaSharp.SystemProxy.Host.csproj" />
     <ProjectReference Include="..\TsubasaSharp.SystemTuning\TsubasaSharp.SystemTuning.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Tun.Host\TsubasaSharp.Tun.Host.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.Tun\TsubasaSharp.Tun.csproj" />
+    <ProjectReference Include="..\TsubasaSharp.SplitTun\TsubasaSharp.SplitTun.csproj" />
   </ItemGroup>
 
   <ItemGroup>

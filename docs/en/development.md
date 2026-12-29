@@ -79,9 +79,9 @@ Outputs are generated under `artifacts/windows-x64/` (bundle directory, ZIP and 
 
 | Directory | Purpose |
 | :--- | :--- |
-| `src/` | 47 library, CLI, server, desktop and tool projects |
-| `tests/` | 42 test projects (unit, loopback and end-to-end) |
-| `docs/en/`, `docs/zh-CN/` | Bilingual documentation (6 paired pages) |
+| `src/` | 48 library, CLI, server, desktop and tool projects |
+| `tests/` | 43 test projects (unit, loopback and end-to-end) |
+| `docs/en/`, `docs/zh-CN/` | Bilingual documentation (7 paired pages) |
 | `scripts/ci/`, `scripts/v1/` | Repository checks, pinned native staging and privacy scan |
 | `native/` | Native-binary provenance, license texts and the pinned MsQuic manifest (no MsQuic binaries committed) |
 | `tools/` | Desktop/app assets and helper tooling |

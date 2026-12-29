@@ -1,6 +1,9 @@
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.ClientHost;
+using TsubasaSharp.Tun.Host;
+using TsubasaSharp.Tun.Windows;
 using TsubasaSharp.Config;
 using TsubasaSharp.QuicStreams;
 using TsubasaSharp.MsQuic.Hosting;
@@ -42,7 +45,11 @@ internal sealed record CliOptions(
     string? BootstrapStorePath = null,
     string? FactsPath = null,
     bool NetworkTuningConsent = false,
-    bool NetworkTuningPersist = false);
+    bool NetworkTuningPersist = false,
+    string? TunAdapter = null,
+    bool TunCreate = false,
+    string? TunStateDirectory = null,
+    string? TunWintunDllPath = null);
 
 internal static class CliCommandLine
 {
@@ -59,6 +66,7 @@ Usage:
       [--dns-trust-root <file>]
       [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
       [--rule-set-store <directory>]
+      [--tun-adapter <name> --tun-state-dir <directory> [--tun-create] [--tun-wintun-dll <file>]]
   tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
       [--system-proxy-service <name>]
   tsubasa system-proxy-recover --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
@@ -121,6 +129,16 @@ Options:
                                /etc/sysctl.d/90-tsubasa-tcp-autotune.conf so the boot sysctl loader may
                                reapply the values after reboot. Without it the change is runtime-only.
                                Repeat apply with the same persistence flag, or restore first.
+  --tun-adapter <name>         (run, Windows only) Explicit opt-in to the TUN host slice for an existing
+                               Wintun adapter name, or the name to create with --tun-create. Requires a
+                               config with tun.mode split or full and --tun-state-dir. No Windows service,
+                               driver installer, DNS proxy or UDP transport is provided.
+  --tun-state-dir <directory>  Absolute, non-reparse state directory for the exclusive TUN host lock and
+                               durable route-transaction journals. Required with --tun-adapter.
+  --tun-create                 Create the Wintun adapter (elevated, official Wintun driver) instead of
+                               opening an existing adapter. Only valid with --tun-adapter.
+  --tun-wintun-dll <file>      Absolute path to the official wintun.dll; omitted loads only the DLL next to
+                               the executable. Only valid with --tun-adapter.
   -h, --help                   Show this help.
 
 Runtime scope: explicit numeric IPv4/IPv6 TCP CONNECT and SOCKS5 UDP ASSOCIATE destinations
@@ -138,8 +156,18 @@ response header. Domain UDP is resolved only through custom DNS; without it no O
 fallback is used. UDP/53 is not a DNS proxy: a datagram to port 53 is only an ordinary
 policy-routed payload and never goes to the system resolver or direct. Loopback/private UDP,
 including a resolved DNS answer, follows the same built-in policy protection and is not sent
-direct. Oversized datagrams are dropped. Direct DNS, TUN, fake-IP, LAN sharing, rule-set
-references and other unwired features fail closed when configured. A managed system proxy is
+direct. Oversized datagrams are dropped. Direct DNS, fake-IP, LAN sharing, rule-set
+references and other unwired features fail closed when configured. The Windows TUN slice is an
+explicit per-run opt-in: check-config and a plain run still reject a configured tun section; run
+with --tun-adapter and --tun-state-dir accepts IPv4 tun.mode split (including explicit private
+routes as private opt-ins) or full (mapped to 0.0.0.0/0), opens or creates Wintun, journals and
+applies adapter MTU/address/metric/routes, protects loopback, local addresses and broadcasts,
+relay endpoints, private defaults outside explicit capture and platform-reserved prefixes, and
+rolls the transaction back on startup failure or normal/Ctrl+C exit. It serves IPv4 TCP only
+through the existing policy-dispatched QUIC-STREAM/1 client host; UDP and DNS are rejected,
+IPv6 is not captured, and custom DNS, managed system proxy and --rule-set-store are refused on
+this path. A failed rollback retains the journal and exits nonzero; startup recovery requires the
+adapter to exist. No live Wintun evidence is claimed by the repository's ordinary tests. A managed system proxy is
 opt-in only: systemProxy.enabled requires --system-proxy-consent and --system-proxy-app-data on
 every run, and the listener must be ready before Apply. Normal exit restores the previous values
 before releasing the listener; failure retains the journal and exits nonzero, and there is no
@@ -175,7 +203,8 @@ stream buffer, 64 MiB connection window, CUBIC).
         CliSystemProxyRuntime? systemProxyRuntime = null,
         CliRuleSetRuntime? ruleSetRuntime = null,
         ICliNetworkTuningRuntime? networkTuningRuntime = null,
-        Action? onEntryEnvironmentPrepared = null)
+        Action? onEntryEnvironmentPrepared = null,
+        CliTunRuntime? tunRuntime = null)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(output);
@@ -192,7 +221,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             {
                 CliCommandKind.CheckConfig => await CheckConfigAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SimulatePolicy => await SimulatePolicyAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
-                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime).ConfigureAwait(false),
+                CliCommandKind.Run => await RunHostCommandAsync(options, output, error, cancellationToken, runtime, feedRuntime, tunRuntime ?? CliTunRuntime.Live).ConfigureAwait(false),
                 CliCommandKind.RuleSetsBootstrap => await RunRuleSetBootstrapAsync(options, output, error, cancellationToken, feedRuntime).ConfigureAwait(false),
                 CliCommandKind.SystemProxyRestore => await RunSystemProxyMaintenanceAsync(
                     options, output, error, cancellationToken, runtime).ConfigureAwait(false),
@@ -709,9 +738,11 @@ stream buffer, 64 MiB connection window, CUBIC).
         TextWriter error,
         CancellationToken cancellationToken,
         CliSystemProxyRuntime systemProxyRuntime,
-        CliRuleSetRuntime ruleSetRuntime)
+        CliRuleSetRuntime ruleSetRuntime,
+        CliTunRuntime tunRuntime)
     {
-        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run");
+        bool tunOptIn = options.TunAdapter is not null;
+        CliLoadedConfig? loaded = LoadConfig(options.ConfigPath!, error, "run", allowTun: tunOptIn);
         if (loaded is null)
             return 1;
         ClientHostPlan plan = loaded.Plan;
@@ -721,6 +752,17 @@ stream buffer, 64 MiB connection window, CUBIC).
             WriteDiagnostics(error, gates);
             error.WriteLine("run: rejected");
             return 1;
+        }
+        CliTunPreparation tunPreparation = new(null, []);
+        if (tunOptIn)
+        {
+            tunPreparation = CliTun.Prepare(options, loaded);
+            if (!tunPreparation.IsValid)
+            {
+                WriteDiagnostics(error, tunPreparation.Diagnostics);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
         }
         CliSystemProxyPreparation systemProxy = CliSystemProxy.ValidateAndPrepare(options, loaded, systemProxyRuntime);
         if (systemProxy.Diagnostics.Count != 0)
@@ -775,6 +817,13 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
         using CliTrustRoots? dnsTrustRoots = dnsTrustRootResult.Roots;
 
+        if (tunPreparation.Plan is { } tunPlan)
+        {
+            return await RunTunHostAsync(
+                plan, policy, options, loaded, tunPlan, trustRoots?.Certificates, tunRuntime,
+                output, error, cancellationToken).ConfigureAwait(false);
+        }
+
         CliDnsRuntime? dnsRuntime = null;
         if (loaded.HasCustomDns)
         {
@@ -806,6 +855,177 @@ stream buffer, 64 MiB connection window, CUBIC).
             {
                 return await ServeComposedHostAsync(
                     host, ruleSetActivation, ruleSetRuntime, systemProxy.Session, output, error, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<int> RunTunHostAsync(
+        ClientHostPlan plan,
+        CliPolicyBuild policy,
+        CliOptions options,
+        CliLoadedConfig loaded,
+        CliTunPlan tunPlan,
+        IReadOnlyList<X509Certificate2>? trustRoots,
+        CliTunRuntime tunRuntime,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken)
+    {
+        (ClientHostType? host, IReadOnlyList<CliDiagnostic> composeDiagnostics) = await tunRuntime.ComposeHost(
+            plan, policy, options, trustRoots, cancellationToken, null, loaded.QuicStream).ConfigureAwait(false);
+        if (host is null)
+        {
+            WriteDiagnostics(error, composeDiagnostics);
+            error.WriteLine("run: rejected");
+            return 1;
+        }
+
+        await using (host)
+        {
+            output.WriteLine("run: starting");
+            try
+            {
+                await host.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ClientHostStartException exception)
+            {
+                CliOutput.Error(error, exception.Code, "$", exception.Message);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            catch (MsQuicHostBindingException exception)
+            {
+                CliOutput.Error(error, exception.Code, "$", exception.Message);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            catch (MsQuicHostRuntimeException)
+            {
+                CliOutput.Error(error, "cli.quic_stream_runtime_unavailable", "$",
+                    "The QUIC-STREAM/1 native runtime is unavailable; no TUN adapter was opened and no route was changed.");
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            ClientHostStatus hostStatus = host.Status;
+            if (hostStatus.State != ClientHostState.Running || hostStatus.LocalProxyEndPoint is null)
+            {
+                CliOutput.Error(error, "cli.client_host_not_running", "$", "The client host did not reach the running state; no TUN adapter was opened.");
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            output.WriteLine($"run: listening on {hostStatus.LocalProxyEndPoint}");
+            output.WriteLine("carrier: QUIC-STREAM/1");
+            foreach (var exit in hostStatus.Exits)
+                output.WriteLine($"exit: {exit.NodeId} state={exit.State} carrier={FormatCarrier(exit.CurrentCarrier)} health={exit.Health}");
+
+            IPAddress[] relayAddresses = host.GetConnectedDirectExitEndPoints()
+                .Select(static endpoint => endpoint.Address)
+                .Distinct()
+                .ToArray();
+            if (relayAddresses.Length == 0)
+            {
+                CliOutput.Error(error, CliTun.RelayUnavailableCode, "$.nodes",
+                    "No connected direct exit reported its actual remote endpoint; no TUN adapter was opened and no route was changed.");
+                await host.StopAsync().ConfigureAwait(false);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+
+            FilePlatformJournalStore journalStore;
+            try
+            {
+                journalStore = tunRuntime.OpenJournalStore(tunPlan.StateDirectory);
+            }
+            catch (WindowsTunHostException exception)
+            {
+                CliTun.WriteHostFailure(error, exception);
+                await host.StopAsync().ConfigureAwait(false);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            catch (ArgumentException)
+            {
+                CliOutput.Error(error, CliTun.InvalidStateDirectoryCode, "$.tun",
+                    "The TUN state directory path is invalid.");
+                await host.StopAsync().ConfigureAwait(false);
+                error.WriteLine("run: rejected");
+                return 1;
+            }
+            using (journalStore)
+            {
+                WindowsTunHost tunHost;
+                try
+                {
+                    tunHost = tunRuntime.CreateHost(new WindowsTunHostOptions
+                    {
+                        InterfaceName = tunPlan.AdapterName,
+                        AdapterMode = tunPlan.CreateAdapter ? WindowsTunAdapterMode.Create : WindowsTunAdapterMode.OpenExisting,
+                        WintunDllPath = tunPlan.WintunDllPath,
+                        Capture = tunPlan.Capture,
+                        RelayEndpoints = relayAddresses,
+                        JournalStore = journalStore,
+                        OpenTcpFlow = (source, destination, token) => host.DispatchTunTcpAsync(source, destination, token),
+                    });
+                }
+                catch (Exception)
+                {
+                    CliOutput.Error(error, "cli.tun_host_create_failed", "$", "The Windows TUN host could not be created.");
+                    await host.StopAsync().ConfigureAwait(false);
+                    error.WriteLine("run: rejected");
+                    return 1;
+                }
+                await using (tunHost)
+                {
+                    output.WriteLine($"tun: starting adapter={CliOutput.SingleLine(tunPlan.AdapterName)} mode={(tunPlan.CreateAdapter ? "create" : "open-existing")}");
+                    try
+                    {
+                        await tunHost.StartAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (WindowsTunHostException exception)
+                    {
+                        CliTun.WriteHostFailure(error, exception);
+                        await host.StopAsync().ConfigureAwait(false);
+                        error.WriteLine("run: rejected");
+                        return 1;
+                    }
+                    WindowsTunHostStatus tunStatus = tunHost.Status;
+                    if (tunStatus.State != WindowsTunHostState.Running)
+                    {
+                        CliOutput.Error(error, "cli.tun_host_not_running", "$", "The Windows TUN host did not reach the running state.");
+                        await host.StopAsync().ConfigureAwait(false);
+                        error.WriteLine("run: rejected");
+                        return 1;
+                    }
+                    output.WriteLine($"tun: ready adapter={tunStatus.InterfaceName} mtu={tunStatus.Mtu} capture-routes={tunStatus.CaptureRoutes.Count} bypass-routes={tunStatus.BypassRoutes.Count}");
+                    output.WriteLine("tun-data-path: IPv4 TCP only; UDP and DNS rejected; IPv6 not captured");
+                    using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    Task tunRunTask = tunHost.RunAsync(runCancellation.Token);
+                    Task cancellationTask = Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                    await Task.WhenAny(tunRunTask, cancellationTask).ConfigureAwait(false);
+                    runCancellation.Cancel();
+                    output.WriteLine("run: stopping");
+                    bool succeeded = true;
+                    try
+                    {
+                        await tunRunTask.ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                    }
+                    catch (WindowsTunHostException exception)
+                    {
+                        CliTun.WriteHostFailure(error, exception);
+                        succeeded = false;
+                    }
+                    catch (Exception)
+                    {
+                        CliOutput.Error(error, "cli.tun_host_failed", "$", "The Windows TUN host ended unexpectedly.");
+                        succeeded = false;
+                    }
+                    await host.StopAsync().ConfigureAwait(false);
+                    output.WriteLine("run: stopped");
+                    return succeeded ? 0 : 1;
+                }
             }
         }
     }
@@ -902,9 +1122,9 @@ stream buffer, 64 MiB connection window, CUBIC).
         return 0;
     }
 
-    private static CliLoadedConfig? LoadConfig(string configPath, TextWriter error, string command)
+    private static CliLoadedConfig? LoadConfig(string configPath, TextWriter error, string command, bool allowTun = false)
     {
-        CliConfigLoadResult result = CliConfigLoader.LoadFile(configPath);
+        CliConfigLoadResult result = CliConfigLoader.LoadFile(configPath, allowTun);
         if (!result.IsValid)
         {
             WriteDiagnostics(error, result.Diagnostics);
@@ -1159,6 +1379,10 @@ stream buffer, 64 MiB connection window, CUBIC).
         string? factsPath = null;
         bool networkTuningConsent = false;
         bool networkTuningPersist = false;
+        string? tunAdapter = null;
+        bool tunCreate = false;
+        string? tunStateDirectory = null;
+        string? tunWintunDllPath = null;
         for (int index = firstOptionIndex; index < args.Length; index++)
         {
             string argument = args[index];
@@ -1271,6 +1495,43 @@ stream buffer, 64 MiB connection window, CUBIC).
                     bootstrapStorePath = bootstrapStoreValue;
                     index++;
                     break;
+                case "--tun-adapter":
+                    if (command != CliCommandKind.Run)
+                        return UsageError(error, "unknown option.");
+                    if (tunAdapter is not null)
+                        return UsageError(error, "--tun-adapter may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? tunAdapterValue))
+                        return UsageError(error, "--tun-adapter requires a non-empty adapter name.");
+                    tunAdapter = tunAdapterValue;
+                    index++;
+                    break;
+                case "--tun-create":
+                    if (command != CliCommandKind.Run)
+                        return UsageError(error, "unknown option.");
+                    if (tunCreate)
+                        return UsageError(error, "--tun-create may be specified only once.");
+                    tunCreate = true;
+                    break;
+                case "--tun-state-dir":
+                    if (command != CliCommandKind.Run)
+                        return UsageError(error, "unknown option.");
+                    if (tunStateDirectory is not null)
+                        return UsageError(error, "--tun-state-dir may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? tunStateValue))
+                        return UsageError(error, "--tun-state-dir requires a non-empty directory path.");
+                    tunStateDirectory = tunStateValue;
+                    index++;
+                    break;
+                case "--tun-wintun-dll":
+                    if (command != CliCommandKind.Run)
+                        return UsageError(error, "unknown option.");
+                    if (tunWintunDllPath is not null)
+                        return UsageError(error, "--tun-wintun-dll may be specified only once.");
+                    if (!TryReadOptionValue(args, index, out string? tunDllValue))
+                        return UsageError(error, "--tun-wintun-dll requires a non-empty file path.");
+                    tunWintunDllPath = tunDllValue;
+                    index++;
+                    break;
                 default:
                     return UsageError(error, "unknown option.");
             }
@@ -1327,10 +1588,14 @@ stream buffer, 64 MiB connection window, CUBIC).
         }
         if (systemProxyService is not null && systemProxyConsent is null)
             return UsageError(error, "--system-proxy-service requires --system-proxy-consent macos and --system-proxy-app-data.");
+        if (tunAdapter is null && (tunCreate || tunStateDirectory is not null || tunWintunDllPath is not null))
+            return UsageError(error, "--tun-create, --tun-state-dir and --tun-wintun-dll require --tun-adapter <name>.");
+        if (tunAdapter is not null && tunStateDirectory is null)
+            return UsageError(error, "--tun-adapter requires --tun-state-dir <directory>.");
         options = new CliOptions(
             command, configPath, secretFileRoot, checkSecrets, trustRootPath, dnsTrustRootPath,
             systemProxyConsent, systemProxyAppData, systemProxyService, ruleSetStorePath,
-            null, factsPath);
+            null, factsPath, false, false, tunAdapter, tunCreate, tunStateDirectory, tunWintunDllPath);
         return null;
     }
 

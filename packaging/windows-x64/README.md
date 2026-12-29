@@ -14,10 +14,11 @@ The bundle carries two applications built from the same commit and version
   Cover HTTPS listener and the optional QUIC-STREAM/1 listener.
 
 Both are self-contained `win-x64` publishes: a .NET runtime install is not
-required on the target machine. Neither application loads `wintun.dll` in this
-slice (TUN is not wired into the hosts yet); Wintun is staged for layout
-consistency with the release plan and is not exercised by the smoke script.
-The Desktop application and the TUN data plane are out of scope for this slice.
+required on the target machine. Neither application loads `wintun.dll` during
+the packaging smoke (the explicit Windows TUN CLI opt-in is not exercised by
+this slice); Wintun is staged for layout consistency with the release plan.
+The Desktop application and live TUN data-plane validation remain out of scope
+for this slice.
 
 ## Bundle layout
 
@@ -40,13 +41,13 @@ Unzipping `tsubasa-sharp-0.7.0-win-x64.zip` yields one top-level directory:
         tsubasa.dll, tsubasa.deps.json, tsubasa.runtimeconfig.json
         TsubasaSharp.RuleSets.Tool.dll  (runtime dependency of RuleSets.Feed)
         msquic.dll                    pinned MsQuic 2.6.5 (OpenSSL), x64
-        wintun.dll                    pinned Wintun 0.14.1, x64 (not wired into hosts)
+        wintun.dll                    pinned Wintun 0.14.1, x64 (staged; not exercised by smoke)
         ... remaining managed assemblies and runtime files
       server/
         TsubasaSharp.ServerHost.exe
         TsubasaSharp.ServerHost.dll, .deps.json, .runtimeconfig.json
         msquic.dll                    pinned MsQuic 2.6.5 (OpenSSL), x64
-        wintun.dll                    pinned Wintun 0.14.1, x64 (not wired into hosts)
+        wintun.dll                    pinned Wintun 0.14.1, x64 (staged; not exercised by smoke)
         ... remaining managed assemblies and runtime files
 
 `manifest.json` records the source commit, whether tracked files were dirty, the
@@ -292,8 +293,9 @@ no installer, Windows service wrapper, or automatic updater in this slice.
   macOS, Linux and Windows arm64 bundles are not built here.
 - No installer/MSI, code signing, service registration, firewall rule, or
   auto-update mechanism is included.
-- `wintun.dll` is staged and checked but not wired into the CLI or ServerHost;
-  TUN mode and a real system-wide proxy setup are not validated by this slice.
+- `wintun.dll` is staged and checked; the explicit Windows TUN CLI opt-in is
+  not exercised by the packaging smoke, and TUN mode plus a real system-wide
+  proxy setup are not validated by this slice.
 - The Desktop application is not part of the bundle.
 - CI does not yet run `build.ps1` or `smoke.ps1`; the MsQuic package is not
   committed to the repository, so CI would need to supply the pinned NuGet

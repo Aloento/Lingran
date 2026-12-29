@@ -14,6 +14,7 @@ Tsubasa-Sharp 是一个净室实现的网络传输与路由基础。当前唯一
 | 你想了解… | 阅读 |
 | :--- | :--- |
 | 各组件如何拼合 | [架构](architecture.md) |
+| 运行显式启用的 Windows TUN 宿主切片 | [Windows TUN 宿主切片](windows-tun.md) |
 | 某项行为属于哪个项目 | [模块参考](modules.md) |
 | 哪些已可用、哪些尚不可用 | [项目状态](status.md) |
 | 信任边界与安全行为 | [安全模型](security.md) |
@@ -25,12 +26,12 @@ Tsubasa-Sharp 是一个净室实现的网络传输与路由基础。当前唯一
 | 层次 | 当前已存在 |
 | :--- | :--- |
 | **QUIC-STREAM/1 传输层** | `TsubasaSharp.QuicStreams` 在 QUIC v1 + TLS 1.3 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`。该配置禁用 0-RTT，可靠承载 TCP，并在双方显式启用时可选启用 RFC 9221 DATAGRAM 提供尽力而为 UDP 出口（客户端 `quicStream.enableDatagrams: true`，默认 `false`；服务端 `quicStream.udpExit.allow`）。UDP 使用带 `0x02` 标签的可靠控制流（`0x02 | UdpExitProtocol.EncodeOpen`）、3 字节状态与 6 字节头部同连接数据报（`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`）；最大 UDP 载荷 `min(65507, MaxDatagramSendSize - 6)`，含准入前 32 条数据报队列、每流 16 条待处理数据报、共享流并发上限、空闲/生命周期边界，且无 FEC/分片/可靠回退。严格按调用方根证书校验证书。 |
-| **客户端路径** | `Entry` 回环 SOCKS5 CONNECT/HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE → `ClientHost` 策略 + 注入的 `IClientHostDirectTcpExit` / 可选 `IClientHostDirectUdpExit`（经 `QuicStreamClientHostComposer` 使用 `QuicStreamExitSession`）→ 在 QUIC 流上发送 `TcpExitProtocol` 请求，或发送 `UdpExitProtocol` 控制打开与同连接 DATAGRAM。域名 TCP/UDP 目标可选自定义 DNS 并逐地址策略评估；仅当组合直连出口已协商 DATAGRAM 时才声明 SOCKS5 UDP ASSOCIATE，否则拒绝/不可用。 |
-| **CLI** | `check-config`、`run`、离线 `simulate-policy`、`rule-sets-bootstrap`、系统代理 restore/recover、需显式管理员权限的 Linux `network-tuning` 与帮助。`run` 始终通过 `QuicStreamClientHostComposer.CreateHost` 组合 QUIC-STREAM/1，并将客户端 `quicStream.enableDatagrams` 传入作为 UDP 开关；`run` 与 `check-config --check-secrets` 要求 `--trust-root`。 |
+| **客户端路径** | `Entry` 回环 SOCKS5 CONNECT/HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE → `ClientHost` 策略 + 注入的 `IClientHostDirectTcpExit` / 可选 `IClientHostDirectUdpExit`（经 `QuicStreamClientHostComposer` 使用 `QuicStreamExitSession`）→ 在 QUIC 流上发送 `TcpExitProtocol` 请求，或发送 `UdpExitProtocol` 控制打开与同连接 DATAGRAM。域名 TCP/UDP 目标可选自定义 DNS 并逐地址策略评估；仅当组合直连出口已协商 DATAGRAM 时才声明 SOCKS5 UDP ASSOCIATE，否则拒绝/不可用。显式启用的 Windows TUN 宿主把数值 IPv4 TCP 调度进同一 `ClientHost` 策略/选中出口。 |
+| **CLI** | `check-config`、`run`、离线 `simulate-policy`、`rule-sets-bootstrap`、系统代理 restore/recover、需显式管理员权限的 Linux `network-tuning` 与帮助。`run` 始终通过 `QuicStreamClientHostComposer.CreateHost` 组合 QUIC-STREAM/1，并将客户端 `quicStream.enableDatagrams` 传入作为 UDP 开关；`run` 与 `check-config --check-secrets` 要求 `--trust-root`。显式按次启用的 Windows TUN 选项（`run --tun-adapter <name> --tun-state-dir <dir>`）经同一宿主承载数值 IPv4 TCP；普通 `run` 与 `check-config` 仍拒绝配置了 `tun` 的文档。 |
 | **ServerHost** | HTTPS Cover 站点、bearer-token 生命周期、可选 QUIC-STREAM/1 监听器（通过 `quicStream`，真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理；可选 `udpExit.allow` 启用 UDP DATAGRAM 出口）以及宿主自持 ACME 生命周期。未配置 `quicStream` 时仅提供 cover。 |
 | **Desktop** | Fluent 2 浅色/深色 Avalonia 外壳，七个页面与共享进程内 `Desktop.Runtime`：严格配置校验、QUIC-STREAM/1 客户端会话、实时 thin 出口健康、编译后策略卡片与按需的配置派生诊断。尚未打包。 |
 | **策略、规则集、DNS** | 编译后策略快照与选择器；确定性规则集编译器/存储/订阅；DNS 工具包，CLI 仅在进程内使用自定义 DNS。 |
-| **平台集成** | TUN 规划/路由后端、事务化系统代理适配器、Linux `network-tuning`。未端到端接入；TUN/系统代理变更需显式启用，并以假实现测试。Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅记录这一要求，`network-tuning` 绝不修改 `net.core.*` sysctl。 |
+| **平台集成** | 分流 TUN 规划/路由后端与显式启用的 Windows TUN 宿主切片（`TsubasaSharp.Tun.Host`，经 CLI 接入，仅注入测试覆盖）；事务化系统代理适配器；Linux `network-tuning`。TUN、系统代理与调优变更都需显式启用；真实 Wintun/OS 变更或系统 TUN 抓包尚未验证。Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅记录这一要求，`network-tuning` 绝不修改 `net.core.*` sysctl。 |
 | **出口库** | 版本 1 数值化 TCP/UDP 线协议编解码、授权器/连接器契约与套接字连接器。TCP 与可选 UDP DATAGRAM 出口已通过 QUIC-STREAM/1 接入；旧 TS1 出口服务已移除，UDP 在双方未协商 RFC 9221 时保持失败关闭（尽力而为，无 FEC 或可靠回退）。 |
 | **仅保留为模型/测试** | Relay 信封/拓扑/共享授权、Gateway L3 策略/流模型、MsQuic 统计快照与共享宿主辅助。旧运行时/适配器已移除。 |
 

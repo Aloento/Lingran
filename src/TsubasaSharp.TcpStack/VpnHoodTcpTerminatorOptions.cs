@@ -18,7 +18,8 @@ public sealed class VpnHoodTcpTerminatorOptions
     /// <summary>How long the handler may take to return the upstream stream. Default 30 seconds.</summary>
     public TimeSpan HandlerTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    internal void Validate()
+    /// <summary>Validates every configured limit before any resource or route is touched.</summary>
+    public void Validate()
     {
         if (MaxConcurrentConnections is < 1 or > 65536)
         {

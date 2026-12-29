@@ -260,6 +260,70 @@ public sealed class ClientHostDirectExitTests
         Assert.Equal(0, build.Factory.AcceptedFlowCount);
     }
 
+    [Fact]
+    public async Task Tun_dispatch_opens_an_entry_flow_for_numeric_ipv4_tcp_and_echoes_bytes()
+    {
+        await using HostBuild build = await ClientHostTestData.CreateHostAsync();
+        await build.Host.StartAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        CancellationToken cancellationToken = timeout.Token;
+        var source = new IPEndPoint(IPAddress.Parse("10.77.0.1"), 40000);
+        var destination = new IPEndPoint(IPAddress.Parse("203.0.113.10"), 443);
+
+        IEntryTcpFlow flow = await build.Host.DispatchTunTcpAsync(source, destination, cancellationToken);
+        await using (flow)
+        {
+            TcpExitRequest request = Assert.IsType<TcpExitRequest>(build.Factory.LastExitRequest);
+            Assert.Equal(destination.Address, request.DestinationAddress);
+            Assert.Equal(destination.Port, request.DestinationPort);
+            Assert.Equal(1, build.Factory.AcceptedFlowCount);
+            byte[] payload = ClientHostWireClient.CreatePayload(4097);
+            await flow.WriteAsync(payload, cancellationToken);
+            byte[] echoed = new byte[payload.Length];
+            int received = 0;
+            while (received < echoed.Length)
+                received += await flow.ReadAsync(echoed.AsMemory(received), cancellationToken);
+            Assert.Equal(payload, echoed);
+            Assert.Equal(payload.Length, build.Factory.EchoedBytes);
+        }
+        Assert.Empty(build.Factory.ServerErrors);
+    }
+
+    [Fact]
+    public async Task Connected_direct_exit_endpoints_are_reported_only_while_the_exit_is_connected()
+    {
+        await using HostBuild build = await ClientHostTestData.CreateHostAsync();
+        build.Factory.ConnectedRemoteEndPoint = new IPEndPoint(IPAddress.Parse("203.0.113.50"), 9443);
+        await build.Host.StartAsync();
+
+        IPEndPoint endpoint = Assert.Single(build.Host.GetConnectedDirectExitEndPoints());
+        Assert.Equal(new IPEndPoint(IPAddress.Parse("203.0.113.50"), 9443), endpoint);
+        Assert.NotSame(build.Factory.ConnectedRemoteEndPoint, endpoint);
+
+        await build.Host.StopAsync();
+        Assert.Empty(build.Host.GetConnectedDirectExitEndPoints());
+    }
+
+    [Theory]
+    [InlineData("10.77.0.1", "2001:db8::10", 443)]
+    [InlineData("10.77.0.1", "203.0.113.10", 0)]
+    [InlineData("::1", "203.0.113.10", 443)]
+    public async Task Tun_dispatch_rejects_invalid_numeric_targets_without_calling_the_exit(
+        string sourceAddress, string destinationAddress, int destinationPort)
+    {
+        await using HostBuild build = await ClientHostTestData.CreateHostAsync();
+        await build.Host.StartAsync();
+
+        EntryFlowDispatchException failure = await Assert.ThrowsAsync<EntryFlowDispatchException>(async () =>
+            await build.Host.DispatchTunTcpAsync(
+                new IPEndPoint(IPAddress.Parse(sourceAddress), 40000),
+                new IPEndPoint(IPAddress.Parse(destinationAddress), destinationPort)));
+
+        Assert.Equal(EntryFlowFailure.InvalidTarget, failure.Failure);
+        Assert.Equal(0, build.Factory.AcceptedFlowCount);
+        Assert.Null(build.Factory.LastExitRequest);
+    }
+
     private static EntryFlowRequest TcpRequest(int port) => new(
         EntryProtocol.Socks5Connect,
         EntryTransportProtocol.Tcp,
