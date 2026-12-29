@@ -13,5 +13,16 @@ public sealed class StopwatchClock : ITs1Clock
 {
     private readonly long _origin = Stopwatch.GetTimestamp();
 
-    public long NowMs => (long)Stopwatch.GetElapsedTime(_origin).TotalMilliseconds;
+    public long NowMs
+    {
+        get
+        {
+            // GetElapsedTime converts through TimeSpan (100 ns ticks) and a
+            // double TotalMilliseconds. Timers only need the same monotonic
+            // truncated millisecond value, so keep the conversion in integers.
+            long elapsed = Stopwatch.GetTimestamp() - _origin;
+            long frequency = Stopwatch.Frequency;
+            return (elapsed / frequency) * 1000 + (elapsed % frequency) * 1000 / frequency;
+        }
+    }
 }

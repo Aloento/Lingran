@@ -780,7 +780,14 @@ public sealed partial class FabricSession
         }
 
         Count("reports_applied");
-        InferLossFromReport(flow, now);
+        // Cumulative ACKs cannot leave an unacknowledged hole below acknowledged
+        // higher units. Until a SACK range has supplied such evidence, the
+        // whole-window gap scan and its candidate allocation have nothing to find.
+        if (flow._txHasSackEvidence)
+        {
+            InferLossFromReport(flow, now);
+        }
+
         CheckReliableClose(flow, now);
     }
 
@@ -925,6 +932,7 @@ public sealed partial class FabricSession
             {
                 if (flow._txUnits.TryGetValue(s, out SendUnit? acked))
                 {
+                    flow._txHasSackEvidence = true;
                     MarkUnitAcked(flow, acked);
                 }
             }
@@ -979,6 +987,7 @@ public sealed partial class FabricSession
 
     private void InferLossFromReport(Flow flow, long now)
     {
+        Interlocked.Increment(ref _gapInferenceScans);
         if (_options.GapThreshold <= 0 || flow._state != FlowPhase.Established)
         {
             return;

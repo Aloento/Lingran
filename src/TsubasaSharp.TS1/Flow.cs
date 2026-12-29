@@ -157,6 +157,9 @@ public abstract class Flow
     internal bool _reportPending;
     internal bool _hasAppliedReport;
     internal uint _lastReportSeq;
+    // Cumulative ACKs cover every unit below ack_unit. Gap inference can only
+    // become useful once a selective ACK range has acknowledged a higher unit.
+    internal bool _txHasSackEvidence;
     internal ulong _lastAckUnit;
     internal ulong _lastCreditUnit;
     internal ulong _lastCreditBytes;
