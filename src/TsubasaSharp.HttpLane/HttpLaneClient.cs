@@ -21,7 +21,7 @@ public sealed class HttpLaneClient
 {
     private const int MaximumReadBufferSize = 64 * 1024;
     private readonly Ts1FrameCodec _codec;
-    private readonly Channel<byte[]> _outbound;
+    private readonly Channel<PooledFrame> _outbound;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly CancellationTokenSource _requestCts = new();
     private readonly TaskCompletionSource<HttpLaneClosure> _closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -54,7 +54,7 @@ public sealed class HttpLaneClient
         _transportSecurity = ResolveTransportSecurity(options, ownedHttpClient is not null);
         _onPacketReceived = options.OnPacketReceived;
         _onClosed = options.OnClosed;
-        _outbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.OutboundQueueCapacity)
+        _outbound = Channel.CreateBounded<PooledFrame>(new BoundedChannelOptions(options.OutboundQueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
@@ -77,6 +77,7 @@ public sealed class HttpLaneClient
     public HttpLaneTransportSecurity TransportSecurity => _transportSecurity;
 
     /// <summary>Raised for each complete, valid response TS1 packet. For early packets, use the options callback instead.</summary>
+    /// <remarks>The payload is a borrowed view valid only during the callback; copy it to retain it.</remarks>
     public event Action<HttpLaneClient, ReadOnlyMemory<byte>>? PacketReceived;
 
     /// <summary>Raised exactly once when the lane closes. For an immediate close, use the options callback instead.</summary>
@@ -106,7 +107,7 @@ public sealed class HttpLaneClient
         X509Certificate2[]? ownedTrustRoots = null;
         if (httpClient is null)
         {
-            owned = CreateDefaultHttpClient(options.TrustRoots, out ownedTrustRoots);
+            owned = CreateDefaultHttpClient(options.InitialHttp2StreamWindowSize, options.TrustRoots, out ownedTrustRoots);
             httpClient = owned;
         }
         else if (options.TrustRoots is not null)
@@ -117,7 +118,7 @@ public sealed class HttpLaneClient
         var lane = new HttpLaneClient(options, codec, httpClient, owned, ownedTrustRoots);
         try
         {
-            var content = new HttpLaneRequestContent(lane._outbound.Reader, lane.OnSerializeFailed);
+            var content = new HttpLaneRequestContent(lane._outbound.Reader, options.MaxWriteBatchBytes, lane.OnSerializeFailed);
             var request = new HttpRequestMessage(HttpMethod.Post, options.Endpoint)
             {
                 Version = HttpVersion.Version20,
@@ -163,15 +164,24 @@ public sealed class HttpLaneClient
     public async ValueTask SendPacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
     {
         ThrowIfSendClosed();
-        byte[] frame = _codec.EncodePacket(packet.Span);
-        ThrowIfSendClosed();
+        PooledFrame frame = _codec.EncodePacketPooled(packet.Span);
+        bool queued = false;
         try
         {
+            ThrowIfSendClosed();
             await _outbound.Writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+            queued = true;
         }
         catch (ChannelClosedException exception)
         {
             throw new HttpLaneClosedException(Closure?.Reason, "The lane send direction is closed.", exception);
+        }
+        finally
+        {
+            if (!queued)
+            {
+                frame.Return();
+            }
         }
     }
 
@@ -238,6 +248,30 @@ public sealed class HttpLaneClient
     }
 
     private static HttpClient CreateDefaultHttpClient(
+        int initialHttp2StreamWindowSize,
+        IReadOnlyList<X509Certificate2>? trustRoots,
+        out X509Certificate2[]? ownedTrustRoots)
+    {
+        SocketsHttpHandler handler = CreateDefaultHttpHandler(initialHttp2StreamWindowSize, trustRoots, out ownedTrustRoots);
+        try
+        {
+            var client = new HttpClient(handler, disposeHandler: true)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+            return client;
+        }
+        catch
+        {
+            handler.Dispose();
+            ReleaseTrustRoots(ownedTrustRoots);
+            ownedTrustRoots = null;
+            throw;
+        }
+    }
+
+    internal static SocketsHttpHandler CreateDefaultHttpHandler(
+        int initialHttp2StreamWindowSize,
         IReadOnlyList<X509Certificate2>? trustRoots,
         out X509Certificate2[]? ownedTrustRoots)
     {
@@ -286,26 +320,29 @@ public sealed class HttpLaneClient
                 AutomaticDecompression = DecompressionMethods.None,
                 UseCookies = false,
                 SslOptions = sslOptions,
-            };
-            var client = new HttpClient(handler, disposeHandler: true)
-            {
-                Timeout = Timeout.InfiniteTimeSpan,
+                InitialHttp2StreamWindowSize = initialHttp2StreamWindowSize,
             };
             ownedTrustRoots = roots;
-            return client;
+            return handler;
         }
         catch
         {
             handler?.Dispose();
-            if (roots is not null)
-            {
-                foreach (X509Certificate2 root in roots)
-                {
-                    root.Dispose();
-                }
-            }
-
+            ReleaseTrustRoots(roots);
             throw;
+        }
+    }
+
+    private static void ReleaseTrustRoots(X509Certificate2[]? roots)
+    {
+        if (roots is null)
+        {
+            return;
+        }
+
+        foreach (X509Certificate2 root in roots)
+        {
+            root.Dispose();
         }
     }
 
@@ -338,12 +375,11 @@ public sealed class HttpLaneClient
                     break;
                 }
 
-                decoder.Feed(buffer.AsSpan(0, read), payload =>
+                decoder.Feed(buffer.AsMemory(0, read), payload =>
                 {
-                    byte[] packet = payload.ToArray();
                     try
                     {
-                        PublishPacket(packet);
+                        PublishPacket(payload);
                     }
                     catch (Exception exception)
                     {

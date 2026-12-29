@@ -12,8 +12,15 @@ public sealed class HttpLaneServerOptions
     /// <summary>Maximum number of authenticated lanes that this server instance runs at once (v0 placeholder: 4).</summary>
     public int MaxConcurrentLanes { get; init; } = 4;
 
-    /// <summary>Maximum number of encoded response frames waiting to be written to a lane. Full queues apply send backpressure.</summary>
-    public int OutboundQueueCapacity { get; init; } = 32;
+    /// <summary>Maximum number of encoded response frames waiting to be written to a lane. Full queues apply send backpressure. Defaults to 256.</summary>
+    public int OutboundQueueCapacity { get; init; } = 256;
+
+    /// <summary>
+    /// Largest coalesced response-body write. Immediately queued frames are copied into one pooled buffer and sent with
+    /// one HTTP/2 write and flush; the first frame is never held for a timer. Defaults to 256 KiB and must be at least
+    /// one encoded frame and at most 16 MiB.
+    /// </summary>
+    public int MaxWriteBatchBytes { get; init; } = 256 * 1024;
 
     /// <summary>
     /// Upper bound between active-credential rechecks for each established lane. Stores implementing
@@ -54,7 +61,7 @@ public sealed class HttpLaneServerOptions
             }
         }
 
-        _ = new Ts1FrameCodec(MaxPacketSize);
+        var codec = new Ts1FrameCodec(MaxPacketSize);
         if (MaxConcurrentLanes is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(MaxConcurrentLanes), MaxConcurrentLanes, "MaxConcurrentLanes must be between 1 and 1024.");
@@ -63,6 +70,11 @@ public sealed class HttpLaneServerOptions
         if (OutboundQueueCapacity is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(OutboundQueueCapacity), OutboundQueueCapacity, "OutboundQueueCapacity must be between 1 and 1024.");
+        }
+
+        if (MaxWriteBatchBytes < codec.MaxFrameLength + Ts1FrameCodec.HeaderSize || MaxWriteBatchBytes > 16 * 1024 * 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxWriteBatchBytes), MaxWriteBatchBytes, "MaxWriteBatchBytes must hold at least one encoded frame and be at most 16 MiB.");
         }
 
         if (TokenRevalidationInterval < TimeSpan.FromMilliseconds(50) || TokenRevalidationInterval > TimeSpan.FromMinutes(5))

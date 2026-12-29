@@ -352,11 +352,7 @@ public sealed class HttpLaneServer
 
                 try
                 {
-                    decoder.Feed(buffer.AsSpan(0, read), payload =>
-                    {
-                        byte[] packet = payload.ToArray();
-                        lane.PublishPacket(packet);
-                    });
+                    decoder.Feed(buffer.AsMemory(0, read), payload => lane.PublishPacket(payload));
                 }
                 catch (Ts1ProtocolException)
                 {
@@ -377,18 +373,15 @@ public sealed class HttpLaneServer
         }
     }
 
-    private static async Task WriteResponsesAsync(HttpLaneServerLane lane, Stream body, CancellationToken cancellationToken)
+    private async Task WriteResponsesAsync(HttpLaneServerLane lane, Stream body, CancellationToken cancellationToken)
     {
-        await foreach (byte[] frame in lane.OutboundReader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-        {
-            if (lane.IsTokenInvalidated)
-            {
-                break;
-            }
-
-            await body.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-            await body.FlushAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await HttpLaneFrameBatcher.WriteAsync(
+            lane.OutboundReader,
+            body,
+            _options.MaxWriteBatchBytes,
+            flushBeforeFirstFrame: false,
+            stopBeforeWrite: () => lane.IsTokenInvalidated,
+            cancellationToken).ConfigureAwait(false);
     }
 
     private ValueTask<bool> WriteTooManyAsync(HttpContext context, CancellationToken cancellationToken)

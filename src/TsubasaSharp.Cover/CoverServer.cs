@@ -261,6 +261,12 @@ public sealed class CoverServer : IAsyncDisposable
         };
     }
 
+    internal static void ConfigureHttpLaneHttp2Windows(KestrelServerOptions kestrel)
+    {
+        kestrel.Limits.Http2.InitialStreamWindowSize = 16 * 1024 * 1024;
+        kestrel.Limits.Http2.InitialConnectionWindowSize = 64 * 1024 * 1024;
+    }
+
     private WebApplication BuildApplication()
     {
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions
@@ -293,6 +299,10 @@ public sealed class CoverServer : IAsyncDisposable
             kestrel.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
             kestrel.Limits.MaxRequestHeaderCount = 100;
             kestrel.Limits.MaxRequestLineSize = 8 * 1024;
+            // Authenticated HTTP/2 lanes carry a long-lived stream on this same listener. Size their receive
+            // windows for one high-bandwidth/high-RTT lane (16 MiB) with room for four server lanes (64 MiB);
+            // ordinary requests are unaffected, and HttpLane still enforces its own framing and queue bounds.
+            ConfigureHttpLaneHttp2Windows(kestrel);
 
             foreach (var listener in _listeners)
             {
