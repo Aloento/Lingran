@@ -47,6 +47,13 @@ public sealed class HttpLaneClientOptions
     /// </summary>
     public bool AllowInsecureLoopback { get; init; }
 
+    /// <summary>
+    /// Optional authenticated-lane group presentation. Defaults to null (an ordinary single lane). Grouping is only
+    /// meaningful when the server was explicitly constructed with grouped lanes enabled; the bearer token remains
+    /// the sole authentication input and the group presentation grants no authority of its own.
+    /// </summary>
+    public HttpLaneGroupAdmission? Group { get; init; }
+
     /// <summary>Largest number of explicit trust roots accepted for one owned HTTPS lane.</summary>
     public const int MaxTrustRoots = 64;
 
@@ -92,6 +99,11 @@ public sealed class HttpLaneClientOptions
         if (string.IsNullOrEmpty(BearerToken))
         {
             throw new ArgumentException("BearerToken is required.", nameof(BearerToken));
+        }
+
+        if (Group is not null && Group.LaneCount is not (2 or 4 or 8))
+        {
+            throw new ArgumentException("Group.LaneCount must be 2, 4 or 8.", nameof(Group));
         }
 
         if (TrustRoots is not null)

@@ -39,6 +39,20 @@ public sealed class HttpLaneServerOptions
     public bool RequireHttps { get; init; } = true;
 
     /// <summary>
+    /// Opt-in for authenticated lanes that present a valid group presentation (group id, capability, lane index and
+    /// count). Defaults to false: ordinary servers reject those headers. Enabling this only admits the presentation;
+    /// a composing host must still bind every lane to one principal and enforce whole-group failure semantics.
+    /// </summary>
+    public bool AllowGroupedLanes { get; init; }
+
+    /// <summary>
+    /// Requires every authenticated lane request to carry a complete group presentation. Defaults to false. Valid only
+    /// when <see cref="AllowGroupedLanes"/> is also true; a grouped session host sets both so an ungrouped request is
+    /// rejected before response headers are sent or any pending-group state is created.
+    /// </summary>
+    public bool RequireGroupedLanes { get; init; }
+
+    /// <summary>
     /// Invoked after the authenticated 200 response headers have been flushed and before request-body frames are
     /// read. Use this to subscribe to <see cref="HttpLaneServerLane.PacketReceived"/> and
     /// <see cref="HttpLaneServerLane.Closed"/> and optionally start sending. Return promptly; long-running work belongs
@@ -70,6 +84,11 @@ public sealed class HttpLaneServerOptions
         if (OutboundQueueCapacity is < 1 or > 1024)
         {
             throw new ArgumentOutOfRangeException(nameof(OutboundQueueCapacity), OutboundQueueCapacity, "OutboundQueueCapacity must be between 1 and 1024.");
+        }
+
+        if (RequireGroupedLanes && !AllowGroupedLanes)
+        {
+            throw new ArgumentException("RequireGroupedLanes requires AllowGroupedLanes.", nameof(RequireGroupedLanes));
         }
 
         if (MaxWriteBatchBytes < codec.MaxPacketSize + Ts1FrameCodec.HeaderSize || MaxWriteBatchBytes > 16 * 1024 * 1024)

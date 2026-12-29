@@ -22,9 +22,10 @@ public sealed class HttpLaneServerLane
     private int _requestedAbortReason = -1;
     private Exception? _requestedAbortError;
 
-    internal HttpLaneServerLane(HttpLaneServerOptions options, Ts1FrameCodec codec, HttpContext context, ClaimsPrincipal user)
+    internal HttpLaneServerLane(HttpLaneServerOptions options, Ts1FrameCodec codec, HttpContext context, ClaimsPrincipal user, HttpLaneGroupAdmission? group = null)
     {
         _codec = codec;
+        Group = group;
         User = user;
         ConnectionId = context.Connection.Id;
         TokenId = user.FindFirstValue(BearerTokenClaimTypes.TokenId) ?? string.Empty;
@@ -41,6 +42,9 @@ public sealed class HttpLaneServerLane
 
     /// <summary>The authenticated principal bound to this lane (the bearer handler's claims).</summary>
     public ClaimsPrincipal User { get; }
+
+    /// <summary>The validated optional group presentation for this lane; null for an ordinary single lane.</summary>
+    public HttpLaneGroupAdmission? Group { get; }
 
     /// <summary>The non-secret bearer token identifier bound to this lane.</summary>
     public string TokenId { get; }

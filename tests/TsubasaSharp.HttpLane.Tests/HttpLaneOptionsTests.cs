@@ -31,6 +31,8 @@ public sealed class HttpLaneOptionsTests
         Assert.Equal(256, server.Options.OutboundQueueCapacity);
         Assert.Equal(256 * 1024, server.Options.MaxWriteBatchBytes);
         Assert.True(server.Options.RequireHttps);
+        Assert.False(server.Options.AllowGroupedLanes);
+        Assert.False(server.Options.RequireGroupedLanes);
         Assert.Null(server.Options.OnLaneStartedAsync);
         Assert.Equal(0, server.ActiveLaneCount);
     }
@@ -239,5 +241,15 @@ public sealed class HttpLaneOptionsTests
     public void Server_RejectsBatchSizeSmallerThanAFrameOrAboveBound(int batchSize)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new HttpLaneServer(new HttpLaneServerOptions { MaxWriteBatchBytes = batchSize }));
+    }
+
+    [Fact]
+    public void Server_RejectsRequireGroupedLanesWithoutAllowGroupedLanes()
+    {
+        var exception = Assert.Throws<ArgumentException>(() => new HttpLaneServer(new HttpLaneServerOptions
+        {
+            RequireGroupedLanes = true,
+        }));
+        Assert.Equal("RequireGroupedLanes", exception.ParamName);
     }
 }
