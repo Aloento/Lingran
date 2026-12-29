@@ -18,7 +18,7 @@ At a glance:
 | Name resolution | In-process custom DNS only when `dns.mode: custom` is configured; no DNS listener |
 | Routing | Ordered first-match policy rules, built-in protection, runtime-derived health, and native failover/load-balance selection |
 | System proxy | Explicit per-run consent with a transactional journal; foreground restore only |
-| Operations | `check-config`, `run`, offline `rule-sets-bootstrap`, and journal-based restore/recover commands |
+| Operations | `check-config`, `run`, offline `simulate-policy`, offline `rule-sets-bootstrap`, and journal-based restore/recover commands |
 
 The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. It adds no alternate egress path: only a policy `Route` decision to an eligible, connected TS1 exit is dispatched. Policy denials and carrier failures never fall back to a direct connection.
 
@@ -28,6 +28,7 @@ The CLI composes the same shared `TsubasaSharp.ClientHost` used by other hosts. 
 - **TLS 1.3 HTTP/2 carrier.** The host uses the real HTTP lane composer and supports no other carrier. HTTP/3 and QUIC are explicitly disabled and fail closed: the product requires a .NET-native, directly supported transport, and the .NET-native HTTP/3 implementation and standard interoperability are not in place. No substitute protocol is offered.
 - **Real loopback entry.** SOCKS5 and HTTP CONNECT accept numeric TCP destinations; SOCKS5 UDP ASSOCIATE accepts numeric IPv4 and IPv6 datagrams. Explicit domain targets work through the configured custom DNS resolver and are re-evaluated per returned address.
 - **Ordered policy routing.** Explicit `policy.rules` are evaluated in order with first-match semantics. The terminal route uses `policy.defaultPool` subject to the protection boundary. Runtime health is observed from the live TS1 session, not by probing destinations.
+- **Offline policy what-if.** `simulate-policy` compiles the configured policy and evaluates a strict caller-supplied facts document. It prints the real decision and explanation without listening, connecting, resolving, or changing anything.
 - **Local rule sets.** The embedded rule-set catalog is the default. A pre-initialized store can be loaded read-only for checks and used with the foreground feed scheduler during `run`; updates require a restart.
 - **Managed OS proxy, opt-in only.** Windows current-user Internet Settings, per-user Linux GNOME settings, and a caller-selected macOS network service are available through explicit consent flags. No setting is changed without them.
 
@@ -44,6 +45,8 @@ tsubasa run --config <client.json> [--secret-file-root <directory>] [--trust-roo
     [--system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory> [--system-proxy-service <name>]]
     [--rule-set-store <directory>]
 
+tsubasa simulate-policy --config <client.json> --facts <flow-facts.json> [--rule-set-store <directory>]
+
 tsubasa rule-sets-bootstrap --store <directory>
 tsubasa system-proxy-restore --system-proxy-consent <windows|linux-gnome|macos> --system-proxy-app-data <directory>
     [--system-proxy-service <name>]
@@ -56,6 +59,7 @@ tsubasa help
 | --- | --- |
 | `check-config` | Validate the configuration, capability checks, compiled policy, optional rule-set store, and optional system-proxy consent. |
 | `run` | Validate the same inputs, start the real client host, and block in the foreground until shutdown. |
+| `simulate-policy` | Offline what-if only: evaluate strict synthetic flow facts against the real compiled policy and print each decision and explanation; no host starts. |
 | `rule-sets-bootstrap` | Initialize a new app-owned rule-set store offline from the embedded v20261227 release. |
 | `system-proxy-restore` | Restore the previous OS proxy values recorded in the journal for the selected mode. |
 | `system-proxy-recover` | Resolve an interrupted system-proxy transaction from its journal. |
@@ -77,6 +81,41 @@ tsubasa check-config --config ./client.json --check-secrets
 ```
 
 `check-config` loads the explicit JSON file through `ConfigCodec` and the client-host loader, checks every capability check, compiles the policy, and probes its default-route shape. It prints an accepted plan summary. Without `--check-secrets` it does not resolve credentials; it does validate explicitly supplied trust-root inputs. With `--check-secrets` it resolves credentials, composes and disposes the real selected host, and reports `secrets: resolved` and `composition: accepted`. It does not open a listener or connect to a carrier.
+
+### Simulate a policy decision offline
+
+```bash
+tsubasa simulate-policy --config ./client.json --facts ./flow-facts.json
+tsubasa simulate-policy --config ./client.json --facts ./flow-facts.json --rule-set-store ./state/rule-sets
+```
+
+`simulate-policy` is a clearly labelled, offline what-if command. It validates the configuration and compiles the real explicit rules or built-in defaults through the same policy bridge and `PolicyCompiler`/`PolicyEvaluator` as the host, then evaluates the supplied flows. It never creates the client host or a listener, opens a socket, resolves a name, scans processes, starts the rule-set feed, resolves credentials, or changes an OS setting. It does not connect or capture traffic. The only accepted options are `--config`, `--facts`, and optional `--rule-set-store`; credential, trust-root, and system-proxy options are usage errors. The simulation prints an offline-only banner, policy identity and fingerprint, rule-set source, assumptions, the dispatch boundary, and a per-flow `flow [i]: ...` summary followed by the complete ordered policy explanation. Output is deterministic for the same inputs and contains no timestamps, secrets, or paths. Invalid configuration, policy, rule-set store, or facts print sanitized `error: <code> [<json-path>]: <message>` diagnostics and exit `1` after validation; input failures produce no partial flow decisions. Usage errors exit `2`. Policy warnings are shown on stderr and do not reject an otherwise valid simulation.
+
+The facts input is a strict UTF-8 JSON document of at most 262,144 bytes. `version` must be the integer `1` and `flows` must be a non-empty array of at most 256 objects. Duplicate or unknown fields anywhere, wrong types, null values, comments, trailing commas, extra document content, or malformed input are rejected. Each flow may contain any subset of these six fields; an omitted field remains unknown and is never guessed:
+
+```json
+{
+  "version": 1,
+  "flows": [
+    {
+      "domain": "api.example",
+      "destinationAddress": "203.0.113.10",
+      "sourceAddress": "198.51.100.20",
+      "destinationPort": 443,
+      "sourcePort": 50000,
+      "transport": "tcp"
+    }
+  ]
+}
+```
+
+The supported fields match the facts `ClientHost` passes to the real policy evaluator: `domain` is a valid domain name (normalized, no wildcard and no IP literal); `destinationAddress` and `sourceAddress` are IPv4 or IPv6 literals only; `destinationPort` and `sourcePort` are integers from 1 to 65535; and `transport` is the lowercase string `tcp` or `udp`. `{}` is a valid flow whose fields are all unknown. Facts the host does not supply are not part of this schema and are rejected as unknown fields, for example application protocol, process or package names, network type, Wi-Fi SSID, interface names or address sets, and Fake-IP binding information. Those facts stay unknown for policy evaluation.
+
+No DNS lookup or address correlation is performed. A `destinationAddress` is caller-supplied synthetic input, not evidence that a domain resolves there; including both fields supplies independent what-if facts, which is useful for modelling a post-resolution re-evaluation without claiming a real DNS answer. Missing facts skip only conditions that require them, as at runtime, so an incomplete flow is not guaranteed to match a route. Built-in protection, private-default decisions, unsupported or malformed policy behavior, and fail-closed results all come from the real evaluator rather than a parallel model.
+
+Each flow is evaluated independently with a fresh sticky-state context. To validate policy shape without observing runtime health, the evaluation uses the same synthetic context as startup probes: every exit is `Healthy`, measurements such as latency and success are unknown, and no live runtime health is observed. Output includes the actual decision kind (including `Block`, `Reject`, `Route`, `Direct`, `Dns`, and `FailClosed`), basis, matched rule and index (or `none`), pool and selector details when an exit was selected, eligible exits, skipped-unknown count, failure, and warning count. `host-gate=permit-route` reflects the CLI dispatch rule: only a policy `Route` with a selected exit could be dispatched by the real host. `host-gate=deny` means this simulated decision does not authorize dispatch. Built-in `Direct` and other decisions are never dispatched, and a simulated route is not permission to connect.
+
+With no `--rule-set-store`, rule-set references compile against the embedded catalog. With `--rule-set-store` the active persisted bundle is loaded read-only and compiled as the complete rule-set catalog; the command does not bootstrap, create, repair, update, or query a feed. A missing, invalid, unknown, or tampered explicit store is rejected, never silently replaced with embedded rules, and a valid store is not modified. As with `check-config`, `systemProxy.enabled` in the configuration is reported as runtime-only and ignored here; no consent or app-data directory is required or inspected. Credentials and trust-root inputs are not resolved or validated by the simulation; the configuration and policy gates still reject shapes the CLI cannot represent.
 
 ### Run the host
 
@@ -189,6 +228,8 @@ dotnet test tests/TsubasaSharp.Cli.Tests/TsubasaSharp.Cli.Tests.csproj -c Releas
 The tests use synthetic tokens, placeholder endpoints, temporary owner-only files, and loopback sockets only. They exercise strict config and trust-root rejection, credential handling, real composer validation, the policy bridge, and a test-injected real `ClientHost` over loopback. The policy bridge tests include truthful UDP probe facts and verify that local or private UDP destinations do not select a policy exit. DNS tests cover the CLI checks, strict DNS trust roots, typed rejections, and a loopback `DnsHost` over a UDP upstream through the test connector seam; they do not prove a production carrier or encrypted-DNS exchange.
 
 Rule-set tests use a synthetic 16-set store, a fake GitHub HTTP handler, and a manual time provider. They exercise offline `check-config`, update-to-catalog reload with the real `PolicyEvaluator`, preservation of the startup policy after a failed check, and the scheduler in an in-process composed host. Bootstrap tests cover fresh offline initialization, idempotent repeat, preservation of updated and rolled-back state, rejection of damaged or unknown destinations, and read-only checks. System-proxy tests use only a test-only in-memory backend; they cover consent, unsupported platforms, strict app-data validation, listener-ready before apply, restore before listener stop, cancellation, apply and restore failures, recovery, stale journals, foreign changes, and non-disclosure of sentinel values. They do not exercise a real OS adapter. A compiled-process test separately verifies that enabled system proxy without explicit consent fails before listening and without OS mutation.
+
+Offline simulation tests run the real CLI with explicit compiled rules, embedded rule sets, and an active store bundle. They cover block, reject, route, default-pool, unknown-fact, protected-address, private-default, and Fake-IP fail-closed decisions; strict facts rejection; read-only store use and no fallback; deterministic output; and no secret, environment, socket, or runtime-only dependency. A runtime socket-event observer confirms that simulation opens no network resources.
 
 Loopback end-to-end tests run the compiled CLI against a real `ServerHost` HTTPS/TLS 1.3 HTTP/2 lane and TCP exit:
 
