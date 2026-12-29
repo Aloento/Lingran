@@ -101,6 +101,8 @@
       "tests/TsubasaSharp.HttpLane.Bond.Tests/TsubasaSharp.HttpLane.Bond.Tests.csproj",
       "src/TsubasaSharp.MsQuic.Hosting/TsubasaSharp.MsQuic.Hosting.csproj",
       "tests/TsubasaSharp.MsQuic.Hosting.Tests/TsubasaSharp.MsQuic.Hosting.Tests.csproj",
+      "src/TsubasaSharp.QuicStreams/TsubasaSharp.QuicStreams.csproj",
+      "tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj",
       "src/TsubasaSharp.SystemTuning/TsubasaSharp.SystemTuning.csproj",
       "tests/TsubasaSharp.SystemTuning.Tests/TsubasaSharp.SystemTuning.Tests.csproj"
     ]

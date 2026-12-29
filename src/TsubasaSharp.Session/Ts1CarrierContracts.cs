@@ -9,6 +9,8 @@ public enum Ts1CarrierKind
     T1TlsHttp2 = 1,
     /// <summary>Direct native MsQuic: TS1 frames on a QUIC byte stream or RFC 9221 QUIC DATAGRAM, without HTTP/3.</summary>
     QuicNative = 2,
+    /// <summary>Direct native MsQuic QUIC-STREAM/1 TCP-exit profile: no TS1 packets on the admitted path.</summary>
+    QuicStream = 3,
 }
 
 /// <summary>What the adapter can prove about the connection that carries TS1.</summary>

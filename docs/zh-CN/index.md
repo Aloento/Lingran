@@ -36,6 +36,7 @@ Tsubasa-Sharp 是独立从零构建的网络传输与路由基础。它把不依
 | **平台集成** | TUN 规划与路由后端、Windows Wintun 设备与有界 IPv4 路由事务后端，以及事务式系统代理适配器。尚未端到端接通。 |
 | **Linux TCP 自动调优** | 仅管理员可用的 Linux `tsubasa network-tuning status` / `apply --consent [--persist]` / `restore --consent` 命令组，作用于当前网络命名空间；仅把 `tcp_wmem`/`tcp_rmem` 最大值提高到至多 32 MiB，使用封条日志与可选的自有 `sysctl.d` drop-in。`run`/`check-config` 从不调优。测试只用伪文件系统/单元接缝；真实 Linux 适配器尚未经实机验证。 |
 | **实验性原生 MsQuic 载体** | 较低层的 `TsubasaSharp.MsQuic` 库把每个 TS1 包映射为一个 QUIC 数据报，或在一条 QUIC 双向流上承载 `TS1_PACKET` 帧；它不是 HTTP/3 或 WebTransport。配套的 `TsubasaSharp.MsQuic.Hosting` 库新增需显式选择、仅从代码调用的宿主组合：`MsQuicServerHost`、`MsQuicClientHostComposer` 与 `MsQuicSessionServer` 使用真实 ClientHost/ServerHost，在 TS1 前进行 TLS 1.3 证书校验与 bearer 准入（`EnableDatagrams=false`，仅流）。CLI、配置与 Desktop 未接入它。需要运营者提供且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；未达到生产级验证。 |
+| **实验性 QUIC-STREAM/1 TCP 出口配置** | `TsubasaSharp.QuicStreams` 库以可选、仅从代码调用的宿主组合（`QuicStreamServerHost`、`QuicStreamClientHostComposer`、`QuicStreamExitSession`）运行原生 QUIC 配置 `ts1-quic-stream/1`：客户端 0 号双向流承载既有 `TS1Q` bearer 准入并返回单字节状态；之后每条客户端发起的双向流是一条可靠 TCP 出口流，以既有 `TcpExitProtocol` 开放头与两字节状态开头，随后转发原始中继字节。它复用现有授权器、连接器、令牌认证与严格证书校验，不承载 TS1 包、不提供 UDP 出口，v0 禁用 0-RTT 与 DATAGRAM。不在 CLI、配置、默认宿主或 Desktop 中；需要运营者提供的本地应用目录 MsQuic 2.6.5 OpenSSL 运行时；未达到生产级验证。 |
 
 ## 如何理解状态用语
 

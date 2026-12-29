@@ -22,8 +22,10 @@ public sealed class ClientHost : IAsyncDisposable
     private readonly CompiledPolicySnapshot _policySnapshot;
     private readonly Dictionary<string, ClientHostPool> _pools;
     private readonly Dictionary<string, Ts1SessionRuntime> _runtimes;
+    private readonly Dictionary<string, IClientHostDirectTcpExit> _directExits;
     private readonly string[] _orderedNodeIds;
-    private readonly Ts1SessionRuntime[] _orderedRuntimes;
+    private readonly Ts1SessionRuntime?[] _orderedRuntimes;
+    private readonly IClientHostDirectTcpExit?[] _orderedDirectExits;
     private readonly ClientHostSecrets _secrets;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private int _secretsDisposed;
@@ -41,8 +43,10 @@ public sealed class ClientHost : IAsyncDisposable
         CompiledPolicySnapshot policySnapshot,
         Dictionary<string, ClientHostPool> pools,
         Dictionary<string, Ts1SessionRuntime> runtimes,
+        Dictionary<string, IClientHostDirectTcpExit> directExits,
         string[] orderedNodeIds,
-        Ts1SessionRuntime[] orderedRuntimes,
+        Ts1SessionRuntime?[] orderedRuntimes,
+        IClientHostDirectTcpExit?[] orderedDirectExits,
         ClientHostSecrets secrets)
     {
         _options = options;
@@ -50,8 +54,10 @@ public sealed class ClientHost : IAsyncDisposable
         _policySnapshot = policySnapshot;
         _pools = pools;
         _runtimes = runtimes;
+        _directExits = directExits;
         _orderedNodeIds = orderedNodeIds;
         _orderedRuntimes = orderedRuntimes;
+        _orderedDirectExits = orderedDirectExits;
         _secrets = secrets;
     }
 
@@ -70,8 +76,16 @@ public sealed class ClientHost : IAsyncDisposable
             var exits = new ClientHostExitStatus[_orderedNodeIds.Length];
             for (int i = 0; i < exits.Length; i++)
             {
-                Ts1RuntimeStatus runtimeStatus = _orderedRuntimes[i].Status;
-                ExitHealth health = ClientHostRuntimeExitHealth.Observe(runtimeStatus, _orderedRuntimes[i].CurrentSession);
+                Ts1SessionRuntime? runtime = _orderedRuntimes[i];
+                IClientHostDirectTcpExit? direct = _orderedDirectExits[i];
+                if (direct is not null)
+                {
+                    ExitHealth directHealth = ClientHostRuntimeExitHealth.Observe(direct);
+                    exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], direct.State, direct.CarrierKind, directHealth);
+                    continue;
+                }
+                Ts1RuntimeStatus runtimeStatus = runtime!.Status;
+                ExitHealth health = ClientHostRuntimeExitHealth.Observe(runtimeStatus, runtime.CurrentSession);
                 exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], runtimeStatus.State, runtimeStatus.CurrentCarrier, health);
             }
             return new ClientHostStatus(State, entry?.BoundEndPoint, entry?.ActiveConnections ?? 0, exits);
@@ -83,7 +97,7 @@ public sealed class ClientHost : IAsyncDisposable
     /// observation (no network probe); only a Connected runtime with a live session is Healthy.
     /// </summary>
     public ExitHealthSnapshot CaptureExitHealth() =>
-        ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedRuntimes);
+        ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedRuntimes, _orderedDirectExits);
 
     /// <summary>Composes injected exits without starting any carrier or binding a socket.</summary>
     public static ClientHost Create(
@@ -130,7 +144,9 @@ public sealed class ClientHost : IAsyncDisposable
             pools.Add(pool.Id, pool);
 
         var runtimes = new Dictionary<string, Ts1SessionRuntime>(StringComparer.Ordinal);
-        var orderedRuntimes = new Ts1SessionRuntime[plan.Nodes.Count];
+        var directExits = new Dictionary<string, IClientHostDirectTcpExit>(StringComparer.Ordinal);
+        var orderedRuntimes = new Ts1SessionRuntime?[plan.Nodes.Count];
+        var orderedDirectExits = new IClientHostDirectTcpExit?[plan.Nodes.Count];
         var orderedNodeIds = new string[plan.Nodes.Count];
         int created = 0;
         try
@@ -139,10 +155,18 @@ public sealed class ClientHost : IAsyncDisposable
             {
                 ClientHostNode node = plan.Nodes[i];
                 ClientHostExit exit = exitByNode[node.Id];
-                var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate, options.RuntimeOptions);
                 orderedNodeIds[i] = node.Id;
-                orderedRuntimes[i] = runtime;
-                runtimes.Add(node.Id, runtime);
+                if (exit.DirectTcpExit is not null)
+                {
+                    orderedDirectExits[i] = exit.DirectTcpExit;
+                    directExits.Add(node.Id, exit.DirectTcpExit);
+                }
+                else
+                {
+                    var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate!, options.RuntimeOptions);
+                    orderedRuntimes[i] = runtime;
+                    runtimes.Add(node.Id, runtime);
+                }
                 created = i + 1;
             }
         }
@@ -152,7 +176,14 @@ public sealed class ClientHost : IAsyncDisposable
             {
                 try
                 {
-                    orderedRuntimes[i].DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    orderedRuntimes[i]?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch
+                {
+                }
+                try
+                {
+                    orderedDirectExits[i]?.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 }
                 catch
                 {
@@ -161,12 +192,13 @@ public sealed class ClientHost : IAsyncDisposable
             throw;
         }
 
-        return new ClientHost(options, plan.LocalProxyEndPoint, policySnapshot, pools, runtimes, orderedNodeIds, orderedRuntimes, secrets);
+        return new ClientHost(options, plan.LocalProxyEndPoint, policySnapshot, pools, runtimes, directExits, orderedNodeIds, orderedRuntimes, orderedDirectExits, secrets);
     }
 
     /// <summary>
-    /// Starts every injected runtime. If none reaches Connected, no listener is constructed and no
-    /// direct or fallback path is attempted. The caller cancellation token only bounds startup.
+    /// Starts every injected carrier runtime and direct TCP exit. Each node has exactly one transport
+    /// path and ClientHost never opens a fallback carrier. If nothing reaches Connected, no listener is
+    /// constructed. The caller cancellation token only bounds startup.
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -182,19 +214,55 @@ public sealed class ClientHost : IAsyncDisposable
             EntryServer? entry = null;
             try
             {
-                foreach (Ts1SessionRuntime runtime in _orderedRuntimes)
-                    await runtime.StartAsync(cancellationToken).ConfigureAwait(false);
+                for (int i = 0; i < _orderedRuntimes.Length; i++)
+                {
+                    Ts1SessionRuntime? runtime = _orderedRuntimes[i];
+                    if (runtime is not null)
+                        await runtime.StartAsync(cancellationToken).ConfigureAwait(false);
+                }
+                foreach (IClientHostDirectTcpExit? direct in _orderedDirectExits)
+                {
+                    if (direct is null)
+                        continue;
+                    try
+                    {
+                        await direct.StartAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // A direct exit records its own failure state; startup still evaluates remaining exits.
+                    }
+                }
+
                 cancellationToken.ThrowIfCancellationRequested();
 
                 int connected = 0;
                 bool faulted = false;
-                foreach (Ts1SessionRuntime runtime in _orderedRuntimes)
+                for (int i = 0; i < _orderedRuntimes.Length; i++)
                 {
-                    Ts1RuntimeStatus runtimeStatus = runtime.Status;
-                    if (runtimeStatus.State == Ts1RuntimeState.Connected && runtime.CurrentSession is { IsClosed: false })
-                        connected++;
-                    if (runtimeStatus.State == Ts1RuntimeState.Faulted)
-                        faulted = true;
+                    Ts1SessionRuntime? runtime = _orderedRuntimes[i];
+                    IClientHostDirectTcpExit? direct = _orderedDirectExits[i];
+                    if (direct is not null)
+                    {
+                        if (direct.State == Ts1RuntimeState.Connected)
+                            connected++;
+                        if (direct.State == Ts1RuntimeState.Faulted)
+                            faulted = true;
+                    }
+                    else
+                    {
+                        bool runtimeConnected = runtime is not null
+                            && runtime.Status.State == Ts1RuntimeState.Connected
+                            && runtime.CurrentSession is { IsClosed: false };
+                        if (runtimeConnected)
+                            connected++;
+                        if (runtime?.Status.State == Ts1RuntimeState.Faulted)
+                            faulted = true;
+                    }
                 }
                 if (connected == 0)
                 {
@@ -446,9 +514,9 @@ public sealed class ClientHost : IAsyncDisposable
             // for every evaluation (initial and per-resolved-address), never cached across
             // flows. A new context record leaves the caller's options immutable and shares
             // the thread-safe sticky side-table used by load-balance selectors.
-            PolicyEvaluationContext runtimeContext = _options.PolicyContext with
-            {
-                Health = ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedRuntimes),
+                PolicyEvaluationContext runtimeContext = _options.PolicyContext with
+                {
+                    Health = ClientHostRuntimeExitHealth.Capture(_orderedNodeIds, _orderedRuntimes, _orderedDirectExits),
                 // These describe externally supplied observations. The runtime snapshot is
                 // taken now, so callers cannot make it stale (or future-dated).
                 EvaluationTime = null,
@@ -462,7 +530,9 @@ public sealed class ClientHost : IAsyncDisposable
         }
     }
 
-    private (Ts1SessionRuntime Runtime, Ts1Session Session) ResolveExit(PolicyDecision decision)
+    private readonly record struct ResolvedExit(Ts1SessionRuntime? Runtime, Ts1Session? Session, IClientHostDirectTcpExit? Direct);
+
+    private ResolvedExit ResolveExit(PolicyDecision decision)
     {
         ExitSelection exitSelection = decision.Exit!;
         string? selectedNodeId = exitSelection.SelectedNodeId;
@@ -477,16 +547,27 @@ public sealed class ClientHost : IAsyncDisposable
             throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selected a node outside the mapped pool.");
         if (pool.Selector == Config.ExitSelectorKind.Manual && !string.Equals(pool.ManualNodeId, selectedNodeId, StringComparison.Ordinal))
             throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy selection does not match the configured manual node.");
-        if (!_runtimes.TryGetValue(selectedNodeId, out Ts1SessionRuntime? runtime))
+        _runtimes.TryGetValue(selectedNodeId, out Ts1SessionRuntime? runtime);
+        _directExits.TryGetValue(selectedNodeId, out IClientHostDirectTcpExit? direct);
+        if (runtime is null && direct is null)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected node has no injected carrier runtime.");
-        Ts1Session? session = runtime.CurrentSession;
-        if (runtime.Status.State != Ts1RuntimeState.Connected || session is null || session.IsClosed)
+        Ts1Session? session = runtime?.CurrentSession;
+        if (direct is not null)
+        {
+            if (direct.State == Ts1RuntimeState.Connected)
+                return new ResolvedExit(null, null, direct);
+            Volatile.Write(ref _lastTcpDispatchDiagnostic,
+                $"precheck: direct={direct.State}");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit is not connected.");
+        }
+        bool runtimeConnected = runtime is not null && runtime.Status.State == Ts1RuntimeState.Connected && session is not null && !session.IsClosed;
+        if (!runtimeConnected)
         {
             Volatile.Write(ref _lastTcpDispatchDiagnostic,
-                $"precheck: runtime={runtime.Status.State} sessionNull={session is null} sessionClosed={session?.IsClosed}");
+                $"precheck: runtime={runtime!.Status.State} sessionNull={session is null} sessionClosed={session?.IsClosed}");
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected TS1 exit is not connected.");
         }
-        return (runtime, session);
+        return new ResolvedExit(runtime, session, null);
     }
 
     private async ValueTask<IEntryTcpFlow> OpenTcpExitFlowAsync(
@@ -496,7 +577,7 @@ public sealed class ClientHost : IAsyncDisposable
         CancellationToken timeoutToken,
         CancellationToken cancellationToken)
     {
-        (Ts1SessionRuntime runtime, Ts1Session session) = ResolveExit(decision);
+        ResolvedExit resolved = ResolveExit(decision);
         TcpExitRequest exitRequest;
         try
         {
@@ -506,6 +587,12 @@ public sealed class ClientHost : IAsyncDisposable
         {
             throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The TCP destination is not a supported numeric unicast endpoint.");
         }
+
+        if (resolved.Direct is not null)
+            return await OpenDirectTcpExitFlowAsync(resolved.Direct, exitRequest, timeoutToken, cancellationToken).ConfigureAwait(false);
+
+        Ts1SessionRuntime runtime = resolved.Runtime!;
+        Ts1Session session = resolved.Session!;
 
         Ts1Flow? flow = null;
         try
@@ -561,6 +648,44 @@ public sealed class ClientHost : IAsyncDisposable
     private static string DescribeFlow(Ts1Flow? flow) => flow is null
         ? "flow=<null>"
         : $"flow={flow.FlowId} kind={flow.Kind} phase={flow.State} closed={flow.IsClosed} peerFin={flow.PeerFinReceived} peerFinalBytes={flow.PeerFinalBytes} readable={flow.ReadableBytes} closeReason={flow.CloseReason?.ToString() ?? "<none>"}";
+
+    private async ValueTask<IEntryTcpFlow> OpenDirectTcpExitFlowAsync(
+        IClientHostDirectTcpExit direct,
+        TcpExitRequest exitRequest,
+        CancellationToken timeoutToken,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            IEntryTcpFlow flow = await direct.OpenTcpExitAsync(exitRequest, timeoutToken).ConfigureAwait(false);
+            if (State != ClientHostState.Running || direct.State != Ts1RuntimeState.Connected)
+            {
+                try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                Volatile.Write(ref _lastTcpDispatchDiagnostic, $"post-open direct state check: host={State} direct={direct.State}");
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit is no longer available.");
+            }
+            return flow;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic, $"timeout: direct={direct.State}");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The direct TCP exit flow could not be established in time.");
+        }
+        catch (EntryFlowDispatchException exception)
+        {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic, $"dispatch {exception.Failure}: {exception.Message}; direct={direct.State}");
+            throw;
+        }
+        catch (Exception exception)
+        {
+            Volatile.Write(ref _lastTcpDispatchDiagnostic, $"exception {exception}; direct={direct.State}");
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The direct TCP exit flow could not be established.");
+        }
+    }
 
     internal async ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
     {
@@ -666,7 +791,11 @@ public sealed class ClientHost : IAsyncDisposable
         CancellationToken timeoutToken,
         CancellationToken cancellationToken)
     {
-        (Ts1SessionRuntime runtime, Ts1Session session) = ResolveExit(decision);
+        ResolvedExit resolved = ResolveExit(decision);
+        if (resolved.Direct is not null)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit does not carry UDP flows.");
+        Ts1SessionRuntime runtime = resolved.Runtime!;
+        Ts1Session session = resolved.Session!;
         UdpExitRequest exitRequest;
         try
         {
@@ -782,8 +911,10 @@ public sealed class ClientHost : IAsyncDisposable
 
     private async Task CleanupRuntimesAsync()
     {
-        foreach (Ts1SessionRuntime runtime in _orderedRuntimes)
+        foreach (Ts1SessionRuntime? runtime in _orderedRuntimes)
         {
+            if (runtime is null)
+                continue;
             try
             {
                 await runtime.CloseAsync().ConfigureAwait(false);
@@ -794,6 +925,25 @@ public sealed class ClientHost : IAsyncDisposable
             try
             {
                 await runtime.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+        }
+        foreach (IClientHostDirectTcpExit? direct in _orderedDirectExits)
+        {
+            if (direct is null)
+                continue;
+            try
+            {
+                await direct.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+            try
+            {
+                await direct.DisposeAsync().ConfigureAwait(false);
             }
             catch
             {

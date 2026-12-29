@@ -20,7 +20,7 @@ Tsubasa-Sharp 处于**独立基础**阶段。仓库中有经过测试的库、�
 | v1.0.0 发布了吗？ | 没有。没有标签、软件包、安装器、服务或可完整部署的主机。 |
 | 基础是什么？ | TS1：一个不依赖载体的会话与流运行时，开发主机通过经认证的 HTTP/2 通道使用它。 |
 | 从源码能运行什么？ | `tsubasa` CLI 与 `ServerHost`：回环代理入口、数值 TCP/UDP 出口、显式自定义 DNS、策略与规则集流程，以及基于严格合成事实的离线 `simulate-policy` what-if。桌面检查可查看实时运行时的 TS1 出口、已编译策略卡片与按需配置派生诊断。 |
-| 什么是明确禁用或仅供实验的？ | 仍未实现 HTTP/3。原生 MsQuic 载体及其宿主组合是可选库 API（宿主中仅支持流），CLI、配置与默认宿主不会选择它们；分组 HTTP/2 通道也仅是可选库实验。产品不包含其他语言的辅助进程，也不使用替代协议。 |
+| 什么是明确禁用或仅供实验的？ | 仍未实现 HTTP/3。原生 MsQuic 载体及其宿主组合是可选库 API（宿主中仅支持流），CLI、配置与默认宿主不会选择它们；实验性的可信原生 TCP 出口配置 `ts1-quic-stream/1`（`TsubasaSharp.QuicStreams`）同样只是仅从代码调用的库组合；分组 HTTP/2 通道也仅是可选库实验。产品不包含其他语言的辅助进程，也不使用替代协议。 |
 | 没有声称什么？ | 生产可用性、独立安全审计、性能或抗检测阈值，以及完整 VPN。 |
 
 ## 能力矩阵
@@ -31,6 +31,7 @@ Tsubasa-Sharp 处于**独立基础**阶段。仓库中有经过测试的库、�
 | **HTTP/2 载体** | 基于 TLS 1.3 的认证全双工通道，带 bearer 准入与有界的 TS1 包记录。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧使用 256 帧队列，并将至少一个完整的已编码帧（`MaxPacketSize + 5` 字节，默认 MPS 时为 16,389 字节）至多 256 KiB 即时合批写入。 | CLI 唯一使用的载体；`ServerHost` 只有在配置 `httpLane` 时才提供。 | Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）启用更大的服务器 Kestrel 窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的服务保留 Kestrel 的普通窗口。CLI 与默认宿主使用的载体。TLS 1.2 与自签名模式是显式的本地测试选项，不是默认值。使用 Schannel 的 Windows 10 无法协商 TLS 1.3。调用方提供的 HttpClient 自行管理窗口设置。 |
 | **分组 HTTP/2 通道（实验性）** | 用一个 TS1 会话聚合恰好 1、2、4 或 8 条独立 TLS HTTP/2 子通道的客户端分组；完整包轮询发送，入站包在有界窗口（默认 64，范围 1–1024）内重排，每个子通道都必须满足生产就绪安全证据。宿主只有在全部成员共享同一已认证 bearer 主体、group id/能力且索引互异时才接受分组。 | 只能通过 `BindBonded`/`BindBondedExits`/`CreateHostBonded` 或 `HttpLaneBondSessionServer` 显式选择；默认单通道路径与 CLI/配置不变。 | 任一子通道失败或取消都会关闭整个分组；没有重连或单通道替换。测试包括回环 h2；后续主干 CI 记录显示真实 TLS 1.3 测试所在的 Ubuntu 构建成功（任务级证据，不等于生产级验证）。 |
 | **实验性原生 MsQuic 与宿主库** | `TsubasaSharp.MsQuic` 提供较低层载体：每个 QUIC 数据报承载一个 TS1 包，或在 QUIC 流上承载 `TS1_PACKET` 帧；不是 HTTP/3。`TsubasaSharp.MsQuic.Hosting` 在真实 ClientHost/ServerHost/TS1 之上增加 `MsQuicServerHost`、`MsQuicClientHostComposer` 与 `MsQuicSessionServer`：仅 TLS 1.3，要求调用方 `TrustRoots`、精确主机名与 serverAuth 校验，在 TS1 前进行真实 bearer 准入，并使用 cover 证书快照。 | 只能从显式选择的库代码调用。宿主路径仅支持流（`EnableDatagrams=false`），没有 HTTP/3、WebTransport 或回退；CLI、配置、默认宿主与 Desktop 不变。 | 未达到生产级验证。需要运营者提供位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时（未提交）；没有 Linux/ARM64 证据。没有内置出口处理器、吊销检查、证书热重载或 UDP 出口；`MaxConcurrentSessions` 有界（默认 4，范围 1–1024）。较低层载体由调用方负责 TLS 校验；宿主库自行进行严格校验。宿主证据为单元测试与本机 Windows x64 环境开关控制回环测试。 |
+| **实验性 QUIC-STREAM/1 TCP 出口配置** | `TsubasaSharp.QuicStreams` 以原生 MsQuic 运行 `ts1-quic-stream/1`，作为独立监听器与客户端出口，组合真实 ServerHost/ClientHost/TcpExitService。0 号客户端流上的准入沿用既有 `TS1Q` bearer 帧并返回单字节 Accepted/Rejected 回复；之后每条客户端双向流承载一个既有 `TcpExitProtocol` 开放头（IPv4 9 字节 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 回复与原始中继字节，并复用现有授权器、连接器与严格证书校验。默认值：服务器入站双向流上限 66（宣告值为 max(66, MaxConcurrentFlowsPerConnection + 2)，最大 256 条流时为 258）、每连接 64 条活跃流、16 MiB 流接收窗口 / 64 MiB 连接流控窗口（位于 256 MiB 预算内）、5 s 开放头超时、握手/认证/连接各 10 s 超时。 | 只能通过显式选择的库代码（`QuicStreamServerHost`、`QuicStreamClientHostComposer`）使用；不在 CLI、配置、默认宿主或 Desktop 中。 | 实验性 v0 配置；v0 禁用 DATAGRAM 与 UDP 出口，拒绝 0-RTT，该路径不承载 TS1 包。薄配置是其接入节点上绑定的唯一传输：ALPN 拒绝（`no_application_protocol`，传输错误 `0x178`）或任何其他启动失败都会干净失败，不创建旧 TS1 载体、连接或 bearer 尝试。需要运营者提供位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时（未提交）。未达到生产级验证；已记录证据为 11 项单元测试与 34 项环境开关控制的 Windows x64 回环用例；Linux/ARM64 未验证。 |
 | **客户端入口与 CLI** | Entry（`SOCKS5 CONNECT`、`SOCKS5 UDP ASSOCIATE`、`HTTP CONNECT`）、ClientHost、ClientHost.Http2 与 `tsubasa` CLI。 | 回环监听器；数值 TCP CONNECT 与 SOCKS5 UDP ASSOCIATE；通过显式自定义 DNS 处理域名目标。`check-config`、`run`、离线 `simulate-policy`、`rule-sets-bootstrap` 与系统代理命令。`simulate-policy` 使用严格的版本 1 事实（至多 256 条流、262,144 字节）、真实求值器及可选的只读存储；它不打开套接字、不解析域名、不读取密钥，并且只有带已选出口的 Route 才标记为 permit-route。 | 不支持 LAN 共享、本地 DNS 服务器、安装器或服务；独立的桌面 GUI 见下方。尚未实际运行过真实远程节点。CLI 拒绝 TUN 与存储型密钥引用。单独的 `network-tuning` 管理员命令从不在 `run` 或 `check-config` 中运行。 |
 | **策略与路由** | 不可变快照、三值匹配、有序规则、出口池、保护底线与失败关闭的默认值。 | ClientHost 与 CLI 中的有序 `policy.rules` 和 `policy.ruleSetIds`；依据实时会话状态为新流做故障切换。 | 不做主动的延迟、目标或出口探测；不做流中改道；没有直连回退。ClientHost 没有接口地址集合。 |
 | **规则集与订阅** | 确定性编译器与匹配器；固定的 16 套内置规则集包；经校验的存储、严格清单、订阅、回滚与离线初始化。 | `--rule-set-store` 激活存储；`run` 启动订阅调度器；`rule-sets-bootstrap` 离线初始化首个存储。更新在重启后生效。 | 没有热重载；每个存储只有一个写入者。订阅没有离线发布者签名或固定订阅密钥，依赖 GitHub HTTPS 与摘要。构建工具格式只是原型，不是生产格式。 |
@@ -59,14 +60,14 @@ Tsubasa-Sharp 处于**独立基础**阶段。仓库中有经过测试的库、�
 - 生产级传输验证、独立安全审计或认证。
 - 生产级吞吐、公平性、抗检测或六大平台声明；完整的键盘、读屏或 DPI 无障碍审计；新检查卡片的原生走查或默认尺寸窗口之外的走查；GUI 的信任根或规则集存储选择；等待完成的窗口退出清理；Windows 10 桌面宿主成功建立真实对外连接；已打包的桌面构建。
 - 公共 ACME 证书签发、实时 DNS 验证、真实操作系统系统代理变更、Windows 实际路由变更，或针对真实远程节点的 CLI 运行。
-- 生产级 HTTP/3、生产级直连 QUIC 宿主路径、由 CLI/配置/默认宿主选择的原生 MsQuic 载体，或自动调优适配器的真实 Linux sysctl 变更/验证。
+- 生产级 HTTP/3、生产级直连 QUIC 宿主路径、由 CLI/配置/默认宿主选择的原生 MsQuic 载体、由 CLI/配置/默认宿主选择的 QUIC-STREAM/1 TCP 出口路径，或自动调优适配器的真实 Linux sysctl 变更/验证。
 
 ## 兼容性
 
 - 实现是 .NET 上的 C#，目标为 `net11.0`。仓库在 `global.json` 中固定 .NET SDK 11.0.101；构建说明见[开发与测试](development.md)。
 - 配置是严格的版本 1：未知或重复字段会被拒绝，版本 0 的文档不予接受。旧规则的规则集输入不属于这条流程。
 - HTTP/2 通道要求 TLS 1.3。存在一个用于本地兼容性测试的 TLS 1.2 兼容开关，但它不是默认值，也不能用于抗检测主张。
-- 不存在通用的操作系统支持矩阵。TUN 库分别存在于 Linux 与 Windows，成熟度不同；没有 macOS TUN 实现。CLI 与默认宿主仅使用 HTTP/2；直连原生 MsQuic 路径只能通过可选的 MsQuic.Hosting 库使用，不在配置或 CLI 中。较低层载体仍可由代码单独使用。
+- 不存在通用的操作系统支持矩阵。TUN 库分别存在于 Linux 与 Windows，成熟度不同；没有 macOS TUN 实现。CLI 与默认宿主仅使用 HTTP/2；直连原生 MsQuic 路径只能通过可选的 MsQuic.Hosting 库使用，不在配置或 CLI 中。`TsubasaSharp.QuicStreams` 库为同一原生运行时提供实验性、仅从代码调用的 QUIC-STREAM/1 TCP 出口监听器与客户端出口；它同样不被配置或 CLI 选择，并且只承载 TCP 出口。较低层载体仍可由代码单独使用。
 
 ## 相关文档
 

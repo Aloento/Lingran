@@ -80,14 +80,27 @@ public sealed record TcpExitAuthorizationContext
         Session = session;
     }
 
+    /// <summary>
+    /// Creates an authorization context for one accepted QUIC-STREAM/1 flow request that is not
+    /// owned by a TS1 session. The destination, flow identifier and default-deny rules are the same.
+    /// </summary>
+    /// <param name="flowId">The QUIC bidirectionally initiated stream identifier.</param>
+    /// <param name="request">The decoded numeric TCP destination.</param>
+    public TcpExitAuthorizationContext(uint flowId, TcpExitRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        FlowId = flowId;
+        Request = request;
+    }
+
     /// <summary>The TS1 inbound flow identifier.</summary>
     public uint FlowId { get; }
 
     /// <summary>The decoded numeric TCP destination.</summary>
     public TcpExitRequest Request { get; }
 
-    /// <summary>The admitted session that owns the flow.</summary>
-    public Ts1Session Session { get; }
+    /// <summary>The admitted TS1 session that owns the flow, or null for a QUIC-STREAM/1 flow.</summary>
+    public Ts1Session? Session { get; }
 }
 
 /// <summary>Policy hook that must explicitly allow each numeric destination before any connector call.</summary>
