@@ -3,6 +3,7 @@ using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
 using TsubasaSharp.HttpLane;
+using TsubasaSharp.MsQuic;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
 
@@ -41,6 +42,17 @@ public sealed class MsQuicServerOptions
 
     /// <summary>TS1 Mps for every admitted session.</summary>
     public int MaxPacketSize { get; init; } = DefaultMaxPacketSize;
+
+    /// <summary>
+    /// Opt in to the experimental hybrid carrier: TS1 UnreliableMessages DataMessage records use
+    /// RFC 9221 QUIC DATAGRAM after authenticated stream admission and all other TS1 records stay
+    /// on the framed stream. Default false. The server listens on a separate datagram ALPN only
+    /// when enabled; clients that do not opt in use the unchanged stream ALPN. No downgrade.
+    /// </summary>
+    public bool EnableUnreliableDatagrams { get; init; }
+
+    /// <summary>Explicit bounds for the experimental DATAGRAM path; must be non-null.</summary>
+    public MsQuicDatagramOptions DatagramOptions { get; init; } = new();
 
     /// <summary>Bound on accepted but not yet authenticated plus active sessions. Defaults to 4; valid range 1..1024.</summary>
     public int MaxConcurrentSessions { get; init; } = 4;
@@ -81,6 +93,10 @@ public sealed class MsQuicServerOptions
         MsQuicHostTimeouts.RequireBoundedPositive(ShutdownTimeout, nameof(ShutdownTimeout));
         if (TickIntervalMs < 1) throw new ArgumentOutOfRangeException(nameof(TickIntervalMs), "TickIntervalMs must be positive.");
         if (SessionOptions is null) throw new ArgumentException("TS1 session options are required.", nameof(SessionOptions));
+        if (DatagramOptions is null) throw new ArgumentException("Datagram options are required.", nameof(DatagramOptions));
+        DatagramOptions.Validate();
+        if (EnableUnreliableDatagrams && DatagramOptions.SendWindowBytes < MaxPacketSize)
+            throw new ArgumentOutOfRangeException(nameof(DatagramOptions), "Datagram SendWindowBytes must be at least MaxPacketSize when unreliable datagrams are enabled.");
         if (!requireCertificate) return;
         if (ServerCertificate is null)
             throw new ArgumentException("A server certificate leaf with its private key is required.", nameof(ServerCertificate));
@@ -98,6 +114,8 @@ public sealed class MsQuicServerOptions
             Authenticator = Authenticator,
             Handler = Handler,
             MaxPacketSize = MaxPacketSize,
+            EnableUnreliableDatagrams = EnableUnreliableDatagrams,
+            DatagramOptions = DatagramOptions,
             MaxConcurrentSessions = MaxConcurrentSessions,
             AuthenticationTimeout = AuthenticationTimeout,
             IdleTimeout = IdleTimeout,

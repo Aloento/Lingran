@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Security;
 using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Session;
@@ -44,6 +45,7 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     private int _acceptedSessions;
     private int _deniedConnections;
     private int _activeSessions;
+    private long _preAdmissionDatagramsDiscarded;
     private readonly object _disposeGate = new();
     private Task? _disposalTask;
     private Exception? _acceptLoopFailure;
@@ -77,6 +79,7 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
             ConnectionOptionsCallback = (_, _) => ValueTask.FromResult(CreateConnectionOptions(options)),
         };
         listenerOptions.ApplicationProtocols.Add(MsQuicHostProtocol.Alpn);
+        if (options.EnableUnreliableDatagrams) listenerOptions.ApplicationProtocols.Add(MsQuicHostProtocol.DatagramAlpn);
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
         return new MsQuicSessionServer(options, listener);
     }
@@ -100,6 +103,7 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     internal int SilentEscalations => Volatile.Read(ref _silentEscalations);
     internal int SilentEscalationFallbacks => Volatile.Read(ref _silentEscalationFallbacks);
     internal int TrackedTaskCount => _tasks.Count;
+    internal long PreAdmissionDatagramsDiscarded => Volatile.Read(ref _preAdmissionDatagramsDiscarded);
     internal int ConnectionRunCount => _runs.Count;
 
     // Internal gates for deterministic in-process tests. They are not part of the public API.
@@ -233,14 +237,17 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     {
         return new MsQuicServerConnectionOptions
         {
-            EnableDatagrams = false,
+            EnableDatagrams = options.EnableUnreliableDatagrams,
+            ReceivedDatagramQueueCapacity = options.EnableUnreliableDatagrams ? options.DatagramOptions.ReceiveQueueCapacity : 1024,
             IdleTimeout = options.IdleTimeout,
             ServerAuthenticationOptions = new SslServerAuthenticationOptions
             {
                 ServerCertificate = options.ServerCertificate!,
                 ServerCertificateContext = options.ServerCertificateContext,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [MsQuicHostProtocol.Alpn],
+                ApplicationProtocols = options.EnableUnreliableDatagrams
+                    ? [MsQuicHostProtocol.Alpn, MsQuicHostProtocol.DatagramAlpn]
+                    : [MsQuicHostProtocol.Alpn],
             },
         };
     }
@@ -423,13 +430,18 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     private async Task<long> HandleConnectionAsync(ConnectionRun run)
     {
         MsQuicConnection connection = run.Connection;
-        if (!string.Equals(connection.NegotiatedApplicationProtocol.ToString(), MsQuicHostProtocol.AlpnText, StringComparison.Ordinal))
+        string negotiatedAlpn = connection.NegotiatedApplicationProtocol.ToString();
+        bool datagramMode = _options.EnableUnreliableDatagrams &&
+            string.Equals(negotiatedAlpn, MsQuicHostProtocol.DatagramAlpnText, StringComparison.Ordinal);
+        if (!datagramMode && !string.Equals(negotiatedAlpn, MsQuicHostProtocol.AlpnText, StringComparison.Ordinal))
         {
             Interlocked.Increment(ref _deniedConnections);
             return MsQuicHostProtocol.ProtocolViolationCloseCode;
         }
 
         using var connectionCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        int negotiatedDatagramMps = 0;
+        byte[]? datagramAdmissionTag = null;
         using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(connectionCts.Token))
         {
             admissionCts.CancelAfter(_options.AuthenticationTimeout);
@@ -445,12 +457,55 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
                     return MsQuicHostProtocol.AuthenticationRejectedCloseCode;
                 }
 
+                if (datagramMode)
+                {
+                    int offered = await MsQuicHostProtocol.ReadDatagramRequestOfferAsync(run.Stream, admissionCts.Token).ConfigureAwait(false);
+                    if (!connection.IsDatagramSendEnabled ||
+                        connection.MaxDatagramSendSize < 64 + MsQuicHostProtocol.DatagramAdmissionTagLength)
+                    {
+                        DenyAdmission(run);
+                        return MsQuicHostProtocol.ProtocolViolationCloseCode;
+                    }
+                    negotiatedDatagramMps = Math.Min(offered, Math.Min(_options.MaxPacketSize,
+                        connection.MaxDatagramSendSize - MsQuicHostProtocol.DatagramAdmissionTagLength));
+                    if (negotiatedDatagramMps < 64)
+                    {
+                        DenyAdmission(run);
+                        return MsQuicHostProtocol.ProtocolViolationCloseCode;
+                    }
+                }
+
                 // Authentication is complete. Await the full Accepted response before creating
                 // the carrier/Ts1ServerSession (and therefore before its receive loop/timer starts).
-                acceptedResponseStarted = true;
                 if (BeforeAcceptedResponse is { } beforeAcceptedResponse)
                     await beforeAcceptedResponse(admissionCts.Token).ConfigureAwait(false);
-                await MsQuicHostProtocol.WriteAdmissionResponseAsync(run.Stream, MsQuicHostProtocol.Accepted, admissionCts.Token).ConfigureAwait(false);
+
+                if (datagramMode)
+                {
+                    // No datagram is admitted before this point. Discard the bounded wrapper queue
+                    // now, immediately before telling the peer that bearer authentication succeeded.
+                    // This also discards datagrams sent while authentication or the test gate waited.
+                    int drained = MsQuicPreAdmissionDatagramDrain.DiscardBuffered(
+                        connection, _options.DatagramOptions.ReceiveQueueCapacity);
+                    bool flooded = drained == _options.DatagramOptions.ReceiveQueueCapacity;
+                    Interlocked.Add(ref _preAdmissionDatagramsDiscarded, drained);
+                    if (flooded)
+                    {
+                        DenyAdmission(run);
+                        return MsQuicHostProtocol.ProtocolViolationCloseCode;
+                    }
+                    // A random per-admission tag was unknown to the peer until this accepted
+                    // response is written. Every hybrid datagram must carry it; a late raw
+                    // datagram sent before admission is rejected rather than surfaced to TS1.
+                    datagramAdmissionTag = RandomNumberGenerator.GetBytes(MsQuicHostProtocol.DatagramAdmissionTagLength);
+                }
+
+                acceptedResponseStarted = true;
+                if (datagramMode)
+                    await MsQuicHostProtocol.WriteDatagramAdmissionResponseAsync(
+                        run.Stream, MsQuicHostProtocol.Accepted, negotiatedDatagramMps, datagramAdmissionTag!, admissionCts.Token).ConfigureAwait(false);
+                else
+                    await MsQuicHostProtocol.WriteAdmissionResponseAsync(run.Stream, MsQuicHostProtocol.Accepted, admissionCts.Token).ConfigureAwait(false);
                 run.AcceptedSent = true;
             }
             catch (OperationCanceledException) when (connectionCts.IsCancellationRequested)
@@ -467,8 +522,11 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
 
         try
         {
-            MsQuicTs1Carrier rawCarrier = MsQuicTs1Carrier.CreateReliableStream(
-                connection, run.Stream!, _options.MaxPacketSize, Ts1CarrierSecurityEvidence.Tls13Authenticated);
+            MsQuicTs1Carrier rawCarrier = datagramMode
+                ? MsQuicTs1Carrier.CreateUnreliableDatagram(
+                    connection, run.Stream!, negotiatedDatagramMps, Ts1CarrierSecurityEvidence.Tls13Authenticated, datagramAdmissionTag!, _options.DatagramOptions)
+                : MsQuicTs1Carrier.CreateReliableStream(
+                    connection, run.Stream!, _options.MaxPacketSize, Ts1CarrierSecurityEvidence.Tls13Authenticated);
             var carrier = new MsQuicHostConnection(rawCarrier);
             run.Carrier = carrier;
             Ts1Session session = Ts1ServerSession.Create(carrier, _options.SessionOptions, tickIntervalMs: _options.TickIntervalMs);

@@ -3,12 +3,14 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Exit;
+using TsubasaSharp.MsQuic;
 using TsubasaSharp.ServerHost;
 using TsubasaSharp.Session;
 using TsubasaSharp.TS1;
@@ -118,6 +120,256 @@ public sealed class MsQuicHostLoopbackTests
         Assert.Equal(0, Volatile.Read(ref harness.AcceptedFlows));
         Assert.Empty(harness.HandlerErrors);
         Assert.False(sessionSeen(harness));
+    }
+
+    [MsQuicHostFact]
+    public async Task Optin_unreliable_messages_roundtrip_over_real_quic_datagram_after_bearer_admission()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var datagramOptions = new MsQuicDatagramOptions
+        {
+            SendWindowBytes = 16 * 1024,
+            MaxOutstandingSends = 4,
+            ReceiveQueueCapacity = 16,
+        };
+        await using ServerHarness harness = await ServerHarness.StartAsync(
+            ct, enableUnreliableDatagrams: true, datagramOptions: datagramOptions);
+        await using ClientHostType host = CreateClientHost(
+            harness, harness.Token, ServerHarness.Hostname, harness.Certificates.Root,
+            enableUnreliableDatagrams: true, datagramOptions: datagramOptions);
+
+        await host.StartAsync(ct);
+        Assert.Equal(ClientHostState.Running, host.Status.State);
+        ClientHostExitStatus exit = Assert.Single(host.Status.Exits);
+        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
+        Assert.Equal(Ts1CarrierKind.QuicNative, exit.CurrentCarrier);
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => harness.Server.DirectServer.AcceptedSessions == 1 && harness.Server.DirectServer.ActiveSessions == 1,
+            TimeSpan.FromSeconds(10)));
+        Assert.Equal(0, harness.Server.DirectServer.DeniedConnections);
+
+        var runtimeField = typeof(ClientHostType).GetField("_orderedRuntimes", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(runtimeField);
+        Ts1SessionRuntime[] runtimes = Assert.IsType<Ts1SessionRuntime[]>(runtimeField!.GetValue(host));
+        Ts1SessionRuntime runtime = Assert.Single(runtimes);
+        Ts1Session clientSession = runtime.CurrentSession ?? throw new InvalidOperationException("The client host has no live TS1 session.");
+        Ts1Session serverSession = await harness.SessionSeen.Task.WaitAsync(ct);
+        MsQuicTs1Carrier clientCarrier = GetCarrier(clientSession);
+        MsQuicTs1Carrier serverCarrier = GetCarrier(serverSession);
+        Assert.Equal(MsQuicTs1CarrierTransport.UnreliableDatagram, clientCarrier.Transport);
+        Assert.Equal(MsQuicTs1CarrierTransport.UnreliableDatagram, serverCarrier.Transport);
+        Assert.Equal(clientCarrier.Mps, serverCarrier.Mps);
+        Assert.Same(datagramOptions, clientCarrier.DatagramOptions);
+
+        Ts1Flow flow = await runtime.OpenUnreliableMessagesAsync(cancellationToken: ct);
+        Assert.Equal(FlowKind.UnreliableMessages, flow.Kind);
+        await flow.WaitUntilEstablishedAsync(ct);
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => Volatile.Read(ref harness.AcceptedMessageFlows) == 1, TimeSpan.FromSeconds(5)),
+            "The server handler did not accept the TS1 UnreliableMessages flow.");
+        Assert.Equal(0, clientCarrier.DatagramPacketsSent);
+        Assert.Equal(0, serverCarrier.DatagramPacketsReceived);
+
+        int[] sizes = [1, 8, 1000, 1200];
+        foreach (int size in sizes)
+        {
+            byte[] message = CreatePayload(size);
+            await SendUnreliableMessageAsync(flow, message, ct);
+            byte[] echoed = await ReceiveUnreliableMessageAsync(flow, ct);
+            Assert.Equal(message, echoed);
+        }
+
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => clientCarrier.DatagramSendsCompleted + clientCarrier.DatagramSendsFaulted >= clientCarrier.DatagramPacketsSent
+                  && clientCarrier.DatagramOutstandingSends == 0 && clientCarrier.DatagramOutstandingBytes == 0,
+            TimeSpan.FromSeconds(10)), "The wrapper datagram sends did not settle.");
+        Assert.True(clientCarrier.DatagramPacketsSent >= sizes.Length, "The actual TS1 messages did not use QUIC DATAGRAM sends.");
+        Assert.True(clientCarrier.DatagramPacketsReceived >= sizes.Length, "The client did not receive echoed TS1 records as QUIC DATAGRAMs.");
+        Assert.True(serverCarrier.DatagramPacketsSent >= sizes.Length);
+        Assert.True(serverCarrier.DatagramPacketsReceived >= sizes.Length);
+        Assert.Equal(0, clientCarrier.DatagramSendsFaulted);
+        Assert.Equal(0, serverCarrier.DatagramSendsFaulted);
+        Assert.Equal(0, clientCarrier.DatagramProtocolViolations);
+        Assert.Equal(0, serverCarrier.DatagramProtocolViolations);
+        Assert.True(clientCarrier.DatagramSendsCompleted > 0);
+        Assert.True(serverCarrier.DatagramSendsCompleted > 0);
+        Assert.InRange(clientCarrier.DatagramOutstandingBytes, 0, datagramOptions.SendWindowBytes);
+        Assert.InRange(clientCarrier.DatagramOutstandingSends, 0, datagramOptions.MaxOutstandingSends);
+        Assert.Equal(sizes.Order(), harness.EchoedMessageSizes.Order());
+        Assert.Equal(sizes.Length, Volatile.Read(ref harness.EchoedMessages));
+        Assert.False(flow.IsClosed);
+        Assert.Empty(harness.HandlerErrors);
+
+        // The same opted-in hybrid connection must keep ordinary TS1 reliable flows on the
+        // authenticated stream and remain interoperable with the real local proxy entry.
+        using TcpClient reliableClient = await ConnectSocks5Async(host.Status.LocalProxyEndPoint!.Port, ct);
+        byte[] reliablePayload = CreatePayload(4097);
+        NetworkStream reliableStream = reliableClient.GetStream();
+        await reliableStream.WriteAsync(reliablePayload, ct);
+        reliableClient.Client.Shutdown(SocketShutdown.Send);
+        byte[] reliableEcho = await ReadToEndAsync(reliableStream, ct);
+        Assert.Equal(reliablePayload, reliableEcho);
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => Volatile.Read(ref harness.AcceptedFlows) == 1
+                  && Volatile.Read(ref harness.EchoedBytes) == reliablePayload.Length,
+            TimeSpan.FromSeconds(10)));
+        Assert.Empty(harness.HandlerErrors);
+
+        await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(ClientHostState.Stopped, host.Status.State);
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => serverSession.IsClosed && harness.Server.DirectServer.ActiveSessions == 0,
+            TimeSpan.FromSeconds(10)));
+        Assert.Equal(1, harness.Server.DirectServer.AcceptedSessions);
+        Assert.Equal(0, harness.Server.DirectServer.DeniedConnections);
+        await host.DisposeAsync();
+    }
+
+    [MsQuicHostFact]
+    public async Task Optin_datagram_client_rejects_an_unopted_server_without_stream_fallback()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ServerHarness harness = await ServerHarness.StartAsync(ct);
+        await using ClientHostType host = CreateClientHost(
+            harness, harness.Token, ServerHarness.Hostname, harness.Certificates.Root,
+            enableUnreliableDatagrams: true);
+
+        ClientHostStartException exception = await Assert.ThrowsAsync<ClientHostStartException>(
+            () => host.StartAsync(ct));
+        Assert.True(
+            exception.Code is "client_host.no_eligible_carrier" or "client_host.authentication_or_security_fault",
+            "Unexpected start refusal: " + exception.Code);
+        Assert.Equal(ClientHostState.Faulted, host.Status.State);
+        Assert.Null(host.Status.LocalProxyEndPoint);
+        Assert.Equal(0, harness.Server.DirectServer.AcceptedSessions);
+        Assert.Equal(0, Volatile.Read(ref harness.HandlerCalls));
+        Assert.Empty(harness.HandlerErrors);
+        await host.DisposeAsync();
+    }
+
+    [MsQuicHostFact]
+    public async Task Optin_datagram_rejects_bad_bearer_token_before_any_ts1_session_admission()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ServerHarness harness = await ServerHarness.StartAsync(ct, enableUnreliableDatagrams: true);
+        await AssertClientStartFailsAsync(
+            harness,
+            "msquic-host-datagram-rejected-bearer",
+            ServerHarness.Hostname,
+            MsQuicHostTestData.SyntheticToken(seed: 9),
+            harness.Certificates.Root,
+            ct,
+            enableUnreliableDatagrams: true);
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => harness.Server.DirectServer.DeniedConnections >= 1, TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, harness.Server.DirectServer.AcceptedSessions);
+        Assert.Equal(0, Volatile.Read(ref harness.HandlerCalls));
+        Assert.False(harness.SessionSeen.Task.IsCompleted);
+        Assert.Empty(harness.HandlerErrors);
+    }
+
+    [MsQuicHostFact]
+    public async Task Preadmission_datagrams_are_discarded_and_never_surface_in_the_ts1_session()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var datagramOptions = new MsQuicDatagramOptions
+        {
+            SendWindowBytes = 16 * 1024,
+            ReceiveQueueCapacity = 16,
+        };
+        await using ServerHarness harness = await ServerHarness.StartAsync(
+            ct, enableUnreliableDatagrams: true, datagramOptions: datagramOptions);
+        MsQuicSessionServer server = harness.Server.DirectServer;
+        var gateEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.BeforeAcceptedResponse = async token =>
+        {
+            gateEntered.TrySetResult();
+            await releaseGate.Task.WaitAsync(token);
+        };
+
+        var validator = new MsQuicStrictCertificateValidator([harness.Certificates.Root], ServerHarness.Hostname, TimeProvider.System);
+        var options = new MsQuicClientConnectionOptions
+        {
+            RemoteEndPoint = harness.Server.DirectEndPoint,
+            IdleTimeout = TimeSpan.FromSeconds(30),
+            EnableDatagrams = true,
+            ReceivedDatagramQueueCapacity = datagramOptions.ReceiveQueueCapacity,
+            ClientAuthenticationOptions = new SslClientAuthenticationOptions
+            {
+                TargetHost = ServerHarness.Hostname,
+                EnabledSslProtocols = SslProtocols.Tls13,
+                ApplicationProtocols = [MsQuicHostProtocol.DatagramAlpn],
+                RemoteCertificateValidationCallback = validator.Callback,
+            },
+        };
+
+        MsQuicConnection? connection = null;
+        MsQuicStream? stream = null;
+        Ts1Session? session = null;
+        try
+        {
+            connection = await MsQuicConnection.ConnectAsync(options, ct);
+            Assert.Equal(MsQuicHostProtocol.DatagramAlpnText, connection.NegotiatedApplicationProtocol.ToString());
+            Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                () => connection.IsDatagramSendEnabled && connection.MaxDatagramSendSize >= 64,
+                TimeSpan.FromSeconds(5)), "The raw hybrid test connection did not negotiate QUIC DATAGRAM.");
+            stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, ct);
+            await MsQuicHostProtocol.WriteAdmissionRequestAsync(stream, harness.Token, ct);
+            int offered = Math.Min(16 * 1024, connection.MaxDatagramSendSize);
+            await MsQuicHostProtocol.WriteDatagramRequestOfferAsync(stream, offered, ct);
+            await gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+            byte[] preadmission = new byte[64];
+            Array.Fill(preadmission, (byte)0xEE);
+            await connection.SendDatagramAsync(preadmission, ct);
+            await Task.Delay(500, ct);
+            releaseGate.TrySetResult();
+
+            (byte response, int chosenMps, byte[] admissionTag) = await MsQuicHostProtocol.ReadDatagramAdmissionResponseAsync(stream, ct);
+            Assert.Equal(MsQuicHostProtocol.Accepted, response);
+            Assert.InRange(chosenMps, 64, offered);
+            Assert.Equal(MsQuicHostProtocol.DatagramAdmissionTagLength, admissionTag.Length);
+            Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                () => Volatile.Read(ref harness.HandlerCalls) == 1, TimeSpan.FromSeconds(10)));
+            session = await harness.SessionSeen.Task.WaitAsync(ct);
+            Assert.True(
+                server.PreAdmissionDatagramsDiscarded >= 1,
+                $"The server did not account for the discarded pre-admission datagram. Discarded={server.PreAdmissionDatagramsDiscarded}; accepted={server.AcceptedSessions}; denied={server.DeniedConnections}.");
+            await Task.Delay(150, ct);
+
+            MsQuicTs1Carrier carrier = GetCarrier(session);
+            Assert.False(session.IsClosed);
+            Assert.Equal(0, carrier.DatagramPacketsReceived);
+            Assert.Equal(0, carrier.DatagramPacketsSent);
+            Assert.Equal(0, carrier.DatagramProtocolViolations);
+            Assert.Equal(1, server.AcceptedSessions);
+            Assert.Equal(0, server.DeniedConnections);
+            Assert.Empty(harness.HandlerErrors);
+
+            // A datagram that arrives after admission but was sent before the server issued its
+            // random tag must not reach TS1. Tag validation fails closed on that connection.
+            await connection.SendDatagramAsync(preadmission, ct);
+            Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+                () => carrier.DatagramProtocolViolations == 1 && session.IsClosed,
+                TimeSpan.FromSeconds(10)), "An untagged late datagram was not rejected.");
+            Assert.Equal(0, carrier.DatagramPacketsReceived);
+            Assert.Equal(1, server.AcceptedSessions);
+            Assert.Equal(0, server.DeniedConnections);
+        }
+        finally
+        {
+            releaseGate.TrySetResult();
+            if (stream is not null) await stream.DisposeAsync();
+            if (connection is not null) await connection.DisposeAsync();
+        }
+
+        Assert.True(await MsQuicHostTestData.WaitUntilAsync(
+            () => session!.IsClosed && server.ActiveSessions == 0, TimeSpan.FromSeconds(10)));
     }
 
     [MsQuicHostFact]
@@ -325,15 +577,45 @@ public sealed class MsQuicHostLoopbackTests
 
     private static bool sessionSeen(ServerHarness harness) => harness.SessionSeen.Task.IsCompleted;
 
+    private static MsQuicTs1Carrier GetCarrier(Ts1Session session)
+    {
+        FieldInfo? field = typeof(Ts1Session).GetField("_connection", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        object connection = field!.GetValue(session) ?? throw new InvalidOperationException("The session has no carrier.");
+        return Assert.IsType<MsQuicHostConnection>(connection).Carrier;
+    }
+
+    private static async Task SendUnreliableMessageAsync(Ts1Flow flow, byte[] message, CancellationToken ct)
+    {
+        while (!await flow.TrySendMessageAsync(message, ct))
+        {
+            if (flow.IsClosed) throw new IOException("The TS1 flow closed before the unreliable message was queued.");
+            await Task.Delay(2, ct);
+        }
+    }
+
+    private static async Task<byte[]> ReceiveUnreliableMessageAsync(Ts1Flow flow, CancellationToken ct)
+    {
+        while (true)
+        {
+            byte[]? message = await flow.ReceiveMessageAsync(ct);
+            if (message is not null) return message;
+            if (flow.IsClosed) throw new IOException("The TS1 flow closed before its unreliable echo arrived.");
+            await Task.Delay(2, ct);
+        }
+    }
+
     private static async Task AssertClientStartFailsAsync(
         ServerHarness harness,
         string context,
         string serverName,
         string token,
         X509Certificate2 trustRoot,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool enableUnreliableDatagrams = false)
     {
-        await using ClientHostType host = CreateClientHost(harness, token, serverName, trustRoot);
+        await using ClientHostType host = CreateClientHost(
+            harness, token, serverName, trustRoot, enableUnreliableDatagrams: enableUnreliableDatagrams);
         ClientHostStartException exception = await Assert.ThrowsAsync<ClientHostStartException>(() => host.StartAsync(ct));
         Assert.Equal("client_host.authentication_or_security_fault", exception.Code);
         Assert.DoesNotContain(token, exception.ToString(), StringComparison.Ordinal);
@@ -347,7 +629,9 @@ public sealed class MsQuicHostLoopbackTests
         ServerHarness harness,
         string token,
         string serverName,
-        X509Certificate2 trustRoot)
+        X509Certificate2 trustRoot,
+        bool enableUnreliableDatagrams = false,
+        MsQuicDatagramOptions? datagramOptions = null)
     {
         int proxyPort = MsQuicHostTestData.ReserveLoopbackPort();
         var node = new ClientHostNode(
@@ -375,6 +659,8 @@ public sealed class MsQuicHostLoopbackTests
                 HandshakeTimeout = TimeSpan.FromSeconds(10),
                 IdleTimeout = TimeSpan.FromSeconds(30),
                 TrustRoots = [trustRoot],
+                EnableUnreliableDatagrams = enableUnreliableDatagrams,
+                DatagramOptions = datagramOptions ?? new MsQuicDatagramOptions(),
             },
             MsQuicHostTestData.ClientHostOptions());
     }
@@ -462,14 +748,22 @@ public sealed class MsQuicHostLoopbackTests
         public bool TolerateDisposalFailure { get; set; }
         public int HandlerCalls;
         public int AcceptedFlows;
+        public int AcceptedMessageFlows;
+        public int EchoedMessages;
         public int EchoedBytes;
+        public readonly ConcurrentQueue<int> EchoedMessageSizes = new();
         public readonly ConcurrentQueue<Exception> HandlerErrors = new();
         public readonly TaskCompletionSource<Ts1Session> SessionSeen = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<TcpExitRequest> LastRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _disposed;
         public string Token => Issued.RevealSecret();
 
-        public static async Task<ServerHarness> StartAsync(CancellationToken ct, int maxConcurrentSessions = 4, TimeSpan? shutdownTimeout = null)
+        public static async Task<ServerHarness> StartAsync(
+            CancellationToken ct,
+            int maxConcurrentSessions = 4,
+            TimeSpan? shutdownTimeout = null,
+            bool enableUnreliableDatagrams = false,
+            MsQuicDatagramOptions? datagramOptions = null)
         {
             SyntheticCertFixture certificates = SyntheticCertFixture.Create(Hostname);
             string directory = Path.Combine(Path.GetTempPath(), "tsubasa-msquic-host-" + Guid.NewGuid().ToString("N"));
@@ -506,6 +800,8 @@ public sealed class MsQuicHostLoopbackTests
                     AuthenticationTimeout = TimeSpan.FromSeconds(10),
                     IdleTimeout = TimeSpan.FromSeconds(30),
                     ShutdownTimeout = shutdownTimeout ?? TimeSpan.FromSeconds(10),
+                    EnableUnreliableDatagrams = enableUnreliableDatagrams,
+                    DatagramOptions = datagramOptions ?? new MsQuicDatagramOptions(),
                     TickIntervalMs = 10,
                     SessionOptions = new Ts1SessionOptions { PingIdleMs = 600_000, PingTimeoutMs = 600_000 },
                 };
@@ -538,16 +834,32 @@ public sealed class MsQuicHostLoopbackTests
                 {
                     foreach (Ts1PendingFlow pending in session.PendingAcceptFlows)
                     {
-                        Ts1Flow? flow = await session.TryAcceptFlowAsync(
-                            pending.FlowId, FlowKind.ReliableBytes, cancellationToken: ct);
-                        if (flow is null) continue;
-                        Interlocked.Increment(ref AcceptedFlows);
-                        _ = Task.Run(async () =>
+                        if (pending.Kind == FlowKind.UnreliableMessages)
                         {
-                            try { await EchoFlowAsync(flow, ct); }
-                            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-                            catch (Exception exception) { HandlerErrors.Enqueue(exception); }
-                        }, CancellationToken.None);
+                            Ts1Flow? messageFlow = await session.TryAcceptFlowAsync(
+                                pending.FlowId, FlowKind.UnreliableMessages, cancellationToken: ct);
+                            if (messageFlow is null) continue;
+                            Interlocked.Increment(ref AcceptedMessageFlows);
+                            _ = Task.Run(async () =>
+                            {
+                                try { await EchoUnreliableFlowAsync(messageFlow, ct); }
+                                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                                catch (Exception exception) { HandlerErrors.Enqueue(exception); }
+                            }, CancellationToken.None);
+                        }
+                        else if (pending.Kind == FlowKind.ReliableBytes)
+                        {
+                            Ts1Flow? flow = await session.TryAcceptFlowAsync(
+                                pending.FlowId, FlowKind.ReliableBytes, cancellationToken: ct);
+                            if (flow is null) continue;
+                            Interlocked.Increment(ref AcceptedFlows);
+                            _ = Task.Run(async () =>
+                            {
+                                try { await EchoFlowAsync(flow, ct); }
+                                catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+                                catch (Exception exception) { HandlerErrors.Enqueue(exception); }
+                            }, CancellationToken.None);
+                        }
                     }
                     await Task.Delay(5, ct);
                 }
@@ -589,6 +901,26 @@ public sealed class MsQuicHostLoopbackTests
                 }
                 if (flow.IsClosed) return;
                 await Task.Delay(5, ct);
+            }
+        }
+
+        private async Task EchoUnreliableFlowAsync(Ts1Flow flow, CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested && !flow.IsClosed)
+            {
+                byte[]? message = await flow.ReceiveMessageAsync(ct);
+                if (message is null)
+                {
+                    await Task.Delay(2, ct);
+                    continue;
+                }
+                while (!await flow.TrySendMessageAsync(message, ct))
+                {
+                    if (flow.IsClosed) return;
+                    await Task.Delay(2, ct);
+                }
+                Interlocked.Increment(ref EchoedMessages);
+                EchoedMessageSizes.Enqueue(message.Length);
             }
         }
 

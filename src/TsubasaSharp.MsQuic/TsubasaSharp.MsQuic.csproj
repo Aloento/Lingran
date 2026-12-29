@@ -13,4 +13,7 @@
     <ProjectReference Include="../TsubasaSharp.Session/TsubasaSharp.Session.csproj" />
     <ProjectReference Include="../TsubasaSharp.HttpLane/TsubasaSharp.HttpLane.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Tests" />
+  </ItemGroup>
 </Project>
