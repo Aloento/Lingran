@@ -19,7 +19,12 @@ internal static class ServerCertificatePreparation
                 return false;
             }
             pfx = certificate.Export(X509ContentType.Pkcs12);
-            var flags = X509KeyStorageFlags.Exportable | (OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
+            // macOS rejects EphemeralKeySet with PlatformNotSupportedException; Windows Schannel
+            // cannot use ephemeral server credentials. Keep ephemeral keys only where supported.
+            X509KeyStorageFlags flags = X509KeyStorageFlags.Exportable |
+                (OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet :
+                 OperatingSystem.IsLinux() ? X509KeyStorageFlags.EphemeralKeySet :
+                 X509KeyStorageFlags.DefaultKeySet);
             prepared = X509CertificateLoader.LoadPkcs12(pfx, null, flags);
             if (!prepared.HasPrivateKey)
             {
