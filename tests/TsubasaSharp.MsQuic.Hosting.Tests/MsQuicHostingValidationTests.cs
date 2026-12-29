@@ -305,6 +305,26 @@ public sealed class MsQuicHostingValidationTests
     }
 
     [Fact]
+    public void Server_connection_stream_dispose_budget_leaves_room_for_connection_close()
+    {
+        using SyntheticCertFixture fixture = SyntheticCertFixture.Create();
+        var options = new MsQuicServerOptions
+        {
+            Authenticator = new BearerTokenService(new InMemoryBearerTokenStore()),
+            Handler = static (_, _) => ValueTask.CompletedTask,
+            ServerCertificate = fixture.Leaf,
+            ShutdownTimeout = TimeSpan.FromSeconds(8),
+        };
+
+        var connectionOptions = MsQuicSessionServer.CreateConnectionOptions(options);
+
+        Assert.True(connectionOptions.StreamDisposeTimeout > TimeSpan.Zero);
+        Assert.True(connectionOptions.StreamDisposeTimeout < options.ShutdownTimeout,
+            "A stream dispose wait must not consume the whole server shutdown budget before connection close can escalate.");
+        Assert.Equal(options.ShutdownTimeout.Ticks / 4, connectionOptions.StreamDisposeTimeout.Ticks);
+    }
+
+    [Fact]
     public void Strict_validator_accepts_only_the_rooted_hostname_chain()
     {
         using SyntheticCertFixture fixture = SyntheticCertFixture.Create();

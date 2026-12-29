@@ -178,6 +178,10 @@ from the cover snapshot before validating the direct listener), valid sizes/time
 the server context from the leaf. The wrapper clones the cover snapshot's certificate, chain
 and context; they are owned by the wrapper and disposed on shutdown. All server timeouts must
 be greater than zero and at most 30 days; `ShutdownTimeout` defaults to 10 seconds.
+The accepted connection also sets the wrapper `StreamDisposeTimeout` to one quarter of
+`ShutdownTimeout` (2.5 s by default). Otherwise the wrapper's default 10 s stream-dispose
+wait can consume the whole server shutdown budget before the connection-close/SILENT
+path is reached when a peer stops acknowledging stream shutdown.
 
 `Handler` is awaited before teardown and runs after bearer authentication. This project is a
 composition seam, not an exit implementation: it does not itself provide a TCP/UDP exit,
@@ -283,9 +287,9 @@ dotnet test tests/TsubasaSharp.MsQuic.Hosting.Tests/TsubasaSharp.MsQuic.Hosting.
   -p:MsQuicNativeDll=C:/path/to/msquic.dll -v minimal
 ```
 
-The last gated run used the 2.6.5 DLL SHA-256 above: **28 passed, 0 failed, 0 skipped**
-(23 unit + 5 native integration) on Windows 10 x64, .NET 11.0.1. Ungated runs report the
-23 validated unit tests plus five skipped native tests. The gated test project adds a
+The last gated run used the 2.6.5 DLL SHA-256 above: **29 passed, 0 failed, 0 skipped**
+(24 unit + 5 native integration) on Windows 10 x64, .NET 11.0.1. Ungated runs report the
+24 validated unit tests plus five skipped native tests. The gated test project adds a
 self-contained win-x64 runtime so the shared framework's 2.5.12 cannot win. The skipped/ungated
 result is expected and not a pass claim for the native path.
 
