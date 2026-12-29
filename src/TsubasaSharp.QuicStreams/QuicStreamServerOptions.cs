@@ -39,6 +39,22 @@ public sealed record QuicStreamServerOptions
     /// <summary>Existing TCP exit connector used after authorization. Default plain TCP socket connector.</summary>
     public ITcpExitConnector Connector { get; init; } = new SocketTcpExitConnector();
 
+    /// <summary>
+    /// Opt-in RFC 9221 QUIC DATAGRAM support for the optional UDP exit. Default false; when
+    /// disabled the peer cannot negotiate UDP and any tagged UDP control open is answered with
+    /// <see cref="UdpExitStatus.InvalidRequest"/> and FIN.
+    /// </summary>
+    public bool EnableDatagrams { get; init; }
+
+    /// <summary>Deadlines and queue bounds for UDP associations. Defaults follow the retired UdpExitServiceOptions.</summary>
+    public QuicStreamUdpOptions UdpOptions { get; init; } = new();
+
+    /// <summary>Existing UDP destination authorizer consulted before every UDP connector call. Default deny-all.</summary>
+    public IUdpExitAuthorizer UdpAuthorizer { get; init; } = DenyAllUdpExitAuthorizer.Instance;
+
+    /// <summary>UDP exit connector used after authorization. Default real connected UDP socket connector.</summary>
+    public IUdpExitConnector UdpConnector { get; init; } = new SocketUdpExitConnector();
+
     /// <summary>Initial QUIC per-stream receive window advertised to peers. Default 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = QuicStreamProtocol.DefaultStreamReceiveWindowBytes;
 
@@ -103,6 +119,10 @@ public sealed record QuicStreamServerOptions
         if (Authenticator is null) throw new ArgumentException("A real BearerTokenService authenticator is required.", nameof(Authenticator));
         if (Authorizer is null) throw new ArgumentException("A TCP exit authorizer is required.", nameof(Authorizer));
         if (Connector is null) throw new ArgumentException("A TCP exit connector is required.", nameof(Connector));
+        if (UdpAuthorizer is null) throw new ArgumentException("A UDP exit authorizer is required.", nameof(UdpAuthorizer));
+        if (UdpConnector is null) throw new ArgumentException("A UDP exit connector is required.", nameof(UdpConnector));
+        if (UdpOptions is null) throw new ArgumentException("UDP exit options are required.", nameof(UdpOptions));
+        UdpOptions.Validate();
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
@@ -142,6 +162,10 @@ public sealed record QuicStreamServerOptions
             Authenticator = Authenticator,
             Authorizer = Authorizer,
             Connector = Connector,
+            EnableDatagrams = EnableDatagrams,
+            UdpOptions = UdpOptions,
+            UdpAuthorizer = UdpAuthorizer,
+            UdpConnector = UdpConnector,
             StreamReceiveWindowBytes = StreamReceiveWindowBytes,
             StreamReceiveBufferBytes = StreamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,
@@ -173,6 +197,10 @@ public sealed record QuicStreamServerOptions
             Authenticator = Authenticator,
             Authorizer = Authorizer,
             Connector = Connector,
+            EnableDatagrams = EnableDatagrams,
+            UdpOptions = UdpOptions,
+            UdpAuthorizer = UdpAuthorizer,
+            UdpConnector = UdpConnector,
             StreamReceiveWindowBytes = StreamReceiveWindowBytes,
             StreamReceiveBufferBytes = StreamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = ConnectionFlowControlWindowBytes,

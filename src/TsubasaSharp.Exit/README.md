@@ -5,10 +5,10 @@
 `TsubasaSharp.Exit` owns the version 1 numeric exit wire formats and the mandatory
 authorization/connector seams. It does not own a carrier or a hosted exit service: in v1 the
 thin QUIC-STREAM/1 profile drives TCP exit flows directly through `TcpExitProtocol`,
-`ITcpExitAuthorizer`, and `ITcpExitConnector`. The TS1-bound `TcpExitService` and
-`UdpExitService` were removed with the legacy carriers. UDP exit is currently unavailable pending
-a thin DATAGRAM profile; its protocol, contracts, and connector remain in this library for that
-future transport. Nothing here resolves DNS or implements an open relay.
+`ITcpExitAuthorizer`, and `ITcpExitConnector`, and optionally drives UDP associations through
+`IUdpExitAuthorizer`, `IUdpExitConnector`, and `UdpExitProtocol` when RFC 9221 DATAGRAM is
+negotiated on both peers. The TS1-bound `TcpExitService` and `UdpExitService` were removed with
+the legacy carriers. Nothing here resolves DNS or implements an open relay.
 
 ## TCP exit wire protocol
 
@@ -65,15 +65,20 @@ version 1: `OPEN [1][1][family 4|6][port_hi][port_lo][address 4|16]`, `DATA [1][
 `CLOSE [1][3]`, server `DATA [1][2][payload]`, and `STATUS [1][0x81][UdpExitStatus]`. Message
 boundaries are preserved; there is no retransmission or fragmentation layer.
 
-**Current gap:** no thin DATAGRAM transport exists yet, and both old TS1 exit services were
-removed. `ClientHost` fails SOCKS5 UDP ASSOCIATE closed as `Unavailable` and does not offer UDP
-entry. The retained UDP types are compile-time contracts for the future thin DATAGRAM path, not a
-working UDP capability. They must not be described as production-available.
+**Thin integration:** both old TS1 exit services were removed. `TsubasaSharp.QuicStreams` now
+drives these UDP types on an optional QUIC-STREAM/1 association: the control stream carries
+`0x02 | UdpExitProtocol.EncodeOpen` and a `STATUS` response, while best-effort RFC 9221
+DATAGRAMs carry `flow_id | version | kind=DATA | payload`. Authorization and dialing still use
+the caller-supplied `IUdpExitAuthorizer` (default deny) and `IUdpExitConnector`
+(`SocketUdpExitConnector` by default); `ClientHost` offers SOCKS5 UDP ASSOCIATE only when the
+selected direct exit advertises UDP capability and both peers negotiated DATAGRAM. Otherwise UDP
+remains fail closed as `Unavailable`; there is no legacy or reliable-stream fallback.
 
 ## Limits and verification
 
 - Numeric destinations only; no domain names, DNS, or Fake-IP.
-- TCP is reliable-bytes only; UDP is one complete datagram per message on a future transport.
+- TCP is reliable-bytes only; UDP is one complete datagram per message over the optional thin
+  DATAGRAM transport (best effort, no fragmentation).
 - Version 1 only, with no negotiation, downgrade, or fallback.
 - `SocketTcpExitConnector` and `SocketUdpExitConnector` use ambient OS routing; no happy-eyeballs,
   proxy chaining, explicit source selection, reconnect, or OS-resolver fallback.

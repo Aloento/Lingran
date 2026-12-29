@@ -19,7 +19,7 @@ namespace TsubasaSharp.QuicStreams.Tests;
 /// <summary>
 /// Product-path contract tests for the QUIC-STREAM/1 session, ClientHost direct exit, SOCKS5
 /// entry wiring and thin-only startup failure (no legacy carrier fallback). Native tests are gated by
-/// TSUBASHARP_MSQUIC_INTEGRATION=1 and run against the official MsQuic 2.6.5 native DLL.
+/// TSUBASHARP_MSQUIC_INTEGRATION=1 and run against the official MsQuic 2.6.5 native library.
 /// </summary>
 [Collection(QuicStreamCollection.Name)]
 public sealed class QuicStreamClientTests

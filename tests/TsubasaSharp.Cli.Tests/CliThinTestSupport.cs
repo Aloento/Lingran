@@ -139,7 +139,7 @@ internal sealed class PollingTextWriter : TextWriter
     }
 }
 
-/// <summary>Native QUIC-STREAM/1 composition test; runs only with TSUBASHARP_MSQUIC_INTEGRATION=1 and an app-local msquic.dll.</summary>
+/// <summary>Native QUIC-STREAM/1 composition test; runs only with TSUBASHARP_MSQUIC_INTEGRATION=1 and an app-local MsQuic 2.6.5 OpenSSL library.</summary>
 [AttributeUsage(AttributeTargets.Method)]
 internal sealed class ThinQuicFactAttribute : FactAttribute
 {
@@ -148,7 +148,7 @@ internal sealed class ThinQuicFactAttribute : FactAttribute
         if (!CliThinTestSupport.NativeRuntimeEnabled)
         {
             Skip = "Native QUIC-STREAM/1 CLI composition test. Set " + CliThinTestSupport.EnableEnvironmentVariable +
-                   "=1 and build with -p:MsQuicNativeDll=<path-to-MsQuic-2.6.5-msquic.dll> to run.";
+                   "=1 and build with -p:MsQuicNativeDll=<path-to-MsQuic-2.6.5-library> to run.";
         }
     }
 }

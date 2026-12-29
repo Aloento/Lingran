@@ -56,9 +56,10 @@ public sealed class ClientHostOptions
     public PolicyEvaluationContext PolicyContext { get; init; } = PolicyEvaluationContext.Empty;
     public ClientRuntimeOptions RuntimeOptions { get; init; } = new();
     /// <summary>
-    /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT entries.
+    /// Optional caller-owned resolver for explicit domain targets on TCP CONNECT and UDP ASSOCIATE entries.
     /// Null keeps all domain targets denied: the client host never creates, discovers or disposes a resolver and
-    /// never falls back to an operating-system lookup. SOCKS5 UDP ASSOCIATE is unavailable on the thin profile.
+    /// never falls back to an operating-system lookup. SOCKS5 UDP ASSOCIATE is accepted only when an injected
+    /// direct exit explicitly advertises UDP DATAGRAM support.
     /// </summary>
     public IClientHostDomainResolver? DomainResolver { get; init; }
     public TimeSpan FlowEstablishTimeout { get; init; } = TimeSpan.FromSeconds(10);
@@ -92,7 +93,7 @@ public sealed class ClientHostOptions
 /// <summary>
 /// Direct TCP-exit transport owned by one configured node (for example the QUIC-STREAM/1 profile).
 /// ClientHost consults it only after the same plan, policy and runtime-health checks; it carries
-/// no UDP flows and never exposes a path around policy, domain resolution or exit selection.
+/// no hidden fallback and never exposes a path around policy, domain resolution or exit selection.
 /// </summary>
 public interface IClientHostDirectTcpExit : IAsyncDisposable
 {
@@ -102,6 +103,20 @@ public interface IClientHostDirectTcpExit : IAsyncDisposable
     ValueTask StartAsync(CancellationToken cancellationToken = default);
     ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default);
     ValueTask CloseAsync();
+}
+
+/// <summary>
+/// Optional UDP capability implemented by a direct exit that can open best-effort UDP associations
+/// (for example QUIC-STREAM/1 with RFC 9221 DATAGRAM negotiated). ClientHost consults it only after
+/// the same plan, policy and runtime-health checks as TCP flows.
+/// </summary>
+public interface IClientHostDirectUdpExit
+{
+    /// <summary>True only when this direct exit is configured to offer UDP DATAGRAM support.</summary>
+    bool IsUdpEnabled { get; }
+
+    /// <summary>Opens one UDP association; fails closed as Unavailable when DATAGRAM was not negotiated.</summary>
+    ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default);
 }
 
 /// <summary>

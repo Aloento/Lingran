@@ -14,7 +14,7 @@ namespace TsubasaSharp.Cli.Tests;
 /// Real end-to-end thin-only product path: server CLI serve from a config document starts the QUIC-STREAM/1
 /// listener beside the cover host, and client CLI run selects QUIC-STREAM/1 from config and carries a SOCKS5
 /// TCP exit flow through the strict TLS 1.3 trust-root path to a loopback echo target.
-/// Requires TSUBASHARP_MSQUIC_INTEGRATION=1 and an app-local official MsQuic 2.6.5 OpenSSL DLL.
+/// Requires TSUBASHARP_MSQUIC_INTEGRATION=1 and an app-local official MsQuic 2.6.5 OpenSSL native library.
 /// </summary>
 [Collection(ThinQuicCliNativeCollection.Name)]
 public sealed class CliThinQuicEndToEndTests

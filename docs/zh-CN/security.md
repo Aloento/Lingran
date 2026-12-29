@@ -9,24 +9,24 @@
 
 | 边界 | 可信侧 | 假设与控制 |
 | :--- | :--- | :--- |
-| **本地应用 → 回环入口** | 用户自己的回环进程 | `Entry` 在回环上监听 SOCKS5/HTTP CONNECT，不是 LAN 共享代理。UDP ASSOCIATE 被拒绝。 |
-| **客户端宿主 → 远程 QUIC-STREAM/1 出口** | 本地客户端配置与显式信任根 | 客户端以 TLS 1.3、ALPN `ts1-quic-stream/1`、SNI/主机名校验且无 0-RTT，按调用方提供的 PEM 锚严格验证服务端证书。信任根来自 `--trust-root`（CLI），绝不存入配置。无旧 ALPN 回退。 |
+| **本地应用 → 回环入口** | 用户自己的回环进程 | `Entry` 在回环上监听 SOCKS5/HTTP CONNECT，且仅当组合的直连出口协商 RFC 9221 DATAGRAM（客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow`）时才声明 SOCKS5 UDP ASSOCIATE；否则拒绝/不可用。不是 LAN 共享代理。 |
+| **客户端宿主 → 远程 QUIC-STREAM/1 出口** | 本地客户端配置与显式信任根 | 客户端以 TLS 1.3、ALPN `ts1-quic-stream/1`、SNI/主机名校验且无 0-RTT，按调用方提供的 PEM 锚严格验证服务端证书。信任根来自 `--trust-root`（CLI），绝不存入配置。无旧 ALPN 回退。UDP DATAGRAM 是显式启用项，未协商时以不可用失败关闭。 |
 | **Bearer 准入** | token 存储与服务端配置 | 客户端流 0 承载 `TS1Q` bearer 帧与单字节回复。服务端在准入出口流前按存储校验 token；边界限制入站流数与每连接活动流数。 |
-| **出口授权 → 目标** | 服务端配置允许规则与 OS 套接字 | 每条 TCP 流带数值化 `TcpExitProtocol` 打开头；服务端在通过 `SocketTcpExitConnector` 连接前按数值允许规则/端口授权目标。出口路径不做 DNS 解析。 |
+| **出口授权 → 目标** | 服务端配置允许规则与 OS 套接字 | 每条 TCP 流带数值化 `TcpExitProtocol` 打开头；服务端在通过 `SocketTcpExitConnector` 连接前按数值 TCP 允许规则/端口授权目标。可选 UDP 关联使用带 `0x02` 标签的控制打开与三字节 `UdpExitProtocol` 状态，并由同连接 DATAGRAM 承载 `u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`；服务端在使用 `SocketUdpExitConnector` 前按独立的 `udpExit.allow` 允许列表授权数值 UDP 目标。出口路径不做 DNS 解析。 |
 | **配置 → 运行时** | 本地操作者 | 严格版本 1 JSON 拒绝未知/重复字段。校验模式、大小与跨字段约束；密钥/token 不存放在配置文档中。变更配置需重启。 |
 | **远程认证数据** | 服务端 token 目录 | bearer token 原子存储；预发布阶段密钥静态未加密。生命周期包括签发/列出/吊销/轮换。 |
-| **策略与 DNS** | 编译快照与显式信任 | 策略对不可变快照失败关闭评估。域名 TCP 目标按域名准入，再对每个解析的 A/AAAA 地址重新评估。自定义 DNS 使用显式信任根，绝不回退明文或 OS 解析器。正则超时失败关闭。 |
-| **平台变更** | 操作者显式启用 | 系统代理 apply/restore 需每次运行 CLI 同意；`network-tuning` 需有效 root 的 Linux + `--consent`；Windows TUN 切片要求 `run --tun-adapter` 与 `--tun-state-dir` 加有效 `tun` 配置，绝不隐式执行。其后端、设备与流打开回调以注入替身测试；真实 Wintun/路由变更尚未验证。 |
+| **策略与 DNS** | 编译快照与显式信任 | 策略按匹配的 TCP 或 UDP 传输事实对不可变快照失败关闭评估。域名 TCP 与 UDP 目标按域名准入，再对每个解析的 A/AAAA 地址重新评估。自定义 DNS 使用显式信任根，绝不回退明文或 OS 解析器。正则超时失败关闭。 |
+| **平台变更** | 操作者显式启用 | 系统代理 apply/restore 需每次运行 CLI 同意；`network-tuning` 需有效 root 的 Linux + `--consent` 且只操作 `net.ipv4.tcp_wmem`/`tcp_rmem`；`net.core.*` 属于操作者，产品绝不读取或写入。Windows TUN 切片要求 `run --tun-adapter` 与 `--tun-state-dir` 加有效 `tun` 配置，绝不隐式执行。其后端、设备与流打开回调以注入替身测试；真实 Wintun/路由变更尚未验证。 |
 
 ## QUIC-STREAM/1 配置
 
-- 载体：QUIC v1 over TLS 1.3，原生 MsQuic 2.6.5 OpenSSL x64 由操作者提供（未入库）。
+- 载体：QUIC v1 over TLS 1.3，原生 MsQuic 2.6.5 OpenSSL 运行时由操作者放在应用本地，或经 `scripts/ci/stage-msquic.py` 从固定工件暂存（未入库）。
 - ALPN：本配置仅 `ts1-quic-stream/1`。客户端绝不回退旧直连 TS1 ALPN；测试断言拒绝仅提供 `ts1-msquic-direct/1` 的服务端。
-- **禁用特性：** 0-RTT 与 DATAGRAM（QUIC v0）。未实现 HTTP/3。不存在向其他载体的迁移。
-- **流 0** 在任何出口流前完成 bearer 准入（`TS1Q` 帧、单字节回复）。后续客户端发起的双向流各承载恰好一条 `TcpExitProtocol` 流：数值打开头（IPv4 9 / IPv6 21 字节）、两字节 `[1, TcpExitStatus]` 回复，随后原始中继字节。
-- **边界：** 默认 66 条服务端入站双向流，上限 258（`max(66, MaxConcurrentFlowsPerConnection + 2)`）、每连接 64 条活动流、流接收窗口 16 MiB 与连接接收窗口 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。支持的客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、拥塞控制 `cubic`（默认）或 `bbr`。
+- **禁用或可选特性：** 0-RTT 禁用，未实现 HTTP/3。RFC 9221 DATAGRAM 为可选 UDP 出口的显式启用项，默认关闭（客户端 `quicStream.enableDatagrams: false`；服务端省略 `quicStream.udpExit` 即关闭）。不存在向其他载体的迁移。
+- **流 0 与 TCP 流：** 流 0 在任何出口流前完成 bearer 准入（`TS1Q` 帧、单字节回复）。后续客户端发起的双向流承载一条不带标签的 `TcpExitProtocol` 流（数值打开头 IPv4 9 / IPv6 21 字节、两字节 `[1, TcpExitStatus]` 回复，随后原始中继字节），或以 `0x02` 开头后接 `UdpExitProtocol.EncodeOpen`（10/22 字节）的 UDP 控制流及三字节 `UdpExitProtocol` 状态。UDP 状态后的应用字节视为协议失败；可靠控制流仅用于观察 FIN、RESET 或 STOP_SENDING。
+- **边界：** TCP 默认 66 条服务端入站双向流，上限 258（`max(66, MaxConcurrentFlowsPerConnection + 2)`）、每连接 64 条活动流、流接收窗口 16 MiB 与连接接收窗口 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。支持的客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、拥塞控制 `cubic`（默认）或 `bbr`。UDP 默认/边界：最大载荷 `min(65507, MaxDatagramSendSize - 6)`，准入前至多 32 条入站数据报排队（接收后丢弃，绝不中继），每流 16 条待处理数据报（丢最旧），打开/认证 5 s、连接 10 s、空闲 60 s、最大生命周期 5 min、清理 5 s，TCP/UDP 共享流并发上限；格式错误打开沿用每连接三次阈值（`0x1003`）、打开超时 `0x2004`、出口套接字错误重置控制流 `0x2002`。
 - **证书处理：** 通过 `MsQuic.Hosting` 保留的 `MsQuicStrictCertificateValidator` 与宿主协议辅助严格校验；服务端监听器在每次新握手时选择 cover 宿主当前的证书快照，并可为新握手实时重载证书（已建立的连接保留其证书）。证书校验失败对该次尝试为终止错误。
-- **UDP 不可用：** 配置禁用 DATAGRAM，因此无法承载 UDP 出口。SOCKS5 UDP ASSOCIATE 被拒绝；保留的 `UdpExitProtocol`/连接器/授权器接口仅为编译期接缝。这是有文档的失败关闭行为，待 thin DATAGRAM 传输实现。
+- **UDP DATAGRAM 出口（显式启用）：** 需双方协商 RFC 9221（`EnableDatagrams`、服务端 `udpExit.allow`）。数据报使用大端 `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`（6 字节头部），其中 `flow_id` 等于可靠控制流 id。无效、未知、已关闭、尚未成功建立或格式错误的数据报静默丢弃，不关闭连接；载荷永不分片。关联为尽力而为：无排序、重传、去重、FEC 或分片，且无可靠流回退；FIN/RESET/STOP_SENDING 关闭关联。未协商时客户端不打开控制流并以 `Unavailable` 失败关闭，服务端对 UDP 控制打开回复 `UdpExitStatus.InvalidRequest` + FIN。
 
 ## 客户端宿主保证
 
@@ -45,11 +45,12 @@
 ## 预发布局限
 
 - 不声明独立安全审计、模糊测试活动、生产加固评审或侧信道评估。
-- 原生 MsQuic 测试用例有环境门控，本次退役快照未重新运行；原 TS1/Session、HTTP-lane 与旧出口服务安全测试已随运行时移除。
+- 原生 MsQuic 测试用例为环境门控的 Windows x64 回环测试；不构成远程节点、Linux、丢包网络或生产安全评估。原 TS1/Session、HTTP-lane 与旧出口服务安全测试已随运行时移除。
 - Windows TUN 切片只有注入替身测试，不是生产 VPN 边界，也不证明真实机器上的系统级抓包或无泄漏 OS 路由。
 - Desktop、ACME、Relay 与 Gateway 运行时未经生产级验证。ACME 无公共 CA 签发或实时 DNS 验证测试。Relay/Gateway 仅保留模型，无转发运行时。
 - token 存储密钥静态未加密；生产级密钥存储与密钥轮换硬件不在范围内。
 - 不对丢包网络、远程节点、Linux/ARM64 或生产吞吐/抗检测作声明。
+- Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅文档说明/警告，绝不修改 `net.core.*` sysctl。
 
 ## 相关文档
 

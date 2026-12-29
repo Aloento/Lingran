@@ -20,12 +20,16 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Bounded congestion control algorithm. Defaults to CUBIC; BBR is explicit A/B only.</summary>
     public QuicStreamCongestionControl CongestionControl { get; init; } = QuicStreamCongestionControl.Cubic;
 
+    /// <summary>Opt-in RFC 9221 QUIC DATAGRAM offer for the optional UDP exit. Default false.</summary>
+    public bool EnableDatagrams { get; init; }
+
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
-        && CongestionControl == other.CongestionControl;
+        && CongestionControl == other.CongestionControl
+        && EnableDatagrams == other.EnableDatagrams;
 
     public override int GetHashCode()
     {
@@ -34,6 +38,7 @@ public sealed record ClientQuicStreamConfig
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);
         hash.Add(CongestionControl);
+        hash.Add(EnableDatagrams);
         return hash.ToHashCode();
     }
 }

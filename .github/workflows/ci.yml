@@ -2,6 +2,9 @@ name: CI
 
 # v1.0.0 Phase 0: only the independently rebuilt, currently buildable subset is gated.
 # Product heads listed in the migration ledger are added back as they are rebuilt.
+# Native QUIC-STREAM/1 tests run on Windows x64 and Linux x64 with pinned MsQuic 2.6.5
+# OpenSSL archives staged by scripts/ci/stage-msquic.py. The macOS runner is explicitly
+# managed build/test-only until a pinned macOS dylib is supplied (native/msquic/PROVENANCE.md).
 
 on:
   push:
@@ -46,15 +49,33 @@ jobs:
       - name: Validate v1 solution graph
         run: python scripts/ci/check-v1-tree.py
 
+      - name: Validate pinned MsQuic manifest
+        run: python scripts/ci/stage-msquic.py --check-manifest
+
   build-test:
-    name: Build and test (${{ matrix.os }})
+    name: Build and test (${{ matrix.os }}; ${{ matrix.label }})
     needs: checks
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: windows-latest
+            rid: win-x64
+            nativeFile: msquic.dll
+            native: true
+            label: native x64
+          - os: ubuntu-24.04
+            rid: linux-x64
+            nativeFile: libmsquic.so.2
+            native: true
+            label: native x64
+          - os: macos-latest
+            rid: ""
+            nativeFile: ""
+            native: false
+            label: managed build/test-only (native artifact not supplied)
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -66,6 +87,11 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Cache NuGet packages
         uses: actions/cache@v4
         with:
@@ -73,11 +99,123 @@ jobs:
           key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
           restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Restore current v1 solution
+      - name: Cache pinned MsQuic archives
+        if: ${{ matrix.native }}
+        uses: actions/cache@v4
+        with:
+          path: tmp/native-supply-cache
+          key: msquic-2.6.5-${{ matrix.rid }}-${{ hashFiles('native/msquic/manifest.json') }}
+
+      - name: State native runtime availability
+        if: ${{ !matrix.native }}
+        shell: bash
+        run: |
+          echo "::notice title=Native QUIC tests not run::${RUNNER_OS} is managed build/test-only here: native/msquic/manifest.json has no pinned MsQuic 2.6.5 artifact for this runner. Native QUIC tests remain gated and are reported as skipped, not passed."
+
+      - name: Stage pinned MsQuic native runtime (fail if unavailable or mismatched)
+        if: ${{ matrix.native }}
+        run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
+
+      - name: Ensure Linux MsQuic runtime dependencies
+        if: ${{ matrix.rid == 'linux-x64' }}
+        shell: bash
+        run: |
+          missing=()
+          for package in libssl3t64 libnuma1; do
+            dpkg -s "$package" >/dev/null 2>&1 || missing+=("$package")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Restore current v1 solution (native-gated)
+        if: ${{ matrix.native }}
+        run: dotnet restore TsubasaSharp.slnx -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
+
+      - name: Restore current v1 solution (managed-only)
+        if: ${{ !matrix.native }}
         run: dotnet restore TsubasaSharp.slnx
 
-      - name: Build current v1 solution (Release)
+      - name: Build current v1 solution (Release, native-gated)
+        if: ${{ matrix.native }}
+        run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
+
+      - name: Build current v1 solution (Release, managed-only)
+        if: ${{ !matrix.native }}
         run: dotnet build TsubasaSharp.slnx -c Release --no-restore --nologo
 
-      - name: Test current v1 solution (Release)
+      - name: Test current v1 solution (Release, native-gated)
+        if: ${{ matrix.native }}
+        env:
+          TSUBASHARP_MSQUIC_INTEGRATION: "1"
+        run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal" -p:MsQuicNativeDll=tmp/native-staged/${{ matrix.nativeFile }}
+
+      - name: Test current v1 solution (Release, managed-only)
+        if: ${{ !matrix.native }}
+        env:
+          TSUBASHARP_MSQUIC_INTEGRATION: ""
         run: dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore --nologo --logger "console;verbosity=normal"
+
+  cross-build:
+    name: Cross-build only, not executed (${{ matrix.rid }})
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-arm64
+            nativeFile: msquic.dll
+          - rid: linux-arm64
+            nativeFile: libmsquic.so.2
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache pinned MsQuic archives
+        uses: actions/cache@v4
+        with:
+          path: tmp/native-supply-cache
+          key: msquic-2.6.5-${{ matrix.rid }}-${{ hashFiles('native/msquic/manifest.json') }}
+
+      - name: Stage pinned MsQuic native runtime (fail if unavailable or mismatched)
+        run: python scripts/ci/stage-msquic.py --rid "${{ matrix.rid }}" --out-dir tmp/native-staged
+
+      - name: Cross-build CLI (not executed)
+        run: dotnet build src/TsubasaSharp.Cli/TsubasaSharp.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true --nologo
+
+      - name: Cross-build ServerHost (not executed)
+        run: dotnet build src/TsubasaSharp.ServerHost/TsubasaSharp.ServerHost.csproj -c Release -r ${{ matrix.rid }} --self-contained true --nologo
+
+      - name: Place pinned runtime beside build outputs (cross-build only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in src/TsubasaSharp.Cli/bin/Release/net11.0 src/TsubasaSharp.ServerHost/bin/Release/net11.0; do
+            target="$dir/${{ matrix.rid }}"
+            test -d "$target"
+            cp "tmp/native-staged/${{ matrix.nativeFile }}" "$target/${{ matrix.nativeFile }}"
+            test -f "$target/${{ matrix.nativeFile }}"
+          done
+          echo "Cross-build only: ${{ matrix.rid }} CLI and ServerHost were compiled and staged, not executed or tested."

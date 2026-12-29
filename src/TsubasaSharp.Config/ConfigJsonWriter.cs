@@ -140,6 +140,14 @@ internal static class ConfigJsonWriter
         writer.WriteString("tokenStoreDirectory", quicStream.TokenStoreDirectory);
         writer.WritePropertyName("allow");
         WriteAllowRules(writer, quicStream.Allow);
+        if (quicStream.UdpExit is not null)
+        {
+            writer.WritePropertyName("udpExit");
+            writer.WriteStartObject();
+            writer.WritePropertyName("allow");
+            WriteAllowRules(writer, quicStream.UdpExit.Allow);
+            writer.WriteEndObject();
+        }
         writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
         writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
         writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
@@ -158,6 +166,7 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
         writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
         writer.WriteString("congestionControl", WriteCongestionControl(quicStream.CongestionControl));
+        writer.WriteBoolean("enableDatagrams", quicStream.EnableDatagrams);
         writer.WriteEndObject();
     }
 
