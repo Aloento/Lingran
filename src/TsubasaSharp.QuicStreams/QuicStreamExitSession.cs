@@ -24,7 +24,7 @@ namespace TsubasaSharp.QuicStreams;
 /// RFC 9221 DATAGRAM, it also opens optional UDP associations via <see cref="OpenUdpExitAsync"/>.
 /// It advertises zero inbound streams, has no 0-RTT and has no polling path.
 /// </summary>
-public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectUdpExit
+public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint, IClientHostDirectUdpExit
 {
     private enum ConnectFailureKind
     {
@@ -58,6 +58,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
     private MsQuicConnection? _connection;
     private MsQuicStream? _admissionStream;
     private Http3ExitClient? _http3;
+    private IPEndPoint? _connectedRemoteEndPoint;
     private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _udpFlows = new();
     private readonly CancellationTokenSource _lifetimeCts = new();
 
@@ -86,6 +87,9 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
 
     /// <summary>The TLS server name / SNI validated against the certificate.</summary>
     public string ServerName => _serverName;
+
+    /// <inheritdoc />
+    public IPEndPoint? ConnectedRemoteEndPoint => Volatile.Read(ref _connectedRemoteEndPoint);
 
     /// <inheritdoc />
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
@@ -453,6 +457,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
         Http3ExitClient? http3 = _http3;
         _http3 = null;
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
+        Volatile.Write(ref _connectedRemoteEndPoint, null);
         if (http3 is not null)
         {
             try { await http3.CloseAsync().ConfigureAwait(false); } catch (Exception) { }
@@ -611,6 +616,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHos
 
             _connection = candidate;
             _admissionStream = admission;
+            Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;
             StateSet(ClientRuntimeState.Connected);

@@ -76,6 +76,8 @@
       "tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj",
       "src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj",
       "tests/TsubasaSharp.Tun.Tests/TsubasaSharp.Tun.Tests.csproj",
+      "src/TsubasaSharp.Tun.Host/TsubasaSharp.Tun.Host.csproj",
+      "tests/TsubasaSharp.Tun.Host.Tests/TsubasaSharp.Tun.Host.Tests.csproj",
       "src/TsubasaSharp.SystemProxy.Host/TsubasaSharp.SystemProxy.Host.csproj",
       "tests/TsubasaSharp.SystemProxy.Host.Tests/TsubasaSharp.SystemProxy.Host.Tests.csproj",
       "src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj",

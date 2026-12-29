@@ -7,7 +7,7 @@ namespace TsubasaSharp.Cli;
 
 /// <summary>A validated client document: the host plan plus the original DNS section.</summary>
 internal sealed record CliLoadedConfig(
-    ClientHostPlan Plan, DnsConfig Dns, bool SystemProxyEnabled = false, ClientQuicStreamConfig? QuicStream = null)
+    ClientHostPlan Plan, DnsConfig Dns, bool SystemProxyEnabled = false, ClientQuicStreamConfig? QuicStream = null, TunConfig? Tun = null)
 {
     internal bool HasCustomDns => Dns.Mode == DnsMode.Custom;
 }
@@ -27,7 +27,7 @@ internal static class CliConfigLoader
     internal const string DocumentTooLargeCode = "client_host.config_file_too_large";
     internal const string DocumentUnreadableCode = "client_host.config_file_unreadable";
 
-    internal static CliConfigLoadResult LoadFile(string path)
+    internal static CliConfigLoadResult LoadFile(string path, bool allowTun = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         try
@@ -47,7 +47,7 @@ internal static class CliConfigLoader
             }
             if (total > ConfigLimits.MaxDocumentBytes)
                 return Failure(DocumentTooLargeCode, "The client configuration exceeds the maximum document size.");
-            return Parse(buffer.AsSpan(0, total));
+            return Parse(buffer.AsSpan(0, total), allowTun);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or NotSupportedException or ArgumentException or System.Security.SecurityException)
@@ -56,7 +56,7 @@ internal static class CliConfigLoader
         }
     }
 
-    internal static CliConfigLoadResult Parse(ReadOnlySpan<byte> utf8)
+    internal static CliConfigLoadResult Parse(ReadOnlySpan<byte> utf8, bool allowTun = false)
     {
         ConfigResult<ClientConfig> parsed = ConfigCodec.ParseClient(utf8);
         if (!parsed.IsValid)
@@ -69,6 +69,8 @@ internal static class CliConfigLoader
         bool hasCustomDns = config.Dns.Mode == DnsMode.Custom;
         ClientConfig hostConfig = hasCustomDns ? config with { Dns = new DnsConfig() } : config;
         hostConfig = hostConfig with { SystemProxy = new SystemProxyConfig { Enabled = false } };
+        if (allowTun)
+            hostConfig = hostConfig with { Tun = new TunConfig() };
         ClientHostConfigResult mapped = ClientHostConfigLoader.FromClientConfig(hostConfig);
         if (!mapped.IsValid)
         {
@@ -78,7 +80,7 @@ internal static class CliConfigLoader
         }
 
         return new CliConfigLoadResult(new CliLoadedConfig(
-            mapped.GetPlanOrThrow(), config.Dns, config.SystemProxy.Enabled, config.QuicStream), []);
+            mapped.GetPlanOrThrow(), config.Dns, config.SystemProxy.Enabled, config.QuicStream, allowTun ? config.Tun : null), []);
     }
 
     private static CliConfigLoadResult FromConfigDiagnostics(IReadOnlyList<ConfigDiagnostic> diagnostics) =>

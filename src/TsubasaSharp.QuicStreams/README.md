@@ -270,15 +270,18 @@ shared framework's older runtime. These are same-process local Windows loopback 
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
 no throughput, fairness or anti-detection threshold is claimed.
 
-On the same local native-gated run after merging main, `TsubasaSharp.Cli.Tests` recorded **110
-passed** (including six `ThinQuicFact` cases covering `check-config --check-secrets` thin
-composition, multi-node/default-pool reporting, custom DNS, trust-root handling and the compiled
-`ServerHost serve` + `Cli run` SOCKS5→QUIC-STREAM/1→TCP-exit end-to-end case),
-`TsubasaSharp.Config.Tests` recorded **303 passed**, and `TsubasaSharp.ServerHost.Tests`
-recorded **115 passed, 1 skipped** (the real-Pebble ACME case), including the certificate-rotation
-and active-probe native cases. The full solution native-gated run recorded **3,728 passed, 12
-skipped, 0 failed of 3,740**. These are bounded local results, not production, remote-node,
-anti-detection or throughput qualification.
+On the same local native-gated run after merging main (including the Windows TUN host slice),
+`TsubasaSharp.Cli.Tests` recorded **117 passed** (including six `ThinQuicFact` cases covering
+`check-config --check-secrets` thin composition, multi-node/default-pool reporting, custom DNS,
+trust-root handling and the compiled `ServerHost serve` + `Cli run`
+SOCKS5→QUIC-STREAM/1→TCP-exit end-to-end case, plus seven injected-double TUN CLI tests),
+`TsubasaSharp.Config.Tests` recorded **303 passed**, `TsubasaSharp.Tun.Host.Tests` recorded
+**17 passed**, and `TsubasaSharp.ServerHost.Tests` recorded **115 passed, 1 skipped** (the
+real-Pebble ACME case), including the certificate-rotation and active-probe native cases. The
+full solution native-gated run recorded **3,758 passed, 12 skipped, 0 failed of 3,770** across 43
+assemblies; the ungated Release run recorded **3,703 passed, 67 skipped, 0 failed of 3,770**.
+These are bounded local results, not production, remote-node, anti-detection or throughput
+qualification.
 
 The composed server's active-probe baseline is repeatable through
 `tests/TsubasaSharp.ServerHost.Tests/AntiDetectProbeAcceptanceNativeTests.cs`. Set

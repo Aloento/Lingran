@@ -122,6 +122,17 @@ public interface IPlatformJournalStore
     ValueTask<IReadOnlyList<PlatformTransactionJournal>> LoadIncompleteAsync(CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Optional backend ownership predicate for hosts that share a durable journal directory across multiple
+/// adapters. A host must not recover a journal that belongs to a different adapter. Backends that omit this
+/// interface are treated by the host as owning every journal with their platform id.
+/// </summary>
+public interface ITunJournalAdapterScope
+{
+    /// <summary>Returns true only when the journal's mutated resources belong to <paramref name="interfaceName"/>.</summary>
+    bool OwnsJournal(PlatformTransactionJournal journal, string interfaceName);
+}
+
 /// <summary>An in-memory journal store for tests and simulation. It does NOT provide crash or disk durability.</summary>
 public sealed class InMemoryPlatformJournalStore : IPlatformJournalStore
 {

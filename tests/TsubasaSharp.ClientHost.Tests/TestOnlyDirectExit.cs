@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using TsubasaSharp.ClientHost;
 using TsubasaSharp.Config;
 using TsubasaSharp.Entry;
@@ -11,7 +12,7 @@ namespace TsubasaSharp.ClientHost.Tests;
 /// In-process fake of the thin direct TCP-exit seam. It has no carrier, socket or TS1 runtime;
 /// it only records requests and echoes bytes through the Entry relay.
 /// </summary>
-internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit
+internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint
 {
     private readonly object _sync = new();
     private readonly List<TcpExitRequest> _requests = [];
@@ -25,6 +26,7 @@ internal sealed class TestOnlyDirectExit : IClientHostDirectTcpExit
     public TestOnlyDirectExit(string nodeId = ClientHostTestData.NodeId) => NodeId = nodeId;
 
     public string NodeId { get; }
+    public IPEndPoint? ConnectedRemoteEndPoint { get; set; } = new(IPAddress.Parse("198.51.100.10"), 4433);
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
     public ClientRuntimeState State
     {

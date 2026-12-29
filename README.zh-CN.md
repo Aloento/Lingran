@@ -22,7 +22,7 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 | **阶段** | 从零编写的预发布基础；持续开发中 |
 | **发布** | 没有 v1.0.0 标签、已发布的包、安装器或服务 |
 | **载体** | QUIC-STREAM/1（`ts1-quic-stream/1`），QUIC v1 + TLS 1.3；0 号流进行 bearer 准入，之后每条客户端双向流承载一条可靠 TCP 出口流；双方显式启用时可附带尽力而为的 RFC 9221 DATAGRAM UDP 出口。0-RTT 已禁用（v0）。旧 TS1 会话/运行时与 HTTP 通道/HTTP2 载体项目已删除。 |
-| **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由 `Desktop.Runtime` 支撑的 Avalonia 桌面壳——全部只使用薄 QUIC-STREAM/1 |
+| **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由 `Desktop.Runtime` 支撑的 Avalonia 桌面壳——全部只使用薄 QUIC-STREAM/1；CLI 另提供显式启用的 Windows TUN IPv4 TCP 选项 |
 | **运行时要求** | 应用本地原生 MsQuic **2.6.5 OpenSSL** 运行时（Windows 为 `msquic.dll`，Linux 为 `libmsquic.so.2`），由运营者提供或经 `scripts/ci/stage-msquic.py` 从固定官方产物暂存（未提交）；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root` |
 | **许可** | AGPL-3.0-only |
 
@@ -31,13 +31,13 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 | 领域 | 树中已有的内容 | 状态 |
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 配置** | `TsubasaSharp.QuicStreams`：`QuicStreamServerHost`、`QuicStreamClientHostComposer`、`QuicStreamExitSession`。服务器宣告 max(66, MaxConcurrentFlowsPerConnection + 2) 条入站双向流、每连接 64 条活跃流、16 MiB 流 / 64 MiB 连接窗口、64 KiB 缓冲、5 s 开放头超时与 10 s 握手/认证/连接超时。客户端调优：16 MiB 流窗口、64 KiB 缓冲、64 MiB 连接窗口、CUBIC 或 BBR。可选 UDP DATAGRAM 增加带 `0x02` 标签的可靠控制流（`0x02 | UdpExitProtocol.EncodeOpen`）、3 字节 `UdpExitProtocol.EncodeStatus` 回复，以及 6 字节头部的尽力而为数据报（`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`）；无 FEC、排序、重传或分片保证。UDP 边界：最大载荷 `min(65507, MaxDatagramSendSize - 6)`、准入前 32 条数据报队列、每流 16 条待处理数据报、打开/认证 5 s、连接 10 s、空闲 60 s、最大生命周期 5 min、清理 5 s，并共享流并发上限。 | 已接线：CLI 唯一载体（TCP 与可选 UDP DATAGRAM）、`ServerHost` 可选监听器（`quicStream`，可选 `udpExit.allow`）、桌面运行时（仅 TCP；保持 DATAGRAM 关闭）。不是 HTTP/3 或 WebTransport。72 项测试：27 项非门控 + 45 项门控原生回环用例（本机执行证据为 Windows x64；CI 按固定运行时清单在 Windows/Linux x64 暂存并运行原生测试，macOS 仅纯托管构建/测试；见 `native/msquic/PROVENANCE.md`）。 |
-| **客户端入口与主机** | `Entry` 回环 SOCKS5 CONNECT、HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE；`ClientHost` 组合策略、注入的直连 TCP 出口（可附带 UDP 能力）、调用方提供的自定义 DNS（用于域名目标）与运行时派生出口健康。 | 已接线。数值 TCP 与可选 UDP；仅当所选直连出口声明 UDP 且双方协商 RFC 9221 DATAGRAM（`quicStream.enableDatagrams: true` 与服务端 `udpExit.allow`）时，`ClientHost` 才启用 SOCKS5 UDP ASSOCIATE，否则拒绝并以 `Unavailable` 失败关闭。域名目标需要显式自定义 DNS 与逐地址策略评估。 |
+| **客户端入口与主机** | `Entry` 回环 SOCKS5 CONNECT、HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE；`ClientHost` 组合策略、注入的直连 TCP 出口（可附带 UDP 能力）、调用方提供的自定义 DNS（用于域名目标）与运行时派生出口健康。它还为显式启用的 Windows TUN 宿主暴露数值 IPv4 TCP TUN 调度（`DispatchTunTcpAsync`）与已连接中继端点报告。 | 已接线。数值 TCP 与可选 UDP；仅当所选直连出口声明 UDP 且双方协商 RFC 9221 DATAGRAM（`quicStream.enableDatagrams: true` 与服务端 `udpExit.allow`）时，`ClientHost` 才启用 SOCKS5 UDP ASSOCIATE，否则拒绝并以 `Unavailable` 失败关闭。域名目标需要显式自定义 DNS 与逐地址策略评估。TUN 调度保持同一策略、健康与出口选择，且无直连回退；TUN 路径本身仅支持 IPv4 TCP，与 UDP DATAGRAM 选项相互独立。 |
 | **出口库** | `TcpExitProtocol` / `UdpExitProtocol` v1 线格式编解码、授权器/连接器契约与套接字连接器（`SocketTcpExitConnector`、`SocketUdpExitConnector`）。 | TCP 与可选 UDP 已通过 QUIC-STREAM/1（`QuicStreamExitSession`）接线；UDP 仅为尽力而为 DATAGRAM，无可靠回退。旧 `TcpExitService`/`UdpExitService` 已删除。 |
 | **策略与规则集** | 不可变已编译快照、有序首命中规则、规则集匹配、失败关闭默认值、保护底线；内嵌规范规则集、受校验存储、feed 与离线 bootstrap。 | 通过显式参数接入 `ClientHost` 与 CLI。 |
 | **服务器主机** | HTTPS Cover 站点、bearer 令牌生命周期、可选的 `quicStream` QUIC-STREAM/1 监听器（真实 cover 主机 + 单独监听器、可热重载的 cover 证书；可选 `udpExit.allow` 启用 UDP DATAGRAM 出口）与主机自持 ACME 生命周期。 | 边界明确的开发可执行程序。旧 `httpLane` 与 `Exit.Hosting` 已删除；`quicStream` 拒绝 `--tls12-compatibility`。未配置 `quicStream` 时仅提供 cover。 |
 | **桌面** | 共享进程内 `Desktop.Runtime` 的 Fluent 2 浅色/深色 Avalonia 壳：严格配置加载、生命周期、实时薄出口健康、已编译策略卡片、配置派生诊断，以及区分结构有效性与运行时准入的设置。 | 开发者预览；通过 `QuicStreamClientHostComposer` 组合 QUIC-STREAM/1。尚未打包。 |
 | **DNS** | DoH、DoT、UDP/TCP 上游、按池缓存、Fake-IP 与回环监听器。 | 库；CLI 只使用进程内自定义 DNS 路径处理域名 TCP 目标。 |
-| **平台集成** | Linux TUN 路由后端、Windows Wintun 设备与有界 IPv4 路由事务后端、系统代理计划/适配器、Linux TCP 自动调优命令。 | 多数为独立库，未端到端接线。Linux 自动调优要求显式 root + `--consent`，只用注入文件系统测试。 |
+| **平台集成** | 分流 TUN 规划器、Linux TUN 路由后端、Windows Wintun 设备与有界 IPv4 路由事务后端、显式启用的前台 Windows TUN 宿主切片（`TsubasaSharp.Tun.Host`，含持久化文件日志与真实 `TunPipeline`/TCP 栈）、系统代理计划/适配器、Linux TCP 自动调优命令。 | Windows TUN 宿主仅经 `run --tun-adapter <name> --tun-state-dir <dir>` 接入，仅承载数值 IPv4 TCP（丢弃/拒绝 UDP/DNS/IPv6，保护中继/本地/私有默认路由，清理/回滚）。仅以注入替身测试；不声明真实 Wintun/路由变更已验证。默认 CLI/Desktop 路径仍仅代理/回环。Linux 自动调优要求显式 root + `--consent`，只用注入文件系统测试。 |
 | **诊断** | 25 项检查目录、证据分类、脱敏报告与可选主机探针适配器。 | CLI 不运行探针；桌面 Tools 只运行配置派生检查。 |
 | **v1 中退役** | `TsubasaSharp.TS1`、`TsubasaSharp.Session`、`HttpLane`、`HttpLane.Hosting`、`HttpLane.Bond`、`ClientHost.Http2`、`Exit.Hosting`、旧 MsQuic 载体/主机 API、Relay 逐跳运行时/端点、Gateway L3 适配器及其测试。 | 已删除。保留的 schema/契约名称（`Ts1Credential`、`TcpExitProtocol`、Config `quicStream` 模型、严格证书/主机辅助器）是有意保留的。 |
 
@@ -117,11 +117,11 @@ sudo tsubasa network-tuning restore --consent
 
 ## 验证与边界
 
-- **当前树：** 89 个项目（47 源代码、42 测试）。解决方案构建 0 警告、0 错误。Windows x64 原生可用输出上的本地运行（MsQuic 2.6.5 OpenSSL x64 DLL；构建与测试均传入 `-p:MsQuicNativeDll=<path>`）记录：非门控 **3,673 通过、67 跳过、0 失败，共 3,740 项**；设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 的原生门控 **3,728 通过、12 跳过、0 失败，共 3,740 项**（QuicStreams 72/72、CLI 110/110、ServerHost 115 通过/1 跳过）。`check-v1-tree.py` 通过，`check-docs.py` 校验配对页面与链接，`check-privacy.py` 通过，`privacy-scan.py --tracked` 报告 0 项发现。
+- **当前树：** 91 个项目（48 源代码、43 测试）。解决方案构建 0 警告、0 错误。本机 Windows x64 Release 运行记录：非门控 **3,703 通过、67 跳过、0 失败，共 3,770 项**（43 个程序集）；设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并通过 `-p:MsQuicNativeDll=<path>` 提供运营者自备 MsQuic 2.6.5 OpenSSL x64 DLL 的原生门控运行 **3,758 通过、12 跳过、0 失败，共 3,770 项**（QuicStreams 72/72、CLI 117/117、ServerHost 115 通过/1 跳过、Tun.Host 17/17）。`check-v1-tree.py` 通过，`check-docs.py` 校验七个配对页面与链接，`check-privacy.py` 通过，`privacy-scan.py --tracked` 报告 0 项发现。
 - **原生证据：** 薄 QUIC-STREAM/1 回环测试是环境门控测试，需要应用本地的 MsQuic 2.6.5 OpenSSL 运行时。`scripts/ci/stage-msquic.py` 为 win-x64/win-arm64/linux-x64/linux-arm64 暂存固定官方产物；CI 在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控测试，macOS 仅运行纯托管构建/测试（尚无固定 dylib），并对 ARM64 做不执行的交叉构建。本机执行证据仅 Windows x64；生产、远程节点、Linux/macOS/ARM64 原生执行、有损网络及吞吐/抗检测资格均未验证。
 - **失败关闭。** 只有显式有序规则放行流量；保护底线生效；没有直连回退。UDP DATAGRAM 需双方显式启用，且没有可靠流回退。TLS 1.3、精确主机名与 serverAuth EKU 按提供的根校验证；不使用 0-RTT。
 - **密钥留在本地。** 令牌存储只保存摘要而非明文；配置凭据引用为环境变量或仅所有者可读文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限。
-- **不是 VPN。** TUN 抓取、中继跳、网关 L3 适配器与网络/操作系统诊断探针未端到端接线。不再保留旧 TS1/HTTP 通道兼容路径。薄 UDP 出口是尽力而为的 DATAGRAM 扩展，不提供 FEC、分片、排序或重传保证；未实现 HTTP/3。
+- **不是 VPN。** 默认路径未接入 TUN 抓取；显式启用的前台 Windows TUN CLI 切片仅承载数值 IPv4 TCP，且只有注入替身测试，没有真实 Wintun/路由/系统抓包验证。中继跳、网关 L3 适配器与网络/操作系统诊断探针未端到端接线。不再保留旧 TS1/HTTP 通道兼容路径。薄 UDP 出口是尽力而为的 DATAGRAM 扩展，不提供 FEC、分片、排序或重传保证；未实现 HTTP/3。
 
 ## 相关文档
 
@@ -129,6 +129,7 @@ sudo tsubasa network-tuning restore --consent
 | :--- | :--- |
 | [文档索引](docs/zh-CN/index.md) | 手册地图与状态用语 |
 | [架构](docs/zh-CN/architecture.md) | 平面、流与组合规则 |
+| [Windows TUN 宿主切片](docs/zh-CN/windows-tun.md) | 显式启用的 Windows TUN CLI 选项、保护、日志/清理、边界与缺口 |
 | [模块参考](docs/zh-CN/modules.md) | 每个项目的职责与 README 链接 |
 | [安全模型](docs/zh-CN/security.md) | 信任边界与验证限制 |
 | [项目状态](docs/zh-CN/status.md) | 能力矩阵与非目标 |
