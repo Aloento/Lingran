@@ -20,7 +20,7 @@ public sealed class HttpLaneClientOptions
     /// <summary>Default largest coalesced request-body batch.</summary>
     public const int DefaultMaxWriteBatchBytes = 256 * 1024;
 
-    /// <summary>Default per-stream HTTP/2 receive window for the owned handler.</summary>
+    /// <summary>Default per-stream HTTP/2 receive window for the owned handler (the .NET runtime default ceiling).</summary>
     public const int DefaultInitialHttp2StreamWindowSize = 16 * 1024 * 1024;
 
     /// <summary>Maximum number of encoded request frames waiting for the HTTP body writer. Full queues apply send backpressure. Defaults to 256.</summary>
@@ -37,6 +37,14 @@ public sealed class HttpLaneClientOptions
     /// Per-stream HTTP/2 receive window for the owned <see cref="System.Net.Http.SocketsHttpHandler"/>. Defaults to
     /// 16 MiB so one high-bandwidth/high-RTT lane is not limited to the 65,535-byte initial default. The handler's
     /// connection window is 64 MiB. A caller-supplied HttpClient keeps its own window settings.
+    /// <para>
+    /// .NET 11 caps this setter at a process-wide runtime maximum of 16 MiB by default. An operator experiment may
+    /// set the environment variable <c>DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE</c>
+    /// to <c>33554432</c> before the runtime initializes and then explicitly set this option to 32 MiB. That
+    /// environment setting raises the ceiling for all SocketsHttpHandler HTTP/2 streams in the process, including
+    /// dynamic window growth, and increases their potential receive memory. The lane never changes process state;
+    /// requesting a value above the active runtime maximum fails in the handler setter.
+    /// </para>
     /// </summary>
     public int InitialHttp2StreamWindowSize { get; init; } = DefaultInitialHttp2StreamWindowSize;
 

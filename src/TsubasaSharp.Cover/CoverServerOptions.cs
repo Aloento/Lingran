@@ -82,7 +82,8 @@ public sealed class CoverServerOptions
 
     /// <summary>
     /// Opts this listener into larger HTTP/2 flow-control credit for authenticated HttpLane streams
-    /// (16 MiB per stream and 64 MiB per connection). Defaults to false so an unauthenticated cover-only
+    /// (32 MiB per stream and 64 MiB per connection, so one slow lane can retain up to about 32 MiB of
+    /// receive credit). Defaults to false so an unauthenticated cover-only
     /// deployment retains Kestrel's normal anti-abuse flow-control limits. Enable only when HttpLane is
     /// actually wired through <see cref="Preprocessor"/>; an enabled listener's cover visitors share the
     /// enlarged HTTP/2 credit budget.

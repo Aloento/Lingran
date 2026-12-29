@@ -8,18 +8,67 @@ namespace TsubasaSharp.HttpLane.Tests;
 
 public sealed class HttpLaneTransportTuningTests
 {
+    private const int MiB = 1024 * 1024;
+    private const string RuntimeMaxStreamWindowEnvironmentVariable =
+        "DOTNET_SYSTEM_NET_HTTP_SOCKETSHTTPHANDLER_FLOWCONTROL_MAXSTREAMWINDOWSIZE";
+
     [Fact]
     public void OwnedClientHandler_UsesLargeStreamWindowAndKeepsHttp2TlsGuards()
     {
         var options = new HttpLaneClientOptions();
-        Assert.Equal(16 * 1024 * 1024, options.InitialHttp2StreamWindowSize);
+        Assert.Equal(16 * MiB, HttpLaneClientOptions.DefaultInitialHttp2StreamWindowSize);
+        Assert.Equal(16 * MiB, options.InitialHttp2StreamWindowSize);
         using SocketsHttpHandler handler = HttpLaneClient.CreateDefaultHttpHandler(
             options.InitialHttp2StreamWindowSize, trustRoots: null, out var roots);
 
         Assert.Null(roots);
-        Assert.Equal(16 * 1024 * 1024, handler.InitialHttp2StreamWindowSize);
+        Assert.Equal(16 * MiB, handler.InitialHttp2StreamWindowSize);
         Assert.False(handler.EnableMultipleHttp2Connections);
         Assert.True(handler.SslOptions.EnabledSslProtocols == SslProtocols.Tls13);
+    }
+
+    [Fact]
+    public void OwnedClientHandler_AcceptsTheMinimumWindowAndRuntimeCeiling()
+    {
+        using SocketsHttpHandler minimum = HttpLaneClient.CreateDefaultHttpHandler(
+            HttpLaneKestrelWindows.MinimumWindowSize, trustRoots: null, out _);
+        Assert.Equal(HttpLaneKestrelWindows.MinimumWindowSize, minimum.InitialHttp2StreamWindowSize);
+
+        // The active runtime ceiling is 16 MiB unless this test process (or the operator's process)
+        // opted in externally before runtime initialization with the 32 MiB environment value.
+        string? configured = Environment.GetEnvironmentVariable(RuntimeMaxStreamWindowEnvironmentVariable);
+        bool optedIn = string.Equals(configured, "33554432", StringComparison.Ordinal);
+        if (configured is not null && !optedIn)
+        {
+            // Another operator-selected ceiling is outside this test's two prescribed arms.
+            return;
+        }
+
+        int maximum = optedIn ? 32 * MiB : 16 * MiB;
+        using (SocketsHttpHandler accepted = HttpLaneClient.CreateDefaultHttpHandler(maximum, trustRoots: null, out _))
+        {
+            Assert.Equal(maximum, accepted.InitialHttp2StreamWindowSize);
+        }
+
+        if (optedIn)
+        {
+            using SocketsHttpHandler between = HttpLaneClient.CreateDefaultHttpHandler(16 * MiB + 1, trustRoots: null, out _);
+            Assert.Equal(16 * MiB + 1, between.InitialHttp2StreamWindowSize);
+            using SocketsHttpHandler thirtyTwo = HttpLaneClient.CreateDefaultHttpHandler(32 * MiB, trustRoots: null, out _);
+            Assert.Equal(32 * MiB, thirtyTwo.InitialHttp2StreamWindowSize);
+        }
+        else
+        {
+            ArgumentOutOfRangeException denied = Assert.Throws<ArgumentOutOfRangeException>(
+                () => HttpLaneClient.CreateDefaultHttpHandler(32 * MiB, trustRoots: null, out _));
+            Assert.Equal("InitialHttp2StreamWindowSize", denied.ParamName);
+        }
+
+        ArgumentOutOfRangeException error = Assert.Throws<ArgumentOutOfRangeException>(
+            () => HttpLaneClient.CreateDefaultHttpHandler(maximum + 1, trustRoots: null, out _));
+        Assert.Equal("InitialHttp2StreamWindowSize", error.ParamName);
+        Assert.Contains(maximum.ToString(System.Globalization.CultureInfo.InvariantCulture), error.Message, StringComparison.Ordinal);
+        Assert.Equal(configured, Environment.GetEnvironmentVariable(RuntimeMaxStreamWindowEnvironmentVariable));
     }
 
     [Fact]
@@ -28,14 +77,37 @@ public sealed class HttpLaneTransportTuningTests
         var options = new KestrelServerOptions();
         options.UseHttpLaneHttp2Windows();
 
-        Assert.Equal(16 * 1024 * 1024, options.Limits.Http2.InitialStreamWindowSize);
-        Assert.Equal(64 * 1024 * 1024, options.Limits.Http2.InitialConnectionWindowSize);
+        Assert.Equal(32 * MiB, options.Limits.Http2.InitialStreamWindowSize);
+        Assert.Equal(64 * MiB, options.Limits.Http2.InitialConnectionWindowSize);
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(65_534, 64 * 1024 * 1024));
-        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(16 * 1024 * 1024, 65_535));
-        options.UseHttpLaneHttp2Windows(4 * 1024 * 1024, 32 * 1024 * 1024);
-        Assert.Equal(4 * 1024 * 1024, options.Limits.Http2.InitialStreamWindowSize);
-        Assert.Equal(32 * 1024 * 1024, options.Limits.Http2.InitialConnectionWindowSize);
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(65_534, 64 * MiB));
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(32 * MiB, 65_535));
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(65_535, 65_534));
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(64 * MiB, 32 * MiB));
+        options.UseHttpLaneHttp2Windows(4 * MiB, 32 * MiB);
+        Assert.Equal(4 * MiB, options.Limits.Http2.InitialStreamWindowSize);
+        Assert.Equal(32 * MiB, options.Limits.Http2.InitialConnectionWindowSize);
+        options.UseHttpLaneHttp2Windows(65_535, 65_535);
+        Assert.Equal(65_535, options.Limits.Http2.InitialStreamWindowSize);
+        Assert.Equal(65_535, options.Limits.Http2.InitialConnectionWindowSize);
+        options.UseHttpLaneHttp2Windows(int.MaxValue, int.MaxValue);
+        Assert.Equal(int.MaxValue, options.Limits.Http2.InitialStreamWindowSize);
+        Assert.Equal(int.MaxValue, options.Limits.Http2.InitialConnectionWindowSize);
+    }
+
+    [Fact]
+    public void KestrelWindowHelper_RejectedValuesDoNotMutateEarlierWindows()
+    {
+        var options = new KestrelServerOptions();
+        options.UseHttpLaneHttp2Windows();
+        int stream = options.Limits.Http2.InitialStreamWindowSize;
+        int connection = options.Limits.Http2.InitialConnectionWindowSize;
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(64 * MiB, 32 * MiB));
+        Assert.Throws<ArgumentOutOfRangeException>(() => options.UseHttpLaneHttp2Windows(65_534, 64 * MiB));
+
+        Assert.Equal(stream, options.Limits.Http2.InitialStreamWindowSize);
+        Assert.Equal(connection, options.Limits.Http2.InitialConnectionWindowSize);
     }
 
     [Fact]

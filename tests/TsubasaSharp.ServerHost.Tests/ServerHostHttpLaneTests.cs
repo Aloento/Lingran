@@ -260,6 +260,25 @@ public sealed class ServerHostHttpLaneTests
     }
 
     [Fact]
+    public async Task BuildAsync_CoverOnly_DoesNotEnableTheHttpLaneWindowOptIn()
+    {
+        var plan = await ServerHostPlanBuilder.BuildAsync(Config(), new ServerHostOptions(), CancellationToken.None);
+
+        Assert.True(plan.Succeeded, HostConfigJson.Describe(plan.Diagnostics));
+        var coverOptions = plan.CoverOptions!;
+        try
+        {
+            Assert.Null(plan.HttpLaneSessions);
+            Assert.Null(coverOptions.Preprocessor);
+            Assert.False(coverOptions.EnableHttpLaneHttp2Tuning);
+        }
+        finally
+        {
+            await ServerHostPlanBuilder.DisposeQuietlyAsync(coverOptions.Certificates.Source!);
+        }
+    }
+
+    [Fact]
     public async Task BuildAsync_HttpLane_WiresOnePreprocessorAndCallerOwnedOpaqueBearerServices()
     {
         var store = new InMemoryBearerTokenStore();
