@@ -1,6 +1,9 @@
 using System.Net;
+using System.Net.Security;
 using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -123,6 +126,53 @@ public sealed class CoverServer : IAsyncDisposable
     // Callers must not dispose the snapshot; it remains valid for the snapshot grace period.
     internal CertificateSnapshot? CurrentCertificateSnapshot => _certificates.Current;
     internal CoverServerOptions Options => _options;
+
+    /// <summary>
+    /// Copies the current active server certificate leaf, its supplied chain, and a matching
+    /// server-authentication context for a same-process opt-in consumer such as a direct QUIC
+    /// listener. The returned leaf and chain certificates are caller-owned read-only clones;
+    /// dispose the leaf and every chain certificate after the consumer stops. This server keeps
+    /// its own snapshot untouched. Returns false when no current certificate snapshot is available.
+    /// </summary>
+    public bool TryCopyCurrentServerCertificate(
+        out X509Certificate2? certificate,
+        out IReadOnlyList<X509Certificate2> chain,
+        out SslStreamCertificateContext? context)
+    {
+        certificate = null;
+        chain = Array.Empty<X509Certificate2>();
+        context = null;
+        CertificateSnapshot? snapshot = _certificates.Current;
+        if (snapshot is null) return false;
+
+        X509Certificate2? leaf = null;
+        X509Certificate2[]? copies = null;
+        try
+        {
+            leaf = new X509Certificate2(snapshot.Certificate);
+            copies = new X509Certificate2[snapshot.Chain.Count];
+            var intermediates = new X509Certificate2Collection();
+            for (int index = 0; index < copies.Length; index++)
+            {
+                copies[index] = new X509Certificate2(snapshot.Chain[index]);
+                if (index == copies.Length - 1 && CertificateInspection.IsSelfIssued(copies[index])) continue;
+                intermediates.Add(copies[index]);
+            }
+            context = SslStreamCertificateContext.Create(leaf, intermediates, offline: true);
+            certificate = leaf;
+            chain = Array.AsReadOnly(copies);
+            return true;
+        }
+        catch (Exception exception) when (exception is CryptographicException or ArgumentException or NotSupportedException)
+        {
+            leaf?.Dispose();
+            if (copies is not null)
+            {
+                foreach (X509Certificate2 item in copies) item?.Dispose();
+            }
+            throw new InvalidOperationException("The current server certificate could not be cloned for a direct TLS listener.", exception);
+        }
+    }
 
     /// <summary>Starts the certificate source watcher and the Kestrel listeners. Can be called once.</summary>
     /// <exception cref="CoverServerStartupException">No valid certificate is available; nothing was started.</exception>
