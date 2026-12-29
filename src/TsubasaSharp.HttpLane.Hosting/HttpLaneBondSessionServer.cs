@@ -88,6 +88,7 @@ public sealed class HttpLaneBondSessionServer : IAsyncDisposable
             TokenRevalidationInterval = options.TokenRevalidationInterval,
             RequireHttps = options.RequireHttps,
             AllowGroupedLanes = true,
+            RequireGroupedLanes = true,
             OnLaneStartedAsync = OnLaneStartedAsync,
         };
         _lane = new HttpLaneServer(laneOptions);

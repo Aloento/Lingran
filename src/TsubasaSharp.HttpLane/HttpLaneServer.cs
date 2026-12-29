@@ -160,6 +160,11 @@ public sealed class HttpLaneServer
                 return true;
             }
         }
+        else if (_options.RequireGroupedLanes)
+        {
+            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "Grouped lanes are required.", setupCts.Token).ConfigureAwait(false);
+            return true;
+        }
 
         bool duplicateConnection;
         lock (_connectionGate)

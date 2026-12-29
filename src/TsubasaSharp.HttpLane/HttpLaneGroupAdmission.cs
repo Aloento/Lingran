@@ -33,6 +33,9 @@ public sealed class HttpLaneGroupAdmission
     /// <summary>Opaque random group capability (64 lowercase hex characters). Never log this value.</summary>
     public string Capability { get; }
 
+    /// <summary>Returns only non-secret lane coordinates so accidental logging of a presentation cannot reveal the capability or group identifier.</summary>
+    public override string ToString() => $"HttpLaneGroupAdmission {{ LaneIndex = {LaneIndex}, LaneCount = {LaneCount} }}";
+
     /// <summary>Zero-based lane index within the group.</summary>
     public int LaneIndex { get; }
 
