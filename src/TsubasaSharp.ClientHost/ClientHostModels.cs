@@ -101,16 +101,16 @@ public interface IClientHostDirectTcpExit : IAsyncDisposable
     string NodeId { get; }
     Ts1CarrierKind CarrierKind { get; }
     Ts1RuntimeState State { get; }
-    /// <summary>True only when the direct transport was refused before any bearer was sent because no ALPN was common, so a legacy TS1 carrier may still be tried.</summary>
-    bool AllowsLegacyFallback { get; }
     ValueTask StartAsync(CancellationToken cancellationToken = default);
     ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default);
     ValueTask CloseAsync();
 }
 
 /// <summary>
-/// Caller-owned carrier factories and authentication gate for exactly one configured node.
-/// ClientHost never creates a carrier, discovers endpoints, or substitutes a test or direct path.
+/// Caller-owned TS1 carrier factories and authentication gate, or a direct TCP-exit transport, for
+/// exactly one configured node. A node is wired to either the TS1 carrier path or the direct path,
+/// never both, so ClientHost has no hidden fallback carrier. ClientHost never creates a carrier,
+/// discovers endpoints, or substitutes a test or direct path.
 /// </summary>
 public sealed class ClientHostExit
 {
@@ -120,30 +120,31 @@ public sealed class ClientHostExit
         string nodeId,
         IEnumerable<ITs1CarrierFactory> carrierFactories,
         ITs1AuthenticationGate authenticationGate)
-        : this(nodeId, carrierFactories, authenticationGate, directTcpExit: null)
-    {
-    }
-
-    /// <summary>Wires optional TS1 carrier factories and/or a direct TCP-exit transport for one node.</summary>
-    public ClientHostExit(
-        string nodeId,
-        IEnumerable<ITs1CarrierFactory>? carrierFactories,
-        ITs1AuthenticationGate? authenticationGate,
-        IClientHostDirectTcpExit? directTcpExit)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
-        ITs1CarrierFactory[] factories = carrierFactories?.ToArray() ?? [];
-        if (factories.Length == 0 && directTcpExit is null)
-            throw new ArgumentException("At least one injected carrier factory or a direct TCP exit is required for an exit.", nameof(carrierFactories));
+        ArgumentNullException.ThrowIfNull(carrierFactories);
+        ArgumentNullException.ThrowIfNull(authenticationGate);
+        ITs1CarrierFactory[] factories = carrierFactories.ToArray();
+        if (factories.Length == 0)
+            throw new ArgumentException("At least one injected carrier factory is required for a TS1 exit.", nameof(carrierFactories));
         if (factories.Any(static factory => factory is null))
             throw new ArgumentException("A carrier factory entry cannot be null.", nameof(carrierFactories));
-        if (factories.Length > 0 && authenticationGate is null)
-            throw new ArgumentException("TS1 carrier factories require an authentication gate.", nameof(authenticationGate));
-        if (directTcpExit is not null && !string.Equals(directTcpExit.NodeId, nodeId, StringComparison.Ordinal))
-            throw new ArgumentException("The direct TCP exit belongs to a different node.", nameof(directTcpExit));
         NodeId = nodeId;
         _carrierFactories = factories;
         AuthenticationGate = authenticationGate;
+        DirectTcpExit = null;
+    }
+
+    /// <summary>Wires a direct TCP-exit transport (for example QUIC-STREAM/1) for one node, with no TS1 carriers or authentication gate.</summary>
+    public ClientHostExit(string nodeId, IClientHostDirectTcpExit directTcpExit)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(nodeId);
+        ArgumentNullException.ThrowIfNull(directTcpExit);
+        if (!string.Equals(directTcpExit.NodeId, nodeId, StringComparison.Ordinal))
+            throw new ArgumentException("The direct TCP exit belongs to a different node.", nameof(directTcpExit));
+        NodeId = nodeId;
+        _carrierFactories = [];
+        AuthenticationGate = null;
         DirectTcpExit = directTcpExit;
     }
 

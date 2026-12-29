@@ -43,6 +43,12 @@ public sealed class QuicStreamProtocolTests
         Assert.Equal(0x178, QuicStreamProtocol.NoApplicationProtocolTransportErrorCode);
         Assert.Equal(256, QuicStreamProtocol.MaximumConcurrentFlowsPerConnection);
         Assert.Equal(16 * 1024, QuicStreamProtocol.MinimumStreamBufferSize);
+        Assert.Equal(66, QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(1));
+        Assert.Equal(66, QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(64));
+        Assert.Equal(67, QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(65));
+        Assert.Equal(258, QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(256));
+        Assert.Throws<ArgumentOutOfRangeException>(() => QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(257));
     }
 
     [Fact]
@@ -187,6 +193,15 @@ public sealed class QuicStreamProtocolTests
         Assert.Equal(SslProtocols.Tls13, connection.ServerAuthenticationOptions.EnabledSslProtocols);
         Assert.Equal(["ts1-quic-stream/1"], connection.ServerAuthenticationOptions.ApplicationProtocols!.Select(static p => p.ToString()).ToArray());
         Assert.Same(certificates.Leaf, connection.ServerAuthenticationOptions.ServerCertificate);
+
+        var maximum = options with { MaxConcurrentFlowsPerConnection = 256 };
+        Meziantou.Framework.MsQuic.MsQuicServerConnectionOptions maximumConnection =
+            QuicStreamSessionServer.CreateConnectionOptions(maximum);
+        Assert.Equal(258, maximumConnection.MaxInboundBidirectionalStreams);
+        Assert.Equal(0, maximumConnection.MaxInboundUnidirectionalStreams);
+
+        var aboveMinimum = options with { MaxConcurrentFlowsPerConnection = 65 };
+        Assert.Equal(67, QuicStreamSessionServer.CreateConnectionOptions(aboveMinimum).MaxInboundBidirectionalStreams);
     }
 
     [Fact]
@@ -282,7 +297,6 @@ public sealed class QuicStreamProtocolTests
         Assert.Same(binding.Session, binding.Exit.DirectTcpExit);
         Assert.Empty(binding.Exit.CarrierFactories);
         Assert.Null(binding.Exit.AuthenticationGate);
-        Assert.Null(binding.LegacyBinding);
 
         MsQuicHostBindingException noRoots = Assert.Throws<MsQuicHostBindingException>(() =>
             QuicStreamClientHostComposer.Bind(plan, secrets, new QuicStreamClientOptions()));
@@ -321,14 +335,14 @@ public sealed class QuicStreamProtocolTests
     public void ClientHostExit_accepts_a_direct_exit_only_when_the_node_matches()
     {
         var matching = new FakeDirectExit { NodeId = "edge-a" };
-        var exit = new ClientHostExit("edge-a", carrierFactories: null, authenticationGate: null, directTcpExit: matching);
+        var exit = new ClientHostExit("edge-a", matching);
         Assert.Same(matching, exit.DirectTcpExit);
         Assert.Empty(exit.CarrierFactories);
         Assert.Null(exit.AuthenticationGate);
 
         var mismatched = new FakeDirectExit { NodeId = "edge-b" };
-        Assert.Throws<ArgumentException>(() => new ClientHostExit("edge-a", null, null, mismatched));
-        Assert.Throws<ArgumentException>(() => new ClientHostExit("edge-a", [], null, null));
+        Assert.Throws<ArgumentException>(() => new ClientHostExit("edge-a", mismatched));
+        Assert.Throws<ArgumentNullException>(() => new ClientHostExit("edge-a", (IClientHostDirectTcpExit)null!));
     }
 
     private static string SyntheticToken(byte seed)
@@ -343,7 +357,6 @@ public sealed class QuicStreamProtocolTests
         public string NodeId { get; init; } = "edge-a";
         public Ts1CarrierKind CarrierKind => Ts1CarrierKind.QuicStream;
         public Ts1RuntimeState State => Ts1RuntimeState.Connected;
-        public bool AllowsLegacyFallback => false;
         public ValueTask StartAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
         public ValueTask<IEntryTcpFlow> OpenTcpExitAsync(TcpExitRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public ValueTask CloseAsync() => ValueTask.CompletedTask;

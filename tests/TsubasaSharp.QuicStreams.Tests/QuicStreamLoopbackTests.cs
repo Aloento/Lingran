@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
+using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
 using Xunit.Sdk;
@@ -43,11 +44,11 @@ public sealed class QuicStreamLoopbackTests
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() => exit is not null, TimeSpan.FromSeconds(5)), "Connector was not called after a successful open.");
         Assert.Equal(1, harness.Authorizer.Calls);
         Assert.Equal(1, connector.Calls);
-        TcpExitAuthorizationContext authorization = Assert.Single(harness.Authorizer.Contexts);
-        Assert.Equal((uint)flow.Id, authorization.FlowId);
-        Assert.Null(authorization.Session);
-        Assert.Equal(DestinationAddress, authorization.Request.DestinationAddress);
-        Assert.Equal(443, authorization.Request.DestinationPort);
+        TcpExitAuthorizationContext context = Assert.Single(harness.Authorizer.Contexts);
+        Assert.Equal((uint)flow.Id, context.FlowId);
+        Assert.Null(context.Session);
+        Assert.Equal(DestinationAddress, context.Request.DestinationAddress);
+        Assert.Equal(443, context.Request.DestinationPort);
         TcpExitRequest request = Assert.Single(connector.Requests);
         Assert.Equal(DestinationAddress, request.DestinationAddress);
         Assert.Equal(443, request.DestinationPort);
@@ -798,5 +799,329 @@ public sealed class QuicStreamLoopbackTests
         await harness.Server.DisposeAsync();
         MsQuicException closed = await closedTask;
         Assert.Equal(QuicStreamProtocol.ServerShutdownCloseCode, closed.ApplicationErrorCode);
+    }
+
+    [ThinQuicFact]
+    public async Task Relay_backpressure_keeps_one_outstanding_write_and_preserves_byte_order()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var writerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int writeCalls = 0;
+        int attemptedBytes = 0;
+        ScriptedExitConnection? exit = null;
+        var connector = new TestConnector();
+        connector.Handler = (_, _) =>
+        {
+            exit = new ScriptedExitConnection(echo: true)
+            {
+                OnWrite = async (data, token) =>
+                {
+                    Interlocked.Increment(ref writeCalls);
+                    Interlocked.Add(ref attemptedBytes, data.Length);
+                    writerEntered.TrySetResult();
+                    await releaseWriter.Task.WaitAsync(token);
+                },
+            };
+            return ValueTask.FromResult<ITcpExitConnection>(exit);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(connector: connector, cancellationToken: ct);
+        await using RawThinClient client = await harness.ConnectRawAsync(cancellationToken: ct);
+        await client.AdmitAsync(harness.Token, ct);
+
+        MsQuicStream flow = await client.OpenBidiAsync(ct);
+        byte[] payload = ThinQuicTestData.Payload((128 * 1024) + 123);
+        await RawIo.WriteAsync(flow, Ipv4Open, cancellationToken: ct);
+        byte[] status = await RawIo.ReadExactlyAsync(flow, TcpExitProtocol.ResponseLength, ct);
+        Assert.Equal(new byte[] { 1, 0 }, status);
+        await RawIo.WriteAsync(flow, payload, cancellationToken: ct);
+
+        await writerEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+        int callsAtGate = Volatile.Read(ref writeCalls);
+        int bytesAtGate = Volatile.Read(ref attemptedBytes);
+        Assert.Equal(1, callsAtGate);
+        Assert.InRange(bytesAtGate, 1, QuicStreamProtocol.DefaultStreamBufferSize);
+
+        // While the exit socket has not accepted the first relay buffer, the pump must stay
+        // parked in that single WriteAsync: no second buffer is read from the client stream and
+        // no extra send queue or overlapping write is created.
+        await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
+        Assert.Equal(1, Volatile.Read(ref writeCalls));
+        Assert.Equal(bytesAtGate, Volatile.Read(ref attemptedBytes));
+
+        releaseWriter.TrySetResult();
+        await RawIo.WriteAsync(flow, ReadOnlyMemory<byte>.Empty, completeWrites: true, cancellationToken: ct);
+        byte[] echoed = await RawIo.ReadToEndAsync(flow, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "Echoed relay bytes differ from the client payload.");
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.CompletedFlows == 1, TimeSpan.FromSeconds(5)));
+        Assert.True(payload.AsSpan().SequenceEqual(exit!.ReceivedBytes), "Exit socket received bytes differ from the client payload.");
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(1, stats.AcceptedFlows);
+        Assert.Equal(0, stats.ClientAborts);
+        Assert.Equal(0, stats.ExitIoErrors);
+    }
+
+    [ThinQuicFact]
+    public async Task Malformed_open_header_counter_is_not_reset_by_successful_flows()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
+        await using RawThinClient client = await harness.ConnectRawAsync(cancellationToken: ct);
+        await client.AdmitAsync(harness.Token, ct);
+
+        // First malformed open: bad address family 9 -> per-flow reset 0x2003, counter = 1.
+        MsQuicStream firstBad = await client.OpenBidiAsync(ct);
+        await RawIo.WriteAsync(firstBad, new byte[] { 1, 1, 9, 0, 80 }, cancellationToken: ct);
+        await RawIo.ExpectResetCodeAsync(firstBad, QuicStreamProtocol.FlowOpenMalformedCode, ct);
+        Assert.Equal(1, harness.Server.Statistics.MalformedOpenHeaders);
+
+        // Successful flows between malformed opens must not reset the per-connection counter.
+        for (int round = 0; round < 2; round++)
+        {
+            MsQuicStream good = await client.OpenBidiAsync(ct);
+            byte[] payload = ThinQuicTestData.Payload(257 + round);
+            await RawIo.WriteAsync(good, Ipv4Open, cancellationToken: ct);
+            Assert.Equal(new byte[] { 1, 0 }, await RawIo.ReadExactlyAsync(good, TcpExitProtocol.ResponseLength, ct));
+            await RawIo.WriteAsync(good, payload, completeWrites: true, cancellationToken: ct);
+            byte[] goodEchoed = await RawIo.ReadToEndAsync(good, ct);
+            Assert.True(payload.AsSpan().SequenceEqual(goodEchoed), "Echoed relay bytes differ from the client payload.");
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(() => harness.Server.Statistics.CompletedFlows == round + 1, TimeSpan.FromSeconds(5)));
+            Assert.Equal(round + 1, harness.Server.Statistics.AcceptedFlows);
+            Assert.Equal(round + 1, harness.Server.Statistics.MalformedOpenHeaders);
+            if (round == 0)
+            {
+                // Second malformed open: truncated IPv6 header -> reset 0x2003, counter = 2.
+                MsQuicStream secondBad = await client.OpenBidiAsync(ct);
+                await RawIo.WriteAsync(secondBad, new byte[] { 1, 1, 6, 0x20, 0xFB }, completeWrites: true, cancellationToken: ct);
+                await RawIo.ExpectResetCodeAsync(secondBad, QuicStreamProtocol.FlowOpenMalformedCode, ct);
+                Assert.Equal(2, harness.Server.Statistics.MalformedOpenHeaders);
+            }
+        }
+
+        // Third malformed open, after two successful flows, still crosses the per-connection threshold.
+        MsQuicStream thirdBad = await client.OpenBidiAsync(ct);
+        Task<MsQuicException> closedTask = client.WaitClosedAsync(ct);
+        await RawIo.WriteAsync(thirdBad, new byte[] { 2, 1, 4, 0, 80, 127, 0, 0, 1 }, cancellationToken: ct);
+        try
+        {
+            await RawIo.ExpectResetCodeAsync(thirdBad, QuicStreamProtocol.FlowOpenMalformedCode, ct);
+        }
+        catch (MsQuicException exception) when (exception.ApplicationErrorCode == QuicStreamProtocol.ProtocolViolationCloseCode)
+        {
+        }
+        MsQuicException closed = await closedTask;
+        Assert.Equal(QuicStreamProtocol.ProtocolViolationCloseCode, closed.ApplicationErrorCode);
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(3, stats.MalformedOpenHeaders);
+        Assert.Equal(2, stats.AcceptedFlows);
+        Assert.Equal(2, stats.CompletedFlows);
+        Assert.Equal(2, harness.Authorizer.Calls);
+        Assert.Equal(2, harness.Connector.Calls);
+    }
+
+    [ThinQuicFact]
+    public async Task Admission_capacity_returns_capacity_exceeded_close_and_recovers_after_release()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { MaxConcurrentSessions = 1 }, cancellationToken: ct);
+        RawThinClient first = await harness.ConnectRawAsync(cancellationToken: ct);
+        try
+        {
+            await first.AdmitAsync(harness.Token, ct);
+            await using RawThinClient second = await harness.ConnectRawAsync(cancellationToken: ct);
+            MsQuicException capacityClosed = await second.WaitClosedAsync(ct);
+            Assert.Equal(QuicStreamProtocol.CapacityExceededCloseCode, capacityClosed.ApplicationErrorCode);
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => harness.Server.Statistics.CapacityDeniedConnections == 1, TimeSpan.FromSeconds(5)),
+                "The server did not record the capacity-denied connection.");
+
+            QuicStreamServerStatistics stats = harness.Server.Statistics;
+            Assert.Equal(1, stats.AcceptedConnections);
+            Assert.Equal(1, stats.ActiveConnections);
+            Assert.Equal(1, stats.CapacityDeniedConnections);
+            Assert.Equal(0, stats.DeniedConnections);
+            Assert.Equal(0, stats.AuthenticationRejections);
+            Assert.Equal(0, stats.AcceptedFlows);
+            Assert.Equal(0, harness.Authorizer.Calls);
+            Assert.Equal(0, harness.Connector.Calls);
+
+            await first.DisposeAsync();
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(
+                () => harness.Server.Statistics.ActiveConnections == 0, TimeSpan.FromSeconds(10)),
+                "Closing the admitted connection did not release its session slot.");
+
+            await using RawThinClient third = await harness.ConnectRawAsync(cancellationToken: ct);
+            await third.AdmitAsync(harness.Token, ct);
+            stats = harness.Server.Statistics;
+            Assert.Equal(2, stats.AcceptedConnections);
+            Assert.Equal(1, stats.ActiveConnections);
+            Assert.Equal(1, stats.CapacityDeniedConnections);
+            Assert.Equal(0, stats.DeniedConnections);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+        }
+    }
+
+    [ThinQuicFact]
+    public async Task Exit_to_client_backpressure_pauses_the_exit_reader_and_preserves_byte_order()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var connector = new TestConnector();
+        ScriptedExitConnection? exit = null;
+        connector.Handler = (_, _) =>
+        {
+            var created = new ScriptedExitConnection(echo: false);
+            exit = created;
+            return ValueTask.FromResult<ITcpExitConnection>(created);
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(connector: connector, cancellationToken: ct);
+        await using QuicStreamExitSession session = harness.CreateSession(
+            harness.Token,
+            options: harness.ClientOptions(
+                streamWindow: 1 << 20,
+                streamBuffer: 64 << 10,
+                connectionWindow: 1 << 20,
+                idleTimeout: TimeSpan.FromSeconds(30)));
+        await session.StartAsync(ct);
+        IEntryTcpFlow flow = await session.OpenTcpExitAsync(new TcpExitRequest(DestinationAddress, 443), ct);
+        Assert.NotNull(exit);
+
+        byte[] payload = ThinQuicTestData.Payload(8 * 1024 * 1024);
+        exit!.EnqueueData(payload);
+        exit.CompleteTargetWrites();
+
+        // The client deliberately does not read for now. The server fills the peer's receive
+        // window and MsQuic's native send buffer until WriteAsync parks; it must then stop
+        // reading the exit socket well before consuming the 8 MiB target payload.
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => exit.BytesReadFromTarget >= 1 << 20, TimeSpan.FromSeconds(10)),
+            $"The server did not fill the client receive window (read {exit.BytesReadFromTarget} bytes).");
+        long bytesAtGate = exit.BytesReadFromTarget;
+        for (int sample = 0; sample < 20 && bytesAtGate < payload.Length / 2; sample++)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+            long current = exit.BytesReadFromTarget;
+            if (current == bytesAtGate)
+            {
+                break;
+            }
+
+            bytesAtGate = current;
+        }
+
+        // MsQuic's native send buffering may accept more than the peer's advertised 1 MiB receive
+        // window before WriteAsync parks; the application still holds one 16 KiB buffer and one
+        // in-flight write, and stops reading the exit socket once that native send buffer is full.
+        Assert.True(bytesAtGate < payload.Length / 2,
+            $"The exit reader did not pause under backpressure (read {bytesAtGate} of {payload.Length} bytes).");
+        int readsAtGate = exit.ReadCalls;
+        await Task.Delay(TimeSpan.FromMilliseconds(500), ct);
+        Assert.Equal(bytesAtGate, exit.BytesReadFromTarget);
+        Assert.InRange(exit.ReadCalls, readsAtGate, readsAtGate + 1);
+
+        byte[] received = await ReadFlowToEndAsync(flow, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(received), "The server-to-client relay changed or reordered bytes after backpressure released.");
+        await flow.CompleteWritesAsync(ct);
+        await flow.DisposeAsync();
+        await exit.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.CompletedFlows == 1 && harness.Server.Statistics.ActiveFlows == 0,
+            TimeSpan.FromSeconds(5)), "The flow was not accounted as completed.");
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(1, stats.AcceptedFlows);
+        Assert.Equal(1, stats.CompletedFlows);
+        Assert.Equal(0, stats.ActiveFlows);
+        Assert.Equal(0, stats.ClientAborts);
+        Assert.Equal(0, stats.ExitIoErrors);
+        Assert.Equal(0, stats.RefusedFlows);
+        Assert.Equal(1, harness.Authorizer.Calls);
+        Assert.Equal(1, harness.Connector.Calls);
+    }
+
+    [ThinQuicFact]
+    public async Task Failed_success_status_write_counts_the_client_abort_and_releases_the_only_flow_slot()
+    {
+        using var timeout = new CancellationTokenSource(ScenarioTimeout);
+        CancellationToken ct = timeout.Token;
+        var connectorEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseConnector = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exits = new System.Collections.Concurrent.ConcurrentQueue<ScriptedExitConnection>();
+        var connector = new TestConnector();
+        connector.Handler = async (_, token) =>
+        {
+            connectorEntered.TrySetResult();
+            await releaseConnector.Task.WaitAsync(token);
+            var created = new ScriptedExitConnection(echo: true);
+            exits.Enqueue(created);
+            return (ITcpExitConnection)created;
+        };
+        await using ThinServerHarness harness = await ThinServerHarness.StartAsync(
+            new ThinServerSpec { MaxConcurrentFlowsPerConnection = 1 }, connector: connector, cancellationToken: ct);
+        await using RawThinClient client = await harness.ConnectRawAsync(cancellationToken: ct);
+        await client.AdmitAsync(harness.Token, ct);
+
+        MsQuicStream rejectedByClient = await client.OpenBidiAsync(ct);
+        await RawIo.WriteAsync(rejectedByClient, Ipv4Open, cancellationToken: ct);
+        await connectorEntered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // STOP_SENDING(0x2001) before the server writes the Success status makes that status write fail.
+        rejectedByClient.Abort(MsQuicAbortDirection.Read, QuicStreamProtocol.ClientAbortCode);
+        await Task.Delay(TimeSpan.FromMilliseconds(200), ct);
+        releaseConnector.TrySetResult();
+
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.CompletedFlows == 1 && harness.Server.Statistics.ActiveFlows == 0,
+            TimeSpan.FromSeconds(10)), "A failed Success-status write did not complete and release the flow.");
+        Assert.True(exits.TryDequeue(out ScriptedExitConnection? firstExit));
+        await firstExit!.Disposed.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        QuicStreamServerStatistics firstStats = harness.Server.Statistics;
+        Assert.Equal(1, firstStats.AcceptedFlows);
+        Assert.Equal(1, firstStats.CompletedFlows);
+        Assert.Equal(0, firstStats.ActiveFlows);
+        Assert.Equal(1, firstStats.ClientAborts);
+        Assert.Equal(0, firstStats.ExitIoErrors);
+        Assert.Equal(0, firstStats.RefusedFlows);
+        Assert.Equal(0, firstStats.MalformedOpenHeaders);
+        Assert.Equal(1, connector.Calls);
+
+        // The single flow slot must be reusable immediately for an ordinary echoed flow.
+        MsQuicStream next = await client.OpenBidiAsync(ct);
+        await RawIo.WriteAsync(next, Ipv4Open, cancellationToken: ct);
+        Assert.Equal(new byte[] { 1, (byte)TcpExitStatus.Success }, await RawIo.ReadExactlyAsync(next, 2, ct));
+        byte[] payload = ThinQuicTestData.Payload(4096 + 17);
+        await RawIo.WriteAsync(next, payload, completeWrites: true, cancellationToken: ct);
+        byte[] echoed = await RawIo.ReadToEndAsync(next, ct);
+        Assert.True(payload.AsSpan().SequenceEqual(echoed), "The flow opened after the failed status write did not echo intact.");
+
+        Assert.True(await ThinQuicTestData.WaitUntilAsync(
+            () => harness.Server.Statistics.CompletedFlows == 2 && harness.Server.Statistics.ActiveFlows == 0,
+            TimeSpan.FromSeconds(5)), "The replacement flow did not complete.");
+        QuicStreamServerStatistics stats = harness.Server.Statistics;
+        Assert.Equal(2, stats.AcceptedFlows);
+        Assert.Equal(2, stats.CompletedFlows);
+        Assert.Equal(0, stats.ActiveFlows);
+        Assert.Equal(1, stats.ClientAborts);
+        Assert.Equal(0, stats.ExitIoErrors);
+        Assert.Equal(0, stats.RefusedFlows);
+        Assert.Equal(2, connector.Calls);
+    }
+
+    private static async Task<byte[]> ReadFlowToEndAsync(IEntryTcpFlow flow, CancellationToken ct)
+    {
+        using var received = new MemoryStream();
+        byte[] buffer = new byte[16 * 1024];
+        while (true)
+        {
+            int read = await flow.ReadAsync(buffer, ct);
+            if (read == 0) return received.ToArray();
+            received.Write(buffer, 0, read);
+        }
     }
 }

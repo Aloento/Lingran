@@ -18,7 +18,7 @@ namespace TsubasaSharp.QuicStreams.Tests;
 
 /// <summary>
 /// Product-path contract tests for the QUIC-STREAM/1 session, ClientHost direct exit, SOCKS5
-/// entry wiring and ALPN-only legacy fallback. Native tests are gated by
+/// entry wiring and thin-only startup failure (no legacy carrier fallback). Native tests are gated by
 /// TSUBASHARP_MSQUIC_INTEGRATION=1 and run against the official MsQuic 2.6.5 native DLL.
 /// </summary>
 [Collection(QuicStreamCollection.Name)]
@@ -40,7 +40,6 @@ public sealed class QuicStreamClientTests
 
         Assert.Equal(Ts1RuntimeState.Connected, session.State);
         Assert.Equal(Ts1CarrierKind.QuicStream, session.CarrierKind);
-        Assert.False(session.AllowsLegacyFallback);
         Assert.NotEmpty(session.GetConnectionStatisticsSnapshots());
         Assert.Equal(1, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Authorizer.Calls);
@@ -83,7 +82,6 @@ public sealed class QuicStreamClientTests
         {
             await rejected.StartAsync(ct);
             Assert.Equal(Ts1RuntimeState.Faulted, rejected.State);
-            Assert.False(rejected.AllowsLegacyFallback);
             Assert.Empty(rejected.GetConnectionStatisticsSnapshots());
         }
         Assert.True(await ThinQuicTestData.WaitUntilAsync(
@@ -96,7 +94,6 @@ public sealed class QuicStreamClientTests
         {
             await wrongName.StartAsync(ct);
             Assert.Equal(Ts1RuntimeState.Faulted, wrongName.State);
-            Assert.False(wrongName.AllowsLegacyFallback);
         }
 
         using SyntheticCertFixture unknownRoots = SyntheticCertFixture.Create(ThinServerHarness.Hostname);
@@ -112,7 +109,6 @@ public sealed class QuicStreamClientTests
         {
             await wrongRoot.StartAsync(ct);
             Assert.Equal(Ts1RuntimeState.Faulted, wrongRoot.State);
-            Assert.False(wrongRoot.AllowsLegacyFallback);
         }
 
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
@@ -121,12 +117,12 @@ public sealed class QuicStreamClientTests
     }
 
     [ThinQuicFact]
-    public async Task Thin_client_session_marks_alpn_only_refusal_as_legacy_fallback_eligible()
+    public async Task Thin_client_session_reports_alpn_refusal_as_unavailable_without_bearer_or_legacy_activity()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);
         CancellationToken ct = timeout.Token;
         await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
-        await using LegacyThinFallbackServer legacy = await LegacyThinFallbackServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
+        await using LegacyOnlyAlpnServer legacy = await LegacyOnlyAlpnServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
 
         await using var session = new QuicStreamExitSession(
             ThinQuicTestData.NodeA,
@@ -137,8 +133,11 @@ public sealed class QuicStreamClientTests
         await session.StartAsync(ct);
 
         Assert.Equal(Ts1RuntimeState.Unavailable, session.State);
-        Assert.True(session.AllowsLegacyFallback, "An ALPN refusal before any bearer must allow the legacy TS1 carrier.");
+        Assert.Equal(Ts1CarrierKind.QuicStream, session.CarrierKind);
+        Assert.Empty(session.GetConnectionStatisticsSnapshots());
         Assert.Equal(0, legacy.HandlerCalls);
+        Assert.Equal(0, legacy.AcceptedFlows);
+        Assert.Equal(0, legacy.EchoedBytes);
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Server.Statistics.DeniedConnections);
     }
@@ -231,7 +230,7 @@ public sealed class QuicStreamClientTests
         Assert.Equal(ClientHostState.Faulted, host.Status.State);
         Assert.Null(host.Status.LocalProxyEndPoint);
         ClientHostExitStatus exit = Assert.Single(host.Status.Exits);
-        // A failed start disposes every exit (the legacy runtime also ends Closed), while the host itself stays Faulted.
+        // A failed start disposes every exit, while the host itself stays Faulted.
         Assert.Equal(Ts1RuntimeState.Closed, exit.State);
         Assert.Equal(Ts1CarrierKind.QuicStream, exit.CurrentCarrier);
         Assert.Equal(ExitHealth.Unhealthy, exit.Health);
@@ -244,61 +243,37 @@ public sealed class QuicStreamClientTests
     }
 
     [ThinQuicFact]
-    public async Task Fallback_capable_host_uses_legacy_ts1_carrier_only_after_thin_alpn_refusal()
+    public async Task Thin_only_host_start_fails_cleanly_on_alpn_refusal_without_binding_proxy_or_fallback()
     {
         using var timeout = new CancellationTokenSource(ScenarioTimeout);
         CancellationToken ct = timeout.Token;
         await using ThinServerHarness harness = await ThinServerHarness.StartAsync(cancellationToken: ct);
-        await using LegacyThinFallbackServer legacy = await LegacyThinFallbackServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
+        await using LegacyOnlyAlpnServer legacy = await LegacyOnlyAlpnServer.StartAsync(harness.Certificates, harness.Tokens, harness.Token, ct);
         ClientHostPlan plan = ThinQuicTestData.Plan(
             ThinQuicTestData.Node(ThinQuicTestData.NodeA, legacy.EndpointUri, ThinServerHarness.Hostname));
         ClientHostSecrets secrets = ThinQuicTestData.CreateSecrets((ThinQuicTestData.NodeA, harness.Token, null));
-        var legacyOptions = new MsQuicClientHostOptions
-        {
-            TrustRoots = [harness.Certificates.Root],
-            HandshakeTimeout = TimeSpan.FromSeconds(10),
-            IdleTimeout = TimeSpan.FromSeconds(30),
-            EnableUnreliableDatagrams = false,
-        };
-        await using ClientHostType host = QuicStreamClientHostComposer.CreateHostWithLegacyFallback(
+        await using ClientHostType host = QuicStreamClientHostComposer.CreateHost(
             plan, ThinQuicTestData.CompilePolicy(), secrets,
             harness.ClientOptions(idleTimeout: TimeSpan.FromSeconds(30)),
-            legacyOptions,
             ThinQuicTestData.ClientHostOptions());
 
-        await host.StartAsync(ct);
+        ClientHostStartException exception = await Assert.ThrowsAsync<ClientHostStartException>(() => host.StartAsync(ct));
 
+        Assert.Equal("client_host.no_eligible_carrier", exception.Code);
+        Assert.Equal(ClientHostState.Faulted, host.Status.State);
+        Assert.Null(host.Status.LocalProxyEndPoint);
         ClientHostStatus status = host.Status;
-        Assert.Equal(ClientHostState.Running, status.State);
-        Assert.NotNull(status.LocalProxyEndPoint);
         ClientHostExitStatus exit = Assert.Single(status.Exits);
-        Assert.Equal(Ts1RuntimeState.Connected, exit.State);
-        Assert.Equal(Ts1CarrierKind.QuicNative, exit.CurrentCarrier);
-        Assert.Equal(ExitHealth.Healthy, exit.Health);
-        Assert.True(await ThinQuicTestData.WaitUntilAsync(
-            () => legacy.HandlerCalls == 1, TimeSpan.FromSeconds(5)),
-            "The legacy TS1 carrier did not establish its session after the thin ALPN refusal.");
-
-        byte[] payload = ThinQuicTestData.Payload(64 * 1024 + 13);
-        using (TcpClient client = await ConnectSocks5Async(status.LocalProxyEndPoint!.Port, ct))
-        {
-            NetworkStream stream = client.GetStream();
-            await stream.WriteAsync(payload, ct);
-            client.Client.Shutdown(SocketShutdown.Send);
-            byte[] echoed = await ReadToEndAsync(stream, ct);
-            Assert.True(payload.AsSpan().SequenceEqual(echoed), "The fallback legacy TS1 echo changed at least one byte.");
-        }
-
-        Assert.True(await ThinQuicTestData.WaitUntilAsync(
-            () => legacy.AcceptedFlows == 1 && legacy.EchoedBytes == payload.Length && host.Status.ActiveConnections == 0,
-            TimeSpan.FromSeconds(10)),
-            "The legacy fallback flow did not complete the echoed half-close.");
+        Assert.Equal(Ts1CarrierKind.QuicStream, exit.CurrentCarrier);
+        Assert.Equal(Ts1RuntimeState.Closed, exit.State);
+        Assert.Equal(ExitHealth.Unhealthy, exit.Health);
+        Assert.Equal(0, legacy.HandlerCalls);
+        Assert.Equal(0, legacy.AcceptedFlows);
+        Assert.Equal(0, legacy.EchoedBytes);
+        Assert.Empty(legacy.HandlerErrors);
         Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
         Assert.Equal(0, harness.Server.Statistics.DeniedConnections);
-        Assert.Empty(legacy.HandlerErrors);
-
-        await host.StopAsync().WaitAsync(TimeSpan.FromSeconds(15));
-        Assert.Equal(ClientHostState.Stopped, host.Status.State);
+        Assert.Equal(0, harness.Server.Statistics.AuthenticationRejections);
     }
 
     [ThinQuicFact]
@@ -397,8 +372,8 @@ public sealed class QuicStreamClientTests
         }
     }
 
-    /// <summary>A minimal legacy MsQuicServerHost that only offers the existing direct TS1 ALPN.</summary>
-    private sealed class LegacyThinFallbackServer : IAsyncDisposable
+    /// <summary>A minimal legacy MsQuicServerHost that offers only the existing direct TS1 ALPN; the thin profile must never fall back to it.</summary>
+    private sealed class LegacyOnlyAlpnServer : IAsyncDisposable
     {
         public required string PfxDirectory { get; init; }
         public MsQuicServerHost Server { get; set; } = null!;
@@ -410,14 +385,14 @@ public sealed class QuicStreamClientTests
         public int Port => Server.DirectEndPoint.Port;
         public Uri EndpointUri => new("https://127.0.0.1:" + Port + "/", UriKind.Absolute);
 
-        public static async Task<LegacyThinFallbackServer> StartAsync(
+        public static async Task<LegacyOnlyAlpnServer> StartAsync(
             SyntheticCertFixture certificates, BearerTokenService tokens, string token, CancellationToken ct)
         {
             string directory = Path.Combine(Path.GetTempPath(), "tsubasa-thin-legacy-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             string pfxPath = Path.Combine(directory, "legacy.pfx");
             File.WriteAllBytes(pfxPath, certificates.Leaf.Export(X509ContentType.Pkcs12));
-            var harness = new LegacyThinFallbackServer { PfxDirectory = directory };
+            var harness = new LegacyOnlyAlpnServer { PfxDirectory = directory };
             try
             {
                 var options = new MsQuicServerOptions

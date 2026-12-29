@@ -49,7 +49,6 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
     private readonly QuicStreamClientOptions _options;
     private readonly X509Certificate2[] _trustRoots;
     private int _state = (int)Ts1RuntimeState.Idle;
-    private int _allowsLegacyFallback;
     private int _started;
     private int _disposed;
     private int _closing;
@@ -87,9 +86,6 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
 
     /// <inheritdoc />
     public Ts1RuntimeState State => (Ts1RuntimeState)Volatile.Read(ref _state);
-
-    /// <inheritdoc />
-    public bool AllowsLegacyFallback => Volatile.Read(ref _allowsLegacyFallback) != 0;
 
     /// <summary>Captures one native statistics snapshot for the live connection, or an empty list.</summary>
     public IReadOnlyList<MsQuicConnectionStatisticsSnapshot> GetConnectionStatisticsSnapshots()
@@ -173,12 +169,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
             }
         }
 
-        if (lastFailure?.Kind == ConnectFailureKind.AlpnUnsupported)
-        {
-            Volatile.Write(ref _allowsLegacyFallback, 1);
-            StateSet(Ts1RuntimeState.Unavailable);
-        }
-        else if (lastFailure?.Kind is ConnectFailureKind.Security or ConnectFailureKind.AuthenticationRejected)
+        if (lastFailure?.Kind is ConnectFailureKind.Security or ConnectFailureKind.AuthenticationRejected)
         {
             StateSet(Ts1RuntimeState.Faulted);
         }

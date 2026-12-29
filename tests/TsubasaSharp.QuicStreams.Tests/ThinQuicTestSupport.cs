@@ -270,6 +270,8 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
     private byte[] _leftover = [];
     private int _leftoverOffset;
     private int _disposed;
+    private int _readCalls;
+    private long _bytesReadFromTarget;
 
     public ScriptedExitConnection(bool echo = false) => _echo = echo;
 
@@ -282,6 +284,8 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
 
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public bool ClientFinSeen => ClientFin.Task.IsCompleted;
+    public int ReadCalls => Volatile.Read(ref _readCalls);
+    public long BytesReadFromTarget => Interlocked.Read(ref _bytesReadFromTarget);
     public byte[] ReceivedBytes { get { lock (_gate) return _received.ToArray(); } }
 
     public void EnqueueData(byte[] data) => _reads.Writer.TryWrite(new Item(data, null, false));
@@ -290,6 +294,7 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
 
     public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
+        Interlocked.Increment(ref _readCalls);
         ReadStarted.TrySetResult();
         if (buffer.Length == 0) return 0;
         if (_leftoverOffset < _leftover.Length)
@@ -297,6 +302,7 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
             int n = Math.Min(buffer.Length, _leftover.Length - _leftoverOffset);
             _leftover.AsSpan(_leftoverOffset, n).CopyTo(buffer.Span);
             _leftoverOffset += n;
+            Interlocked.Add(ref _bytesReadFromTarget, n);
             return n;
         }
         while (await _reads.Reader.WaitToReadAsync(cancellationToken))
@@ -312,6 +318,7 @@ internal sealed class ScriptedExitConnection : ITcpExitConnection
                 _leftover = data;
                 _leftoverOffset = n;
             }
+            Interlocked.Add(ref _bytesReadFromTarget, n);
             return n;
         }
         return 0;

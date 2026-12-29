@@ -80,20 +80,7 @@ public sealed class ClientHost : IAsyncDisposable
                 IClientHostDirectTcpExit? direct = _orderedDirectExits[i];
                 if (direct is not null)
                 {
-                    // When the thin profile refused the ALPN before any bearer was sent and the
-                    // legacy TS1 runtime is the carrier actually serving traffic, report the
-                    // effective runtime state and carrier rather than the idle thin session.
-                    bool legacyFallbackActive = direct.State == Ts1RuntimeState.Unavailable && direct.AllowsLegacyFallback
-                        && runtime is not null && runtime.Status.State == Ts1RuntimeState.Connected
-                        && runtime.CurrentSession is { IsClosed: false };
-                    if (legacyFallbackActive)
-                    {
-                        Ts1RuntimeStatus fallbackStatus = runtime!.Status;
-                        ExitHealth fallbackHealth = ClientHostRuntimeExitHealth.Observe(fallbackStatus, runtime.CurrentSession);
-                        exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], fallbackStatus.State, fallbackStatus.CurrentCarrier, fallbackHealth);
-                        continue;
-                    }
-                    ExitHealth directHealth = ClientHostRuntimeExitHealth.Observe(direct, runtime);
+                    ExitHealth directHealth = ClientHostRuntimeExitHealth.Observe(direct);
                     exits[i] = new ClientHostExitStatus(_orderedNodeIds[i], direct.State, direct.CarrierKind, directHealth);
                     continue;
                 }
@@ -169,16 +156,16 @@ public sealed class ClientHost : IAsyncDisposable
                 ClientHostNode node = plan.Nodes[i];
                 ClientHostExit exit = exitByNode[node.Id];
                 orderedNodeIds[i] = node.Id;
-                if (exit.CarrierFactories.Count > 0)
-                {
-                    var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate!, options.RuntimeOptions);
-                    orderedRuntimes[i] = runtime;
-                    runtimes.Add(node.Id, runtime);
-                }
                 if (exit.DirectTcpExit is not null)
                 {
                     orderedDirectExits[i] = exit.DirectTcpExit;
                     directExits.Add(node.Id, exit.DirectTcpExit);
+                }
+                else
+                {
+                    var runtime = new Ts1SessionRuntime(exit.CarrierFactories, exit.AuthenticationGate!, options.RuntimeOptions);
+                    orderedRuntimes[i] = runtime;
+                    runtimes.Add(node.Id, runtime);
                 }
                 created = i + 1;
             }
@@ -209,8 +196,9 @@ public sealed class ClientHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts every injected runtime. If none reaches Connected, no listener is constructed and no
-    /// direct or fallback path is attempted. The caller cancellation token only bounds startup.
+    /// Starts every injected carrier runtime and direct TCP exit. Each node has exactly one transport
+    /// path and ClientHost never opens a fallback carrier. If nothing reaches Connected, no listener is
+    /// constructed. The caller cancellation token only bounds startup.
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
@@ -226,8 +214,9 @@ public sealed class ClientHost : IAsyncDisposable
             EntryServer? entry = null;
             try
             {
-                foreach (Ts1SessionRuntime? runtime in _orderedRuntimes)
+                for (int i = 0; i < _orderedRuntimes.Length; i++)
                 {
+                    Ts1SessionRuntime? runtime = _orderedRuntimes[i];
                     if (runtime is not null)
                         await runtime.StartAsync(cancellationToken).ConfigureAwait(false);
                 }
@@ -248,6 +237,7 @@ public sealed class ClientHost : IAsyncDisposable
                         // A direct exit records its own failure state; startup still evaluates remaining exits.
                     }
                 }
+
                 cancellationToken.ThrowIfCancellationRequested();
 
                 int connected = 0;
@@ -256,18 +246,18 @@ public sealed class ClientHost : IAsyncDisposable
                 {
                     Ts1SessionRuntime? runtime = _orderedRuntimes[i];
                     IClientHostDirectTcpExit? direct = _orderedDirectExits[i];
-                    bool runtimeConnected = runtime is not null
-                        && runtime.Status.State == Ts1RuntimeState.Connected
-                        && runtime.CurrentSession is { IsClosed: false };
                     if (direct is not null)
                     {
-                        if (direct.State == Ts1RuntimeState.Connected || (direct.State == Ts1RuntimeState.Unavailable && direct.AllowsLegacyFallback && runtimeConnected))
+                        if (direct.State == Ts1RuntimeState.Connected)
                             connected++;
-                        if (direct.State == Ts1RuntimeState.Faulted || (runtime?.Status.State == Ts1RuntimeState.Faulted && direct.State != Ts1RuntimeState.Connected))
+                        if (direct.State == Ts1RuntimeState.Faulted)
                             faulted = true;
                     }
                     else
                     {
+                        bool runtimeConnected = runtime is not null
+                            && runtime.Status.State == Ts1RuntimeState.Connected
+                            && runtime.CurrentSession is { IsClosed: false };
                         if (runtimeConnected)
                             connected++;
                         if (runtime?.Status.State == Ts1RuntimeState.Faulted)
@@ -562,17 +552,15 @@ public sealed class ClientHost : IAsyncDisposable
         if (runtime is null && direct is null)
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected node has no injected carrier runtime.");
         Ts1Session? session = runtime?.CurrentSession;
-        bool runtimeConnected = runtime is not null && runtime.Status.State == Ts1RuntimeState.Connected && session is not null && !session.IsClosed;
         if (direct is not null)
         {
             if (direct.State == Ts1RuntimeState.Connected)
-                return new ResolvedExit(runtime, session, direct);
-            if (direct.State == Ts1RuntimeState.Unavailable && direct.AllowsLegacyFallback && runtimeConnected)
-                return new ResolvedExit(runtime, session, null);
+                return new ResolvedExit(null, null, direct);
             Volatile.Write(ref _lastTcpDispatchDiagnostic,
-                $"precheck: direct={direct.State} fallbackAllowed={direct.AllowsLegacyFallback} runtime={runtime?.Status.State}");
+                $"precheck: direct={direct.State}");
             throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit is not connected.");
         }
+        bool runtimeConnected = runtime is not null && runtime.Status.State == Ts1RuntimeState.Connected && session is not null && !session.IsClosed;
         if (!runtimeConnected)
         {
             Volatile.Write(ref _lastTcpDispatchDiagnostic,

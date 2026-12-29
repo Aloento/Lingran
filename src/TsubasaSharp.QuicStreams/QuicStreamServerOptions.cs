@@ -47,7 +47,10 @@ public sealed record QuicStreamServerOptions
     /// <summary>Bound on unauthenticated plus active admission slots. Defaults to 4; valid range 1..32.</summary>
     public int MaxConcurrentSessions { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentSessions;
 
-    /// <summary>Application live-flow bound per connection. Defaults to 64; valid range 1..64.</summary>
+    /// <summary>
+    /// Application live-flow bound per connection. Defaults to 64; valid range 1..256. The server
+    /// transport advertises max(66, this value + 2) inbound bidirectional streams (66 at the default).
+    /// </summary>
     public int MaxConcurrentFlowsPerConnection { get; init; } = QuicStreamProtocol.DefaultMaxConcurrentFlowsPerConnection;
 
     /// <summary>Global live-flow bound across connections (existing TcpExitService semantic). Defaults to 64.</summary>
@@ -77,7 +80,7 @@ public sealed record QuicStreamServerOptions
     /// <summary>Bound for connection teardown and server disposal. Default 10 seconds.</summary>
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
-    /// <summary>Per-flow per-direction relay buffer size. Default 16 KiB; 512 bytes through 1 MiB.</summary>
+    /// <summary>Per-flow per-direction relay buffer size. Default 16 KiB; 16 KiB through 1 MiB.</summary>
     public int StreamBufferSize { get; init; } = QuicStreamProtocol.DefaultStreamBufferSize;
 
     /// <summary>Validates the options for starting a QUIC-STREAM/1 server.</summary>

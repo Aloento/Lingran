@@ -45,12 +45,7 @@ internal static class ClientHostRuntimeExitHealth
         return new ExitHealthSnapshot(observations);
     }
 
-    internal static ExitHealth Observe(IClientHostDirectTcpExit direct, Ts1SessionRuntime? runtime)
-    {
-        if (direct.State == Ts1RuntimeState.Unavailable && direct.AllowsLegacyFallback && runtime is not null)
-            return Observe(runtime.Status, runtime.CurrentSession);
-        return Classify(direct.State);
-    }
+    internal static ExitHealth Observe(IClientHostDirectTcpExit direct) => Classify(direct.State);
 
     internal static ExitHealthSnapshot Capture(string[] nodeIds, Ts1SessionRuntime?[] runtimes, IClientHostDirectTcpExit?[] directExits)
     {
@@ -60,7 +55,7 @@ internal static class ClientHostRuntimeExitHealth
             IClientHostDirectTcpExit? direct = directExits[i];
             Ts1SessionRuntime? runtime = runtimes[i];
             ExitHealth health = direct is not null
-                ? Observe(direct, runtime)
+                ? Observe(direct)
                 : runtime is not null ? Observe(runtime.Status, runtime.CurrentSession) : ExitHealth.Unknown;
             observations[i] = new ExitObservation(nodeIds[i], health);
         }

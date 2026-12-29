@@ -16,15 +16,13 @@ public sealed class QuicStreamNodeBinding
         Uri endpoint,
         string serverName,
         QuicStreamExitSession session,
-        ClientHostExit exit,
-        MsQuicNodeBinding? legacyBinding)
+        ClientHostExit exit)
     {
         NodeId = nodeId;
         Endpoint = endpoint;
         ServerName = serverName;
         Session = session;
         Exit = exit;
-        LegacyBinding = legacyBinding;
     }
 
     /// <summary>The client host node id.</summary>
@@ -37,8 +35,6 @@ public sealed class QuicStreamNodeBinding
     public QuicStreamExitSession Session { get; }
     /// <summary>The ClientHostExit wiring this node to the composer.</summary>
     public ClientHostExit Exit { get; }
-    /// <summary>When legacy fallback was requested, the existing direct MsQuic (ts1-msquic-direct/1) binding used only after an ALPN refusal before any bearer.</summary>
-    public MsQuicNodeBinding? LegacyBinding { get; }
 
     /// <inheritdoc />
     public override string ToString() => $"QUIC-STREAM/1 node binding {NodeId}";
@@ -48,8 +44,9 @@ public sealed class QuicStreamNodeBinding
 /// Explicit opt-in composition of the QUIC-STREAM/1 profile into the existing ClientHost. It binds
 /// one session and one ClientHostExit per plan node using the same plan, endpoint, trust-root and
 /// credential checks as <see cref="MsQuicClientHostComposer"/>, and never opens a connection here.
-/// An optional legacy MsQuic binding may be attached; ClientHost uses it only when the thin ALPN
-/// was refused before any bearer was sent and the legacy carrier is connected.
+/// The thin profile is the only transport bound by this composer: there is no legacy TS1 carrier,
+/// authentication gate or fallback path for a node. A refused ALPN or any other failed thin startup
+/// therefore leaves that exit unavailable/faulted and never connects or authenticates elsewhere.
 /// </summary>
 public static class QuicStreamClientHostComposer
 {
@@ -68,36 +65,8 @@ public static class QuicStreamClientHostComposer
         {
             ClientHostNode node = validated[index].Node;
             var session = new QuicStreamExitSession(node.Id, validated[index].Endpoint, validated[index].ServerName, validated[index].Credential, options);
-            var exit = new ClientHostExit(node.Id, carrierFactories: null, authenticationGate: null, directTcpExit: session);
-            bindings.Add(new QuicStreamNodeBinding(node.Id, validated[index].Endpoint, validated[index].ServerName, session, exit, legacyBinding: null));
-        }
-        return bindings;
-    }
-
-    /// <summary>
-    /// Binds the thin profile and the existing direct MsQuic TS1 carrier for every node. The thin
-    /// session is preferred; the legacy carrier is used only after an ALPN refusal before bearer.
-    /// </summary>
-    public static IReadOnlyList<QuicStreamNodeBinding> BindWithLegacyFallback(
-        ClientHostPlan plan,
-        ClientHostSecrets secrets,
-        QuicStreamClientOptions options,
-        MsQuicClientHostOptions legacyOptions)
-    {
-        ArgumentNullException.ThrowIfNull(plan);
-        ArgumentNullException.ThrowIfNull(secrets);
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(legacyOptions);
-        List<(ClientHostNode Node, Uri Endpoint, string ServerName, Ts1Credential Credential)> validated = Validate(plan, secrets, options);
-        IReadOnlyList<MsQuicNodeBinding> legacy = MsQuicClientHostComposer.Bind(plan, secrets, legacyOptions);
-        var bindings = new List<QuicStreamNodeBinding>(validated.Count);
-        for (int index = 0; index < validated.Count; index++)
-        {
-            ClientHostNode node = validated[index].Node;
-            MsQuicNodeBinding legacyBinding = legacy[index];
-            var session = new QuicStreamExitSession(node.Id, validated[index].Endpoint, validated[index].ServerName, validated[index].Credential, options);
-            var exit = new ClientHostExit(node.Id, legacyBinding.CarrierFactory is null ? null : [legacyBinding.CarrierFactory], legacyBinding.AuthenticationGate, session);
-            bindings.Add(new QuicStreamNodeBinding(node.Id, validated[index].Endpoint, validated[index].ServerName, session, exit, legacyBinding));
+            var exit = new ClientHostExit(node.Id, session);
+            bindings.Add(new QuicStreamNodeBinding(node.Id, validated[index].Endpoint, validated[index].ServerName, session, exit));
         }
         return bindings;
     }
@@ -136,38 +105,6 @@ public static class QuicStreamClientHostComposer
         bindings = Bind(plan, secrets, options);
         MsQuicHostRuntime.EnsureSupported();
         return ClientHostType.Create(plan, policySnapshot, ExitsOf(bindings), secrets, hostOptions);
-    }
-
-    /// <summary>
-    /// Creates the real ClientHost with the thin profile preferred and the existing direct MsQuic
-    /// TS1 carrier as the ALPN-only legacy fallback. An explicit different carrier preference is rejected.
-    /// </summary>
-    public static ClientHostType CreateHostWithLegacyFallback(
-        ClientHostPlan plan,
-        CompiledPolicySnapshot policySnapshot,
-        ClientHostSecrets secrets,
-        QuicStreamClientOptions options,
-        MsQuicClientHostOptions legacyOptions,
-        ClientHostOptions? hostOptions = null)
-    {
-        return CreateHostWithLegacyFallback(plan, policySnapshot, secrets, options, legacyOptions, hostOptions, out _);
-    }
-
-    /// <summary>Creates the fallback-capable real ClientHost and returns the node bindings.</summary>
-    public static ClientHostType CreateHostWithLegacyFallback(
-        ClientHostPlan plan,
-        CompiledPolicySnapshot policySnapshot,
-        ClientHostSecrets secrets,
-        QuicStreamClientOptions options,
-        MsQuicClientHostOptions legacyOptions,
-        ClientHostOptions? hostOptions,
-        out IReadOnlyList<QuicStreamNodeBinding> bindings)
-    {
-        ArgumentNullException.ThrowIfNull(policySnapshot);
-        ClientHostOptions effective = MsQuicClientHostComposer.WithQuicNative(hostOptions);
-        bindings = BindWithLegacyFallback(plan, secrets, options, legacyOptions);
-        MsQuicHostRuntime.EnsureSupported();
-        return ClientHostType.Create(plan, policySnapshot, ExitsOf(bindings), secrets, effective);
     }
 
     private static ClientHostExit[] ExitsOf(IReadOnlyList<QuicStreamNodeBinding> bindings)
