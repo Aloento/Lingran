@@ -1,5 +1,6 @@
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.HttpLane;
+using TsubasaSharp.MsQuic;
 
 namespace TsubasaSharp.MsQuic.Hosting;
 
@@ -11,6 +12,16 @@ public sealed class MsQuicClientHostOptions
 
     /// <summary>TS1 Mps for every node.</summary>
     public int MaxPacketSize { get; init; } = DefaultMaxPacketSize;
+
+    /// <summary>
+    /// Opt in to the experimental hybrid carrier: TS1 UnreliableMessages DataMessage records use
+    /// RFC 9221 QUIC DATAGRAM and all other TS1 records stay on the authenticated framed stream.
+    /// Default false. Both the client and the server must opt in; there is no fallback or downgrade.
+    /// </summary>
+    public bool EnableUnreliableDatagrams { get; init; }
+
+    /// <summary>Explicit bounds for the experimental DATAGRAM path; must be non-null.</summary>
+    public MsQuicDatagramOptions DatagramOptions { get; init; } = new();
 
     /// <summary>
     /// Bound for resolution, QUIC handshake, opening the stream, and the admission preamble.
@@ -33,5 +44,5 @@ public sealed class MsQuicClientHostOptions
 
     /// <inheritdoc />
     public override string ToString() =>
-        $"MsQuicClientHostOptions {{ MaxPacketSize = {MaxPacketSize}, HandshakeTimeout = {HandshakeTimeout}, IdleTimeout = {IdleTimeout}, TrustRoots = {TrustRoots?.Count ?? 0}, TimeProvider = {TimeProvider?.GetType().Name ?? "null"} }}";
+        $"MsQuicClientHostOptions {{ MaxPacketSize = {MaxPacketSize}, EnableUnreliableDatagrams = {EnableUnreliableDatagrams}, DatagramOptions = {DatagramOptions}, HandshakeTimeout = {HandshakeTimeout}, IdleTimeout = {IdleTimeout}, TrustRoots = {TrustRoots?.Count ?? 0}, TimeProvider = {TimeProvider?.GetType().Name ?? "null"} }}";
 }

@@ -2,14 +2,17 @@
 
 A single-connection, pure-C# carrier for Tsubasa TS1 sessions built directly on native MsQuic
 through the MIT-licensed `Meziantou.Framework.MsQuic` 1.0.4 binding. It is **not** a
-WebTransport or HTTP/3 wrapper: TS1 packets are carried either as product TS1_PACKET frames on
-one QUIC bidirectional byte stream, or one TS1 packet per RFC 9221 QUIC DATAGRAM.
+WebTransport or HTTP/3 wrapper. The default carrier maps TS1 packets to product TS1_PACKET
+frames on one QUIC bidirectional byte stream. An explicit opt-in pure-datagram mode maps one
+TS1 packet per RFC 9221 QUIC DATAGRAM. An experimental hybrid mode puts only TS1 DataMessage
+records in QUIC DATAGRAM and keeps every other record on the framed stream.
 
 **Experimental candidate.** It builds, has committed env-gated native loopback tests
 (`tests/TsubasaSharp.MsQuic.Tests`), and is registered in the repository solution. The lower-level
 library is standalone; the separate opt-in [`TsubasaSharp.MsQuic.Hosting`](../TsubasaSharp.MsQuic.Hosting/README.md)
-library composes a stream-only direct-QUIC host path from explicit code, not from the CLI or
-configuration. This candidate has no production qualification.
+library composes direct-QUIC hosts (reliable stream by default, with an explicit experimental
+unreliable-DATAGRAM opt-in) from code, not from the CLI or configuration. This candidate has
+no production qualification.
 
 ## API
 
@@ -60,10 +63,11 @@ and call `carrier.StartReceiving()` after the session exists.
 - **Datagram mode** maps one TS1 packet to exactly one `SendDatagramAsync` call and one
   `ReceiveDatagramAsync` result. It never fragments, truncates, or retries a TS1 packet on a
   reliable stream. No internal retransmission or reordering exists at this layer; that is TS1's job.
-- **Allowance.** `GetTxAllowanceBytes()` is `Mps` while open (so every packet up to Mps may be
-  attempted); `WaitForTxAllowanceAsync` completes synchronously unless already cancelled.
-  QUIC flow control / DATAGRAM queueing is the bounded backpressure mechanism. TS1's own
-  session/flow windows bound its pending backlog.
+- **Allowance.** Reliable-stream mode returns `Mps` while open and `WaitForTxAllowanceAsync`
+  completes synchronously unless already cancelled; QUIC stream flow control and TS1's own
+  flow windows supply backpressure. Pure and hybrid datagram modes use the explicit bounded
+  send budget described below; `WaitForTxAllowanceAsync` waits for a release, close or
+  cancellation instead of polling.
 - **Security evidence.** The carrier requires a production-ready
   `Ts1CarrierSecurityEvidence` (verified TLS 1.3 transport, authenticated, no 0-RTT) and
   refuses anything else. The carrier **does not validate certificates itself**: the caller
@@ -96,6 +100,62 @@ before any I/O. Cancellation before/during a send is propagated as
 `OperationCanceledException`. Use a conservative Mps (at most the minimum observed negotiated
 maximum); do not hard-code 1200.
 
+
+### Opt-in unreliable-message DATAGRAM carrier (experimental)
+
+`MsQuicTs1CarrierTransport.UnreliableDatagram` is selected with
+`CreateUnreliableDatagram(connection, stream, mps, security, admissionTag, datagramOptions?)`.
+It requires both an open bidirectional stream and negotiated QUIC DATAGRAM. The
+`admissionTag` is exactly 16 bytes and must be a fresh, unpredictable session value delivered
+to the peer only after authenticated admission. The low-level factory relies on the caller for
+that property; `MsQuicHostProtocol` in the Hosting project provides the authenticated
+negotiation and is the recommended composition.
+
+Outbound TS1 packets are classified by record type. `RecordType.DataMessage` records are
+copied, in order, into a TS1 packet containing only DataMessage records in one QUIC DATAGRAM.
+All other records (including FlowOpen, FlowFinish, FlowReport and DataReliable) stay in a
+product TS1_PACKET frame on the stream. A mixed packet is split into up to two packets that
+retain the original 8-byte TS1 header, including packet_seq; each side preserves its own
+record order. On receive, a reliable record in a datagram, a DataMessage on the stream, a
+malformed partition, or a missing/wrong tag raises `DatagramProtocolViolations` and terminates
+the carrier with `ProtocolError`. An untagged or stale datagram is never delivered to TS1.
+
+Each hybrid wire datagram is `admissionTag (16 bytes) || TS1 datagram packet`. The tag counts
+against the negotiated datagram maximum: Mps must be at most `MaxDatagramSendSize - 16`.
+`CreateUnreliableDatagram` throws a typed `MsQuicDatagramUnavailableException` when datagrams
+were not negotiated or the live maximum is too small. `SendPacketAsync` rechecks the live
+maximum including the tag; if over it, it increments `OversizeRejected`, terminates, and
+returns `Closed` without truncation or stream fallback. Pure `CreateDatagram` does not use a
+tag. The host negotiates the bounds from both live maxima and never hard-codes 1200.
+
+Datagrams are never retransmitted and never become reliable. QUIC also does not order a
+stream record against a datagram record. If one TS1 packet carries the final DataMessage
+and a flow control record (for example FlowFinish), the two split packets may arrive in
+either order. This experimental mode does not add a cross-carrier sequencing barrier, and
+the split packets keep the original packet_seq (the current TS1 receiver does not use it
+for ordering or deduplication). Review these limitations before considering production use.
+
+### Datagram send budget
+
+`MsQuicDatagramOptions` applies to pure and hybrid datagram carriers. It bounds
+`SendWindowBytes` (default 1 MiB; 64 B..16 MiB), `MaxOutstandingSends` (default 256;
+1..4096), and `ReceiveQueueCapacity` (default 64; 1..1024); the send window must be at least
+Mps. A hybrid packet with any DataMessage reserves its full originating TS1 packet length,
+including records that took the reliable stream. Pure datagram reserves the packet length.
+A reliable-only packet consumes no datagram budget.
+
+A send reserves synchronously before `SendDatagramAsync`, and its lease is released only when
+the wrapper send task completes. That task completes at MsQuic's native locally-sent point,
+not at peer receipt or acknowledgement. The budget therefore bounds unresolved wrapper
+sends; it is not a congestion window and is not an ACK. `GetTxAllowanceBytes()` returns at
+most Mps and falls toward 0 as the window or outstanding count fills.
+`WaitForTxAllowanceAsync` parks on a shared signal and wakes on a completion, close/disposal
+or cancellation without polling. Each carrier can own at most MaxOutstandingSends tracked
+send tasks. `ReceivedDatagramQueueCapacity` bounds the wrapper receive channel (full queue
+drops oldest); the carrier also holds at most 64 packets before `Attach`.
+`DatagramSendsCompleted` and `DatagramSendsFaulted` count wrapper task outcomes and do not
+imply delivery or acknowledgement by the peer.
+
 ## Runtime requirement
 
 `Meziantou.Framework.MsQuic` P/Invokes `msquic.dll` from the **application's runtime
@@ -118,14 +178,18 @@ The DLL is not checked into this project.
 
 ## Tests
 
-`tests/TsubasaSharp.MsQuic.Tests` contains the committed native loopback tests: datagram
-maximum boundary and oversize rejection without stream fallback, reliable-stream TS1 frame
-boundaries (8/1000/1200 bytes) and malformed-EOF failure, and single-observer /
-single-receive-loop / idempotent-close contract validation. They use only an in-memory synthetic
-root and leaf (CN=localhost, SAN localhost, serverAuth EKU, exact leaf SHA-256 pin), TLS 1.3
-and strict hostname validation — never production certificates or real node addresses.
+`tests/TsubasaSharp.MsQuic.Tests` contains 8 tests. Five ungated facts cover hybrid packet
+classification/splitting (including undefined header flags, byte and order preservation,
+malformed boundaries and record-count limits), the send budget (byte and operation limits,
+release wake, close and cancellation, idempotent release) and the datagram option bounds.
+Three env-gated native loopback tests cover datagram maximum boundary and oversize rejection
+without stream fallback, reliable-stream TS1 frame boundaries (8/1000/1200 bytes) and
+malformed-EOF failure, and single-observer / single-receive-loop / idempotent-close contract
+validation. They use only an in-memory synthetic root and leaf (CN=localhost, SAN localhost,
+serverAuth EKU, exact leaf SHA-256 pin), TLS 1.3 and strict hostname validation — never
+production certificates or real node addresses.
 
-The tests are env-gated because they need Windows x64 and the MsQuic 2.6.5 OpenSSL runtime:
+The native tests are env-gated because they need Windows x64 and the MsQuic 2.6.5 OpenSSL runtime:
 
 ```powershell
 $env:TSUBASHARP_MSQUIC_INTEGRATION = "1"
@@ -135,11 +199,10 @@ dotnet test tests/TsubasaSharp.MsQuic.Tests/TsubasaSharp.MsQuic.Tests.csproj -c 
 
 When `MsQuicNativeDll` is set, the test project adds a self-contained win-x64 runtime and copies
 that DLL into its output as `msquic.dll`, so the wrapper's runtime-directory lookup loads 2.6.5
-instead of the shared framework's 2.5.12. Without `MsQuicNativeDll` or without
-`TSUBASHARP_MSQUIC_INTEGRATION=1`, all three tests are discovered and skipped. The test project
-is registered in the solution alongside the carrier. Local runs against the
-2.6.5 runtime above: 3/3 passed, repeated three times; the test output's `msquic.dll` SHA-256
-equalled `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
+instead of the shared framework's 2.5.12. Without both the env flag and the DLL property, the
+five unit facts pass and the three native tests are discovered and skipped. Local gated run
+against the 2.6.5 DLL above: 8 passed, 0 failed, 0 skipped. The output DLL SHA-256 equalled
+`7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`.
 
 ## Loopback evidence (descriptive only — not a performance gate)
 
@@ -197,10 +260,12 @@ still single-machine, same-process Windows loopback measurements — descriptive
 
 Known gaps: no A1/stageB or lossy-netem claims; only single-machine, same-process Windows
 loopback evidence; not validated on Linux or with MsQuic's Schannel build. Host wiring exists
-only through the explicit opt-in MsQuic.Hosting library (stream-only; not CLI or configuration)
-and has no production qualification. The committed tests cover the carrier directly and are env-gated;
-they do not establish lossy or Internet throughput. This candidate is a feasible transport
-seam, not a production speed result. Wider upstream and lossy-network measurements remain future work.
+only through the explicit opt-in MsQuic.Hosting library (reliable stream by default, with the
+experimental unreliable-DATAGRAM opt-in; not CLI or configuration) and has no production
+qualification. The committed tests cover the carrier directly and are env-gated; they do not
+establish lossy or Internet throughput. The loopback evidence above predates and does not
+measure the hybrid datagram path. This candidate is a feasible transport seam, not a
+production speed result. Wider upstream and lossy-network measurements remain future work.
 
 ## Attribution and licenses
 

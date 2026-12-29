@@ -33,6 +33,10 @@ public static class MsQuicClientHostComposer
         MsQuicHostTimeouts.RequireBoundedPositive(options.IdleTimeout, nameof(options));
         if (options.MaxPacketSize is < Ts1FrameCodec.MinimumMaxPacketSize or > Ts1FrameCodec.MaximumMaxPacketSize)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxPacketSize must be between 64 and 65535 bytes.");
+        if (options.DatagramOptions is null) throw new ArgumentException("Datagram options are required.", nameof(options));
+        options.DatagramOptions.Validate();
+        if (options.EnableUnreliableDatagrams && options.DatagramOptions.SendWindowBytes < options.MaxPacketSize)
+            throw new ArgumentOutOfRangeException(nameof(options), "Datagram SendWindowBytes must be at least MaxPacketSize when unreliable datagrams are enabled.");
 
         X509Certificate2[] trustRoots = options.TrustRoots is null ? [] : options.TrustRoots.ToArray();
         if (trustRoots.Length == 0 || trustRoots.Any(static root => root is null))

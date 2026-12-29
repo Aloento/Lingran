@@ -107,15 +107,19 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
         timeout.CancelAfter(_options.HandshakeTimeout);
         CancellationToken operationToken = timeout.Token;
 
+        bool datagramMode = _options.EnableUnreliableDatagrams;
+        string expectedAlpn = datagramMode ? MsQuicHostProtocol.DatagramAlpnText : MsQuicHostProtocol.AlpnText;
         var clientOptions = new MsQuicClientConnectionOptions
         {
             RemoteEndPoint = remote,
             IdleTimeout = _options.IdleTimeout,
+            EnableDatagrams = datagramMode,
+            ReceivedDatagramQueueCapacity = datagramMode ? _options.DatagramOptions.ReceiveQueueCapacity : 1024,
             ClientAuthenticationOptions = new SslClientAuthenticationOptions
             {
                 TargetHost = _serverName,
                 EnabledSslProtocols = SslProtocols.Tls13,
-                ApplicationProtocols = [MsQuicHostProtocol.Alpn],
+                ApplicationProtocols = [datagramMode ? MsQuicHostProtocol.DatagramAlpn : MsQuicHostProtocol.Alpn],
                 RemoteCertificateValidationCallback = validator.Callback,
             },
         };
@@ -125,21 +129,58 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
         try
         {
             connection = await MsQuicConnection.ConnectAsync(clientOptions, operationToken).ConfigureAwait(false);
-            if (!string.Equals(connection.NegotiatedApplicationProtocol.ToString(), MsQuicHostProtocol.AlpnText, StringComparison.Ordinal))
+            if (!string.Equals(connection.NegotiatedApplicationProtocol.ToString(), expectedAlpn, StringComparison.Ordinal))
                 throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy, "The direct MsQuic peer did not negotiate the required TS1 ALPN.");
+            if (datagramMode && (!connection.IsDatagramSendEnabled ||
+                connection.MaxDatagramSendSize < 64 + MsQuicHostProtocol.DatagramAdmissionTagLength))
+                throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.Unavailable, "The direct MsQuic ALPN was selected, but QUIC DATAGRAM was not negotiated; refusing any downgrade to the framed stream.");
             if (connection.RemoteCertificate is null || validator.Accepted == 0)
                 throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy, "The direct MsQuic peer did not satisfy strict TLS 1.3 server certificate authentication.");
 
             stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, operationToken).ConfigureAwait(false);
             await MsQuicHostProtocol.WriteAdmissionRequestAsync(stream, token, operationToken).ConfigureAwait(false);
-            byte response = await MsQuicHostProtocol.ReadAdmissionResponseAsync(stream, operationToken).ConfigureAwait(false);
-            if (response == MsQuicHostProtocol.Rejected)
-                throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.AuthenticationFailed, "The direct MsQuic peer rejected the bearer credential; no TS1 session was admitted.");
-            if (response != MsQuicHostProtocol.Accepted)
-                throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy, "The direct MsQuic peer returned an invalid admission response.");
+            int effectiveMps = _options.MaxPacketSize;
+            byte[]? datagramAdmissionTag = null;
+            if (datagramMode)
+            {
+                int offered = Math.Min(_options.MaxPacketSize,
+                    connection.MaxDatagramSendSize - MsQuicHostProtocol.DatagramAdmissionTagLength);
+                if (offered < 64)
+                    throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.Unavailable, "The negotiated QUIC DATAGRAM maximum is too small for a TS1 packet.");
+                await MsQuicHostProtocol.WriteDatagramRequestOfferAsync(stream, offered, operationToken).ConfigureAwait(false);
+                (byte response, int chosenMps, byte[] admissionTag) =
+                    await MsQuicHostProtocol.ReadDatagramAdmissionResponseAsync(stream, operationToken).ConfigureAwait(false);
+                if (response == MsQuicHostProtocol.Rejected)
+                    throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.AuthenticationFailed, "The direct MsQuic peer rejected the bearer credential; no TS1 session was admitted.");
+                if (response != MsQuicHostProtocol.Accepted || chosenMps < 64 || chosenMps > offered ||
+                    chosenMps > _options.MaxPacketSize ||
+                    (long)chosenMps + MsQuicHostProtocol.DatagramAdmissionTagLength > connection.MaxDatagramSendSize ||
+                    admissionTag.Length != MsQuicHostProtocol.DatagramAdmissionTagLength)
+                    throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy, "The direct MsQuic peer returned an invalid or unnegotiated datagram Mps.");
+                int stale = MsQuicPreAdmissionDatagramDrain.DiscardBuffered(
+                    connection, _options.DatagramOptions.ReceiveQueueCapacity);
+                if (stale == _options.DatagramOptions.ReceiveQueueCapacity)
+                {
+                    throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy,
+                        "The direct MsQuic peer flooded the bounded receive queue with pre-admission datagrams.");
+                }
+                effectiveMps = chosenMps;
+                datagramAdmissionTag = admissionTag;
+            }
+            else
+            {
+                byte response = await MsQuicHostProtocol.ReadAdmissionResponseAsync(stream, operationToken).ConfigureAwait(false);
+                if (response == MsQuicHostProtocol.Rejected)
+                    throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.AuthenticationFailed, "The direct MsQuic peer rejected the bearer credential; no TS1 session was admitted.");
+                if (response != MsQuicHostProtocol.Accepted)
+                    throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy, "The direct MsQuic peer returned an invalid admission response.");
+            }
 
-            MsQuicTs1Carrier carrier = MsQuicTs1Carrier.CreateReliableStream(
-                connection, stream, _options.MaxPacketSize, Ts1CarrierSecurityEvidence.Tls13Authenticated);
+            MsQuicTs1Carrier carrier = datagramMode
+                ? MsQuicTs1Carrier.CreateUnreliableDatagram(connection, stream, effectiveMps,
+                    Ts1CarrierSecurityEvidence.Tls13Authenticated, datagramAdmissionTag!, _options.DatagramOptions)
+                : MsQuicTs1Carrier.CreateReliableStream(
+                    connection, stream, _options.MaxPacketSize, Ts1CarrierSecurityEvidence.Tls13Authenticated);
             return new MsQuicHostConnection(carrier);
         }
         catch (Ts1CarrierConnectException)
@@ -166,6 +207,11 @@ public sealed class MsQuicCarrierFactory : ITs1CarrierFactory
         {
             await DisposeQuietlyAsync(stream, connection).ConfigureAwait(false);
             throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.SecurityPolicy, exception.Message, exception);
+        }
+        catch (MsQuicDatagramUnavailableException exception)
+        {
+            await DisposeQuietlyAsync(stream, connection).ConfigureAwait(false);
+            throw new Ts1CarrierConnectException(Ts1CarrierConnectFailure.Unavailable, exception.Message, exception);
         }
         catch (Exception exception) when (exception is MsQuicException or IOException or SocketException)
         {

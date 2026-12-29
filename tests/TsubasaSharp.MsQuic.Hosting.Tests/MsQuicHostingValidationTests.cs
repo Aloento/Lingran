@@ -325,6 +325,66 @@ public sealed class MsQuicHostingValidationTests
     }
 
     [Fact]
+    public async Task Datagram_options_are_explicit_and_bounded_for_both_hosts()
+    {
+        Assert.False(new MsQuicClientHostOptions().EnableUnreliableDatagrams);
+        Assert.False(new MsQuicServerOptions().EnableUnreliableDatagrams);
+        Assert.Null(Record.Exception(() => new MsQuicDatagramOptions().Validate()));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicDatagramOptions { SendWindowBytes = 63 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicDatagramOptions { SendWindowBytes = 16 * 1024 * 1024 + 1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicDatagramOptions { MaxOutstandingSends = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicDatagramOptions { MaxOutstandingSends = 4097 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicDatagramOptions { ReceiveQueueCapacity = 0 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicDatagramOptions { ReceiveQueueCapacity = 1025 }.Validate());
+
+        using SyntheticCertFixture fixture = SyntheticCertFixture.Create();
+        var authenticator = new BearerTokenService(new InMemoryBearerTokenStore());
+        MsQuicSessionHandler handler = static (_, _) => ValueTask.CompletedTask;
+        var validServer = new MsQuicServerOptions
+        {
+            Authenticator = authenticator,
+            Handler = handler,
+            ServerCertificate = fixture.Leaf,
+            EnableUnreliableDatagrams = true,
+            DatagramOptions = new MsQuicDatagramOptions { SendWindowBytes = 1200 },
+            MaxPacketSize = 1200,
+        };
+        Assert.Null(Record.Exception(validServer.Validate));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MsQuicServerOptions
+        {
+            Authenticator = authenticator,
+            Handler = handler,
+            ServerCertificate = fixture.Leaf,
+            MaxPacketSize = 1201,
+            EnableUnreliableDatagrams = true,
+            DatagramOptions = new MsQuicDatagramOptions { SendWindowBytes = 1200 },
+        }.Validate());
+        Assert.Throws<ArgumentException>(() => new MsQuicServerOptions
+        {
+            Authenticator = authenticator,
+            Handler = handler,
+            ServerCertificate = fixture.Leaf,
+            DatagramOptions = null!,
+        }.Validate());
+
+        var node = MsQuicHostTestData.Node(MsQuicHostTestData.NodeA, new Uri("https://127.0.0.1:4433/"), "edge.invalid");
+        ClientHostPlan plan = MsQuicHostTestData.Plan(node);
+        using ClientHostSecrets secrets = await MsQuicHostTestData.ResolveSecretsAsync(plan, MsQuicHostTestData.SyntheticToken());
+        var invalidClient = new MsQuicClientHostOptions
+        {
+            TrustRoots = [fixture.Root],
+            MaxPacketSize = 1201,
+            EnableUnreliableDatagrams = true,
+            DatagramOptions = new MsQuicDatagramOptions { SendWindowBytes = 1200 },
+        };
+        Assert.Throws<ArgumentOutOfRangeException>(() => MsQuicClientHostComposer.Bind(plan, secrets, invalidClient));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MsQuicClientHostComposer.Bind(plan, secrets,
+            new MsQuicClientHostOptions { TrustRoots = [fixture.Root], DatagramOptions = new MsQuicDatagramOptions { MaxOutstandingSends = 0 } }));
+        Assert.Throws<ArgumentException>(() => MsQuicClientHostComposer.Bind(plan, secrets,
+            new MsQuicClientHostOptions { TrustRoots = [fixture.Root], DatagramOptions = null! }));
+    }
+
+    [Fact]
     public void Strict_validator_accepts_only_the_rooted_hostname_chain()
     {
         using SyntheticCertFixture fixture = SyntheticCertFixture.Create();
