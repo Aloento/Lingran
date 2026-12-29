@@ -500,6 +500,7 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
+        var profile = QuicStreamProfile.LegacyV0;
         var bind = string.Empty;
         var port = 0;
         var tokenStoreDirectory = string.Empty;
@@ -520,6 +521,9 @@ internal static class ConfigJsonReader
         {
             switch (field.Name)
             {
+                case "profile":
+                    profile = ReadQuicStreamProfile(field.Value, field.Path, bag);
+                    break;
                 case "bind":
                     hasBind = true;
                     bind = ReadString(field.Value, field.Path, bag);
@@ -573,6 +577,7 @@ internal static class ConfigJsonReader
 
         return new ServerQuicStreamConfig
         {
+            Profile = profile,
             Bind = bind,
             Port = port,
             TokenStoreDirectory = tokenStoreDirectory,
@@ -594,6 +599,7 @@ internal static class ConfigJsonReader
         if (fields is null)
             return null;
 
+        var profile = QuicStreamProfile.LegacyV0;
         var streamReceiveWindowBytes = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
@@ -602,6 +608,9 @@ internal static class ConfigJsonReader
         {
             switch (field.Name)
             {
+                case "profile":
+                    profile = ReadQuicStreamProfile(field.Value, field.Path, bag);
+                    break;
                 case "streamReceiveWindowBytes":
                     streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
                     break;
@@ -622,6 +631,7 @@ internal static class ConfigJsonReader
 
         return new ClientQuicStreamConfig
         {
+            Profile = profile,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
@@ -646,6 +656,27 @@ internal static class ConfigJsonReader
         {
             bag.Add(ConfigErrorCodes.InvalidEnum, path);
             return QuicStreamCongestionControl.Cubic;
+        }
+        return parsed.Value;
+    }
+
+    private static QuicStreamProfile ReadQuicStreamProfile(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return QuicStreamProfile.LegacyV0;
+        }
+        var parsed = value.GetString() switch
+        {
+            "legacyV0" => QuicStreamProfile.LegacyV0,
+            "http3Exit" => QuicStreamProfile.Http3Exit,
+            _ => (QuicStreamProfile?)null,
+        };
+        if (parsed is null)
+        {
+            bag.Add(ConfigErrorCodes.InvalidEnum, path);
+            return QuicStreamProfile.LegacyV0;
         }
         return parsed.Value;
     }

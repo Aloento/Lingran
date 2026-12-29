@@ -47,6 +47,7 @@ public static class ConfigErrorCodes
     public const string ReferenceNotFound = "config.reference_not_found";
     public const string OptionNotAllowed = "config.option_not_allowed";
     public const string ListenPortConflict = "config.listen_port_conflict";
+    public const string QuicStreamListenerMismatch = "config.quic_stream_listener_mismatch";
     public const string PortConflict = "config.port_conflict";
     public const string SelfSignedRiskNotAcknowledged = "config.self_signed_risk_not_acknowledged";
     public const string AcmeTermsNotAgreed = "config.acme_terms_not_agreed";

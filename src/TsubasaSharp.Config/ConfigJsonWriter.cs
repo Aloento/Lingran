@@ -135,6 +135,7 @@ internal static class ConfigJsonWriter
     private static void WriteServerQuicStream(Utf8JsonWriter writer, ServerQuicStreamConfig quicStream)
     {
         writer.WriteStartObject();
+        writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
         writer.WriteString("bind", quicStream.Bind);
         writer.WriteNumber("port", quicStream.Port);
         writer.WriteString("tokenStoreDirectory", quicStream.TokenStoreDirectory);
@@ -154,6 +155,7 @@ internal static class ConfigJsonWriter
     private static void WriteClientQuicStream(Utf8JsonWriter writer, ClientQuicStreamConfig quicStream)
     {
         writer.WriteStartObject();
+        writer.WriteString("profile", WriteQuicStreamProfile(quicStream.Profile));
         writer.WriteNumber("streamReceiveWindowBytes", quicStream.StreamReceiveWindowBytes);
         writer.WriteNumber("streamReceiveBufferBytes", quicStream.StreamReceiveBufferBytes);
         writer.WriteNumber("connectionFlowControlWindowBytes", quicStream.ConnectionFlowControlWindowBytes);
@@ -166,6 +168,13 @@ internal static class ConfigJsonWriter
         QuicStreamCongestionControl.Cubic => "cubic",
         QuicStreamCongestionControl.Bbr => "bbr",
         _ => algorithm.ToString(),
+    };
+
+    private static string WriteQuicStreamProfile(QuicStreamProfile profile) => profile switch
+    {
+        QuicStreamProfile.LegacyV0 => "legacyV0",
+        QuicStreamProfile.Http3Exit => "http3Exit",
+        _ => profile.ToString(),
     };
 
     private static void WriteAllowRules(Utf8JsonWriter writer, ImmutableArray<ExitAllowRuleConfig> allow)

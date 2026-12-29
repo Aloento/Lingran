@@ -9,6 +9,16 @@ public enum QuicStreamCongestionControl
     Bbr = 1,
 }
 
+/// <summary>Wire/carrier profile selected for the QUIC-STREAM/1 configuration section.</summary>
+public enum QuicStreamProfile
+{
+    /// <summary>Legacy dedicated QUIC-STREAM/1 listener (ALPN <c>ts1-quic-stream/1</c>), including TS1Q admission on stream 0.</summary>
+    LegacyV0 = 0,
+
+    /// <summary>HTTP/3 exit profile layered on the public cover endpoint (ALPN <c>h3</c>, standard HTTP/3 requests).</summary>
+    Http3Exit = 1,
+}
+
 /// <summary>
 /// Opt-in QUIC-STREAM/1 TCP exit listener (ALPN <c>ts1-quic-stream/1</c>). Omitting this
 /// section leaves the cover-only host unchanged. The listener is separate from the cover HTTPS
@@ -17,6 +27,9 @@ public enum QuicStreamCongestionControl
 /// </summary>
 public sealed record ServerQuicStreamConfig
 {
+    /// <summary>Carrier profile. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
     /// <summary>IP literal to bind the QUIC listener on.</summary>
     public required string Bind { get; init; }
 
@@ -55,6 +68,7 @@ public sealed record ServerQuicStreamConfig
 
     public bool Equals(ServerQuicStreamConfig? other) =>
         other is not null
+        && Profile == other.Profile
         && string.Equals(Bind, other.Bind, StringComparison.Ordinal)
         && Port == other.Port
         && string.Equals(TokenStoreDirectory, other.TokenStoreDirectory, StringComparison.Ordinal)
@@ -71,6 +85,7 @@ public sealed record ServerQuicStreamConfig
     public override int GetHashCode()
     {
         var hash = new HashCode();
+        hash.Add(Profile);
         hash.Add(Bind, StringComparer.Ordinal);
         hash.Add(Port);
         hash.Add(TokenStoreDirectory, StringComparer.Ordinal);
