@@ -106,6 +106,8 @@ public static class ConfigValidator
 
         ValidatePath(quicStream.TokenStoreDirectory, path + ".tokenStoreDirectory", bag);
         ValidateExitAllowlist(quicStream.Allow, path, bag);
+        if (quicStream.UdpExit is not null)
+            ValidateExitAllowlist(quicStream.UdpExit.Allow, path + ".udpExit", bag);
         ValidateQuicStreamReceiveSettings(
             quicStream.StreamReceiveWindowBytes, quicStream.StreamReceiveBufferBytes,
             quicStream.ConnectionFlowControlWindowBytes, quicStream.ReceiveWindowBudgetBytes,

@@ -82,6 +82,11 @@ internal static class QuicStreamServerConfiguration
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
                 Connector = new SocketTcpExitConnector(),
+                EnableDatagrams = configured.UdpExit is not null,
+                UdpAuthorizer = configured.UdpExit is null
+                    ? DenyAllUdpExitAuthorizer.Instance
+                    : new UdpExitAllowlistAuthorizer(configured.UdpExit.Allow),
+                UdpConnector = new SocketUdpExitConnector(),
                 StreamReceiveWindowBytes = configured.StreamReceiveWindowBytes,
                 StreamReceiveBufferBytes = configured.StreamReceiveBufferBytes,
                 ConnectionFlowControlWindowBytes = configured.ConnectionFlowControlWindowBytes,

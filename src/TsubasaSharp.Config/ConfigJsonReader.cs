@@ -504,6 +504,7 @@ internal static class ConfigJsonReader
         var port = 0;
         var tokenStoreDirectory = string.Empty;
         var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
+        ServerQuicStreamUdpExitConfig? udpExit = null;
         var hasBind = false;
         var hasPort = false;
         var hasTokenStoreDirectory = false;
@@ -535,6 +536,9 @@ internal static class ConfigJsonReader
                 case "allow":
                     hasAllow = true;
                     allow = ReadExitAllowRules(field.Value, field.Path, bag);
+                    break;
+                case "udpExit":
+                    udpExit = ReadServerQuicStreamUdpExit(field.Value, field.Path, bag);
                     break;
                 case "streamReceiveWindowBytes":
                     streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -577,6 +581,7 @@ internal static class ConfigJsonReader
             Port = port,
             TokenStoreDirectory = tokenStoreDirectory,
             Allow = allow,
+            UdpExit = udpExit,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
@@ -598,6 +603,7 @@ internal static class ConfigJsonReader
         var streamReceiveBufferBytes = ConfigDefaults.QuicStreamStreamReceiveBufferBytes;
         var connectionFlowControlWindowBytes = ConfigDefaults.QuicStreamConnectionFlowControlWindowBytes;
         var congestionControl = QuicStreamCongestionControl.Cubic;
+        var enableDatagrams = false;
         foreach (var field in fields)
         {
             switch (field.Name)
@@ -614,6 +620,9 @@ internal static class ConfigJsonReader
                 case "congestionControl":
                     congestionControl = ReadCongestionControl(field.Value, field.Path, bag);
                     break;
+                case "enableDatagrams":
+                    enableDatagrams = ReadBoolean(field.Value, field.Path, bag);
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -626,7 +635,36 @@ internal static class ConfigJsonReader
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
             CongestionControl = congestionControl,
+            EnableDatagrams = enableDatagrams,
         };
+    }
+
+    private static ServerQuicStreamUdpExitConfig? ReadServerQuicStreamUdpExit(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
+        var hasAllow = false;
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "allow":
+                    hasAllow = true;
+                    allow = ReadExitAllowRules(field.Value, field.Path, bag);
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+
+        if (!hasAllow)
+            bag.Add(ConfigErrorCodes.MissingField, path + ".allow");
+
+        return new ServerQuicStreamUdpExitConfig { Allow = allow };
     }
 
     private static QuicStreamCongestionControl ReadCongestionControl(JsonElement value, string path, DiagnosticBag bag)

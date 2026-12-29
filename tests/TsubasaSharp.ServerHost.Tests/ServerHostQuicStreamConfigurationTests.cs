@@ -2,6 +2,9 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using TsubasaSharp.Auth;
+using TsubasaSharp.Config;
+using TsubasaSharp.Exit;
+using TsubasaSharp.QuicStreams;
 
 namespace TsubasaSharp.ServerHost.Tests;
 
@@ -57,6 +60,52 @@ public sealed class ServerHostQuicStreamConfigurationTests
             "quic-stream: bind=127.0.0.1 port=4443 alpn=ts1-quic-stream/1 tls=TLS 1.3 allowRules=1 maxConcurrentSessions=4 maxConcurrentFlows=64",
             result.StandardOutput, StringComparison.Ordinal);
         Assert.DoesNotContain(store, result.StandardOutput + result.StandardError, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Quic_stream_server_maps_optional_udp_exit_to_datagram_enablement_and_independent_allowlist()
+    {
+        using var workspace = new TestDirectory();
+        var store = CreateStoreDirectory(workspace);
+        JsonObject tcpOnlyDocument = WithQuicStream(HostConfigJson.SelfSigned(port: 18443), store, port: 4443);
+        ServerConfig tcpOnlyConfig = HostConfigJson.Parse(tcpOnlyDocument);
+        QuicStreamConfiguredOptions tcpOnly = await QuicStreamServerConfiguration.CreateAsync(
+            tcpOnlyConfig, new ServerHostOptions(), CancellationToken.None);
+        Assert.True(tcpOnly.Succeeded, HostConfigJson.Describe(tcpOnly.Diagnostics));
+        Assert.False(tcpOnly.Options!.EnableDatagrams);
+        Assert.Same(DenyAllUdpExitAuthorizer.Instance, tcpOnly.Options.UdpAuthorizer);
+        Assert.IsType<SocketUdpExitConnector>(tcpOnly.Options.UdpConnector);
+
+        JsonObject udpDocument = WithQuicStream(HostConfigJson.SelfSigned(port: 18444), store, port: 4444);
+        udpDocument["quicStream"]!.AsObject()["udpExit"] = new JsonObject
+        {
+            ["allow"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["cidr"] = "127.0.0.1/32",
+                    ["ports"] = new JsonArray { 5353 },
+                },
+            },
+        };
+        ServerConfig udpConfig = HostConfigJson.Parse(udpDocument);
+        QuicStreamConfiguredOptions udp = await QuicStreamServerConfiguration.CreateAsync(
+            udpConfig, new ServerHostOptions(), CancellationToken.None);
+        Assert.True(udp.Succeeded, HostConfigJson.Describe(udp.Diagnostics));
+        Assert.True(udp.Options!.EnableDatagrams);
+        Assert.IsType<UdpExitAllowlistAuthorizer>(udp.Options.UdpAuthorizer);
+        Assert.IsType<SocketUdpExitConnector>(udp.Options.UdpConnector);
+        Assert.True(await udp.Options.UdpAuthorizer.AuthorizeAsync(
+            new UdpExitAuthorizationContext(4u, new UdpExitRequest(IPAddress.Loopback, 5353)), CancellationToken.None));
+        Assert.False(await udp.Options.UdpAuthorizer.AuthorizeAsync(
+            new UdpExitAuthorizationContext(4u, new UdpExitRequest(IPAddress.Loopback, 443)), CancellationToken.None));
+        Assert.False(await udp.Options.UdpAuthorizer.AuthorizeAsync(
+            new UdpExitAuthorizationContext(4u, new UdpExitRequest(IPAddress.Parse("203.0.113.10"), 5353)), CancellationToken.None));
+        // The TCP allowlist (443) stays independent from the UDP allowlist (5353).
+        Assert.True(await udp.Options.Authorizer.AuthorizeAsync(
+            new TcpExitAuthorizationContext(4u, new TcpExitRequest(IPAddress.Loopback, 443)), CancellationToken.None));
+        Assert.False(await udp.Options.Authorizer.AuthorizeAsync(
+            new TcpExitAuthorizationContext(4u, new TcpExitRequest(IPAddress.Loopback, 5353)), CancellationToken.None));
     }
 
     [Fact]
