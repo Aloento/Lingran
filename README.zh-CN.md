@@ -24,7 +24,7 @@ Tsubasa-Sharp 是面向现代、会话式代理路径的网络传输与路由基
 | **阶段** | v1 净室基础；积极开发中 |
 | **发布** | 尚无 v1.0.0 标签、软件包、安装器或托管服务 |
 | **协议核心** | TS1 会话与流运行时，支持可靠字节流、可靠 IP 包流与不可靠消息流 |
-| **载体** | 仅接通经 TLS 1.3 的 HTTP/2：CLI 默认使用，服务器必须显式配置才会提供。另有未接通的实验性原生 MsQuic TS1 库候选。 |
+| **载体** | 经 TLS 1.3 的 HTTP/2 是 CLI 与默认宿主使用的载体；服务器只在显式配置时提供。实验性的 `TsubasaSharp.MsQuic.Hosting` 可选库可通过代码把仅流的直连 QUIC 载体组合进真实客户端与服务器宿主；CLI、配置与 Desktop 不选择它。 |
 | **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由进程内运行时支撑的 Avalonia 桌面壳 |
 | **许可** | AGPL-3.0-only |
 
@@ -34,13 +34,14 @@ Tsubasa-Sharp 是面向现代、会话式代理路径的网络传输与路由基
 | :--- | :--- | :--- |
 | **TS1 会话内核** | 不依赖载体的会话运行时：可靠字节流、可靠 IP 包流、不可靠消息、建立、窗口、生命周期、ping/pong 与可选修复。默认可靠流发送预算为 16 MiB（13,982 单位），按需惰性分配。 | 已实现的库切片；由开发主机承载 |
 | **策略与路由** | 不可变的已编译快照、有序首命中规则、规则集匹配、失败关闭的默认值与保护底线。新流的出口健康来自实时已连接的 TS1 状态。 | 已接入 `ClientHost` 与 CLI |
-| **载体** | 经 TLS 1.3 的认证 HTTP/2 全双工通道。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列，并将至少一个完整的已编码帧（`Mps + 5` 字节，默认 `Mps` 时为 16,389 字节）即时合批写入，最高 256 KiB。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）选择采用更大的 16 MiB/64 MiB Kestrel 服务器窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的服务保留 Kestrel 的普通窗口。没有 HTTP/3 载体。实验性原生 MsQuic TS1 候选仅为库。 | HTTP/2 是唯一已接通的 TS1 载体；服务器需显式启用 |
+| **载体** | 经 TLS 1.3 的认证 HTTP/2 全双工通道。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列，并将至少一个完整的已编码帧（`Mps + 5` 字节，默认 `Mps` 时为 16,389 字节）即时合批写入，最高 256 KiB。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）选择采用更大的 16 MiB/64 MiB Kestrel 服务器窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的服务保留 Kestrel 的普通窗口。没有 HTTP/3 载体。较低层的实验性原生 MsQuic TS1 库仍是独立库；可选库 `TsubasaSharp.MsQuic.Hosting` 额外提供只能从代码显式调用的组合：真实 ClientHost 与 ServerHost 使用经认证、TLS 1.3 证书校验的直连 QUIC 仅流载体（`EnableDatagrams=false`）。它未接入 CLI、配置或 Desktop。 | HTTP/2 是 CLI 与默认宿主唯一使用的载体；服务器需显式启用。原生 MsQuic 写入路径仅为实验性、需显式选择的库。 |
 | **本地入口** | 回环 SOCKS5（CONNECT 与 UDP ASSOCIATE）和 HTTP CONNECT。默认只接受数值目标；域名目标仅在显式自定义 DNS 下可用。 | 已接入 `tsubasa` CLI |
 | **出口服务** | 基于 TS1 流的数值 TCP 请求/状态协议和 UDP 数据报出口，由调用方提供授权器与连接器。 | 库；在 `ServerHost` 通道中可选 |
 | **服务器主机** | HTTPS Cover 站点、bearer 令牌生命周期、可选 HTTP/2 通道，以及主机自持的 ACME 证书生命周期。 | 边界明确的开发可执行程序 |
 | **规则集** | 内嵌的规范规则集、经过校验的本地存储、显式开启的授权订阅更新与离线初始化。 | 通过显式 CLI 参数接入 |
 | **桌面壳** | Fluent 2 浅色/深色 Avalonia 壳，共享进程内运行时：经过校验的配置加载、会话生命周期、实时 TS1 出口健康、已编译策略卡片、按需运行的配置派生诊断，以及区分结构有效性与运行时准入的设置。 | 本地优先的开发者预览；经一个回环 SOCKS5/HTTP 入口提供 TLS 1.3 HTTP/2 客户端会话；尚未打包 |
 | **平台集成** | Linux TUN 路由后端；Windows Wintun 设备与有界的 IPv4 路由事务后端；系统代理计划与主机适配器。 | 多为独立库，尚未端到端接通 |
+| **Linux TCP 自动调优** | 单独的显式管理员 `tsubasa network-tuning` 命令组：仅 Linux，要求有效 root 与 `--consent`，只作用于当前网络命名空间。它只把 `net.ipv4.tcp_wmem` 与 `tcp_rmem` 的最大值提高至至多 32 MiB，保留最小值与默认值，写入带 SHA-256 封条的日志并读回校验与回滚，还可选安装自有 `sysctl.d` drop-in。 | 永不在 `run` 或 `check-config` 中运行；没有守护进程、看门狗、自动还原或跨进程锁。测试使用注入文件系统；真实 Linux 适配器尚未经实机验证。 |
 | **DNS 工具包** | DoH、DoT 与 UDP/TCP 上游、按池隔离的缓存、Fake-IP 与回环监听器。 | 库；CLI 只使用其进程内自定义 DNS 路径 |
 | **诊断** | 25 项检查目录、证据分类、脱敏报告与按需选择的主机探针适配器。 | CLI 不运行探针。桌面 Tools 仅在显式操作后运行配置派生检查（含规则集快照）并展示全部 25 项结果；不可用或不确定的检查会如实保留，不执行网络或操作系统探针，也不执行修复。 |
 
@@ -60,11 +61,11 @@ flowchart LR
     Exit --> Target["目标"]
 ```
 
-这是今天实际存在的切片，不是完整的 VPN 设计。没有 HTTP/3 载体。独立的实验性 `TsubasaSharp.MsQuic` 候选是基于原生 QUIC 的 TS1 载体库，不是 HTTP/3 或 WebTransport，也未组合进任何主机。它依赖运营者提供的原生 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交进仓库。产品不包含其他语言的辅助进程，也不会用替代协议填位。
+这是今天实际存在的切片，不是完整的 VPN 设计。没有 HTTP/3 载体。实验性 `TsubasaSharp.MsQuic` 库是基于原生 QUIC 的 TS1 载体，不是 HTTP/3 或 WebTransport。配套的 `TsubasaSharp.MsQuic.Hosting` 库可通过显式代码把它组合进真实 ClientHost 与 ServerHost 实例，使用单独的直连 QUIC 监听器及每条连接一条双向流（`EnableDatagrams=false`）；CLI、配置与 Desktop 不会选择它，也不提供回退。两者都依赖运营者提供的原生 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交进仓库。
 
 1. **入口**接受回环 SOCKS5 或 HTTP CONNECT 请求，并将其转换为有类型的流请求。
 2. **ClientHost**依据已编译的策略快照评估请求，按需执行显式自定义 DNS 解析，再通过 HTTP/2 建立 TS1 会话。
-3. **TS1**通过经认证的 HTTP/2 通道承载该流。当前没有其他已接通的 TS1 载体。
+3. **TS1** 通过经认证的 HTTP/2 通道承载该流。默认宿主不使用其他 TS1 载体；可选的 MsQuic 宿主库则从显式代码组合仅流的直连 QUIC 载体。
 4. **出口**收到数值目标，通过调用方提供的连接器与授权器拨号。这里不做 DNS，也不会自动回退直连。
 
 关于组件分层与组合规则，请读[架构](docs/zh-CN/architecture.md)；关于每个项目，请读[模块参考](docs/zh-CN/modules.md)。
@@ -98,10 +99,22 @@ CLI 只监听回环地址，并通过 HTTP/2 转发数值 TCP CONNECT 与 SOCKS5
 
 CLI 没有载体选择参数。服务器端用 `serve --config server.json` 启动 Cover HTTPS；只有当服务器文档中配置了 `httpLane` 时，才会出现 TS1 通道。组合规则见[架构](docs/zh-CN/architecture.md)，运行命令见[开发与测试](docs/zh-CN/development.md)。
 
+### 显式管理员命令与仅库组合
+
+仅限 Linux 的 TCP 自动调优命令组有意独立于普通代理运行：
+
+```bash
+tsubasa network-tuning status
+sudo tsubasa network-tuning apply --consent [--persist]
+sudo tsubasa network-tuning restore --consent
+```
+
+apply 与 restore 要求 Linux 有效 root 和 `--consent`；`run` 与 `check-config` 从不调优。它只允许把当前网络命名空间的 `net.ipv4.tcp_wmem` 与 `tcp_rmem` 最大值提高至至多 32 MiB；保留最小值、默认值及原本更大的最大值，也绝不改动 `net.core.*`。apply 以 SHA-256 封条记录精确基线，读回校验并在失败时回滚。`--persist` 拥有 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`，其生效取决于发行版的启动加载器；没有自动还原、守护进程、看门狗或跨进程锁。测试使用注入文件系统；真实 Linux 适配器尚未经实机验证。原生 MsQuic 宿主组合同样仅限库：调用方需显式使用 `MsQuicServerHost`、`MsQuicClientHostComposer` 或 `MsQuicSessionServer`，它不在 CLI、配置或 Desktop 中。
+
 ## 验证与当前状态
 
 - [x] TS1 核心、不依赖载体的会话运行时，以及基于 TLS 1.3 的认证 HTTP/2 通道
-- [x] 边界明确的 CLI：回环 SOCKS5 / HTTP CONNECT、数值 TCP 与 UDP 出口，以及仅为显式自定义 DNS 开放的域名范围
+- [x] 边界明确的 CLI：回环 SOCKS5 / HTTP CONNECT、数值 TCP 与 UDP 出口，仅为显式自定义 DNS 开放的域名范围，以及独立的显式管理员 Linux TCP 自动调优命令组
 - [x] 通过显式开关接入的有序策略规则与授权规则集订阅
 - [x] 以实时已连接 TS1 状态为依据的运行时出口健康，用于新流的故障切换
 - [x] Fluent 2 浅色/深色 Avalonia 桌面壳，提供会话级主题选择，以及由真实进程内运行时承载的有界 TLS 1.3 HTTP/2 客户端会话
@@ -110,7 +123,7 @@ CLI 没有载体选择参数。服务器端用 `serve --config server.json` 启�
 - [ ] 端到端接通的 TUN、中继或网关，或在 GUI 中接入的网络/操作系统诊断探针（其中只开放配置派生检查）
 - [ ] Windows 实际路由变更、生产级验证、独立安全审计，以及性能、公平性或抗检测门禁
 
-传输默认值现在使用更大但有界的资源：自有的 HTTP/2 客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时写入批次，且至少需要一个完整的已编码帧（总共 `MaxPacketSize + 5` 字节，在默认包长下为 16,389 字节）。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）选择采用更大的 Kestrel 服务器窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的监听器保留 Kestrel 的普通窗口，因为未认证的 cover 访问者共享其连接信用。TS1 可靠流默认使用 16 MiB（13,982 单位）的发送预算，并按需惰性分配。在本机原始 h2c 回环运行中，上传/下载中位数从旧默认值的 2,581.74/2,038.12 Mbps 升至调优默认值的 5,589.80/5,082.91 Mbps；仅启用合批并使用较小窗口时测得 4,263.10/5,232.85 Mbps。另一次每次单向延迟 60 ms 的回环下行测试中，使用新 TS1 默认值测得 262.5 与 271.7 Mbps，而旧预算为 93.6 与 93.2 Mbps。这些只是本机描述性观测，不是生产、远程网络或受门禁约束的性能结论。实验性 MsQuic 候选未接入任何主机；其本机回环证据也不是产品性能主张。[状态页](docs/zh-CN/status.md)是面向读者的权威总结。
+传输默认值现在使用更大但有界的资源：自有的 HTTP/2 客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时写入批次，且至少需要一个完整的已编码帧（总共 `MaxPacketSize + 5` 字节，在默认包长下为 16,389 字节）。Cover 仅通过 `CoverServerOptions.EnableHttpLaneHttp2Tuning`（默认 `false`）选择采用更大的 Kestrel 服务器窗口；`ServerHost` 只在接通已认证的 HTTP/2 通道时启用该选项，因此仅 cover 的监听器保留 Kestrel 的普通窗口，因为未认证的 cover 访问者共享其连接信用。TS1 可靠流默认使用 16 MiB（13,982 单位）的发送预算，并按需惰性分配。在本机原始 h2c 回环运行中，上传/下载中位数从旧默认值的 2,581.74/2,038.12 Mbps 升至调优默认值的 5,589.80/5,082.91 Mbps；仅启用合批并使用较小窗口时测得 4,263.10/5,232.85 Mbps。另一次每次单向延迟 60 ms 的回环下行测试中，使用新 TS1 默认值测得 262.5 与 271.7 Mbps，而旧预算为 93.6 与 93.2 Mbps。这些只是本机描述性观测，不是生产、远程网络或受门禁约束的性能结论。实验性原生 MsQuic 载体提供可选的库宿主组合（不在 CLI、配置或 Desktop 中）；较低层载体与该宿主库的证据均为使用运营者提供的 2.6.5 OpenSSL 运行时的本机 Windows 回环证据。分组 HTTP/2 通道与 Linux TCP 自动调优命令是后续的可选增补，只有有界测试覆盖；不作生产性能主张。[状态页](docs/zh-CN/status.md)是面向读者的权威总结。
 
 桌面的证据包括自动调色板与对比度检查、真实 Avalonia 窗口的 Skia 无头渲染，以及在默认尺寸窗口上记录的原生 Windows 10 走查。真实指针与 Invoke 操作切换了浅色/深色外观，并将 Dashboard 从中文切换为英文；原生无障碍树暴露了七个导航入口、Light/Dark/System 主题单选控件与语言控件。这不是完整的键盘、读屏或 DPI 审计，原生覆盖也仅限于默认尺寸窗口。无头渲染与原生走查早于当前检查卡片；尚无这些新卡片的原生截图。自动测试覆盖真实运行时的检查数据绑定与生命周期保护。本机 Windows 10 上尚未验证真实对外连接成功。
 
@@ -120,8 +133,8 @@ CLI 没有载体选择参数。服务器端用 `serve --config server.json` 启�
 - **失败关闭。** 拒绝不是路由，也没有直连回退。只有明确的有序规则才能放行；保护底线适用于默认路由，受平台保护的目标保持受保护。
 - **信任必须显式声明。** 认证通道使用 TLS 1.3 与 bearer 凭据，不使用 0-RTT。自定义 DNS 有独立的信任根设置，不存在隐式的系统 DNS 回退。
 - **密钥留在本地。** 令牌存储只保存摘要，不保存令牌明文。配置中的密钥引用来自环境变量或仅所有者可读的文件。ACME 与身份密钥在磁盘上未加密，依赖主机文件权限；项目不附带密钥保护器。
-- **不是 VPN。** TUN 抓取尚未接入 CLI 或完整主机，默认也不会修改系统级 DNS、防火墙或路由。系统代理变更需要单次运行的同意，并且只在注入后端上测试过。
-- **不使用其他语言的载体。** 不存在 Go 辅助进程，也不使用替代协议。唯一已接通的载体是托管代码实现的 HTTP/2 通道；实验性原生 MsQuic 候选是独立库，需要运营者提供原生运行时。它未接入主机，也没有生产级验证。
+- **不是 VPN。** TUN 抓取尚未接入 CLI 或完整主机，默认也不会修改系统级 DNS、防火墙或路由。Linux TCP 自动调优只在显式管理员命令下运行；它在当前网络命名空间内是宿主全局的，永不属于 `run` 或 `check-config`。系统代理变更需要单次运行的同意，并且只在注入后端上测试过。
+- **不使用其他语言的载体。** 不存在 Go 辅助进程，也不使用替代协议。默认宿主使用托管代码实现的 HTTP/2 通道。`MsQuic.Hosting` 可选库为显式调用方组合实验性原生运行时载体；它需要运营者提供原生运行时，尚未达到生产级验证。
 
 信任边界、资源限制与验证证据的确切含义见[安全模型](docs/zh-CN/security.md)。
 

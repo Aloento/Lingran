@@ -7,7 +7,7 @@
 
 ## 概览
 
-Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。
+Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和测试。下表沿着流的路径展开：传输与会话、客户端入口、服务器边缘、策略与规则数据、DNS、配置与身份、平台集成、诊断与桌面壳。支持性库放在最后。 解决方案包含 100 个项目：51 个源代码项目与 48 个测试项目。
 
 ### 传输与会话
 
@@ -16,8 +16,10 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.TS1](../../src/TsubasaSharp.TS1/) | TS1 核心协议：流类型、帧、窗口、会话生命周期、ping/pong 与可选修复。可靠流发送预算默认为 16 MiB（13,982 单位），并按需惰性分配。 | 定义协议，不是主机。会话运行时提供载体、时间与执行；每流硬上限为 64 MiB（1,048,576 单位）。 |
 | [TsubasaSharp.Session](../../src/TsubasaSharp.Session/) | 开发主机使用的不依赖载体的会话运行时与载体接口；负责流的建立、生命周期与投递。 | 不做监听、发现或策略；需要注入的载体与对端身份。 |
 | [TsubasaSharp.HttpLane](../../src/TsubasaSharp.HttpLane/README.md) | 面向 TS1 包记录的认证 HTTP/2 全双工通道成帧、bearer 准入与 TLS 1.3 要求。自有的客户端处理程序默认使用 16 MiB 流窗口与 64 MiB 连接窗口；两侧默认使用 256 帧队列与最高 256 KiB 的即时合批写入。 | 每个连接一条通道；不做路由、出口选择或会话策略。批次只含完整的已编码帧且至少需要一个（MaxPacketSize + 5 字节；默认包长时为 16,389 字节）；借用的回调视图仅在回调期间有效；保留内存更大但有界。 |
-| [TsubasaSharp.HttpLane.Hosting](../../src/TsubasaSharp.HttpLane.Hosting/README.md) | 把 HTTP/2 通道接入会话运行时：HTTPS 客户端栈、托管适配器与凭据轮询。 | 唯一已接通的 TS1 载体适配器。 |
-| [TsubasaSharp.MsQuic](../../src/TsubasaSharp.MsQuic/README.md) | 基于 MIT 许可的 Meziantou.Framework.MsQuic 1.0.4 绑定、经原生 MsQuic 直接承载 TS1 的实验性载体：每个 QUIC 数据报一个 TS1 包，或在一条双向流上承载 `TS1_PACKET` 帧。不是 HTTP/3 或 WebTransport。 | 独立库候选；未组合进任何主机或 CLI。调用方必须在提交 `Ts1CarrierSecurityEvidence` 前校验 TLS 1.3、信任链、主机名与 serverAuth EKU；包装器本身不验证证书。数据报大小遵循两端协商的最大值，不截断、不回退到流。需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交。只有本机 Windows 回环测试；未达到生产级验证。 |
+| [TsubasaSharp.HttpLane.Bond](../../src/TsubasaSharp.HttpLane.Bond/) | 实验性客户端分组，跨恰好 1、2、4 或 8 条独立的 T1 TLS HTTP/2 子载体：完整 TS1 包在可用通道间轮询发送，入站包按 TS1 序列在一个有界窗口（默认 64，范围 1–1024）内重排一次，归属同一个 TS1 会话。 | 仅作为可选库，默认单通道路径不变。每个子载体都必须证明 TLS 1.3、认证且无 0-RTT；任一子载体失败或取消都会关闭整个分组，没有重连或单通道替换。未接入 CLI 或配置。 |
+| [TsubasaSharp.HttpLane.Hosting](../../src/TsubasaSharp.HttpLane.Hosting/README.md) | 把 HTTP/2 通道接入会话运行时：HTTPS 客户端栈、托管适配器与凭据轮询；还包含实验性的分组通道路由服务器。 | 默认的 TS1 载体适配器；分组通道准入需显式开启，把一个分组的全部成员绑定到同一个已认证主体并要求成员齐全。 |
+| [TsubasaSharp.MsQuic](../../src/TsubasaSharp.MsQuic/README.md) | 较低层的实验性直连 TS1 载体：通过 MIT 许可的 Meziantou.Framework.MsQuic 1.0.4 绑定调用原生 MsQuic，每个 QUIC 数据报承载一个 TS1 包，或在一条双向流上承载 `TS1_PACKET` 帧。不是 HTTP/3 或 WebTransport。 | 独立库候选；其较低层数据报模式未接入任何主机或 CLI。此层的调用方必须在提交 `Ts1CarrierSecurityEvidence` 前校验 TLS 1.3、信任链、主机名与 serverAuth EKU；此包装器本身不验证证书。数据报大小遵循两端协商的最大值，不截断、不回退到流。需要运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时；原生 DLL 未提交。只有本机 Windows 回环测试；未达到生产级验证。 |
+| [TsubasaSharp.MsQuic.Hosting](../../src/TsubasaSharp.MsQuic.Hosting/README.md) | 直接原生 MsQuic 的可选库宿主组合：`MsQuicClientHostComposer.CreateHost`、`MsQuicServerHost.StartAsync` 与 `MsQuicSessionServer` 使用真实 ClientHost/ServerHost、TS1 会话、调用方 `TrustRoots`、TLS 1.3 证书校验，并在 TS1 前通过 `BearerTokenService` 进行真实 bearer 准入。 | 实验性、仅流（`EnableDatagrams=false`），不是 HTTP/3 或 WebTransport；不在 CLI、配置、默认宿主或 Desktop 中。没有内置出口处理器、证书热重载或吊销检查；使用 cover 证书快照，并要求运营者提供位于本地应用目录的 MsQuic 2.6.5 OpenSSL 运行时，且不随包附带。19 项非门控单元测试与 2 项环境开关控制的 Windows x64 回环测试；Linux/ARM64 与生产级验证未验证。 |
 | [TsubasaSharp.Client.Net](../../src/TsubasaSharp.Client.Net/) | IP 包、流、包写入器与拦截原语。 | 只是构件；不是主机或完整 TCP/IP 栈。 |
 | [TsubasaSharp.TcpStack](../../src/TsubasaSharp.TcpStack/) | TCP 终止辅助与统计。 | 只是辅助库，不是集成的网络栈。 |
 
@@ -27,8 +29,8 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | :--- | :--- | :--- |
 | [TsubasaSharp.Entry](../../src/TsubasaSharp.Entry/README.md) | 本地监听入口：把 SOCKS5 CONNECT、SOCKS5 UDP ASSOCIATE 与 HTTP/1.1 CONNECT 转成一条有类型的流请求。 | 不做 DNS、拨号或策略。默认仅回环；LAN 需要显式白名单与校验器。 |
 | [TsubasaSharp.ClientHost](../../src/TsubasaSharp.ClientHost/README.md) | CLI 背后的库：在回环 SOCKS5 与 HTTP CONNECT 后面组合策略快照、注入的出口准入校验与 TS1 会话。 | 从不自动发现载体或修改系统；调用方提供的域名解析器是唯一的域名解析路径。 |
-| [TsubasaSharp.ClientHost.Http2](../../src/TsubasaSharp.ClientHost.Http2/README.md) | 组合辅助器：把已校验的客户端计划绑定到 HTTP/2 通道载体，并为每个出口绑定一个凭据受限的准入校验。 | 不做网络 I/O，也没有隐式的载体选择。把调优后的窗口、队列与合批默认值复制进自有处理器；调用方提供的 HttpClient 自行管理窗口设置。 |
-| [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、离线 simulate-policy、rule-set bootstrap、system-proxy restore/recover 与 help。仅回环，仅 HTTP/2。 | 不是服务、安装器或 GUI。`simulate-policy` 用真实已编译求值器评估严格的版本 1 合成事实（至多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥；只有带已选出口的 Route 才标记为 permit-route。不支持 TUN、LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。 |
+| [TsubasaSharp.ClientHost.Http2](../../src/TsubasaSharp.ClientHost.Http2/README.md) | 组合辅助器：把已校验的客户端计划绑定到 HTTP/2 通道载体，并为每个出口绑定一个凭据受限的准入校验；还暴露实验性分组通道组合入口 `BindBonded`、`BindBondedExits` 与 `CreateHostBonded`。 | 不做网络 I/O，也没有隐式的载体选择。把调优后的窗口、队列与合批默认值复制进自有处理器；调用方提供的 HttpClient 自行管理窗口设置。分组通道通过一个共享节点准入校验使用 1/2/4/8 个独立自有处理器，普通 `Bind` 路径不变。 |
+| [TsubasaSharp.Cli](../../src/TsubasaSharp.Cli/README.md) | 边界明确的前台主机：check-config、run、离线 simulate-policy、rule-set bootstrap、system-proxy restore/recover、显式管理员 Linux network-tuning（status/apply/restore）与 help。仅回环，仅 HTTP/2。 | 不是服务、安装器或 GUI。`simulate-policy` 用真实已编译求值器评估严格的版本 1 合成事实（至多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥；只有带已选出口的 Route 才标记为 permit-route。不支持 TUN、LAN 共享或存储型密钥引用；域名目标必须显式配置自定义 DNS。`network-tuning` 从不在 `run`/`check-config` 中运行；它要求有效 root Linux 与 `--consent`，只把当前命名空间的 tcp_wmem/tcp_rmem 最大值提高至至多 32 MiB，写入封条日志，且只用注入文件系统接缝测试。 |
 | [TsubasaSharp.Socks5](../../src/TsubasaSharp.Socks5/) | SOCKS5 与 HTTP 代理协议的解析与应答辅助。 | 只是协议辅助库。 |
 
 ### 服务器边缘
@@ -76,6 +78,7 @@ Tsubasa-Sharp 被拆成许多小项目，以便每个边界都能独立审查和
 | [TsubasaSharp.Tun.Primitives](../../src/TsubasaSharp.Tun.Primitives/) | 共享的底层 TUN 原语。 | 只是构件。 |
 | [TsubasaSharp.SplitTun](../../src/TsubasaSharp.SplitTun/README.md) | 完整与分流 TUN 的抓取规划、保护排除、Fake-IP 覆盖，以及事务日志状态机。 | 日志在内存中，不抗崩溃；没有主机组合该规划器。 |
 | [TsubasaSharp.SystemProxy.Host](../../src/TsubasaSharp.SystemProxy.Host/README.md) | 校验系统代理计划、记录原始值，并在 Windows、GNOME、macOS 与子进程环境覆盖层上以事务方式应用、还原或恢复设置。 | 需要显式同意；只有注入后端，真实操作系统行为未验证。没有看门狗、管理员范围、WinINet/WPAD/PAC。 |
+| [TsubasaSharp.SystemTuning](../../src/TsubasaSharp.SystemTuning/README.md) | 仅 Linux 的显式管理员 TCP 自动调优，位于 `tsubasa network-tuning` 背后：只把 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB，保留最小值与默认值，写入带 SHA-256 封条的日志并读回校验与回滚，可选安装自有的 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in。 | 要求有效 root 与同意，作用于当前网络命名空间（在该空间内为宿主全局），绝不改动 `net.core.*`；没有自动还原、守护进程、看门狗、跨进程锁或命名空间切换。测试只用注入文件系统；真实 Linux 适配器尚未经实机验证。 |
 | [TsubasaSharp.Firewall](../../src/TsubasaSharp.Firewall/) | Linux nftables 泛洪防护辅助。 | 只是辅助库；尚未接入。 |
 | [TsubasaSharp.Gateway](../../src/TsubasaSharp.Gateway/) | 部分的 TS1 可靠 IP 包网关适配器与监听声明。 | 尚未接入；只在内存中测试。 |
 | [TsubasaSharp.KernelGateway](../../src/TsubasaSharp.KernelGateway/) | 部分的 Linux 内核网关 TUN、路由与防火墙辅助，带日志。 | 尚未接入；没有特权端到端验证。 |

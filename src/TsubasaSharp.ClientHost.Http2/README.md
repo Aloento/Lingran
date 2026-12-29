@@ -5,7 +5,9 @@
 `TsubasaSharp.ClientHost.Http2` maps a validated client plan to one `ClientHostExit` per node. Each exit contains exactly one `HttpLaneCarrierFactory` and one explicit `ITs1AuthenticationGate`. The composer does not add a transport fallback, enable h2c, accept a caller-supplied `HttpClient`, or perform network I/O while composing.
 
 > [!NOTE]
-> HTTP/2 over TLS 1.3 is the only wired carrier. HTTP/3 is not implemented. The standalone experimental native MsQuic TS1 carrier is not composed into this client composition.
+> HTTP/2 over TLS 1.3 is the carrier used by this ordinary composition and the CLI; HTTP/3 is not implemented. The separate experimental opt-in `TsubasaSharp.MsQuic.Hosting` library composes a direct native-QUIC ClientHost from explicit code and is not selected by configuration or the CLI.
+
+An experimental grouped HTTP/2 path is exposed by `BindBonded`, `BindBondedExits` and `CreateHostBonded`: each node uses exactly one, two, four or eight independent owned-handler lanes and one shared credential-bound gate. Binding performs no network I/O and the default single-lane API is unchanged. All child connections must prove TLS 1.3, authentication and no 0-RTT; any child failure closes the whole bond, with no fallback to a single lane.
 
 ## Overview
 

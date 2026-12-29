@@ -17,7 +17,7 @@
 - **Python 3**，用于文档、隐私与解决方案边界检查；它不是产品的运行时依赖。
 - 只有在启动 Avalonia 桌面壳时才需要桌面会话。普通的库、CLI 或 ServerHost 构建不需要桌面。
 - 默认的回环测试套件不需要外部服务、数据库或网络账户。
-- 默认套件不需要原生运行时。三项需显式启用的原生 MsQuic 集成测试要求 Windows x64，以及运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL DLL；设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 并传入 `-p:MsQuicNativeDll=<path>`。缺少任一条件时，三项测试都会被发现并跳过。共享 .NET 运行时附带的较旧 2.5.12 版本不能替代候选所需的 2.6.5。
+- 默认套件不需要原生运行时。较低层的三项原生 MsQuic 集成测试与 MsQuic.Hosting 的两项原生集成测试均需显式启用：要求 Windows x64、运营者提供、获准且位于本地应用目录的 MsQuic 2.6.5 OpenSSL DLL，并设置 `TSUBASHARP_MSQUIC_INTEGRATION=1` 与 `-p:MsQuicNativeDll=<path>`。缺少任一条件时它们都会被发现并跳过。MsQuic.Hosting 另有 19 项非门控单元测试。共享 .NET 运行时附带的较旧 2.5.12 版本不能替代 2.6.5。
 
 ## 构建与测试
 
@@ -44,6 +44,16 @@ dotnet run --project src/TsubasaSharp.Cli -- simulate-policy --config client.jso
 
 该命令输出真实已编译决定与有序解释，从不启动宿主或监听器，也不打开套接字、解析域名、读取密钥或修改设置。它只接受 `--config`、`--facts` 和可选的只读 `--rule-set-store`。凭据与信任根输入不会被解析或校验；仅运行时的 `systemProxy.enabled` 会被报告为已忽略，CLI 无法表示的配置形态仍会被拒绝。
 
+单独的 Linux 管理员命令组从不会被 `check-config` 或 `run` 调用：
+
+```bash
+tsubasa network-tuning status
+sudo tsubasa network-tuning apply --consent [--persist]
+sudo tsubasa network-tuning restore --consent
+```
+
+apply 与 restore 要求有效 root Linux 与显式同意；status 是只读的。它只作用于当前网络命名空间（因此 TCP 变更在该空间内为宿主全局），并且只允许把 `net.ipv4.tcp_wmem`/`tcp_rmem` 最大值提高至至多 32 MiB。管理器写入带 SHA-256 封条的日志、读回校验、失败时回滚，还可拥有 `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in。它绝不改动 `net.core.*`，没有守护进程、看门狗、自动还原或跨进程锁，单元/CLI 测试只用注入文件系统。真实 Linux 适配器尚未经实机验证。
+
 构建出的程序集名为 `tsubasa`。服务器配置也可用同样方式验证：
 
 ```bash
@@ -64,16 +74,16 @@ dotnet run --project src/TsubasaSharp.ServerHost -- serve --config server.json
 | `.github/workflows/` | 持续集成定义。 |
 | `assets/` | README 使用的品牌资源。 |
 
-项目名按层分组：传输层的 `TS1`、`Session`、`HttpLane` 与 `HttpLane.Hosting`，以及独立的实验性 `TsubasaSharp.MsQuic` 原生载体候选；客户端路径的 `Entry`、`ClientHost` 与 `Cli`；服务器边缘的 `ServerHost`、`Cover`、`Auth`、`Exit` 与 `Acme`；路由数据的 `Policy` 与 `RuleSets*`；支撑约定的 `Dns*`、`Config`、`Nodes` 与 `Identity`；平台边界的 `Tun*`、`SplitTun` 与 `SystemProxy.Host`；本地洞察的 `Diagnostics*` 与 `Desktop*`。完整清单见[模块参考](modules.md)。
+项目名按层分组：传输层的 `TS1`、`Session`、`HttpLane` 与 `HttpLane.Hosting`，较低层的实验性 `TsubasaSharp.MsQuic` 原生载体及其可选 `TsubasaSharp.MsQuic.Hosting` 库宿主组合、实验性的 `TsubasaSharp.HttpLane.Bond` 分组通道；客户端路径的 `Entry`、`ClientHost` 与 `Cli`；服务器边缘的 `ServerHost`、`Cover`、`Auth`、`Exit` 与 `Acme`；路由数据的 `Policy` 与 `RuleSets*`；支撑约定的 `Dns*`、`Config`、`Nodes` 与 `Identity`；平台边界的 `Tun*`、`SplitTun`、`SystemProxy.Host` 与 `SystemTuning`；本地洞察的 `Diagnostics*` 与 `Desktop*`。完整清单见[模块参考](modules.md)。
 
 ## 测试覆盖什么
 
-- **协议与库测试。** 内存伪实现与回环套接字覆盖 TS1 会话与流、会话运行时、HTTP/2 通道成帧、策略求值、规则集编译与更新、配置、DNS、出口服务、认证、ACME、中继和平台规划器。传输测试覆盖 HTTP/2 窗口与队列默认值、调优配置传播、即时合批与缓冲区生命周期、TS1 可靠流窗口与预算默认值及惰性分配，以及实验性 MsQuic 包装器的数据报与流边界。
-- **宿主组合测试。** CLI 与 ServerHost 在严格配置校验、回环 SOCKS5 与 HTTP CONNECT、数字 TCP/UDP 出口、显式自定义 DNS、规则集存储与订阅调度、令牌生命周期等方面接受测试。离线 `simulate-policy` 测试覆盖显式规则、内置目录与活动存储包，如实给出 block/reject/route/default/失败关闭决定，并检查严格事实拒绝、确定性输出和只读且不回退的存储使用。套接字事件观察器确证模拟不打开网络资源；它不创建宿主、不解析域名、不读取密钥、也不连接。宿主测试不会访问真实远程节点。
+- **协议与库测试。** 内存伪实现与回环套接字覆盖 TS1 会话与流、会话运行时、HTTP/2 通道成帧、策略求值、规则集编译与更新、配置、DNS、出口服务、认证、ACME、中继和平台规划器。传输测试覆盖 HTTP/2 窗口与队列默认值、调优配置传播、即时合批与缓冲区生命周期、TS1 可靠流窗口与预算默认值及惰性分配，实验性 MsQuic 包装器的数据报与流边界、可选 MsQuic.Hosting 的绑定/准入与本机回环测试、分组 HTTP/2 Bond 载体的有界与失败关闭行为，以及基于注入文件系统的 TCP 自动调优规划、日志、读回、回滚与冲突用例。
+- **宿主组合测试。** CLI 与 ServerHost 在严格配置校验、回环 SOCKS5 与 HTTP CONNECT、数字 TCP/UDP 出口、显式自定义 DNS、规则集存储与订阅调度、令牌生命周期等方面接受测试。离线 `simulate-policy` 测试覆盖显式规则、内置目录与活动存储包，如实给出 block/reject/route/default/失败关闭决定，并检查严格事实拒绝、确定性输出和只读且不回退的存储使用。套接字事件观察器确证模拟不打开网络资源；它不创建宿主、不解析域名、不读取密钥、也不连接。宿主测试不会访问真实远程节点。MsQuic.Hosting 增加非门控单元测试与两项环境开关控制的 Windows x64 本机回环集成测试；后者默认跳过。分组通道测试包括 h2 回环以及环境开关控制的真实 TLS 1.3 用例，在 `ecaf27a9` 当时仍在等待 Ubuntu CI 证实。Linux TCP 自动调优 CLI 测试使用注入时钟/文件系统，从不读取或改动主机 sysctl。
 - **平台边界。** Windows TUN 路由处理通过伪 PowerShell 运行器进行；只读快照探针解析真实命令输出。系统代理适配器使用注入后端。Windows 真实路由变更、Linux 内核往返和提权适配器测试需显式启用，不在默认套件内。
 - **桌面。** 自动检查覆盖 Fluent 2 浅色/深色调色板、对比度、无障碍元数据，以及对真实 Avalonia 窗口的 46 次 Skia 无头渲染。这些渲染涵盖双语七个页面、窄布局、已加载运行时与无效配置状态，但早于新的检查卡片。一次记录在案的 Windows 10 原生走查在默认尺寸窗口上通过真实无障碍树看到了七个导航入口、主题单选控件与语言控件，指针与 Invoke 操作切换浅色/深色外观并将 Dashboard 切换为英文。该走查同样早于新的 Nodes、Policy 与 Tools 卡片，尚无这些卡片的原生截图。bc506cfb 上有针对性的本地 Release 运行通过了 51 项 Desktop.Runtime 测试与 84 项 Desktop 测试，涵盖真实运行时检查绑定、配置派生诊断与生命周期保护。只截取并操作了默认尺寸窗口，这不是完整的键盘、读屏或 DPI 审计；未声称在 Windows 10 上成功建立真实 TLS 1.3 连接。
-- **9949f874 上的验证。** CI 通过了全部三个任务（仓库检查、Windows 构建/测试与 Ubuntu 构建/测试）；隐私闸门运行 `52425775084` 成功。一次完整的本地 Release 运行在 46 个程序集中共完成 4,182 项测试：4,144 通过、38 跳过、0 失败。针对性的本地 Release 运行通过了 TS1（98）、Session（59）与 ClientHost（128）；三项原生 MsQuic 回环测试在使用获准的 2.6.5 OpenSSL 运行时后另行通过。HTTP/2 调优测量来自进程内 Kestrel 与 HttpClient 的原始 h2c 回环：每方向 4,096 帧、每帧 16,384 字节，上传/下载的中位数从旧默认值的 2,581.74/2,038.12 Mbps，到仅启用合批并使用较小窗口时的 4,263.10/5,232.85 Mbps，再到完整调优默认值的 5,589.80/5,082.91 Mbps。完整设置记录到每个负载字节分配 0.123–0.155 字节，上传约 7–10、下载约 4.25–4.5 CPU 秒/GiB。另一次每次单向延迟 60 ms、32 MiB 的下行测试，使用 TS1 默认值测得 262.5 与 271.7 Mbps，旧预算为 93.6 与 93.2 Mbps。原生 MsQuic 回环测试架记录到约 1,406 Mbps 原始吞吐、经完整 TS1 会话约 480 Mbps，以及 TS1 快速路径之后一条连接上完整 TS1 会话的约 1,010.8 Mbps 汇总吞吐。这些是噪声主机上的本机描述性观测，不是生产、有损网络、跨平台或受门禁约束的性能结果。
-- **372ff6e2 上的验证。** 在 Cover HTTP/2 窗口改为显式启用并修正批大小下限之后，针对性的本机 Release 运行通过了 Cover（251）、HttpLane（131）、HttpLane.Hosting（20）、ClientHost.Http2（81）与 ServerHost（132 通过、11 跳过、0 失败）；仓库检查通过了 96 个项目与六对文档页面且链接均可解析，隐私扫描未发现问题。更新时 372ff6e2 的 CI 仍在进行；最新记录的全绿 CI 仍是 9949f874。
+- **较早记录的 9949f874 验证。** CI 通过了全部三个任务（仓库检查、Windows 构建/测试与 Ubuntu 构建/测试）；隐私闸门运行 `52425775084` 成功。一次完整的本地 Release 运行在 46 个程序集中共完成 4,182 项测试：4,144 通过、38 跳过、0 失败。针对性的本地 Release 运行通过了 TS1（98）、Session（59）与 ClientHost（128）；三项原生 MsQuic 回环测试在使用获准的 2.6.5 OpenSSL 运行时后另行通过。HTTP/2 调优测量来自进程内 Kestrel 与 HttpClient 的原始 h2c 回环：每方向 4,096 帧、每帧 16,384 字节，上传/下载的中位数从旧默认值的 2,581.74/2,038.12 Mbps，到仅启用合批并使用较小窗口时的 4,263.10/5,232.85 Mbps，再到完整调优默认值的 5,589.80/5,082.91 Mbps。完整设置记录到每个负载字节分配 0.123–0.155 字节，上传约 7–10、下载约 4.25–4.5 CPU 秒/GiB。另一次每次单向延迟 60 ms、32 MiB 的下行测试，使用 TS1 默认值测得 262.5 与 271.7 Mbps，旧预算为 93.6 与 93.2 Mbps。原生 MsQuic 回环测试架记录到约 1,406 Mbps 原始吞吐、经完整 TS1 会话约 480 Mbps，以及 TS1 快速路径之后一条连接上完整 TS1 会话的约 1,010.8 Mbps 汇总吞吐。这些是噪声主机上的本机描述性观测，不是生产、有损网络、跨平台或受门禁约束的性能结果。
+- **e4e79f1b 与当前 100 个项目上的验证。** 已记录的 `e4e79f1b` CI 在工作流运行 `52523108551` 与隐私闸门运行 `52523108605` 成功。该修订包含 102 个项目（53 个源代码项目、49 个测试项目）。移除未被引用的旧 Crypto 项目与 AWS-LC 载荷后，当前树包含 100 个项目（51 个源代码项目、48 个测试项目）。本地仓库检查通过了 100 个项目与六对文档页面且链接均可解析；隐私扫描未发现问题，Release 解决方案构建无警告或错误，聚焦的 TS1 测试套件通过 99 项测试。MsQuic.Hosting 记录 19 项非门控单元测试与两项环境开关控制的 Windows x64 原生回环测试（默认跳过）；TCP 自动调优测试只用注入文件系统，真实 Linux 适配器尚未经实机验证。已记录的 CI 修订包含分组 HTTP/2 通道与隐私扫描夹具，且其 Ubuntu 构建成功，但早于本次清理。这些是任务级且有界的结果，不是生产级验证。
 - **文档。** 链接检查器验证每个本地 Markdown 链接以及中英文页面配对关系。这些检查不能证明某一说法为真；这仍由评审负责。
 
 ## 文档与仓库检查

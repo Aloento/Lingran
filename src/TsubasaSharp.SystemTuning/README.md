@@ -111,7 +111,7 @@ Production gates: `Environment.IsPrivilegedProcess` must be true; the process mu
 - Journal writes are atomic via same-directory rename and read-back on the production backend. A power loss between a procfs write and its journal update is recoverable via the journal's allowed-baseline/target states, but power-loss durability of procfs contents or the boot loader's timing is an OS property, not something this library can guarantee.
 - `status` may be run without root where procfs and state are readable. Apply/restore require effective root. Non-Linux hosts are rejected.
 - This module manages only the two TCP autotune vectors. It does not change TCP congestion control, net.core limits, routes, firewall, DNS, interface settings, or unrelated sysctl keys.
-- No real-host sysctl test is part of the automated suite; the production file adapter is exercised only through its direct-file code path if an administrator chooses it. See the A1 evidence in the task report for the measured network benefit.
+- No real-host sysctl test is part of the automated suite; the production file adapter is exercised only through its direct-file code path if an administrator chooses it. No measured network benefit or production performance claim is made here.
 
 ## See also
 

@@ -7,6 +7,8 @@ This project connects the wire and authentication rules of [`TsubasaSharp.HttpLa
 > [!IMPORTANT]
 > The hosted carrier is HTTP/2 over TLS 1.3. HTTP/3 is not implemented. The standalone experimental native MsQuic TS1 carrier is not composed into this adapter, and there is no H3 adapter, fallback or helper path.
 
+An experimental opt-in grouped path is also available: `HttpLaneBondSessionServer` aggregates exactly one, two, four or eight independently authenticated HTTP/2 member lanes into one TS1 session. Members must share the same bearer principal, group id/capability and lane count with distinct indexes; any member failure or closure closes the whole group, and there is no reconnection or per-lane replacement. It is library-only, not exposed by the CLI or configuration, and does not change the ordinary single-lane adapter.
+
 ## At a glance
 
 | | |

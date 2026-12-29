@@ -6,9 +6,10 @@ WebTransport or HTTP/3 wrapper: TS1 packets are carried either as product TS1_PA
 one QUIC bidirectional byte stream, or one TS1 packet per RFC 9221 QUIC DATAGRAM.
 
 **Experimental candidate.** It builds, has committed env-gated native loopback tests
-(`tests/TsubasaSharp.MsQuic.Tests`), and is registered in the repository solution. It is not
-wired into ClientHost, the CLI, configuration, ServerHost or the desktop shell, and has no
-production qualification.
+(`tests/TsubasaSharp.MsQuic.Tests`), and is registered in the repository solution. The lower-level
+library is standalone; the separate opt-in [`TsubasaSharp.MsQuic.Hosting`](../TsubasaSharp.MsQuic.Hosting/README.md)
+library composes a stream-only direct-QUIC host path from explicit code, not from the CLI or
+configuration. This candidate has no production qualification.
 
 ## API
 
@@ -195,8 +196,9 @@ raw echo and uses about 2.1× the raw control's CPU per byte (peak GC heap 76.7 
 still single-machine, same-process Windows loopback measurements — descriptive only, not a gate.
 
 Known gaps: no A1/stageB or lossy-netem claims; only single-machine, same-process Windows
-loopback evidence; not validated on Linux or with MsQuic's Schannel build; no host wiring or
-production qualification. The committed tests cover the carrier directly and are env-gated;
+loopback evidence; not validated on Linux or with MsQuic's Schannel build. Host wiring exists
+only through the explicit opt-in MsQuic.Hosting library (stream-only; not CLI or configuration)
+and has no production qualification. The committed tests cover the carrier directly and are env-gated;
 they do not establish lossy or Internet throughput. This candidate is a feasible transport
 seam, not a production speed result. Wider upstream and lossy-network measurements remain future work.
 
