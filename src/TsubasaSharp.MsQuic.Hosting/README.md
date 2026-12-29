@@ -88,18 +88,29 @@ service still starts on its own listener; the direct carrier uses a separate exp
    task is still outstanding at the deadline, disposal throws `TimeoutException` with the
    admission, waiter and tracked-task counts rather than claiming that cleanup completed.
    A teardown slot stays owned until its connection's native shutdown/dispose actually
-   completes, so late finish cannot grow state without bound.
+   completes, so late finish cannot grow state without bound. `DisposeAsync` publishes one
+   shared task before starting cleanup and returns that same task to concurrent and later
+   callers; every call re-observes the original `TimeoutException` even if background cleanup
+   has since finished. A failed disposal never turns into a later reported success.
 9. **Native shutdown escalation.** Meziantou.Framework.MsQuic 1.0.4 has no public connection
    abort API or native handle, and its `CloseAsync` always sends shutdown flag NONE. With a
    peer that withholds ACKs, MsQuic's native timer uses three PTOs that include the peer's
    `max_ack_delay` (allowed up to 16383 ms), which can delay the fallback for roughly 49 s.
    After the wrapper has started `CloseAsync`, `MsQuicSilentShutdown.TryEscalate` therefore
    reads the pinned wrapper's private `_handle` field, pins it with `DangerousAddRef`, and
-   calls the MsQuic 2.6.5 API table's ConnectionShutdown entry (index 17) with the native
-   SILENT flag (1). This is a narrow pinned-internals bridge, not a public/stable API; package
-   or runtime upgrades need review. If reflection/entry-point resolution fails, the normal
-   close path is left in place and escalation is counted as a fallback. Internal counters
-   `SilentEscalations` and `SilentEscalationFallbacks` are asserted by the live tests.
+   reads `ConnectionShutdown` (entry index 17) from the API table exposed by that connection's
+   private `_api` object (`MsQuicApi.Table`). That table belongs to the exact wrapper-owned
+   native MsQuic instance that allocated the handle: there is no independent
+   `NativeLibrary.TryLoad` or export resolution, so a system library with the same soname on
+   Linux/macOS cannot supply the entrypoint for another instance's handle. The call uses the
+   native SILENT flag (1). This is a narrow pinned-internals bridge, not a public/stable API;
+   package or runtime upgrades need review. The pointer-table lookup is performed once through
+   `MsQuicSharedInitialization`: concurrent first callers all wait for that one operation and
+   receive its final cached result (including null or an exception); no caller can observe an
+   early half-published state and take the fallback. If the pinned reflection shape is
+   unavailable, the normal close path is left in place and escalation is counted as a fallback.
+   Internal counters `SilentEscalations` and `SilentEscalationFallbacks` are asserted by the
+   live tests.
 
 ## Minimal client shape
 
@@ -212,6 +223,8 @@ Windows native DLLs, but Microsoft's Ubuntu 24.04 package feed publishes officia
 `88ae3c3087cdc6774b5eeea30471d79a21beaf94347d15b44192b7c1174d48ab`, dependencies
 `libssl3t64`, `libnuma1`). Meziantou.Framework.MsQuic 1.0.4 on Linux probes
 `libmsquic.so.2` then `libmsquic.so` (AssemblyDirectory / dynamic-linker search paths).
+The SILENT escalation does not depend on that search: it uses the API table of the wrapper
+instance that owns the connection, so it cannot resolve a second, different native library.
 The host code is pure C# and has no Windows-only API in its carrier path, but **Linux
 ARM64 has not been run or verified**. A fresh-process smoke test there must confirm the gate
 reports 2.6.5, `UsesSchannel == false`, loads the official library, and passes the host
@@ -221,10 +234,13 @@ tests; Windows loopback performance must not be extrapolated.
 
 `tests/TsubasaSharp.MsQuic.Hosting.Tests` contains:
 
-- 19 ungated unit tests for runtime-evaluation rules, client binding error codes, strict
+ - 23 ungated unit tests for runtime-evaluation rules, client binding error codes, strict
   certificate validator (valid rooted hostname, wrong host, supplied name mismatch), host
   option copying/preference refusal, server option validation (including the 30-day timeout
-  ceiling and `ShutdownTimeout`), and credential gate behavior.
+  ceiling and `ShutdownTimeout`), and credential gate behavior. They also cover the shared
+  one-time initialization helper (one factory call, concurrent first callers wait, cached
+  success and the same cached exception for all callers), API-table pointer reader validation,
+  and the pinned wrapper reflection shape (`_handle` safe handle, `_api`, pointer `Table`).
 - 5 env-gated native loopback integration tests (skipped unless
   `TSUBASHARP_MSQUIC_INTEGRATION=1` and a DLL is supplied):
   1. starts the real `ServerHost` + direct `MsQuicSessionServer` and a real `ClientHost`,
@@ -247,7 +263,8 @@ tests; Windows loopback performance must not be extrapolated.
      `ShutdownTimeout` must throw `TimeoutException` with the outstanding counts, then all
      owned runs/tasks must drain after the gate is released;
   5. with a live connected peer, server `DisposeAsync` must finish within the test bound
-     and report `SilentEscalations >= 1` with zero `SilentEscalationFallbacks`.
+     and report `SilentEscalations >= 1` with zero `SilentEscalationFallbacks`, proving the
+     connection-owned `_api.Table` lookup resolves and invokes the shared entrypoint.
 
 The ordering and teardown gates are internal test-only hooks on `MsQuicSessionServer`
 (`BeforeAcceptedResponse`, `CloseConnectionInterceptor`), not public API. They make the
@@ -266,18 +283,22 @@ dotnet test tests/TsubasaSharp.MsQuic.Hosting.Tests/TsubasaSharp.MsQuic.Hosting.
   -p:MsQuicNativeDll=C:/path/to/msquic.dll -v minimal
 ```
 
-The last gated run used the 2.6.5 DLL SHA-256 above: **24 passed, 0 failed, 0 skipped**
-(19 unit + 5 native integration) on Windows 10 x64, .NET 11.0.1. Ungated runs report the
-19 validated unit tests plus five skipped native tests. The gated test project adds a
+The last gated run used the 2.6.5 DLL SHA-256 above: **28 passed, 0 failed, 0 skipped**
+(23 unit + 5 native integration) on Windows 10 x64, .NET 11.0.1. Ungated runs report the
+23 validated unit tests plus five skipped native tests. The gated test project adds a
 self-contained win-x64 runtime so the shared framework's 2.5.12 cannot win. The skipped/ungated
 result is expected and not a pass claim for the native path.
 
 The gated tests have not been run on Linux/ARM64, do not run a real non-ACK peer experiment,
 do not assert live max-session eviction or authentication-timeout expiry (those bounds are
 implemented and validated at the option/binding level or a deterministic seam), and do not
-constitute production load or security testing. The SILENT refactor path is pinned to the
+constitute production load or security testing. The cold shared-initialization race is covered
+deterministically through the same helper used by `MsQuicSilentShutdown`; a native end-to-end
+race of concurrent first escalations and Linux/macOS resolution were not executed. The SILENT
+refactor path is pinned to the
 tested Meziantou wrapper 1.0.4 and MsQuic 2.6.5; changing either requires revalidating the
-private handle field and API-table index and rerunning the gated test.
+private `_handle`/`_api` fields, the pointer `Table` property, and the API-table index and
+rerunning the gated test.
 
 ## Attribution and licenses
 

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using Meziantou.Framework.MsQuic;
 
@@ -10,12 +11,15 @@ namespace TsubasaSharp.MsQuic.Hosting;
 /// </summary>
 /// <remarks>
 /// Meziantou.Framework.MsQuic 1.0.4 exposes no public connection abort API or native connection
-/// handle, and its private Shutdown method always passes shutdown flag 0 (NONE). Its pinned
-/// MsQuicConnection type and the pinned MsQuic 2.6.5 ABI are therefore the only bridge used here:
-/// the private SafeHandle reference is read without mutating wrapper state, a SafeHandle
-/// DangerousAddRef pins the native handle for the call, and the connection's API-table
-/// ConnectionShutdown entry is invoked with the documented SILENT flag. If that bridge is not
-/// available, TryEscalate returns false and only the normal bounded close path is used.
+/// handle, and its private Shutdown method always passes shutdown flag 0 (NONE). This bridge reads
+/// the pinned private MsQuicConnection fields without mutating wrapper state: the SafeHandle is
+/// pinned with DangerousAddRef, and ConnectionShutdown is read from the API table of the same
+/// connection's private _api object. That table belongs to the exact wrapper-owned native module;
+/// this class performs no independent native library lookup or export resolution. The pinned
+/// MsQuic 2.6.5 ABI supplies ConnectionShutdown and the documented SILENT flag. If any pinned
+/// reflection shape is unavailable, TryEscalate returns false and only the normal close path is used.
+/// One <see cref="MsQuicSharedInitialization{TState, TValue}"/> operation resolves the entrypoint,
+/// so concurrent first callers wait for the same final result instead of racing half-published state.
 /// </remarks>
 internal static class MsQuicSilentShutdown
 {
@@ -23,15 +27,10 @@ internal static class MsQuicSilentShutdown
     private const int SilentFlag = 1;
     private static readonly FieldInfo? HandleField =
         typeof(MsQuicConnection).GetField("_handle", BindingFlags.Instance | BindingFlags.NonPublic);
-    private static readonly object ApiGate = new();
-    private static bool _apiAttempted;
-    private static ConnectionShutdownDelegate? _connectionShutdown;
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int OpenVersionDelegate(uint version, out nint table);
-
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void MsQuicCloseDelegate(nint table);
+    private static readonly FieldInfo? ApiField =
+        typeof(MsQuicConnection).GetField("_api", BindingFlags.Instance | BindingFlags.NonPublic);
+    private static readonly MsQuicSharedInitialization<MsQuicConnection, ConnectionShutdownDelegate> Entrypoint =
+        new(ResolveShutdownEntrypoint);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void ConnectionShutdownDelegate(nint connectionHandle, int flags, ulong errorCode);
@@ -43,8 +42,7 @@ internal static class MsQuicSilentShutdown
         if (HandleField is null) return false;
         try
         {
-            EnsureShutdownEntrypoint();
-            ConnectionShutdownDelegate? shutdown = Volatile.Read(ref _connectionShutdown);
+            ConnectionShutdownDelegate? shutdown = Entrypoint.GetValue(connection);
             if (shutdown is null) return false;
             if (HandleField.GetValue(connection) is not SafeHandle nativeHandle) return false;
             bool added = false;
@@ -66,61 +64,61 @@ internal static class MsQuicSilentShutdown
         }
     }
 
-    private static void EnsureShutdownEntrypoint()
+    private static ConnectionShutdownDelegate? ResolveShutdownEntrypoint(MsQuicConnection connection)
     {
-        if (Volatile.Read(ref _connectionShutdown) is not null || _apiAttempted) return;
-        lock (ApiGate)
+        try
         {
-            if (_connectionShutdown is not null || _apiAttempted) return;
-            _apiAttempted = true;
-            nint library = 0;
-            foreach (string candidate in GetLibraryCandidates())
-            {
-                if (NativeLibrary.TryLoad(candidate, out library)) break;
-            }
-            if (library == 0) return;
-            if (!NativeLibrary.TryGetExport(library, "MsQuicOpenVersion", out nint openVersion) ||
-                !NativeLibrary.TryGetExport(library, "MsQuicClose", out nint closeVersion)) return;
-            var open = Marshal.GetDelegateForFunctionPointer<OpenVersionDelegate>(openVersion);
-            var close = Marshal.GetDelegateForFunctionPointer<MsQuicCloseDelegate>(closeVersion);
-            int status = open(2, out nint table);
-            if (status != 0 || table == 0) return;
-            try
-            {
-                nint shutdownPointer = Marshal.ReadIntPtr(table, ConnectionShutdownTableIndex * IntPtr.Size);
-                if (shutdownPointer == 0) return;
-                _connectionShutdown = Marshal.GetDelegateForFunctionPointer<ConnectionShutdownDelegate>(shutdownPointer);
-            }
-            finally
-            {
-                close(table);
-            }
+            if (ApiField is null) return null;
+            object? api = ApiField.GetValue(connection);
+            if (api is null || !TryReadApiTablePointer(api, out nint tablePointer)) return null;
+            nint shutdownPointer = Marshal.ReadIntPtr(tablePointer, ConnectionShutdownTableIndex * IntPtr.Size);
+            if (shutdownPointer == 0) return null;
+            return Marshal.GetDelegateForFunctionPointer<ConnectionShutdownDelegate>(shutdownPointer);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
-    private static IEnumerable<string> GetLibraryCandidates()
+    /// <summary>Reads the API-table pointer exposed by an object with the pinned wrapper API shape.</summary>
+    internal static bool TryReadApiTablePointer(object? api, out nint tablePointer)
     {
-        if (OperatingSystem.IsWindows())
+        tablePointer = 0;
+        if (api is null) return false;
+        try
         {
-            // Same resolution order as the pinned wrapper: runtime directory, application
-            // directory, then the default loader. The host runtime gate runs before this call
-            // and rejects any version other than the official 2.6.5 OpenSSL build.
-            string runtime = Path.Combine(RuntimeEnvironment.GetRuntimeDirectory(), "msquic.dll");
-            string application = Path.Combine(AppContext.BaseDirectory, "msquic.dll");
-            yield return runtime;
-            if (!string.Equals(runtime, application, StringComparison.OrdinalIgnoreCase)) yield return application;
-            yield return "msquic.dll";
-            yield break;
+            Type apiType = api.GetType();
+            PropertyInfo? tableProperty = apiType.GetProperty("Table", BindingFlags.Instance | BindingFlags.Public);
+            MethodInfo? getter = tableProperty?.GetGetMethod(nonPublic: false);
+            if (getter is null || getter.IsStatic || getter.GetParameters().Length != 0) return false;
+            Type returnType = getter.ReturnType;
+            if (!returnType.IsPointer && returnType != typeof(IntPtr)) return false;
+
+            // The wrapper exposes Table as a pointer property. Reflection cannot box a pointer,
+            // so a tiny dynamic method reads that getter and converts it to a native integer.
+            var method = new DynamicMethod(
+                "ReadMsQuicApiTable",
+                typeof(IntPtr),
+                [typeof(object)],
+                typeof(MsQuicSilentShutdown),
+                skipVisibility: true);
+            ILGenerator il = method.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Castclass, apiType);
+            il.Emit(OpCodes.Callvirt, getter);
+            il.Emit(OpCodes.Conv_I);
+            il.Emit(OpCodes.Ret);
+            var read = (Func<object, IntPtr>)method.CreateDelegate(typeof(Func<object, IntPtr>));
+            IntPtr resolved = read(api);
+            if (resolved == IntPtr.Zero) return false;
+            tablePointer = resolved;
+            return true;
         }
-        if (OperatingSystem.IsMacOS())
+        catch (Exception)
         {
-            yield return Path.Combine(AppContext.BaseDirectory, "libmsquic.2.dylib");
-            yield return Path.Combine(AppContext.BaseDirectory, "libmsquic.dylib");
-            yield return "libmsquic.2.dylib";
-            yield return "libmsquic.dylib";
-            yield break;
+            tablePointer = 0;
+            return false;
         }
-        yield return "libmsquic.so.2";
-        yield return "libmsquic.so";
     }
 }

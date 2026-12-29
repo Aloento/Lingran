@@ -44,7 +44,8 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     private int _acceptedSessions;
     private int _deniedConnections;
     private int _activeSessions;
-    private int _disposed;
+    private readonly object _disposeGate = new();
+    private Task? _disposalTask;
     private Exception? _acceptLoopFailure;
 
     private MsQuicSessionServer(MsQuicServerOptions options, MsQuicListener listener)
@@ -109,11 +110,45 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
     /// Stops the listener, cancels active authenticated sessions and stops owning connections.
     /// Waiting is bounded by <see cref="MsQuicServerOptions.ShutdownTimeout"/>; if owned cleanup
     /// is still outstanding at the deadline, this method throws <see cref="TimeoutException"/>
-    /// instead of claiming that the server has released everything.
+    /// instead of claiming that the server has released everything. Every call returns the same
+    /// disposal task, so concurrent and later callers all await one disposal and observe the same
+    /// result, including a TimeoutException recorded by the first call even if background cleanup
+    /// has since completed.
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Task disposal;
+        TaskCompletionSource? owner = null;
+        lock (_disposeGate)
+        {
+            if (_disposalTask is null)
+            {
+                // Publish the shared completion before starting disposal so a reentrant
+                // caller cannot begin a second disposal while this one is in its startup.
+                owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _disposalTask = owner.Task;
+            }
+            disposal = _disposalTask;
+        }
+        if (owner is not null) _ = CompleteDisposalAsync(owner);
+        return new ValueTask(disposal);
+    }
+
+    private async Task CompleteDisposalAsync(TaskCompletionSource completion)
+    {
+        try
+        {
+            await DisposeCoreAsync().ConfigureAwait(false);
+            completion.TrySetResult();
+        }
+        catch (Exception exception)
+        {
+            completion.TrySetException(exception);
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
         _cts.Cancel();
         SignalCapacity();
         long deadline = Environment.TickCount64 + (long)_options.ShutdownTimeout.TotalMilliseconds;

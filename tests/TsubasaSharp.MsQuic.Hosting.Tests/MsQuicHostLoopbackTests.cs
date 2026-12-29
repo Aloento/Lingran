@@ -215,7 +215,9 @@ public sealed class MsQuicHostLoopbackTests
         CancellationToken ct = timeout.Token;
         await using ServerHarness harness = await ServerHarness.StartAsync(
             ct, maxConcurrentSessions: 1, shutdownTimeout: TimeSpan.FromSeconds(5));
+        harness.TolerateDisposalFailure = true;
         MsQuicSessionServer server = harness.Server.DirectServer;
+        Task? disposalTask = null;
         var firstTeardownEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseTeardown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int interceptions = 0;
@@ -285,13 +287,23 @@ public sealed class MsQuicHostLoopbackTests
             // Shutdown must return at its deadline with a report, not wait forever for the
             // gated teardown or silently claim success while owned state remains.
             Stopwatch clock = Stopwatch.StartNew();
-            Task disposalTask = server.DisposeAsync().AsTask();
+            disposalTask = server.DisposeAsync().AsTask();
+            Assert.Same(disposalTask, server.DisposeAsync().AsTask());
             TimeoutException expired = await Assert.ThrowsAsync<TimeoutException>(() => disposalTask);
             clock.Stop();
             Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(20));
             Assert.Contains("ShutdownTimeout", expired.Message, StringComparison.Ordinal);
             Assert.Contains("tracked task", expired.Message, StringComparison.Ordinal);
             Assert.Equal(0, server.ActiveAdmissionSlots);
+            Assert.Equal(1, server.WaitingForDrain);
+            Assert.Equal(0, server.AvailableDrainSlots);
+
+            // A second DisposeAsync (also what await using issues) must re-observe the same
+            // faulted disposal task instead of reporting success while tasks remain.
+            Task repeatedDisposal = server.DisposeAsync().AsTask();
+            Assert.Same(disposalTask, repeatedDisposal);
+            TimeoutException repeated = await Assert.ThrowsAsync<TimeoutException>(() => repeatedDisposal);
+            Assert.Same(expired, repeated);
             Assert.Equal(1, server.WaitingForDrain);
             Assert.Equal(0, server.AvailableDrainSlots);
         }
@@ -304,6 +316,11 @@ public sealed class MsQuicHostLoopbackTests
             () => server.WaitingForDrain == 0 && server.AvailableDrainSlots == 1 &&
                   server.ActiveAdmissionSlots == 0 && server.ConnectionRunCount == 0 && server.TrackedTaskCount == 0,
             TimeSpan.FromSeconds(20)), "Owned teardown did not finish after its gate was released.");
+
+        // The cached outcome remains the same after background cleanup finishes.
+        Task cachedDisposal = server.DisposeAsync().AsTask();
+        Assert.Same(disposalTask, cachedDisposal);
+        await Assert.ThrowsAsync<TimeoutException>(() => cachedDisposal);
     }
 
     private static bool sessionSeen(ServerHarness harness) => harness.SessionSeen.Task.IsCompleted;
@@ -442,6 +459,7 @@ public sealed class MsQuicHostLoopbackTests
         public required BearerTokenService Tokens { get; init; }
         public required IssuedBearerToken Issued { get; init; }
         public MsQuicServerHost Server { get; set; } = null!;
+        public bool TolerateDisposalFailure { get; set; }
         public int HandlerCalls;
         public int AcceptedFlows;
         public int EchoedBytes;
@@ -593,6 +611,11 @@ public sealed class MsQuicHostLoopbackTests
             try
             {
                 if (Server is not null) await Server.DisposeAsync();
+            }
+            catch (TimeoutException) when (TolerateDisposalFailure)
+            {
+                // The stalled-teardown regression asserts and retains the cached timeout on
+                // the direct server; harness cleanup still releases its owned fixtures.
             }
             finally
             {
