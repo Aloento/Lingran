@@ -14,6 +14,7 @@ Tsubasa-Sharp is a clean-room network transport and routing foundation. Its only
 | If you want to… | Read |
 | :--- | :--- |
 | Understand how the pieces fit together | [Architecture](architecture.md) |
+| Run the opt-in Windows TUN host slice | [Windows TUN host slice](windows-tun.md) |
 | Find the project that owns a behaviour | [Module reference](modules.md) |
 | Know what works and what is not available | [Project status](status.md) |
 | Review trust boundaries and security behaviour | [Security model](security.md) |
@@ -26,11 +27,11 @@ Tsubasa-Sharp is a clean-room network transport and routing foundation. Its only
 | :--- | :--- |
 | **QUIC-STREAM/1 carrier** | `TsubasaSharp.QuicStreams` runs `ts1-quic-stream/1` over QUIC v1 and TLS 1.3 as a separate listener and client exit. The profile disables 0-RTT and DATAGRAM (v0), carries TCP only, and validates certificates strictly against caller roots. |
 | **Client path** | `Entry` loopback SOCKS5/HTTP CONNECT → `ClientHost` policy + injected `IClientHostDirectTcpExit` (`QuicStreamExitSession` via `QuicStreamClientHostComposer`) → `TcpExitProtocol` request on a QUIC stream. Optional custom DNS for domain TCP targets; SOCKS5 UDP ASSOCIATE is refused. |
-| **CLI** | `check-config`, `run`, offline `simulate-policy`, `rule-sets-bootstrap`, system-proxy restore/recover, explicit-administrator Linux `network-tuning` and help. `run` always composes QUIC-STREAM/1 via `QuicStreamClientHostComposer.CreateHost`; `--trust-root` is required by `run` and `check-config --check-secrets`. |
+| **CLI** | `check-config`, `run`, offline `simulate-policy`, `rule-sets-bootstrap`, system-proxy restore/recover, explicit-administrator Linux `network-tuning` and help. `run` always composes QUIC-STREAM/1 via `QuicStreamClientHostComposer.CreateHost`; `--trust-root` is required by `run` and `check-config --check-secrets`. An explicit per-run Windows TUN opt-in (`run --tun-adapter <name> --tun-state-dir <dir>`) serves numeric IPv4 TCP through the same host; plain `run` and `check-config` still reject a configured `tun` section. |
 | **ServerHost** | HTTPS Cover site, bearer-token lifecycle, optional QUIC-STREAM/1 listener via `quicStream` (real cover host + separate listener, live-reloadable cover certificate, cleanup) and host-owned ACME lifecycle. Without `quicStream` the server is cover-only. |
 | **Desktop** | Fluent 2 Light/Dark Avalonia shell with seven pages and a shared in-process `Desktop.Runtime`: strict config validation, QUIC-STREAM/1 client sessions, live thin exit health, compiled policy cards and on-demand config-derived diagnostics. Not packaged. |
 | **Policy, rule sets, DNS** | Compiled policy snapshots and selectors; deterministic rule-set compiler/store/feed; DNS toolkit with CLI in-process custom-DNS scope only. |
-| **Platform integration** | TUN planning/route backends, transactional system-proxy adapters, Linux `network-tuning`. Not wired end to end; TUN/system-proxy changes require explicit opt-in and are tested with fakes. |
+| **Platform integration** | Split-TUN planning/route backends and the opt-in Windows TUN host slice (`TsubasaSharp.Tun.Host`, wired through the CLI with injected-test coverage only); transactional system-proxy adapters; Linux `network-tuning`. TUN, system-proxy and tuning changes require explicit opt-in; no live Wintun/OS mutation or system TUN capture is verified. |
 | **Exit library** | Version 1 numeric TCP/UDP wire codecs, authorizer/connector contracts and socket connectors. TCP is wired through QUIC-STREAM/1; the old TS1 exit services were removed and UDP capability is unavailable pending thin DATAGRAM. |
 | **Retained only as models/tests** | Relay envelope/topology/share-grant authorization, Gateway L3 policy/flow models, MsQuic statistics snapshot and shared host helpers. Their old runtimes/adapters were removed. |
 

@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using TsubasaSharp.SplitTun.Addressing;
 using TsubasaSharp.SplitTun.Platform;
+using TsubasaSharp.SplitTun.Protection;
 using TsubasaSharp.Tun.Platform;
 
 namespace TsubasaSharp.Tun.Windows;
@@ -136,6 +137,28 @@ public sealed class WindowsTunPlatformBackend : ITunPlatformBackend
         => new(runner, powerShellExecutablePath, options);
 
     public string PlatformId => "windows-tun";
+
+    /// <summary>
+    /// Reads the active-store IPv4 addresses assigned to local interfaces so a TUN plan can protect each
+    /// local host address and its IPv4 subnet broadcast. This is read-only and executes the same snapshot
+    /// script as Prepare; it performs no mutation and grants no capture scope.
+    /// </summary>
+    public async ValueTask<IReadOnlyList<LocalInterface>> ReadLocalInterfacesAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var interfaces = new List<LocalInterface>(snapshot.Addresses.Count);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SnapshotAddress address in snapshot.Addresses)
+        {
+            var local = new LocalInterface(address.Address, address.PrefixLength);
+            if (seen.Add(local.Address + "/" + local.PrefixLength.ToString(CultureInfo.InvariantCulture)))
+            {
+                interfaces.Add(local);
+            }
+        }
+        return interfaces;
+    }
 
     public async ValueTask<PlatformChangeSet> PrepareAsync(PlatformTunPlan plan, CancellationToken cancellationToken = default)
     {

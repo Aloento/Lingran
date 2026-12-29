@@ -49,9 +49,9 @@ python scripts/v1/privacy-scan.py --tracked
 
 | Directory | Purpose |
 | :--- | :--- |
-| `src/` | 47 library, CLI, server, desktop and tool projects |
-| `tests/` | 42 test projects (unit, loopback and end-to-end) |
-| `docs/en/`, `docs/zh-CN/` | Bilingual documentation (6 paired pages) |
+| `src/` | 48 library, CLI, server, desktop and tool projects |
+| `tests/` | 43 test projects (unit, loopback and end-to-end) |
+| `docs/en/`, `docs/zh-CN/` | Bilingual documentation (7 paired pages) |
 | `scripts/ci/`, `scripts/v1/` | Repository checks and privacy scan |
 | `tools/` | Desktop/app assets and helper tooling |
 

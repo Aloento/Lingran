@@ -73,6 +73,8 @@
   <Project Path="tests/TsubasaSharp.EndToEnd.Tests/TsubasaSharp.EndToEnd.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Tun/TsubasaSharp.Tun.csproj" />
   <Project Path="tests/TsubasaSharp.Tun.Tests/TsubasaSharp.Tun.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.Tun.Host/TsubasaSharp.Tun.Host.csproj" />
+  <Project Path="tests/TsubasaSharp.Tun.Host.Tests/TsubasaSharp.Tun.Host.Tests.csproj" />
   <Project Path="src/TsubasaSharp.SystemProxy.Host/TsubasaSharp.SystemProxy.Host.csproj" />
   <Project Path="tests/TsubasaSharp.SystemProxy.Host.Tests/TsubasaSharp.SystemProxy.Host.Tests.csproj" />
   <Project Path="src/TsubasaSharp.Desktop.Core/TsubasaSharp.Desktop.Core.csproj" />

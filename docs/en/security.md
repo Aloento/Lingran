@@ -16,7 +16,7 @@
 | **Configuration → runtime** | Local operator | Strict version-1 JSON rejects unknown/duplicate fields. Validation checks schema, sizes and cross-field constraints; secrets/tokens live outside the config document. Changing config requires restart. |
 | **Remote authentication data** | Token directory on server | Bearer tokens are stored atomically; keys are unencrypted at rest in this pre-release. Token lifecycle includes issue/list/revoke/rotate. |
 | **Policy and DNS** | Compiled snapshots and explicit trust | Policy evaluates immutable snapshots fail-closed. Domain TCP targets are admitted as domains, then every resolved A/AAAA address is re-evaluated. Custom DNS uses explicit trust roots and never falls back to plaintext or the OS resolver. Regex timeouts fail closed. |
-| **Platform mutation** | Explicit operator opt-in | System-proxy apply/restore require per-run CLI consent; `network-tuning` requires effective-root Linux plus `--consent`; TUN/system-proxy backends are tested with fakes and are not wired into a host. |
+| **Platform mutation** | Explicit operator opt-in | System-proxy apply/restore require per-run CLI consent; `network-tuning` requires effective-root Linux plus `--consent`; the Windows TUN slice requires `run --tun-adapter` and `--tun-state-dir` with a valid `tun` config, and is never implicit. Its backends, device and flow opener are tested with injected doubles; live Wintun/route mutation is unverified. |
 
 ## QUIC-STREAM/1 profile
 
@@ -35,10 +35,18 @@
 - When custom DNS is configured, resolution stays in-process (`DnsHost`) with no OS-resolver or plaintext fallback; every resolved address is re-evaluated by policy.
 - Binding errors, refusal statuses and failed health checks are mapped to explicit entry replies or failure states; they are not silently retried on a different carrier.
 
+## Opt-in Windows TUN slice
+
+- TUN capture applies only to the explicit `run` flags; plain `run` and `check-config` still reject a configured `tun` section. The path is IPv4 TCP only: DNS interception is disabled, UDP (including port 53), ICMP, fragments, IPv6 and protected destinations are dropped, and there is no domain resolution or direct fallback.
+- Capture planning protects actual connected relay endpoints, local host addresses/broadcasts, the tunnel `/32`, loopback/link-local/multicast/broadcast, platform-reserved prefixes, and private defaults outside explicit capture. Protected captures are fragmented around those exclusions, and `full` is explicit `0.0.0.0/0` capture with the same protections.
+- TUN options reject custom DNS, `systemProxy.enabled` and `--rule-set-store` before startup. The state directory holds an exclusive lock and durable journals with atomic replacement; corrupt journals fail closed. Normal stop/cancel rolls routes back while the adapter is open; rollback failure retains the durable journal and marks the host `Faulted`. There is no service, watchdog or crash auto-restore; a later explicit run with the same state directory attempts recovery while the adapter exists.
+- No live Wintun adapter, real elevated route/MTU/address change, driver installation, real remote-node TUN session or system TUN capture is verified. The Windows route backend remains fake-runner tested plus a read-only snapshot probe.
+
 ## Pre-release limitations
 
 - No independent security audit, fuzzing campaign, production hardening review or side-channel assessment is claimed.
 - Native MsQuic test cases are environment-gated and were not re-run for the retirement snapshot; the former TS1/Session, HTTP-lane and legacy exit-service security tests were removed with those runtimes.
+- The Windows TUN slice has injected-double tests only. It is not a production VPN boundary and does not establish system-wide capture or leak-free OS routing on a live machine.
 - Desktop, ACME, Relay and Gateway runtimes are not production-qualified. ACME has no public CA issuance or live DNS verification tests. Relay/Gateway retain models only, not forwarding runtimes.
 - Token storage keys are unencrypted at rest; production secret storage and key rotation hardware are out of scope.
 - No claim is made about lossy networks, remote nodes, Linux/ARM64 or production throughput/anti-detection.

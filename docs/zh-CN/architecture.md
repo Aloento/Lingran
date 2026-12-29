@@ -15,7 +15,7 @@ Tsubasa-Sharp 将传输载体的宿主逻辑分离。v1 唯一接入的载体是
 | **服务端与持久化** | `ServerHost`、`Cover`、`Auth`、`Acme`、`Acme.Hosting`、`QuicStreams` | `ServerHost` 运行 HTTPS cover 站点、bearer-token 生命周期、可选 ACME 生命周期以及可选的独立 QUIC-STREAM/1 监听器（`QuicStreamServerHost`）。标量状态以原子 JSON 文件持久化。 |
 | **配置与身份数据** | `Config`、`Nodes` | 严格版本 1 配置解析/校验/写出（`quicStream`、`quicStream` 下基于 `exitAllowRule` 的 `allow` 列表）及节点/凭据/快照模式模型。 |
 | **策略、规则集、DNS** | `Policy`、`Policy.Data`、`RuleSets`、`RuleSets.Data`、`Dns.Protocol`、`Dns.Host`、`Dns.System` | 确定性策略评估、固定规则集包/编译器/存储/订阅、DNS 线协议与进程内解析。 |
-| **平台** | `Platform`、`Platform.Windows`、`Platform.Linux`、`Platform.MacOS`、`SystemProxy.*`、`Tun.*`、`SplitTun` | 平台抽象、TUN 规划器/路由后端、事务化系统代理适配器与 Linux 系统调优。未端到端接入。 |
+| **平台** | `Platform`、`Platform.Windows`、`Platform.Linux`、`Platform.MacOS`、`SystemProxy.*`、`Tun.*`、`Tun.Host`、`SplitTun` | 平台抽象、TUN 规划器/路由后端、显式启用的 Windows TUN 前台宿主切片、事务化系统代理适配器与 Linux 系统调优。TUN 仅接入显式启用的 Windows CLI 选项；不声明真实 Wintun/OS 验证。 |
 | **诊断与桌面** | `Diagnostics`、`Diagnostics.Host`、`Desktop.Runtime`、`Desktop` | 25 项诊断目录与适配器；Avalonia 外壳及其进程内运行时。运行时与 CLI 组合同一 `QuicStreamClientHostComposer`。 |
 | **保留的模型** | `Relay`、`Gateway`、`MsQuic`、`MsQuic.Hosting` | Relay 信封/拓扑/标识符/共享授权；Gateway L3 策略/流模型；`MsQuicConnectionStatisticsSnapshot`；五个共享 MsQuic 宿主辅助。旧运行时/适配器已移除。 |
 
@@ -52,6 +52,10 @@ Entry  ──►  ClientHost（策略规则/规则集、域名目标自定义 DN
 - **实时健康仅驱动新流。** 出口健康由运行时出口刷新；故障转移只作用于新流，不进行流内重路由。
 - **UDP 失败关闭。** SOCKS5 UDP ASSOCIATE 返回拒绝回复。`UdpExitProtocol`、`IUdpExitAuthorizer`、`IUdpExitConnector` 与 `SocketUdpExitConnector` 仍作为编译期可见接缝保留，但缺少 thin DATAGRAM 传输，尚无宿主接入它们。
 
+## 显式启用的 Windows TUN 请求流程
+
+应用程序经 Wintun 适配器发送 IPv4 TCP；适配器的 MTU、地址以及抓取/绕过路由作为带日志的 SplitTun 事务应用。`TunPipeline`（仅 IPv4，关闭 DNS 拦截与受保护目标转发）把获准的 TCP 报文交给 `VpnHoodTcpTerminator`，后者调用 `WindowsTunHostOptions.OpenTcpFlow`。CLI 把该回调接到 `ClientHost.DispatchTunTcpAsync`，因此每条流都由同一编译策略评估，并使用与 TCP 入口相同的已选中且健康、已连接的 QUIC-STREAM/1 出口。UDP（包括 UDP/53）、ICMP、分片、IPv6 与受保护目标被丢弃。本地地址、广播、中继端点以及显式抓取之外的私有默认网段保持绕过。正常停止/取消会在适配器仍打开时回滚事务；带独占锁的持久化日志支持启动恢复，并在回滚失败时保留日志。尚未测试真实 Wintun 或提权路由变更。
+
 ## 服务端组合
 
 `ServerHost` 组合 `Cover`（Kestrel HTTPS）与 `Auth`，可选 `Acme.Hosting`。存在 `ServerConfig.quicStream` 时，`QuicStreamServerHost` 在 cover 服务旁启动**独立** MsQuic 监听器，共享 token 存储，并在每次新 QUIC 握手时选择 cover 宿主当前的证书快照。证书重载无需重启监听器即可作用于新的 QUIC 握手；已建立的连接保留其协商证书。它校验 `bind`/`port`/`tokenStoreDirectory`/`allow`，执行流数与接收窗口边界，并在停止时清理监听器与证书副本。`quicStream` 与 `--tls12-compatibility` 冲突。未配置 `quicStream` 时仅提供 cover 站点。旧 `httpLane` 配置分支与 HTTP-lane 托管分支已移除。
@@ -68,7 +72,7 @@ Entry  ──►  ClientHost（策略规则/规则集、域名目标自定义 DN
 - **已移除：** `TsubasaSharp.TS1` 与 `TsubasaSharp.Session`（含测试）、`HttpLane`、`HttpLane.Hosting`、`HttpLane.Bond`、`ClientHost.Http2`、`Exit.Hosting`、旧 MsQuic 载体/宿主 API（`MsQuicTs1Carrier`、`MsQuicTs1HybridPacketRouter`、datagram 辅助、旧 `MsQuicServerHost`、MsQuic.Hosting 宿主类）、`TcpExitService`、`UdpExitService`、`ExitFlowKindRegistry`、`ClientHostTcpFlow`、`ClientHostUdpFlow`、Relay 跳点/端点运行时（`RelayHopNode`、`RelayEndpoints`、`IRelayPeerAuthenticator`）以及 `GatewayL3Adapter`。
 - **保留接缝：** `TcpExitProtocol`、`SocketTcpExitConnector`、`TcpExitContracts` 授权器/连接器接口（含 `IUdpExit*`）、`UdpExitProtocol`、Config `quicStream` 模型，以及五个共享 MsQuic 辅助（`MsQuicHostTimeouts`、`MsQuicHostRuntime`、`MsQuicHostBindingException`、`MsQuicStrictCertificateValidator`、`MsQuicHostProtocol`）。
 - **Relay/Gateway 无运行时：** 仅保留信封、拓扑、标识符、共享授权与 L3 策略/流模型；无可运行的 relay 跳点或数据包转发网关。
-- **平台功能未接入：** TUN、系统代理与 Linux 调优库存在规划器/适配器，但无宿主接入 TUN 或隐式变更 OS 状态。
+- **平台功能均为显式启用：** Windows TUN 切片只能由 `run --tun-adapter <name> --tun-state-dir <dir>` 组合（见 [Windows TUN 宿主切片](windows-tun.md)）；默认 CLI/Desktop 路径仍拒绝 `tun`，且没有任何隐式 OS 状态变更。系统代理 apply/restore 与 Linux `network-tuning` 仍是独立的显式按次/管理员命令。
 
 ## 相关文档
 

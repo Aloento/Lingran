@@ -20,7 +20,7 @@ namespace TsubasaSharp.QuicStreams;
 /// client-initiated bidirectional stream through <see cref="OpenTcpExitAsync"/>. It advertises
 /// zero inbound streams, enables no datagrams and has no 0-RTT or polling path.
 /// </summary>
-public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
+public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectExitEndpoint
 {
     private enum ConnectFailureKind
     {
@@ -53,6 +53,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
     private int _closing;
     private MsQuicConnection? _connection;
     private MsQuicStream? _admissionStream;
+    private IPEndPoint? _connectedRemoteEndPoint;
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
     public QuicStreamExitSession(string nodeId, Uri endpoint, string serverName, Ts1Credential credential, QuicStreamClientOptions options)
@@ -79,6 +80,9 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
 
     /// <summary>The TLS server name / SNI validated against the certificate.</summary>
     public string ServerName => _serverName;
+
+    /// <inheritdoc />
+    public IPEndPoint? ConnectedRemoteEndPoint => Volatile.Read(ref _connectedRemoteEndPoint);
 
     /// <inheritdoc />
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
@@ -273,6 +277,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         MsQuicConnection? connection = Interlocked.Exchange(ref _connection, null);
         MsQuicStream? admission = Interlocked.Exchange(ref _admissionStream, null);
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
+        Volatile.Write(ref _connectedRemoteEndPoint, null);
         if (admission is not null)
         {
             try { await admission.DisposeAsync().AsTask().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false); }
@@ -425,6 +430,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
 
             _connection = candidate;
             _admissionStream = admission;
+            Volatile.Write(ref _connectedRemoteEndPoint, new IPEndPoint(remote.Address, remote.Port));
             candidate = null;
             admission = null;
             StateSet(ClientRuntimeState.Connected);

@@ -136,6 +136,7 @@ Adapters and stores must honor these boundaries:
 - Backend reads and writes should be idempotent and, where possible, atomic per resource. A crash
   can occur between any two operations; recovery rewrites every journaled original in reverse
   order.
+- `TsubasaSharp.Tun.Host` supplies `FilePlatformJournalStore` (exclusive state-directory lock, validated durable atomic journal saves and corrupt-content rejection) and composes this planner for the explicit Windows CLI TUN opt-in. This library does not itself change routes or wire a host; see [the Windows TUN host slice](../../docs/en/windows-tun.md).
 - The coordinator does not track resource ownership across transactions. If active transactions
   share a resource, the caller must roll back newest-first or enforce ownership in the adapter.
   An older `Applied` rollback can otherwise overwrite a newer owner. Do not run global recovery

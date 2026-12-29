@@ -48,9 +48,9 @@ python scripts/v1/privacy-scan.py --tracked
 
 | 目录 | 用途 |
 | :--- | :--- |
-| `src/` | 47 个库、CLI、服务端、桌面与工具项目 |
-| `tests/` | 42 个测试项目（单元、回环与端到端） |
-| `docs/en/`、`docs/zh-CN/` | 双语文档（6 个配对页面） |
+| `src/` | 48 个库、CLI、服务端、桌面与工具项目 |
+| `tests/` | 43 个测试项目（单元、回环与端到端） |
+| `docs/en/`、`docs/zh-CN/` | 双语文档（7 个配对页面） |
 | `scripts/ci/`、`scripts/v1/` | 仓库检查与隐私扫描 |
 | `tools/` | 桌面/应用资源与辅助工具 |
 
