@@ -8,11 +8,11 @@ A local-first desktop console for validating TS1 client configuration, inspectin
 | --- | --- |
 | Dashboard | See the shared runtime state and connection, listener, health, configuration and scope summaries in one place. |
 | Network | Review the configured listeners, exit pools and unsupported features. When connected, inspect the live loopback proxy endpoint and health reported by the runtime. |
-| Nodes & snapshots | Browse the read-only TS1 node snapshots saved in the workspace and preview a manifest or configuration import without saving tokens. |
-| Policy | Review the rule sets, selectors and policy constraints described by the last validated configuration. |
+| Nodes & snapshots | Inspect the configured TS1 exits and real runtime health for the shared session (Unknown until a verified connection), then browse the read-only TS1 node snapshots saved in the workspace and preview a manifest or configuration import without saving tokens. |
+| Policy | Review the declared policy inputs and the compiled rules, exit pools, fingerprint and diagnostics from the configuration currently loaded in the shared runtime. |
 | Insights | An explicit measurement surface. Latency, throughput and traffic totals are not measured by this version; no values are estimated. |
-| Tools | Browse the configuration and runtime diagnostic catalog. The diagnostic engine is not executed by this app. |
-| Settings | Paste or open a JSON configuration, validate it strictly with diagnostics and redacted output, then load it into the shared runtime. |
+| Tools | Browse the diagnostic catalog and explicitly run the config-derived probes for the loaded configuration. Results show measured, unavailable and indeterminate states with rationale; no network probe or OS inspection/enforcement is performed. |
+| Settings | Paste or open a JSON configuration, validate its local schema with diagnostics and redacted output, then load it into the shared runtime, which applies the remaining runtime gates. |
 
 ## Runtime scope
 
@@ -24,6 +24,8 @@ This is deliberately a local proxy runtime only:
 - It does **not** measure traffic, throughput, latency or exit availability. Values in those slots visibly read "Awaiting data", "Awaiting connection" or "Not measured" rather than showing invented numbers.
 - It does **not** collect telemetry or require an account, cloud service or remote control plane.
 - Validation and configuration loading are real local operations. Starting a connection depends on valid credentials, trust roots, DNS and rule-set inputs; failures are shown in plain language with a safe next step.
+- The Nodes, Policy and Tools cards query the same runtime session as Connect. Before a configuration is loaded they report unavailable/not loaded; before a verified connection, runtime exit state and health remain Unknown. Tools runs only config-derived checks and the rule-set snapshot probe when you press Run config checks.
+- Settings validation is schema validation. It does not claim runtime compatibility: system proxy, TUN, LAN, credential, DNS and trust-root gates are evaluated when the document is loaded into the runtime, and a runtime rejection clears the Valid claim.
 
 Credentials remain in the local inputs referenced by the configuration. The UI and validation summary do not print their secret values. See the [desktop runtime README](../TsubasaSharp.Desktop.Runtime/README.md) for the precise host contract and current limitations. A successful live outbound connection has not been verified on the local Windows 10 host, because Schannel does not negotiate TLS 1.3.
 
@@ -44,7 +46,7 @@ dotnet run --project src/TsubasaSharp.Desktop -c Release
 dotnet test tests/TsubasaSharp.Desktop.Tests -c Release
 ```
 
-The tested revision has 80 passing Desktop.Tests in Release (0 failed, 0 skipped), including the two-way accessibility theme-binding checks. Headless Skia rendering covered all seven pages in Chinese and English, light and dark, at 1360×880, plus narrow 980×700 renders, a real loaded runtime state, and an invalid configuration state (46 PNG inspections, 0 reported overflow failures).
+The tested revision has 84 passing Desktop.Tests in Release (0 failed, 0 skipped), including real-runtime integration tests for the inspection cards and the two-way accessibility theme-binding checks. Earlier headless Skia rendering covered all seven pages in Chinese and English, light and dark, at 1360×880, plus narrow 980×700 renders, a real loaded runtime state, and an invalid configuration state (46 PNG inspections, 0 reported overflow failures); it predates these inspection cards.
 
 A recorded native Windows 10 walkthrough on the default-size window (1376×919 outer, 1362×912 client) exposed the seven navigation entries, Light/Dark/System theme radios and the language control through the real accessibility tree. Real pointer and Invoke actions changed the light/dark visuals and switched the Dashboard to English. Only the default-size window was exercised; this is not a full keyboard, screen-reader or DPI audit.
 

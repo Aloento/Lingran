@@ -38,10 +38,10 @@ public sealed class MainWindowViewModel : ObservableObject
 
         Dashboard = new DashboardPageViewModel(_text, services.Workspace, _navigation, Runtime);
         Network = new NetworkPageViewModel(_text, services.Workspace, _navigation, Runtime);
-        Nodes = new NodesPageViewModel(_text, services.Snapshots, services.ImportPreview);
-        Policy = new PolicyPageViewModel(_text, services.Workspace);
+        Nodes = new NodesPageViewModel(_text, services.Snapshots, services.ImportPreview, Runtime, services.Dispatcher);
+        Policy = new PolicyPageViewModel(_text, services.Workspace, Runtime, services.Dispatcher);
         Insights = new InsightsPageViewModel(_text);
-        Tools = new ToolsPageViewModel(_text, services.DiagnosticStatus, services.DiagnosticMessages);
+        Tools = new ToolsPageViewModel(_text, services.DiagnosticStatus, services.DiagnosticMessages, Runtime, services.Dispatcher);
         Settings = new SettingsPageViewModel(
             _text, services.ConfigValidation, services.ConfigFiles, services.Workspace, Runtime);
 
@@ -250,7 +250,13 @@ public sealed class MainWindowViewModel : ObservableObject
     public string NavToggleText => _text[_isNavCollapsed ? "shell.nav.expand" : "shell.nav.collapse"];
 
     /// <summary>Starts the initial read-only snapshot load at most once.</summary>
-    public Task InitializeAsync() => _initialization ??= Nodes.InitializeAsync();
+    public Task InitializeAsync() => _initialization ??= InitializePagesAsync();
+
+    private async Task InitializePagesAsync()
+    {
+        await Nodes.InitializeAsync().ConfigureAwait(true);
+        await Policy.InitializeAsync().ConfigureAwait(true);
+    }
 
     /// <summary>Lets the window collapse the navigation pane automatically at narrow widths.</summary>
     public void UpdateWindowWidth(double width)

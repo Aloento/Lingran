@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
 using TsubasaSharp.Desktop.Core.Infrastructure;
 using TsubasaSharp.Desktop.Core.Localization;
 using TsubasaSharp.Desktop.Core.Services;
+using TsubasaSharp.Desktop.Runtime;
 using TsubasaSharp.Nodes;
 
 namespace TsubasaSharp.Desktop.Core.ViewModels;
@@ -11,6 +14,7 @@ public sealed class NodesPageViewModel : PageViewModel
 {
     private readonly IClientSnapshotSource _source;
     private readonly ITs1ImportPreviewService _previewService;
+    private readonly RuntimeSessionViewModel? _runtime;
     private IReadOnlyList<Ts1Snapshot> _snapshots = Array.Empty<Ts1Snapshot>();
     private bool _isLoading;
     private bool _hasLoaded;
@@ -27,15 +31,119 @@ public sealed class NodesPageViewModel : PageViewModel
     public NodesPageViewModel(
         AppLocalizer text,
         IClientSnapshotSource source,
-        ITs1ImportPreviewService previewService)
+        ITs1ImportPreviewService previewService,
+        RuntimeSessionViewModel? runtime = null,
+        IUiDispatcher? dispatcher = null)
         : base(text)
     {
         _source = source ?? throw new ArgumentNullException(nameof(source));
         _previewService = previewService ?? throw new ArgumentNullException(nameof(previewService));
+        _runtime = runtime;
         SnapshotItems = new ObservableCollection<SnapshotListItemViewModel>();
-        RefreshCommand = new AsyncRelayCommand(() => LoadSnapshotsAsync());
+        RefreshCommand = new AsyncRelayCommand(RefreshAsync);
         PreviewCommand = new RelayCommand(PreviewImport);
+        if (_runtime is not null)
+        {
+            _runtime.PropertyChanged += OnRuntimePropertyChanged;
+        }
     }
+
+    /// <summary>Configured TS1 exits joined with real runtime observations; unmeasured values stay explicitly Unknown.</summary>
+    public IReadOnlyList<RuntimeNodeRowViewModel> RuntimeNodes
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Array.Empty<RuntimeNodeRowViewModel>();
+            }
+
+            DesktopRuntimeNodesSnapshot snapshot = _runtime.GetNodesSnapshot();
+            if (!snapshot.IsAvailable)
+            {
+                return Array.Empty<RuntimeNodeRowViewModel>();
+            }
+
+            bool connected = _runtime.IsConnected;
+            return snapshot.Nodes.Select(node => new RuntimeNodeRowViewModel(
+                node.NodeId,
+                string.IsNullOrWhiteSpace(node.Name) ? node.NodeId : node.Name!,
+                connected ? ExitStateText(node.State) : Text["nodes.runtime.state.unknown"],
+                connected ? HealthStateText(node.Health) : Text["nodes.runtime.health.unknown"],
+                connected && node.Carrier is { } carrier ? FormatCarrier(carrier.Name) + " · " + FormatTls(carrier.TlsVersion) : "—",
+                connected && node.ObservedAtUtc is { } observed
+                    ? observed.UtcDateTime.ToString("u", CultureInfo.InvariantCulture)
+                    : "—",
+                Text["nodes.runtime.stateCaption"],
+                Text["nodes.runtime.healthCaption"],
+                Text["nodes.runtime.carrierCaption"],
+                Text["nodes.runtime.observedCaption"])).ToArray();
+        }
+    }
+
+    /// <summary>Heading for runtime-configured TS1 exits.</summary>
+    public string RuntimeTitle => Text["nodes.runtime.title"];
+
+    /// <summary>Explanation that module health and state come from the real session, not from local snapshots.</summary>
+    public string RuntimeNote => Text["nodes.runtime.note"];
+
+    /// <summary>Refresh button label for the runtime exit queries.</summary>
+    public string RuntimeRefreshText => Text["nodes.runtime.refresh"];
+
+    /// <summary>Whether the runtime reports at least one configured exit row.</summary>
+    public bool HasRuntimeNodes => RuntimeNodes.Count > 0;
+
+    /// <summary>Whether a validated configuration exists but has no configured exits.</summary>
+    public bool ShowRuntimeEmpty => _runtime is not null && _runtime.GetNodesSnapshot() is { IsAvailable: true, Nodes.Count: 0 };
+
+    /// <summary>Whether the runtime cannot currently provide configured exits.</summary>
+    public bool ShowRuntimeUnavailable => _runtime is null || !_runtime.GetNodesSnapshot().IsAvailable;
+
+    /// <summary>Localized, truthful reason when runtime node data is unavailable.</summary>
+    public string RuntimeUnavailableText
+    {
+        get
+        {
+            if (_runtime is null)
+            {
+                return Text["nodes.runtime.notAttached"];
+            }
+
+            DesktopRuntimeNodesSnapshot snapshot = _runtime.GetNodesSnapshot();
+            if (snapshot.IsAvailable)
+            {
+                return string.Empty;
+            }
+
+            if (!_runtime.HasConfiguration)
+            {
+                return Text["nodes.runtime.notLoaded"];
+            }
+
+            return string.IsNullOrWhiteSpace(snapshot.UnavailableReason)
+                ? Text["nodes.runtime.unavailable"]
+                : Text.Format("nodes.runtime.unavailableWithReason", snapshot.UnavailableReason);
+        }
+    }
+
+    /// <summary>Overall runtime health from verified observations, never healthy before a connection.</summary>
+    public string RuntimeHealthText => Text.Format(
+        "nodes.runtime.healthSummary", _runtime?.HealthText ?? Text["common.notMeasured"]);
+
+    /// <summary>Empty-state text when a loaded configuration has no exits.</summary>
+    public string RuntimeEmptyText => Text["nodes.runtime.empty"];
+
+    /// <summary>Caption explaining node-state provenance.</summary>
+    public string RuntimeStateCaption => Text["nodes.runtime.stateCaption"];
+
+    /// <summary>Caption explaining health provenance.</summary>
+    public string RuntimeHealthCaption => Text["nodes.runtime.healthCaption"];
+
+    /// <summary>Caption explaining carrier provenance.</summary>
+    public string RuntimeCarrierCaption => Text["nodes.runtime.carrierCaption"];
+
+    /// <summary>Caption explaining observation time provenance.</summary>
+    public string RuntimeObservedCaption => Text["nodes.runtime.observedCaption"];
 
     /// <summary>The snapshot rows, newest first.</summary>
     public ObservableCollection<SnapshotListItemViewModel> SnapshotItems { get; }
@@ -129,7 +237,15 @@ public sealed class NodesPageViewModel : PageViewModel
     public SnapshotDetailViewModel? SelectedDetail => _selectedDetail;
 
     /// <summary>Starts the first snapshot load at most once; subsequent refreshes use the command.</summary>
-    public Task InitializeAsync() => _initialLoad ??= LoadSnapshotsAsync();
+    public Task InitializeAsync() => _initialLoad ??= RefreshAsync();
+
+    /// <summary>Re-reads the runtime nodes snapshot, then the local snapshot store, preserving existing behavior.</summary>
+    public async Task RefreshAsync()
+    {
+        _runtime?.GetNodesSnapshot();
+        OnAllPropertiesChanged();
+        await LoadSnapshotsAsync().ConfigureAwait(true);
+    }
 
     /// <summary>Reads snapshots through the injected port, preserving the prior selection when possible.</summary>
     public async Task LoadSnapshotsAsync(CancellationToken cancellationToken = default)
@@ -318,7 +434,55 @@ public sealed class NodesPageViewModel : PageViewModel
         "unexpected" or null => Text["nodes.import.error.unexpected"],
         _ => Text.Format("nodes.import.error", path ?? "$", code),
     };
+
+    private void OnRuntimePropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (string.IsNullOrEmpty(args.PropertyName)
+            || args.PropertyName == nameof(RuntimeSessionViewModel.Snapshot)
+            || args.PropertyName == nameof(RuntimeSessionViewModel.ConfigurationVersion)
+            || args.PropertyName == nameof(RuntimeSessionViewModel.HealthText))
+        {
+            OnAllPropertiesChanged();
+        }
+    }
+
+    private string ExitStateText(DesktopRuntimeExitState state) => state switch
+    {
+        DesktopRuntimeExitState.Idle => Text["nodes.runtime.exit.idle"],
+        DesktopRuntimeExitState.Connecting => Text["nodes.runtime.exit.connecting"],
+        DesktopRuntimeExitState.Connected => Text["nodes.runtime.exit.connected"],
+        DesktopRuntimeExitState.Reconnecting => Text["nodes.runtime.exit.reconnecting"],
+        DesktopRuntimeExitState.Unavailable => Text["nodes.runtime.exit.unavailable"],
+        DesktopRuntimeExitState.Faulted => Text["nodes.runtime.exit.faulted"],
+        DesktopRuntimeExitState.Closed => Text["nodes.runtime.exit.closed"],
+        _ => Text["nodes.runtime.state.unknown"],
+    };
+
+    private string HealthStateText(DesktopRuntimeValidationState health) => health switch
+    {
+        DesktopRuntimeValidationState.Healthy => Text["nodes.runtime.health.healthy"],
+        DesktopRuntimeValidationState.Degraded => Text["nodes.runtime.health.degraded"],
+        DesktopRuntimeValidationState.Unhealthy => Text["nodes.runtime.health.unhealthy"],
+        _ => Text["nodes.runtime.health.unknown"],
+    };
+
+    private static string FormatCarrier(string name) => name.Equals("http2", StringComparison.OrdinalIgnoreCase) ? "HTTP/2" : name;
+
+    private static string FormatTls(string version) => version.Equals("tls1.3", StringComparison.OrdinalIgnoreCase) ? "TLS 1.3" : version;
 }
+
+/// <summary>One configured TS1 exit with localized, provenance-explicit runtime values.</summary>
+public sealed record RuntimeNodeRowViewModel(
+    string NodeId,
+    string Name,
+    string StateText,
+    string HealthText,
+    string CarrierText,
+    string ObservedText,
+    string StateCaption,
+    string HealthCaption,
+    string CarrierCaption,
+    string ObservedCaption);
 
 internal static class SnapshotErrorText
 {

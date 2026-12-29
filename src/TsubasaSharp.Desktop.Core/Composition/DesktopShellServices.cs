@@ -18,7 +18,8 @@ public sealed record DesktopShellServices(
     ITs1ImportPreviewService ImportPreview,
     IDiagnosticStatusService DiagnosticStatus,
     DiagnosticMessageCatalog DiagnosticMessages,
-    RuntimeSessionViewModel Runtime)
+    RuntimeSessionViewModel Runtime,
+    IUiDispatcher Dispatcher)
 {
     /// <summary>Creates the production local wiring for the shell. Construction performs no file or network I/O.</summary>
     public static DesktopShellServices CreateLocal(
@@ -31,6 +32,7 @@ public sealed record DesktopShellServices(
     {
         ArgumentNullException.ThrowIfNull(text);
         runtime ??= new DesktopClientRuntimeService();
+        IUiDispatcher uiDispatcher = dispatcher ?? new ImmediateUiDispatcher();
         return new DesktopShellServices(
             Text: text,
             Workspace: workspace ?? new WorkspaceState(),
@@ -41,6 +43,7 @@ public sealed record DesktopShellServices(
             ImportPreview: new Ts1ImportPreviewService(),
             DiagnosticStatus: new DiagnosticStatusService(DiagnosticRegistry.CreateDefault()),
             DiagnosticMessages: DiagnosticMessageCatalog.CreateDefault(),
-            Runtime: new RuntimeSessionViewModel(runtime, text, dispatcher));
+            Runtime: new RuntimeSessionViewModel(runtime, text, uiDispatcher),
+            Dispatcher: uiDispatcher);
     }
 }

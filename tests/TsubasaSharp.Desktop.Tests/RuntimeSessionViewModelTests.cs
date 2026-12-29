@@ -228,6 +228,56 @@ public sealed class RuntimeSessionViewModelTests
     }
 
     [Fact]
+    public async Task Health_summary_is_not_healthy_when_any_exit_is_still_unknown()
+    {
+        FakeRuntimeService service = new();
+        AppLocalizer text = new(AppLanguage.English);
+        await using RuntimeSessionViewModel session = new(service, text);
+        DesktopRuntimeSnapshot connected = ConnectedSnapshot(1);
+        service.Publish(connected with
+        {
+            Exits =
+            [
+                connected.Exits[0],
+                new DesktopRuntimeExitSnapshot
+                {
+                    NodeId = "edge-b",
+                    State = DesktopRuntimeExitState.Connected,
+                    Health = DesktopRuntimeValidationState.Unknown,
+                },
+            ],
+        });
+
+        Assert.Equal(text["common.notMeasured"], session.HealthText);
+    }
+
+    [Fact]
+    public async Task Runtime_rejection_clears_the_schema_valid_claim()
+    {
+        FakeRuntimeService service = new();
+        AppLocalizer text = new(AppLanguage.English);
+        DesktopShellServices services = DesktopShellServices.CreateLocal(
+            text,
+            Path.Combine(Path.GetTempPath(), "tsubasa-desktop-runtime-test-" + Guid.NewGuid().ToString("N")),
+            runtime: service);
+        MainWindowViewModel shell = new(services);
+        shell.Settings.EditorText = DesktopFixtures.ClientJson;
+        shell.Settings.ValidateCommand.Execute(null);
+        Assert.True(shell.Settings.IsValidResult);
+        Assert.Equal(text["settings.result.validTitle"], shell.Settings.ResultTitle);
+
+        service.OnLoad = () => Task.FromResult(new DesktopRuntimeOperationResult { Succeeded = false });
+        await shell.Settings.LoadIntoRuntimeCommand.ExecuteAsync();
+
+        Assert.False(shell.Settings.IsValidResult);
+        Assert.True(shell.Settings.IsInvalidResult);
+        Assert.Equal(text["settings.result.runtimeRejectedTitle"], shell.Settings.ResultTitle);
+        Assert.Equal(text["settings.result.runtimeRejectedBody"], shell.Settings.ResultBody);
+        Assert.False(shell.Settings.CanLoadIntoRuntime);
+        await shell.Runtime.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Shell_status_and_page_actions_share_the_loaded_runtime_session()
     {
         FakeRuntimeService service = new();
@@ -358,6 +408,22 @@ public sealed class RuntimeSessionViewModelTests
 
         public string? LastConfigurationJson { get; private set; }
 
+        public DesktopRuntimeNodesSnapshot NodesSnapshot { get; set; } = new()
+        {
+            CapturedAtUtc = DateTimeOffset.UnixEpoch,
+            IsAvailable = false,
+        };
+
+        public Func<CancellationToken, Task<DesktopRuntimeRulesSnapshot>>? OnRules { get; set; }
+
+        public Func<CancellationToken, Task<DesktopRuntimeDiagnosticsSnapshot>>? OnDiagnostics { get; set; }
+
+        public int NodesCalls { get; private set; }
+
+        public int RulesCalls { get; private set; }
+
+        public int DiagnosticsCalls { get; private set; }
+
         public void Publish(DesktopRuntimeSnapshot snapshot)
         {
             Snapshot = snapshot;
@@ -396,6 +462,38 @@ public sealed class RuntimeSessionViewModelTests
         }
 
         public void RequestCancel() => CancelCalls++;
+
+        public DesktopRuntimeNodesSnapshot GetNodesSnapshot()
+        {
+            NodesCalls++;
+            return NodesSnapshot;
+        }
+
+        public Task<DesktopRuntimeRulesSnapshot> GetRulesSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            RulesCalls++;
+            return OnRules is null
+                ? Task.FromResult(new DesktopRuntimeRulesSnapshot
+                {
+                    CapturedAtUtc = DateTimeOffset.UnixEpoch,
+                    IsAvailable = false,
+                    UnavailableReason = "No validated configuration is loaded.",
+                })
+                : OnRules(cancellationToken);
+        }
+
+        public Task<DesktopRuntimeDiagnosticsSnapshot> RunDiagnosticsAsync(CancellationToken cancellationToken = default)
+        {
+            DiagnosticsCalls++;
+            return OnDiagnostics is null
+                ? Task.FromResult(new DesktopRuntimeDiagnosticsSnapshot
+                {
+                    CapturedAtUtc = DateTimeOffset.UnixEpoch,
+                    IsAvailable = false,
+                    UnavailableReason = "No validated configuration is loaded.",
+                })
+                : OnDiagnostics(cancellationToken);
+        }
 
         public ValueTask DisposeAsync()
         {

@@ -43,6 +43,18 @@ public sealed record DesktopRuntimeRuleSnapshot
     public override string ToString() => Index.ToString(System.Globalization.CultureInfo.InvariantCulture) + ": " + Id + " " + ActionKind + (TargetId is null ? "" : " " + TargetId);
 }
 
+/// <summary>One declared exit pool from the loaded plan; ordering and membership are not inferred.</summary>
+public sealed record DesktopRuntimePoolSnapshot
+{
+    public required string Id { get; init; }
+    public TsubasaSharp.Config.ExitSelectorKind Selector { get; init; }
+    public string? ManualNodeId { get; init; }
+    public IReadOnlyList<string> Members { get; init; } = [];
+    public bool IsDefault { get; init; }
+
+    public override string ToString() => Id + " " + Selector;
+}
+
 /// <summary>Read-only view of the exact compiled policy snapshot attached to the loaded configuration.</summary>
 public sealed record DesktopRuntimeRulesSnapshot
 {
@@ -59,6 +71,8 @@ public sealed record DesktopRuntimeRulesSnapshot
     public IReadOnlyList<DesktopRuntimeRuleSnapshot> Rules { get; init; } = [];
     public IReadOnlyList<string> RuleSetIds { get; init; } = [];
     public IReadOnlyList<DesktopRuntimeDiagnostic> Diagnostics { get; init; } = [];
+    public string? DefaultPoolId { get; init; }
+    public IReadOnlyList<DesktopRuntimePoolSnapshot> Pools { get; init; } = [];
 
     public override string ToString() => IsAvailable ? "Rules: " + RuleCount.ToString(System.Globalization.CultureInfo.InvariantCulture) : "Rules unavailable: " + UnavailableReason;
 }
@@ -179,6 +193,15 @@ public sealed partial class DesktopClientRuntime
                 Rules = rules,
                 RuleSetIds = loaded.Plan.RuleSetIds.ToArray(),
                 Diagnostics = loaded.Warnings.ToArray(),
+                DefaultPoolId = loaded.Plan.DefaultPoolId,
+                Pools = loaded.Plan.Pools.Select(pool => new DesktopRuntimePoolSnapshot
+                {
+                    Id = pool.Id,
+                    Selector = pool.Selector,
+                    ManualNodeId = pool.ManualNodeId,
+                    Members = pool.Members.ToArray(),
+                    IsDefault = string.Equals(pool.Id, loaded.Plan.DefaultPoolId, StringComparison.Ordinal),
+                }).ToArray(),
             };
         }
         finally

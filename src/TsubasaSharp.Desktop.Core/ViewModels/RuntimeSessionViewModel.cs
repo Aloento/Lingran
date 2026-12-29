@@ -13,6 +13,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
     private readonly AppLocalizer _text;
     private readonly IUiDispatcher _dispatcher;
     private DesktopRuntimeSnapshot _snapshot;
+    private long _configurationVersion;
     private bool _unexpectedFailure;
     private int _disposed;
 
@@ -41,6 +42,23 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The latest immutable runtime projection.</summary>
     public DesktopRuntimeSnapshot Snapshot => _snapshot;
+
+    /// <summary>Increases whenever the loaded configuration projection changes; pages use it to discard stale queries.</summary>
+    public long ConfigurationVersion => _configurationVersion;
+
+    /// <summary>Whether the session has been disposed; late query results must not be presented as current.</summary>
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    /// <summary>Joins configured nodes with the latest real runtime observations; unmeasured values stay Unknown.</summary>
+    public DesktopRuntimeNodesSnapshot GetNodesSnapshot() => _service.GetNodesSnapshot();
+
+    /// <summary>Reads the compiled rule and pool metadata for the loaded configuration, or an unavailable snapshot.</summary>
+    public Task<DesktopRuntimeRulesSnapshot> GetRulesSnapshotAsync(CancellationToken cancellationToken = default) =>
+        _service.GetRulesSnapshotAsync(cancellationToken);
+
+    /// <summary>Runs the focused config-derived diagnostic probes through the shared runtime boundary.</summary>
+    public Task<DesktopRuntimeDiagnosticsSnapshot> RunDiagnosticsAsync(CancellationToken cancellationToken = default) =>
+        _service.RunDiagnosticsAsync(cancellationToken);
 
     /// <summary>The current runtime lifecycle state.</summary>
     public DesktopRuntimeState State => _snapshot.State;
@@ -208,7 +226,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
                 return _text["runtime.health.degraded"];
             }
 
-            return _snapshot.Exits.Any(exit => exit.Health == DesktopRuntimeValidationState.Healthy)
+            return _snapshot.Exits.Count > 0 && _snapshot.Exits.All(exit => exit.Health == DesktopRuntimeValidationState.Healthy)
                 ? _text["runtime.health.healthy"]
                 : _text["common.notMeasured"];
         }
@@ -325,6 +343,11 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
             _unexpectedFailure = false;
         }
 
+        if (!ReferenceEquals(_snapshot.Configuration, snapshot.Configuration))
+        {
+            _configurationVersion++;
+        }
+
         _snapshot = snapshot;
         NotifyAll();
     }
@@ -370,6 +393,7 @@ public sealed class RuntimeSessionViewModel : ObservableObject, IAsyncDisposable
 
         _service.Changed -= OnRuntimeChanged;
         _text.LanguageChanged -= OnLanguageChanged;
+        OnPropertyChanged(nameof(IsDisposed));
         await _service.DisposeAsync().ConfigureAwait(false);
     }
 }
