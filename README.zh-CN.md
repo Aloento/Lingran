@@ -20,7 +20,7 @@ Tsubasa-Sharp 是一个网络传输与路由基础，唯一已接线的载体是
 | 方面 | 当前状态 |
 | :--- | :--- |
 | **阶段** | 从零编写的预发布基础；持续开发中 |
-| **发布** | 没有 v1.0.0 标签、包、安装器或服务 |
+| **发布** | 没有 v1.0.0 标签、已发布的包、安装器或服务 |
 | **载体** | QUIC-STREAM/1（`ts1-quic-stream/1`），QUIC v1 + TLS 1.3；0 号流进行 bearer 准入，之后每条客户端双向流承载一条可靠 TCP 出口流；双方显式启用时可附带尽力而为的 RFC 9221 DATAGRAM UDP 出口。0-RTT 已禁用（v0）。旧 TS1 会话/运行时与 HTTP 通道/HTTP2 载体项目已删除。 |
 | **主机** | `tsubasa` 客户端 CLI、`ServerHost` 开发服务器、由 `Desktop.Runtime` 支撑的 Avalonia 桌面壳——全部只使用薄 QUIC-STREAM/1 |
 | **运行时要求** | 运营者提供的原生 MsQuic **2.6.5 OpenSSL x64**（未提交）；`run` 与 `check-config --check-secrets` 必须提供 `--trust-root` |
@@ -91,6 +91,17 @@ dotnet run --project src/TsubasaSharp.Desktop
 ```
 
 `ServerConfig.quicStream` 在 Cover HTTPS 旁启用单独的 QUIC-STREAM/1 监听器；未配置时仅提供 cover。客户端 `quicStream` 调优与 `enableDatagrams`（默认 `false`）、服务端上限与 `udpExit.allow`（独立数值 UDP 允许列表）均为可选；省略 `udpExit` 时 DATAGRAM 与 UDP 出口关闭。`tsubasa simulate-policy --config client.json --facts flow-facts.json` 离线评估严格合成事实，不打开套接字、不做 DNS、不读取密钥、不修改设置。
+
+### Windows x64 参考包
+
+[packaging/windows-x64](packaging/windows-x64/README.md) 中提供了一个受跟踪的打包切片，用于生成自包含的 Windows x64 CLI + ServerHost 参考交付物。它会将操作者提供的固定版本 MsQuic 2.6.5 OpenSSL 运行时放到应用本地，复制已入库的 Wintun 0.14.1 DLL，生成 `manifest.json`、CycloneDX SBOM 与 `SHA256SUMS`，并附带覆盖哈希、CLI 帮助/配置及回环 QUIC-STREAM/1 流程的 smoke 脚本：
+
+```powershell
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 -MsQuicPackage C:\path\to\Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\windows-x64\tsubasa-sharp-0.7.0-win-x64
+```
+
+这只是单个参考平台切片，不是安装器，也不代表六平台门禁已关闭；不包含 Desktop 与 TUN 接入。
 
 ### 管理员命令
 

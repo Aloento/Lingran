@@ -3,7 +3,7 @@
 [English](../en/status.md) | **简体中文** · [文档索引](index.md)
 
 > [!IMPORTANT]
-> **v1.0.0 尚未发布。** 没有 tag、发布产物、可安装包、安装器、服务或完整宿主。Tsubasa-Sharp 是带边界、经测试的预发布基础，不是生产产品。
+> **v1.0.0 尚未发布。** 没有 v1.0.0 tag、已发布版本、可安装包、安装器、服务或完整宿主。Tsubasa-Sharp 是带边界、经测试的预发布基础，不是生产产品；下文所述的脚本化 Windows x64 参考包只是本地验证切片，不是发布版本。
 
 ## 概览
 
@@ -11,17 +11,17 @@
 
 | 问题 | 回答 |
 | :--- | :--- |
-| v1.0.0 是否发布？ | 否。没有 tag、包、安装器、服务或完整可部署宿主。 |
+| v1.0.0 是否发布？ | 否。没有 v1.0.0 tag、已发布的包、安装器、服务或完整可部署宿主。 |
 | 基础是什么？ | 基于 QUIC v1 + TLS 1.3 的 QUIC-STREAM/1 thin TCP 出口配置（`ts1-quic-stream/1`），与 `ClientHost`、`Entry`、`ServerHost` 和 `TcpExitProtocol` 组合，并通过 `UdpExitProtocol`/`IUdpExitConnector` 提供可选的尽力而为 RFC 9221 DATAGRAM UDP 出口；以及策略、规则集、DNS、Config、Auth/ACME、Nodes 与平台库。 |
 | 从源码可实际运行什么？ | `tsubasa` CLI 与 `ServerHost`：回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、域名目标的显式自定义 DNS、在客户端 `quicStream.enableDatagrams: true` 与服务端 `quicStream.udpExit.allow` 同时启用时经 QUIC-STREAM/1 DATAGRAM 的可选 SOCKS5 UDP ASSOCIATE、策略/规则集流程、离线 `simulate-policy`；Desktop 的检视与生命周期控制走同一 thin 路径（仅 TCP；DATAGRAM 保持关闭）。 |
-| 什么被禁用或未验证？ | UDP 默认关闭，未显式启用并完成 RFC 9221 协商时以不可用失败关闭；无可靠 UDP 回退与 FEC。另未支持或未验证：HTTP/3、TUN/L3 接入、中继跳点、网关数据包转发、远程节点与生产级验证、Linux/ARM64。原生 MsQuic 测试用例有环境门控，需操作者自行提供 2.6.5 OpenSSL 运行时。 |
+| 什么被禁用或未验证？ | UDP 默认关闭，未显式启用并完成 RFC 9221 协商时以不可用失败关闭；无可靠 UDP 回退与 FEC。另未支持或未验证：HTTP/3、TUN/L3 接入、中继跳点、网关数据包转发、远程节点与生产级验证、Linux/ARM64。原生 MsQuic 测试用例有环境门控，需操作者自行提供 2.6.5 OpenSSL 运行时；Windows x64 打包脚本可将固定的 DLL 放到其生成包的应用本地。 |
 | 不作哪些声明？ | 生产就绪、独立安全审计、性能/公平性/抗检测阈值、丢包网络或跨平台验证，或完整 VPN。 |
 
 ## 能力矩阵
 
 | 能力 | 已实现的库切片 | 已接入宿主或 CLI | 显式不支持或未验证 |
 | :--- | :--- | :--- | :--- |
-| **QUIC-STREAM/1 TCP 出口与可选 UDP DATAGRAM 配置** | `TsubasaSharp.QuicStreams` 在原生 MsQuic 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`，并与真实 `ServerHost`/`ClientHost` 组合。客户端流 0 用 `TS1Q` bearer 帧与单字节回复准入。后续每个客户端双向流承载一条 `TcpExitProtocol` 流（IPv4 9 / IPv6 21 字节打开头、两字节 `[1, TcpExitStatus]` 回复与原始中继字节），或在首字节为 `0x02` 且双方协商 RFC 9221 DATAGRAM 时承载 UDP 控制打开（`0x02 | UdpExitProtocol.EncodeOpen`，10/22 字节）、三字节 `UdpExitProtocol.EncodeStatus` 回复与同连接的尽力而为 DATAGRAM（`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`，6 字节头部）。未知、已关闭、尚未成功建立、格式错误、版本或类型错误的流数据报直接丢弃；载荷永不分片；最大 UDP 载荷 `min(65507, MaxDatagramSendSize - 6)`。UDP 默认/边界：准入前接收队列 32（接收后丢弃）、每流 16 条待处理数据报（丢最旧）、打开/认证 5 s、连接 10 s、空闲 60 s、最大流生命周期 5 min、清理 5 s；流并发上限与 TCP 共享；无排序/重传/去重/FEC/分片保证。TCP 默认：服务端入站双向流 66（max(66, MaxConcurrentFlowsPerConnection + 2)，上限 258）、每连接 64 条活动流、流接收窗口 16 MiB / 连接 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、`cubic`（默认）或 `bbr`。 | CLI 的唯一传输层：`run` 始终经 `QuicStreamClientHostComposer.CreateHost` 组合（将 `quicStream.enableDatagrams`，默认 `false`，传入作为 DATAGRAM 开关），`check-config --check-secrets` 组合并释放同一宿主；`--trust-root <file>`（1–64 个 PEM 锚）必需且绝不存入配置。`ServerConfig.quicStream` 可选：必填 `bind` IP 字面量、`port`、已存在的 `tokenStoreDirectory`、非空数值 `allow` 列表；可选 `udpExit: { allow: [...] }` 启用 DATAGRAM 并映射到独立的 `UdpExitAllowlistAuthorizer`；TCP `allow` 永不授权 UDP；可选边界/调优。`check-config` 仅校验不绑定；`serve` 使用 `QuicStreamServerHost`（真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理；证书重载无需重启监听器即可作用于新的 QUIC 握手）。Desktop 运行时组合同一 composer，但保持 DATAGRAM 关闭。 | 实验性 v0 配置；0-RTT 禁用。UDP DATAGRAM 仅显式启用（未协商时客户端返回不可用，服务端回复 `InvalidRequest` + FIN；无可靠流回退）；该路径不携带 TS1 包；无 FEC、HTTP/3 或 WebTransport。需操作者提供的应用本地 MsQuic 2.6.5 OpenSSL x64 运行时（未入库）。Linux 高吞吐 UDP 部署需操作者设置 `net.core.rmem_max >= 32 MiB`（MsQuic 自行设置 `SO_RCVBUF`；本产品仅文档说明，绝不修改 sysctl）。TUN/L3 未接入。无生产级验证、远程节点运行或吞吐/抗检测声明。Linux/ARM64 未验证。原生测试用例受环境门控。 |
+| **QUIC-STREAM/1 TCP 出口与可选 UDP DATAGRAM 配置** | `TsubasaSharp.QuicStreams` 在原生 MsQuic 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`，并与真实 `ServerHost`/`ClientHost` 组合。客户端流 0 用 `TS1Q` bearer 帧与单字节回复准入。后续每个客户端双向流承载一条 `TcpExitProtocol` 流（IPv4 9 / IPv6 21 字节打开头、两字节 `[1, TcpExitStatus]` 回复与原始中继字节），或在首字节为 `0x02` 且双方协商 RFC 9221 DATAGRAM 时承载 UDP 控制打开（`0x02 | UdpExitProtocol.EncodeOpen`，10/22 字节）、三字节 `UdpExitProtocol.EncodeStatus` 回复与同连接的尽力而为 DATAGRAM（`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`，6 字节头部）。未知、已关闭、尚未成功建立、格式错误、版本或类型错误的流数据报直接丢弃；载荷永不分片；最大 UDP 载荷 `min(65507, MaxDatagramSendSize - 6)`。UDP 默认/边界：准入前接收队列 32（接收后丢弃）、每流 16 条待处理数据报（丢最旧）、打开/认证 5 s、连接 10 s、空闲 60 s、最大流生命周期 5 min、清理 5 s；流并发上限与 TCP 共享；无排序/重传/去重/FEC/分片保证。TCP 默认：服务端入站双向流 66（max(66, MaxConcurrentFlowsPerConnection + 2)，上限 258）、每连接 64 条活动流、流接收窗口 16 MiB / 连接 64 MiB 且在 256 MiB 预算内、64 KiB 缓冲、5 s 头部超时、10 s 握手/准入/连接超时。客户端调优：流窗口 16 MiB、缓冲 64 KiB、连接窗口 64 MiB、`cubic`（默认）或 `bbr`。 | CLI 的唯一传输层：`run` 始终经 `QuicStreamClientHostComposer.CreateHost` 组合（将 `quicStream.enableDatagrams`，默认 `false`，传入作为 DATAGRAM 开关），`check-config --check-secrets` 组合并释放同一宿主；`--trust-root <file>`（1–64 个 PEM 锚）必需且绝不存入配置。`ServerConfig.quicStream` 可选：必填 `bind` IP 字面量、`port`、已存在的 `tokenStoreDirectory`、非空数值 `allow` 列表；可选 `udpExit: { allow: [...] }` 启用 DATAGRAM 并映射到独立的 `UdpExitAllowlistAuthorizer`；TCP `allow` 永不授权 UDP；可选边界/调优。`check-config` 仅校验不绑定；`serve` 使用 `QuicStreamServerHost`（真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理；证书重载无需重启监听器即可作用于新的 QUIC 握手）。Desktop 运行时组合同一 composer，但保持 DATAGRAM 关闭。 | 实验性 v0 配置；0-RTT 禁用。UDP DATAGRAM 仅显式启用（未协商时客户端返回不可用，服务端回复 `InvalidRequest` + FIN；无可靠流回退）；该路径不携带 TS1 包；无 FEC、HTTP/3 或 WebTransport。需操作者提供的应用本地 MsQuic 2.6.5 OpenSSL x64 运行时（未入库；Windows x64 参考打包会将其放到应用本地）。Linux 高吞吐 UDP 部署需操作者设置 `net.core.rmem_max >= 32 MiB`（MsQuic 自行设置 `SO_RCVBUF`；本产品仅文档说明，绝不修改 sysctl）。TUN/L3 未接入。无生产级验证、远程节点运行或吞吐/抗检测声明。Linux/ARM64 未验证。原生测试用例受环境门控。 |
 | **客户端入口与 CLI** | `Entry`（SOCKS5 CONNECT、HTTP CONNECT、可选 SOCKS5 UDP ASSOCIATE）、带注入直连 TCP 出口与可选 UDP 能力（`IClientHostDirectUdpExit`）的 `ClientHost`、按匹配的 TCP/UDP 传输事实进行策略评估、运行时派生的实时出口健康、域名目标的显式自定义 DNS、严格配置/密钥校验、规则集存储/订阅、离线 `simulate-policy`、系统代理命令与 Linux `network-tuning`。 | 回环 TCP 入口，且仅当组合的 QUIC-STREAM/1 直连出口协商 DATAGRAM、客户端 `quicStream.enableDatagrams: true` 与服务端 `quicStream.udpExit.allow` 同时启用时才提供可选 UDP ASSOCIATE；CLI 承载 TCP 流与可选 UDP 数据报。`simulate-policy` 用真实评估器评估严格版本 1 合成事实（最多 256 条流、262,144 字节），不打开套接字、不解析域名、不读取密钥，且仅对选中出口的 `Route` 标记 permit-route。 | 未协商时 UDP 不可用并失败关闭；无旧载体或可靠 UDP 回退。CLI 无 LAN 共享、本地 DNS 监听器、安装器或服务；无 OS 解析器回退；TUN 未接入。`network-tuning` 需有效 root 的 Linux + `--consent`，绝不由 `run`/`check-config` 调用，仅修改 `net.ipv4.tcp_wmem`/`tcp_rmem`，将 `net.core.*` 视为操作者所有且绝不写入，只有假文件系统测试。 |
 | **出口库** | 版本 1 数值化 TCP 与 UDP 线协议编解码、`ITcpExitAuthorizer`/`IUdpExitAuthorizer`、`ITcpExitConnector`/`IUdpExitConnector`、`SocketTcpExitConnector`/`SocketUdpExitConnector`。 | `QuicStreamExitSession` 使用 `TcpExitProtocol` 及可选的 UDP DATAGRAM 控制/数据路径、授权器与连接器；旧 `TcpExitService`/`UdpExitService` 已移除。 | UDP 出口仅作为可选尽力而为 DATAGRAM 扩展接线；无 DNS、NAT 或防火墙；无可靠 UDP 回退与 FEC。 |
 | **策略与路由** | 不可变快照、三值匹配、有序规则、池、保护下限与失败关闭默认值。 | ClientHost 与 CLI 中的有序 `policy.rules`/`policy.ruleSetIds`；基于实时出口状态的新流故障转移。 | 无主动延迟/目标/出口探测；无流内重路由；无直连回退；ClientHost 不支持接口地址集合。 |
@@ -40,6 +40,7 @@
 - 测试套件覆盖严格配置校验、回环 SOCKS5/HTTP CONNECT、经 QUIC-STREAM/1 的数值化 TCP 出口、TCP 的显式自定义 DNS、策略/规则集流程、auth/ACME、Cover 默认值、桌面运行时检视/生命周期、平台规划器以及注入的系统代理/TUN 后端，还覆盖可选 UDP DATAGRAM 回环用例（带标签控制流、同连接数据报、未协商失败关闭、共享并发上限、准入前/未知流/格式错误数据报丢弃、控制流 FIN/RESET 退役、空闲/生命周期到期、载荷边界、上游重置 `0x2002`，以及真实 `ClientHost` + `EntryServer` SOCKS5 UDP ASSOCIATE 中继）。原 TS1/Session、HTTP-lane、旧出口服务、Relay 跳点/节点与 Gateway L3 适配器测试已随对应运行时移除。
 - 原生 QUIC-STREAM/1 测试用例为受环境门控的 Windows x64 回环测试。此前记录的原生证据不构成对远程节点、丢包网络、Linux/ARM64 或生产的声明。
 - Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`。本产品仅记录这一要求，绝不修改 `net.core.*` sysctl。
+- Windows x64 参考打包切片：`packaging/windows-x64/build.ps1` 发布自包含 CLI 与 ServerHost，将固定的 MsQuic 2.6.5 OpenSSL 与 Wintun 0.14.1 DLL 放到应用本地，并在 `artifacts/windows-x64/` 下生成 `manifest.json`、CycloneDX 1.5 SBOM、`SHA256SUMS` 与确定性 ZIP。`smoke.ps1` 在验证主机上校验了包内哈希、CLI 帮助、`check-config` / `--check-secrets` 宿主组合，以及打包后的回环 SOCKS5 -> QUIC-STREAM/1 -> TCP 回显流程。这只是单个平台切片，不是六平台交付物、发布产物或安装器；MsQuic DLL 仍未提交，CI 尚未接入。
 
 ## 未展示
 
@@ -54,7 +55,7 @@
 - C# / .NET，目标框架 `net11.0`；SDK 由 `global.json` 固定（11.0.101）。构建/测试说明见[开发与测试](development.md)。
 - 配置为严格版本 1：未知或重复字段被拒绝；不接受版本 0 文档。旧 `httpLane`/出口服务配置形状已移除。
 - v1 不承诺旧传输层兼容。TS1/HTTP-lane 会话与传输层项目、旧 MsQuic 载体/宿主 API 及其测试已删除。thin 使用的协议/契约名称（如 `TcpExitProtocol`、Config `quicStream` 模型、Nodes `Ts1Credential`/快照模式名）有意保留。
-- 无通用 OS 支持矩阵。TUN 库在 Linux 与 Windows 上成熟度不同；无 macOS TUN。QUIC-STREAM/1 需要 TLS 1.3，拒绝 `--tls12-compatibility`。
+- 无通用 OS 支持矩阵。TUN 设备实现覆盖 Linux、Windows（Wintun）与 macOS（utun，位于 `TsubasaSharp.Tun.Primitives` 的 `MacOsUtunDevice`），成熟度各不相同；平台路由后端只有 Linux 与 Windows，均未接入宿主，macOS 设备在本树中没有路由后端或实际验证。QUIC-STREAM/1 需要 TLS 1.3，拒绝 `--tls12-compatibility`。
 
 ## 相关文档
 

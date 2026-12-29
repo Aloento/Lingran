@@ -1,0 +1,27 @@
+Microsoft.Native.Quic.MsQuic.OpenSSL 2.6.5 provenance
+===================================================
+Package: Microsoft.Native.Quic.MsQuic.OpenSSL
+NuGet version: 2.6.5 (nuspec metadata version 2.6.5+166621238)
+Package source: https://www.nuget.org/packages/Microsoft.Native.Quic.MsQuic.OpenSSL/2.6.5
+Package file: Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg
+Package size: 19269766 bytes
+Package SHA-256: 60b524e059bd6be05838171866f3da9f8b16746fbb4d07688836ee113415c20a
+Nuspec license: MIT AND Apache-2.0
+Nuspec authors: Microsoft
+Nuspec project URL: https://github.com/microsoft/msquic
+Nuspec repository: microsoft.visualstudio.com/undock/_git/msquic
+Nuspec repository commit: e150999398c72a5e05ef394f511a776a6c537376
+Archive member: build/native/bin/x64/msquic.dll
+File: msquic.dll (copied verbatim from the official package)
+File size: 4196136 bytes
+File SHA-256: 7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9
+PE machine: 0x8664 (AMD64)
+FileVersion: 2.6.5.166610886
+ProductVersion: 2.6.5.166610886-official
+TLS provider: OpenSSL
+
+License files in this directory (copied verbatim from the same package):
+  LICENSE               -> LICENSE.txt               (1093 bytes, SHA-256 903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c)
+  THIRD-PARTY-NOTICES   -> THIRD-PARTY-NOTICES.txt   (10778 bytes, SHA-256 c823706397513b6eab16af7bd5ca30f8e98272712c71688ac246d7aec00fa5bb)
+
+Deployment: the DLL is operator-supplied and is NOT committed to this repository. Ordinary build/test targets do not copy it. packaging/windows-x64/build.ps1 stages it app-locally as msquic.dll in both the cli/ and server/ directories of the generated Windows x64 reference bundle after validating size, SHA-256, PE machine type, FileVersion and ProductVersion; it also copies the license files into the bundle licenses/ directory. release-inputs.json holds the machine-readable pins checked by build.ps1 and smoke.ps1.
