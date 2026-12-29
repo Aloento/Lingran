@@ -12,7 +12,6 @@
     <ProjectReference Include="../TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="TsubasaSharp.MsQuic.Hosting.Tests" />
     <InternalsVisibleTo Include="TsubasaSharp.QuicStreams" />
     <InternalsVisibleTo Include="TsubasaSharp.QuicStreams.Tests" />
     <InternalsVisibleTo Include="TsubasaSharp.ServerHost" />

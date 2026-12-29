@@ -16,7 +16,10 @@ IGNORED_DIRS = {".git", "tmp", "bin", "obj", "node_modules"}
 # name and update this guard deliberately rather than restoring an old project.
 REMOVED_PROJECTS = ("Protocol", "Carrier", "DatagramCarrier", "Transport", "Client.Transport",
     "Streams", "UpstreamStreams", "Obfs", "Look", "FakeTcp", "Client.Relay",
-    "RelayPaths", "RelayRuntime", "Benchmarks", "L3Vpn", "Mesh", "Share")
+    "RelayPaths", "RelayRuntime", "Benchmarks", "L3Vpn", "Mesh", "Share",
+    # Retired in v1: TS1/Session runtime and HTTP-lane carriers.
+    "TS1", "Session", "HttpLane", "HttpLane.Hosting", "HttpLane.Bond",
+    "ClientHost.Http2", "Exit.Hosting", "MsQuic.Hosting.Tests")
 
 # The Go HTTP/3 sidecar/client-helper stack and its managed adapters were
 # removed under the single-language rule. Their module names stay retired.
@@ -53,6 +56,15 @@ REMOVED_DIRECTORIES = (
     "tests/TsubasaSharp.H3Client.Tests", "tests/TsubasaSharp.H3Bridge.Tests",
     "tests/TsubasaSharp.H3Bridge.IntegrationHost",
     "tests/TsubasaSharp.ServerHost.H3Probe",
+    # Retired thin-only cleanup in v1 (TS1/Session runtime, HTTP-lane stack,
+    # old direct-TS1 MsQuic hosts and their test projects).
+    "src/TsubasaSharp.TS1", "tests/TsubasaSharp.TS1.Tests",
+    "src/TsubasaSharp.Session", "tests/TsubasaSharp.Session.Tests",
+    "src/TsubasaSharp.HttpLane", "tests/TsubasaSharp.HttpLane.Tests",
+    "src/TsubasaSharp.HttpLane.Hosting", "tests/TsubasaSharp.HttpLane.Hosting.Tests",
+    "src/TsubasaSharp.HttpLane.Bond", "tests/TsubasaSharp.HttpLane.Bond.Tests",
+    "src/TsubasaSharp.ClientHost.Http2", "tests/TsubasaSharp.ClientHost.Http2.Tests",
+    "src/TsubasaSharp.Exit.Hosting", "tests/TsubasaSharp.MsQuic.Hosting.Tests",
 )
 
 

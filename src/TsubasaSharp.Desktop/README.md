@@ -1,6 +1,6 @@
 # TsubasaSharp.Desktop
 
-A local-first desktop console for validating TS1 client configuration, inspecting node snapshots and controlling one TsubasaSharp desktop runtime session. The interface follows the Visual language of Microsoft Fluent 2: a neutral light or dark canvas, a calm blue accent, clear type hierarchy, rounded surfaces and deliberate focus and state feedback.
+A local-first desktop console for validating thin client configuration, inspecting node snapshots and controlling one TsubasaSharp desktop runtime session. The interface follows the Visual language of Microsoft Fluent 2: a neutral light or dark canvas, a calm blue accent, clear type hierarchy, rounded surfaces and deliberate focus and state feedback.
 
 ## What you can do
 
@@ -8,7 +8,7 @@ A local-first desktop console for validating TS1 client configuration, inspectin
 | --- | --- |
 | Dashboard | See the shared runtime state and connection, listener, health, configuration and scope summaries in one place. |
 | Network | Review the configured listeners, exit pools and unsupported features. When connected, inspect the live loopback proxy endpoint and health reported by the runtime. |
-| Nodes & snapshots | Inspect the configured TS1 exits and real runtime health for the shared session (Unknown until a verified connection), then browse the read-only TS1 node snapshots saved in the workspace and preview a manifest or configuration import without saving tokens. |
+| Nodes & snapshots | Inspect the configured exits and real runtime health for the shared session (Unknown until a verified connection), then browse the read-only node snapshots saved in the workspace and preview a manifest or configuration import without saving tokens. |
 | Policy | Review the declared policy inputs and the compiled rules, exit pools, fingerprint and diagnostics from the configuration currently loaded in the shared runtime. |
 | Insights | An explicit measurement surface. Latency, throughput and traffic totals are not measured by this version; no values are estimated. |
 | Tools | Browse the diagnostic catalog and explicitly run the config-derived probes for the loaded configuration. Results show measured, unavailable and indeterminate states with rationale; no network probe or OS inspection/enforcement is performed. |
@@ -16,7 +16,7 @@ A local-first desktop console for validating TS1 client configuration, inspectin
 
 ## Runtime scope
 
-The desktop host wires the UI to a real in-process desktop runtime. After a valid configuration is loaded, **Connect** starts the TS1 carrier over TLS 1.3 with HTTP/2 and a single loopback SOCKS5/HTTP proxy entry. The app can cancel, disconnect, retry and refresh this lifecycle. Network, Dashboard and the top bar all show the same session state.
+The desktop host wires the UI to a real in-process desktop runtime. After a valid configuration is loaded, **Connect** starts the QUIC-STREAM/1 thin carrier (`ts1-quic-stream/1`) over TLS 1.3 via the desktop runtime and a single loopback SOCKS5/HTTP proxy entry. The app can cancel, disconnect, retry and refresh this lifecycle. Network, Dashboard and the top bar all show the same session state.
 
 This is deliberately a local proxy runtime only:
 
@@ -27,7 +27,7 @@ This is deliberately a local proxy runtime only:
 - The Nodes, Policy and Tools cards query the same runtime session as Connect. Before a configuration is loaded they report unavailable/not loaded; before a verified connection, runtime exit state and health remain Unknown. Tools runs only config-derived checks and the rule-set snapshot probe when you press Run config checks.
 - Settings validation is schema validation. It does not claim runtime compatibility: system proxy, TUN, LAN, credential, DNS and trust-root gates are evaluated when the document is loaded into the runtime, and a runtime rejection clears the Valid claim.
 
-Credentials remain in the local inputs referenced by the configuration. The UI and validation summary do not print their secret values. See the [desktop runtime README](../TsubasaSharp.Desktop.Runtime/README.md) for the precise host contract and current limitations. A successful live outbound connection has not been verified on the local Windows 10 host, because Schannel does not negotiate TLS 1.3.
+Credentials remain in the local inputs referenced by the configuration. The UI and validation summary do not print their secret values. See the [desktop runtime README](../TsubasaSharp.Desktop.Runtime/README.md) for the precise host contract and current limitations. A successful live outbound connection has not been verified on the local Windows 10 host.
 
 ## Appearance and accessibility
 

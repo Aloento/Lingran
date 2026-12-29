@@ -99,7 +99,8 @@ or replay onto a new connection.
   with `client_host.no_eligible_carrier` without opening a local proxy, and sends zero bearer bytes
   and creates zero legacy connections or authentication attempts. Certificate, hostname and every
   other handshake or admission failure remain fatal or unavailable as before; nothing retries on an
-  old ALPN. Legacy TS1 carriers, ALPNs and their tests are untouched.
+  old ALPN. The legacy direct-TS1 MsQuic carrier, host and their tests were removed; only the
+  refusal ALPN constant in `MsQuicHostProtocol` remains.
 
 ## Defaults, bounds and timeouts
 
@@ -133,9 +134,9 @@ session to `Unavailable` and refuses new flows.
 
 ## Limitations and gaps
 
-- v0 profile, wired into the CLI and the optional server `quicStream` section, but not into
-  Desktop (which stays on HTTP/2). Wiring is the `QuicStreamServerHost` listener and the
-  `QuicStreamClientHostComposer` client composition; there is no CLI protocol selector, and
+- v0 profile, wired into the CLI, the Desktop runtime (`Desktop.Runtime`) and the optional server
+  `quicStream` section. Wiring is the `QuicStreamServerHost` listener and the
+  `QuicStreamClientHostComposer` client composition; there is no protocol selector, and
   client configuration exposes tuning only, never trust anchors. No remote or production
   performance, anti-detection or A1 claim is recorded for this profile.
 - No TS1 packets, TS1 sessions, HTTP/3, WebTransport or HTTP/3 cover on this path; no UDP exit.
@@ -156,7 +157,7 @@ This is the same native runtime requirement as `TsubasaSharp.MsQuic` and `Tsubas
 
 `tests/TsubasaSharp.QuicStreams.Tests` contains 45 tests: 11 ungated unit tests (wire constants,
 defaults and bounds, receive-window budget validation, client/server connection options,
-admission and `TcpExitProtocol` wire vectors, legacy `Ts1CarrierKind` values, composer validation)
+admission and `TcpExitProtocol` wire vectors, retained `ClientCarrierKind` numeric values, composer validation)
 and 34 environment-gated Windows x64 native tests (27 raw MsQuic loopback contract tests plus 7
 `QuicStreamExitSession` / real `ClientHost` / composer tests). Without the opt-in the 34
 gated tests are discovered and skipped; an ungated run does not constitute a native pass.

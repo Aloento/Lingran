@@ -106,14 +106,14 @@ Failures verifying a digest use `CryptographicOperations.FixedTimeEquals` across
 
 ## Continued authorization and revalidation
 
-An opaque bearer token is checked against the store on every authentication; there is no negative cache. Authentication alone is a point-in-time decision. A host that keeps a long-lived resource (for example an HTTP/2 lane) after authentication must re-check the credential.
+An opaque bearer token is checked against the store on every authentication; there is no negative cache. Authentication alone is a point-in-time decision. A host that keeps a long-lived resource after authentication must re-check the credential.
 
 - `BearerTokenService.GetActiveAsync(tokenId, cancellationToken)` reloads from the store and returns a descriptor only if the record exists, is not revoked, is within its issue-to-expiry window and still names the same device. Missing, expired, revoked or rotated records return `null`; store exceptions propagate. It needs no secret and does not authenticate a new request.
 - Both built-in stores implement `IBearerTokenInvalidationSource`. After a local revoke, device revoke or rotation commits, they publish a `BearerTokenInvalidation` containing the token id, device id, reason and timestamp. Notifications are synchronous and in-process, fire outside the store lock, and isolate subscriber exceptions. They are not persisted or delivered to other processes.
 - Combine the notification with a bounded revalidation poll (for example every second). Polling also observes record deletion and changes committed by another process; the bound is the poll interval plus store latency.
 - Store failures fail closed. A host callback that ignores cancellation can delay cleanup after invalidation.
 
-`TsubasaSharp.HttpLane` uses both mechanisms for its authenticated lanes: it watches notifications for the admission token and polls `GetActiveAsync` at `TokenRevalidationInterval` (default 1 s, 50 ms to 5 min), shortened to the token's expiry. A matching invalidation hard-closes the lane, including its HTTP/2 stream.
+The legacy HTTP-lane host that previously consumed both mechanisms was removed in v1. The helpers remain public for hosts that keep long-lived resources after admission; the QUIC-STREAM/1 thin profile checks bearer tokens on each admission against the store. A matching invalidation should close the affected resource, never extend its authorization.
 
 ## Transport guard and TLS requirements
 
@@ -227,6 +227,6 @@ On the recorded Windows 10 host the operating system TLS stack lacks TLS 1.3, so
 ## Related documentation
 
 - [TsubasaSharp.Cover](../TsubasaSharp.Cover/README.md) — HTTPS listener and `Preprocessor` seam.
-- [TsubasaSharp.HttpLane](../TsubasaSharp.HttpLane/README.md) — authenticated HTTP/2 lane with built-in active revalidation.
+- [TsubasaSharp.QuicStreams](../TsubasaSharp.QuicStreams/README.md) — QUIC-STREAM/1 thin carrier that admits bearer tokens on stream 0.
 - [Security model](../../docs/en/security.md) — repository-wide trust boundaries.
 - [Module reference](../../docs/en/modules.md) — all modules at a glance.

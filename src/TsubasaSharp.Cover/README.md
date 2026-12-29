@@ -139,7 +139,6 @@ Tests use only synthetic certificates, loopback sockets, RFC 5737/3849 documenta
 ## Related documentation
 
 - [TsubasaSharp.Acme](../TsubasaSharp.Acme/README.md) — certificate issuance and the `ICertificateSource` consumers.
-- [TsubasaSharp.HttpLane](../TsubasaSharp.HttpLane/README.md) — optional authenticated HTTP/2 lane composed through `Preprocessor`.
 - [TsubasaSharp.ServerHost](../TsubasaSharp.ServerHost/README.md) — bounded host composition.
 - [Security model](../../docs/en/security.md) — repository-wide trust boundaries.
 - [Module reference](../../docs/en/modules.md) — all modules at a glance.

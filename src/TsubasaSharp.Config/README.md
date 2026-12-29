@@ -6,18 +6,18 @@
 
 ## Overview
 
-The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (client receive-window/congestion-control tuning and the optional server thin listener with its allowlist and limits) plus the legacy `httpLane`, but no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
+The schema deliberately stays above transport implementations. It does carry the bounded `quicStream` sections described below (client receive-window/congestion-control tuning and the optional server thin listener with its allowlist and limits); legacy HTTP-lane records were removed. There is no FEC, third-party proxy protocols, cloud identity, sync or telemetry settings, and no raw credentials. A node endpoint and a secret reference are inputs for a host adapter, not a working tunnel by themselves.
 
 | Property | Contract |
 | --- | --- |
 | Schema version | `1` only; version `0` is reported as `config.legacy_version` and is never migrated |
-| Server document | Domains, listeners, certificate, cover, optional legacy `httpLane`, and optional QUIC-STREAM/1 `quicStream` thin listener |
+| Server document | Domains, listeners, certificate, cover, and optional QUIC-STREAM/1 `quicStream` thin listener |
 | Client document | Local proxy, nodes, exit pools, policy, DNS, TUN intent, system-proxy intent, LAN sharing, and optional QUIC-STREAM/1 `quicStream` tuning |
 | I/O | None; parsing, validation, serialization, and path planning are pure functions |
 | Target | `net11.0`, C# 15, nullable enabled, warnings as errors; no runtime package dependencies |
 
 > [!NOTE]
-> The CLI's carrier is QUIC-STREAM/1 over TLS 1.3 (ALPN `ts1-quic-stream/1`), configured through the optional server `quicStream` section and optional client `quicStream` tuning. There is no protocol selector and no legacy TS1 fallback. HTTP/2 remains the legacy path used by Desktop and by ServerHost when `quicStream` is absent. HTTP/3 is not implemented, and the standalone `TsubasaSharp.MsQuic` / `MsQuic.Hosting` TS1 carrier is not configured here. Configuration exposes neither an HTTP/3 option nor a carrier selector.
+> The only carrier in the tree is QUIC-STREAM/1 over TLS 1.3 (ALPN `ts1-quic-stream/1`) on native MsQuic, configured through the optional server `quicStream` section and optional client `quicStream` tuning. There is no protocol selector and no legacy TS1 or HTTP-lane fallback. Legacy HTTP-lane records and branches were removed in v1. HTTP/3 is not implemented, and configuration exposes neither an HTTP/3 option nor a carrier selector.
 
 ## Usage
 
@@ -87,7 +87,7 @@ After `httpLane`, a server document may include an optional `quicStream` section
 - `allow` — required 1–32 rules, each with a canonical numeric `cidr` (no host bits, not `/0`) and a non-empty list of up to 64 distinct TCP ports in 1–65535. It is explicit and default-deny with no wildcard; only numeric TCP destinations are authorized and UDP exit is never part of this profile.
 - Optional `streamReceiveWindowBytes` (default `16777216`; power of two, 1–64 MiB), `streamReceiveBufferBytes` (default `65536`; 4 KiB–1 MiB), `connectionFlowControlWindowBytes` (default `67108864`; power of two, 4 KiB–256 MiB, at least the stream window), `receiveWindowBudgetBytes` (default `268435456`; 64 MiB to `long.MaxValue / 2`; `maxConcurrentSessions × connectionFlowControlWindowBytes` must not exceed it), `congestionControl` (`cubic` default or `bbr`), `maxConcurrentSessions` (default `4`; 1–32), `maxConcurrentFlowsPerConnection` (default `64`; 1–256) and `maxConcurrentFlows` (default `64`; 1–4096).
 
-An absent `quicStream` leaves the cover-only or legacy `httpLane` path unchanged. Config does not enforce runtime conflicts or read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with `httpLane` or with TLS 1.2 compatibility, and reads/enforces the allowlist when the host runs. The QUIC native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
+An absent `quicStream` leaves a cover-only server (no exit listener). Config does not enforce runtime conflicts or read the token store; `TsubasaSharp.ServerHost` rejects `quicStream` combined with TLS 1.2 compatibility, and reads/enforces the allowlist when the host runs. The QUIC native runtime requirement and listener lifecycle belong to the host and `TsubasaSharp.QuicStreams`.
 
 ## Client document (version 1)
 
@@ -167,7 +167,7 @@ Linux defaults are `~/.config`, `~/.local/share`, `~/.cache`, and `~/.local/stat
 | `ConfigCodec` | `ParseServer` / `ParseClient` (string or UTF-8 bytes), `Serialize`, `SerializeRedacted`. |
 | `ConfigValidator` | In-memory `Validate(ServerConfig)` / `Validate(ClientConfig)` returning diagnostics. |
 | `ConfigResult<T>`, `ConfigDiagnostic`, `ConfigValidationException` | Parse outcome, stable diagnostic triple, and thrown validation failure. |
-| `ServerConfig`, `ListenerConfig`, `CertificateConfig` and its concrete records, `ExternalReference`, `CoverConfig` and its concrete records, `ServerHttpLaneConfig`, `ServerQuicStreamConfig`, `HttpLaneAllowRuleConfig`, `QuicStreamCongestionControl` | Server schema. |
+| `ServerConfig`, `ListenerConfig`, `CertificateConfig` and its concrete records, `ExternalReference`, `CoverConfig` and its concrete records, `ServerQuicStreamConfig`, `ExitAllowRuleConfig`, `QuicStreamCongestionControl` | Server schema. |
 | `ClientConfig`, `LocalProxyConfig`, `NodeConfig`, `ExitPoolConfig`, `ClientPolicyConfig`, `DnsConfig`, `DnsPoolConfig`, `DnsUpstreamConfig`, `FakeIpConfig`, `TunConfig`, `SystemProxyConfig`, `LanShareConfig`, `ClientQuicStreamConfig` | Client schema; records are immutable with `init` properties. |
 | `SecretValue`, `SecretReference`, `SecretReferenceKind` | Masked secret marker and external handle. |
 | `ConfigDefaults`, `ConfigLimits`, `ConfigErrorCodes` | Product defaults, explicit schema bounds, and stable codes/localization keys. |
