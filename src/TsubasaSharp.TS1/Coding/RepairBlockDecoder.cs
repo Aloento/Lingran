@@ -48,6 +48,29 @@ public sealed class RepairBlockDecoder
     private int _padLen;
     private int _claimedK;
     private bool _solved;
+    private long _accountingCharge;
+
+    // Deterministic accounting weights for allocations retained by (or transiently created
+    // inside) a decoder. They include object/array overhead slack and are not exact CLR sizes.
+    internal const long SourceEntryCharge = 64;
+    internal const long RowGrowthOverheadCharge = 64;
+    internal const long EquationOverheadCharge = 96;
+    internal const long SolutionArrayOverheadCharge = 32;
+    internal const long BasisArraySlotCharge = 8;
+
+    internal long AccountingCharge => _accountingCharge;
+
+    internal static long GrowthAllocationCharge(int newPad) => newPad + RowGrowthOverheadCharge;
+
+    internal static long EquationAllocationCharge(int coefficientWidth, int padLen)
+        => EquationOverheadCharge + coefficientWidth + padLen;
+
+    internal static long SourceAllocationCharge(int length) => length + SourceEntryCharge;
+
+    internal static long BasisArrayCharge(int slots)
+        => SolutionArrayOverheadCharge + (long)slots * BasisArraySlotCharge;
+
+    internal static long CheckBufferCharge(int padLen) => SolutionArrayOverheadCharge + padLen;
 
     public RepairBlockDecoder(int capacity, ulong blockStartSeq, int maxSymbolSize)
     {
@@ -84,6 +107,241 @@ public sealed class RepairBlockDecoder
     /// <summary>Direct and decoded source payloads indexed by block-local index.</summary>
     public IReadOnlyDictionary<int, byte[]> Sources => _sources;
 
+    internal static long SolveAccountingCharge(ReadOnlySpan<int> lens)
+    {
+        long solutionBytes = 0;
+        for (int i = 0; i < lens.Length; i++)
+        {
+            solutionBytes += lens[i];
+        }
+
+        // Each solution gets a fresh array header, a dictionary/queue slot and a basis-array
+        // reference. Solve also replaces _basis with a new array.
+        return solutionBytes + BasisArrayCharge(lens.Length)
+            + (long)lens.Length * (SolutionArrayOverheadCharge + SourceEntryCharge);
+    }
+
+    internal long ProjectConfirmFinalAccounting(ulong finalUnits)
+    {
+        if (_finalKnown || finalUnits <= _start)
+        {
+            return 0;
+        }
+
+        ulong remaining = finalUnits - _start;
+        int required = remaining < (ulong)_capacity ? (int)remaining : _capacity;
+        foreach (int index in _sources.Keys)
+        {
+            if (index >= required)
+            {
+                return 0;
+            }
+        }
+
+        bool droppedMismatch = _claimedK != 0 && _claimedK != required;
+        if (droppedMismatch)
+        {
+            long resetCharge = BasisArrayCharge(required);
+            int pad = 0;
+            int rank = 0;
+            foreach (KeyValuePair<int, byte[]> pair in _sources)
+            {
+                if (pair.Key >= required)
+                {
+                    continue;
+                }
+
+                int newPad = Math.Max(pad, pair.Value.Length);
+                resetCharge += EquationAllocationCharge(required, newPad);
+                if (newPad > pad)
+                {
+                    resetCharge += (long)rank * GrowthAllocationCharge(newPad);
+                }
+
+                pad = newPad;
+                rank++;
+                if (rank == required)
+                {
+                    resetCharge += ProjectSolveCurrentLens(required);
+                }
+            }
+
+            return resetCharge;
+        }
+
+        if (_solved)
+        {
+            return 0;
+        }
+
+        long charge = 0;
+        if (_basis.Length != required)
+        {
+            charge += BasisArrayCharge(required);
+            for (int i = 0; i < _basis.Length; i++)
+            {
+                if (_basis[i] is not null)
+                {
+                    charge += SolutionArrayOverheadCharge + required;
+                }
+            }
+        }
+
+        if (_rank == required && required > 0)
+        {
+            charge += ProjectSolveCurrentLens(required);
+        }
+
+        return charge;
+    }
+
+    internal long ProjectConfirmFinalInsertion(ulong finalUnits, long reorderUnitMetadataCharge)
+    {
+        if (_finalKnown || finalUnits <= _start || _solved)
+        {
+            return 0;
+        }
+        ulong remaining = finalUnits - _start;
+        int required = remaining < (ulong)_capacity ? (int)remaining : _capacity;
+        foreach (int index in _sources.Keys)
+        {
+            if (index >= required)
+            {
+                return 0;
+            }
+        }
+        if ((_claimedK != 0 && _claimedK != required) || _rank != required)
+        {
+            return 0;
+        }
+        long decodedInsertion = 0;
+        for (int i = 0; i < required; i++)
+        {
+            if (!_sources.ContainsKey(i))
+            {
+                int len = _lens[i] ?? _maxSymbolSize;
+                decodedInsertion += len + reorderUnitMetadataCharge + 64;
+            }
+        }
+        return decodedInsertion;
+    }
+
+    private long ProjectSolveCurrentLens(int blockLength)
+    {
+        long solutionBytes = 0;
+        for (int i = 0; i < blockLength; i++)
+        {
+            solutionBytes += _lens[i] ?? _maxSymbolSize;
+        }
+
+        return solutionBytes + BasisArrayCharge(blockLength)
+            + (long)blockLength * (SolutionArrayOverheadCharge + SourceEntryCharge);
+    }
+
+    internal (long Accounting, long DecodedInsertion) ProjectRepairAccounting(
+        int k, ReadOnlySpan<ushort> lens, int padLen, long reorderUnitMetadataCharge)
+    {
+        if ((_finalKnown && k != _blockK) || (_claimedK != 0 && k != _claimedK))
+        {
+            return (0, 0);
+        }
+
+        if (_solved)
+        {
+            return (CheckBufferCharge(padLen), 0);
+        }
+
+        int newPad = Math.Max(_padLen, padLen);
+        long accounting = EquationAllocationCharge(_blockK, newPad);
+        if (newPad > _padLen)
+        {
+            accounting += (long)_rank * GrowthAllocationCharge(newPad);
+        }
+
+        long decodedInsertion = 0;
+        if (_rank == _blockK - 1)
+        {
+            Span<int> projected = stackalloc int[_blockK];
+            for (int i = 0; i < _blockK; i++)
+            {
+                int len = i < lens.Length ? lens[i] : (_lens[i] ?? _maxSymbolSize);
+                projected[i] = len;
+                if (!_sources.ContainsKey(i))
+                {
+                    // InsertReceivedUnit also records a known length if no prior REPAIR lens did.
+                    decodedInsertion += len + reorderUnitMetadataCharge + 64;
+                }
+            }
+
+            accounting += SolveAccountingCharge(projected);
+        }
+
+        return (accounting, decodedInsertion);
+    }
+    internal (long Accounting, long DecodedInsertion) ProjectAddSourceAccounting(
+        int index, int length, long reorderUnitMetadataCharge)
+    {
+        if (_solved || _sources.ContainsKey(index))
+        {
+            return (0, 0);
+        }
+
+        int newPad = Math.Max(_padLen, length);
+        long accounting = SourceAllocationCharge(length) + EquationAllocationCharge(_blockK, newPad);
+        if (newPad > _padLen)
+        {
+            accounting += (long)_rank * GrowthAllocationCharge(newPad);
+        }
+
+        long decodedInsertion = 0;
+        if (_rank == _blockK - 1)
+        {
+            Span<int> projected = stackalloc int[_blockK];
+            for (int i = 0; i < _blockK; i++)
+            {
+                int len = i == index ? length : (_lens[i] ?? _maxSymbolSize);
+                projected[i] = len;
+                if (i != index && !_sources.ContainsKey(i))
+                {
+                    decodedInsertion += len + reorderUnitMetadataCharge + 64;
+                }
+            }
+            accounting += SolveAccountingCharge(projected);
+        }
+
+        return (accounting, decodedInsertion);
+    }
+
+    internal static long ProjectNewDecoderSeedingAccounting(
+        int capacity, int blockLength, ReadOnlySpan<int> seededLens)
+    {
+        long charge = blockLength == capacity ? 0 : BasisArrayCharge(blockLength);
+        int rank = 0;
+        int pad = 0;
+        for (int i = 0; i < blockLength; i++)
+        {
+            int len = seededLens[i];
+            if (len <= 0)
+            {
+                continue;
+            }
+            int newPad = Math.Max(pad, len);
+            charge += EquationAllocationCharge(blockLength, newPad);
+            if (newPad > pad)
+            {
+                charge += (long)rank * GrowthAllocationCharge(newPad);
+            }
+            charge += SourceAllocationCharge(len);
+            rank++;
+            pad = newPad;
+            if (rank == blockLength)
+            {
+                charge += SolveAccountingCharge(seededLens[..blockLength]);
+            }
+        }
+        return charge;
+    }
+
     /// <summary>Returns and clears units decoded from repair equations since the previous call.</summary>
     public DecodedSourceUnit[] DrainDecoded()
     {
@@ -113,6 +371,7 @@ public sealed class RepairBlockDecoder
             return;
         }
 
+        _accountingCharge += (long)_rank * GrowthAllocationCharge(newPad);
         for (int i = 0; i < _basis.Length; i++)
         {
             Row? row = _basis[i];
@@ -157,6 +416,9 @@ public sealed class RepairBlockDecoder
             throw Conflict("Source unit missing from a solved block.");
         }
 
+        int newPad = Math.Max(_padLen, data.Length);
+        _accountingCharge += SourceAllocationCharge(data.Length)
+            + EquationAllocationCharge(_blockK, newPad);
         _lens[index] = data.Length;
         GrowPad(data.Length);
         byte[] coeff = new byte[_blockK];
@@ -216,6 +478,7 @@ public sealed class RepairBlockDecoder
         {
             // The block already has a full-rank solution: verify the extra equation against it.
             // An inconsistent equation reveals a corrupted source unit or repair and is a conflict.
+            _accountingCharge += CheckBufferCharge(padLen);
             byte[] check = new byte[padLen];
             for (int i = 0; i < k; i++)
             {
@@ -240,6 +503,8 @@ public sealed class RepairBlockDecoder
             return RepairIngestStatus.DroppedExcess;
         }
 
+        int grownPad = Math.Max(_padLen, padLen);
+        _accountingCharge += EquationAllocationCharge(_blockK, grownPad);
         _claimedK = k;
         for (int i = 0; i < k; i++)
         {
@@ -312,6 +577,15 @@ public sealed class RepairBlockDecoder
 
     private void Solve()
     {
+        long solutionBytes = 0;
+        for (int i = 0; i < _blockK; i++)
+        {
+            int len = _lens[i] ?? throw Frame("Source length is unknown while solving a block.");
+            solutionBytes += len;
+        }
+
+        _accountingCharge += solutionBytes + BasisArrayCharge(_blockK)
+            + (long)_blockK * (SolutionArrayOverheadCharge + SourceEntryCharge);
         for (int p = _blockK - 1; p >= 0; p--)
         {
             Row rowP = _basis[p] ?? throw Frame("Block basis is not full rank at its pivot.");
@@ -412,10 +686,12 @@ public sealed class RepairBlockDecoder
         // Once the final size fixes the tail width, shrink the rows and solve the now-complete block.
         if (_basis.Length != _blockK)
         {
+            _accountingCharge += BasisArrayCharge(_blockK);
             for (int i = 0; i < _basis.Length; i++)
             {
                 if (_basis[i] is { } row)
                 {
+                    _accountingCharge += SolutionArrayOverheadCharge + _blockK;
                     row.Coeff = row.Coeff[.._blockK];
                 }
             }
@@ -433,6 +709,7 @@ public sealed class RepairBlockDecoder
 
     private void ResetBasis(int dimension)
     {
+        _accountingCharge += BasisArrayCharge(dimension);
         _basis = new Row?[dimension];
         _rank = 0;
         _padLen = 0;
@@ -448,6 +725,8 @@ public sealed class RepairBlockDecoder
 
             byte[] coeff = new byte[dimension];
             coeff[pair.Key] = 1;
+            int newPad = Math.Max(_padLen, pair.Value.Length);
+            _accountingCharge += EquationAllocationCharge(dimension, newPad);
             GrowPad(pair.Value.Length);
             byte[] rhs = new byte[_padLen];
             pair.Value.CopyTo(rhs);

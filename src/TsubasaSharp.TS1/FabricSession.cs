@@ -1652,12 +1652,32 @@ public sealed partial class FabricSession
         }
 
         ValidateReliableFinish(flow, record);
-        var finalDecoded = new List<(ulong Seq, byte[] Data)>();
-        foreach (RepairBlockDecoder decoder in flow._rxDecoders.Values.ToArray())
+        RepairBlockDecoder[] decoders = flow._rxDecoders.Values.ToArray();
+        long confirmCharge = 0;
+        long confirmInsertion = 0;
+        foreach (RepairBlockDecoder decoder in decoders)
         {
+            confirmCharge += decoder.ProjectConfirmFinalAccounting(record.FinalUnits);
+            confirmInsertion += decoder.ProjectConfirmFinalInsertion(record.FinalUnits, ReorderUnitMetadataCharge);
+        }
+        if (confirmCharge + confirmInsertion > 0
+            && (FlowRepairBudgetExceeded(flow, confirmCharge)
+                || SessionReceiveBudgetExceeded(confirmCharge + confirmInsertion)))
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
+        }
+        var finalDecoded = new List<(ulong Seq, byte[] Data)>();
+        foreach (RepairBlockDecoder decoder in decoders)
+        {
+            long beforeConfirm = decoder.AccountingCharge;
             if (decoder.ConfirmFinal(record.FinalUnits))
             {
                 Count("repairs_bad_tail_k");
+            }
+            long decodedCharge = Math.Max(0, decoder.AccountingCharge - beforeConfirm);
+            if (decodedCharge > 0)
+            {
+                ChargeRepairMetadata(flow, decoder.BlockStartSeq, decodedCharge);
             }
 
             foreach (DecodedSourceUnit decoded in decoder.DrainDecoded())
