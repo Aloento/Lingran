@@ -95,7 +95,9 @@
       "src/TsubasaSharp.Desktop.Runtime/TsubasaSharp.Desktop.Runtime.csproj",
       "src/TsubasaSharp.Desktop/TsubasaSharp.Desktop.csproj",
       "tests/TsubasaSharp.Desktop.Runtime.Tests/TsubasaSharp.Desktop.Runtime.Tests.csproj",
-      "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj"
+      "tests/TsubasaSharp.Desktop.Tests/TsubasaSharp.Desktop.Tests.csproj",
+      "src/TsubasaSharp.V1.MsQuic/TsubasaSharp.V1.MsQuic.csproj",
+      "tests/TsubasaSharp.V1.MsQuic.Tests/TsubasaSharp.V1.MsQuic.Tests.csproj"
     ]
   }
 }
