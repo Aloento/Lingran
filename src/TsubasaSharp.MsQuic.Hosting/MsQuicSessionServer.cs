@@ -229,12 +229,18 @@ public sealed class MsQuicSessionServer : IAsyncDisposable
         }
     }
 
-    private static MsQuicServerConnectionOptions CreateConnectionOptions(MsQuicServerOptions options)
+    internal static MsQuicServerConnectionOptions CreateConnectionOptions(MsQuicServerOptions options)
     {
         return new MsQuicServerConnectionOptions
         {
             EnableDatagrams = false,
             IdleTimeout = options.IdleTimeout,
+            // Wrapper 1.0.4 defaults the stream dispose wait to 10 s. If that default is left in
+            // place, it can consume the entire server ShutdownTimeout after a handler completes,
+            // before CloseConnectionCoreAsync can reach its connection-level shutdown escalation.
+            // Give a stalled stream one quarter of the server budget so connection close still
+            // has time to complete within the same DisposeAsync call.
+            StreamDisposeTimeout = TimeSpan.FromTicks(options.ShutdownTimeout.Ticks / 4),
             ServerAuthenticationOptions = new SslServerAuthenticationOptions
             {
                 ServerCertificate = options.ServerCertificate!,
