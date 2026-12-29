@@ -64,6 +64,17 @@ python scripts/v1/privacy-scan.py --tracked
 - `stage-msquic.py --check-manifest` — validates the pinned MsQuic artifact manifest and prints the supported/unsupplied RIDs without network access.
 - `privacy-scan.py --tracked` — scans tracked files for forbidden private/secret content; must report 0 findings.
 
+## Windows x64 reference packaging
+
+The Windows x64 reference bundle is produced by `packaging/windows-x64/build.ps1` from a clean tracked tree; see [packaging/windows-x64/README.md](../../packaging/windows-x64/README.md) for requirements, deployment layout, verification and known gaps. It needs PowerShell 7, Python 3.10+, the pinned .NET SDK (11.0.101), and the operator-supplied MsQuic 2.6.5 OpenSSL x64 input (the official NuGet package or an identical `msquic.dll`; the DLL is not committed). Build and smoke:
+
+```powershell
+pwsh -NoProfile -File packaging/windows-x64/build.ps1 -MsQuicPackage <path-to-Microsoft.Native.Quic.MsQuic.OpenSSL.2.6.5.nupkg>
+pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 -Bundle .\artifacts\windows-x64\tsubasa-sharp-0.7.0-win-x64
+```
+
+Outputs are generated under `artifacts/windows-x64/` (bundle directory, ZIP and `.sha256` sidecar) and are not committed. The script emits `manifest.json`, `sbom.cdx.json` and `SHA256SUMS`; the smoke script covers hash/pin verification, CLI help, `check-config` and a loopback QUIC-STREAM/1 TCP echo flow. It is a single-platform reference slice, not a six-platform release or CI job.
+
 ## Repository layout
 
 | Directory | Purpose |

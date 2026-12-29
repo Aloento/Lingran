@@ -26,7 +26,7 @@
         { "name": "msquic.dll", "member": "build/native/bin/x64/msquic.dll" }
       ],
       "license": "MIT AND Apache-2.0",
-      "licenseFiles": ["LICENSE", "THIRD-PARTY-NOTICES"],
+      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
       "upstream": {
         "id": "Microsoft.Native.Quic.MsQuic.OpenSSL",
         "version": "2.6.5+166621238",
@@ -48,7 +48,7 @@
         { "name": "msquic.dll", "member": "build/native/bin/arm64/msquic.dll" }
       ],
       "license": "MIT AND Apache-2.0",
-      "licenseFiles": ["LICENSE", "THIRD-PARTY-NOTICES"],
+      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
       "upstream": {
         "id": "Microsoft.Native.Quic.MsQuic.OpenSSL",
         "version": "2.6.5+166621238",
@@ -72,7 +72,7 @@
         { "name": "libmsquic.so", "member": "usr/lib/x86_64-linux-gnu/libmsquic.so.2.6.5" }
       ],
       "license": "MIT (Ubuntu 24.04 package; links system libssl3t64 and libnuma1)",
-      "licenseFiles": ["LICENSE", "THIRD-PARTY-NOTICES"],
+      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
       "runtimeDependencies": ["libssl3t64", "libnuma1"],
       "upstream": {
         "package": "libmsquic",
@@ -98,7 +98,7 @@
         { "name": "libmsquic.so", "member": "usr/lib/aarch64-linux-gnu/libmsquic.so.2.6.5" }
       ],
       "license": "MIT (Ubuntu 24.04 package; links system libssl3t64 and libnuma1)",
-      "licenseFiles": ["LICENSE", "THIRD-PARTY-NOTICES"],
+      "licenseFiles": ["LICENSE.txt", "THIRD-PARTY-NOTICES.txt"],
       "runtimeDependencies": ["libssl3t64", "libnuma1"],
       "upstream": {
         "package": "libmsquic",

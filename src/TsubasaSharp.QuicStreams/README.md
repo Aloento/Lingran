@@ -1,4 +1,4 @@
-# TsubasaSharp.QuicStreams — QUIC-STREAM/1 thin TCP-exit profile
+# TsubasaSharp.QuicStreams — QUIC-STREAM/1 thin TCP-exit profile with optional UDP DATAGRAM exit
 
 This project implements the QUIC-STREAM/1 profile (ALPN `ts1-quic-stream/1`) as the thin
 host path for TCP exit over native QUIC. It is pure C# on top of the managed
@@ -10,7 +10,7 @@ and Desktop: `tsubasa run` and the Desktop runtime compose it through
 TS1 fallback, and `check-config --check-secrets` composes and disposes the same host. The server
 `ServerConfig.quicStream` section wires the optional listener (`check-config` validates
 without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a live-reloadable
-cover certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning. The legacy
+cover certificate and cleanup). Client `ClientConfig.quicStream` is optional tuning and UDP DATAGRAM opt-in (`enableDatagrams`). The legacy
 HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or
 performance qualification, and no native binaries are committed.
 
@@ -43,19 +43,24 @@ each later client-initiated bidirectional stream is one reliable TCP exit flow.
   endpoint and performs admission, `OpenTcpExitAsync(TcpExitRequest, CancellationToken)` opens one
   TCP exit flow and returns an `IEntryTcpFlow` whose `ReadAsync`, `WriteAsync` and
   `CompleteWritesAsync` map directly to QUIC stream reads, writes and FIN. Existing ClientHost
-  SOCKS5/HTTP entry, policy, custom DNS and exit-health code paths are unchanged; UDP requests are
-  reported unavailable on this carrier.
+  SOCKS5/HTTP entry, policy, custom DNS and exit-health code paths are unchanged for TCP. When
+  `EnableDatagrams` is negotiated, the session also implements `IClientHostDirectUdpExit`, and
+  `OpenUdpExitAsync(UdpExitRequest, CancellationToken)` opens one UDP association over a tagged
+  reliable control stream plus best-effort sibling DATAGRAMs.
 - **Exit seam** — each flow is authorized through the existing `ITcpExitAuthorizer` with the new
   `TcpExitAuthorizationContext(uint FlowId, TcpExitRequest Request)` (no TS1 session; `FlowId` is the
   QUIC stream id) and dialed through the existing exit connector with its `ConnectTimeout`.
-  UDP exit is unavailable on this profile; the retained UDP protocol/contracts have no thin
-  DATAGRAM transport yet.
+  UDP associations reuse `IUdpExitAuthorizer`/`IUdpExitConnector` (default-deny authorizer,
+  `SocketUdpExitConnector`) with the same shared per-connection and global flow caps; denied,
+  failed or over-cap opens return the existing `UdpExitStatus` values.
 
 ## Protocol
 
 - **Transport** — QUIC v1 with TLS 1.3 only and the single ALPN `ts1-quic-stream/1`. 0-RTT is
-  never offered or accepted. DATAGRAM is disabled in v0 (`EnableDatagrams=false` on both sides);
-  datagrams, UDP exit and the optional profile DATAGRAM extension are not negotiated or handled.
+  never offered or accepted. RFC 9221 DATAGRAM is opt-in on both sides (`EnableDatagrams`, default
+  `false`); when either side does not negotiate it, UDP opens fail closed as `Unavailable` on
+  the client (no control stream) or answer `InvalidRequest` + FIN on the server. There is no
+  reliable-stream UDP fallback.
 - **Stream limits** — the server advertises `max(66, MaxConcurrentFlowsPerConnection + 2)` inbound
   bidirectional streams (66 at the default 64 flows; 258 at the maximum 256 flows). The client
   advertises 0 inbound bidirectional streams; both advertise 0 inbound unidirectional streams. The
@@ -99,6 +104,31 @@ or replay onto a new connection.
 - **Connection close codes** — `0x1001 AuthenticationRejected` (fatal, no retry),
   `0x1002 CapacityExceeded`, `0x1003 ProtocolViolation`, `0x1004 ServerShutdown`,
   `0x1005 HandlerFailure`.
+- **UDP control stream** — a client bidirectional stream that starts with `0x02` is a UDP
+  association; TCP opens remain unchanged and untagged. The control stream carries
+  `0x02 | UdpExitProtocol.EncodeOpen` (10 bytes IPv4 / 22 bytes IPv6) followed by one 3-byte
+  `UdpExitProtocol.EncodeStatus` response (`[1, 0x81, UdpExitStatus]`). After a `Success`
+  status the server keeps the reliable stream open and reads it only to observe FIN, RESET or
+  STOP_SENDING; application bytes on the control stream after OPEN are a protocol failure
+  (`0x2003`, stream reset, connection stays up). FIN/RESET/STOP_SENDING ends and cleans up the
+  association. Malformed or timed-out UDP opens use the existing flow-open accounting
+  (`0x2003` reset, three malformed opens per connection close `0x1003`; `0x2004` reset on
+  `OpenTimeout`).
+- **UDP DATAGRAMs** — after a successful OPEN, payloads travel in best-effort sibling
+  RFC 9221 DATAGRAM frames: big-endian `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`
+  (6-byte header). `flow_id` is the control stream's QUIC stream id (0..`uint.MaxValue`),
+  so packets cannot be guessed before the association is established. Unknown, closed,
+  not-yet-successfully-established, malformed or wrong-version/wrong-kind flow datagrams are
+  dropped silently without closing the connection. Maximum UDP payload is
+  `min(65507, MaxDatagramSendSize - 6)`; oversized payloads are dropped (or rejected by the
+  application as an oversized receive), never fragmented across DATAGRAMs. No ordering, delivery,
+  retransmission or deduplication guarantee beyond QUIC congestion control and pacing; no FEC in
+  v0. Up to 32 inbound DATAGRAMs received before admission are bounded, drained and discarded, and
+  never relayed or turned into flow state; only after admission is a datagram looked up against an
+  established flow. Each flow buffers at most `MaxPendingDatagramsPerFlow` received payloads
+  (drop-oldest), keeps at most one upstream send in flight, and enforces `IdleTimeout` and
+  `MaxFlowLifetime`; exit socket send/receive errors reset the control stream
+  `0x2002 EXIT_IO_ERROR` and increment the exit-error counter.
 - **Thin-only startup** — the profile never binds a legacy TS1 carrier, runtime, authentication
   gate or fallback. An explicit `no_application_protocol` (transport error `0x178`) handshake
   refusal leaves `QuicStreamExitSession` `Unavailable`, so `ClientHost.StartAsync` fails cleanly
@@ -129,6 +159,17 @@ or replay onto a new connection.
 | `CleanupTimeout` (server) | 5 s | bounded positive |
 | `IdleTimeout` | 120 s | bounded positive |
 | `ShutdownTimeout` | 10 s | bounded positive |
+| `EnableDatagrams` (client/server) | `false` | opt-in RFC 9221 DATAGRAM; server config `udpExit` enables it |
+| `UdpOptions.MaxDatagramPayloadBytes` | 65507 | 1..65507, intersected with the negotiated `MaxDatagramSendSize - 6` |
+| `UdpOptions.MaxPendingDatagramsPerFlow` | 16 | 1..1024, drop-oldest best-effort queue |
+| `UdpOptions.OpenTimeout` | 5 s | bounded positive; UDP open-header deadline |
+| `UdpOptions.AuthorizationTimeout` | 5 s | bounded positive |
+| `UdpOptions.ConnectTimeout` | 10 s | bounded positive |
+| `UdpOptions.IdleTimeout` | 60 s | bounded positive, association idle expiry |
+| `UdpOptions.MaxFlowLifetime` | 5 min | bounded positive, absolute association lifetime |
+| `UdpOptions.CleanupTimeout` | 5 s | bounded positive, status/dispose cleanup |
+| `UdpAuthorizer` (server) | `DenyAllUdpExitAuthorizer` | `IUdpExitAuthorizer`; ServerHost maps `quicStream.udpExit.allow` to `UdpExitAllowlistAuthorizer` |
+| `UdpConnector` (server) | `SocketUdpExitConnector` | `IUdpExitConnector` |
 
 Each relay direction uses one buffer of `StreamBufferSize` (16 KiB default) and keeps at most one
 outstanding `WriteAsync`; there is no additional send queue. Flow and admission caps release on
@@ -138,16 +179,24 @@ capacity. Server shutdown closes established connections with `0x1004` and waits
 shutdown/cleanup bounds; `DisposeAsync` is idempotent. Client session shutdown moves a connected
 session to `Unavailable` and refuses new flows.
 
+## Configuration
+
+Server `ServerConfig.quicStream` accepts an optional `udpExit` object with a required `allow`
+array of the same exit allow rules used by TCP. Omitting `udpExit` leaves DATAGRAM and UDP exit
+disabled. Client `ClientConfig.quicStream` accepts optional `enableDatagrams: true` (default
+`false`). In the library, set `QuicStreamServerOptions.EnableDatagrams`,
+`QuicStreamServerOptions.UdpAuthorizer`, `QuicStreamServerOptions.UdpConnector` and
+`QuicStreamServerOptions.UdpOptions`; set `QuicStreamClientOptions.EnableDatagrams` and
+`QuicStreamClientOptions.UdpOptions` on the client. Unknown config fields remain rejected.
+
 ## Limitations and gaps
 
-- v0 profile, wired into the CLI, the Desktop runtime (`Desktop.Runtime`) and the optional server
-  `quicStream` section. Wiring is the `QuicStreamServerHost` listener and the
-  `QuicStreamClientHostComposer` client composition; there is no protocol selector, and
-  client configuration exposes tuning only, never trust anchors. No remote or production
+- v0 profile, wired into the CLI (TCP and opt-in UDP DATAGRAM), the Desktop runtime (`Desktop.Runtime`, TCP only; it leaves DATAGRAM disabled) and the optional server `quicStream` section. Wiring is the `QuicStreamServerHost` listener and the `QuicStreamClientHostComposer` client composition; there is no protocol selector, and client configuration exposes tuning plus `enableDatagrams`, never trust anchors. No remote or production
   performance, anti-detection or A1 claim is recorded for this profile.
-- No TS1 packets, TS1 sessions, HTTP/3, WebTransport or HTTP/3 cover on this path; no UDP exit.
-- DATAGRAM is disabled in v0, so pre-admission and unknown-flow datagram handling is not implemented;
-  a connection cannot negotiate RFC 9221 datagrams with this profile.
+- No TS1 packets, TS1 sessions, HTTP/3, WebTransport or HTTP/3 cover on this path.
+- UDP is best-effort only: no reliable UDP fallback, no ordering/dedup/retransmit, no FEC in v0,
+  no fragmentation, and no UDP over TCP streams. Datagram flows share the TCP flow caps; streams
+  beyond a cap receive `UdpExitStatus.LimitExceeded`.
 - No SNI-based certificate selection (every server name receives the same cover certificate), no
   revocation check (`X509RevocationMode.NoCheck`), no Linux/ARM64 or Schannel evidence, no
   congestion-control performance comparison gated, and no production qualification.
@@ -165,15 +214,25 @@ application directory (Windows x64 for the recorded evidence). The DLL is not co
 shared .NET runtime's older 2.5.12 is not an acceptable substitute; Schannel builds are rejected.
 This is the same native runtime requirement as `TsubasaSharp.MsQuic` and `TsubasaSharp.MsQuic.Hosting`.
 
+On Linux, high-throughput deployments of the thin DATAGRAM exit need the operator to set
+`net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself. The product documents this
+requirement only and never modifies `net.core.*` sysctls.
+
 ## Tests
 
-`tests/TsubasaSharp.QuicStreams.Tests` contains 46 tests: 12 ungated unit tests (wire constants,
-defaults and bounds, receive-window budget validation, client/server connection options,
-admission and `TcpExitProtocol` wire vectors, retained `ClientCarrierKind` numeric values, composer validation,
-certificate source validation and fingerprint stability)
-and 34 environment-gated Windows x64 native tests (27 raw MsQuic loopback contract tests plus 7
-`QuicStreamExitSession` / real `ClientHost` / composer tests). Without the opt-in the 34
-gated tests are discovered and skipped; an ungated run does not constitute a native pass.
+`tests/TsubasaSharp.QuicStreams.Tests` contains 72 tests: 27 ungated unit tests (wire constants,
+defaults and bounds, receive-window budget validation, client/server connection options, admission,
+`TcpExitProtocol` wire vectors, UDP DATAGRAM/control-tag wire vectors, UDP exit status mapping,
+retained `ClientCarrierKind` numeric values, composer validation, certificate source validation and
+fingerprint stability) and 45 environment-gated Windows x64 native tests (27 raw MsQuic loopback
+contract tests, 7 `QuicStreamExitSession` / real `ClientHost` / composer tests, including live
+certificate rotation, and 11 UDP DATAGRAM cases: tagged control stream + sibling echo, fail-closed
+negotiation and server `InvalidRequest`, status mapping/authorization/connect/timeout failures,
+shared flow caps, pre-admission/unknown/malformed datagram drops, control FIN/RESET/extra-byte
+retirement, malformed open accounting and open timeout, idle/lifetime expiry, payload
+limits/upstream reset `0x2002`, and a real `ClientHost` + `EntryServer` SOCKS5 UDP ASSOCIATE
+roundtrip). Without the opt-in the 45 gated tests are discovered and skipped; an ungated run does
+not constitute a native pass.
 
 The raw loopback contract tests cover positive admission and IPv4/IPv6 relay with half-close;
 pipelined payload only after `Success`; bad, revoked, expired and timed-out bearer tokens;
@@ -201,24 +260,25 @@ dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.
   -p:MsQuicNativeDll=C:/path/to/msquic.dll
 ```
 
-Recorded evidence on Windows 10 x64, .NET 11.0.1, with the MsQuic 2.6.5 OpenSSL x64 DLL
-(SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`): the gated run reported
-**46 passed, 0 failed, 0 skipped** (12 unit + 27 raw loopback + 7 client). The test project
+Recorded local evidence on Windows x64 with the MsQuic 2.6.5 OpenSSL x64 DLL
+(SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`): the ungated run
+reported **27 passed, 45 skipped, 0 failed of 72**; with `TSUBASHARP_MSQUIC_INTEGRATION=1` and
+`-p:MsQuicNativeDll=<path>` on both build and test, the native-gated run reported **72 passed,
+0 failed, 0 skipped** (27 unit + 27 raw loopback + 7 client/composer + 11 UDP). The test project
 adds a self-contained win-x64 runtime so the native cases load the supplied DLL rather than the
 shared framework's older runtime. These are same-process local Windows loopback results only;
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
 no throughput, fairness or anti-detection threshold is claimed.
 
-After the CLI/config wiring merged, local Windows x64 Release runs with the native gate also
-recorded `TsubasaSharp.Cli.Tests` at **110 passed** (including six `ThinQuicFact` cases:
-real `check-config --check-secrets` thin composition with environment and owner-only file
-credentials, multi-node/default-pool reporting, custom DNS, valid trust-root handling without
-opening sockets, and the compiled `ServerHost serve` + `Cli run` SOCKS5→QUIC-STREAM/1→TCP-exit
-end-to-end case) and `TsubasaSharp.Config.Tests` at **332 passed**. The current tree's
-`TsubasaSharp.ServerHost.Tests` native-gated Release run recorded **114 passed, 1 skipped**
-(the real-Pebble ACME case), including the certificate-rotation and active-probe native cases;
-`TsubasaSharp.QuicStreams.Tests` recorded **46 passed, 0 skipped**. These are bounded local
-results, not production, remote-node, anti-detection or throughput qualification.
+On the same local native-gated run after merging main, `TsubasaSharp.Cli.Tests` recorded **110
+passed** (including six `ThinQuicFact` cases covering `check-config --check-secrets` thin
+composition, multi-node/default-pool reporting, custom DNS, trust-root handling and the compiled
+`ServerHost serve` + `Cli run` SOCKS5→QUIC-STREAM/1→TCP-exit end-to-end case),
+`TsubasaSharp.Config.Tests` recorded **303 passed**, and `TsubasaSharp.ServerHost.Tests`
+recorded **115 passed, 1 skipped** (the real-Pebble ACME case), including the certificate-rotation
+and active-probe native cases. The full solution native-gated run recorded **3,728 passed, 12
+skipped, 0 failed of 3,740**. These are bounded local results, not production, remote-node,
+anti-detection or throughput qualification.
 
 The composed server's active-probe baseline is repeatable through
 `tests/TsubasaSharp.ServerHost.Tests/AntiDetectProbeAcceptanceNativeTests.cs`. Set

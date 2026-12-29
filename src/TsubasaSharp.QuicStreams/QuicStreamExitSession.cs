@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -16,11 +17,13 @@ namespace TsubasaSharp.QuicStreams;
 /// <summary>
 /// One QUIC-STREAM/1 client session to a single exit node. It negotiates TLS 1.3 with the strict
 /// caller-root validator, exchanges the existing TS1Q bearer admission on client bidirectional
-/// stream 0 (exactly one attempt), and then opens one reliable TCP exit flow per later
-/// client-initiated bidirectional stream through <see cref="OpenTcpExitAsync"/>. It advertises
-/// zero inbound streams, enables no datagrams and has no 0-RTT or polling path.
+/// stream 0 (exactly one attempt), then opens one reliable TCP exit flow per later
+/// client-initiated bidirectional stream through <see cref="OpenTcpExitAsync"/>. When
+/// <see cref="QuicStreamClientOptions.EnableDatagrams"/> is explicitly set and the peer negotiates
+/// RFC 9221 DATAGRAM, it also opens optional UDP associations via <see cref="OpenUdpExitAsync"/>.
+/// It advertises zero inbound streams, has no 0-RTT and has no polling path.
 /// </summary>
-public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
+public sealed class QuicStreamExitSession : IClientHostDirectTcpExit, IClientHostDirectUdpExit
 {
     private enum ConnectFailureKind
     {
@@ -53,6 +56,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
     private int _closing;
     private MsQuicConnection? _connection;
     private MsQuicStream? _admissionStream;
+    private readonly ConcurrentDictionary<uint, QuicStreamUdpFlow> _udpFlows = new();
+    private readonly CancellationTokenSource _lifetimeCts = new();
 
     /// <summary>Creates a session for one node. No network I/O happens until <see cref="StartAsync"/>.</summary>
     public QuicStreamExitSession(string nodeId, Uri endpoint, string serverName, Ts1Credential credential, QuicStreamClientOptions options)
@@ -82,6 +87,9 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
 
     /// <inheritdoc />
     public ClientCarrierKind CarrierKind => ClientCarrierKind.QuicStream;
+
+    /// <inheritdoc />
+    public bool IsUdpEnabled => _options.EnableDatagrams;
 
     /// <inheritdoc />
     public ClientRuntimeState State => (ClientRuntimeState)Volatile.Read(ref _state);
@@ -266,10 +274,162 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
         }
     }
 
+    /// <summary>
+    /// Opens one optional UDP association over a tagged reliable control stream
+    /// (<c>0x02 | UdpExitProtocol.EncodeOpen</c>), reads the three-byte
+    /// <see cref="UdpExitProtocol.EncodeStatus(UdpExitStatus)"/> response and returns the DATAGRAM
+    /// flow only for Success. When DATAGRAM was not configured or not negotiated by the peer this
+    /// fails closed as Unavailable before any control stream is created.
+    /// </summary>
+    public async ValueTask<IEntryUdpFlow> OpenUdpExitAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        MsQuicConnection? connection = _connection;
+        if (connection is null || State != ClientRuntimeState.Connected)
+        {
+            if (State == ClientRuntimeState.Connected) StateSet(ClientRuntimeState.Unavailable);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session is not connected.");
+        }
+        if (_credential.IsDisposed || _credential.IsExpired(_options.TimeProvider.GetUtcNow()))
+        {
+            StateSet(ClientRuntimeState.Faulted);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session credential is no longer valid.");
+        }
+        if (!_options.EnableDatagrams)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP datagrams are not enabled for this QUIC-STREAM/1 session.");
+        if (!connection.IsDatagramSendEnabled || connection.MaxDatagramSendSize <= QuicStreamDatagramProtocol.DatagramHeaderLength)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 peer did not negotiate RFC 9221 DATAGRAM support; UDP is unavailable.");
+
+        byte[] open;
+        try
+        {
+            open = QuicStreamDatagramProtocol.EncodeControlOpen(request);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.", exception);
+        }
+
+        MsQuicStream? stream = null;
+        try
+        {
+            stream = await connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, cancellationToken).ConfigureAwait(false);
+            if (stream.Id < 0 || stream.Id > uint.MaxValue)
+                throw new IOException("The QUIC-STREAM/1 control stream id cannot be represented as a 32-bit flow id.");
+            await stream.WriteAsync(open, completeWrites: false, cancellationToken).ConfigureAwait(false);
+            byte[] response = new byte[UdpExitProtocol.StatusMessageLength];
+            int got = 0;
+            while (got < response.Length)
+            {
+                int read = await stream.ReadAsync(response.AsMemory(got), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                    throw new IOException("The QUIC-STREAM/1 exit ended the flow before confirming the UDP destination.");
+                got += read;
+            }
+            if (!UdpExitProtocol.TryDecodeServerMessage(response, out UdpExitServerMessage? message, out _)
+                || message is not UdpExitServerMessage.StatusMessage statusMessage)
+            {
+                throw new IOException("The QUIC-STREAM/1 exit returned a malformed UDP exit status header.");
+            }
+            if (statusMessage.Status != UdpExitStatus.Success)
+            {
+                MsQuicStream failed = stream;
+                stream = null;
+                try { failed.CompleteWrites(); } catch (Exception) { }
+                await DisposeFlowQuietlyAsync(failed).ConfigureAwait(false);
+                throw QuicStreamExitErrors.MapUdp(statusMessage.Status);
+            }
+            var flow = new QuicStreamUdpFlow(
+                connection, stream, (uint)stream.Id, _options, _udpFlows, _lifetimeCts.Token);
+            stream = null;
+            _udpFlows[flow.FlowId] = flow;
+            _ = MonitorUdpControlAsync(flow);
+            return flow;
+        }
+        catch (EntryFlowDispatchException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false);
+            throw;
+        }
+        catch (MsQuicException exception) when (IsConnectionGone(exception))
+        {
+            if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ExitIoErrorCode).ConfigureAwait(false);
+            if (Volatile.Read(ref _closing) == 0) StateSet(ClientRuntimeState.Unavailable);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The QUIC-STREAM/1 session closed before the UDP association was established.", exception);
+        }
+        catch (MsQuicException exception)
+        {
+            if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false);
+            throw new IOException("The QUIC-STREAM/1 control stream was reset before the UDP exit confirmed the destination: " + exception.Message, exception);
+        }
+        catch (Exception)
+        {
+            if (stream is not null) await AbortFlowAsync(stream, QuicStreamProtocol.ClientAbortCode).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task MonitorUdpControlAsync(QuicStreamUdpFlow flow)
+    {
+        byte[] buffer = new byte[1];
+        try
+        {
+            while (true)
+            {
+                int read = await flow.ControlStream.ReadAsync(buffer, flow.MonitorToken).ConfigureAwait(false);
+                if (read == 0) break;
+                // The control stream carries no application payload after the one status response.
+                try { flow.ControlStream.Abort(MsQuicAbortDirection.Both, QuicStreamProtocol.FlowOpenMalformedCode); } catch (Exception) { }
+                break;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            flow.MarkClosed(removeFromRegistry: true);
+        }
+    }
+
+    private async Task PumpDatagramsAsync(MsQuicConnection connection, CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                byte[] datagram = await connection.ReceiveDatagramAsync(cancellationToken).ConfigureAwait(false);
+                if (!QuicStreamDatagramProtocol.TryDecodeDatagram(datagram, out uint flowId, out int payloadOffset))
+                    continue;
+                ReadOnlyMemory<byte> payload = datagram.AsMemory(payloadOffset);
+                if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes)
+                    continue;
+                if (_udpFlows.TryGetValue(flowId, out QuicStreamUdpFlow? flow))
+                    flow.OnDatagram(payload);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     /// <summary>Closes the QUIC connection and releases admission state within ShutdownTimeout.</summary>
     public async ValueTask CloseAsync()
     {
         if (Interlocked.Exchange(ref _closing, 1) != 0) return;
+        try { _lifetimeCts.Cancel(); } catch (Exception) { }
+        foreach (QuicStreamUdpFlow flow in _udpFlows.Values)
+        {
+            flow.MarkClosed();
+            flow.CancelMonitor();
+        }
+        _udpFlows.Clear();
         MsQuicConnection? connection = Interlocked.Exchange(ref _connection, null);
         MsQuicStream? admission = Interlocked.Exchange(ref _admissionStream, null);
         Volatile.Write(ref _state, (int)ClientRuntimeState.Closed);
@@ -293,6 +453,7 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         await CloseAsync().ConfigureAwait(false);
+        try { _lifetimeCts.Dispose(); } catch (Exception) { }
     }
 
     internal static MsQuicClientConnectionOptions CreateClientConnectionOptions(
@@ -306,7 +467,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
             RemoteEndPoint = remote,
             MaxInboundBidirectionalStreams = QuicStreamProtocol.ClientMaxInboundBidirectionalStreams,
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = false,
+            EnableDatagrams = options.EnableDatagrams,
+            ReceivedDatagramQueueCapacity = QuicStreamDatagramProtocol.ReceiveQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -430,6 +592,8 @@ public sealed class QuicStreamExitSession : IClientHostDirectTcpExit
             StateSet(ClientRuntimeState.Connected);
             MsQuicConnection connected = _connection;
             _ = ObserveConnectionClosedAsync(connected);
+            if (_options.EnableDatagrams)
+                _ = PumpDatagramsAsync(connected, _lifetimeCts.Token);
         }
         finally
         {

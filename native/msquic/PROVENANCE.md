@@ -1,7 +1,7 @@
 # MsQuic 2.6.5 OpenSSL runtime provenance
 
 `scripts/ci/stage-msquic.py` stages the pinned native runtime used by the native-gated
-QUIC-STREAM/1 tests and publish smoke builds. Native binaries are **not committed**; the
+QUIC-STREAM/1 tests and cross-builds. Native binaries are **not committed**; the
 manifest (`native/msquic/manifest.json`), this provenance record, and the upstream license
 texts are committed. The helper downloads the pinned archives into the ignored
 `tmp/native-supply-cache/` directory, verifies the archive size and SHA-256, reads only the
@@ -25,9 +25,10 @@ Source URLs:
 
 The Debian control metadata for both Linux packages declares `Version: 2.6.5`, `License: MIT`,
 and `Depends: libssl3t64, libnuma1`. On Ubuntu 24.04 those two runtime dependencies must be
-present for the staged library to load. `LICENSE` and `THIRD-PARTY-NOTICES` in this directory
-are copied verbatim from the official NuGet package (SHA-256 `903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c`
-and `c823706397513b6eab16af7bd5ca30f8e98272712c71688ac246d7aec00fa5bb`).
+present for the staged library to load. `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` in this
+directory are copied verbatim from the official NuGet package (SHA-256 `903df5512f7d02609fed0c780a9b704f5a3eeb6e4d84ebe42a29845c81899a3c`
+and `c823706397513b6eab16af7bd5ca30f8e98272712c71688ac246d7aec00fa5bb`); the
+Windows x64 packaging provenance is recorded separately in `PROVENANCE.txt`.
 
 ## Runtime requirements and loader behavior
 
@@ -78,13 +79,19 @@ explicitly managed build/test-only and native QUIC tests are reported as skipped
 
 ## Current local verification
 
-- 2026-12-29: the helper's manifest check passed; the pinned archives/members for all four
-  supported RIDs were downloaded and verified on this Windows x64 host.
-- Windows x64: the managed-only Release run passed (3,650 passed, 56 skipped, 0 failed of 3,706).
-  The native-gated run against the staged `msquic.dll` passed after one transient attempt
-  (3,694 passed, 12 skipped, 0 failed of 3,706); the two failures in the transient attempt
-  (`EntryServerLimitsTests` handshake timeout and `DnsHostRoutingTests` cache circuit breaker)
-  passed individually and on the full rerun.
-- Linux x64/x86_64 and Linux arm64 artifacts were staged and hash-verified locally, and are
-  wired for GitHub-hosted native tests/cross-builds; they were not executed on this host.
+- 2026-12-29 (after merging main `fbd23631`): the helper's manifest check passed; the pinned
+  archives/members for all four supported RIDs were verified on this Windows x64 host.
+- Windows x64 Release build with the staged `msquic.dll` (`-p:MsQuicNativeDll=...` on restore,
+  build and test) completed with 0 warnings and 0 errors. The ungated run passed: 3,673 passed,
+  67 skipped, 0 failed of 3,740 across 42 assemblies. The native-gated run
+  (`TSUBASHARP_MSQUIC_INTEGRATION=1`) passed: 3,728 passed, 12 skipped, 0 failed of 3,740
+  (QuicStreams 72/72, CLI 110/110, ServerHost 115 passed/1 skipped). Two earlier ungated
+  attempts hit the pre-existing timing-sensitive
+  `DnsHostRoutingTests.EachPoolHasAnIsolatedCacheCircuitBreakerAndBootstrapCache` failure at
+  `HostRoutingTests.cs:205` (`Expected: 1, Actual: 0`); it passed individually and on the full
+  rerun.
+- Linux x64/x86_64 and Linux arm64 artifacts were staged and hash-verified locally, and CI is
+  wired to run native tests on Windows x64 and Ubuntu 24.04 x64 and cross-build ARM64 without
+  executing. No GitHub-hosted CI run was performed from this branch; Linux/ARM64 native
+  execution, macOS native execution and production qualification remain unverified.
 - macOS dylibs and native tests were not available or executed.

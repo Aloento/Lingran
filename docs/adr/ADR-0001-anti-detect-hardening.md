@@ -27,7 +27,7 @@ Upstream's strongest documented anti-detection modes are U2 `-look quic` (a capt
 
 - v0 is the frozen pin for the ongoing A1 speed gate. A wire-breaking change in this branch would invalidate that measurement, so Slice A must be wire-neutral and Slices B–C must not land until the lead reopens them.
 - No other-language implementation code and no upstream code is copied. C# P/Invoke is allowed only for library-level gaps.
-- v0 semantics that are part of the validated contract stay intact: ALPN `ts1-quic-stream/1`; stream-0 `TS1Q` bearer admission and byte replies; later bidi streams carrying the `TcpExitProtocol` 9/21-byte open header, `[1, TcpExitStatus]` reply and raw relay; half-close; close codes `0x1001`–`0x1005`; 0-RTT and DATAGRAM disabled.
+- v0 semantics that are part of the validated contract stay intact: ALPN `ts1-quic-stream/1`; stream-0 `TS1Q` bearer admission and byte replies; later bidi streams carrying the `TcpExitProtocol` 9/21-byte open header, `[1, TcpExitStatus]` reply and raw relay; half-close; close codes `0x1001`–`0x1005`; 0-RTT disabled and RFC 9221 DATAGRAM opt-in and disabled by default (the separate optional thin UDP exit path, never enabled for this TCP-only profile unless explicitly configured on both peers).
 - The public QUIC port must not offer a custom ALPN, custom TLS alert, application close code or fixed application timer to a client that has not proved knowledge of a bearer token.
 
 ## 2. Decision

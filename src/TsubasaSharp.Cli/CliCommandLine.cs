@@ -432,6 +432,7 @@ stream buffer, 64 MiB connection window, CUBIC).
             CongestionControlAlgorithm = configured.CongestionControl == QuicStreamCongestionControl.Bbr
                 ? Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr
                 : Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Cubic,
+            EnableDatagrams = configured.EnableDatagrams,
         };
 
         using CliSecretResolver resolver = await CliSecretResolver.PrepareAsync(plan, options.SecretFileRoot, cancellationToken).ConfigureAwait(false);
