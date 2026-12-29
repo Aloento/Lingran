@@ -11,7 +11,8 @@ namespace TsubasaSharp.ClientHost;
 /// <summary>
 /// Bounded local client host: injected direct TCP exits (for example QUIC-STREAM/1) feed the
 /// Entry loopback proxy, which dispatches only policy-selected, healthy exits. It has no built-in
-/// carrier, credential source, direct egress, or DNS resolver, and carries no UDP flows.
+/// carrier, credential source, direct egress, or DNS resolver. UDP flows are dispatched only when
+/// an injected direct exit explicitly implements optional UDP DATAGRAM support.
 /// </summary>
 public sealed class ClientHost : IAsyncDisposable
 {
@@ -29,9 +30,13 @@ public sealed class ClientHost : IAsyncDisposable
     private int _state = (int)ClientHostState.Created;
     private int _disposed;
     private string? _lastTcpDispatchDiagnostic;
+    private string? _lastUdpDispatchDiagnostic;
 
     /// <summary>Test-only diagnostic text for the last failed TCP dispatch; never includes credentials or payload.</summary>
     internal string? LastTcpDispatchDiagnostic => Volatile.Read(ref _lastTcpDispatchDiagnostic);
+
+    /// <summary>Test-only diagnostic text for the last failed UDP dispatch; never includes credentials or payload.</summary>
+    internal string? LastUdpDispatchDiagnostic => Volatile.Read(ref _lastUdpDispatchDiagnostic);
 
     private ClientHost(
         ClientHostOptions options,
@@ -544,18 +549,164 @@ public sealed class ClientHost : IAsyncDisposable
         }
     }
 
-    internal ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
+    internal async ValueTask<IEntryUdpFlow> DispatchUdpAsync(EntryFlowRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        Volatile.Write(ref _lastUdpDispatchDiagnostic, null);
         cancellationToken.ThrowIfCancellationRequested();
         if (State != ClientHostState.Running)
-            return ValueTask.FromException<IEntryUdpFlow>(
-                new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The local client host is not running."));
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The local client host is not running.");
         if (request.Transport != EntryTransportProtocol.Udp || request.Protocol != EntryProtocol.Socks5UdpAssociate)
-            return ValueTask.FromException<IEntryUdpFlow>(
-                new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "Only SOCKS5 UDP ASSOCIATE requests are supported."));
-        return ValueTask.FromException<IEntryUdpFlow>(
-            new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "SOCKS5 UDP ASSOCIATE is unavailable: the QUIC-STREAM/1 profile does not carry UDP datagrams."));
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "Only SOCKS5 UDP ASSOCIATE requests are supported.");
+
+        bool domainTarget = request.TargetKind == EntryTargetKind.Domain;
+        IPAddress? destinationAddress = request.DestinationAddress;
+        if (domainTarget)
+        {
+            if (_options.DomainResolver is null)
+                throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "Domain targets are not resolved by this client host slice.");
+            if (!IsValidDomainTarget(request.Host))
+                throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination domain is not a valid DNS name.");
+            if (request.DestinationPort is < 1 or > 65535)
+                throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination port is not valid.");
+        }
+        else if (destinationAddress is null || request.DestinationPort is < 1 or > 65535)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a valid numeric endpoint.");
+        }
+
+        // Policy sees only the explicit domain first. No resolver is invoked until it explicitly selects
+        // a policy exit. This also bounds a resolver to domains policy actually permits.
+        PolicyDecision policyDecision = EvaluateFlowPolicy(
+            request, domainTarget ? null : destinationAddress, TransportProtocol.Udp);
+        if (!PermitsPolicyExit(policyDecision))
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "The policy does not select a permitted exit for this flow.");
+        if (domainTarget)
+            _ = ResolveExit(policyDecision);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_options.FlowEstablishTimeout);
+        CancellationToken timeoutToken = timeout.Token;
+
+        if (!domainTarget)
+        {
+            return await OpenUdpExitFlowAsync(
+                request, destinationAddress!, policyDecision, timeoutToken, cancellationToken).ConfigureAwait(false);
+        }
+
+        ClientHostDomainResolution resolution = await ResolveDomainAsync(
+            request.Host, timeoutToken, cancellationToken).ConfigureAwait(false);
+
+        // The real address is an additional fact, never a replacement for the explicit domain. Each
+        // answer is evaluated independently; only addresses permitted for UDP and selecting a direct
+        // UDP-capable exit are attempted.
+        EntryFlowDispatchException? lastFailure = null;
+        bool attempted = false;
+        foreach (IPAddress address in resolution.Addresses)
+        {
+            if (address is null)
+                continue;
+            PolicyDecision addressDecision;
+            try
+            {
+                addressDecision = EvaluateFlowPolicy(request, address, TransportProtocol.Udp);
+            }
+            catch (EntryFlowDispatchException)
+            {
+                continue;
+            }
+            if (!PermitsPolicyExit(addressDecision))
+                continue;
+
+            attempted = true;
+            try
+            {
+                return await OpenUdpExitFlowAsync(
+                    request, address, addressDecision, timeoutToken, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (EntryFlowDispatchException ex) when (ex.Failure == EntryFlowFailure.Timeout)
+            {
+                throw;
+            }
+            catch (EntryFlowDispatchException ex)
+            {
+                lastFailure = ex;
+            }
+            catch (Exception)
+            {
+                lastFailure = new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The direct UDP exit flow could not be established.");
+            }
+        }
+
+        if (!attempted)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Denied, "No resolved address is permitted by policy for this flow.");
+        throw lastFailure ?? new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The direct UDP exit flow could not be established.");
+    }
+
+    private async ValueTask<IEntryUdpFlow> OpenUdpExitFlowAsync(
+        EntryFlowRequest request,
+        IPAddress destinationAddress,
+        PolicyDecision decision,
+        CancellationToken timeoutToken,
+        CancellationToken cancellationToken)
+    {
+        IClientHostDirectTcpExit direct = ResolveExit(decision);
+        if (direct is not IClientHostDirectUdpExit udp || !udp.IsUdpEnabled)
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "UDP is unavailable: the selected direct exit does not carry UDP flows.");
+        UdpExitRequest exitRequest;
+        try
+        {
+            exitRequest = new UdpExitRequest(destinationAddress, request.DestinationPort);
+        }
+        catch (ArgumentException)
+        {
+            throw new EntryFlowDispatchException(EntryFlowFailure.InvalidTarget, "The UDP destination is not a supported numeric unicast endpoint.");
+        }
+
+        return await OpenDirectUdpExitFlowAsync(direct, udp, exitRequest, timeoutToken, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<IEntryUdpFlow> OpenDirectUdpExitFlowAsync(
+        IClientHostDirectTcpExit direct,
+        IClientHostDirectUdpExit udp,
+        UdpExitRequest exitRequest,
+        CancellationToken timeoutToken,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            IEntryUdpFlow flow = await udp.OpenUdpExitAsync(exitRequest, timeoutToken).ConfigureAwait(false);
+            if (State != ClientHostState.Running || direct.State != ClientRuntimeState.Connected)
+            {
+                try { await flow.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                Volatile.Write(ref _lastUdpDispatchDiagnostic, "post-open direct state check: host=" + State + " direct=" + direct.State);
+                throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The selected direct exit is no longer available.");
+            }
+            return flow;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            Volatile.Write(ref _lastUdpDispatchDiagnostic, "timeout: direct=" + direct.State);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Timeout, "The direct UDP exit flow could not be established in time.");
+        }
+        catch (EntryFlowDispatchException exception)
+        {
+            Volatile.Write(ref _lastUdpDispatchDiagnostic, "dispatch " + exception.Failure + ": " + exception.Message + "; direct=" + direct.State);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            Volatile.Write(ref _lastUdpDispatchDiagnostic, "exception " + exception + "; direct=" + direct.State);
+            throw new EntryFlowDispatchException(EntryFlowFailure.Unavailable, "The direct UDP exit flow could not be established.");
+        }
     }
 
     private static void ValidatePlan(ClientHostPlan plan)
@@ -591,7 +742,7 @@ public sealed class ClientHost : IAsyncDisposable
     {
         ListenEndPoint = _localProxyEndPoint,
         AllowLan = false,
-        AllowUdpAssociate = false,
+        AllowUdpAssociate = _orderedDirectExits.Any(static direct => direct is IClientHostDirectUdpExit { IsUdpEnabled: true }),
         MaxConnections = _options.MaxConnections,
         MaxConnectionsPerSource = _options.MaxConnectionsPerSource,
         HandshakeTimeout = _options.HandshakeTimeout,

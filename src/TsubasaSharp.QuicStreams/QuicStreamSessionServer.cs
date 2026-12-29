@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
 using System.Security.Authentication;
+using System.Threading.Channels;
 using Meziantou.Framework.MsQuic;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Exit;
@@ -14,9 +15,11 @@ using TsubasaSharp.MsQuic.Hosting;
 namespace TsubasaSharp.QuicStreams;
 
 /// <summary>
-/// QUIC-STREAM/1 TCP exit server (ALPN <c>ts1-quic-stream/1</c>). Each admitted connection carries the
+/// QUIC-STREAM/1 exit server (ALPN <c>ts1-quic-stream/1</c>). Each admitted connection carries the
 /// existing TS1Q bearer admission on client bidirectional stream 0 and one reliable TCP exit flow per
-/// later client-initiated bidirectional stream. QUIC owns ordering, retransmission, flow control and
+/// later client-initiated bidirectional stream. When opt-in RFC 9221 DATAGRAM support is negotiated, a
+/// bidirectional control stream tagged with 0x02 opens an optional best-effort UDP association whose
+/// payloads travel in sibling DATAGRAM frames. QUIC owns ordering, retransmission, flow control and
 /// congestion control; no TS1 packets, frames, sequence numbers or ACKs are used on this path.
 /// </summary>
 public sealed class QuicStreamSessionServer : IAsyncDisposable
@@ -37,8 +40,10 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         internal CancellationTokenSource? AdmissionWatchCts { get; set; }
         internal int LiveFlows;
         internal int MalformedOpenHeaders;
+        internal int Admitted;
         internal long CloseCode => Volatile.Read(ref _closeCode);
         internal ConcurrentDictionary<Task, byte> FlowTasks { get; } = new();
+        internal ConcurrentDictionary<uint, UdpAssociation> UdpFlows { get; } = new();
 
         internal void SetCloseCode(long code)
         {
@@ -49,9 +54,33 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         public void Dispose()
         {
             try { AdmissionWatchCts?.Dispose(); } catch (Exception) { }
+            try { Cts.Cancel(); } catch (Exception) { }
             Cts.Dispose();
         }
     }
+
+    private sealed class UdpAssociation
+    {
+        internal UdpAssociation(uint flowId, MsQuicStream stream, IUdpExitConnection connection, Channel<ReadOnlyMemory<byte>> pending)
+        {
+            FlowId = flowId;
+            Stream = stream;
+            Connection = connection;
+            Pending = pending;
+            CreatedAtTicks = Environment.TickCount64;
+            LastActivityTicks = CreatedAtTicks;
+        }
+
+        internal uint FlowId { get; }
+        internal MsQuicStream Stream { get; }
+        internal IUdpExitConnection Connection { get; }
+        internal Channel<ReadOnlyMemory<byte>> Pending { get; }
+        internal long CreatedAtTicks { get; }
+        internal long LastActivityTicks;
+        internal int Closed;
+    }
+
+    private readonly record struct FlowOpen(TcpExitRequest? Tcp, UdpExitRequest? Udp);
 
     private sealed class FlowFailure
     {
@@ -165,7 +194,8 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         {
             MaxInboundBidirectionalStreams = QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(options.MaxConcurrentFlowsPerConnection),
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = false,
+            EnableDatagrams = options.EnableDatagrams,
+            ReceivedDatagramQueueCapacity = QuicStreamDatagramProtocol.ReceiveQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -379,6 +409,18 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
             return QuicStreamProtocol.ProtocolViolationCloseCode;
         }
 
+        if (_options.EnableDatagrams)
+        {
+            Task datagramPump = PumpDatagramsAsync(state);
+            state.FlowTasks.TryAdd(datagramPump, 0);
+            _ = datagramPump.ContinueWith(
+                static (completed, tasks) => ((ConcurrentDictionary<Task, byte>)tasks!).TryRemove(completed, out _),
+                state.FlowTasks,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
         using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(state.Cts.Token))
         {
             admissionCts.CancelAfter(_options.AuthenticationTimeout);
@@ -444,6 +486,7 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
                 await MsQuicHostProtocol.WriteAdmissionResponseAsync(admission, MsQuicHostProtocol.Accepted, admissionCts.Token).ConfigureAwait(false);
                 try { admission.CompleteWrites(); } catch (Exception) { }
                 Interlocked.Increment(ref _acceptedConnections);
+                Volatile.Write(ref state.Admitted, 1);
                 if (!admissionRemainderCompleted)
                 {
                     _ = WatchAdmissionRemainderAsync(state, admissionRemainder, extraAdmissionByte);
@@ -609,8 +652,14 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         long failureCode = 0;
         try
         {
-            TcpExitRequest? request = await ReadOpenHeaderAsync(state, stream, flowCts.Token).ConfigureAwait(false);
-            if (request is null) return;
+            FlowOpen? open = await ReadFlowOpenAsync(state, stream, flowCts.Token).ConfigureAwait(false);
+            if (open is null) return;
+            if (open.Value.Udp is not null)
+            {
+                await HandleUdpFlowAsync(state, stream, open.Value.Udp, flowCts).ConfigureAwait(false);
+                return;
+            }
+            TcpExitRequest request = open.Value.Tcp!;
 
             if (!TryEnterFlowSlot(state))
             {
@@ -756,6 +805,424 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         }
     }
 
+    private async ValueTask HandleUdpFlowAsync(ConnectionState state, MsQuicStream stream, UdpExitRequest request, CancellationTokenSource flowCts)
+    {
+        CancellationToken cancellationToken = flowCts.Token;
+        if (!_options.EnableDatagrams
+            || !state.Connection.IsDatagramSendEnabled
+            || stream.Id < 0
+            || stream.Id > uint.MaxValue)
+        {
+            await SendUdpStatusAsync(stream, UdpExitStatus.InvalidRequest, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        uint flowId = (uint)stream.Id;
+        bool flowSlot = false;
+        IUdpExitConnection? exitConnection = null;
+        UdpAssociation? association = null;
+        long failureCode = 0;
+        bool graceful = false;
+        try
+        {
+            if (!TryEnterFlowSlot(state))
+            {
+                Interlocked.Increment(ref _refusedFlows);
+                await SendUdpStatusAsync(stream, UdpExitStatus.LimitExceeded, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            flowSlot = true;
+
+            bool allowed;
+            try
+            {
+                using var authorizationCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                authorizationCts.CancelAfter(_options.UdpOptions.AuthorizationTimeout);
+                allowed = await _options.UdpAuthorizer.AuthorizeAsync(
+                    new UdpExitAuthorizationContext(flowId, request), authorizationCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                allowed = false;
+            }
+            if (!allowed)
+            {
+                await SendUdpStatusAsync(stream, UdpExitStatus.Denied, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            UdpExitStatus status = UdpExitStatus.ConnectFailed;
+            try
+            {
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                connectCts.CancelAfter(_options.UdpOptions.ConnectTimeout);
+                exitConnection = await _options.UdpConnector.ConnectAsync(request, connectCts.Token).ConfigureAwait(false);
+                status = exitConnection is null ? UdpExitStatus.ConnectFailed : UdpExitStatus.Success;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                status = UdpExitStatus.Timeout;
+            }
+            catch (SocketException exception)
+            {
+                status = exception.SocketErrorCode == SocketError.TimedOut ? UdpExitStatus.Timeout : UdpExitStatus.ConnectFailed;
+            }
+            catch (Exception)
+            {
+                status = UdpExitStatus.ConnectFailed;
+            }
+
+            if (status != UdpExitStatus.Success || exitConnection is null)
+            {
+                if (exitConnection is not null)
+                {
+                    try { await exitConnection.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                    exitConnection = null;
+                }
+                await SendUdpStatusAsync(stream, status, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            Interlocked.Increment(ref _acceptedFlows);
+
+            var pending = Channel.CreateBounded<ReadOnlyMemory<byte>>(new BoundedChannelOptions(_options.UdpOptions.MaxPendingDatagramsPerFlow)
+            {
+                SingleReader = true,
+                FullMode = BoundedChannelFullMode.DropOldest,
+            });
+            var candidate = new UdpAssociation(flowId, stream, exitConnection, pending);
+            if (!state.UdpFlows.TryAdd(flowId, candidate))
+            {
+                await SendUdpStatusAsync(stream, UdpExitStatus.SocketFailed, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            association = candidate;
+
+            try
+            {
+                try
+                {
+                    using var statusCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    statusCts.CancelAfter(_options.UdpOptions.CleanupTimeout);
+                    await stream.WriteAsync(UdpExitProtocol.EncodeStatus(UdpExitStatus.Success), completeWrites: false, statusCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (MsQuicException exception)
+                {
+                    failureCode = MapStreamExceptionCode(exception);
+                    if (failureCode == QuicStreamProtocol.ClientAbortCode)
+                        Interlocked.Increment(ref _clientAborts);
+                    else
+                        Interlocked.Increment(ref _exitIoErrors);
+                    return;
+                }
+                catch (Exception)
+                {
+                    failureCode = QuicStreamProtocol.ExitIoErrorCode;
+                    Interlocked.Increment(ref _exitIoErrors);
+                    return;
+                }
+
+                using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var failure = new FlowFailure();
+                Task toExit = PumpUdpPendingToExitAsync(association, relayCts, failure);
+                Task toClient = PumpUdpExitToClientAsync(state, association, relayCts, failure);
+                Task control = WatchUdpControlAsync(association, relayCts, failure);
+                Task lifetime = WatchUdpLifetimeAsync(association, relayCts);
+                await Task.WhenAll(toExit, toClient, control, lifetime).ConfigureAwait(false);
+                if (failure.Code != 0)
+                {
+                    failureCode = failure.Code;
+                    if (failureCode == QuicStreamProtocol.ExitIoErrorCode)
+                        Interlocked.Increment(ref _exitIoErrors);
+                }
+                else if (!cancellationToken.IsCancellationRequested)
+                {
+                    graceful = true;
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref association.Closed, 1);
+                state.UdpFlows.TryRemove(flowId, out _);
+                association.Pending.Writer.TryComplete();
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (MsQuicException exception)
+        {
+            if (exception.ApplicationErrorCode == QuicStreamProtocol.ClientAbortCode)
+            {
+                Interlocked.Increment(ref _clientAborts);
+                failureCode = QuicStreamProtocol.ClientAbortCode;
+            }
+            else
+            {
+                Interlocked.Increment(ref _exitIoErrors);
+                failureCode = QuicStreamProtocol.ExitIoErrorCode;
+            }
+        }
+        catch (Exception)
+        {
+            Interlocked.Increment(ref _exitIoErrors);
+            failureCode = QuicStreamProtocol.ExitIoErrorCode;
+        }
+        finally
+        {
+            if (association is not null)
+            {
+                Volatile.Write(ref association.Closed, 1);
+                state.UdpFlows.TryRemove(flowId, out _);
+                association.Pending.Writer.TryComplete();
+            }
+            if (failureCode != 0)
+            {
+                TryAbortStream(stream, failureCode);
+            }
+            else if (graceful)
+            {
+                try { stream.CompleteWrites(); } catch (Exception) { }
+            }
+            if (exitConnection is not null)
+            {
+                try { await exitConnection.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            if (flowSlot)
+            {
+                Interlocked.Decrement(ref _activeFlows);
+                Interlocked.Increment(ref _completedFlows);
+                Interlocked.Decrement(ref state.LiveFlows);
+            }
+        }
+    }
+
+    private async Task PumpDatagramsAsync(ConnectionState state)
+    {
+        MsQuicConnection connection = state.Connection;
+        try
+        {
+            while (!state.Cts.IsCancellationRequested)
+            {
+                byte[] datagram = await connection.ReceiveDatagramAsync(state.Cts.Token).ConfigureAwait(false);
+                if (Volatile.Read(ref state.Admitted) == 0)
+                    continue; // Bounded receive queue is drained and discarded before admission.
+                if (!QuicStreamDatagramProtocol.TryDecodeDatagram(datagram, out uint flowId, out int payloadOffset))
+                    continue;
+                ReadOnlyMemory<byte> payload = datagram.AsMemory(payloadOffset);
+                if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes)
+                    continue;
+                if (!state.UdpFlows.TryGetValue(flowId, out UdpAssociation? association))
+                    continue;
+                if (Volatile.Read(ref association.Closed) != 0)
+                    continue;
+                if (association.Pending.Writer.TryWrite(payload))
+                    Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task SendUdpStatusAsync(MsQuicStream stream, UdpExitStatus status, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var cleanup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cleanup.CancelAfter(_options.UdpOptions.CleanupTimeout);
+            await stream.WriteAsync(UdpExitProtocol.EncodeStatus(status), completeWrites: true, cleanup.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
+        try { stream.Abort(MsQuicAbortDirection.Read, QuicStreamProtocol.FlowOpenRejectedCode); } catch (Exception) { }
+    }
+
+    private async Task PumpUdpPendingToExitAsync(UdpAssociation association, CancellationTokenSource relayCts, FlowFailure failure)
+    {
+        ChannelReader<ReadOnlyMemory<byte>> reader = association.Pending.Reader;
+        try
+        {
+            while (await reader.WaitToReadAsync(relayCts.Token).ConfigureAwait(false))
+            {
+                while (reader.TryRead(out ReadOnlyMemory<byte> payload))
+                {
+                    if (relayCts.IsCancellationRequested) return;
+                    try
+                    {
+                        await association.Connection.SendAsync(payload, relayCts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+                        await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                        return;
+                    }
+                    Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+        }
+    }
+
+    private async Task PumpUdpExitToClientAsync(ConnectionState state, UdpAssociation association, CancellationTokenSource relayCts, FlowFailure failure)
+    {
+        byte[] buffer = new byte[UdpExitProtocol.MaxDatagramPayloadBytes];
+        try
+        {
+            while (!relayCts.IsCancellationRequested)
+            {
+                UdpExitReceiveResult result;
+                try
+                {
+                    result = await association.Connection.ReceiveAsync(buffer, relayCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception)
+                {
+                    failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                    return;
+                }
+
+                int maxPayload = Math.Min(
+                    _options.UdpOptions.MaxDatagramPayloadBytes,
+                    QuicStreamDatagramProtocol.GetMaxUdpPayload(state.Connection.MaxDatagramSendSize));
+                if (result.Oversized || result.Length < 0 || result.Length > maxPayload)
+                    continue; // Oversized upstream payloads are discarded and never split.
+                Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
+                byte[] datagram;
+                try
+                {
+                    datagram = QuicStreamDatagramProtocol.EncodeDatagram(association.FlowId, buffer.AsSpan(0, result.Length));
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    continue;
+                }
+                try
+                {
+                    await state.Connection.SendDatagramAsync(datagram, relayCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (MsQuicException exception) when (exception.Error == MsQuicError.DatagramTooLarge)
+                {
+                    continue;
+                }
+                catch (Exception)
+                {
+                    failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                    return;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            failure.Report(QuicStreamProtocol.ExitIoErrorCode);
+            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WatchUdpControlAsync(UdpAssociation association, CancellationTokenSource relayCts, FlowFailure failure)
+    {
+        byte[] buffer = new byte[1];
+        try
+        {
+            while (!relayCts.IsCancellationRequested)
+            {
+                int read;
+                try
+                {
+                    read = await association.Stream.ReadAsync(buffer, relayCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (MsQuicException exception)
+                {
+                    if (exception.ApplicationErrorCode == QuicStreamProtocol.ClientAbortCode)
+                        Interlocked.Increment(ref _clientAborts);
+                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception)
+                {
+                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                    return;
+                }
+                if (read == 0)
+                {
+                    await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                    return;
+                }
+                failure.Report(QuicStreamProtocol.FlowOpenMalformedCode);
+                await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (Exception)
+        {
+            await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WatchUdpLifetimeAsync(UdpAssociation association, CancellationTokenSource relayCts)
+    {
+        long idleMilliseconds = (long)_options.UdpOptions.IdleTimeout.TotalMilliseconds;
+        long lifetimeMilliseconds = (long)_options.UdpOptions.MaxFlowLifetime.TotalMilliseconds;
+        while (!relayCts.IsCancellationRequested)
+        {
+            long now = Environment.TickCount64;
+            long idleDeadline = Volatile.Read(ref association.LastActivityTicks) + idleMilliseconds;
+            long lifetimeDeadline = association.CreatedAtTicks + lifetimeMilliseconds;
+            long remaining = Math.Min(idleDeadline, lifetimeDeadline) - now;
+            if (remaining <= 0)
+            {
+                await CancelQuietlyAsync(relayCts).ConfigureAwait(false);
+                return;
+            }
+            try
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(remaining), relayCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
     private bool TryEnterFlowSlot(ConnectionState state)
     {
         while (true)
@@ -773,13 +1240,66 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
         return true;
     }
 
-    private async ValueTask<TcpExitRequest?> ReadOpenHeaderAsync(ConnectionState state, MsQuicStream stream, CancellationToken cancellationToken)
+    private async ValueTask<FlowOpen?> ReadFlowOpenAsync(ConnectionState state, MsQuicStream stream, CancellationToken cancellationToken)
     {
-        byte[] header = new byte[TcpExitProtocol.MaxRequestLength];
-        long deadline = Environment.TickCount64 + (long)_options.HeaderReadTimeout.TotalMilliseconds;
+        byte[] header = new byte[1 + UdpExitProtocol.MaxOpenMessageLength];
+        long started = Environment.TickCount64;
+        long deadline = started + (long)Math.Max(_options.HeaderReadTimeout.TotalMilliseconds, _options.UdpOptions.OpenTimeout.TotalMilliseconds);
         int got = 0;
         try
         {
+            int first = await ReadWithDeadlineAsync(stream, header.AsMemory(0, 1), deadline, cancellationToken).ConfigureAwait(false);
+            if (first == 0)
+            {
+                await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+            got = first;
+            if (header[0] == QuicStreamDatagramProtocol.ControlStreamTag)
+            {
+                deadline = started + (long)_options.UdpOptions.OpenTimeout.TotalMilliseconds;
+                const int udpPrefixLength = 1 + 5; // tag + version, kind, family and port
+                while (got < udpPrefixLength)
+                {
+                    int read = await ReadWithDeadlineAsync(stream, header.AsMemory(got, udpPrefixLength - got), deadline, cancellationToken).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
+                        return null;
+                    }
+                    got += read;
+                }
+                int openLength = header[3] switch
+                {
+                    4 => UdpExitProtocol.MinOpenMessageLength,
+                    6 => UdpExitProtocol.MaxOpenMessageLength,
+                    _ => 0,
+                };
+                if (openLength == 0)
+                {
+                    await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
+                    return null;
+                }
+                int totalLength = 1 + openLength;
+                while (got < totalLength)
+                {
+                    int read = await ReadWithDeadlineAsync(stream, header.AsMemory(got, totalLength - got), deadline, cancellationToken).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
+                        return null;
+                    }
+                    got += read;
+                }
+                if (!QuicStreamDatagramProtocol.TryDecodeControlOpen(header.AsSpan(0, totalLength), out UdpExitRequest? udpRequest, out _) || udpRequest is null)
+                {
+                    await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
+                    return null;
+                }
+                return new FlowOpen(null, udpRequest);
+            }
+
+            deadline = started + (long)_options.HeaderReadTimeout.TotalMilliseconds;
             while (got < TcpExitProtocol.RequestPrefixLength)
             {
                 int read = await ReadWithDeadlineAsync(stream, header.AsMemory(got, TcpExitProtocol.RequestPrefixLength - got), deadline, cancellationToken).ConfigureAwait(false);
@@ -791,15 +1311,15 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
                 got += read;
             }
 
-            TcpExitProtocolError prefixError = TcpExitProtocol.InspectRequestPrefix(header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out int totalLength);
+            TcpExitProtocolError prefixError = TcpExitProtocol.InspectRequestPrefix(header.AsSpan(0, TcpExitProtocol.RequestPrefixLength), out int tcpTotalLength);
             if (prefixError != TcpExitProtocolError.None)
             {
                 await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
                 return null;
             }
-            while (got < totalLength)
+            while (got < tcpTotalLength)
             {
-                int read = await ReadWithDeadlineAsync(stream, header.AsMemory(got, totalLength - got), deadline, cancellationToken).ConfigureAwait(false);
+                int read = await ReadWithDeadlineAsync(stream, header.AsMemory(got, tcpTotalLength - got), deadline, cancellationToken).ConfigureAwait(false);
                 if (read == 0)
                 {
                     await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
@@ -807,12 +1327,12 @@ public sealed class QuicStreamSessionServer : IAsyncDisposable
                 }
                 got += read;
             }
-            if (!TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, totalLength), out TcpExitRequest? request, out _) || request is null)
+            if (!TcpExitProtocol.TryDecodeRequest(header.AsSpan(0, tcpTotalLength), out TcpExitRequest? request, out _) || request is null)
             {
                 await CountMalformedOpenAsync(state, stream, cancellationToken).ConfigureAwait(false);
                 return null;
             }
-            return request;
+            return new FlowOpen(request, null);
         }
         catch (TimeoutException)
         {

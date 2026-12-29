@@ -97,4 +97,24 @@ internal static class QuicStreamExitErrors
         _ => new EntryFlowDispatchException(
             EntryFlowFailure.Unavailable, "The TS1 exit returned an unsupported TCP exit status."),
     };
+
+    internal static EntryFlowDispatchException MapUdp(UdpExitStatus status) => status switch
+    {
+        UdpExitStatus.Denied => new EntryFlowDispatchException(
+            EntryFlowFailure.Denied, "The selected TS1 exit denied this UDP destination."),
+        UdpExitStatus.ConnectFailed => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit could not connect to the UDP destination."),
+        UdpExitStatus.Timeout => new EntryFlowDispatchException(
+            EntryFlowFailure.Timeout, "The TS1 exit timed out while opening the UDP association."),
+        UdpExitStatus.LimitExceeded => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit cannot admit this UDP flow right now."),
+        UdpExitStatus.InvalidRequest => new EntryFlowDispatchException(
+            EntryFlowFailure.InvalidTarget, "The TS1 exit rejected this UDP destination as invalid."),
+        UdpExitStatus.Unreachable => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit reported the UDP destination as unreachable."),
+        UdpExitStatus.SocketFailed => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit UDP socket failed."),
+        _ => new EntryFlowDispatchException(
+            EntryFlowFailure.Unavailable, "The TS1 exit returned an unsupported UDP exit status."),
+    };
 }
