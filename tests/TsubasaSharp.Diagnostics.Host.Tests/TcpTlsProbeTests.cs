@@ -50,8 +50,8 @@ public sealed class TcpTlsProbeTests
         var probe = CreateLoopbackProbe(LocalOptions(server.Port), TrustRoot(rootPublic));
         var result = await probe.ProbeAsync(Context(), CancellationToken.None);
 
-        Assert.Equal(MeasurementState.Measured, result.State);
-        Assert.Equal(EvidenceConclusion.Supported, result.Conclusion);
+        Assert.True(result.State == MeasurementState.Measured, DescribeResult(result));
+        Assert.True(result.Conclusion == EvidenceConclusion.Supported, DescribeResult(result));
         Assert.Equal("handshake-succeeded", EvidenceValue(result, "outcome"));
         Assert.Equal("tls13", EvidenceValue(result, "protocol"));
         Assert.Equal("valid", EvidenceValue(result, "certificate"));
@@ -327,6 +327,13 @@ public sealed class TcpTlsProbeTests
 
     private static string? EvidenceValue(DiagnosticProbeResult result, string suffix) =>
         HostProbeTestData.EvidenceValue(result.Evidence, Prefix + suffix);
+
+    private static string DescribeResult(DiagnosticProbeResult result)
+    {
+        var evidence = string.Join("; ", result.Evidence.Select(item => item.Key + "=" + item.Value));
+        var limitations = string.Join("; ", result.Limitations.Select(item => item.Key + (item.Detail is null ? "" : ":" + item.Detail)));
+        return $"state={result.State}, conclusion={result.Conclusion}, evidence=[{evidence}], limitations=[{limitations}]";
+    }
 
     private static void AssertOutcome(
         DiagnosticProbeResult result, string outcome, string stage, string attempts, string considered)

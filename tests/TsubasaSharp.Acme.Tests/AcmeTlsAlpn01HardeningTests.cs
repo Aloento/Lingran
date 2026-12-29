@@ -151,21 +151,38 @@ public sealed class AcmeTlsAlpn01HardeningTests
     [Fact]
     public async Task TlsAlpn01Server_PerSourceLimit_RejectsSecondLoopbackConnection_WhileOtherSourceUsesFreeSlot()
     {
+        if (!Socket.OSSupportsIPv6)
+            return;
+
         using AcmeChallengeRegistry registry = CreateRegistry();
         AcmeTlsAlpn01ServerOptions options = CreateOptions(maxConcurrent: 2, maxPerSource: 1);
-        await using AcmeTlsAlpn01Server server = new(registry, IPAddress.Loopback, options);
-        await server.StartAsync();
-        IPEndPoint endpoint = server.Endpoint!;
 
-        using TcpClient first = await ConnectRawAsync(endpoint);
+        // A dual-stack loopback listener gives the two clients distinct real source addresses
+        // (127.0.0.1 and ::1) on macOS as well as Windows/Linux; macOS does not alias 127.0.0.2.
+        using var listener = new TcpListener(IPAddress.IPv6Any, 0);
+        listener.Server.DualMode = true;
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        IPEndPoint ipv4Endpoint = new(IPAddress.Loopback, port);
+        IPEndPoint ipv6Endpoint = new(IPAddress.IPv6Loopback, port);
+
+        await using var server = new AcmeTlsAlpn01Server(
+            registry,
+            IPAddress.Loopback,
+            options,
+            (_, token) => listener.AcceptTcpClientAsync(token),
+            static (_, _) => Task.CompletedTask);
+        await server.StartAsync();
+
+        using TcpClient first = await ConnectRawAsync(ipv4Endpoint);
         await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 1, "first loopback handshake to occupy its source quota");
-        using TcpClient second = await ConnectRawAsync(endpoint);
+        using TcpClient second = await ConnectRawAsync(ipv4Endpoint);
         await WaitUntilAsync(() => server.Metrics.RejectedAtPerSourceLimit == 1, "second loopback connection to be rejected by the per-source limit");
         await AssertClosedByPeerAsync(second);
         Assert.Equal(0, server.Metrics.RejectedAtConcurrencyLimit);
         Assert.Equal(1, server.Metrics.ActiveHandshakes);
 
-        using TcpClient otherSource = await ConnectRawAsync(endpoint, IPAddress.Parse("127.0.0.2"));
+        using TcpClient otherSource = await ConnectRawAsync(ipv6Endpoint);
         await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 2, "a second source to use the remaining global slot");
         Assert.Equal(1, server.Metrics.RejectedAtPerSourceLimit);
         Assert.Equal(0, server.Metrics.RejectedAtConcurrencyLimit);
@@ -174,7 +191,7 @@ public sealed class AcmeTlsAlpn01HardeningTests
         first.Dispose();
         otherSource.Dispose();
         await WaitUntilAsync(() => server.Metrics.ActiveHandshakes == 0, "both stalled handshakes to release their slots");
-        await AssertHandshakeSucceedsAsync(server, registry, endpoint);
+        await AssertHandshakeSucceedsAsync(server, registry, ipv4Endpoint);
         AcmeTlsAlpn01ServerMetrics metrics = server.Metrics;
         Assert.Equal(1, metrics.RejectedAtPerSourceLimit);
         Assert.Equal(0, metrics.RejectedAtConcurrencyLimit);
@@ -354,7 +371,9 @@ public sealed class AcmeTlsAlpn01HardeningTests
 
     private static async Task<TcpClient> ConnectRawAsync(IPEndPoint endpoint, IPAddress? localAddress = null)
     {
-        TcpClient client = localAddress is null ? new TcpClient() : new TcpClient(new IPEndPoint(localAddress, 0));
+        TcpClient client = localAddress is null
+            ? new TcpClient(endpoint.AddressFamily)
+            : new TcpClient(new IPEndPoint(localAddress, 0));
         try
         {
             using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
