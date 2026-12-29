@@ -46,6 +46,7 @@ public sealed partial class FabricSession
     internal long GapInferenceScans => Volatile.Read(ref _gapInferenceScans);
     private long _sessionRxBufferedBytes;
     private long _sessionRxRepairBytes;
+    private long _sessionRxChargeBytes;
     private long _sessionAssemblyBytes;
 
     private uint _nextPingId;
@@ -827,6 +828,15 @@ public sealed partial class FabricSession
         flow._txBufferedBytes = 0;
         _sessionRxBufferedBytes -= flow._rxBufferedBytes;
         flow._rxBufferedBytes = 0;
+        _sessionRxChargeBytes -= flow._rxChargeBytes;
+        if (_sessionRxChargeBytes < 0)
+        {
+            _sessionRxChargeBytes = 0;
+        }
+
+        flow._rxChargeBytes = 0;
+        flow._rxRepairChargeBytes = 0;
+        flow._rxRepairChargeByBlock.Clear();
         _sessionAssemblyBytes -= flow._assemblyBytes;
         flow._assemblyBytes = 0;
         _sessionRxRepairBytes -= flow._rxRepairBytes;

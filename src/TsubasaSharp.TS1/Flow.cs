@@ -140,6 +140,11 @@ public abstract class Flow
     internal long _rxBufferedBytes;
     internal long _rxRepairBytes;
     internal readonly Dictionary<ulong, long> _rxRepairBytesByBlock = new();
+    // Metadata charged in addition to the payload counters above. These are
+    // deterministic accounting weights, not estimates of exact CLR object size.
+    internal long _rxChargeBytes;
+    internal long _rxRepairChargeBytes;
+    internal readonly Dictionary<ulong, long> _rxRepairChargeByBlock = new();
     internal ulong _rxHighestReceivedPlusOne;
     internal long _rxReceivedCount;
     internal long _rxReceivedBytesSum;

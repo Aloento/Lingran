@@ -275,6 +275,90 @@ public sealed partial class FabricSession
     private static void ThrowFlowError(Flow flow, Ts1ErrorCode code, string message)
         => throw new Ts1ProtocolException(Ts1ErrorScope.Flow, code, flow.FlowId, message);
 
+    // SessionReceiveBufferBytes bounds payload plus these conservative metadata weights.
+    // The weights cover key/value dictionary slots, object headers and decoder arrays, with
+    // slack for table growth; they are accounting units, not an exact CLR heap measurement.
+    internal const long KnownLengthMetadataCharge = 64;
+    internal const long ReorderUnitMetadataCharge = 96;
+
+    private static long RepairDecoderMetadataCharge(int blockSymbols)
+        => 512L + 24L * blockSymbols;
+
+    private static long RepairEquationMetadataCharge(int k, int padLen)
+        => 96L + k + padLen;
+
+    private bool SessionReceiveBudgetExceeded(long extra)
+    {
+        long remaining = _options.SessionReceiveBufferBytes;
+        if (_sessionRxBufferedBytes > remaining)
+        {
+            return true;
+        }
+
+        remaining -= _sessionRxBufferedBytes;
+        if (_sessionRxRepairBytes > remaining)
+        {
+            return true;
+        }
+
+        remaining -= _sessionRxRepairBytes;
+        if (_sessionRxChargeBytes > remaining)
+        {
+            return true;
+        }
+
+        return extra > remaining - _sessionRxChargeBytes;
+    }
+
+    private bool FlowRepairBudgetExceeded(Flow flow, long extra)
+    {
+        long remaining = _options.FlowRepairBufferBytes;
+        if (flow._rxRepairBytes > remaining)
+        {
+            return true;
+        }
+
+        remaining -= flow._rxRepairBytes;
+        if (flow._rxRepairChargeBytes > remaining)
+        {
+            return true;
+        }
+
+        return extra > remaining - flow._rxRepairChargeBytes;
+    }
+
+    private void ChargeDataMetadata(Flow flow, long amount)
+    {
+        flow._rxChargeBytes += amount;
+        _sessionRxChargeBytes += amount;
+    }
+
+    private void ReleaseDataMetadata(Flow flow, long amount)
+    {
+        flow._rxChargeBytes -= amount;
+        if (flow._rxChargeBytes < 0)
+        {
+            flow._rxChargeBytes = 0;
+        }
+
+        _sessionRxChargeBytes -= amount;
+        if (_sessionRxChargeBytes < 0)
+        {
+            _sessionRxChargeBytes = 0;
+        }
+    }
+
+    private void ChargeRepairMetadata(Flow flow, ulong blockStart, long amount)
+    {
+        flow._rxChargeBytes += amount;
+        flow._rxRepairChargeBytes += amount;
+        _sessionRxChargeBytes += amount;
+        flow._rxRepairChargeByBlock.TryGetValue(blockStart, out long current);
+        flow._rxRepairChargeByBlock[blockStart] = current + amount;
+    }
+
+    internal long SessionReceiveChargeBytes => _sessionRxBufferedBytes + _sessionRxRepairBytes + _sessionRxChargeBytes;
+
     private void ValidateDataUnitForFlow(Flow flow, ReadOnlySpan<byte> data)
     {
         if (flow.Kind == FlowKind.ReliableIpPackets && !IpPacketRules.IsValidPacket(data))
@@ -306,13 +390,20 @@ public sealed partial class FabricSession
         }
     }
 
-    private static void RecordKnownLength(Flow flow, ulong seq, int length)
+    private void RecordKnownLength(Flow flow, ulong seq, int length)
     {
-        if (!flow._rxKnownLens.TryAdd(seq, length))
+        if (flow._rxKnownLens.ContainsKey(seq))
         {
             return;
         }
 
+        if (SessionReceiveBudgetExceeded(KnownLengthMetadataCharge))
+        {
+            ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
+        }
+
+        flow._rxKnownLens.Add(seq, length);
+        ChargeDataMetadata(flow, KnownLengthMetadataCharge);
         if (seq >= flow._rxCreditUnit)
         {
             flow._rxWindowExtraBytes += (ulong)(length - 1);
@@ -364,18 +455,19 @@ public sealed partial class FabricSession
             ThrowFlowError(flow, Ts1ErrorCode.FlowControlError, "Retained receive units exceed rx_window_bytes.");
         }
 
-        if (_sessionRxBufferedBytes + data.Length > _options.SessionReceiveBufferBytes)
+        RecordKnownLength(flow, seq, data.Length);
+        if (SessionReceiveBudgetExceeded(data.Length + ReorderUnitMetadataCharge))
         {
             ThrowFlowError(flow, Ts1ErrorCode.Limit, "Session receive buffer limit reached.");
         }
 
-        RecordKnownLength(flow, seq, data.Length);
         ValidateByteWindow(flow, seq);
         ValidateDataUnitForFlow(flow, data);
 
         flow._rxReorder.Add(seq, data);
         flow._rxBufferedBytes += data.Length;
         _sessionRxBufferedBytes += data.Length;
+        ChargeDataMetadata(flow, ReorderUnitMetadataCharge);
         if (seq + 1 > flow._rxHighestReceivedPlusOne)
         {
             flow._rxHighestReceivedPlusOne = seq + 1;
@@ -581,6 +673,7 @@ public sealed partial class FabricSession
             }
         }
 
+        int newKnownLens = 0;
         for (int i = 0; i < k; i++)
         {
             ulong seq = blockStart + (ulong)i;
@@ -588,16 +681,24 @@ public sealed partial class FabricSession
             {
                 ThrowFlowError(flow, Ts1ErrorCode.DataConflict, "REPAIR lens disagree with a known unit length.");
             }
+            if (known == 0)
+            {
+                // TryGetValue leaves known at zero only when the key is absent (valid lengths are >= 1).
+                newKnownLens++;
+            }
         }
 
-        if (flow._rxRepairBytes + repair.PadLen > _options.FlowRepairBufferBytes
-            || _sessionRxRepairBytes + repair.PadLen > _options.SessionReceiveBufferBytes)
+        flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder);
+        long decoderCharge = decoder is null ? RepairDecoderMetadataCharge(kAdv) : 0;
+        long equationCharge = RepairEquationMetadataCharge(k, repair.PadLen);
+        long repairSpecificCharge = repair.PadLen + decoderCharge + equationCharge;
+        if (FlowRepairBudgetExceeded(flow, repairSpecificCharge)
+            || SessionReceiveBudgetExceeded(repairSpecificCharge + newKnownLens * KnownLengthMetadataCharge))
         {
             Count("repairs_dropped_limit");
             return;
         }
 
-        flow._rxDecoders.TryGetValue(blockStart, out RepairBlockDecoder? decoder);
         if (decoder is null)
         {
             decoder = new RepairBlockDecoder(kAdv, blockStart, c);
@@ -617,6 +718,7 @@ public sealed partial class FabricSession
             }
 
             flow._rxDecoders.Add(blockStart, decoder);
+            ChargeRepairMetadata(flow, blockStart, decoderCharge);
         }
         else if (flow._peerFinReceived && !decoder.FinalKnown && decoder.ConfirmFinal(flow._peerFinalUnits))
         {
@@ -638,6 +740,7 @@ public sealed partial class FabricSession
             _sessionRxRepairBytes += repair.PadLen;
             flow._rxRepairBytesByBlock.TryGetValue(blockStart, out long blockBytes);
             flow._rxRepairBytesByBlock[blockStart] = blockBytes + repair.PadLen;
+            ChargeRepairMetadata(flow, blockStart, equationCharge);
         }
 
         switch (status)
@@ -1166,12 +1269,27 @@ public sealed partial class FabricSession
                     _sessionRxRepairBytes = 0;
                 }
             }
+
+            if (flow._rxRepairChargeByBlock.Remove(blockStart, out long charge))
+            {
+                flow._rxRepairChargeBytes -= charge;
+                if (flow._rxRepairChargeBytes < 0)
+                {
+                    flow._rxRepairChargeBytes = 0;
+                }
+
+                ReleaseDataMetadata(flow, charge);
+            }
         }
     }
 
     private void CompleteDelivery(Flow flow, int length)
     {
-        flow._rxReorder.Remove(flow._rxCreditUnit);
+        if (flow._rxReorder.Remove(flow._rxCreditUnit))
+        {
+            ReleaseDataMetadata(flow, ReorderUnitMetadataCharge);
+        }
+
         flow._rxCreditUnit++;
         flow._rxCreditBytes += (ulong)length;
         flow._rxBufferedBytes -= length;
@@ -1180,6 +1298,7 @@ public sealed partial class FabricSession
         if (flow._rxKnownLens.Remove(flow._rxCreditUnit - 1, out int deliveredLen))
         {
             flow._rxWindowExtraBytes -= (ulong)(deliveredLen - 1);
+            ReleaseDataMetadata(flow, KnownLengthMetadataCharge);
         }
         if (flow._rxWindowHighExclusive <= flow._rxCreditUnit)
         {
