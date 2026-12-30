@@ -274,6 +274,38 @@ GitHub Actions `android-build` job (run 52703543177, job 163108625934, head `b6e
   Linux-host build, native-gated tests and APK pin checks. No emulator or device job runs, so
   on-device loading and VPN/TUN behaviour remain unverified.
 
+## iOS source build (arm64 device, arm64 simulator)
+
+iOS has no prebuilt Microsoft MsQuic 2.6.5 OpenSSL binary in this repository. Two `source-build` manifest entries (`ios-arm64`, `iossimulator-arm64`) pin the static `libmsquic.a` archives built by `scripts/ci/build-msquic-ios.sh`; the archives are **not committed**. They are monolithic static archives (MsQuic 2.6.5 core/platform plus OpenSSL `libssl.a`/`libcrypto.a` merged by Apple `libtool`) because iOS apps and Network Extension bundles cannot load a non-system dylib.
+
+The script runs on macOS with Xcode and, for each RID:
+
+1. downloads and SHA-256 verifies the pinned MsQuic `v2.6.5` tarball (8,318,784 bytes, SHA-256 `9ebc4eeca8556cf2a4ea45584abaf6db4b776bb57572ed975cb7065e2f3635e3`; tag commit `a184457bfdc955bf06591583e8b95e0c84267bcb`) and OpenSSL commit `453eaaa9e6bb1304730abacfbb73d51868cb6ab9` tarball (53,371,152 bytes, SHA-256 `f385ca52efde69c4f0d0e2f8af988c28b302eac8126b3dde861a5a10a7be36f0`), cached under `tmp/native-supply-cache`;
+2. configures OpenSSL with `ios64-xcrun` (device) or `iossimulator-arm64-xcrun` (simulator), `no-shared no-tests no-apps no-docs no-zlib`, fixed synthetic prefix `/tsubasasharp/ios-<rid>`, the iOS 15.0 minimum flag and `SOURCE_DATE_EPOCH=1735689600`, then runs `make build_libs`;
+3. configures MsQuic with `cmake/toolchains/ios.cmake`, `PLATFORM=OS64` (device) or `SIMULATORARM64` (simulator), `DEPLOYMENT_TARGET=15.0`, `ENABLE_ARC=0`, external static OpenSSL (`QUIC_TLS_LIB=openssl`, `QUIC_USE_EXTERNAL_OPENSSL=ON`), `QUIC_BUILD_SHARED=OFF`, tools/tests/perf off, logging and embedded git hash off, Release, and builds target `msquic_lib` (output `build/.../bin/Release/libmsquic.a`);
+4. normalizes each BSD `ar` member header (zeroing the build-time mtime and builder uid/gid; member contents and `__.SYMDEF SORTED` are untouched) and exports `ZERO_AR_DATE=1`, so archive bytes do not depend on build time or runner user;
+5. verifies `lipo -archs` is exactly `arm64` and `nm -gU` contains `MsQuicOpenVersion`, `MsQuicClose` and `SSL_CTX_new`; and
+6. copies the archive to `tmp/native-staged/ios/<rid>/libmsquic.a` (CI uploads both as the `ios-msquic-2.6.5` artifact, retained 14 days).
+
+The `ios-native-build` CI job (`xcode-27` runner, Xcode 27.3, CMake 4.5.1) runs this script, checks both archives against the manifest pins with `scripts/ci/stage-msquic.py --rid <rid> --archive <built file> --out-dir tmp/native-verify/ios/<rid>`, and uploads the artifacts. The `ios-build` job downloads them and passes `-p:MsQuicIosLibrary="$PWD/tmp/native-staged/ios/iossimulator-arm64/libmsquic.a"` to `dotnet build src/TsubasaSharp.Mobile.iOS/TsubasaSharp.Mobile.iOS.csproj -c Release -p:RuntimeIdentifier=iossimulator-arm64 -p:EnableCodeSigning=false`. `TsubasaSharp.Mobile.iOS.Tunnel.csproj` adds the archive as `NativeReference Kind="Static" ForceLoad="true"`; `Meziantou.Framework.MsQuic` opens the API table through `[DllImport("__Internal", EntryPoint="MsQuicOpenVersion")]` on iOS. The job also asserts that the `.appex` executable is `arm64`, has no dynamic `libmsquic` dependency, and statically contains the MsQuic/OpenSSL symbols.
+
+`stage-msquic.py` validates the iOS source-build metadata (`platform: ios`, build script, SDK, deployment target, architecture, MsQuic/OpenSSL targets, static linkage and both pinned source tarballs). `--check-manifest` now lists all ten entries, and staging an iOS RID without `--archive` or with a mismatched file still fails closed.
+
+### Pinned outputs
+
+| RID | SDK / MsQuic target | OpenSSL target | `libmsquic.a` bytes | SHA-256 |
+| --- | --- | --- | ---: | --- |
+| `ios-arm64` | `iphoneos` / `OS64` | `ios64-xcrun` | 12,244,456 | `8920697e09fabc5fca11b09a0d33de823295c4f7de0c625ae62f0656f2051f13` |
+| `iossimulator-arm64` | `iphonesimulator` / `SIMULATORARM64` | `iossimulator-arm64-xcrun` | 12,362,656 | `7f3e025a36c836dfee9b889505a4b1a3393e1beb102db386b0880dfcde0ae603` |
+
+Observed toolchain: Xcode 27.3 and CMake 4.5.1 on the GitHub Actions `xcode-27` runner (image `xcode-27-arm64`, 2026-12-16 build), arm64 host. Earlier builds without header normalization produced the same archive sizes but different SHA-256 values because `libtool` embedded the build time and runner uid/gid in every BSD ar header, so header normalization is part of the recipe and changing it requires rebuilding both artifacts and updating the manifest pins and these hashes together.
+
+### Verification performed and limits
+
+- The archives were built by the `ios-native-build` job in CI run `EARLY_NATIVE_RUN_TBD` (job `EARLY_NATIVE_JOB_TBD`) and again from the pinned sources after header normalization. In the final branch CI run `RUN_ID_TBD` (job `NATIVE_JOB_ID_TBD`), `stage-msquic.py --archive` verified both normalized archives against the manifest pins above, and the manifest check listed all ten entries.
+- The `ios-build` job in CI run `RUN_ID_TBD` (job `IOS_JOB_ID_TBD`) ran **55/55** managed tests, linked the unsigned simulator app/extension against the pinned simulator `libmsquic.a`, and verified the app/extension plists plus the appex architecture, absence of a dynamic `libmsquic` dependency and presence of `MsQuicOpenVersion`, `MsQuicClose` and `SSL_CTX_new` in the appex executable.
+- **Not verified on a device or simulator runtime**: `MsQuicOpenVersion` and the real TLS/QUIC/lease/packet flow were never executed on iOS; signing, provisioning, App Group container access, NetworkExtension permission/start/stop, and packet forwarding remain untested. The simulator artifact is unsigned (`EnableCodeSigning=false`); a real Apple Developer team, App IDs with Network Extensions and App Groups, matching provisioning profiles and certificates are required for a device archive/IPA and are not committed or tested.
+
 ## Current local verification
 - 2026-12-29 (after merging main `fbd23631`): the helper's manifest check passed; the pinned
   archives/members for all four supported RIDs were verified on this Windows x64 host.

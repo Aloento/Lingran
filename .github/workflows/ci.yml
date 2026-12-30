@@ -585,6 +585,17 @@ jobs:
         shell: bash
         run: bash scripts/ci/build-msquic-ios.sh
 
+      - name: Verify built archives against manifest pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/stage-msquic.py --check-manifest
+          for rid in ios-arm64 iossimulator-arm64; do
+            python3 scripts/ci/stage-msquic.py --rid "$rid" \
+              --archive "tmp/native-staged/ios/$rid/libmsquic.a" \
+              --out-dir "tmp/native-verify/ios/$rid"
+          done
+
       - name: Upload iOS static archives (CI-built, not committed)
         uses: actions/upload-artifact@v4
         with:

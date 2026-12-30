@@ -3,7 +3,7 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）仍是 CLI 与 ServerHost 的默认载体家族；QUIC-L3/1 是显式启用的原始 IP 宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端目前只有 Linux（Windows/macOS 客户端路由后端尚未接入）。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。iOS 客户端基础也以未签名模拟器构建已验证的脚手架形式存在（42 个托管测试）：其数据包隧道扩展尚未做运行时验证，未签名也未配置 provisioning，应用启动失败关闭。精确的交付边界见[状态与限制](status.md)。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 家族（LegacyV0 与显式启用的 QUIC-FEC/1 TCP 配置）仍是 CLI 与 ServerHost 的默认载体家族；QUIC-L3/1 是显式启用的原始 IP 宿主路径，服务端已有 Linux/macOS 14+ 内核网关（macOS 为显式局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M），客户端路由后端目前只有 Linux（Windows/macOS 客户端路由后端尚未接入）。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证。iOS 客户端基础也已在代码树中：包含 App Group 的 L3 配置/信任根/凭据加载、生产 `NETunnelProviderManager` 控制器、基于 `NEPacketTunnelFlow` 的 NetworkExtension 数据包隧道 provider，以及链接进扩展、由 CI 构建的固定静态 MsQuic/OpenSSL 归档（未签名模拟器构建，55 个托管测试）：尚未在设备或模拟器上运行，未签名也未配置 provisioning，且没有配置导入 UI。精确的交付边界见[状态与限制](status.md)。
 
 ## Tsubasa-Sharp 是什么
 

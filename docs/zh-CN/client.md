@@ -248,7 +248,7 @@ tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-d
 - 局域网共享：`lanShare.enabled` 会被拒绝。
 - CLI 上的 Fake-IP：schema 有该字段，但会被拒绝。
 - 系统级默认 VPN 或透明代理：默认只运行回环代理；TUN 与系统代理模式均为显式启用。
-- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。独立的显式启用 QUIC-L3/1 原始 IP 宿主路径（IPv4/IPv6、内核处理 ICMP、Linux/macOS 14+ 内核服务端网关、Linux 客户端路由/地址后端）见 [QUIC-L3/1 宿主显式启用](l3-host.md)；macOS 网关是显式局部 IPv4-only 切片（评审修复已合并，不接受为 M2-M），而 Windows/macOS 客户端路由后端、Windows 服务端网关与真实客户端 OS TUN/路由证据仍是缺口。Relay 与面向用户的非显式启用 L3 转发运行时未交付。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。iOS 客户端基础仅通过未签名模拟器构建与 42 个托管测试验证；其 NetworkExtension provider 尚未签名、配置 provisioning 或做设备测试，应用侧 VPN 启动失败关闭。
+- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。独立的显式启用 QUIC-L3/1 原始 IP 宿主路径（IPv4/IPv6、内核处理 ICMP、Linux/macOS 14+ 内核服务端网关、Linux 客户端路由/地址后端）见 [QUIC-L3/1 宿主显式启用](l3-host.md)；macOS 网关是显式局部 IPv4-only 切片（评审修复已合并，不接受为 M2-M），而 Windows/macOS 客户端路由后端、Windows 服务端网关与真实客户端 OS TUN/路由证据仍是缺口。Relay 与面向用户的非显式启用 L3 转发运行时未交付。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。iOS 客户端基础把操作者提供的 App Group L3 配置、信任根与凭据文件接入共享 QUIC-L3/1 客户端、生产 `NETunnelProviderManager` 控制器以及基于 `NEPacketTunnelFlow` 的 `NEPacketTunnelProvider`，并链接 CI 构建的固定静态 MsQuic/OpenSSL 归档；它只通过未签名模拟器构建与 55 个托管测试验证，尚未在设备或模拟器上运行，未签名也未配置 provisioning，且没有配置导入 UI。
 
 ---
 
