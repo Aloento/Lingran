@@ -1,5 +1,6 @@
 // privacy-scan: allow-file ip.cgnat,ip.linklocal,ip.public reason="Synthetic Windows L3 end-to-end test-fixture IP literals; not deployed hosts"
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -510,7 +511,9 @@ public sealed class WindowsL3EndToEndTests
                 IdleTimeout = TimeSpan.FromMinutes(2),
                 ShutdownTimeout = TimeSpan.FromSeconds(5),
             };
-            gatewayHost = await L3GatewayHost.StartAsync(backend, serverOptions);
+            var serverTunReads = new ConcurrentQueue<string>();
+            var observedBackend = new WindowsL3EndToEndObservedBackend(backend, serverTunReads);
+            gatewayHost = await L3GatewayHost.StartAsync(observedBackend, serverOptions);
             L3WindowsWinDivertEngine engine = backend.EngineForTest ?? throw new XunitException("WinDivert engine was not created.");
             Assert.Equal(L3GatewayBackendState.Running, backend.State);
             Assert.True(engine.Healthy, "engine fault: " + engine.LastFault);
@@ -575,7 +578,7 @@ public sealed class WindowsL3EndToEndTests
                 try { read = await udp4.ReceiveAsync(buffer, SocketFlags.None, timeout.Token); }
                 catch (OperationCanceledException)
                 {
-                    throw new XunitException("UDP4 echo timed out. peerEvents=" + string.Join(" || ", peer.EventsSnapshot()) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(30)) + " clientStats=" + clientHost.Statistics + " serverStats=" + gatewayHost.Server.Statistics);
+                    throw new XunitException("UDP4 echo timed out. peerEvents=" + string.Join(" || ", peer.EventsSnapshot()) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(30)) + " clientStats=" + clientHost.Statistics + " serverStats=" + gatewayHost.Server.Statistics + " serverTunReadsTotal=" + serverTunReads.Count + " serverTunReadsTail=" + string.Join(" || ", serverTunReads.TakeLast(12)) + " leases=" + string.Join(" || ", gatewayHost.Server.GetLeaseSnapshots()));
                 }
                 Assert.Equal("peer-echo:" + Encoding.ASCII.GetString(request), Encoding.ASCII.GetString(buffer, 0, read));
                 await WaitForPeerEventAsync(peer, "UDP4_ECHO_SENT", TimeSpan.FromSeconds(5));
@@ -711,4 +714,47 @@ public sealed class WindowsL3EndToEndTests
         L3WinDivertPackets.TryParse(packet, out L3WinDivertPacketInfo? info, out _, out _);
         return info?.L4Offset ?? 0;
     }
+}
+
+/// <summary>Diagnostic-only non-owning TUN wrapper that records what the server actually reads from the gateway TUN.</summary>
+internal sealed class WindowsL3EndToEndObservedTun(IL3TunDevice inner, ConcurrentQueue<string> reads) : IL3TunDevice
+{
+    public string Name => inner.Name;
+    public int Mtu => inner.Mtu;
+
+    public async ValueTask<int> ReadPacketAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        int read = await inner.ReadPacketAsync(buffer, cancellationToken).ConfigureAwait(false);
+        string dst = "?";
+        if (read > 0)
+        {
+            ReadOnlySpan<byte> packet = buffer.Span;
+            if ((packet[0] >> 4) == 4 && read >= 20) dst = "v4:" + new IPAddress(packet.Slice(12, 4));
+            else if ((packet[0] >> 4) == 6 && read >= 40) dst = "v6:" + new IPAddress(packet.Slice(24, 16));
+        }
+        reads.Enqueue($"len={read} dst={dst} buf={buffer.Length}");
+        return read;
+    }
+
+    public ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default) => inner.WritePacketAsync(packet, cancellationToken);
+
+    // The real backend keeps ownership of the TUN device.
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+/// <summary>Diagnostic-only backend wrapper; every lifecycle operation is delegated unchanged to the real backend.</summary>
+internal sealed class WindowsL3EndToEndObservedBackend(IL3GatewayBackend inner, ConcurrentQueue<string> reads) : IL3GatewayBackend
+{
+    private readonly IL3TunDevice _tun = new WindowsL3EndToEndObservedTun(inner.TunDevice, reads);
+    public L3GatewayBackendState State => inner.State;
+    public string? LastError => inner.LastError;
+    public IL3TunDevice TunDevice => _tun;
+    public IL3LeaseCleaner LeaseCleaner => inner.LeaseCleaner;
+    public L3LeaseOptions LeaseOptions => inner.LeaseOptions;
+    public L3PolicyTable Policy => inner.Policy;
+    public event Action<string>? Faulted { add => inner.Faulted += value; remove => inner.Faulted -= value; }
+    public ValueTask StartAsync(CancellationToken cancellationToken = default) => inner.StartAsync(cancellationToken);
+    public ValueTask<bool> RollbackAsync(CancellationToken cancellationToken = default) => inner.RollbackAsync(cancellationToken);
+    public ValueTask<bool> ClearLeaseAsync(L3LeaseSnapshot lease, CancellationToken cancellationToken = default) => inner.ClearLeaseAsync(lease, cancellationToken);
+    public ValueTask DisposeAsync() => inner.DisposeAsync();
 }
