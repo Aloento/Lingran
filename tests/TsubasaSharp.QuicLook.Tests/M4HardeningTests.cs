@@ -155,6 +155,78 @@ public sealed class M4HardeningTests
         Assert.Null(client.FatalError);
     }
 
+    [Fact]
+    public void BoundedAckFrame_RespectsPacketBudgetAndRetainsNewestRanges()
+    {
+        var ranges = new List<QuicAckRange>();
+        ulong largest = 100_000;
+        for (int i = 0; i < 800; i++)
+        {
+            ranges.Add(new QuicAckRange(largest - 5, largest));
+            largest -= 20;
+        }
+        byte[] frame = QuicFrameParser.BuildBoundedAckFrame(ranges, 1174);
+        Assert.True(frame.Length <= 1174, "Bounded ACK frame length " + frame.Length + " exceeded the plaintext budget.");
+        var parsed = Assert.IsType<QuicAckFrame>(Assert.Single(QuicFrameParser.Parse(frame)));
+        Assert.Equal(ranges[0].Largest, parsed.LargestAcknowledged);
+        Assert.NotNull(parsed.Ranges);
+        Assert.InRange(parsed.Ranges!.Count, 300, 799);
+        Assert.Equal(ranges[0], parsed.Ranges[0]);
+        for (int i = 1; i < parsed.Ranges.Count; i++) Assert.True(parsed.Ranges[i].Largest + 1 < parsed.Ranges[i - 1].Smallest);
+        byte[] tiny = QuicFrameParser.BuildBoundedAckFrame(ranges, 32);
+        Assert.True(tiny.Length <= 32);
+        var tinyRanges = Assert.IsType<QuicAckFrame>(Assert.Single(QuicFrameParser.Parse(tiny))).Ranges!;
+        Assert.InRange(tinyRanges.Count, 1, parsed.Ranges.Count - 1);
+        Assert.Equal(ranges[0], tinyRanges[0]);
+        Assert.Throws<ArgumentOutOfRangeException>(() => QuicFrameParser.BuildBoundedAckFrame(ranges, 31));
+    }
+
+    [Fact]
+    public void CubicController_CapsWindowAndBacksOffOnRetransmissionTimeout()
+    {
+        var controller = new QuicCubicCongestionController();
+        for (int i = 0; i < 50_000; i++)
+        {
+            controller.OnPacketSent(1200);
+            controller.OnPacketAcked(1200, i);
+        }
+        Assert.Equal(QuicCubicCongestionController.MaximumCongestionWindow, controller.CongestionWindow);
+        controller.OnTimeout(60_000);
+        Assert.Equal(2400UL, controller.CongestionWindow);
+        Assert.True(controller.SlowStartThreshold <= (ulong)(QuicCubicCongestionController.MaximumCongestionWindow * 0.7));
+        Assert.True(controller.InRecovery);
+    }
+
+    [Fact]
+    public void StreamSendBufferCompaction_PreservesAllBytesAcrossLargeMessages()
+    {
+        var expected = new byte[2 * 1024 * 1024 + 777];
+        new Random(20261230).NextBytes(expected);
+        var buffer = new List<byte>();
+        int offset = 0, written = 0, read = 0, maxBuffered = 0;
+        while (read < expected.Length)
+        {
+            int buffered = buffer.Count - offset;
+            if (written < expected.Length && buffered < 1024 * 1024)
+            {
+                int append = Math.Min(Math.Min(1024 * 1024 - buffered, 65_536), expected.Length - written);
+                buffer.AddRange(expected.AsSpan(written, append));
+                written += append;
+                buffered += append;
+            }
+            int take = Math.Min(1000, buffered);
+            Assert.True(take > 0);
+            Assert.True(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(buffer).Slice(offset, take).SequenceEqual(expected.AsSpan(read, take)));
+            read += take;
+            LookQuicStream.AdvanceWriteBufferCore(buffer, ref offset, take);
+            maxBuffered = Math.Max(maxBuffered, buffer.Count);
+        }
+        Assert.Equal(expected.Length, written);
+        Assert.True(maxBuffered <= 2112 * 1024);
+        Assert.Empty(buffer);
+        Assert.Equal(0, offset);
+    }
+
     private static byte[] BuildDatagramFrame(byte[] payload)
     {
         byte[] length = QuicVarInt.Encode((ulong)payload.Length);

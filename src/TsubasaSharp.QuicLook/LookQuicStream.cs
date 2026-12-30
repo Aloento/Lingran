@@ -20,6 +20,25 @@ public sealed class LookQuicStream : IAsyncDisposable
     private const int MaximumWriteBufferBytes = 1024 * 1024;
     private readonly LookQuicConnection _connection;
     internal readonly List<byte> WriteBuffer = new();
+    internal int WriteBufferOffset;
+    internal int WriteBufferLength => WriteBuffer.Count - WriteBufferOffset;
+
+    internal void AdvanceWriteBuffer(int count) => AdvanceWriteBufferCore(WriteBuffer, ref WriteBufferOffset, count);
+
+    internal static void AdvanceWriteBufferCore(List<byte> buffer, ref int offset, int count)
+    {
+        offset += count;
+        if (offset >= buffer.Count)
+        {
+            buffer.Clear();
+            offset = 0;
+        }
+        else if (offset >= 65536 && offset * 2 >= buffer.Count)
+        {
+            buffer.RemoveRange(0, offset);
+            offset = 0;
+        }
+    }
     internal readonly SortedDictionary<ulong, StreamChunk> Retransmit = new();
     internal ulong NextNewOffset;
     internal ulong PeerStreamMaxData;
@@ -57,10 +76,11 @@ public sealed class LookQuicStream : IAsyncDisposable
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> source, CancellationToken cancellationToken = default)
     {
         if (source.Length == 0) return;
-        byte[] copy = source.ToArray();
-        while (true)
+        int sourceOffset = 0;
+        while (sourceOffset < source.Length)
         {
             Task? wait = null;
+            int appended = 0;
             lock (_connection.Gate)
             {
                 _connection.ThrowIfClosedLocked();
@@ -68,15 +88,17 @@ public sealed class LookQuicStream : IAsyncDisposable
                 if (!CanSend) throw new IOException("The QUIC stream is receive-only.");
                 if (SendReset) throw new QuicStreamException(SendResetErrorCode, "The QUIC stream send side was reset.");
                 if (FinRequested) throw new IOException("The QUIC stream send side has already been completed.");
-                if (WriteBuffer.Count >= MaximumWriteBufferBytes) wait = _connection.GetChangeTaskLocked();
+                int room = MaximumWriteBufferBytes - WriteBufferLength;
+                if (room <= 0) wait = _connection.GetChangeTaskLocked();
                 else
                 {
-                    WriteBuffer.AddRange(copy);
+                    appended = Math.Min(room, source.Length - sourceOffset);
+                    WriteBuffer.AddRange(source.Span.Slice(sourceOffset, appended));
                     _connection.FlushLocked();
-                    return;
                 }
             }
-            await wait!.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (appended > 0) sourceOffset += appended;
+            else await wait!.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -108,7 +130,7 @@ public sealed class LookQuicStream : IAsyncDisposable
                 if (available > 0)
                 {
                     int count = Math.Min(available, destination.Length);
-                    for (int i = 0; i < count; i++) destination.Span[i] = _recvBuffer[_recvReadIndex + i];
+                    System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_recvBuffer).Slice(_recvReadIndex, count).CopyTo(destination.Span);
                     _recvReadIndex += count;
                     ConsumedBytes += (ulong)count;
                     if (_recvReadIndex == _recvBuffer.Count)
@@ -159,6 +181,7 @@ public sealed class LookQuicStream : IAsyncDisposable
             DiscardReceiveCreditLocked();
             Disposed = true;
             WriteBuffer.Clear();
+            WriteBufferOffset = 0;
             Retransmit.Clear();
             _recvChunks.Clear();
             _recvBuffer.Clear();
@@ -195,7 +218,14 @@ public sealed class LookQuicStream : IAsyncDisposable
         }
         if (data.Length > 0 && end > _recvBaseOffset && offset < _recvBufferEndOffset)
             VerifyOverlapLocked(offset, data);
-        if (end > _recvBufferEndOffset)
+        if (data.Length > 0 && offset == _recvBufferEndOffset)
+        {
+            int previousCount = _recvBuffer.Count;
+            System.Runtime.InteropServices.CollectionsMarshal.SetCount(_recvBuffer, previousCount + data.Length);
+            data.CopyTo(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_recvBuffer).Slice(previousCount, data.Length));
+            _recvBufferEndOffset = end;
+        }
+        else if (end > _recvBufferEndOffset)
         {
             ulong storeOffset = offset;
             byte[] storeData = data.ToArray();
@@ -250,12 +280,11 @@ public sealed class LookQuicStream : IAsyncDisposable
     {
         ulong start = Math.Max(offset, _recvBaseOffset);
         ulong end = Math.Min(offset + (ulong)data.Length, _recvBufferEndOffset);
-        for (ulong position = start; position < end; position++)
-        {
-            int bufferIndex = (int)(position - _recvBaseOffset);
-            if (_recvBuffer[bufferIndex] != data[(int)(position - offset)])
-                throw new QuicProtocolException("Conflicting STREAM data at offset " + position + " on stream " + Id + ".");
-        }
+        if (end <= start) return;
+        int count = checked((int)(end - start));
+        ReadOnlySpan<byte> buffered = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_recvBuffer).Slice((int)(start - _recvBaseOffset), count);
+        if (!buffered.SequenceEqual(data.Slice((int)(start - offset), count)))
+            throw new QuicProtocolException("Conflicting STREAM data at offset " + start + " on stream " + Id + ".");
     }
 
     private void AddPendingLocked(ulong offset, byte[] data)

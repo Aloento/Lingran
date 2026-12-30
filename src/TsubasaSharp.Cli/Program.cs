@@ -1,5 +1,6 @@
 using TsubasaSharp.Cli;
 
+CliBenchmarkMetrics.StartIfRequested();
 using var cancellation = new CancellationTokenSource();
 ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
 {

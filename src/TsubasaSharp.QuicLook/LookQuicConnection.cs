@@ -43,7 +43,9 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private sealed class PacketSpace
     {
-        internal readonly SortedSet<ulong> Received = new();
+        private const int MaxRetainedAckRanges = 256;
+        private const ulong MaxRetainedPacketAge = 8192;
+        internal readonly List<QuicAckRange> ReceivedRanges = new();
         internal long LargestReceived = -1;
         internal ulong NextPacketNumber;
         internal bool AckPending;
@@ -52,10 +54,36 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
         internal bool RecordReceived(ulong packetNumber)
         {
-            bool added = Received.Add(packetNumber);
-            if (!added) return false;
+            if (LargestReceived >= 0 && (long)packetNumber < LargestReceived - (long)MaxRetainedPacketAge) return false;
             if ((long)packetNumber > LargestReceived) LargestReceived = (long)packetNumber;
-            while (Received.Count > 8192) Received.Remove(Received.Min);
+            int index = 0;
+            for (; index < ReceivedRanges.Count; index++)
+            {
+                QuicAckRange range = ReceivedRanges[index];
+                if (packetNumber > range.Largest) break;
+                if (packetNumber >= range.Smallest) return false;
+            }
+            bool mergePrevious = index > 0 && ReceivedRanges[index - 1].Smallest == packetNumber + 1;
+            bool mergeNext = index < ReceivedRanges.Count && ReceivedRanges[index].Largest + 1 == packetNumber;
+            if (mergePrevious && mergeNext)
+            {
+                ReceivedRanges[index - 1] = new QuicAckRange(ReceivedRanges[index].Smallest, ReceivedRanges[index - 1].Largest);
+                ReceivedRanges.RemoveAt(index);
+            }
+            else if (mergePrevious)
+            {
+                ReceivedRanges[index - 1] = new QuicAckRange(packetNumber, ReceivedRanges[index - 1].Largest);
+            }
+            else if (mergeNext)
+            {
+                ReceivedRanges[index] = new QuicAckRange(ReceivedRanges[index].Smallest, packetNumber);
+            }
+            else
+            {
+                ReceivedRanges.Insert(index, new QuicAckRange(packetNumber, packetNumber));
+            }
+            while (ReceivedRanges.Count > MaxRetainedAckRanges || (ReceivedRanges.Count > 0 && ReceivedRanges[^1].Largest + MaxRetainedPacketAge < (ulong)LargestReceived))
+                ReceivedRanges.RemoveAt(ReceivedRanges.Count - 1);
             return true;
         }
     }
@@ -240,6 +268,8 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         _socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
         try
         {
+            _socket.ReceiveBufferSize = 8 * 1024 * 1024;
+            _socket.SendBufferSize = 8 * 1024 * 1024;
             _socket.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
             _socket.Connect(_remote);
         }
@@ -305,7 +335,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 break;
             }
             if (received <= 0) continue;
-            byte[] datagram = buffer.AsSpan(0, received).ToArray();
+            ReadOnlySpan<byte> datagram = buffer.AsSpan(0, received);
             lock (_gate)
             {
                 if (_closed) break;
@@ -689,33 +719,40 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         double now = NowMsLocked();
         IReadOnlyList<QuicAckRange> ranges = ack.Ranges ?? [new QuicAckRange(ack.LargestAcknowledged - ack.FirstRange, ack.LargestAcknowledged)];
         double? largestNewlyAckedTimestamp = null;
-        foreach (var pair in space.Sent.ToArray())
+        List<KeyValuePair<ulong, SentPacket>>? acknowledgedPackets = null;
+        foreach (var pair in space.Sent)
         {
-            bool acknowledged = false;
-            foreach (QuicAckRange range in ranges)
+            if (pair.Key > ack.LargestAcknowledged) break;
+            if (!IsPacketAcknowledged(pair.Key, ranges)) continue;
+            (acknowledgedPackets ??= new List<KeyValuePair<ulong, SentPacket>>()).Add(pair);
+        }
+        if (acknowledgedPackets is not null)
+        {
+            foreach (var pair in acknowledgedPackets)
             {
-                if (pair.Key >= range.Smallest && pair.Key <= range.Largest) { acknowledged = true; break; }
-            }
-            if (!acknowledged) continue;
-            space.Sent.Remove(pair.Key);
-            _controller.OnPacketAcked(pair.Value.Size, (long)now);
-            if (pair.Value.AckEliciting && (largestNewlyAckedTimestamp is null || pair.Value.PacketNumber >= ack.LargestAcknowledged))
-            {
-                if (pair.Key == ack.LargestAcknowledged || largestNewlyAckedTimestamp is null) largestNewlyAckedTimestamp = pair.Value.SentTimestampMs;
+                space.Sent.Remove(pair.Key);
+                _controller.OnPacketAcked(pair.Value.Size, (long)now);
+                if (pair.Value.AckEliciting && (largestNewlyAckedTimestamp is null || pair.Value.PacketNumber >= ack.LargestAcknowledged))
+                {
+                    if (pair.Key == ack.LargestAcknowledged || largestNewlyAckedTimestamp is null) largestNewlyAckedTimestamp = pair.Value.SentTimestampMs;
+                }
             }
         }
-        foreach (var pair in space.Sent.ToArray())
+        List<KeyValuePair<ulong, SentPacket>>? lostPackets = null;
+        foreach (var pair in space.Sent)
         {
-            if (pair.Key + (ulong)PacketLossThreshold > ack.LargestAcknowledged) continue;
-            bool acknowledged = false;
-            foreach (QuicAckRange range in ranges)
+            if (pair.Key + (ulong)PacketLossThreshold > ack.LargestAcknowledged) break;
+            if (IsPacketAcknowledged(pair.Key, ranges)) continue;
+            (lostPackets ??= new List<KeyValuePair<ulong, SentPacket>>()).Add(pair);
+        }
+        if (lostPackets is not null)
+        {
+            foreach (var pair in lostPackets)
             {
-                if (pair.Key >= range.Smallest && pair.Key <= range.Largest) { acknowledged = true; break; }
+                space.Sent.Remove(pair.Key);
+                _controller.OnPacketLost(pair.Value.Size, (long)now);
+                RequeueSentPacketLocked(pair.Value);
             }
-            if (acknowledged) continue;
-            space.Sent.Remove(pair.Key);
-            _controller.OnPacketLost(pair.Value.Size, (long)now);
-            RequeueSentPacketLocked(pair.Value);
         }
         if (largestNewlyAckedTimestamp is double sentAt)
         {
@@ -733,6 +770,16 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             }
         }
         SignalLocked();
+    }
+
+    private static bool IsPacketAcknowledged(ulong packetNumber, IReadOnlyList<QuicAckRange> ranges)
+    {
+        for (int i = 0; i < ranges.Count; i++)
+        {
+            QuicAckRange range = ranges[i];
+            if (packetNumber >= range.Smallest && packetNumber <= range.Largest) return true;
+        }
+        return false;
     }
 
     private void RequeueSentPacketLocked(SentPacket sent)
@@ -824,6 +871,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         stream.SendReset = true;
         stream.SendResetErrorCode = errorCode;
         stream.WriteBuffer.Clear();
+        stream.WriteBufferOffset = 0;
         stream.Retransmit.Clear();
         _pendingControlFrames.Add(QuicFrameParser.BuildResetStreamFrame(stream.Id, errorCode, stream.NextNewOffset));
         SignalLocked();
@@ -951,12 +999,16 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
 
     private void PtoResendUnackedLocked()
     {
-        foreach (var pair in _appSpace.Sent.ToArray())
+        if (_appSpace.Sent.Count == 0) return;
+        // RFC 9002 section 6.2.4: send probes without declaring every outstanding packet lost.
+        foreach (var pair in _appSpace.Sent)
         {
             _appSpace.Sent.Remove(pair.Key);
             _controller.OnPacketDiscarded(pair.Value.Size);
             RequeueSentPacketLocked(pair.Value);
+            break;
         }
+        _controller.OnTimeout((long)NowMsLocked());
         SignalLocked();
     }
 
@@ -1106,22 +1158,12 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         return padded;
     }
 
-    private byte[] BuildAckFrameForSpaceLocked(PacketSpace space)
+    private byte[] BuildAckFrameForSpaceLocked(PacketSpace space, int maxFrameBytes = 0)
     {
-        var ranges = new List<QuicAckRange>();
-        ulong? largest = null;
-        ulong smallest = 0;
-        ulong previous = 0;
-        foreach (ulong packetNumber in space.Received.Reverse())
-        {
-            if (largest is null) { largest = packetNumber; smallest = packetNumber; previous = packetNumber; continue; }
-            if (previous - packetNumber == 1) { smallest = packetNumber; previous = packetNumber; continue; }
-            ranges.Add(new QuicAckRange(smallest, largest.Value));
-            largest = packetNumber; smallest = packetNumber; previous = packetNumber;
-        }
-        if (largest is not null) ranges.Add(new QuicAckRange(smallest, largest.Value));
-        if (ranges.Count == 0) throw new InvalidOperationException("No packets have been received in this packet number space.");
-        return QuicFrameParser.BuildAckFrame(ranges, ackDelay: 0);
+        if (space.ReceivedRanges.Count == 0) throw new InvalidOperationException("No packets have been received in this packet number space.");
+        return maxFrameBytes > 0
+            ? QuicFrameParser.BuildBoundedAckFrame(space.ReceivedRanges, maxFrameBytes, ackDelay: 0)
+            : QuicFrameParser.BuildAckFrame(space.ReceivedRanges, ackDelay: 0);
     }
 
     private void FlushApplicationLocked()
@@ -1155,13 +1197,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
             bool ackIncluded = false;
             if (_appSpace.AckPending && _appSpace.LargestReceived >= 0)
             {
-                byte[] ack = BuildAckFrameForSpaceLocked(_appSpace);
-                if (ack.Length <= maxPlaintext)
-                {
-                    plaintext.AddRange(ack);
-                    ackIncluded = true;
-                    _appSpace.AckPending = false;
-                }
+                byte[] ack = BuildAckFrameForSpaceLocked(_appSpace, maxPlaintext);
+                plaintext.AddRange(ack);
+                ackIncluded = true;
+                _appSpace.AckPending = false;
             }
             var controlSent = new List<byte[]>();
             while (plaintext.Count < maxPlaintext && _pendingControlFrames.Count > 0)
@@ -1173,13 +1212,13 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                 controlSent.Add(control);
             }
             var streamChunks = new List<LookQuicStream.StreamChunk>();
-            LookQuicStream[] localStreams = _streams.Values.Where(static s => s.CanSend && !s.SendReset && !s.Disposed).ToArray();
             bool progress = true;
             while (progress && plaintext.Count < maxPlaintext)
             {
                 progress = false;
-                foreach (LookQuicStream stream in localStreams)
+                foreach (LookQuicStream stream in _streams.Values)
                 {
+                    if (!stream.CanSend || stream.SendReset || stream.Disposed) continue;
                     if (plaintext.Count >= maxPlaintext) break;
                     for (int retransmitCount = 0; retransmitCount < 2 && stream.Retransmit.Count > 0; retransmitCount++)
                     {
@@ -1195,22 +1234,23 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                     ulong connectionAllowance = _peerMaxData > _peerConnectionBytesSent ? _peerMaxData - _peerConnectionBytesSent : 0;
                     ulong streamAllowance = stream.PeerStreamMaxData > stream.NextNewOffset ? stream.PeerStreamMaxData - stream.NextNewOffset : 0;
                     ulong allowance = Math.Min(connectionAllowance, streamAllowance);
-                    if (stream.WriteBuffer.Count > 0 && allowance > 0)
+                    if (stream.WriteBufferLength > 0 && allowance > 0)
                     {
                         int streamIdLength = QuicVarInt.GetLength(stream.Id);
                         int offsetLength = QuicVarInt.GetLength(stream.NextNewOffset);
-                        int lengthPrefix = 1;
+                        // STREAM data chunks are capped at 1000 bytes, whose varint length field needs two bytes.
+                        int lengthPrefix = QuicVarInt.GetLength((ulong)Math.Min(MaximumStreamChunkBytes, stream.WriteBufferLength));
                         int frameOverhead = 1 + streamIdLength + (stream.NextNewOffset != 0 ? offsetLength : 0) + lengthPrefix;
                         int availableForData = maxPlaintext - plaintext.Count - frameOverhead;
-                        int take = (int)Math.Min(Math.Min((ulong)Math.Min(MaximumStreamChunkBytes, stream.WriteBuffer.Count), allowance), (ulong)Math.Max(0, availableForData));
+                        int take = (int)Math.Min(Math.Min((ulong)Math.Min(MaximumStreamChunkBytes, stream.WriteBufferLength), allowance), (ulong)Math.Max(0, availableForData));
                         if (take > 0)
                         {
-                            byte[] data = stream.WriteBuffer.GetRange(0, take).ToArray();
-                            stream.WriteBuffer.RemoveRange(0, take);
+                            byte[] data = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(stream.WriteBuffer).Slice(stream.WriteBufferOffset, take).ToArray();
+                            stream.AdvanceWriteBuffer(take);
                             ulong offset = stream.NextNewOffset;
                             stream.NextNewOffset += (ulong)take;
                             _peerConnectionBytesSent += (ulong)take;
-                            bool fin = stream.FinRequested && stream.WriteBuffer.Count == 0;
+                            bool fin = stream.FinRequested && stream.WriteBufferLength == 0;
                             if (fin) stream.FinSent = true;
                             byte[] frame = QuicFrameParser.BuildStreamFrame(stream.Id, offset, fin, data);
                             plaintext.AddRange(frame);
@@ -1220,7 +1260,7 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
                             continue;
                         }
                     }
-                    if (stream.WriteBuffer.Count == 0 && stream.FinRequested && !stream.FinSent && stream.Retransmit.Count == 0)
+                    if (stream.WriteBufferLength == 0 && stream.FinRequested && !stream.FinSent && stream.Retransmit.Count == 0)
                     {
                         int overhead = 1 + QuicVarInt.GetLength(stream.Id) + QuicVarInt.GetLength(stream.NextNewOffset) + 1;
                         if (plaintext.Count + overhead <= maxPlaintext)
@@ -1271,10 +1311,11 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
     private void SendApplicationAckOnlyLocked()
     {
         if (_suite is null || _clientApplicationKeys is null || _serverConnectionId is null || _appSpace.LargestReceived < 0) return;
-        byte[] ack = BuildAckFrameForSpaceLocked(_appSpace);
-        _appSpace.AckPending = false;
         ulong packetNumber = _appSpace.NextPacketNumber;
         int pnLength = PacketNumberLength(packetNumber);
+        int maxPlaintext = _options.MaxUdpPayloadSize - (1 + _serverConnectionId.Length + pnLength + 16);
+        byte[] ack = BuildAckFrameForSpaceLocked(_appSpace, maxPlaintext);
+        _appSpace.AckPending = false;
         byte[] plaintext = EnsureMinimumPlaintextLength(ack, pnLength);
         byte[] packet = QuicPacketProtection.ProtectShortHeader(_serverConnectionId, packetNumber, pnLength, false, plaintext, _clientApplicationKeys, _suite);
         _appSpace.NextPacketNumber++;
@@ -1288,13 +1329,13 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         {
             if (!stream.CanSend || stream.SendReset || stream.Disposed) continue;
             if (stream.Retransmit.Count > 0) return true;
-            if (stream.WriteBuffer.Count > 0)
+            if (stream.WriteBufferLength > 0)
             {
                 ulong connectionAllowance = _peerMaxData > _peerConnectionBytesSent ? _peerMaxData - _peerConnectionBytesSent : 0;
                 ulong streamAllowance = stream.PeerStreamMaxData > stream.NextNewOffset ? stream.PeerStreamMaxData - stream.NextNewOffset : 0;
                 if (Math.Min(connectionAllowance, streamAllowance) > 0) return true;
             }
-            if (stream.WriteBuffer.Count == 0 && stream.FinRequested && !stream.FinSent && stream.Retransmit.Count == 0) return true;
+            if (stream.WriteBufferLength == 0 && stream.FinRequested && !stream.FinSent && stream.Retransmit.Count == 0) return true;
         }
         return false;
     }
@@ -1317,10 +1358,10 @@ public sealed class LookQuicConnection : IAsyncDisposable, IDisposable
         RecordTraceLocked("c2s", datagram);
     }
 
-    private void RecordTraceLocked(string direction, byte[] datagram)
+    private void RecordTraceLocked(string direction, ReadOnlySpan<byte> datagram)
     {
         if (!_options.RecordTrace || _trace.Count >= _options.MaxTraceDatagrams) return;
-        _trace.Add(CaptureDatagram.FromBytes(NowMsLocked(), direction, datagram));
+        _trace.Add(CaptureDatagram.FromBytes(NowMsLocked(), direction, datagram.ToArray()));
     }
 
     private IReadOnlyList<CaptureDatagram> TraceSnapshotLocked() => _trace.ToArray();
