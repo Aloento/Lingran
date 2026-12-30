@@ -111,3 +111,17 @@ internal static class L3QuicPorts
     internal static ushort ParseCloseCode(MsQuicException exception) =>
         exception.ApplicationErrorCode is long code and >= 0 and <= ushort.MaxValue ? (ushort)code : (ushort)0;
 }
+
+/// <summary>Immutable reference wrapper so lease snapshot swaps between pumps are atomic.</summary>
+internal sealed class L3LeaseBox
+{
+    internal L3LeaseBox(L3LeaseSnapshot value) => Value = value;
+    internal L3LeaseSnapshot Value { get; }
+}
+
+internal static class L3QuicDatagramPolicy
+{
+    /// <summary>RECOVERABLE QUIC DATAGRAM must be negotiated and the peer's send limit must fit at least one minimum fragment.</summary>
+    internal static bool IsUsable(bool isDatagramSendEnabled, int maxDatagramSendSize) =>
+        isDatagramSendEnabled && maxDatagramSendSize >= L3Protocol.MinMaxDatagramSendSize;
+}

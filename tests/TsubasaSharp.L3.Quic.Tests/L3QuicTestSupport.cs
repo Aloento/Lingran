@@ -212,7 +212,10 @@ internal sealed class L3ServerSpec
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(3);
     public TimeSpan ReassemblyTimeout { get; init; } = TimeSpan.FromMilliseconds(500);
     public int PerSessionQueueCapacity { get; init; } = 64;
-    public int TunWriteQueueCapacity { get; init; } = 256;
+    public int TunWriteQueueCapacity { get; init; } = 512;
+    public int TunWriteByteBudget { get; init; } = 768 * 1024;
+    /// <summary>Optional TUN factory; the server takes ownership and disposes the created device.</summary>
+    public Func<IL3TunDevice>? TunFactory { get; init; }
 
     public static L3PolicyTable DefaultPolicy() => L3PolicyTable.Create(
     [
@@ -245,7 +248,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
         try
         {
             MsQuicHostRuntime.EnsureSupported();
-            L3QuicServer server = await L3QuicServer.StartAsync(new L3QuicServerOptions
+            var serverOptions = new L3QuicServerOptions
             {
                 ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
                 ServerCertificate = certificates.Leaf,
@@ -262,7 +265,11 @@ internal sealed class L3ServerHarness : IAsyncDisposable
                 ReassemblyTimeout = spec.ReassemblyTimeout,
                 PerSessionQueueCapacity = spec.PerSessionQueueCapacity,
                 TunWriteQueueCapacity = spec.TunWriteQueueCapacity,
-            }, cancellationToken).ConfigureAwait(false);
+                TunWriteByteBudget = spec.TunWriteByteBudget,
+            };
+            L3QuicServer server = spec.TunFactory is { } tunFactory
+                ? await L3QuicServer.StartWithTunAsync(serverOptions, tunFactory(), cancellationToken).ConfigureAwait(false)
+                : await L3QuicServer.StartAsync(serverOptions, cancellationToken).ConfigureAwait(false);
             return new L3ServerHarness { Certificates = certificates, Store = store, Tokens = tokens, Issued = issued, Server = server, Spec = spec };
         }
         catch

@@ -432,4 +432,43 @@ public sealed class LeaseManagerTests
             }
         }
     }
+
+    [Fact]
+    public void GetLeaseSnapshots_enumerates_active_and_reserved_leases_beyond_id_sixty_four()
+    {
+        var options = new L3LeaseOptions
+        {
+            EnabledFamilies = L3AddressFamilies.IPv4,
+            Ipv4Pool = Prefix("10.10.0.0/24"),
+            Ipv4Gateway = IPAddress.Parse("10.10.0.1"),
+            Ipv6Pool = null,
+            Ipv6Gateway = null,
+            MaxSessions = 2,
+            Mtu = 1500,
+            TtlSeconds = 60,
+            ReservationTimeout = TimeSpan.FromSeconds(10),
+        };
+        L3LeaseManager manager = new(options);
+        for (ulong expectedId = 1; expectedId <= 70; expectedId++)
+        {
+            Reserve(manager, L3AddressFamilies.IPv4, TimeSpan.Zero, out L3LeaseSnapshot offer);
+            Assert.Equal(expectedId, offer.LeaseId);
+            Activate(manager, offer, TimeSpan.Zero);
+            Assert.True(manager.TryBeginRevoke(offer.LeaseId, out _));
+            Assert.True(manager.TryBeginFlush(offer.LeaseId, out _));
+            Assert.True(manager.TryCompleteFlush(offer.LeaseId, cleanupSucceeded: true, out _));
+        }
+        Reserve(manager, L3AddressFamilies.IPv4, TimeSpan.Zero, out L3LeaseSnapshot lease71);
+        Activate(manager, lease71, TimeSpan.Zero);
+        Reserve(manager, L3AddressFamilies.IPv4, TimeSpan.Zero, out L3LeaseSnapshot lease72);
+        Assert.Equal(71UL, lease71.LeaseId);
+        Assert.Equal(72UL, lease72.LeaseId);
+
+        IReadOnlyList<L3LeaseSnapshot> snapshots = manager.GetLeaseSnapshots();
+        Assert.Equal(new ulong[] { 71, 72 }, snapshots.Select(static snapshot => snapshot.LeaseId).ToArray());
+        Assert.Equal(L3LeaseState.Active, snapshots[0].State);
+        Assert.Equal(lease71.Ipv4Address, snapshots[0].Ipv4Address);
+        Assert.Equal(L3LeaseState.Reserved, snapshots[1].State);
+        Assert.Equal(lease72.Ipv4Address, snapshots[1].Ipv4Address);
+    }
 }

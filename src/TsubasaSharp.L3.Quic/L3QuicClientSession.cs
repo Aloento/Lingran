@@ -46,7 +46,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly Channel<byte[]> _outboundQueue;
     private readonly Channel<byte[]> _inboundQueue;
-    private readonly Channel<byte[]> _receivedPackets = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = false, SingleWriter = true });
+    private readonly Channel<byte[]> _receivedPackets;
     private readonly L3ControlFrameWriter _writer = new();
     private readonly DateTimeOffset _epoch;
     private readonly ClientCounters _counters = new();
@@ -60,13 +60,14 @@ public sealed class L3QuicClientSession : IAsyncDisposable
     private L3Reassembler? _reassembler;
     private L3CreditBucket? _inboundCredit;
     private L3CreditBucket? _outboundCredit;
-    private L3LeaseSnapshot? _lease;
+    private L3LeaseBox? _leaseBox;
     private Task? _datagramPump;
     private Task? _controlPump;
     private Task? _outboundPump;
     private Task? _inboundDispatchPump;
     private Task? _tunReadPump;
     private Task? _renewalPump;
+    private Task? _expiryPump;
     private Task? _closeObserver;
     private Task? _disposeTask;
     private long _nextPacketId;
@@ -106,6 +107,12 @@ public sealed class L3QuicClientSession : IAsyncDisposable
             SingleWriter = false,
             FullMode = BoundedChannelFullMode.Wait,
         });
+        _receivedPackets = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.PerSessionQueueCapacity)
+        {
+            SingleReader = false,
+            SingleWriter = true,
+            FullMode = BoundedChannelFullMode.Wait,
+        });
     }
 
     public L3QuicClientState State => (L3QuicClientState)Volatile.Read(ref _state);
@@ -113,7 +120,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
     /// <summary>Completes when the session terminates, whether by BYE/close, peer close, protocol fault or failed start.</summary>
     public Task<L3QuicTermination> Closed => _closed.Task;
 
-    public L3LeaseSnapshot? Lease => _lease;
+    public L3LeaseSnapshot? Lease => Volatile.Read(ref _leaseBox)?.Value;
 
     public ushort? LastErrorCode => _lastErrorCode;
 
@@ -214,6 +221,15 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                 await connection.DisposeAsync().ConfigureAwait(false);
                 throw new L3QuicException(L3QuicFailureKind.Security, "The server did not satisfy strict certificate authentication.");
             }
+            // DATAGRAM negotiation is a precondition of admission/lease/host route setup; never arm a half-usable tunnel.
+            if (!L3QuicDatagramPolicy.IsUsable(connection.IsDatagramSendEnabled, connection.MaxDatagramSendSize))
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+                throw new L3QuicException(
+                    L3QuicFailureKind.TunnelUnavailable,
+                    "The peer did not negotiate RECOVERABLE QUIC DATAGRAM with a usable send limit.",
+                    closeCode: L3CloseCodes.TunnelUnavailable);
+            }
             _connection = connection;
             _transport = new MsQuicL3DatagramTransport(connection);
             _closeObserver = ObserveCloseAsync(connection);
@@ -264,7 +280,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                     if (offerMessage is not L3Offer offer) throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "Expected an OFFER control frame.");
                     ValidateOffer(offer);
                     L3LeaseSnapshot reserved = new(offer.LeaseId, L3LeaseState.Reserved, offer.FamilyMask, offer.Mtu, offer.TtlSeconds, offer.Ipv4Address, offer.Ipv6Address, Now, Now + TimeSpan.FromSeconds(offer.TtlSeconds));
-                    _lease = reserved;
+                    Volatile.Write(ref _leaseBox, new L3LeaseBox(reserved));
                     ConfigureLease(reserved);
                     if (_beforeConfirm is not null)
                     {
@@ -291,7 +307,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                     if (confirmedMessage is not L3Confirmed confirmed || confirmed.LeaseId != offer.LeaseId)
                         throw new L3QuicException(L3QuicFailureKind.ProtocolViolation, "Expected CONFIRMED for the offered lease.");
                     L3LeaseSnapshot active = reserved with { State = L3LeaseState.Active, CreatedAt = Now, ExpiresAt = Now + TimeSpan.FromSeconds(offer.TtlSeconds) };
-                    _lease = active;
+                    Volatile.Write(ref _leaseBox, new L3LeaseBox(active));
                 }
                 catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested && !_lifetimeCts.IsCancellationRequested)
                 {
@@ -318,7 +334,8 @@ public sealed class L3QuicClientSession : IAsyncDisposable
             if (_tun is not null) _tunReadPump = Task.Run(() => PumpTunReadAsync());
             _controlPump = Task.Run(() => ControlLoopAsync());
             _renewalPump = Task.Run(() => RenewalLoopAsync());
-            return _lease!.Value;
+            _expiryPump = Task.Run(() => LeaseExpiryLoopAsync());
+            return Lease!.Value;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -341,8 +358,14 @@ public sealed class L3QuicClientSession : IAsyncDisposable
     /// <summary>Queues one complete IP packet for the single datagram send worker. Returns false when inactive, invalid or full.</summary>
     public bool TrySendIpPacket(ReadOnlyMemory<byte> packet)
     {
-        if (Volatile.Read(ref _active) == 0 || _lease is null || _outboundCredit is null) return false;
-        if (!L3QuicPacketValidation.TryValidate(packet.Span, _lease.Value, requireSourceIsLease: true, requireDestinationIsLease: false, out _, out _))
+        L3LeaseSnapshot? lease = Lease;
+        if (Volatile.Read(ref _active) == 0 || lease is null || _outboundCredit is null) return false;
+        if (Now >= lease.Value.ExpiresAt)
+        {
+            _ = FaultLeaseExpiredAsync();
+            return false;
+        }
+        if (!L3QuicPacketValidation.TryValidate(packet.Span, lease.Value, requireSourceIsLease: true, requireDestinationIsLease: false, out _, out _))
         {
             Interlocked.Increment(ref _counters.InvalidPacketsDropped);
             return false;
@@ -399,21 +422,32 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         return new L3QuicException(resolved, "The QUIC connection failed: " + exception.Error + ".", exception);
     }
 
-    private void ThrowIfErrorFrame(L3ControlMessage message)
-    {
-        if (message is not L3Error error) return;
-        _lastErrorCode = error.ErrorCode;
-        L3QuicFailureKind kind = error.ErrorCode == L3CloseCodes.AuthenticationRejected
+    private static L3QuicFailureKind KindForErrorCode(ushort errorCode) =>
+        errorCode == L3CloseCodes.AuthenticationRejected
             ? L3QuicFailureKind.AuthenticationRejected
-            : L3ErrorCodes.IsKnown(error.ErrorCode)
-                ? error.ErrorCode switch
+            : L3ErrorCodes.IsKnown(errorCode)
+                ? errorCode switch
                 {
                     L3ErrorCodes.MtuRejected or L3ErrorCodes.FamilyUnavailable or L3ErrorCodes.GatewayUnavailable => L3QuicFailureKind.TunnelUnavailable,
                     _ => L3QuicFailureKind.ProtocolViolation,
                 }
                 : L3QuicFailureKind.ProtocolViolation;
+
+    private static ushort CloseCodeForErrorCode(ushort errorCode, L3QuicFailureKind kind) =>
+        errorCode == L3CloseCodes.AuthenticationRejected
+            ? L3CloseCodes.AuthenticationRejected
+            : kind == L3QuicFailureKind.TunnelUnavailable ? L3CloseCodes.TunnelUnavailable : L3CloseCodes.ProtocolViolation;
+
+    private void ThrowIfErrorFrame(L3ControlMessage message)
+    {
+        if (message is not L3Error error) return;
+        _lastErrorCode = error.ErrorCode;
+        L3QuicFailureKind kind = KindForErrorCode(error.ErrorCode);
         throw new L3QuicException(kind, "The server returned L3 ERROR 0x" + error.ErrorCode.ToString("X4", System.Globalization.CultureInfo.InvariantCulture) + ".", errorCode: error.ErrorCode);
     }
+
+    private ValueTask FaultLeaseExpiredAsync() =>
+        FaultAsync(L3CloseCodes.LeaseExpired, L3QuicFailureKind.LeaseExpired, null, "The client lease expired before a renewal was confirmed.");
 
     private void ValidateOffer(L3Offer offer)
     {
@@ -537,7 +571,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                     Interlocked.Increment(ref _counters.PreAdmissionDatagramsDropped);
                     continue;
                 }
-                L3LeaseSnapshot? lease = _lease;
+                L3LeaseSnapshot? lease = Lease;
                 L3Reassembler? reassembler = _reassembler;
                 L3CreditBucket? credit = _inboundCredit;
                 if (lease is null || reassembler is null || credit is null) continue;
@@ -565,6 +599,8 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The datagram receive pump failed.").ConfigureAwait(false);
         }
     }
 
@@ -591,10 +627,13 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                             return;
                         }
                     }
+                    else if (_receivedPackets.Writer.TryWrite(packet))
+                    {
+                        Interlocked.Increment(ref _counters.PacketsToTun);
+                    }
                     else
                     {
-                        _receivedPackets.Writer.TryWrite(packet);
-                        Interlocked.Increment(ref _counters.PacketsToTun);
+                        Interlocked.Increment(ref _counters.QueueDropped);
                     }
                 }
             }
@@ -604,13 +643,16 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The inbound packet dispatch pump failed.").ConfigureAwait(false);
         }
     }
 
     private async Task PumpTunReadAsync()
     {
-        if (_tun is null || _lease is null) return;
-        byte[] buffer = new byte[_lease.Value.Mtu];
+        L3LeaseSnapshot? initialLease = Lease;
+        if (_tun is null || initialLease is null) return;
+        byte[] buffer = new byte[initialLease.Value.Mtu];
         try
         {
             while (!_lifetimeCts.IsCancellationRequested && Volatile.Read(ref _active) != 0)
@@ -634,13 +676,19 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                     return;
                 }
                 Interlocked.Increment(ref _counters.PacketsFromTun);
-                if (read > buffer.Length || _lease is null || _outboundCredit is null)
+                L3LeaseSnapshot? lease = Lease;
+                if (read > buffer.Length || lease is null || _outboundCredit is null)
                 {
                     Interlocked.Increment(ref _counters.InvalidPacketsDropped);
                     continue;
                 }
+                if (Now >= lease.Value.ExpiresAt)
+                {
+                    await FaultLeaseExpiredAsync().ConfigureAwait(false);
+                    return;
+                }
                 byte[] packet = buffer[..read].ToArray();
-                if (!L3QuicPacketValidation.TryValidate(packet, _lease.Value, requireSourceIsLease: true, requireDestinationIsLease: false, out _, out _))
+                if (!L3QuicPacketValidation.TryValidate(packet, lease.Value, requireSourceIsLease: true, requireDestinationIsLease: false, out _, out _))
                 {
                     Interlocked.Increment(ref _counters.InvalidPacketsDropped);
                     continue;
@@ -664,6 +712,8 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The TUN read pump failed.").ConfigureAwait(false);
         }
     }
 
@@ -675,7 +725,13 @@ public sealed class L3QuicClientSession : IAsyncDisposable
             {
                 while (_outboundQueue.Reader.TryRead(out byte[]? packet))
                 {
-                    if (Volatile.Read(ref _active) == 0 || _lease is null) continue;
+                    L3LeaseSnapshot? lease = Lease;
+                    if (Volatile.Read(ref _active) == 0 || lease is null) continue;
+                    if (Now >= lease.Value.ExpiresAt)
+                    {
+                        await FaultLeaseExpiredAsync().ConfigureAwait(false);
+                        return;
+                    }
                     IL3DatagramTransport transport = _transport!;
                     int maxSend = transport.MaxDatagramSendSize;
                     if (!transport.IsSendEnabled || maxSend < L3Protocol.MinMaxDatagramSendSize)
@@ -684,7 +740,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                         return;
                     }
                     ulong packetId = unchecked((ulong)Interlocked.Increment(ref _nextPacketId));
-                    if (!L3PacketFragmenter.TryFragment(packet, packetId, maxSend, _lease.Value.Mtu, out L3FragmentPlan? plan, out L3ProtocolError error))
+                    if (!L3PacketFragmenter.TryFragment(packet, packetId, maxSend, lease.Value.Mtu, out L3FragmentPlan? plan, out L3ProtocolError error))
                     {
                         if (error == L3ProtocolError.TunnelUnavailable)
                             await FaultAsync(L3CloseCodes.TunnelUnavailable, L3QuicFailureKind.TunnelUnavailable, null, "The tunnel cannot fragment within the current DATAGRAM limit.").ConfigureAwait(false);
@@ -718,6 +774,8 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The outbound send pump failed.").ConfigureAwait(false);
         }
     }
 
@@ -737,20 +795,26 @@ public sealed class L3QuicClientSession : IAsyncDisposable
                     return;
                 }
                 catch (MsQuicException) { return; }
+                L3LeaseSnapshot? lease = Lease;
                 switch (message)
                 {
-                    case L3Renewed renewed when _lease is not null && renewed.LeaseId == _lease.Value.LeaseId:
+                    case L3Renewed renewed when lease is not null && renewed.LeaseId == lease.Value.LeaseId:
                         if (renewed.TtlSeconds < 1 || renewed.TtlSeconds > L3Protocol.MaxTtlSeconds)
                         {
                             await FaultAsync(L3CloseCodes.ProtocolViolation, L3QuicFailureKind.ProtocolViolation, null, "The server sent an invalid RENEWED TTL.").ConfigureAwait(false);
                             return;
                         }
-                        L3LeaseSnapshot current = _lease.Value;
-                        _lease = current with { TtlSeconds = renewed.TtlSeconds, ExpiresAt = Now + TimeSpan.FromSeconds(renewed.TtlSeconds) };
+                        Volatile.Write(ref _leaseBox, new L3LeaseBox(lease.Value with { TtlSeconds = renewed.TtlSeconds, ExpiresAt = Now + TimeSpan.FromSeconds(renewed.TtlSeconds) }));
                         Interlocked.Increment(ref _counters.Renewed);
                         break;
                     case L3Error error:
                         _lastErrorCode = error.ErrorCode;
+                        L3QuicFailureKind errorKind = KindForErrorCode(error.ErrorCode);
+                        await FaultAsync(
+                            CloseCodeForErrorCode(error.ErrorCode, errorKind),
+                            errorKind,
+                            error.ErrorCode,
+                            "The server returned L3 ERROR 0x" + error.ErrorCode.ToString("X4", System.Globalization.CultureInfo.InvariantCulture) + ".").ConfigureAwait(false);
                         return;
                     default:
                         await FaultAsync(L3CloseCodes.ProtocolViolation, L3QuicFailureKind.ProtocolViolation, null, "The server sent an unexpected control frame.").ConfigureAwait(false);
@@ -773,6 +837,8 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The control receive pump failed.").ConfigureAwait(false);
         }
     }
 
@@ -782,13 +848,18 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         {
             while (!_lifetimeCts.IsCancellationRequested)
             {
-                L3LeaseSnapshot? lease = _lease;
+                L3LeaseSnapshot? lease = Lease;
                 if (lease is null) break;
                 double seconds = lease.Value.TtlSeconds / 3.0;
                 TimeSpan interval = TimeSpan.FromSeconds(Math.Max(0.05, seconds));
                 await Task.Delay(interval, _options.Clock, _lifetimeCts.Token).ConfigureAwait(false);
-                lease = _lease;
+                lease = Lease;
                 if (lease is null || Volatile.Read(ref _active) == 0 || _controlStream is null) break;
+                if (Now >= lease.Value.ExpiresAt)
+                {
+                    await FaultLeaseExpiredAsync().ConfigureAwait(false);
+                    return;
+                }
                 await _writer.WriteAsync(_controlStream, new L3Renew(lease.Value.LeaseId), _lifetimeCts.Token).ConfigureAwait(false);
                 Interlocked.Increment(ref _counters.Renewals);
             }
@@ -798,6 +869,39 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         }
         catch (Exception)
         {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The renewal pump failed.").ConfigureAwait(false);
+        }
+    }
+
+    private async Task LeaseExpiryLoopAsync()
+    {
+        try
+        {
+            while (!_lifetimeCts.IsCancellationRequested)
+            {
+                L3LeaseSnapshot? lease = Lease;
+                if (lease is null || Volatile.Read(ref _active) == 0)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), _options.Clock, _lifetimeCts.Token).ConfigureAwait(false);
+                    continue;
+                }
+                TimeSpan remaining = lease.Value.ExpiresAt - Now;
+                if (remaining <= TimeSpan.Zero)
+                {
+                    await FaultLeaseExpiredAsync().ConfigureAwait(false);
+                    return;
+                }
+                await Task.Delay(remaining, _options.Clock, _lifetimeCts.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            if (!_lifetimeCts.IsCancellationRequested)
+                await FaultAsync(L3CloseCodes.HandlerFailure, L3QuicFailureKind.ConnectionClosed, null, "The lease expiry pump failed.").ConfigureAwait(false);
         }
     }
 
@@ -809,7 +913,8 @@ public sealed class L3QuicClientSession : IAsyncDisposable
             try { await _closed.Task.WaitAsync(cancellationToken).ConfigureAwait(false); } catch (Exception) { }
             return;
         }
-        bool wasActive = Volatile.Read(ref _active) != 0 && _lease is not null && _controlStream is not null;
+        L3LeaseSnapshot? closingLease = Lease;
+        bool wasActive = Volatile.Read(ref _active) != 0 && closingLease is not null && _controlStream is not null;
         Volatile.Write(ref _active, 0);
         if (wasActive)
         {
@@ -817,7 +922,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
             {
                 using var byeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 byeCts.CancelAfter(_options.ShutdownTimeout);
-                await _writer.WriteAsync(_controlStream!, new L3Bye(_lease!.Value.LeaseId, 0), byeCts.Token).ConfigureAwait(false);
+                await _writer.WriteAsync(_controlStream!, new L3Bye(closingLease!.Value.LeaseId, 0), byeCts.Token).ConfigureAwait(false);
                 await Task.Delay(TimeSpan.FromMilliseconds(100), byeCts.Token).ConfigureAwait(false);
             }
             catch (Exception)
@@ -845,7 +950,7 @@ public sealed class L3QuicClientSession : IAsyncDisposable
         if (Volatile.Read(ref _started) == 1 && Volatile.Read(ref _terminated) == 0)
             await CloseAsync().ConfigureAwait(false);
         try { await _lifetimeCts.CancelAsync().ConfigureAwait(false); } catch (Exception) { }
-        Task?[] pumps = [_datagramPump, _controlPump, _outboundPump, _inboundDispatchPump, _tunReadPump, _renewalPump];
+        Task?[] pumps = [_datagramPump, _controlPump, _outboundPump, _inboundDispatchPump, _tunReadPump, _renewalPump, _expiryPump];
         foreach (Task? pump in pumps) await WaitPumpQuietlyAsync(pump).ConfigureAwait(false);
         await DisposeStreamQuietlyAsync(_admissionStream).ConfigureAwait(false);
         await DisposeStreamQuietlyAsync(_controlStream).ConfigureAwait(false);

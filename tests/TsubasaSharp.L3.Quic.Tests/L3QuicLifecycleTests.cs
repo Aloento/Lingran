@@ -32,43 +32,36 @@ public sealed class L3QuicLifecycleTests
     }
 
     [L3QuicFact]
-    public async Task Third_bidirectional_or_client_unidirectional_stream_closes_0x1003_and_releases_lease()
+    public async Task Third_bidirectional_or_client_unidirectional_stream_is_refused_by_stream_limits_and_releases_lease()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
-
         await using (RawL3Client raw = await harness.ConnectRawAsync(cancellationToken: timeout.Token))
         {
-            (MsQuicStream admission, MsQuicStream control, _) = await raw.HandshakeAsync(harness.Token, cancellationToken: timeout.Token);
+            (MsQuicStream admission, MsQuicStream control, L3Offer offer) = await raw.HandshakeAsync(harness.Token, cancellationToken: timeout.Token);
             using (admission)
             using (control)
             {
-                MsQuicStream third = await raw.OpenBidiAsync(timeout.Token);
-                using (third)
+                // QUIC transport limits (2 bidi / 0 uni) reject a third stream at open time; the server watcher
+                // remains as defense in depth for any wrong-ID stream a nonconforming peer manages to open.
+                Exception? thirdBidi = await Record.ExceptionAsync(async () =>
                 {
-                    Assert.Equal(8, third.Id);
-                    await third.WriteAsync(new byte[] { 0x00 }, completeWrites: false, timeout.Token);
-                    MsQuicException closed = await raw.WaitClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
-                    Assert.Equal((long)L3CloseCodes.ProtocolViolation, closed.ApplicationErrorCode);
-                }
-            }
-        }
-        Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.LeaseCount == 0 && harness.Server.ActiveLeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
+                    MsQuicStream third = await raw.Connection.OpenOutboundStreamAsync(MsQuicStreamType.Bidirectional, waitUntilAvailable: false, timeout.Token);
+                    await third.DisposeAsync();
+                });
+                Assert.Equal(MsQuicError.StreamLimitReached, Assert.IsType<MsQuicException>(thirdBidi).Error);
 
-        await using (RawL3Client raw = await harness.ConnectRawAsync(cancellationToken: timeout.Token))
-        {
-            (MsQuicStream admission, MsQuicStream control, _) = await raw.HandshakeAsync(harness.Token, cancellationToken: timeout.Token);
-            using (admission)
-            using (control)
-            {
-                MsQuicStream unidirectional = await raw.Connection.OpenOutboundStreamAsync(MsQuicStreamType.Unidirectional, timeout.Token);
-                using (unidirectional)
+                Exception? thirdUni = await Record.ExceptionAsync(async () =>
                 {
-                    Assert.Equal(2, unidirectional.Id);
-                    await unidirectional.WriteAsync(new byte[] { 0x00 }, completeWrites: false, timeout.Token);
-                    MsQuicException closed = await raw.WaitClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
-                    Assert.Equal((long)L3CloseCodes.ProtocolViolation, closed.ApplicationErrorCode);
-                }
+                    MsQuicStream uni = await raw.Connection.OpenOutboundStreamAsync(MsQuicStreamType.Unidirectional, waitUntilAvailable: false, timeout.Token);
+                    await uni.DisposeAsync();
+                });
+                Assert.Equal(MsQuicError.StreamLimitReached, Assert.IsType<MsQuicException>(thirdUni).Error);
+
+                // Refusing extra streams leaves the established session usable and cleanly releasable.
+                await RawL3Client.WriteControlAsync(control, new L3Bye(offer.LeaseId, 0), timeout.Token);
+                MsQuicException closed = await raw.WaitClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
+                Assert.Equal((long)L3CloseCodes.ClientShutdown, closed.ApplicationErrorCode);
             }
         }
         Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.LeaseCount == 0 && harness.Server.ActiveLeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));

@@ -485,6 +485,18 @@ public sealed class L3LeaseManager
         return record is not null;
     }
 
+    /// <summary>Returns every currently known lease (including Reserved and Quarantined), ordered by monotonically increasing lease ID.</summary>
+    public IReadOnlyList<L3LeaseSnapshot> GetLeaseSnapshots()
+    {
+        L3LeaseSnapshot[] snapshots = new L3LeaseSnapshot[_leases.Count];
+        for (int i = 0; i < _leases.Count; i++)
+        {
+            snapshots[i] = Snapshot(_leases[i]);
+        }
+        Array.Sort(snapshots, static (left, right) => left.LeaseId.CompareTo(right.LeaseId));
+        return snapshots;
+    }
+
     public bool TryFindActiveByAddress(IPAddress address, out ulong leaseId)
     {
         ArgumentNullException.ThrowIfNull(address);

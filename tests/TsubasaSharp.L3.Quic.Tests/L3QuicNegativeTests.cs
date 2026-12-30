@@ -249,22 +249,21 @@ public sealed class L3QuicNegativeTests
     }
 
     [L3QuicFact]
-    public async Task Datagram_disabled_peer_is_closed_with_tunnel_unavailable_when_server_sends()
+    public async Task Server_closes_datagram_disabled_peer_with_0x1102_before_admission_or_lease()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
         await using RawL3Client raw = await harness.ConnectRawAsync(enableDatagrams: false, cancellationToken: timeout.Token);
-        (MsQuicStream admission, MsQuicStream control, L3Offer offer) = await raw.HandshakeAsync(harness.Token, cancellationToken: timeout.Token);
-        using (admission)
-        using (control)
-        {
-            string clientV4 = offer.Ipv4Address.ToString();
-            byte[] reply = L3TestPackets.Ipv4IcmpEcho(L3TestPackets.PublicV4, clientV4, 32, reply: true);
-            Assert.True(harness.Server.Tun.EnqueueInbound(reply));
-            MsQuicException closed = await raw.WaitClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
-            Assert.Equal((long)L3CloseCodes.TunnelUnavailable, closed.ApplicationErrorCode);
-        }
-        Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.LeaseCount == 0 && harness.Server.ActiveLeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
+        // The server must reject immediately after ALPN: no stream accept, admission, OFFER or lease reservation.
+        MsQuicException closed = await raw.WaitClosedAsync(TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.Equal((long)L3CloseCodes.TunnelUnavailable, closed.ApplicationErrorCode);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.RejectedConnections >= 1, TimeSpan.FromSeconds(5), timeout.Token));
+        Assert.Equal(0, harness.Server.Statistics.AcceptedConnections);
+        Assert.Equal(0, harness.Server.Statistics.AuthenticationFailures);
+        Assert.Equal(0, harness.Server.LeaseCount);
+        Assert.Equal(0, harness.Server.ReservedLeaseCount);
+        Assert.Equal(0, harness.Server.ActiveLeaseCount);
+        Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.ActiveConnections == 0, TimeSpan.FromSeconds(5), timeout.Token));
     }
 
     [L3QuicFact]

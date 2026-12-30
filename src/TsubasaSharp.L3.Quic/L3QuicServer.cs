@@ -14,8 +14,9 @@ namespace TsubasaSharp.L3.Quic;
 /// <summary>
 /// QUIC-L3/1 server endpoint: strict ALPN/TLS 1.3, TS1Q admission on stream 0, L3C/1 lease control
 /// on stream 4 and RFC 9221 datagrams carrying 16-byte L3 fragments. M1 forwards complete inner IP
-/// packets to/from an injected <see cref="IL3TunDevice"/> (default <see cref="L3MemoryTun"/>);
-/// platform kernel routing/NAT/ICMP is intentionally out of scope here.
+/// packets to/from an <see cref="IL3TunDevice"/>: <see cref="StartAsync"/> uses <see cref="L3MemoryTun"/>
+/// and the internal <see cref="StartWithTunAsync"/> seam accepts another device for integration tests.
+/// Platform kernel routing/NAT/ICMP is intentionally out of scope here.
 /// </summary>
 public sealed class L3QuicServer : IAsyncDisposable
 {
@@ -47,14 +48,32 @@ public sealed class L3QuicServer : IAsyncDisposable
 
     private sealed class ConnectionState : IDisposable
     {
+        private readonly object _tunGate = new();
+        private readonly Channel<byte[]> _tunPackets;
+        private readonly ChannelWriter<ConnectionState> _tunReady;
+        private readonly int _tunWriteByteBudget;
+        private readonly TaskCompletionSource _tunIdle = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private long _rawCloseCode;
+        private long _tunQueuedBytes;
+        private bool _tunStopRequested;
+        private bool _tunWriteInFlight;
+        private int _tunScheduled;
+        private L3LeaseBox? _leaseBox;
 
-        internal ConnectionState(MsQuicConnection connection, CancellationToken serverToken, int queueCapacity)
+        internal ConnectionState(MsQuicConnection connection, CancellationToken serverToken, int queueCapacity, ChannelWriter<ConnectionState> tunReady, int tunWriteByteBudget)
         {
             Connection = connection;
             Cts = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
             Transport = new MsQuicL3DatagramTransport(connection);
+            _tunReady = tunReady;
+            _tunWriteByteBudget = tunWriteByteBudget;
             OutboundPackets = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(queueCapacity)
+            {
+                SingleReader = true,
+                SingleWriter = false,
+                FullMode = BoundedChannelFullMode.Wait,
+            });
+            _tunPackets = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(queueCapacity)
             {
                 SingleReader = true,
                 SingleWriter = false,
@@ -74,7 +93,11 @@ public sealed class L3QuicServer : IAsyncDisposable
         internal L3CreditBucket? OutboundCredit { get; set; }
         internal string? Token { get; set; }
         internal ulong LeaseId { get; set; }
-        internal L3LeaseSnapshot? Lease { get; set; }
+        internal L3LeaseSnapshot? Lease
+        {
+            get => Volatile.Read(ref _leaseBox)?.Value;
+            set => Volatile.Write(ref _leaseBox, value is { } snapshot ? new L3LeaseBox(snapshot) : null);
+        }
         internal Task? DatagramPump { get; set; }
         internal Task? OutboundPump { get; set; }
         internal Task? ExtraStreamWatchPump { get; set; }
@@ -111,6 +134,72 @@ public sealed class L3QuicServer : IAsyncDisposable
             OutboundCredit = new L3CreditBucket(options.CreditLimits);
         }
 
+        internal bool TryEnqueueTunPacket(byte[] packet, int byteBudget)
+        {
+            lock (_tunGate)
+            {
+                if (_tunStopRequested || Volatile.Read(ref Active) == 0) return false;
+                if (_tunQueuedBytes + packet.Length > Math.Min(byteBudget, _tunWriteByteBudget)) return false;
+                if (!_tunPackets.Writer.TryWrite(packet)) return false;
+                _tunQueuedBytes += packet.Length;
+                if (Interlocked.Exchange(ref _tunScheduled, 1) == 0) _ = _tunReady.TryWrite(this);
+                return true;
+            }
+        }
+
+        internal bool TryBeginTunWrite(out byte[]? packet)
+        {
+            lock (_tunGate)
+            {
+                packet = null;
+                if (_tunStopRequested || Volatile.Read(ref Active) == 0)
+                {
+                    Volatile.Write(ref _tunScheduled, 0);
+                    return false;
+                }
+                if (!_tunPackets.Reader.TryRead(out packet))
+                {
+                    Volatile.Write(ref _tunScheduled, 0);
+                    return false;
+                }
+                _tunQueuedBytes -= packet.Length;
+                _tunWriteInFlight = true;
+                Volatile.Write(ref _tunScheduled, 0);
+                return true;
+            }
+        }
+
+        internal void EndTunWrite()
+        {
+            lock (_tunGate)
+            {
+                _tunWriteInFlight = false;
+                if (!_tunStopRequested && Volatile.Read(ref Active) != 0 && Volatile.Read(ref _tunScheduled) == 0 && _tunPackets.Reader.TryPeek(out _))
+                {
+                    Volatile.Write(ref _tunScheduled, 1);
+                    _ = _tunReady.TryWrite(this);
+                }
+                if (_tunStopRequested) _tunIdle.TrySetResult();
+            }
+        }
+
+        internal void StopTunWrites()
+        {
+            lock (_tunGate)
+            {
+                _tunStopRequested = true;
+                while (_tunPackets.Reader.TryRead(out _)) { }
+                _tunQueuedBytes = 0;
+                Volatile.Write(ref _tunScheduled, 0);
+                if (!_tunWriteInFlight) _tunIdle.TrySetResult();
+            }
+        }
+
+        internal Task WaitTunDrainAsync()
+        {
+            lock (_tunGate) return _tunWriteInFlight ? _tunIdle.Task : Task.CompletedTask;
+        }
+
         public void Dispose()
         {
             try { AdmissionWatchCts?.Dispose(); } catch (Exception) { }
@@ -128,8 +217,8 @@ public sealed class L3QuicServer : IAsyncDisposable
     private readonly ConcurrentDictionary<Task, byte> _tasks = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptLoop;
-    private readonly L3MemoryTun _tun;
-    private readonly Channel<byte[]> _tunWriteQueue;
+    private readonly IL3TunDevice _tun;
+    private readonly Channel<ConnectionState> _tunReady;
     private readonly Task _tunPump;
     private readonly Task _tunWriter;
     private readonly Task _expiryLoop;
@@ -141,18 +230,17 @@ public sealed class L3QuicServer : IAsyncDisposable
     private int _activeConnections;
     private int _admissionSlots;
 
-    private L3QuicServer(L3QuicServerOptions options, MsQuicListener listener)
+    private L3QuicServer(L3QuicServerOptions options, MsQuicListener listener, IL3TunDevice? tun = null)
     {
         _options = options;
         _listener = listener;
         _leases = new L3LeaseManager(options.LeaseOptions);
         _epoch = options.Clock.GetUtcNow();
-        _tun = new L3MemoryTun("l3-server", options.LeaseOptions.Mtu);
-        _tunWriteQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.TunWriteQueueCapacity)
+        _tun = tun ?? new L3MemoryTun("l3-server", options.LeaseOptions.Mtu);
+        _tunReady = Channel.CreateUnbounded<ConnectionState>(new UnboundedChannelOptions
         {
             SingleReader = true,
             SingleWriter = false,
-            FullMode = BoundedChannelFullMode.Wait,
         });
         _acceptLoop = Task.Run(AcceptLoopAsync);
         _tunPump = Task.Run(PumpTunReadAsync);
@@ -161,15 +249,25 @@ public sealed class L3QuicServer : IAsyncDisposable
     }
 
     /// <summary>Starts a QUIC-L3/1 listener and its bounded session/TUN pumps.</summary>
-    public static async Task<L3QuicServer> StartAsync(L3QuicServerOptions options, CancellationToken cancellationToken = default)
+    public static Task<L3QuicServer> StartAsync(L3QuicServerOptions options, CancellationToken cancellationToken = default) =>
+        StartCoreAsync(options, tun: null, cancellationToken);
+
+    /// <summary>Integration seam: starts a server that owns and uses the supplied TUN device.</summary>
+    internal static Task<L3QuicServer> StartWithTunAsync(L3QuicServerOptions options, IL3TunDevice tun, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tun);
+        return StartCoreAsync(options, tun, cancellationToken);
+    }
+
+    private static async Task<L3QuicServer> StartCoreAsync(L3QuicServerOptions options, IL3TunDevice? tun, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
         MsQuicHostRuntime.EnsureSupported();
         var connectionOptions = new MsQuicServerConnectionOptions
         {
-            MaxInboundBidirectionalStreams = 4,
-            MaxInboundUnidirectionalStreams = 1,
+            MaxInboundBidirectionalStreams = 2,
+            MaxInboundUnidirectionalStreams = 0,
             EnableDatagrams = true,
             ReceivedDatagramQueueCapacity = options.ReceivedDatagramQueueCapacity,
             IdleTimeout = options.IdleTimeout,
@@ -193,14 +291,17 @@ public sealed class L3QuicServer : IAsyncDisposable
         };
         listenerOptions.ApplicationProtocols.Add(new SslApplicationProtocol(L3Protocol.Alpn));
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
-        return new L3QuicServer(options, listener);
+        return new L3QuicServer(options, listener, tun);
     }
 
     /// <summary>The actual listener endpoint (including an assigned port for port 0).</summary>
     public IPEndPoint LocalEndPoint => _listener.LocalEndPoint;
 
-    /// <summary>In-memory exit TUN used by M1 for packet observation and return-packet injection.</summary>
-    public L3MemoryTun Tun => _tun;
+    /// <summary>In-memory exit TUN used by M1 when the server was started through <see cref="StartAsync"/>.</summary>
+    public L3MemoryTun Tun => _tun as L3MemoryTun ?? throw new InvalidOperationException("This server uses a custom TUN device.");
+
+    /// <summary>The TUN device owned by this server (memory TUN by default, or the injected test device).</summary>
+    internal IL3TunDevice TunDevice => _tun;
 
     public int ActiveLeaseCount { get { lock (_leaseGate) return _leases.ActiveCount; } }
     public int ReservedLeaseCount { get { lock (_leaseGate) return _leases.ReservedCount; } }
@@ -208,15 +309,7 @@ public sealed class L3QuicServer : IAsyncDisposable
 
     public IReadOnlyList<L3LeaseSnapshot> GetLeaseSnapshots()
     {
-        lock (_leaseGate)
-        {
-            List<L3LeaseSnapshot> result = [];
-            for (ulong id = 1; id <= 64; id++)
-            {
-                if (_leases.TryGetLease(id, out L3LeaseSnapshot? lease) && lease is not null) result.Add(lease.Value);
-            }
-            return result;
-        }
+        lock (_leaseGate) return _leases.GetLeaseSnapshots();
     }
 
     public L3QuicServerStatistics Statistics
@@ -313,7 +406,7 @@ public sealed class L3QuicServer : IAsyncDisposable
 
     private async Task RunConnectionAsync(MsQuicConnection connection, bool slotHeld)
     {
-        using var state = new ConnectionState(connection, _cts.Token, _options.PerSessionQueueCapacity);
+        using var state = new ConnectionState(connection, _cts.Token, _options.PerSessionQueueCapacity, _tunReady.Writer, _options.TunWriteByteBudget);
         _connections.TryAdd(state, 0);
         long closeCode = L3CloseCodes.HandlerFailure;
         try
@@ -352,11 +445,15 @@ public sealed class L3QuicServer : IAsyncDisposable
             }
 
             if (state.CloseCodeValue != 0) closeCode = state.CloseCodeValue;
-            if (closeCode == 0 && _cts.IsCancellationRequested) closeCode = L3CloseCodes.ServerShutdown;
+            if (closeCode == 0) closeCode = _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
             Volatile.Write(ref state.Active, 0);
+            state.StopTunWrites();
             await CancelQuietlyAsync(state.Cts).ConfigureAwait(false);
-            await WaitForPumpsAsync(state).ConfigureAwait(false);
-            CleanupLease(state);
+            bool pumpsStopped = await WaitForPumpsAsync(state).ConfigureAwait(false);
+            bool tunDrained = await WaitForTunDrainAsync(state).ConfigureAwait(false);
+            // Lease is released only after every session pump stopped and any in-flight TUN write
+            // completed. A stuck write leaves the lease QUARANTINED instead of reusing its address.
+            CleanupLease(state, cleanupSucceeded: pumpsStopped && tunDrained);
             await CloseConnectionAsync(state.Connection, closeCode).ConfigureAwait(false);
             await DisposeStreamQuietlyAsync(state.AdmissionStream).ConfigureAwait(false);
             await DisposeStreamQuietlyAsync(state.ControlStream).ConfigureAwait(false);
@@ -378,6 +475,13 @@ public sealed class L3QuicServer : IAsyncDisposable
         {
             Interlocked.Increment(ref _counters.RejectedConnections);
             return L3CloseCodes.ProtocolViolation;
+        }
+        // DATAGRAM capability is a transport precondition; reject before admission, lease reservation
+        // or any TUN/route setup on either side.
+        if (!L3QuicDatagramPolicy.IsUsable(connection.IsDatagramSendEnabled, connection.MaxDatagramSendSize))
+        {
+            Interlocked.Increment(ref _counters.RejectedConnections);
+            return L3CloseCodes.TunnelUnavailable;
         }
         state.DatagramPump = Task.Run(() => PumpDatagramsAsync(state));
 
@@ -519,7 +623,7 @@ public sealed class L3QuicServer : IAsyncDisposable
             }
             catch (MsQuicException)
             {
-                return 0;
+                return state.Cts.IsCancellationRequested && _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
             }
         }
         if (control.Id != L3Protocol.ControlStreamId || control.Type != MsQuicStreamType.Bidirectional)
@@ -578,7 +682,7 @@ public sealed class L3QuicServer : IAsyncDisposable
             }
             catch (Exception)
             {
-                return state.Cts.IsCancellationRequested ? 0 : L3CloseCodes.HandlerFailure;
+                return state.Cts.IsCancellationRequested && _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
             }
         }
 
@@ -623,7 +727,7 @@ public sealed class L3QuicServer : IAsyncDisposable
             }
             catch (Exception)
             {
-                return state.Cts.IsCancellationRequested ? 0 : L3CloseCodes.HandlerFailure;
+                return state.Cts.IsCancellationRequested && _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
             }
         }
 
@@ -647,7 +751,7 @@ public sealed class L3QuicServer : IAsyncDisposable
             }
             catch (Exception)
             {
-                return state.CloseCodeValue != 0 ? state.CloseCodeValue : 0;
+                return state.CloseCodeValue != 0 ? state.CloseCodeValue : _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
             }
             switch (message)
             {
@@ -687,7 +791,7 @@ public sealed class L3QuicServer : IAsyncDisposable
                     }
                     catch (Exception)
                     {
-                        return state.CloseCodeValue != 0 ? state.CloseCodeValue : 0;
+                        return state.CloseCodeValue != 0 ? state.CloseCodeValue : _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
                     }
                     break;
                 case L3Bye bye when bye.LeaseId == state.LeaseId:
@@ -697,7 +801,7 @@ public sealed class L3QuicServer : IAsyncDisposable
                     return L3CloseCodes.ProtocolViolation;
             }
         }
-        return state.CloseCodeValue != 0 ? state.CloseCodeValue : _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : 0;
+        return state.CloseCodeValue != 0 ? state.CloseCodeValue : _cts.IsCancellationRequested ? L3CloseCodes.ServerShutdown : L3CloseCodes.HandlerFailure;
     }
 
     private async Task WatchExtraStreamsAsync(ConnectionState state)
@@ -824,12 +928,13 @@ public sealed class L3QuicServer : IAsyncDisposable
                     continue;
                 }
                 if (Volatile.Read(ref state.Active) == 0) continue;
-                if (!_tunWriteQueue.Writer.TryWrite(packet))
+                if (!state.TryEnqueueTunPacket(packet, _options.TunWriteByteBudget))
                     Interlocked.Increment(ref _counters.QueueDropped);
             }
         }
         catch (Exception)
         {
+            state.RequestClose(L3CloseCodes.HandlerFailure);
         }
     }
 
@@ -957,17 +1062,30 @@ public sealed class L3QuicServer : IAsyncDisposable
     {
         try
         {
-            while (await _tunWriteQueue.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
+            while (await _tunReady.Reader.WaitToReadAsync(_cts.Token).ConfigureAwait(false))
             {
-                while (_tunWriteQueue.Reader.TryRead(out byte[]? packet))
+                while (_tunReady.Reader.TryRead(out ConnectionState? state))
                 {
+                    // One packet per ready-queue turn gives every session fair round-robin service.
+                    if (!state.TryBeginTunWrite(out byte[]? packet) || packet is null) continue;
                     try
                     {
                         await _tun.WritePacketAsync(packet, _cts.Token).ConfigureAwait(false);
                         Interlocked.Increment(ref _counters.PacketsToTun);
                     }
-                    catch (OperationCanceledException) { return; }
-                    catch (Exception) { Interlocked.Increment(ref _counters.TunWriteFailures); }
+                    catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        Interlocked.Increment(ref _counters.TunWriteFailures);
+                    }
+                    finally
+                    {
+                        // If the write was canceled before EndTunWrite above, make the completion idempotent.
+                        if (packet is not null) state.EndTunWrite();
+                    }
                 }
             }
         }
@@ -985,7 +1103,7 @@ public sealed class L3QuicServer : IAsyncDisposable
         {
             while (!_cts.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(50), _cts.Token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(50), _options.Clock, _cts.Token).ConfigureAwait(false);
                 L3LeaseExpiryResult expired;
                 List<(ConnectionState State, ushort Code)> toClose = [];
                 lock (_leaseGate)
@@ -1036,7 +1154,7 @@ public sealed class L3QuicServer : IAsyncDisposable
         return false;
     }
 
-    private void CleanupLease(ConnectionState state)
+    private void CleanupLease(ConnectionState state, bool cleanupSucceeded)
     {
         if (Interlocked.Exchange(ref state.LeaseOwned, 0) == 0) return;
         lock (_leaseGate)
@@ -1051,27 +1169,41 @@ public sealed class L3QuicServer : IAsyncDisposable
                 case L3LeaseState.Active:
                     _leases.TryBeginRevoke(state.LeaseId, out _);
                     _leases.TryBeginFlush(state.LeaseId, out _);
-                    _leases.TryCompleteFlush(state.LeaseId, cleanupSucceeded: true, out _);
+                    _leases.TryCompleteFlush(state.LeaseId, cleanupSucceeded, out _);
                     break;
                 case L3LeaseState.Revoking:
                     _leases.TryBeginFlush(state.LeaseId, out _);
-                    _leases.TryCompleteFlush(state.LeaseId, cleanupSucceeded: true, out _);
+                    _leases.TryCompleteFlush(state.LeaseId, cleanupSucceeded, out _);
                     break;
                 case L3LeaseState.Flushing:
-                    _leases.TryCompleteFlush(state.LeaseId, cleanupSucceeded: true, out _);
+                    _leases.TryCompleteFlush(state.LeaseId, cleanupSucceeded, out _);
                     break;
             }
         }
     }
 
-    private async Task WaitForPumpsAsync(ConnectionState state)
+    private async Task<bool> WaitForPumpsAsync(ConnectionState state)
     {
         Task?[] tasks = [state.DatagramPump, state.OutboundPump, state.ExtraStreamWatchPump];
-        foreach (Task? task in tasks)
+        Task running = Task.WhenAll(tasks.Where(static task => task is not null).Select(static task => task!));
+        try
         {
-            if (task is null) continue;
-            try { await task.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); } catch (Exception) { }
+            await running.WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false);
+            return true;
         }
+        catch (TimeoutException) { return false; }
+        catch (Exception) { return true; }
+    }
+
+    private async Task<bool> WaitForTunDrainAsync(ConnectionState state)
+    {
+        try
+        {
+            await state.WaitTunDrainAsync().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException) { return false; }
+        catch (Exception) { return false; }
     }
 
     private async ValueTask CloseConnectionAsync(MsQuicConnection connection, long closeCode)
@@ -1119,10 +1251,16 @@ public sealed class L3QuicServer : IAsyncDisposable
             if (!await WaitQuietlyAsync(task, _options.ShutdownTimeout).ConfigureAwait(false)) timedOut = true;
         }
         await WaitQuietlyAsync(_tunPump).ConfigureAwait(false);
-        await WaitQuietlyAsync(_tunWriter).ConfigureAwait(false);
+        bool tunWriterStopped = await WaitQuietlyAsync(_tunWriter, _options.ShutdownTimeout).ConfigureAwait(false);
+        if (!tunWriterStopped) timedOut = true;
         await WaitQuietlyAsync(_expiryLoop).ConfigureAwait(false);
-        try { await _tun.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        // Never dispose the TUN underneath an in-flight write; a stuck write leaves cleanup pending.
+        if (tunWriterStopped)
+        {
+            try { await _tun.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
         try { _cts.Dispose(); } catch (Exception) { }
+        _tunReady.Writer.TryComplete();
         if (timedOut) throw new TimeoutException("L3 QUIC server did not finish disposing within ShutdownTimeout.");
     }
 

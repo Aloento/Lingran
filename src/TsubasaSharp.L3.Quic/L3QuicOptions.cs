@@ -128,7 +128,10 @@ public sealed class L3QuicServerOptions
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ReassemblyTimeout { get; init; } = L3Protocol.DefaultReassemblyTimeout;
     public L3CreditLimits CreditLimits { get; init; } = L3CreditLimits.Default;
-    public int TunWriteQueueCapacity { get; init; } = 256;
+    /// <summary>Per-session bound on IP packets waiting for the single fair TUN writer (design default 512).</summary>
+    public int TunWriteQueueCapacity { get; init; } = 512;
+    /// <summary>Per-session byte budget for IP packets waiting for the TUN writer (design default 768 KiB).</summary>
+    public int TunWriteByteBudget { get; init; } = 768 * 1024;
     public int PerSessionQueueCapacity { get; init; } = 64;
     /// <summary>MsQuic's bounded datagram receive queue; pre-admission datagrams are drained and discarded from it.</summary>
     public int ReceivedDatagramQueueCapacity { get; init; } = 32;
@@ -147,6 +150,7 @@ public sealed class L3QuicServerOptions
         if (MaxConcurrentConnections is < 0 or > 64) throw new ArgumentOutOfRangeException(nameof(MaxConcurrentConnections), "MaxConcurrentConnections must be 0..64.");
         if (EffectiveMaxConnections < 1) throw new ArgumentOutOfRangeException(nameof(MaxConcurrentConnections));
         if (TunWriteQueueCapacity is < 1 or > 65536) throw new ArgumentOutOfRangeException(nameof(TunWriteQueueCapacity));
+        if (TunWriteByteBudget is < 1536 or > 64 * 1024 * 1024) throw new ArgumentOutOfRangeException(nameof(TunWriteByteBudget));
         if (PerSessionQueueCapacity is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(PerSessionQueueCapacity));
         if (ReceivedDatagramQueueCapacity is < 1 or > 4096) throw new ArgumentOutOfRangeException(nameof(ReceivedDatagramQueueCapacity));
         L3_RequirePositive(HandshakeTimeout, nameof(HandshakeTimeout));
