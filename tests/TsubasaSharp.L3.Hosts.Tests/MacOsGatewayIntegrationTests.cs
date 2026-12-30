@@ -297,7 +297,7 @@ public sealed class MacOsGatewayIntegrationTests
             // A normal-TTL UDP datagram to a closed public port makes the remote host return an ICMPv4
             // Destination Unreachable / Port Unreachable through the real network. The PF kernel state must match
             // that error and translate BOTH the outer IPv4 destination (1.1.1.1 -> lease) and the quoted inner
-            // IPv4/UDP tuple (egress address:port -> lease:sourcePort, lease -> 1.1.1.1) back to the lease.
+            // IPv4/UDP tuple back to the lease's original tuple (lease:sourcePort -> 1.1.1.1:33434).
             byte[]? matchedError = null;
             string lastState = string.Empty;
             ushort[] sourcePorts = [40403, 40404];
