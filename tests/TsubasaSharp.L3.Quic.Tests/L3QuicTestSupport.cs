@@ -212,6 +212,7 @@ internal sealed class L3ServerSpec
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(3);
     public TimeSpan ReassemblyTimeout { get; init; } = TimeSpan.FromMilliseconds(500);
     public int PerSessionQueueCapacity { get; init; } = 64;
+    public int ReceivedDatagramQueueCapacity { get; init; } = 32;
     public int TunWriteQueueCapacity { get; init; } = 512;
     public int TunWriteByteBudget { get; init; } = 768 * 1024;
     /// <summary>Optional TUN factory; the server takes ownership and disposes the created device.</summary>
@@ -268,6 +269,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
                 ShutdownTimeout = spec.ShutdownTimeout,
                 ReassemblyTimeout = spec.ReassemblyTimeout,
                 PerSessionQueueCapacity = spec.PerSessionQueueCapacity,
+                ReceivedDatagramQueueCapacity = spec.ReceivedDatagramQueueCapacity,
                 TunWriteQueueCapacity = spec.TunWriteQueueCapacity,
                 TunWriteByteBudget = spec.TunWriteByteBudget,
                 AfterConfirmedWritten = spec.AfterConfirmedWritten,
@@ -306,6 +308,7 @@ internal sealed class L3ServerHarness : IAsyncDisposable
         ShutdownTimeout = TimeSpan.FromSeconds(2),
         IdleTimeout = TimeSpan.FromSeconds(30),
         PerSessionQueueCapacity = Spec.PerSessionQueueCapacity,
+        ReceivedDatagramQueueCapacity = Spec.ReceivedDatagramQueueCapacity,
     };
 
     public async Task<(L3QuicClientSession Session, L3MemoryTun Tun)> ConnectAsync(

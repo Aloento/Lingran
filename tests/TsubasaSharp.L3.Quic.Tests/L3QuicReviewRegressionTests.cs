@@ -239,6 +239,10 @@ public sealed class L3QuicReviewRegressionTests
             TunFactory = () => blockingTun,
             ShutdownTimeout = TimeSpan.FromSeconds(1),
             PerSessionQueueCapacity = 64,
+            // The burst intentionally exceeds the default 32-datagram MsQuic receive queue while the writer is
+            // blocked. Raise only this transport intake bound so all 40 packets reach the server's own queue and
+            // the test measures the per-session TUN byte budget rather than transport-level datagram drops.
+            ReceivedDatagramQueueCapacity = 128,
             TunWriteQueueCapacity = 64,
             TunWriteByteBudget = 1536,
         }, cancellationToken: timeout.Token);
@@ -282,6 +286,35 @@ public sealed class L3QuicReviewRegressionTests
             await session.CloseAsync(timeout.Token);
             Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.LeaseCount == 0 && harness.Server.ActiveLeaseCount == 0, TimeSpan.FromSeconds(5), timeout.Token));
         }
+    }
+
+    [L3QuicFact]
+    public async Task Delivery_can_be_observed_before_sender_statistics_settle_and_polling_waits()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using L3ServerHarness harness = await L3ServerHarness.StartAsync(cancellationToken: timeout.Token);
+        var memory = new L3MemoryTun("gated-client-tun", L3Protocol.DefaultMtu);
+        await using var gated = new GatedAfterWriteTun(memory);
+        await using var session = new L3QuicClientSession(harness.ClientOptions(), gated);
+        L3LeaseSnapshot lease = await session.StartAsync(timeout.Token);
+        string clientV6 = lease.Ipv6Address!.ToString();
+        byte[] reply = L3TestPackets.Ipv6IcmpEcho(L3TestPackets.PublicV6, clientV6, 56, 0x7A7A, 1, reply: true);
+        Assert.True(harness.Server.Tun.EnqueueInbound(reply));
+
+        byte[] delivered = await L3TestPackets.ReadWithTimeoutAsync(memory, TimeSpan.FromSeconds(5), timeout.Token);
+        Assert.Equal(reply, delivered);
+        await gated.WriteObserved.WaitAsync(timeout.Token);
+        // The packet is already visible to the peer TUN reader, but WritePacketAsync has not completed, so the
+        // client dispatch pump has not yet incremented PacketsToTun. This is the deterministic window that made
+        // immediate assertions after a TUN read flaky on loaded CI runners.
+        Assert.Equal(0, session.Statistics.PacketsToTun);
+        Task<bool> settled = L3TestPackets.WaitUntilAsync(() => session.Statistics.PacketsToTun == 1, TimeSpan.FromSeconds(5), timeout.Token);
+        await Task.Delay(50, timeout.Token);
+        Assert.False(settled.IsCompleted, "the statistics wait must not finish while the TUN write is still in flight");
+        gated.ReleaseWrite();
+        Assert.True(await settled, $"client PacketsToTun did not settle. Client: {session.Statistics}.");
+        Assert.Equal(1, session.Statistics.PacketsToTun);
+        await session.CloseAsync(timeout.Token);
     }
 
     [L3QuicFact]
@@ -389,6 +422,41 @@ internal class BlockingWriteTun : IL3TunDevice
 
 internal sealed class GatedRecordingTun : BlockingWriteTun
 {
+}
+
+/// <summary>Delivers a packet to its inner memory TUN, then holds WritePacketAsync open until released.</summary>
+internal sealed class GatedAfterWriteTun : IL3TunDevice
+{
+    private readonly IL3TunDevice _inner;
+    private readonly TaskCompletionSource _writeObserved = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _releaseWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _gated;
+
+    public GatedAfterWriteTun(IL3TunDevice inner) => _inner = inner;
+
+    public string Name => _inner.Name;
+    public int Mtu => _inner.Mtu;
+    public Task WriteObserved => _writeObserved.Task;
+    public void ReleaseWrite() => _releaseWrite.TrySetResult();
+
+    public ValueTask<int> ReadPacketAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        _inner.ReadPacketAsync(buffer, cancellationToken);
+
+    public async ValueTask WritePacketAsync(ReadOnlyMemory<byte> packet, CancellationToken cancellationToken = default)
+    {
+        await _inner.WritePacketAsync(packet, cancellationToken).ConfigureAwait(false);
+        if (Interlocked.Increment(ref _gated) == 1)
+        {
+            _writeObserved.TrySetResult();
+            await _releaseWrite.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _releaseWrite.TrySetResult();
+        await _inner.DisposeAsync().ConfigureAwait(false);
+    }
 }
 internal sealed class RecordingLeaseCleaner : IL3LeaseCleaner
 {

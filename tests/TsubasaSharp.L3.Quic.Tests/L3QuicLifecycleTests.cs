@@ -400,6 +400,11 @@ public sealed class L3QuicLifecycleTests
         Assert.True(harness.Server.Tun.EnqueueInbound(reply));
         byte[] received = await session.ReceivedPackets.ReadAsync(timeout.Token);
         Assert.Equal(reply, received);
+        // Delivery unblocks Receipt before the send/dispatch pumps update their post-await counters.
+        Assert.True(await L3TestPackets.WaitUntilAsync(
+            () => session.Statistics.PacketsSent == 1 && session.Statistics.PacketsReceived == 1,
+            TimeSpan.FromSeconds(5), timeout.Token),
+            $"packet statistics did not settle after the roundtrip. Server: {harness.Server.Statistics}; Client: {session.Statistics}.");
         Assert.Equal(1, session.Statistics.PacketsSent);
         Assert.Equal(1, session.Statistics.PacketsReceived);
         await session.CloseAsync(timeout.Token);
