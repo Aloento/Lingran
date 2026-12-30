@@ -65,12 +65,14 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
     {
         ArgumentNullException.ThrowIfNull(plan);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_journal is not null) throw new InvalidOperationException("This client TUN platform transaction is already applied.");
+        if (_journal is not null) throw new InvalidOperationException("This client TUN platform transaction is already applied or has an unresolved rollback; complete RollbackAsync before applying again.");
+        FilePlatformJournalStore? store = null;
+        PlatformTunTransaction? prepared = null;
         try
         {
             ValidateLeaseAndPlan(lease, plan, _request.InterfaceName);
             WindowsL3ClientTunBackend backend = new(_runner, _powerShellPath, _windowsOptions);
-            FilePlatformJournalStore store = FilePlatformJournalStore.Open(_request.StateDirectory);
+            store = FilePlatformJournalStore.Open(_request.StateDirectory);
             _store = store;
             PlatformTunTransactionManager manager = new(backend, store);
             _manager = manager;
@@ -95,8 +97,33 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
                     throw new L3TunHostException("l3.recovery_failed", "A previously applied Windows client TUN journal did not reach a rolled-back state during recovery; refusing to apply new routes.");
                 }
             }
-            PlatformTunTransaction prepared = await manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
+            prepared = await manager.PrepareAsync(plan, cancellationToken).ConfigureAwait(false);
             _journal = await manager.ApplyAsync(prepared, cancellationToken).ConfigureAwait(false);
+        }
+        catch (L3TunHostException)
+        {
+            if (_journal is null)
+            {
+                await DisposeStoreAsync().ConfigureAwait(false);
+            }
+            throw;
+        }
+        catch (PlatformTransactionRollbackException exception)
+        {
+            // The coordinator persisted a non-terminal journal (typically RollbackFailed) before throwing.
+            // Keep the store and manager reachable and restore a non-null journal handle so RollbackAsync on
+            // this same platform retries the persisted compensation instead of taking the no-journal no-op path.
+            _journal = store is null
+                ? (prepared is null ? null : prepared.Journal with { TransactionId = exception.TransactionId, Status = PlatformTransactionStatus.RollbackFailed })
+                : await LoadRetainedJournalAsync(store, prepared, exception.TransactionId).ConfigureAwait(false);
+            if (_journal is null)
+            {
+                await DisposeStoreAsync().ConfigureAwait(false);
+                throw new L3TunHostException("l3.platform_apply_failed",
+                    "The Windows client TUN address/route transaction failed closed before a journal could be retained (" + exception.GetType().Name + ").", exception);
+            }
+            throw new L3TunHostException("l3.rollback_failed",
+                "The Windows client TUN apply failed and compensation also failed; the durable journal was retained for explicit rollback retry.", exception);
         }
         catch (Exception exception) when (exception is not L3TunHostException)
         {
@@ -107,14 +134,33 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
             throw new L3TunHostException("l3.platform_apply_failed",
                 "The Windows client TUN address/route transaction failed closed (" + exception.GetType().Name + ").", exception);
         }
-        catch (L3TunHostException)
+    }
+
+    private static async ValueTask<PlatformTransactionJournal?> LoadRetainedJournalAsync(
+        IPlatformJournalStore store,
+        PlatformTunTransaction? prepared,
+        string transactionId)
+    {
+        try
         {
-            if (_journal is null)
+            PlatformTransactionJournal? persisted = await store.LoadAsync(transactionId, CancellationToken.None).ConfigureAwait(false);
+            if (persisted is not null && prepared is not null
+                && string.Equals(persisted.PlatformId, prepared.Journal.PlatformId, StringComparison.Ordinal)
+                && string.Equals(persisted.TransactionId, transactionId, StringComparison.Ordinal))
             {
-                await DisposeStoreAsync().ConfigureAwait(false);
+                return persisted;
             }
-            throw;
         }
+        catch (Exception)
+        {
+            // Fall through to the in-memory handle: RollbackAsync reloads the authoritative persisted snapshot by id.
+        }
+        if (prepared is null || string.IsNullOrWhiteSpace(transactionId)) return null;
+        return prepared.Journal with
+        {
+            TransactionId = transactionId,
+            Status = PlatformTransactionStatus.RollbackFailed,
+        };
     }
 
     public async ValueTask RollbackAsync(CancellationToken cancellationToken = default)
@@ -153,6 +199,7 @@ public sealed class WindowsL3ClientTunPlatform : IL3ClientTunPlatform
         _store?.Dispose();
         _store = null;
         _manager = null;
+        _journal = null;
         return ValueTask.CompletedTask;
     }
 

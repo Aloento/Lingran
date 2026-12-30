@@ -24,6 +24,7 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
     private static readonly Regex RequestPattern = new(@"FromBase64String\('([A-Za-z0-9+/=]+)'\)", RegexOptions.CultureInvariant);
 
     private int _mutateOperationCounter;
+    private readonly Queue<string> _scheduledMutateFailures = new();
 
     public FakeWindowsL3PowerShellRunner(bool withAutoLinkLocal = false)
     {
@@ -116,8 +117,21 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
     /// <summary>Fails the first mutate batch that contains this operation kind, after earlier operations in that batch were applied.</summary>
     public string? FailOnMutateKindOnce { get; set; }
 
+    /// <summary>Fails the first later operation of each kind in order, before that operation mutates state; used to fail both apply and its first compensation batch.</summary>
+    public void FailMutateKindsInOrder(params string[] kinds)
+    {
+        _scheduledMutateFailures.Clear();
+        foreach (string kind in kinds) _scheduledMutateFailures.Enqueue(kind);
+    }
+
     /// <summary>Fails snapshot requests while set; used to test retained-journal/failed-read behavior.</summary>
     public bool FailSnapshots { get; set; }
+
+    /// <summary>Fails the snapshot whose post-increment SnapshotCount equals this value; zero disables.</summary>
+    public int FailSnapshotAtCount { get; set; }
+
+    /// <summary>Optional hook invoked before each snapshot response, for testing state drift between read/verify.</summary>
+    public Action? BeforeSnapshot { get; set; }
 
     public InterfaceState Interface(int interfaceIndex, string family)
         => Interfaces.Single(row => row.InterfaceIndex == interfaceIndex && row.AddressFamily == family);
@@ -154,6 +168,20 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         });
     }
 
+    public void RenameAdapter(int interfaceIndex, string newName)
+    {
+        AdapterState adapter = Adapters.Single(candidate => candidate.InterfaceIndex == interfaceIndex);
+        adapter.Name = newName;
+        foreach (InterfaceState row in Interfaces.Where(row => row.InterfaceIndex == interfaceIndex)) row.InterfaceAlias = newName;
+        foreach (AddressRecord address in Addresses.Where(address => address.InterfaceIndex == interfaceIndex)) address.InterfaceAlias = newName;
+    }
+
+    public void ReplaceAdapterIdentity(int interfaceIndex, string newName, string newGuid)
+    {
+        RenameAdapter(interfaceIndex, newName);
+        Adapters.Single(candidate => candidate.InterfaceIndex == interfaceIndex).InterfaceGuid = newGuid;
+    }
+
     public string[] RouteLines()
         => Routes.OrderBy(route => route.InterfaceIndex).ThenBy(route => route.DestinationPrefix, StringComparer.Ordinal)
             .ThenBy(route => route.NextHop, StringComparer.Ordinal).ThenBy(route => route.RouteMetric)
@@ -186,8 +214,10 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
         Operations.Add(op);
         if (op == "snapshot")
         {
+            BeforeSnapshot?.Invoke();
             if (FailSnapshots) return new ValueTask<CommandResult>(new CommandResult(1, "", "fake snapshot failure"));
             SnapshotCount++;
+            if (FailSnapshotAtCount == SnapshotCount) return new ValueTask<CommandResult>(new CommandResult(1, "", "fake snapshot failure"));
             return new ValueTask<CommandResult>(new CommandResult(0, SnapshotJson(), ""));
         }
         if (op == "mutate")
@@ -199,6 +229,11 @@ internal sealed class FakeWindowsL3PowerShellRunner : ICommandRunner
                 {
                     string kind = GetString(operation, "Kind");
                     _mutateOperationCounter++;
+                    if (_scheduledMutateFailures.Count != 0 && string.Equals(_scheduledMutateFailures.Peek(), kind, StringComparison.Ordinal))
+                    {
+                        _scheduledMutateFailures.Dequeue();
+                        return new ValueTask<CommandResult>(new CommandResult(1, "", $"fake injected failure before {kind}"));
+                    }
                     if (FailOnMutateKindOnce is not null && string.Equals(FailOnMutateKindOnce, kind, StringComparison.Ordinal))
                     {
                         FailOnMutateKindOnce = null;

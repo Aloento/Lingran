@@ -208,6 +208,10 @@ internal static class WindowsL3ClientTunPlanner
         {
             throw new WindowsPlatformBackendException("interface.kind", $"The adapter '{adapter.Name}' is not a Wintun Userspace Tunnel adapter (interface description '{adapter.InterfaceDescription}', driver description '{adapter.DriverDescription}', component '{adapter.ComponentId}'). Refusing to configure a foreign adapter.");
         }
+        if (string.IsNullOrWhiteSpace(adapter.Guid))
+        {
+            throw new WindowsPlatformBackendException("interface.guid-missing", $"The Wintun adapter '{adapter.Name}' at interface index {adapter.InterfaceIndex} has no InterfaceGuid. Refusing to journal routes/addresses without a stable adapter identity.");
+        }
         if (!IsUp(adapter))
         {
             throw new WindowsPlatformBackendException("interface.not-up", $"The Wintun adapter '{adapter.Name}' is in status '{adapter.Status}', not Up. The Wintun session must be open before preparing a transaction.");
@@ -306,6 +310,7 @@ internal static class WindowsL3ClientTunPlanner
                 PrefixLength = address.PrefixLength,
                 TargetAlias = adapter.Name,
                 TargetInterfaceIndex = adapter.InterfaceIndex,
+                TargetInterfaceGuid = adapter.Guid,
             });
         }
 
@@ -336,6 +341,7 @@ internal static class WindowsL3ClientTunPlanner
                 DestinationPrefix = capture.ToString(),
                 TargetAlias = adapter.Name,
                 TargetInterfaceIndex = adapter.InterfaceIndex,
+                TargetInterfaceGuid = adapter.Guid,
                 NextHop = family == 4 ? "0.0.0.0" : "::",
                 RouteMetric = options.CaptureRouteMetric,
             });
@@ -371,6 +377,7 @@ internal static class WindowsL3ClientTunPlanner
                 DestinationPrefix = prefixText,
                 TargetAlias = physical.Adapter.Name,
                 TargetInterfaceIndex = physical.Route.InterfaceIndex,
+                TargetInterfaceGuid = physical.Adapter.Guid,
                 NextHop = CanonicalAddress(physical.Route.NextHop),
                 RouteMetric = options.BypassRouteMetric,
             });
@@ -499,16 +506,20 @@ internal static class WindowsL3ClientTunPlanner
     {
         _ = ValidateRequirements(requirements);
         List<WindowsL3MutationOperation> operations = new();
-        WindowsL3Adapter? adapter = FindAdapter(snapshot, baseline.Adapter.Name);
-        bool tunOwned = false;
+        int tunIndex = baseline.Adapter.InterfaceIndex;
+        WindowsL3Adapter? adapter = ResolveOwnedAdapter(snapshot, "restore", baseline.Adapter.Name, tunIndex, baseline.Adapter.Guid);
         if (adapter is not null)
         {
             if (!IsWintun(adapter))
             {
-                throw new WindowsPlatformBackendException("restore.interface-kind", $"Cannot restore Windows L3 TUN state: adapter '{adapter.Name}' is no longer a Wintun Userspace Tunnel adapter (description '{adapter.InterfaceDescription}'). Refusing to touch a foreign adapter; the journal is retained.");
+                throw new WindowsPlatformBackendException("restore.interface-kind", $"Cannot restore Windows L3 TUN state: adapter '{adapter.Name}' (interface index {adapter.InterfaceIndex}, GUID {adapter.Guid}) with the journaled identity is no longer a Wintun Userspace Tunnel adapter (description '{adapter.InterfaceDescription}'). Refusing to touch a foreign adapter; the journal is retained.");
             }
-            tunOwned = adapter.InterfaceIndex == baseline.Adapter.InterfaceIndex && GuidMatches(adapter.Guid, baseline.Adapter.Guid);
         }
+        else if (HasAnyStateAtInterface(snapshot, tunIndex))
+        {
+            throw new WindowsPlatformBackendException("restore.interface-missing", $"Cannot restore Windows L3 TUN state: the journaled Wintun adapter '{baseline.Adapter.Name}' (index {tunIndex}, GUID {baseline.Adapter.Guid}) is missing, but interface state still remains at index {tunIndex}. Refusing to touch state without the recorded adapter identity; the journal is retained.");
+        }
+        bool tunOwned = adapter is not null;
 
         if (tunOwned)
         {
@@ -524,7 +535,7 @@ internal static class WindowsL3ClientTunPlanner
                 }
                 else if (candidates.Count != 0)
                 {
-                    throw new WindowsPlatformBackendException("restore.route-collision", $"Cannot restore capture route {capture.DestinationPrefix} on '{capture.TargetAlias}': the prefix is present with a changed or foreign identity. Refusing to delete changed or foreign routing state; the journal is retained.");
+                    throw new WindowsPlatformBackendException("restore.route-collision", $"Cannot restore capture route {capture.DestinationPrefix} on '{adapter!.Name}': the prefix is present with a changed or foreign identity. Refusing to delete changed or foreign routing state; the journal is retained.");
                 }
             }
         }
@@ -532,16 +543,20 @@ internal static class WindowsL3ClientTunPlanner
         for (int index = desired.BypassRoutes.Count - 1; index >= 0; index--)
         {
             WindowsL3OwnedRoute bypass = desired.BypassRoutes[index];
-            WindowsL3Adapter? target = FindAdapter(snapshot, bypass.TargetAlias);
-            if (target is null || target.InterfaceIndex != bypass.TargetInterfaceIndex)
+            IpPrefix prefix = IpPrefix.Parse(bypass.DestinationPrefix);
+            WindowsL3Adapter? target = ResolveOwnedAdapter(snapshot, "restore.route-target", bypass.TargetAlias, bypass.TargetInterfaceIndex, bypass.TargetInterfaceGuid);
+            if (target is null)
             {
+                if (snapshot.Routes.Any(route => route.InterfaceIndex == bypass.TargetInterfaceIndex && route.Prefix == prefix))
+                {
+                    throw new WindowsPlatformBackendException("restore.route-target-missing", $"Cannot restore bypass route {bypass.DestinationPrefix}: its journaled adapter '{bypass.TargetAlias}' (index {bypass.TargetInterfaceIndex}, GUID {bypass.TargetInterfaceGuid}) is missing, but routing state for that prefix remains at the index. Refusing to remove a route without the recorded target identity; the journal is retained.");
+                }
                 continue;
             }
             if (IsWintun(target))
             {
-                throw new WindowsPlatformBackendException("restore.route-target", $"Cannot restore bypass route {bypass.DestinationPrefix}: target '{bypass.TargetAlias}' at interface index {bypass.TargetInterfaceIndex} is now a Wintun adapter. Refusing to remove a route from a TUN; the journal is retained.");
+                throw new WindowsPlatformBackendException("restore.route-target", $"Cannot restore bypass route {bypass.DestinationPrefix}: target '{target.Name}' at interface index {target.InterfaceIndex} (journaled as '{bypass.TargetAlias}') is now a Wintun adapter. Refusing to remove a route from a TUN; the journal is retained.");
             }
-            IpPrefix prefix = IpPrefix.Parse(bypass.DestinationPrefix);
             List<WindowsL3Route> candidates = snapshot.Routes.Where(route => route.InterfaceIndex == target.InterfaceIndex && route.Prefix == prefix).ToList();
             List<WindowsL3Route> exact = candidates.Where(route => RouteMatches(route, bypass)).ToList();
             if (exact.Count != 0)
@@ -550,7 +565,7 @@ internal static class WindowsL3ClientTunPlanner
             }
             else if (candidates.Count != 0)
             {
-                throw new WindowsPlatformBackendException("restore.route-collision", $"Cannot restore bypass route {bypass.DestinationPrefix} on '{bypass.TargetAlias}': the prefix is present with a changed or foreign identity. Refusing to delete changed or foreign routing state; the journal is retained.");
+                throw new WindowsPlatformBackendException("restore.route-collision", $"Cannot restore bypass route {bypass.DestinationPrefix} on '{target.Name}' (journaled as '{bypass.TargetAlias}'): the prefix is present with a changed or foreign identity. Refusing to delete changed or foreign routing state; the journal is retained.");
             }
         }
 
@@ -647,11 +662,11 @@ internal static class WindowsL3ClientTunPlanner
     internal static void PostVerifyApply(WindowsL3Snapshot snapshot, WindowsL3Baseline baseline, WindowsL3Desired desired, WindowsL3Requirements requirements)
     {
         ParsedRequirements parsed = ValidateRequirements(requirements);
-        WindowsL3Adapter adapter = FindAdapter(snapshot, baseline.Adapter.Name)
-            ?? throw Verify("write.apply-verify", $"The Wintun adapter '{baseline.Adapter.Name}' disappeared while applying the transaction.");
-        if (adapter.InterfaceIndex != baseline.Adapter.InterfaceIndex || !GuidMatches(adapter.Guid, baseline.Adapter.Guid) || !IsWintun(adapter))
+        WindowsL3Adapter adapter = ResolveOwnedAdapter(snapshot, "write.apply-verify", baseline.Adapter.Name, baseline.Adapter.InterfaceIndex, baseline.Adapter.Guid)
+            ?? throw Verify("write.apply-verify", $"The Wintun adapter '{baseline.Adapter.Name}' (index {baseline.Adapter.InterfaceIndex}, GUID {baseline.Adapter.Guid}) disappeared while applying the transaction.");
+        if (!IsWintun(adapter))
         {
-            throw Verify("write.apply-verify", $"The Wintun adapter '{adapter.Name}' identity changed while applying the transaction (expected index {baseline.Adapter.InterfaceIndex}, guid {baseline.Adapter.Guid}; observed index {adapter.InterfaceIndex}, guid {adapter.Guid}).");
+            throw Verify("write.apply-verify", $"The adapter '{adapter.Name}' with journaled identity (index {adapter.InterfaceIndex}, GUID {adapter.Guid}) is no longer a Wintun Userspace Tunnel adapter after applying the transaction.");
         }
         if (!IsUp(adapter)) throw Verify("write.apply-verify", $"The Wintun adapter '{adapter.Name}' is no longer Up after applying the transaction (status '{adapter.Status}').");
         VerifyInterfaceAfterApply(snapshot, adapter, desired.Ipv4, 4);
@@ -703,15 +718,15 @@ internal static class WindowsL3ClientTunPlanner
         }
         foreach (WindowsL3OwnedRoute bypass in desired.BypassRoutes)
         {
-            WindowsL3Adapter target = FindAdapter(snapshot, bypass.TargetAlias)
-                ?? throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} targets '{bypass.TargetAlias}', which disappeared while applying the transaction.");
-            if (target.InterfaceIndex != bypass.TargetInterfaceIndex || IsWintun(target))
+            WindowsL3Adapter target = ResolveOwnedAdapter(snapshot, "write.apply-verify.route-target", bypass.TargetAlias, bypass.TargetInterfaceIndex, bypass.TargetInterfaceGuid)
+                ?? throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} targets '{bypass.TargetAlias}' (index {bypass.TargetInterfaceIndex}, GUID {bypass.TargetInterfaceGuid}), which disappeared while applying the transaction.");
+            if (IsWintun(target))
             {
-                throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} target '{bypass.TargetAlias}' changed identity/kind while applying the transaction.");
+                throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} target '{target.Name}' (journaled as '{bypass.TargetAlias}', index {target.InterfaceIndex}) changed kind to a Wintun adapter while applying the transaction.");
             }
             if (!snapshot.Routes.Any(route => RouteMatches(route, bypass)))
             {
-                throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} via '{bypass.TargetAlias}' (next hop {bypass.NextHop}, metric {bypass.RouteMetric}) is missing after applying the transaction.");
+                throw Verify("write.apply-verify", $"Bypass route {bypass.DestinationPrefix} via '{target.Name}' (next hop {bypass.NextHop}, metric {bypass.RouteMetric}) is missing after applying the transaction.");
             }
         }
     }
@@ -734,11 +749,15 @@ internal static class WindowsL3ClientTunPlanner
 
     internal static void PostVerifyRestore(WindowsL3Snapshot snapshot, WindowsL3Baseline baseline, WindowsL3Desired desired)
     {
-        WindowsL3Adapter? adapter = FindAdapter(snapshot, baseline.Adapter.Name);
-        bool tunOwned = adapter is not null && adapter.InterfaceIndex == baseline.Adapter.InterfaceIndex && GuidMatches(adapter.Guid, baseline.Adapter.Guid);
-        if (tunOwned)
+        int tunIndex = baseline.Adapter.InterfaceIndex;
+        WindowsL3Adapter? adapter = ResolveOwnedAdapter(snapshot, "write.restore-verify", baseline.Adapter.Name, tunIndex, baseline.Adapter.Guid);
+        if (adapter is not null)
         {
-            WindowsL3Adapter owner = adapter!;
+            if (!IsWintun(adapter))
+            {
+                throw Verify("write.restore-verify", $"The adapter '{adapter.Name}' with journaled identity (index {adapter.InterfaceIndex}, GUID {adapter.Guid}) is no longer a Wintun Userspace Tunnel adapter after rollback.");
+            }
+            WindowsL3Adapter owner = adapter;
             List<WindowsL3Route> tunRoutes = snapshot.Routes.Where(route => route.InterfaceIndex == owner.InterfaceIndex).ToList();
             foreach (WindowsL3OwnedRoute capture in desired.CaptureRoutes)
             {
@@ -759,10 +778,17 @@ internal static class WindowsL3ClientTunPlanner
             VerifyInterfaceAfterRestore(snapshot, owner, baseline.Ipv4, 4);
             VerifyInterfaceAfterRestore(snapshot, owner, baseline.Ipv6, 6);
         }
+        else if (HasAnyStateAtInterface(snapshot, tunIndex))
+        {
+            throw Verify("write.restore-verify", $"The journaled Wintun adapter '{baseline.Adapter.Name}' (index {tunIndex}, GUID {baseline.Adapter.Guid}) is missing, but interface routes/addresses/rows still remain at index {tunIndex} after rollback.");
+        }
         foreach (WindowsL3OwnedRoute bypass in desired.BypassRoutes)
         {
-            WindowsL3Adapter? target = FindAdapter(snapshot, bypass.TargetAlias);
-            if (target is null || target.InterfaceIndex != bypass.TargetInterfaceIndex) continue;
+            WindowsL3Adapter? target = ResolveOwnedAdapter(snapshot, "write.restore-verify.route-target", bypass.TargetAlias, bypass.TargetInterfaceIndex, bypass.TargetInterfaceGuid);
+            if (target is not null && IsWintun(target))
+            {
+                throw Verify("write.restore-verify", $"Bypass route {bypass.DestinationPrefix} target '{target.Name}' (journaled as '{bypass.TargetAlias}', index {target.InterfaceIndex}) is a Wintun adapter after rollback.");
+            }
             if (snapshot.Routes.Any(route => RouteMatches(route, bypass)))
             {
                 throw Verify("write.restore-verify", $"Owned bypass route {bypass.DestinationPrefix} on '{bypass.TargetAlias}' is still present after rollback.");
@@ -950,6 +976,10 @@ internal static class WindowsL3ClientTunPlanner
         {
             throw new WindowsPlatformBackendException("route.physical-is-wintun", $"The best non-target IPv{family} default route is on Wintun interface '{adapter.Name}'. Refusing to install bypass routes on another Wintun interface.");
         }
+        if (string.IsNullOrWhiteSpace(adapter.Guid))
+        {
+            throw new WindowsPlatformBackendException("route.physical-identity-missing", $"The original IPv{family} default path '{adapter.Name}' at interface index {adapter.InterfaceIndex} has no InterfaceGuid. Refusing to install bypass routes without a stable target identity.");
+        }
         WindowsL3IpInterface row = FindIpInterface(snapshot, chosen.InterfaceIndex, FamilyName(family))
             ?? throw new WindowsPlatformBackendException("snapshot.incomplete", $"The original IPv{family} default route references interface index {chosen.InterfaceIndex}, which has no IPv{family} NetIPInterface record.");
         if (!IsActive(adapter, row))
@@ -978,6 +1008,46 @@ internal static class WindowsL3ClientTunPlanner
     private static WindowsL3Adapter? FindAdapter(WindowsL3Snapshot snapshot, string alias)
         => snapshot.Adapters.FirstOrDefault(adapter => string.Equals(adapter.Name, alias, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Resolves a journaled adapter target by recorded interface GUID and interface index. The alias is display metadata
+    /// only and may change. Returns null only when the recorded target is provably absent from this snapshot (no GUID
+    /// match and no adapter at the recorded index); callers must then prove no owned state remains before skipping it.
+    /// Reused indexes, reindexed GUIDs, duplicate GUIDs, and missing recorded GUIDs fail closed.
+    /// </summary>
+    private static WindowsL3Adapter? ResolveOwnedAdapter(WindowsL3Snapshot snapshot, string operation, string expectedAlias, int expectedIndex, string expectedGuid)
+    {
+        if (expectedIndex <= 0 || string.IsNullOrWhiteSpace(expectedGuid))
+        {
+            throw new WindowsPlatformBackendException(operation + ".adapter-identity", $"The journaled target '{expectedAlias}' at interface index {expectedIndex} has no valid recorded interface GUID. Refusing to resolve owned state by alias or by a possibly reused index; the journal is retained.");
+        }
+        List<WindowsL3Adapter> byGuid = snapshot.Adapters.Where(adapter => GuidEquals(adapter.Guid, expectedGuid)).ToList();
+        if (byGuid.Count > 1)
+        {
+            throw new WindowsPlatformBackendException(operation + ".adapter-ambiguous", $"More than one adapter reports the journaled interface GUID {expectedGuid} for '{expectedAlias}' (index {expectedIndex}). Refusing to choose an ownership target; the journal is retained.");
+        }
+        if (byGuid.Count == 1)
+        {
+            WindowsL3Adapter match = byGuid[0];
+            if (match.InterfaceIndex != expectedIndex)
+            {
+                throw new WindowsPlatformBackendException(operation + ".adapter-reindexed", $"The adapter with journaled GUID {expectedGuid} for '{expectedAlias}' moved from interface index {expectedIndex} to {match.InterfaceIndex} (current alias '{match.Name}'). Refusing to retarget owned state across a reindex; the journal is retained.");
+            }
+            return match;
+        }
+        WindowsL3Adapter? occupant = snapshot.Adapters.FirstOrDefault(adapter => adapter.InterfaceIndex == expectedIndex);
+        if (occupant is not null)
+        {
+            throw new WindowsPlatformBackendException(operation + ".adapter-replaced", $"The journaled target '{expectedAlias}' (interface index {expectedIndex}, GUID {expectedGuid}) is missing, and interface index {expectedIndex} is now occupied by '{occupant.Name}' (GUID '{occupant.Guid}'). Refusing to touch a replacement adapter that reused the index; the journal is retained.");
+        }
+        return null;
+    }
+
+    private static bool HasAnyStateAtInterface(WindowsL3Snapshot snapshot, int interfaceIndex)
+        => snapshot.IpInterfaces.Any(row => row.InterfaceIndex == interfaceIndex)
+            || snapshot.Addresses.Any(address => address.InterfaceIndex == interfaceIndex)
+            || snapshot.Routes.Any(route => route.InterfaceIndex == interfaceIndex);
+
+
     private static WindowsL3IpInterface? FindIpInterface(WindowsL3Snapshot snapshot, int interfaceIndex, string familyName)
         => snapshot.IpInterfaces.FirstOrDefault(row => row.InterfaceIndex == interfaceIndex && row.AddressFamily == familyName);
 
@@ -1005,11 +1075,11 @@ internal static class WindowsL3ClientTunPlanner
     private static bool IsConnected(WindowsL3IpInterface row) => string.Equals(row.ConnectionState, "Connected", StringComparison.OrdinalIgnoreCase);
     private static bool IsActive(WindowsL3Adapter adapter, WindowsL3IpInterface row) => IsUp(adapter) && IsConnected(row);
 
-    private static bool GuidMatches(string actual, string expected)
+    private static bool GuidEquals(string actual, string expected)
     {
-        if (string.IsNullOrEmpty(expected)) return true;
-        string normalizedActual = actual.Trim('{', '}');
-        string normalizedExpected = expected.Trim('{', '}');
+        if (string.IsNullOrWhiteSpace(actual) || string.IsNullOrWhiteSpace(expected)) return false;
+        string normalizedActual = actual.Trim().Trim('{', '}');
+        string normalizedExpected = expected.Trim().Trim('{', '}');
         return string.Equals(normalizedActual, normalizedExpected, StringComparison.OrdinalIgnoreCase);
     }
 

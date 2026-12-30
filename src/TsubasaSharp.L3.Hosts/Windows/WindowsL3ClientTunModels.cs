@@ -172,6 +172,7 @@ internal sealed class WindowsL3OwnedAddress
     public int PrefixLength { get; init; }
     public string TargetAlias { get; init; } = "";
     public int TargetInterfaceIndex { get; init; }
+    public string TargetInterfaceGuid { get; init; } = "";
 }
 
 internal sealed class WindowsL3OwnedRoute
@@ -180,6 +181,7 @@ internal sealed class WindowsL3OwnedRoute
     public string DestinationPrefix { get; init; } = "";
     public string TargetAlias { get; init; } = "";
     public int TargetInterfaceIndex { get; init; }
+    public string TargetInterfaceGuid { get; init; } = "";
     public string NextHop { get; init; } = "";
     public int RouteMetric { get; init; }
 }

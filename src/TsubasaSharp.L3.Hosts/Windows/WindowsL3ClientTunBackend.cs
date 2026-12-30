@@ -188,11 +188,12 @@ internal sealed class WindowsL3ClientTunBackend : ITunPlatformBackend, ITunJourn
     {
         WindowsL3Snapshot snapshot = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         IReadOnlyList<WindowsL3MutationOperation> operations = WindowsL3ClientTunPlanner.BuildRestoreOperations(snapshot, payload.Baseline!, payload.Desired!, payload.Requirements!);
-        if (operations.Count == 0)
+        if (operations.Count != 0)
         {
-            return;
+            await RunMutationAsync(operations, "write.restore", cancellationToken).ConfigureAwait(false);
         }
-        await RunMutationAsync(operations, "write.restore", cancellationToken).ConfigureAwait(false);
+        // Always verify against a fresh snapshot, including the zero-mutation path: an identity lookup or empty
+        // cleanup plan must never mark a transaction RolledBack without proving owned routes/addresses/fields are gone.
         WindowsL3Snapshot after = await ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
         WindowsL3ClientTunPlanner.PostVerifyRestore(after, payload.Baseline!, payload.Desired!);
     }

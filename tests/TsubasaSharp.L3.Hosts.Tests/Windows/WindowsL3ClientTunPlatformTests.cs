@@ -315,6 +315,93 @@ public sealed class WindowsL3ClientTunPlatformTests
     }
 
     [Fact]
+    public async Task ApplyCompensationFailureRetainsJournalSoRollbackCanRetryToBaseline()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.FailMutateKindsInOrder("addRoute", "removeAddress");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using (WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir))
+            {
+                L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.ApplyAsync(Lease(3), Planned(3)));
+                Assert.Equal("l3.rollback_failed", failure.Code);
+                Assert.Contains("durable journal was retained", failure.Message);
+                Assert.NotNull(FindException<PlatformTransactionRollbackException>(failure));
+                Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+                string[] partialRoutes = fake.RouteLines();
+                Assert.NotEqual(baselineAddresses, fake.AddressLines());
+                Assert.NotEqual(baselineRoutes, partialRoutes);
+
+                // A second injected compensation failure must keep the journal handle retained, not turn rollback into a no-op.
+                fake.FailOnMutateKindOnce = "removeAddress";
+                L3TunHostException retryFailure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+                Assert.Equal("l3.rollback_failed", retryFailure.Code);
+                Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+                Assert.NotEqual(baselineAddresses, fake.AddressLines());
+                Assert.Equal(partialRoutes, fake.RouteLines());
+
+                await platform.RollbackAsync();
+                AssertBaselineTun(fake);
+                Assert.Equal(baselineRoutes, fake.RouteLines());
+                Assert.Equal(baselineAddresses, fake.AddressLines());
+                Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+                await platform.RollbackAsync();
+
+                await platform.ApplyAsync(Lease(3), Planned(3));
+                AssertAppliedDualStack(fake);
+                await platform.RollbackAsync();
+                AssertBaselineTun(fake);
+                Assert.Equal(baselineRoutes, fake.RouteLines());
+                Assert.Equal(baselineAddresses, fake.AddressLines());
+                Assert.Equal(new[] { "RolledBack", "RolledBack" }, JournalStatuses(dir));
+            }
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ApplyCompensationFailureJournalIsRecoveredByFreshPlatformAfterDispose()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        fake.FailMutateKindsInOrder("addRoute", "removeAddress");
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using (WindowsL3ClientTunPlatform first = CreatePlatform(fake, dir))
+            {
+                L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await first.ApplyAsync(Lease(3), Planned(3)));
+                Assert.Equal("l3.rollback_failed", failure.Code);
+                Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+            }
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+
+            await using (WindowsL3ClientTunPlatform second = CreatePlatform(fake, dir))
+            {
+                await second.ApplyAsync(Lease(3), Planned(3));
+                AssertAppliedDualStack(fake);
+                Assert.Equal(new[] { "Applied", "RolledBack" }, JournalStatuses(dir));
+                await second.RollbackAsync();
+                AssertBaselineTun(fake);
+                Assert.Equal(baselineRoutes, fake.RouteLines());
+                Assert.Equal(baselineAddresses, fake.AddressLines());
+                Assert.Equal(new[] { "RolledBack", "RolledBack" }, JournalStatuses(dir));
+            }
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
     public async Task RollbackFailureRetainsDurableJournalAndRetryRestoresBaseline()
     {
         var fake = new FakeWindowsL3PowerShellRunner();
@@ -383,6 +470,195 @@ public sealed class WindowsL3ClientTunPlatformTests
                 Assert.Equal(baselineAddresses, fake.AddressLines());
             }
             Assert.Equal(new[] { "RolledBack", "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackFollowsWintunAdapterIdentityAcrossAliasRename()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            fake.RenameAdapter(FakeWindowsL3PowerShellRunner.TunIndex, "ts-renamed-tun");
+
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Empty(fake.TunAddresses);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackFollowsBypassAdapterIdentityAcrossAliasRename()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            fake.RenameAdapter(FakeWindowsL3PowerShellRunner.PhysicalIndex, "Ethernet-renamed");
+
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.DoesNotContain(fake.Routes, route => route.DestinationPrefix == "203.0.113.10/32");
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RollbackFailsClosedWhenWintunAdapterIndexIsReused()
+    {
+        await AssertRollbackFailsClosedThenRetryAfterRevertAsync(fake =>
+        {
+            fake.ReplaceAdapterIdentity(FakeWindowsL3PowerShellRunner.TunIndex, "ts-reused-tun", "{33333333-3333-3333-3333-333333333333}");
+            return () => fake.ReplaceAdapterIdentity(FakeWindowsL3PowerShellRunner.TunIndex, FakeWindowsL3PowerShellRunner.TunAlias, "{11111111-1111-1111-1111-111111111111}");
+        }, "restore.adapter-replaced");
+    }
+
+    [Fact]
+    public async Task RollbackFailsClosedWhenBypassAdapterIndexIsReused()
+    {
+        await AssertRollbackFailsClosedThenRetryAfterRevertAsync(fake =>
+        {
+            fake.ReplaceAdapterIdentity(FakeWindowsL3PowerShellRunner.PhysicalIndex, "Ethernet-reused", "{44444444-4444-4444-4444-444444444444}");
+            return () => fake.ReplaceAdapterIdentity(FakeWindowsL3PowerShellRunner.PhysicalIndex, FakeWindowsL3PowerShellRunner.PhysicalAlias, "{22222222-2222-2222-2222-222222222222}");
+        }, "restore.route-target.adapter-replaced");
+    }
+
+    [Fact]
+    public async Task RollbackFailsClosedWhenWintunAdapterIsReindexed()
+    {
+        await AssertRollbackFailsClosedThenRetryAfterRevertAsync(fake =>
+        {
+            FakeWindowsL3PowerShellRunner.AdapterState adapter = fake.Adapters.Single(candidate => candidate.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            adapter.InterfaceIndex += 100;
+            return () => adapter.InterfaceIndex -= 100;
+        }, "restore.adapter-reindexed");
+    }
+
+    [Fact]
+    public async Task RollbackFailsClosedWhenWintunTargetIsMissing()
+    {
+        await AssertRollbackFailsClosedThenRetryAfterRevertAsync(fake =>
+        {
+            FakeWindowsL3PowerShellRunner.AdapterState removed = fake.Adapters.Single(adapter => adapter.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Adapters.Remove(removed);
+            return () => fake.Adapters.Add(removed);
+        }, "restore.interface-missing");
+    }
+
+    [Fact]
+    public async Task RollbackFailsClosedWhenBypassTargetIsMissing()
+    {
+        await AssertRollbackFailsClosedThenRetryAfterRevertAsync(fake =>
+        {
+            FakeWindowsL3PowerShellRunner.AdapterState removed = fake.Adapters.Single(adapter => adapter.InterfaceIndex == FakeWindowsL3PowerShellRunner.PhysicalIndex);
+            fake.Adapters.Remove(removed);
+            return () => fake.Adapters.Add(removed);
+        }, "restore.route-target-missing");
+    }
+
+    [Fact]
+    public async Task RollbackCleansBypassRoutesWhenWintunAdapterProvablyDisappearedWithItsState()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] physicalBaselineRoutes = fake.RouteLines().Where(line => line.Split('|')[1] != "42").ToArray();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            fake.Adapters.RemoveAll(adapter => adapter.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Interfaces.RemoveAll(row => row.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Addresses.RemoveAll(address => address.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+            fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex);
+
+            await platform.RollbackAsync();
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+            Assert.Equal(physicalBaselineRoutes, fake.RouteLines());
+            Assert.DoesNotContain(fake.Routes, route => route.DestinationPrefix == "203.0.113.10/32" || route.DestinationPrefix == "2001:db8:ffff::10/128");
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreWithZeroMutationsStillRunsFreshPostVerifyAndRetainsJournalOnDrift()
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            // Fail only the post-mutation snapshot of the first rollback: all restore mutations land, then the
+            // verification read fails, leaving a RollbackFailed journal over already-restored OS state.
+            fake.FailSnapshotAtCount = fake.SnapshotCount + 2;
+            L3TunHostException firstFailure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", firstFailure.Code);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            fake.FailSnapshotAtCount = 0;
+
+            // The next restore builds zero mutations. Inject an owned capture route before its second snapshot so
+            // only unconditional PostVerifyRestore on a fresh snapshot can catch the drift and retain the journal.
+            int snapshotsSeen = 0;
+            fake.BeforeSnapshot = () =>
+            {
+                snapshotsSeen++;
+                if (snapshotsSeen == 2)
+                {
+                    fake.AddRoute("IPv4", "198.51.100.0/24", FakeWindowsL3PowerShellRunner.TunIndex, "0.0.0.0", 1, "NetMgmt");
+                    fake.BeforeSnapshot = null;
+                }
+            };
+            int mutationsBefore = fake.MutationCount;
+            L3TunHostException driftFailure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", driftFailure.Code);
+            WindowsPlatformBackendException? verifyFailure = FindBackendFailure(driftFailure);
+            Assert.NotNull(verifyFailure);
+            Assert.Equal("write.restore-verify", verifyFailure!.Operation);
+            Assert.Equal(mutationsBefore, fake.MutationCount);
+            Assert.Equal(2, snapshotsSeen);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+            Assert.Contains("198.51.100.0/24|42|0.0.0.0|1|NetMgmt", fake.RouteLines());
+
+            fake.Routes.RemoveAll(route => route.InterfaceIndex == FakeWindowsL3PowerShellRunner.TunIndex && route.DestinationPrefix == "198.51.100.0/24");
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
         }
         finally
         {
@@ -719,6 +995,49 @@ public sealed class WindowsL3ClientTunPlatformTests
         }
     }
 
+    private static async Task AssertRollbackFailsClosedThenRetryAfterRevertAsync(
+        Func<FakeWindowsL3PowerShellRunner, Action> disrupt,
+        string expectedOperation)
+    {
+        var fake = new FakeWindowsL3PowerShellRunner();
+        string dir = NewStateDirectory();
+        try
+        {
+            string[] baselineRoutes = fake.RouteLines();
+            string[] baselineAddresses = fake.AddressLines();
+            await using WindowsL3ClientTunPlatform platform = CreatePlatform(fake, dir);
+            await platform.ApplyAsync(Lease(3), Planned(3));
+            string[] appliedRoutes = fake.RouteLines();
+            string[] appliedAddresses = fake.AddressLines();
+            Action revert = disrupt(fake);
+            int mutationsBefore = fake.MutationCount;
+            int snapshotsBefore = fake.SnapshotCount;
+
+            L3TunHostException failure = await Assert.ThrowsAsync<L3TunHostException>(async () => await platform.RollbackAsync());
+            Assert.Equal("l3.rollback_failed", failure.Code);
+            Assert.Contains("durable journal was retained", failure.Message);
+            WindowsPlatformBackendException? backendFailure = FindBackendFailure(failure);
+            Assert.NotNull(backendFailure);
+            Assert.Equal(expectedOperation, backendFailure!.Operation);
+            Assert.Equal(mutationsBefore, fake.MutationCount);
+            Assert.Equal(snapshotsBefore + 1, fake.SnapshotCount);
+            Assert.Equal(new[] { "RollbackFailed" }, JournalStatuses(dir));
+            Assert.Equal(appliedRoutes, fake.RouteLines());
+            Assert.Equal(appliedAddresses, fake.AddressLines());
+
+            revert();
+            await platform.RollbackAsync();
+            AssertBaselineTun(fake);
+            Assert.Equal(baselineRoutes, fake.RouteLines());
+            Assert.Equal(baselineAddresses, fake.AddressLines());
+            Assert.Equal(new[] { "RolledBack" }, JournalStatuses(dir));
+        }
+        finally
+        {
+            TryDelete(dir);
+        }
+    }
+
     private static L3ClientPlatformRequest Request(string stateDirectory)
         => new(FakeWindowsL3PowerShellRunner.TunAlias, stateDirectory, "/usr/sbin/ip", new LinuxPlatformOptions());
 
@@ -826,6 +1145,15 @@ public sealed class WindowsL3ClientTunPlatformTests
         for (Exception? current = exception; current is not null; current = current.InnerException)
         {
             if (current is WindowsPlatformBackendException backend) return backend;
+        }
+        return null;
+    }
+
+    private static T? FindException<T>(Exception exception) where T : Exception
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is T found) return found;
         }
         return null;
     }
