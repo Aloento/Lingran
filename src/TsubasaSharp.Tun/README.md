@@ -229,6 +229,19 @@ value. The adapter invokes an absolute `ip` executable through `ProcessStartInfo
 an argument vector. It never invokes a shell, interpolates command lines or invokes `sudo`;
 `CommandRequest.Display` is diagnostic quoting only.
 
+Kernel-managed IPv6 link-local addresses (`fe80::/10`) that Linux assigns when a TUN link comes up
+are not treated as managed interface-address state: collision checks and readback ignore them,
+`PrepareAsync` does not reject them, and rollback removes only the exact journaled lease address,
+never the kernel link-local address. IPv4 and global IPv6 addresses remain collision-checked.
+
+`ip rule show` and `ip route show` omit host prefix lengths: IPv4 `/32` and IPv6 `/128` selectors and
+destinations print as bare addresses, and an all-address rule selector omits `to`. Rule readback and
+comparison normalize selectors to that kernel-canonical form, while `ip rule add` keeps CIDR syntax;
+rule writes also accept the CIDR-spelled equivalent from older journals. Route destination parsing
+accepts both kernel bare host addresses and CIDR, so host capture routes and main-table host-route
+collision checks round-trip and still fail closed on foreign state. Route readback returns the
+canonical journal form (`prefix dev iface table N`) after matching either display form.
+
 Defaults are capture table `51820`, bypass-rule priorities starting at `16000` and dispatch priority
 `17000`. `LinuxPlatformOptions` may change these while preserving strict ordering constraints.
 Callers should keep these resources exclusively owned while a transaction is active.
