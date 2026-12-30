@@ -1,0 +1,132 @@
+"""Shared constants and helpers for the C1 evaluation harness.
+
+Gate status: this repository code prepares C1 execution. No artifact produced by this
+code is a C1 gate result unless the lead-approved frozen corpus/manifest and custodian
+and independent red-team protocol are followed. Every non-gate run carries GATE_STATUS.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+GATE_STATUS_NONGATE = "NOT_A_GATE"
+GATE_STATUS_PREP = "C1_PREP_ONLY"
+DESIGN_SHA256 = "38388c0be0ba00210233297a4c73012f3d6d72f02164156c7d0cfaa93fc3933a"
+PLAN_V12_SHA256 = "fcdc8031dd613ffbcc766dfc81700fd4b6c2150d6ea0dd60ca03892d675f7344"
+FEATURE_VERSION = "c1-shape-v1"
+ALPHA_GRID = (0.001, 0.01)
+MIN_HOLDOUT_TUNNEL_PER_CELL = 30
+TARGET_HOLDOUT_TUNNEL_PER_CELL = 60
+MIN_NORMAL_TOTAL = 30000
+MIN_NORMAL_HOLDOUT = 6000
+TARGET_NORMAL_TOTAL = 50000
+DEFAULT_BOOTSTRAP_REPLICATES = 10000
+DEFAULT_SEED = 20261230
+
+# Frozen workload definitions (design section 3). "max_observation_s" is the hard cap;
+# feature extraction uses the design section 5 first-30-second window unless a workload
+# cap is shorter (none of W1-W6 has a cap shorter than 30 s; see README interpretation note).
+WORKLOADS: dict[str, dict[str, Any]] = {
+    "W1": {"name": "idle", "cap_mbps": 0.0, "max_observation_s": 30, "feature_window_s": 30},
+    "W2": {"name": "100_small_flows", "cap_mbps": 2.0, "max_observation_s": 120, "feature_window_s": 30},
+    "W3": {"name": "1mb_up_down", "cap_mbps": 4.0, "max_observation_s": 90, "feature_window_s": 30},
+    "W4": {"name": "30s_bulk", "cap_mbps": 4.0, "max_observation_s": 30, "feature_window_s": 30},
+    "W5": {"name": "8_concurrent", "cap_mbps": 4.0, "max_observation_s": 60, "feature_window_s": 30},
+    "W6": {"name": "resume_after_30s_idle", "cap_mbps": 4.0, "max_observation_s": 90, "feature_window_s": 30},
+}
+
+NORMAL_PROFILES = ("web", "streaming", "bulk", "conferencing", "api")
+CANDIDATES_PRIMARY = ("S2", "U2")
+CANDIDATES_ALL = ("S2", "U2", "U1")
+
+RAW_SHAPE_KEYS = (
+    "session_id", "direction", "relative_time_us", "packet_wire_length",
+    "ip_payload_length", "udp_datagram_boundary",
+)
+
+
+class C1Error(RuntimeError):
+    """Fail-closed C1 harness error."""
+
+
+def utc_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_text(text: str) -> str:
+    return sha256_bytes(text.encode("utf-8"))
+
+
+def sha256_file(path: Path | str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_json(path: Path | str, obj: Any) -> None:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=2, sort_keys=False, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def read_json(path: Path | str) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def write_jsonl(path: Path | str, rows: Iterable[dict[str, Any]]) -> int:
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    tmp = p.with_name(p.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        for row in rows:
+            f.write(canonical_json(row) + "\n")
+            n += 1
+    os.replace(tmp, p)
+    return n
+
+
+def read_jsonl(path: Path | str) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8") as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                raise C1Error(f"{path}:{lineno}: invalid JSON: {e}") from e
+    return rows
+
+
+def assert_non_gate_marker(obj: dict[str, Any]) -> None:
+    """Every pilot/mechanics artifact must explicitly carry the non-gate marker."""
+    if obj.get("gate_status") != GATE_STATUS_NONGATE:
+        raise C1Error("non-gate artifact must carry gate_status=NOT_A_GATE")
+
+
+def fail(msg: str) -> "NoReturn":
+    raise C1Error(msg)
+
+
+def eprint(*args: Any) -> None:
+    print(*args, file=sys.stderr)
+

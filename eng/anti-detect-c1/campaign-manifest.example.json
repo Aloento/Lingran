@@ -1,0 +1,90 @@
+{
+  "_comment": "C1 campaign manifest TEMPLATE (preparation). Replace placeholders before use. No secrets in manifest; credentials via environment variable names only.",
+  "run_id": "c1-REPLACE-RUN-ID",
+  "mode": "non_gate",
+  "gate_status": "NOT_A_GATE",
+  "platform": {
+    "os": "linux-x64",
+    "host": "REPLACE-HOST",
+    "iface": "REPLACE-IFACE",
+    "use_sudo": false
+  },
+  "target": {
+    "host": "REPLACE-TARGET-HOST",
+    "port": 0
+  },
+  "capture": {
+    "client_ip": "REPLACE-CLIENT-IP",
+    "server_ip": "REPLACE-SERVER-IP",
+    "bpf_filter": "REPLACE PER-SESSION BPF FILTER e.g. host REPLACE-CLIENT-IP and host REPLACE-SERVER-IP",
+    "isolation": "REPLACE e.g. per_session_netns; required for gate_candidate",
+    "snaplen": 96,
+    "keep_audit_pcap": false
+  },
+  "candidates": {
+    "S2": {
+      "proxy_host": "127.0.0.1",
+      "proxy_port": 0,
+      "launch_cmd": [
+        "REPLACE",
+        "SERVER/CLI LAUNCH COMMAND"
+      ],
+      "env": {},
+      "ready_timeout_s": 30
+    },
+    "U2": {
+      "proxy_host": "127.0.0.1",
+      "proxy_port": 0,
+      "launch_cmd": [
+        "REPLACE",
+        "YAMABIKO + TSUBASA-TUN -STREAMS LAUNCH COMMAND"
+      ],
+      "env": {},
+      "ready_timeout_s": 30
+    }
+  },
+  "tunnel": {
+    "candidates": [
+      "S2",
+      "U2"
+    ],
+    "workloads": [
+      "W1",
+      "W2",
+      "W3",
+      "W4",
+      "W5",
+      "W6"
+    ],
+    "rounds": 15,
+    "per_cell_per_round": 8,
+    "seed": 20261230
+  },
+  "normal": {
+    "total": 50000,
+    "rounds": 15,
+    "seed": 20261230,
+    "profiles": [
+      "web",
+      "streaming",
+      "bulk",
+      "conferencing",
+      "api"
+    ],
+    "observation_s": 30,
+    "udp_host": "REPLACE-NORMAL-UDP-TARGET",
+    "udp_port": 0
+  },
+  "_gate_required_after_approval": {
+    "mode": "gate_candidate",
+    "gate_status": "C1_GATE_CANDIDATE",
+    "s2_commit": "REPLACE approved commit",
+    "s2_archive_sha256": "REPLACE",
+    "upstream_version": "v313.43",
+    "upstream_linux_asset_sha256": "REPLACE verified official release checksum",
+    "yamabiko_asset_sha256": "REPLACE verified official release checksum",
+    "custodian": "REPLACE named custodian",
+    "red_team": "REPLACE named independent red team",
+    "lead_approval_message": "REPLACE approval message id/time"
+  }
+}
