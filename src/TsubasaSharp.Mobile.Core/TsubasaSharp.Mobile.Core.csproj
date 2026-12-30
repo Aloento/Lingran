@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>TsubasaSharp.Mobile.Core</RootNamespace>
+    <AssemblyName>TsubasaSharp.Mobile.Core</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsubasaSharp.Mobile.Core.Tests" />
+  </ItemGroup>
+</Project>

@@ -15,6 +15,7 @@ Tsubasa-Sharp is a clean-room network transport and routing foundation. Its only
 | :--- | :--- |
 | Understand how the pieces fit together | [Architecture](architecture.md) |
 | Run the opt-in Windows TUN host slice | [Windows TUN host slice](windows-tun.md) |
+| Build the Android client scaffold | [Android client foundation](android-client.md) |
 | Find the project that owns a behaviour | [Module reference](modules.md) |
 | Know what works and what is not available | [Project status](status.md) |
 | Review trust boundaries and security behaviour | [Security model](security.md) |

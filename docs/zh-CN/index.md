@@ -15,6 +15,7 @@ Tsubasa-Sharp 是一个净室实现的网络传输与路由基础。当前唯一
 | :--- | :--- |
 | 各组件如何拼合 | [架构](architecture.md) |
 | 运行显式启用的 Windows TUN 宿主切片 | [Windows TUN 宿主切片](windows-tun.md) |
+| 构建 Android 客户端脚手架 | [Android 客户端基础](android-client.md) |
 | 某项行为属于哪个项目 | [模块参考](modules.md) |
 | 哪些已可用、哪些尚不可用 | [项目状态](status.md) |
 | 信任边界与安全行为 | [安全模型](security.md) |

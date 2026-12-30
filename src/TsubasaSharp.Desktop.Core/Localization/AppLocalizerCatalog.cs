@@ -421,6 +421,16 @@ public static class AppLocalizerCatalog
         ["tools.runtime.error"] = new("Running config-derived diagnostics failed unexpectedly.", "运行配置派生诊断时发生意外错误。"),
         ["tools.runtime.noLimitation"] = new("No limitation note was recorded by the diagnostic engine.", "诊断引擎未记录限制说明。"),
         ["desktop_runtime.connection_lost"] = new("No connected TLS 1.3 QUIC-STREAM/1 exit remains; the connected state was cleared.", "已没有处于连接状态的 TLS 1.3 QUIC-STREAM/1 出口；已清除已连接状态。"),
+        ["android.vpn.title"] = new("Android VPN", "Android VPN"),
+        ["android.vpn.start"] = new("Start VPN", "启动 VPN"),
+        ["android.vpn.stop"] = new("Stop VPN", "停止 VPN"),
+        ["android.vpn.note"] = new("The foreground service hands the established TUN fd to the shared ts1-quic-l3/1 client. This build has no L3 client yet, so starting fails closed and never captures traffic.", "前台服务会把建立好的 TUN fd 交给共享的 ts1-quic-l3/1 客户端。当前构建尚未包含 L3 客户端，因此启动会明确失败，不会捕获任何流量。"),
+        ["android.vpn.phase.stopped"] = new("Stopped", "已停止"),
+        ["android.vpn.phase.starting"] = new("Starting", "正在启动"),
+        ["android.vpn.phase.running"] = new("Running", "运行中"),
+        ["android.vpn.phase.error"] = new("Error", "错误"),
+        ["android.vpn.phase.unavailable"] = new("Unavailable", "不可用"),
+        ["android.module.note"] = new("This module is backed by the shared desktop view model. Its full desktop view has not been ported to Android yet.", "该模块已接入共享桌面视图模型；其桌面完整界面尚未移植到 Android。"),
     };
 
     private static IReadOnlyDictionary<string, LocalizedText> CreateMerged()
