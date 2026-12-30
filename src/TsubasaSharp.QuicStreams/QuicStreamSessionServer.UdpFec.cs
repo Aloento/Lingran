@@ -1,0 +1,337 @@
+using System.Collections.Concurrent;
+using Meziantou.Framework.MsQuic;
+using TsubasaSharp.MsQuic.Hosting;
+using TsubasaSharp.Auth;
+using TsubasaSharp.QuicFec;
+
+namespace TsubasaSharp.QuicStreams;
+
+/// <summary>Server-side QUIC-UDP-FEC/1 admission, loss sampling and datagram dispatch.</summary>
+public sealed partial class QuicStreamSessionServer
+{
+    internal readonly record struct UdpFecFlowDiagnostics(
+        long PlainSent, long TailEncoded, long DataSymbolsSent, long RepairSymbolsSent,
+        long PlainDelivered, long DirectDelivered, long RecoveredDelivered, long DuplicateDrops, long MalformedDrops);
+
+    /// <summary>Test-only hook to seed the connection loss estimate of a live UDP-FEC flow sender.</summary>
+    internal bool ObserveUdpFecLossForTesting(uint flowTag, int lost, int total)
+    {
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            if (state.UdpFlows.TryGetValue(flowTag, out UdpAssociation? association) && association.FecSender is not null)
+            {
+                association.FecSender.ObserveLossBlock(lost, total);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Test-only snapshot of one live UDP-FEC association's tail counters.</summary>
+    internal UdpFecFlowDiagnostics? GetUdpFecDiagnosticsForTesting(uint flowTag)
+    {
+        foreach (ConnectionState state in _connections.Keys)
+        {
+            if (!state.UdpFlows.TryGetValue(flowTag, out UdpAssociation? association) || association.FecSender is null || association.FecReceiver is null)
+                continue;
+            UdpFecTailSender sender = association.FecSender;
+            UdpFecTailReceiver receiver = association.FecReceiver;
+            return new UdpFecFlowDiagnostics(
+                sender.PlainSent, sender.TailEncoded, sender.DataSymbolsSent, sender.RepairSymbolsSent,
+                receiver.PlainDelivered, receiver.DirectDelivered, receiver.RecoveredDelivered,
+                receiver.DuplicateDrops, receiver.MalformedDrops);
+        }
+        return null;
+    }
+
+    private bool TryReserveUdpFecTag(ConnectionState state, uint flowTag)
+    {
+        long now = Environment.TickCount64;
+        lock (state.UdpFecTagGate)
+        {
+            if (state.UdpFecPendingTags.Contains(flowTag) || state.UdpFlows.ContainsKey(flowTag)) return false;
+            if (state.UdpFecQuarantine.TryGetValue(flowTag, out long expiry))
+            {
+                if (expiry > now) return false;
+                state.UdpFecQuarantine.Remove(flowTag);
+            }
+            state.UdpFecPendingTags.Add(flowTag);
+            return true;
+        }
+    }
+
+    private void ReleaseUdpFecTagReservation(ConnectionState state, uint flowTag, bool quarantine)
+    {
+        lock (state.UdpFecTagGate)
+        {
+            state.UdpFecPendingTags.Remove(flowTag);
+            if (quarantine)
+                state.UdpFecQuarantine[flowTag] = Environment.TickCount64 + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+        }
+    }
+
+    private static void CompleteUdpFecTagReservation(ConnectionState state, uint flowTag)
+    {
+        lock (state.UdpFecTagGate) state.UdpFecPendingTags.Remove(flowTag);
+    }
+
+    private static void RecordUdpFecTagClosed(ConnectionState state, uint flowTag)
+    {
+        lock (state.UdpFecTagGate)
+            state.UdpFecQuarantine[flowTag] = Environment.TickCount64 + UdpFecProtocol.GetFlowTagQuarantineMs(QuicUdpFecSupport.GetSrtMs(state.Connection));
+    }
+
+    private async Task<long> ServeUdpFecConnectionAsync(ConnectionState state)
+    {
+        MsQuicConnection connection = state.Connection;
+        if (!connection.IsDatagramSendEnabled
+            || connection.MaxDatagramSendSize - UdpFecProtocol.CodedHeaderLength < QuicFecProtocol.MinHelloSymbolBytes)
+        {
+            Interlocked.Increment(ref _deniedConnections);
+            state.SetCloseCode(QuicStreamProtocol.ProtocolViolationCloseCode);
+            return QuicStreamProtocol.ProtocolViolationCloseCode;
+        }
+        connection.SetDatagramReceiveHandler(datagram => HandleUdpFecDatagram(state, datagram));
+        Task statsPump = PumpUdpFecStatsAsync(state);
+        state.FlowTasks.TryAdd(statsPump, 0);
+        _ = statsPump.ContinueWith(
+            static (completed, tasks) => ((ConcurrentDictionary<Task, byte>)tasks!).TryRemove(completed, out _),
+            state.FlowTasks,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        using (var admissionCts = CancellationTokenSource.CreateLinkedTokenSource(state.Cts.Token))
+        {
+            admissionCts.CancelAfter(_options.AuthenticationTimeout);
+            try
+            {
+                MsQuicStream admission = await connection.AcceptInboundStreamAsync(admissionCts.Token).ConfigureAwait(false);
+                state.AdmissionStream = admission;
+                if (admission.Id != QuicStreamProtocol.AdmissionStreamId || admission.Type != MsQuicStreamType.Bidirectional)
+                {
+                    Interlocked.Increment(ref _deniedConnections);
+                    return QuicStreamProtocol.ProtocolViolationCloseCode;
+                }
+                string token = await MsQuicHostProtocol.ReadAdmissionRequestAsync(admission, admissionCts.Token).ConfigureAwait(false);
+
+                bool authenticated;
+                try
+                {
+                    BearerTokenAuthenticationResult authentication = await _options.Authenticator!.AuthenticateAsync(token, admissionCts.Token).ConfigureAwait(false);
+                    authenticated = authentication.Succeeded;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    authenticated = false;
+                }
+                if (!authenticated)
+                {
+                    Interlocked.Increment(ref _deniedConnections);
+                    Interlocked.Increment(ref _authenticationRejections);
+                    await TryWriteAdmissionAsync(admission, MsQuicHostProtocol.Rejected, admissionCts.Token).ConfigureAwait(false);
+                    return QuicStreamProtocol.AuthenticationRejectedCloseCode;
+                }
+
+                byte[] helloBytes = new byte[QuicFecProtocol.HelloLength];
+                await ReadExactlyFecAsync(admission, helloBytes, admissionCts.Token).ConfigureAwait(false);
+                byte[] eofProbe = new byte[1];
+                if (await admission.ReadAsync(eofProbe, admissionCts.Token).ConfigureAwait(false) != 0)
+                {
+                    Interlocked.Increment(ref _deniedConnections);
+                    return QuicStreamProtocol.ProtocolViolationCloseCode;
+                }
+
+                bool helloValid = FecCapabilities.TryDecode(helloBytes, out FecCapabilities clientHello, out _)
+                    && clientHello.Flags == FecCapabilityFlags.UdpFec;
+                FecCapabilities serverCapabilities = _options.UdpFec.ToCapabilities();
+                FecCapabilities negotiated = default;
+                bool negotiatedOk = helloValid
+                    && FecCapabilities.TryNegotiate(clientHello, serverCapabilities, out negotiated, out _)
+                    && negotiated.SupportsUdp && !negotiated.SupportsTcp;
+                if (!negotiatedOk)
+                {
+                    byte[] mismatch = [QuicFecProtocol.AdmissionCapabilityMismatch];
+                    await WriteFecAdmissionReplyAsync(admission, mismatch, admissionCts.Token).ConfigureAwait(false);
+                    Interlocked.Increment(ref _deniedConnections);
+                    state.SetCloseCode(QuicStreamProtocol.ProtocolViolationCloseCode);
+                    return QuicStreamProtocol.ProtocolViolationCloseCode;
+                }
+
+                byte[] reply = new byte[1 + QuicFecProtocol.HelloLength];
+                reply[0] = MsQuicHostProtocol.Accepted;
+                if (!negotiated.TryEncode(reply.AsSpan(1), out _))
+                {
+                    Interlocked.Increment(ref _deniedConnections);
+                    return QuicStreamProtocol.ProtocolViolationCloseCode;
+                }
+                await admission.WriteAsync(reply, completeWrites: true, admissionCts.Token).ConfigureAwait(false);
+                state.UdpFecNegotiated = negotiated;
+                Volatile.Write(ref state.UdpFecProfile, 1);
+                Interlocked.Increment(ref _acceptedConnections);
+                Volatile.Write(ref state.Admitted, 1);
+            }
+            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return QuicStreamProtocol.ServerShutdownCloseCode;
+            }
+            catch (OperationCanceledException) when (state.Cts.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return state.CloseCode != 0 ? state.CloseCode : QuicStreamProtocol.ProtocolViolationCloseCode;
+            }
+            catch (OperationCanceledException)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                Interlocked.Increment(ref _authenticationTimeouts);
+                return QuicStreamProtocol.AuthenticationRejectedCloseCode;
+            }
+            catch (MsQuicHostProtocolException)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return QuicStreamProtocol.ProtocolViolationCloseCode;
+            }
+            catch (MsQuicException)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return _cts.IsCancellationRequested ? QuicStreamProtocol.ServerShutdownCloseCode : QuicStreamProtocol.ProtocolViolationCloseCode;
+            }
+            catch (Exception)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return _cts.IsCancellationRequested ? QuicStreamProtocol.ServerShutdownCloseCode : QuicStreamProtocol.ProtocolViolationCloseCode;
+            }
+        }
+
+        while (!state.Cts.IsCancellationRequested)
+        {
+            MsQuicStream stream;
+            try
+            {
+                stream = await connection.AcceptInboundStreamAsync(state.Cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (MsQuicException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            if (stream.Type != MsQuicStreamType.Bidirectional)
+            {
+                TryAbortStream(stream, QuicStreamProtocol.ProtocolViolationCloseCode);
+                _ = DisposeStreamQuietlyAsync(stream);
+                continue;
+            }
+            Task flowTask = HandleFlowGuardedAsync(state, stream);
+            state.FlowTasks.TryAdd(flowTask, 0);
+            _ = flowTask.ContinueWith(
+                static (completed, tasks) => ((ConcurrentDictionary<Task, byte>)tasks!).TryRemove(completed, out _),
+                state.FlowTasks,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
+        Task[] flows = state.FlowTasks.Keys.ToArray();
+        if (flows.Length > 0)
+        {
+            try { await Task.WhenAll(flows).WaitAsync(_options.CleanupTimeout).ConfigureAwait(false); }
+            catch (Exception) { }
+        }
+        if (state.AdmissionStream is not null)
+        {
+            try { await state.AdmissionStream.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+        if (_cts.IsCancellationRequested) return QuicStreamProtocol.ServerShutdownCloseCode;
+        return state.CloseCode != 0 ? state.CloseCode : 0;
+    }
+
+    private void HandleUdpFecDatagram(ConnectionState state, ReadOnlySpan<byte> datagram)
+    {
+        if (Volatile.Read(ref state.Admitted) == 0)
+        {
+            Interlocked.Increment(ref _datagramIngressDropped);
+            return;
+        }
+        if (!UdpFecDatagramCodec.TryDecode(datagram, out UdpFecDatagramHeader header, out _, out _))
+        {
+            Interlocked.Increment(ref _datagramIngressDropped);
+            return;
+        }
+        if (!state.UdpFlows.TryGetValue(header.FlowTag, out UdpAssociation? association))
+        {
+            Interlocked.Increment(ref _datagramIngressDropped);
+            return;
+        }
+        if (association.FecReceiver is null || Volatile.Read(ref association.Closed) != 0)
+        {
+            Interlocked.Increment(ref _datagramIngressDropped);
+            return;
+        }
+        association.FecReceiver.OnDatagram(datagram, Environment.TickCount64);
+    }
+
+    private async Task PumpUdpFecStatsAsync(ConnectionState state)
+    {
+        MsQuicConnection connection = state.Connection;
+        long lastSent;
+        long lastLost;
+        try
+        {
+            MsQuicConnectionStatistics initial = connection.GetStatistics();
+            lastSent = initial.PacketsSent;
+            lastLost = initial.PacketsLost;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        try
+        {
+            while (!state.Cts.IsCancellationRequested)
+            {
+                await Task.Delay(250, state.Cts.Token).ConfigureAwait(false);
+                long sent;
+                long lost;
+                int srt;
+                try
+                {
+                    MsQuicConnectionStatistics statistics = connection.GetStatistics();
+                    sent = statistics.PacketsSent;
+                    lost = statistics.PacketsLost;
+                    srt = (int)Math.Clamp(Math.Round(statistics.SmoothedRoundTripTime.TotalMilliseconds), 0, 65535);
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                long deltaSent = sent - lastSent;
+                long deltaLost = lost - lastLost;
+                lastSent = sent;
+                lastLost = lost;
+                if (deltaSent <= 0) continue;
+                int total = deltaSent > int.MaxValue ? int.MaxValue : (int)deltaSent;
+                int lostSample = deltaLost <= 0 ? 0 : deltaLost >= deltaSent ? total : (int)deltaLost;
+                foreach (UdpAssociation association in state.UdpFlows.Values)
+                    association.ObserveUdpFecStats(lostSample, total, srt);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+        }
+    }
+}

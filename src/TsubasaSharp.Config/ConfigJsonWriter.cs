@@ -173,6 +173,11 @@ internal static class ConfigJsonWriter
             writer.WritePropertyName("fec");
             WriteQuicStreamFec(writer, quicStream.Fec);
         }
+        if (!quicStream.UdpFec.Equals(new QuicStreamUdpFecConfig()))
+        {
+            writer.WritePropertyName("udpFec");
+            WriteQuicStreamUdpFec(writer, quicStream.UdpFec);
+        }
         writer.WriteEndObject();
     }
 
@@ -194,6 +199,11 @@ internal static class ConfigJsonWriter
         {
             writer.WritePropertyName("fec");
             WriteQuicStreamFec(writer, quicStream.Fec);
+        }
+        if (!quicStream.UdpFec.Equals(new QuicStreamUdpFecConfig()))
+        {
+            writer.WritePropertyName("udpFec");
+            WriteQuicStreamUdpFec(writer, quicStream.UdpFec);
         }
         writer.WriteEndObject();
     }
@@ -217,6 +227,24 @@ internal static class ConfigJsonWriter
         writer.WriteNumber("connectionWindowBytes", fec.ConnectionWindowBytes);
         writer.WriteNumber("maxBlocksAhead", fec.MaxBlocksAhead);
         writer.WriteBoolean("allowPlainFallback", fec.AllowPlainFallback);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteQuicStreamUdpFec(Utf8JsonWriter writer, QuicStreamUdpFecConfig udpFec)
+    {
+        writer.WriteStartObject();
+        writer.WriteBoolean("enabled", udpFec.Enabled);
+        writer.WriteString("mode", udpFec.Mode switch
+        {
+            QuicStreamUdpFecMode.Tail => "tail",
+            QuicStreamUdpFecMode.Block => "block",
+            QuicStreamUdpFecMode.Both => "both",
+            _ => "tail",
+        });
+        writer.WriteNumber("smallDatagramBytes", udpFec.SmallDatagramBytes);
+        writer.WriteNumber("smallMaxPacketsPerSecond", udpFec.SmallMaxPacketsPerSecond);
+        writer.WriteNumber("tailMinLoss", udpFec.TailMinLoss);
+        writer.WriteBoolean("allowPlainFallback", udpFec.AllowPlainFallback);
         writer.WriteEndObject();
     }
 

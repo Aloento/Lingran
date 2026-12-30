@@ -15,7 +15,7 @@
 
 Tsubasa-Sharp carries allowed flows from a loopback HTTP/SOCKS5 proxy to an exit server over QUIC v1 and TLS 1.3. Applications use a standard local proxy; the client selects an exit through policy and pools; the server checks a bearer token and a numeric destination allowlist before connecting to the destination. The default profile is **LegacyV0 QUIC-STREAM/1** with reliable TCP exits.
 
-Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, a coded FEC/loss-recovery profile (QUIC-FEC/1) for TCP exits, an HTTP/3 cover profile for TCP-only exits (with an optional client-only `u2Look` look stack), and a foreground Windows TUN mode for numeric IPv4 TCP. There is no direct fallback, open relay, or DNS lookup at the exit.
+Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, a coded FEC/loss-recovery profile (QUIC-FEC/1) for TCP exits, an experimental UDP-only tail-repetition profile (QUIC-UDP-FEC/1 M1) for best-effort UDP datagrams, an HTTP/3 cover profile for TCP-only exits (with an optional client-only `u2Look` look stack), and a foreground Windows TUN mode for numeric IPv4 TCP. There is no direct fallback, open relay, or DNS lookup at the exit.
 
 ## Features
 
@@ -23,6 +23,7 @@ Optional features are explicit: best-effort UDP DATAGRAM on LegacyV0, a coded FE
 | :--- | :--- | :--- |
 | **QUIC-STREAM/1 TCP exit** | Wired; default | QUIC v1 + TLS 1.3, ALPN `ts1-quic-stream/1`, bearer admission, one TCP flow per client stream, 0-RTT disabled. CLI, ServerHost, and Desktop preview. |
 | **QUIC-FEC/1 TCP loss recovery** | Opt-in on both ends; default off; wired into CLI and ServerHost (not Desktop) | Separate ALPN `ts1-quic-fec/1` with the same QUIC v1/TLS 1.3 bearer admission; TCP flows only. Systematic Cauchy Reed-Solomon over RFC 9221 DATAGRAM plus a reliable control stream with receiver credit. UDP FEC is not implemented and fails closed. See [QUIC-FEC/1](docs/en/quic-fec.md). |
+| **QUIC-UDP-FEC/1 tail (M1)** | Experimental; opt-in on both ends; default off; wired into CLI and ServerHost (not Desktop) | Separate UDP-only ALPN `ts1-quic-udp-fec/1` with the same strict QUIC v1/TLS 1.3 bearer admission and RFC 9221 DATAGRAM. Only `mode=tail` is implemented: when connection-level loss reaches `tailMinLoss`, qualifying small datagrams are duplicated k=1, r=1 within a per-flow token bucket; all other traffic stays PLAIN. Block/both modes, HARQ, retransmission and per-flow reports are not implemented and block/both are rejected. No benchmark claim. See [QUIC-UDP-FEC/1](docs/en/quic-udp-fec.md). |
 | **UDP DATAGRAM** | Opt-in on both ends | LegacyV0 only. Best effort without ordering, retransmission, deduplication, FEC, fragmentation, or reliable fallback. Disabled in Desktop; rejected by `http3Exit`. Linux high-throughput use requires operator-set `net.core.rmem_max >= 32 MiB`; the product never changes `net.core.*`. |
 | **HTTP/3 cover profile** | Opt-in on both ends | `http3Exit` shares a public cover listener/port: TCP HTTP/1.1+HTTP/2 and UDP HTTP/3. TCP exits only; no WebTransport, 0-RTT, or HTTP/3 datagrams. Production/anti-detection qualification is not claimed. |
 | **QuicLook U2 client look (M3)** | Opt-in client-only, on `http3Exit` | `lookProfile: u2Look` selects the managed U2 look stack in CLI and Desktop; the server and authentication are unchanged. Rejects conflicting window/buffer/BBR/DATAGRAM tuning; CUBIC only. No performance or final anti-detection qualification. |
@@ -58,6 +59,7 @@ Follow the full [Quick start: server and client](docs/en/quick-start.md). In sho
 | [Client configuration](docs/en/client.md) | Proxy, nodes, pools, policy, custom DNS, tuning, commands |
 | [Protocols and features](docs/en/protocols.md) | QUIC-STREAM/1 family, QUIC-FEC/1, UDP DATAGRAM, HTTP/3 cover, TUN, platform helpers |
 | [QUIC-FEC/1 TCP profile](docs/en/quic-fec.md) | Coded loss recovery wire format, credit, validation and limits |
+| [QUIC-UDP-FEC/1 tail profile](docs/en/quic-udp-fec.md) | UDP-only tail repetition wire format, loss sampling, configuration and M1 limits |
 | [Security and trust](docs/en/security.md) | Trust boundaries, secrets, limits, non-goals |
 | [Troubleshooting](docs/en/troubleshooting.md) | Error codes, certificates, transport, UDP, DNS, TUN and policy issues |
 | [Windows TUN opt-in](docs/en/windows-tun.md) | Requirements, capture/protection, journal, cleanup, gaps |

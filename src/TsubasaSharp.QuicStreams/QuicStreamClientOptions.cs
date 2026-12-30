@@ -51,6 +51,13 @@ public sealed class QuicStreamClientOptions
     /// </summary>
     public QuicFecOptions Fec { get; init; } = new();
 
+    /// <summary>
+    /// Opt-in QUIC-UDP-FEC/1 profile for best-effort UDP exit datagrams. Default disabled.
+    /// When enabled the session offers only <c>ts1-quic-udp-fec/1</c>, requires <see cref="EnableDatagrams"/>,
+    /// and cannot be combined with <see cref="Fec"/> or <see cref="QuicStreamProfile.Http3Exit"/>.
+    /// </summary>
+    public UdpFecOptions UdpFec { get; init; } = new();
+
     /// <summary>Per-flow queue and payload bounds used by established UDP associations.</summary>
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
 
@@ -108,6 +115,18 @@ public sealed class QuicStreamClientOptions
             if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
             if ((long)Fec.ConnectionWindowBytes > QuicStreamProtocol.DefaultReceiveWindowBudgetBytes)
                 throw new ArgumentException("FEC ConnectionWindowBytes must not exceed the receive-window budget for one session.", nameof(Fec));
+        }
+        if (UdpFec is null)
+            throw new ArgumentException("UDP FEC options are required.", nameof(UdpFec));
+        UdpFec.Validate();
+        if (UdpFec.Enabled)
+        {
+            if (!EnableDatagrams)
+                throw new ArgumentException("EnableDatagrams must be true when UDP FEC is enabled.", nameof(EnableDatagrams));
+            if (Profile == QuicStreamProfile.Http3Exit)
+                throw new ArgumentException("UDP FEC is not supported with the Http3Exit profile.", nameof(UdpFec));
+            if (Fec.Enabled)
+                throw new ArgumentException("The QUIC-FEC/1 and QUIC-UDP-FEC/1 profiles cannot both be enabled on one client session.", nameof(UdpFec));
         }
         if (TimeProvider is null)
             throw new ArgumentException("A time provider is required.", nameof(TimeProvider));

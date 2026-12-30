@@ -42,6 +42,9 @@ public sealed record ClientQuicStreamConfig
     /// <summary>Opt-in QUIC-FEC/1 tuning; disabled by default.</summary>
     public QuicStreamFecConfig Fec { get; init; } = new();
 
+    /// <summary>Opt-in QUIC-UDP-FEC/1 tuning for best-effort UDP exit datagrams; disabled by default.</summary>
+    public QuicStreamUdpFecConfig UdpFec { get; init; } = new();
+
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
@@ -51,7 +54,8 @@ public sealed record ClientQuicStreamConfig
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
         && CongestionControl == other.CongestionControl
         && EnableDatagrams == other.EnableDatagrams
-        && Equals(Fec, other.Fec);
+        && Equals(Fec, other.Fec)
+        && Equals(UdpFec, other.UdpFec);
 
     public override int GetHashCode()
     {
@@ -64,6 +68,7 @@ public sealed record ClientQuicStreamConfig
         hash.Add(CongestionControl);
         hash.Add(EnableDatagrams);
         hash.Add(Fec);
+        hash.Add(UdpFec);
         return hash.ToHashCode();
     }
 }

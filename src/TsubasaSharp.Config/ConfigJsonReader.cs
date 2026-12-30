@@ -861,6 +861,7 @@ internal static class ConfigJsonReader
         var allow = ImmutableArray<ExitAllowRuleConfig>.Empty;
         ServerQuicStreamUdpExitConfig? udpExit = null;
         var fec = new QuicStreamFecConfig();
+        var udpFec = new QuicStreamUdpFecConfig();
         var hasBind = false;
         var hasPort = false;
         var hasTokenStoreDirectory = false;
@@ -901,6 +902,9 @@ internal static class ConfigJsonReader
                     break;
                 case "fec":
                     fec = ReadQuicStreamFec(field.Value, field.Path, bag) ?? fec;
+                    break;
+                case "udpFec":
+                    udpFec = ReadQuicStreamUdpFec(field.Value, field.Path, bag) ?? udpFec;
                     break;
                 case "streamReceiveWindowBytes":
                     streamReceiveWindowBytes = ReadOptionalInt32(field, bag) ?? ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -946,6 +950,7 @@ internal static class ConfigJsonReader
             Allow = allow,
             UdpExit = udpExit,
             Fec = fec,
+            UdpFec = udpFec,
             StreamReceiveWindowBytes = streamReceiveWindowBytes,
             StreamReceiveBufferBytes = streamReceiveBufferBytes,
             ConnectionFlowControlWindowBytes = connectionFlowControlWindowBytes,
@@ -971,6 +976,7 @@ internal static class ConfigJsonReader
         var congestionControl = QuicStreamCongestionControl.Cubic;
         var enableDatagrams = false;
         var fec = new QuicStreamFecConfig();
+        var udpFec = new QuicStreamUdpFecConfig();
         var explicitStreamReceiveWindow = false;
         var explicitStreamReceiveBuffer = false;
         var explicitConnectionFlowControlWindow = false;
@@ -1005,6 +1011,9 @@ internal static class ConfigJsonReader
                 case "fec":
                     fec = ReadQuicStreamFec(field.Value, field.Path, bag) ?? fec;
                     break;
+                case "udpFec":
+                    udpFec = ReadQuicStreamUdpFec(field.Value, field.Path, bag) ?? udpFec;
+                    break;
                 default:
                     bag.Add(ConfigErrorCodes.UnknownField, field.Path);
                     break;
@@ -1028,6 +1037,7 @@ internal static class ConfigJsonReader
             CongestionControl = congestionControl,
             EnableDatagrams = enableDatagrams,
             Fec = fec,
+            UdpFec = udpFec,
         };
     }
 
@@ -1096,6 +1106,59 @@ internal static class ConfigJsonReader
             }
         }
         return fec;
+    }
+
+    private static QuicStreamUdpFecConfig? ReadQuicStreamUdpFec(JsonElement value, string path, DiagnosticBag bag)
+    {
+        var fields = ReadFields(value, path, bag);
+        if (fields is null)
+            return null;
+
+        var udpFec = new QuicStreamUdpFecConfig();
+        foreach (var field in fields)
+        {
+            switch (field.Name)
+            {
+                case "enabled":
+                    udpFec = udpFec with { Enabled = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                case "mode":
+                    udpFec = udpFec with { Mode = ReadQuicStreamUdpFecMode(field.Value, field.Path, bag) };
+                    break;
+                case "smallDatagramBytes":
+                    udpFec = udpFec with { SmallDatagramBytes = ReadOptionalInt32(field, bag) ?? udpFec.SmallDatagramBytes };
+                    break;
+                case "smallMaxPacketsPerSecond":
+                    udpFec = udpFec with { SmallMaxPacketsPerSecond = ReadOptionalInt32(field, bag) ?? udpFec.SmallMaxPacketsPerSecond };
+                    break;
+                case "tailMinLoss":
+                    udpFec = udpFec with { TailMinLoss = ReadOptionalDouble(field, bag) ?? udpFec.TailMinLoss };
+                    break;
+                case "allowPlainFallback":
+                    udpFec = udpFec with { AllowPlainFallback = ReadBoolean(field.Value, field.Path, bag) };
+                    break;
+                default:
+                    bag.Add(ConfigErrorCodes.UnknownField, field.Path);
+                    break;
+            }
+        }
+        return udpFec;
+    }
+
+    private static QuicStreamUdpFecMode ReadQuicStreamUdpFecMode(JsonElement value, string path, DiagnosticBag bag)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            bag.Add(ConfigErrorCodes.InvalidType, path);
+            return QuicStreamUdpFecMode.Tail;
+        }
+        return value.GetString() switch
+        {
+            "tail" => QuicStreamUdpFecMode.Tail,
+            "block" => QuicStreamUdpFecMode.Block,
+            "both" => QuicStreamUdpFecMode.Both,
+            _ => AddInvalidEnum<QuicStreamUdpFecMode>(path, bag),
+        };
     }
 
     private static ServerQuicStreamUdpExitConfig? ReadServerQuicStreamUdpExit(JsonElement value, string path, DiagnosticBag bag)

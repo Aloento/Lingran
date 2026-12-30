@@ -57,6 +57,13 @@ public sealed class CliCommandLineTests
             (["check-config", "--config", "client.json", "--quic-fec-harq", "--no-quic-fec-harq"], "--no-quic-fec-harq conflicts with an earlier QUIC-FEC tuning flag"),
             (["check-config", "--config", "client.json", "--quic-fec-flow-window-bytes"], "--quic-fec-flow-window-bytes requires a value."),
             (["check-config", "--config", "client.json", "--quic-fec-udp", "--no-quic-fec-udp"], "--no-quic-fec-udp conflicts with an earlier QUIC-FEC tuning flag"),
+            (["check-config", "--config", "client.json", "--quic-udp-fec", "--no-quic-udp-fec"], "--no-quic-udp-fec conflicts with an earlier QUIC-UDP-FEC tuning flag"),
+            (["check-config", "--config", "client.json", "--quic-udp-fec-mode"], "--quic-udp-fec-mode requires a value."),
+            (["check-config", "--config", "client.json", "--quic-udp-fec-mode", "always"], "--quic-udp-fec-mode must be one of tail, block or both."),
+            (["check-config", "--config", "client.json", "--quic-udp-fec-small-bytes", "1401"], "--quic-udp-fec-small-bytes must be an integer between 0 and 1400."),
+            (["check-config", "--config", "client.json", "--quic-udp-fec-small-pps", "0"], "--quic-udp-fec-small-pps must be an integer between 1 and 10000."),
+            (["check-config", "--config", "client.json", "--quic-udp-fec-tail-min-loss", "0.5"], "--quic-udp-fec-tail-min-loss must be a number between 0 and 0.2."),
+            (["check-config", "--config", "client.json", "--quic-udp-fec-allow-plain-fallback", "--no-quic-udp-fec-allow-plain-fallback"], "--no-quic-udp-fec-allow-plain-fallback conflicts with an earlier QUIC-UDP-FEC tuning flag"),
         };
 
         foreach ((string[] args, string expected) in cases)
@@ -176,5 +183,67 @@ public sealed class CliCommandLineTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             CliHarness.RunAsync(["check-config", "--config", path, "--check-secrets"], cancellation.Token));
+    }
+
+    [Fact]
+    public async Task Check_config_echoes_all_effective_quic_udp_fec_values_and_cli_overrides()
+    {
+        using var directory = new CliTempDirectory();
+        using var datagramsOffDirectory = new CliTempDirectory();
+        string datagramsOffPath = datagramsOffDirectory.WriteConfig(CliTestConfig.SingleNode());
+        JsonObject document = CliTestConfig.SingleNode();
+        document["quicStream"] = new JsonObject { ["enableDatagrams"] = true };
+        string path = directory.WriteConfig(document);
+
+        CliHarnessResult datagramsOff = await CliHarness.RunAsync(["check-config", "--config", datagramsOffPath, "--quic-udp-fec"]);
+        Assert.Equal(1, datagramsOff.ExitCode);
+        Assert.Contains("cli.udp_fec_config_invalid", datagramsOff.StandardError, StringComparison.Ordinal);
+        Assert.Contains("$.quicStream.enableDatagrams", datagramsOff.StandardError, StringComparison.Ordinal);
+        Assert.Contains("EnableDatagrams must be true when QUIC-UDP-FEC/1 is enabled.", datagramsOff.StandardError, StringComparison.Ordinal);
+
+        CliHarnessResult defaults = await CliHarness.RunAsync(["check-config", "--config", path]);
+        Assert.Equal(0, defaults.ExitCode);
+        Assert.Contains(
+            "quic-udp-fec: enabled=false mode=tail smallDatagramBytes=128 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 allowPlainFallback=false",
+            defaults.StandardOutput, StringComparison.Ordinal);
+
+        JsonObject enabledDocument = CliTestConfig.SingleNode();
+        enabledDocument["quicStream"] = new JsonObject
+        {
+            ["enableDatagrams"] = true,
+            ["udpFec"] = new JsonObject { ["enabled"] = true, ["smallDatagramBytes"] = 96 },
+        };
+        using var enabledDirectory = new CliTempDirectory();
+        string enabledPath = enabledDirectory.WriteConfig(enabledDocument);
+        CliHarnessResult fromConfig = await CliHarness.RunAsync(["check-config", "--config", enabledPath]);
+        Assert.Equal(0, fromConfig.ExitCode);
+        Assert.Contains(
+            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=96 smallMaxPacketsPerSecond=200 tailMinLoss=0.005 allowPlainFallback=false",
+            fromConfig.StandardOutput, StringComparison.Ordinal);
+
+        CliHarnessResult disabledByFlag = await CliHarness.RunAsync(["check-config", "--config", enabledPath, "--no-quic-udp-fec"]);
+        Assert.Equal(0, disabledByFlag.ExitCode);
+        Assert.Contains("quic-udp-fec: enabled=false mode=tail smallDatagramBytes=96", disabledByFlag.StandardOutput, StringComparison.Ordinal);
+
+        CliHarnessResult tuned = await CliHarness.RunAsync([
+            "check-config", "--config", path, "--quic-udp-fec",
+            "--quic-udp-fec-mode", "tail", "--quic-udp-fec-small-bytes", "64",
+            "--quic-udp-fec-small-pps", "50", "--quic-udp-fec-tail-min-loss", "0.01",
+            "--quic-udp-fec-allow-plain-fallback"]);
+        Assert.Equal(0, tuned.ExitCode);
+        Assert.Contains(
+            "quic-udp-fec: enabled=true mode=tail smallDatagramBytes=64 smallMaxPacketsPerSecond=50 tailMinLoss=0.01 allowPlainFallback=true",
+            tuned.StandardOutput, StringComparison.Ordinal);
+
+        CliHarnessResult blockMode = await CliHarness.RunAsync(["check-config", "--config", path, "--quic-udp-fec-mode", "block"]);
+        Assert.Equal(1, blockMode.ExitCode);
+        Assert.Contains("cli.udp_fec_config_invalid", blockMode.StandardError, StringComparison.Ordinal);
+        Assert.Contains("$.quicStream.udpFec", blockMode.StandardError, StringComparison.Ordinal);
+        Assert.Contains("mode=tail", blockMode.StandardError, StringComparison.Ordinal);
+
+        CliHarnessResult bothProfiles = await CliHarness.RunAsync(["check-config", "--config", path, "--quic-fec", "--quic-udp-fec"]);
+        Assert.Equal(1, bothProfiles.ExitCode);
+        Assert.Contains("cli.udp_fec_config_invalid", bothProfiles.StandardError, StringComparison.Ordinal);
+        Assert.Contains("cannot be enabled together", bothProfiles.StandardError, StringComparison.Ordinal);
     }
 }

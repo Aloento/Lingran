@@ -34,6 +34,7 @@ The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Explicit opt-i
 | **LegacyV0 TCP** (default) | Most deployments that need a reliable TCP proxy | Server cover listener plus separate `quicStream` UDP port; client node endpoint uses that QUIC port |
 | **LegacyV0 TCP + UDP DATAGRAM** | UDP applications that can tolerate loss | Both sides opt in: client `quicStream.enableDatagrams: true`, server `quicStream.udpExit.allow` |
 | **QUIC-FEC/1 TCP** | TCP exits that need coded loss recovery on lossy paths | Both sides set `quicStream.fec.enabled: true` and matching FEC limits; the client also sets `quicStream.enableDatagrams: true` (an FEC-enabled server enables DATAGRAM itself); see [QUIC-FEC/1](quic-fec.md) |
+| **QUIC-UDP-FEC/1 tail (M1)** | Best-effort UDP datagrams needing optional tail/burst loss protection | UDP-only, experimental, default off: server `quicStream.udpFec.enabled: true`; client also `quicStream.enableDatagrams: true`; only `mode=tail` k=1 repetition is implemented; see [QUIC-UDP-FEC/1](quic-udp-fec.md) |
 | **HTTP/3 cover** (`http3Exit`) | TCP exits behind an HTTP/3-capable public cover endpoint | Both sides set `quicStream.profile: http3Exit`; server QUIC port matches a cover listener |
 | **Windows TUN** | Foreground numeric IPv4 TCP capture on Windows | `tun` config plus explicit `run --tun-adapter ... --tun-state-dir ...` flags and Wintun |
 | **QUIC-L3/1 host** | Explicit opt-in raw-IP TUN tunnel with kernel forwarding/NAT/ICMP | Both sides add `l3`; client `run --l3 --l3-state-dir <dir>`; Linux/macOS 14+ server gateway, Linux client route backend only |
@@ -44,6 +45,7 @@ The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Explicit opt-i
 - [Module map](modules.md) — the main projects by role and links to their engineering notes.
 - [Development and testing](development.md) — build, test, package, and repository checks.
 - [QUIC-FEC/1 TCP profile](quic-fec.md) — coded loss recovery wire format, receive credit, validation and limits.
+- [QUIC-UDP-FEC/1 tail profile](quic-udp-fec.md) — UDP-only tail repetition wire format, loss sampling, configuration and M1 limits.
 - [Status and limits](status.md) — what is wired, opt-in, unverified, or not delivered.
 - [Root README](../../README.md) · [License](../../LICENSE) · [Third-party notices](../../THIRD-PARTY-NOTICES.md)
 

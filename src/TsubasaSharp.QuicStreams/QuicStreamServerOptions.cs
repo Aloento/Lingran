@@ -58,6 +58,14 @@ public sealed record QuicStreamServerOptions
     /// </summary>
     public QuicFecOptions Fec { get; init; } = new();
 
+    /// <summary>
+    /// Opt-in QUIC-UDP-FEC/1 profile. Default disabled. When enabled the listener additionally accepts
+    /// <c>ts1-quic-udp-fec/1</c> for best-effort UDP exit datagrams; QUIC-STREAM/1 and QUIC-FEC/1
+    /// behavior remain unchanged. Requires <see cref="EnableDatagrams"/> in runtime options and
+    /// cannot be combined with <see cref="Fec"/> or <see cref="QuicStreamProfile.Http3Exit"/>.
+    /// </summary>
+    public UdpFecOptions UdpFec { get; init; } = new();
+
     /// <summary>Deadlines and queue bounds for UDP associations. Defaults follow the retired UdpExitServiceOptions.</summary>
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
 
@@ -149,6 +157,16 @@ public sealed record QuicStreamServerOptions
             if ((long)MaxConcurrentSessions * Fec.ConnectionWindowBytes > ReceiveWindowBudgetBytes)
                 throw new ArgumentException("MaxConcurrentSessions * FEC ConnectionWindowBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
         }
+        if (UdpFec is null) throw new ArgumentException("UDP FEC options are required.", nameof(UdpFec));
+        UdpFec.Validate();
+        if (UdpFec.Enabled)
+        {
+            if (!EnableDatagrams) throw new ArgumentException("EnableDatagrams must be true when UDP FEC is enabled.", nameof(EnableDatagrams));
+            if (Profile == QuicStreamProfile.Http3Exit)
+                throw new ArgumentException("UDP FEC is not supported with the Http3Exit profile.", nameof(UdpFec));
+            if (Fec.Enabled)
+                throw new ArgumentException("The QUIC-FEC/1 and QUIC-UDP-FEC/1 profiles cannot both be enabled on one server.", nameof(UdpFec));
+        }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
@@ -191,6 +209,7 @@ public sealed record QuicStreamServerOptions
             Connector = Connector,
             EnableDatagrams = EnableDatagrams,
             Fec = Fec,
+            UdpFec = UdpFec,
             UdpOptions = UdpOptions,
             UdpAuthorizer = UdpAuthorizer,
             UdpConnector = UdpConnector,
@@ -228,6 +247,7 @@ public sealed record QuicStreamServerOptions
             Connector = Connector,
             EnableDatagrams = EnableDatagrams,
             Fec = Fec,
+            UdpFec = UdpFec,
             UdpOptions = UdpOptions,
             UdpAuthorizer = UdpAuthorizer,
             UdpConnector = UdpConnector,

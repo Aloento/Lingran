@@ -49,6 +49,11 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal FecCapabilities FecNegotiated;
         internal QuicFecSendCredit? FecSendCredit { get; set; }
         internal FecReceiveCredit? FecReceiveCredit { get; set; }
+        internal int UdpFecProfile;
+        internal FecCapabilities UdpFecNegotiated;
+        internal object UdpFecTagGate { get; } = new();
+        internal HashSet<uint> UdpFecPendingTags { get; } = new();
+        internal Dictionary<uint, long> UdpFecQuarantine { get; } = new();
 
         internal void SetCloseCode(long code)
         {
@@ -66,12 +71,20 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
 
     private sealed class UdpAssociation
     {
-        internal UdpAssociation(uint flowId, MsQuicStream stream, IUdpExitConnection connection, UdpDatagramQueue pending)
+        internal UdpAssociation(
+            uint flowId,
+            MsQuicStream stream,
+            IUdpExitConnection connection,
+            UdpDatagramQueue pending,
+            UdpFecTailSender? fecSender = null,
+            UdpFecTailReceiver? fecReceiver = null)
         {
             FlowId = flowId;
             Stream = stream;
             Connection = connection;
             Pending = pending;
+            FecSender = fecSender;
+            FecReceiver = fecReceiver;
             CreatedAtTicks = Environment.TickCount64;
             LastActivityTicks = CreatedAtTicks;
         }
@@ -80,9 +93,17 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         internal MsQuicStream Stream { get; }
         internal IUdpExitConnection Connection { get; }
         internal UdpDatagramQueue Pending { get; }
+        internal UdpFecTailSender? FecSender { get; }
+        internal UdpFecTailReceiver? FecReceiver { get; }
         internal long CreatedAtTicks { get; }
         internal long LastActivityTicks;
         internal int Closed;
+
+        internal void ObserveUdpFecStats(int lost, int total, int srtMs)
+        {
+            FecSender?.ObserveLossBlock(lost, total);
+            FecReceiver?.UpdateSmoothedRtt(srtMs);
+        }
     }
 
     private readonly record struct FlowOpen(TcpExitRequest? Tcp, UdpExitRequest? Udp);
@@ -156,6 +177,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         };
         listenerOptions.ApplicationProtocols.Add(QuicStreamProtocol.Alpn);
         if (options.Fec.Enabled) listenerOptions.ApplicationProtocols.Add(QuicFecProtocol.Alpn);
+        if (options.UdpFec.Enabled) listenerOptions.ApplicationProtocols.Add(UdpFecProtocol.Alpn);
         MsQuicListener listener = await MsQuicListener.ListenAsync(listenerOptions, cancellationToken).ConfigureAwait(false);
         return new QuicStreamSessionServer(options, listener);
     }
@@ -224,12 +246,14 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
     {
         List<SslApplicationProtocol> applicationProtocols = [QuicStreamProtocol.Alpn];
         if (options.Fec.Enabled) applicationProtocols.Add(QuicFecProtocol.Alpn);
+        if (options.UdpFec.Enabled) applicationProtocols.Add(UdpFecProtocol.Alpn);
         return new MsQuicServerConnectionOptions
         {
             MaxInboundBidirectionalStreams = QuicStreamProtocol.GetServerMaxInboundBidirectionalStreams(options.MaxConcurrentFlowsPerConnection),
             MaxInboundUnidirectionalStreams = QuicStreamProtocol.MaxInboundUnidirectionalStreams,
-            EnableDatagrams = options.EnableDatagrams || options.Fec.Enabled,
-            ReceivedDatagramQueueCapacity = options.Fec.Enabled ? QuicFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
+            EnableDatagrams = options.EnableDatagrams || options.Fec.Enabled || options.UdpFec.Enabled,
+            ReceivedDatagramQueueCapacity = options.Fec.Enabled ? QuicFecProtocol.ReceiveQueueCapacity
+                : options.UdpFec.Enabled ? UdpFecProtocol.ReceiveQueueCapacity : QuicStreamDatagramProtocol.ReceiveQueueCapacity,
             IdleTimeout = options.IdleTimeout,
             HandshakeTimeout = options.HandshakeTimeout,
             StreamReceiveWindowBytes = options.StreamReceiveWindowBytes,
@@ -480,6 +504,15 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             }
             return await ServeFecConnectionAsync(state).ConfigureAwait(false);
         }
+        if (string.Equals(negotiatedAlpn, UdpFecProtocol.AlpnText, StringComparison.Ordinal))
+        {
+            if (!_options.UdpFec.Enabled)
+            {
+                Interlocked.Increment(ref _deniedConnections);
+                return QuicStreamProtocol.ProtocolViolationCloseCode;
+            }
+            return await ServeUdpFecConnectionAsync(state).ConfigureAwait(false);
+        }
         if (!string.Equals(negotiatedAlpn, QuicStreamProtocol.AlpnText, StringComparison.Ordinal))
         {
             Interlocked.Increment(ref _deniedConnections);
@@ -729,6 +762,12 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 await HandleUdpFlowAsync(state, stream, open.Value.Udp, flowCts).ConfigureAwait(false);
                 return;
             }
+            if (Volatile.Read(ref state.UdpFecProfile) != 0)
+            {
+                Interlocked.Increment(ref _refusedFlows);
+                await SendStatusAsync(stream, TcpExitStatus.InvalidRequest, flowCts.Token).ConfigureAwait(false);
+                return;
+            }
             TcpExitRequest request = open.Value.Tcp!;
 
             if (!TryEnterFlowSlot(state))
@@ -878,23 +917,37 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
     private async ValueTask HandleUdpFlowAsync(ConnectionState state, MsQuicStream stream, UdpExitRequest request, CancellationTokenSource flowCts)
     {
         CancellationToken cancellationToken = flowCts.Token;
+        bool udpFec = Volatile.Read(ref state.UdpFecProfile) != 0;
         if (!_options.EnableDatagrams
             || !state.Connection.IsDatagramSendEnabled
             || stream.Id < 0
-            || stream.Id > uint.MaxValue)
+            || stream.Id > uint.MaxValue
+            || (udpFec && state.Connection.MaxDatagramSendSize - UdpFecProtocol.CodedHeaderLength < QuicFecProtocol.MinHelloSymbolBytes))
         {
             await SendUdpStatusAsync(stream, UdpExitStatus.InvalidRequest, cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        uint flowId = (uint)stream.Id;
+        uint rawStreamId = (uint)stream.Id;
+        uint flowId = udpFec ? rawStreamId & UdpFecProtocol.MaxFlowTag : rawStreamId;
         bool flowSlot = false;
+        bool tagReserved = false;
         IUdpExitConnection? exitConnection = null;
         UdpAssociation? association = null;
         long failureCode = 0;
         bool graceful = false;
         try
         {
+            if (udpFec)
+            {
+                if (!TryReserveUdpFecTag(state, flowId))
+                {
+                    Interlocked.Increment(ref _refusedFlows);
+                    await SendUdpStatusAsync(stream, UdpExitStatus.InvalidRequest, cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+                tagReserved = true;
+            }
             if (!TryEnterFlowSlot(state))
             {
                 Interlocked.Increment(ref _refusedFlows);
@@ -963,13 +1016,37 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             Interlocked.Increment(ref _acceptedFlows);
 
             var pending = new UdpDatagramQueue(_options.UdpOptions.MaxPendingDatagramsPerFlow);
-            var candidate = new UdpAssociation(flowId, stream, exitConnection, pending);
+            UdpFecTailSender? fecSender = null;
+            UdpFecTailReceiver? fecReceiver = null;
+            if (udpFec)
+            {
+                int srtMs = QuicUdpFecSupport.GetSrtMs(state.Connection);
+                fecSender = new UdpFecTailSender(flowId, _options.UdpFec, state.Connection.MaxDatagramSendSize, 0.0, 8);
+                fecReceiver = new UdpFecTailReceiver(flowId, srtMs, payload =>
+                {
+                    UdpAssociation? current = association;
+                    if (current is null || Volatile.Read(ref current.Closed) != 0) return;
+                    if (payload.Length > _options.UdpOptions.MaxDatagramPayloadBytes) return;
+                    if (current.Pending.TryEnqueue(payload, out bool droppedOldest))
+                    {
+                        if (droppedOldest) Interlocked.Increment(ref _datagramQueueDropped);
+                        Interlocked.Increment(ref _datagramReceived);
+                        Volatile.Write(ref current.LastActivityTicks, Environment.TickCount64);
+                    }
+                });
+            }
+            var candidate = new UdpAssociation(flowId, stream, exitConnection, pending, fecSender, fecReceiver);
             if (!state.UdpFlows.TryAdd(flowId, candidate))
             {
                 await SendUdpStatusAsync(stream, UdpExitStatus.SocketFailed, cancellationToken).ConfigureAwait(false);
                 return;
             }
             association = candidate;
+            if (tagReserved)
+            {
+                CompleteUdpFecTagReservation(state, flowId);
+                tagReserved = false;
+            }
 
             try
             {
@@ -1021,6 +1098,7 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
             {
                 Volatile.Write(ref association.Closed, 1);
                 state.UdpFlows.TryRemove(flowId, out _);
+                if (udpFec) RecordUdpFecTagClosed(state, flowId);
                 association.Pending.CompleteAndDrain();
             }
         }
@@ -1047,10 +1125,12 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
         }
         finally
         {
+            if (tagReserved) ReleaseUdpFecTagReservation(state, flowId, quarantine: true);
             if (association is not null)
             {
                 Volatile.Write(ref association.Closed, 1);
                 state.UdpFlows.TryRemove(flowId, out _);
+                if (udpFec) RecordUdpFecTagClosed(state, flowId);
                 association.Pending.CompleteAndDrain();
             }
             if (failureCode != 0)
@@ -1207,9 +1287,11 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                     return;
                 }
 
-                int maxPayload = Math.Min(
-                    _options.UdpOptions.MaxDatagramPayloadBytes,
-                    QuicStreamDatagramProtocol.GetMaxUdpPayload(state.Connection.MaxDatagramSendSize));
+                int maxPayload = association.FecSender is not null
+                    ? QuicUdpFecSupport.GetMaxPlainPayload(state.Connection.MaxDatagramSendSize, _options.UdpOptions.MaxDatagramPayloadBytes)
+                    : Math.Min(
+                        _options.UdpOptions.MaxDatagramPayloadBytes,
+                        QuicStreamDatagramProtocol.GetMaxUdpPayload(state.Connection.MaxDatagramSendSize));
                 if (result.Oversized || result.Length < 0 || result.Length > maxPayload)
                 {
                     Interlocked.Increment(ref _datagramExitDropped);
@@ -1218,7 +1300,24 @@ public sealed partial class QuicStreamSessionServer : IAsyncDisposable
                 Volatile.Write(ref association.LastActivityTicks, Environment.TickCount64);
                 try
                 {
-                    if (header.Length + result.Length <= MsQuicConnection.DatagramSendPoolSlotCapacity)
+                    if (association.FecSender is { } fecSender)
+                    {
+                        if (result.Length + UdpFecProtocol.PlainHeaderLength <= MsQuicConnection.DatagramSendPoolSlotCapacity)
+                        {
+                            fecSender.Send(buffer.AsSpan(0, result.Length), Environment.TickCount64, (first, second) =>
+                            {
+                                if (!state.Connection.TrySendDatagram(first, second))
+                                    Interlocked.Increment(ref _datagramPoolFullDropped);
+                            });
+                        }
+                        else
+                        {
+                            byte[] encoded = new byte[UdpFecProtocol.PlainHeaderLength + result.Length];
+                            UdpFecDatagramCodec.EncodePlain(association.FlowId, buffer.AsSpan(0, result.Length), encoded);
+                            await state.Connection.SendDatagramAsync(encoded, relayCts.Token).ConfigureAwait(false);
+                        }
+                    }
+                    else if (header.Length + result.Length <= MsQuicConnection.DatagramSendPoolSlotCapacity)
                     {
                         // Best-effort fire-and-forget: the pooled native send copies header+payload without an array.
                         if (!state.Connection.TrySendDatagram(header, buffer.AsSpan(0, result.Length)))
