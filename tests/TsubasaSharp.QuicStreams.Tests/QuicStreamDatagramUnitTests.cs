@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
@@ -164,6 +165,96 @@ public sealed class QuicStreamDatagramUnitTests
         ValueTask<EntryDatagram?> completedWait = queue.ReceiveAsync(waitCancel.Token);
         queue.CompleteAndDrain();
         Assert.Null(await completedWait);
+    }
+
+    [Fact]
+    public async Task Datagram_queue_reuses_small_buffers_and_recycles_dropped_oldest_payloads()
+    {
+        var queue = new UdpDatagramQueue(2);
+        byte[] alpha = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+        Assert.True(queue.TryEnqueue(alpha));
+        EntryDatagram? first = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(first);
+        Assert.Equal(alpha, first!.Value.Payload.ToArray());
+        byte[] alphaBuffer = BufferOf(first.Value);
+
+        Assert.True(queue.TryEnqueue("beta"u8));
+        EntryDatagram? second = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(second);
+        Assert.Equal("beta"u8.ToArray(), second!.Value.Payload.ToArray());
+        byte[] betaBuffer = BufferOf(second.Value);
+        Assert.NotSame(alphaBuffer, betaBuffer);
+
+        // The previously delivered buffer is cached at the start of the next receive and reused by the next enqueue.
+        Assert.True(queue.TryEnqueue("gamma"u8));
+        EntryDatagram? third = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(third);
+        Assert.Same(alphaBuffer, BufferOf(third!.Value));
+        Assert.Equal("gamma"u8.ToArray(), third.Value.Payload.ToArray());
+
+        Assert.True(queue.TryEnqueue("two"u8));
+        Assert.True(queue.TryEnqueue("three"u8));
+        Assert.True(queue.TryEnqueue("four"u8, out bool droppedOldest));
+        Assert.True(droppedOldest);
+        Assert.Equal(1, queue.Dropped);
+        EntryDatagram? fourth = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(fourth);
+        Assert.Equal("three"u8.ToArray(), fourth!.Value.Payload.ToArray());
+        EntryDatagram? fifth = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(fifth);
+        Assert.Same(betaBuffer, BufferOf(fifth!.Value));
+        Assert.Equal("four"u8.ToArray(), fifth.Value.Payload.ToArray());
+
+        queue.CompleteAndDrain();
+        Assert.False(queue.TryEnqueue("closed"u8));
+        Assert.Null(await queue.ReceiveAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Datagram_queue_handles_payloads_larger_than_the_small_buffer_cache_and_replacement_when_oldest_is_too_small()
+    {
+        var queue = new UdpDatagramQueue(2);
+        byte[] small = new byte[16];
+        for (int i = 0; i < small.Length; i++) small[i] = (byte)(i * 7);
+        byte[] large = new byte[5000];
+        for (int i = 0; i < large.Length; i++) large[i] = (byte)(i * 31);
+
+        Assert.True(queue.TryEnqueue(large));
+        EntryDatagram? first = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(first);
+        Assert.Equal(large, first!.Value.Payload.ToArray());
+
+        Assert.True(queue.TryEnqueue(small));
+        Assert.True(queue.TryEnqueue(large));
+        EntryDatagram? second = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(second);
+        Assert.Equal(small, second!.Value.Payload.ToArray());
+        EntryDatagram? third = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(third);
+        Assert.Equal(large, third!.Value.Payload.ToArray());
+
+        // The oldest queued buffer is too small for the replacement, so the replacement rents a larger buffer.
+        Assert.True(queue.TryEnqueue(small));
+        Assert.True(queue.TryEnqueue(small));
+        Assert.True(queue.TryEnqueue(large, out bool droppedOldest));
+        Assert.True(droppedOldest);
+        Assert.Equal(1, queue.Dropped);
+        EntryDatagram? fourth = await queue.ReceiveAsync(CancellationToken.None);
+        EntryDatagram? fifth = await queue.ReceiveAsync(CancellationToken.None);
+        Assert.NotNull(fourth);
+        Assert.NotNull(fifth);
+        Assert.Equal(small, fourth!.Value.Payload.ToArray());
+        Assert.Equal(large, fifth!.Value.Payload.ToArray());
+
+        queue.CompleteAndDrain();
+        Assert.Null(await queue.ReceiveAsync(CancellationToken.None));
+    }
+
+    private static byte[] BufferOf(EntryDatagram datagram)
+    {
+        Assert.True(MemoryMarshal.TryGetArray(datagram.Payload, out ArraySegment<byte> segment));
+        Assert.NotNull(segment.Array);
+        return segment.Array!;
     }
 
     [Fact]

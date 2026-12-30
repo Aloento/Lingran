@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks.Sources;
 using TsubasaSharp.Entry;
@@ -7,7 +8,9 @@ namespace TsubasaSharp.QuicStreams;
 
 /// <summary>
 /// Bounded single-reader best-effort datagram queue backed by pooled byte arrays. Enqueue copies the payload into a
-/// pooled buffer and drops the oldest queued datagram when full. A waiting receive is completed directly by the next
+/// pooled buffer and drops the oldest queued datagram when full, reusing that buffer for the replacement. Small
+/// buffers are retained in a small per-queue cache to avoid cross-thread ArrayPool churn; larger buffers use the shared
+/// pool directly. A waiting receive is completed directly by the next
 /// enqueue through a reusable <see cref="ManualResetValueTaskSourceCore{TResult}"/> slot so the hot path allocates
 /// no per-datagram task, semaphore node or byte array. The queue returns the previously delivered buffer on the next
 /// receive or when drained, so payloads stay valid until the next receive call as the entry flow contract requires.
@@ -29,6 +32,7 @@ internal sealed class UdpDatagramQueue
     private readonly object _gate = new();
     private readonly byte[]?[] _buffers;
     private readonly int[] _lengths;
+    private readonly List<byte[]> _freeBuffers = new();
     private readonly List<WaitSlot> _waitSlots = new();
     private WaitSlot? _waitSlot;
     private CancellationTokenRegistration _registration;
@@ -42,6 +46,7 @@ internal sealed class UdpDatagramQueue
     private bool _hasRegistration;
     private EntryDatagram? _delivered;
     private long _dropped;
+    private const int MaxCachedBufferLength = 4096;
 
     internal UdpDatagramQueue(int capacity)
     {
@@ -60,9 +65,8 @@ internal sealed class UdpDatagramQueue
     internal bool TryEnqueue(ReadOnlySpan<byte> payload, out bool droppedOldest)
     {
         droppedOldest = false;
-        byte[] rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, payload.Length));
-        payload.CopyTo(rented);
-        byte[]? dropped = null;
+        int required = Math.Max(1, payload.Length);
+        byte[]? returnToPool = null;
         bool enqueued;
         WaitSlot? waiterSlot = null;
         EntryDatagram? waiterItem = null;
@@ -70,31 +74,46 @@ internal sealed class UdpDatagramQueue
         {
             if (_completed)
             {
-                dropped = rented;
                 enqueued = false;
             }
             else if (_waitPending)
             {
+                byte[] buffer = AcquireBufferLocked(required);
+                payload.CopyTo(buffer);
                 _waitPending = false;
                 waiterSlot = _waitSlot;
                 _waitSlot = null;
-                waiterItem = new EntryDatagram(new ReadOnlyMemory<byte>(rented, 0, payload.Length));
+                waiterItem = new EntryDatagram(new ReadOnlyMemory<byte>(buffer, 0, payload.Length));
                 _delivered = waiterItem;
                 enqueued = true;
             }
             else
             {
+                byte[] buffer;
                 if (_count == _capacity)
                 {
-                    dropped = _buffers[_head];
+                    byte[] oldest = _buffers[_head]!;
                     _buffers[_head] = null;
                     _head = (_head + 1) % _capacity;
                     _count--;
                     Interlocked.Increment(ref _dropped);
                     droppedOldest = true;
+                    if (oldest.Length >= required)
+                    {
+                        buffer = oldest;
+                    }
+                    else
+                    {
+                        buffer = AcquireBufferLocked(required);
+                        returnToPool = ReleaseBufferLocked(oldest);
+                    }
                 }
-
-                _buffers[_tail] = rented;
+                else
+                {
+                    buffer = AcquireBufferLocked(required);
+                }
+                payload.CopyTo(buffer);
+                _buffers[_tail] = buffer;
                 _lengths[_tail] = payload.Length;
                 _tail = (_tail + 1) % _capacity;
                 _count++;
@@ -102,11 +121,38 @@ internal sealed class UdpDatagramQueue
             }
         }
 
-        if (dropped is not null)
-            ArrayPool<byte>.Shared.Return(dropped);
+        if (returnToPool is not null)
+            ArrayPool<byte>.Shared.Return(returnToPool);
         if (waiterSlot is not null)
             CompleteSlot(waiterSlot, waiterItem, null);
         return enqueued;
+    }
+
+    // Must be called under _gate. Takes a fitting cached buffer if available, otherwise rents from the shared pool.
+    private byte[] AcquireBufferLocked(int requiredLength)
+    {
+        for (int i = _freeBuffers.Count - 1; i >= 0; i--)
+        {
+            byte[] candidate = _freeBuffers[i];
+            if (candidate.Length >= requiredLength)
+            {
+                _freeBuffers[i] = _freeBuffers[^1];
+                _freeBuffers.RemoveAt(_freeBuffers.Count - 1);
+                return candidate;
+            }
+        }
+        return ArrayPool<byte>.Shared.Rent(requiredLength);
+    }
+
+    // Must be called under _gate. Returns an overflow buffer that the caller must return to the shared pool outside the lock.
+    private byte[]? ReleaseBufferLocked(byte[] buffer)
+    {
+        if (buffer.Length <= MaxCachedBufferLength && _freeBuffers.Count < _capacity + 2)
+        {
+            _freeBuffers.Add(buffer);
+            return null;
+        }
+        return buffer;
     }
 
     private static void CompleteSlot(WaitSlot slot, EntryDatagram? item, Exception? error)
@@ -135,12 +181,16 @@ internal sealed class UdpDatagramQueue
         cancellationToken.ThrowIfCancellationRequested();
         CancellationTokenRegistration previousRegistration = default;
         bool unregisterPrevious = false;
-        EntryDatagram? previousDelivered;
+        byte[]? returnToPool = null;
         ValueTask<EntryDatagram?> result;
         lock (_gate)
         {
-            previousDelivered = _delivered;
-            _delivered = null;
+            if (_delivered is { } previous)
+            {
+                _delivered = null;
+                if (TryGetBuffer(previous, out byte[]? previousBuffer))
+                    returnToPool = ReleaseBufferLocked(previousBuffer);
+            }
             if (_count > 0)
             {
                 EntryDatagram item = PopLocked();
@@ -193,7 +243,7 @@ internal sealed class UdpDatagramQueue
                 result = new ValueTask<EntryDatagram?>(slot, version);
             }
         }
-        if (previousDelivered is { } previous) Return(previous);
+        if (returnToPool is not null) ArrayPool<byte>.Shared.Return(returnToPool);
         // Unregister outside the lock: a cancellation callback may be waiting to acquire it.
         if (unregisterPrevious) previousRegistration.Unregister();
         return result;
@@ -281,15 +331,37 @@ internal sealed class UdpDatagramQueue
                     item = PopLocked();
                 }
             }
-            if (item is null) return;
-            Return(item.Value);
+            if (item is null)
+            {
+                List<byte[]>? freeBuffers = null;
+                lock (_gate)
+                {
+                    if (_freeBuffers.Count > 0)
+                    {
+                        freeBuffers = new List<byte[]>(_freeBuffers);
+                        _freeBuffers.Clear();
+                    }
+                }
+                if (freeBuffers is not null)
+                {
+                    foreach (byte[] buffer in freeBuffers)
+                        ArrayPool<byte>.Shared.Return(buffer);
+                }
+                return;
+            }
+            if (TryGetBuffer(item.Value, out byte[]? itemBuffer))
+                ArrayPool<byte>.Shared.Return(itemBuffer);
         }
     }
 
-    /// <summary>Returns the pooled backing array of a received datagram to the shared pool.</summary>
-    private static void Return(EntryDatagram datagram)
+    private static bool TryGetBuffer(EntryDatagram datagram, [NotNullWhen(true)] out byte[]? buffer)
     {
-        if (MemoryMarshal.TryGetArray(datagram.Payload, out ArraySegment<byte> segment) && segment.Array is { } buffer)
-            ArrayPool<byte>.Shared.Return(buffer);
+        if (MemoryMarshal.TryGetArray(datagram.Payload, out ArraySegment<byte> segment) && segment.Array is { } array)
+        {
+            buffer = array;
+            return true;
+        }
+        buffer = null;
+        return false;
     }
 }
