@@ -82,4 +82,8 @@
   <Project Path="tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.csproj" />
   <Project Path="src/TsubasaSharp.SystemTuning/TsubasaSharp.SystemTuning.csproj" />
   <Project Path="tests/TsubasaSharp.SystemTuning.Tests/TsubasaSharp.SystemTuning.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.L3/TsubasaSharp.L3.csproj" />
+  <Project Path="tests/TsubasaSharp.L3.Tests/TsubasaSharp.L3.Tests.csproj" />
+  <Project Path="src/TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj" />
+  <Project Path="tests/TsubasaSharp.L3.Quic.Tests/TsubasaSharp.L3.Quic.Tests.csproj" />
 </Solution>
