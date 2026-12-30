@@ -54,4 +54,4 @@
 - 签名后的真机测试必须确认 `setTunnelNetworkSettings` 被接受、`NEPacketTunnelFlow` 读写行为、有界队列背压、隧道权限提示、provider `CancelTunnel` 处理、网络切换时的重声明以及真实 IPv4/IPv6 路由；在此之前必须先接入共享 L3 配置与 iOS 原生 MsQuic 运行库。
 - 不声明 App Store 分发或生产资格验证。本分支仍是基础阶段，不表示 v1.0.0 已完成。
 
-Android 侧脚手架及其不同的 POSIX fd 设计见 [Android 客户端基础](android-client.md)。
+Android 客户端基础及其不同的 POSIX fd 设计见 [Android 客户端基础](android-client.md)。

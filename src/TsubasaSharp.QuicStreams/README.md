@@ -314,7 +314,10 @@ Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not 
 no throughput, fairness or anti-detection threshold is claimed.
 
 At the reviewed FEC tip `7a688e67` (pre-merge), independent review recorded `QuicStreams.Tests`
-**98/98 passed in 3/3 runs**. The merged main FEC CI state and follow-up are tracked in
+**98/98 passed in 3/3 runs**. On current main `650bcc98`, CI run `52740443952` passed all eleven jobs;
+its `osx-x64` native leg recorded `QuicStreams.Tests` **104/104 passed**, `CLI.Tests` **134/134 passed**
+and the selected ServerHost native group **4/4 passed**, with no skips. Earlier main `fb2a1bd` run
+`52694720319` had 2 FEC loopback test failures on `osx-x64`; both now pass. See
 [Status and limits](../../docs/en/status.md).
 
 On the pre-cleanup 43-assembly tree (main `073d0081`), the native-gated run after merging main

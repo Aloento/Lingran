@@ -11,8 +11,10 @@ namespace TsubasaSharp.Mobile.Android.Platforms.Android;
 /// and before CONFIRM). The plan uses /32 IPv4 and /128 IPv6 interface prefixes because L3 pools
 /// are arbitrary and the lease carries no prefix or gateway. Capture is driven by the shared
 /// client l3.capture profile: full capture installs default routes and fails-closed in-tunnel DNS
-/// (placeholder); split capture installs only the configured non-default prefixes, ignores routes
-/// for families not leased/offered and never takes over DNS. The app's own package is excluded
+/// (placeholder); split capture installs only the configured non-default prefixes and never
+/// configures VPN DNS. VpnTunnelPlan.Create rejects a lease whose family mask does not equal the
+/// capture plan's required families before any Builder is constructed, so routes are never
+/// silently ignored. The app's own package is excluded
 /// from the VPN (AddDisallowedApplication) so the in-process MsQuic relay UDP socket bypasses the
 /// TUN and cannot loop into a default route; MsQuic does not expose its socket fd for
 /// VpnService.protect(), so self-exclusion is the chosen mechanism and must be verified on a real

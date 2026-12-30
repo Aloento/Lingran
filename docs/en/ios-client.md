@@ -54,4 +54,4 @@ The extension starts with `TsubasaTunnelProvider.ConfigureClientFactory == null`
 - A signed device test must confirm `setTunnelNetworkSettings` acceptance, `NEPacketTunnelFlow` read/write behavior, bounded-queue backpressure, tunnel permission prompts, provider `CancelTunnel` handling, reasserting during network changes and actual IPv4/IPv6 routing; shared L3 configuration and the iOS native MsQuic runtime must be supplied first.
 - App Store distribution and production qualification are not claimed. This branch is still a foundation; it does not make v1.0.0 complete.
 
-See also the [Android client foundation](android-client.md) for the parallel Android scaffold and its distinct POSIX-fd design.
+See also the [Android client foundation](android-client.md) for the parallel Android client foundation and its distinct POSIX-fd design.
