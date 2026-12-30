@@ -247,4 +247,23 @@ public sealed record QuicStreamServerStatistics(
     long MalformedOpenHeaders,
     long TimedOutOpenHeaders,
     long ClientAborts,
-    long ExitIoErrors);
+    long ExitIoErrors)
+{
+    /// <summary>Client-to-server UDP DATAGRAMs accepted into a flow queue.</summary>
+    public long DatagramsReceived { get; init; }
+
+    /// <summary>Client-to-server UDP DATAGRAMs dropped at ingress (malformed, unadmitted, unknown/closed flow or oversized).</summary>
+    public long DatagramIngressDropped { get; init; }
+
+    /// <summary>Client-to-server UDP DATAGRAMs that replaced the oldest queued datagram because the flow queue was full.</summary>
+    public long DatagramQueueDropped { get; init; }
+
+    /// <summary>Server-to-client UDP DATAGRAMs dropped because all pooled QUIC send slots were in use.</summary>
+    public long DatagramPoolFullDropped { get; init; }
+
+    /// <summary>Server-to-client UDP DATAGRAMs dropped because the negotiated QUIC DATAGRAM payload limit was too small.</summary>
+    public long DatagramTooLargeDropped { get; init; }
+
+    /// <summary>Upstream exit datagrams that were oversized or otherwise could not be forwarded to the client.</summary>
+    public long DatagramExitDropped { get; init; }
+}
