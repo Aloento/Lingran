@@ -104,17 +104,19 @@ Client shape:
 
 Limits: TCP exit only; `udpExit` and `enableDatagrams` are rejected; `--tls12-compatibility` is rejected; no WebTransport, 0-RTT, or HTTP/3 datagrams. Kestrel transport defaults are used and the thin LegacyV0 tuning does not override HTTP/3 transport settings. Production hardening and anti-detection qualification are not claimed. Native H3 ServerHost and Cover test groups run in CI on Windows and Ubuntu x64 only; the macOS-native job runs the QUIC-STREAM/1 groups listed in [Development](development.md).
 
+Client look profile `u2Look` (QuicLook M3) is a separate explicit client-only opt-in layered on `http3Exit`: set `quicStream.lookProfile: u2Look` alongside `quicStream.profile: http3Exit`. Default or omitted `lookProfile` uses the platform MsQuic HTTP/3 stack; `u2Look` selects the managed U2 look stack in `TsubasaSharp.QuicLook` for CLI and Desktop. The server schema, cover/exit semantics, and tunnel authentication are unchanged; the server does not interpret `lookProfile`. `u2Look` requires `http3Exit`, fixes the U2 receive-window/flow-control values, accepts only CUBIC, and rejects explicit non-default receive-window/buffer tuning and DATAGRAM; there is no silent fallback to the platform stack. M4 performance and final anti-detection qualification are not claimed.
+
 ## Windows TUN
 
 Windows TUN is an explicit foreground mode of `run`, not a default client feature. It carries numeric IPv4 TCP only through the same policy and selected exit; IPv6, UDP (including DNS), ICMP, fragments, and protected destinations are dropped or rejected. It requires Windows, Wintun 0.14.1, an elevated terminal, a `tun` configuration, and explicit `--tun-adapter` / `--tun-state-dir` flags. Plain `run` and `check-config` reject a configured `tun` section. All automated TUN tests use injected doubles; no live Wintun or real route mutation is verified. See [Windows TUN opt-in](windows-tun.md).
 
 ## Desktop preview
 
-`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It uses `legacyV0` with TCP exits only, with DATAGRAM disabled. It does not provide HTTP/3 cover, TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It defaults to `legacyV0` with TCP exits only and DATAGRAM disabled; it also supports the explicit opt-in `quicStream.profile: http3Exit` (optionally client-only `lookProfile: u2Look`), still with TCP exits only and DATAGRAM disabled. It does not provide TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
 
 ## Not included
 
-QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, and Windows TUN do not wire them; there is no OS TUN, routing, gateway, or forwarding runtime. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, and Windows TUN do not wire them. The Android client foundation adds a session adapter and fd-backed POSIX TUN device in `Mobile.Core`, but is not runtime-verified on Android and its VPN Start fails closed. No live L3 OS TUN path, routing, gateway, or forwarding runtime is delivered. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
 
 ## Platform helpers (explicit opt-in)
 

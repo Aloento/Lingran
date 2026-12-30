@@ -86,6 +86,18 @@ public sealed class L3QuicLoopbackTests
             Assert.True(harness.Server.Tun.EnqueueInbound(v6PacketTooBig));
             Assert.Equal(v6PacketTooBig, await L3TestPackets.ReadWithTimeoutAsync(tun, IoTimeout, timeout.Token));
 
+            // A peer observes a delivered packet before the sender's pump resumes and updates its statistics: the
+            // server increments PacketsToClients after SendDatagramAsync completes, and the client increments
+            // PacketsToTun after WritePacketAsync completes. Poll for the monotonic counters to settle instead of
+            // sampling immediately after the test TUN read returns.
+            Assert.True(await L3TestPackets.WaitUntilAsync(
+                () => harness.Server.Statistics.PacketsFromClients == 6
+                    && session.Statistics.PacketsSent == 6
+                    && harness.Server.Statistics.PacketsToClients == 9
+                    && session.Statistics.PacketsToTun == 9
+                    && session.Statistics.DatagramsSent >= 6,
+                TimeSpan.FromSeconds(5), timeout.Token),
+                $"packet statistics did not settle after all replies were read. Server: {harness.Server.Statistics}; Client: {session.Statistics}.");
             Assert.Equal(6, harness.Server.Statistics.PacketsFromClients);
             Assert.Equal(6, session.Statistics.PacketsSent);
             Assert.Equal(9, harness.Server.Statistics.PacketsToClients);

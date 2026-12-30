@@ -20,6 +20,7 @@
     <ProjectReference Include="../TsubasaSharp.ClientHost/TsubasaSharp.ClientHost.csproj" />
     <ProjectReference Include="../TsubasaSharp.Auth/TsubasaSharp.Auth.csproj" />
     <ProjectReference Include="../TsubasaSharp.Nodes/TsubasaSharp.Nodes.csproj" />
+    <ProjectReference Include="../TsubasaSharp.QuicFec/TsubasaSharp.QuicFec.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TsubasaSharp.QuicStreams.Tests" />

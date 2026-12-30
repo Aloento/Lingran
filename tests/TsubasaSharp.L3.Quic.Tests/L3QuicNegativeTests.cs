@@ -362,6 +362,8 @@ public sealed class L3QuicNegativeTests
             await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
             Assert.False(firstTun.TryReadOutbound(out _));
             Assert.False(secondTun.TryReadOutbound(out _));
+            Assert.True(await L3TestPackets.WaitUntilAsync(() => harness.Server.Statistics.PacketsToClients == 1, TimeSpan.FromSeconds(5), timeout.Token),
+                $"server outbound counter did not settle. Server: {harness.Server.Statistics}.");
             Assert.Equal(1, harness.Server.Statistics.PacketsToClients);
 
             await first.CloseAsync(timeout.Token);

@@ -16,6 +16,8 @@
       "src/TsubasaSharp.Cover/TsubasaSharp.Cover.csproj",
       "src/TsubasaSharp.SplitTun/TsubasaSharp.SplitTun.csproj",
       "src/TsubasaSharp.Policy/TsubasaSharp.Policy.csproj",
+      "src/TsubasaSharp.QuicFec/TsubasaSharp.QuicFec.csproj",
+      "src/TsubasaSharp.QuicFec.Bench/TsubasaSharp.QuicFec.Bench.csproj",
       "src/TsubasaSharp.Dns.Host/TsubasaSharp.Dns.Host.csproj",
       "tests/TsubasaSharp.Client.Net.Tests/TsubasaSharp.Client.Net.Tests.csproj",
       "tests/TsubasaSharp.Dns.Tests/TsubasaSharp.Dns.Tests.csproj",
@@ -29,6 +31,7 @@
       "tests/TsubasaSharp.Cover.Tests/TsubasaSharp.Cover.Tests.csproj",
       "tests/TsubasaSharp.SplitTun.Tests/TsubasaSharp.SplitTun.Tests.csproj",
       "tests/TsubasaSharp.Policy.Tests/TsubasaSharp.Policy.Tests.csproj",
+      "tests/TsubasaSharp.QuicFec.Tests/TsubasaSharp.QuicFec.Tests.csproj",
       "tests/TsubasaSharp.Dns.Host.Tests/TsubasaSharp.Dns.Host.Tests.csproj",
       "src/TsubasaSharp.RuleSets/TsubasaSharp.RuleSets.csproj",
       "src/TsubasaSharp.RuleSets.Builtin/TsubasaSharp.RuleSets.Builtin.csproj",
@@ -91,7 +94,9 @@
       "src/TsubasaSharp.L3/TsubasaSharp.L3.csproj",
       "tests/TsubasaSharp.L3.Tests/TsubasaSharp.L3.Tests.csproj",
       "src/TsubasaSharp.L3.Quic/TsubasaSharp.L3.Quic.csproj",
-      "tests/TsubasaSharp.L3.Quic.Tests/TsubasaSharp.L3.Quic.Tests.csproj"
+      "tests/TsubasaSharp.L3.Quic.Tests/TsubasaSharp.L3.Quic.Tests.csproj",
+      "src/TsubasaSharp.L3.Hosts/TsubasaSharp.L3.Hosts.csproj",
+      "tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj"
     ]
   }
 }

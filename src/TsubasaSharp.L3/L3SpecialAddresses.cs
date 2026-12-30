@@ -37,6 +37,14 @@ public static class L3SpecialAddresses
 
     public static bool IsSpecial(IPAddress address) => Classify(address) != L3SpecialAddressKind.None;
 
+    /// <summary>Snapshot of all special-purpose prefix blocks (IPv4 and IPv6) for kernel rule generation.</summary>
+    public static IReadOnlyList<L3IpPrefix> GetSpecialPrefixes()
+    {
+        L3IpPrefix[] result = new L3IpPrefix[Blocks.Length];
+        for (int i = 0; i < Blocks.Length; i++) result[i] = Blocks[i].Prefix;
+        return result;
+    }
+
     public static L3SpecialAddressKind Classify(IPAddress address)
     {
         ArgumentNullException.ThrowIfNull(address);

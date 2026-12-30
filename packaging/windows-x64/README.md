@@ -297,9 +297,14 @@ no installer, Windows service wrapper, or automatic updater in this slice.
   not exercised by the packaging smoke, and TUN mode plus a real system-wide
   proxy setup are not validated by this slice.
 - The Desktop application is not part of the bundle.
-- CI does not yet run `build.ps1` or `smoke.ps1`; the MsQuic package is not
-  committed to the repository, so CI would need to supply the pinned NuGet
-  package and cache it.
+- CI's `packaging-windows-x64` job on `windows-latest` downloads the pinned
+  official MsQuic 2.6.5 NuGet package, verifies its SHA-256 and byte size, runs
+  `build.ps1` and the full `smoke.ps1` (including the loopback QUIC flow), checks
+  the manifest provenance (`dirty=false`, commit equal to `github.sha`) and ZIP
+  sidecar, and uploads the ZIP, `.sha256`, `manifest.json` and `sbom.cdx.json`
+  as a 14-day workflow artifact. This does not change the scope limits above:
+  the job is a Windows x64 CLI+ServerHost reference slice only, not a signed
+  release, installer, Desktop bundle, TUN validation, or service.
 - The manifest's `fileCount` and `totalBytes` describe payload files (not the
   three metadata files). Use `SHA256SUMS` for the complete file list.
 

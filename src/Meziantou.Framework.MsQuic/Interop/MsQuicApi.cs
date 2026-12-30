@@ -125,7 +125,7 @@ internal sealed class MsQuicApi
 
     private static bool TryLoadLibrary(out nint library)
     {
-        foreach (var (name, searchPath) in GetLibraryCandidates(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), RuntimeEnvironment.GetRuntimeDirectory(), AppContext.BaseDirectory))
+        foreach (var (name, searchPath) in GetLibraryCandidates(OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), OperatingSystem.IsAndroid(), RuntimeEnvironment.GetRuntimeDirectory(), AppContext.BaseDirectory))
         {
             var loaded = searchPath is { } path
                 ? NativeLibrary.TryLoad(name, typeof(MsQuicApi).Assembly, path, out library)
@@ -138,12 +138,14 @@ internal sealed class MsQuicApi
         return false;
     }
 
-    // The paths MsQuic is loaded from, in order. A file name alone (no search path) is never loaded: LoadLibrary on Windows
-    // and dlopen on macOS look for it in the current directory, where anyone who can write a file would choose the code
-    // the process runs. The file names come with a search path that excludes it: the folder of the application, the
-    // folder of the assembly, System32 on Windows, and the default paths of the dynamic linker on Linux (which does not
-    // search the current directory).
-    internal static IEnumerable<(string Name, DllImportSearchPath? SearchPath)> GetLibraryCandidates(bool isWindows, bool isMacOS, string runtimeDirectory, string applicationDirectory)
+    // The paths MsQuic is loaded from, in order. On Windows, macOS and Linux a file name alone (no search path) is
+    // never loaded: LoadLibrary on Windows and dlopen on macOS look for it in the current directory, where anyone who can
+    // write a file would choose the code the process runs. The file names come with a search path that excludes it: the
+    // folder of the application, the folder of the assembly, System32 on Windows, and the default paths of the dynamic
+    // linker on Linux (which does not search the current directory). Android is the exception: its linker resolves a
+    // bare soname from the application's packaged native library directory (or platform libraries), never the current
+    // directory, so the unversioned APK entry is loaded by name.
+    internal static IEnumerable<(string Name, DllImportSearchPath? SearchPath)> GetLibraryCandidates(bool isWindows, bool isMacOS, bool isAndroid, string runtimeDirectory, string applicationDirectory)
     {
         if (isWindows)
         {
@@ -163,6 +165,14 @@ internal sealed class MsQuicApi
                 yield return (Path.Combine(directory, "libmsquic.2.dylib"), null);
                 yield return (Path.Combine(directory, "libmsquic.dylib"), null);
             }
+        }
+        else if (isAndroid)
+        {
+            // .NET for Android packages @(AndroidNativeLibrary) files as lib/<abi>/<name> inside the APK. The platform
+            // dynamic linker resolves the unversioned soname from the application's native library directory (the current
+            // directory is not searched), and versioned Unix names such as libmsquic.so.2 are not packaged. The Android
+            // artifact pins SONAME=libmsquic.so and statically links OpenSSL, so a single bare name is sufficient.
+            yield return ("libmsquic.so", null);
         }
         else
         {

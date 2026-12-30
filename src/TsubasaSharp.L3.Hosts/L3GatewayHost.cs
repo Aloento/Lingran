@@ -1,0 +1,100 @@
+using TsubasaSharp.L3.Quic;
+
+namespace TsubasaSharp.L3.Hosts;
+
+/// <summary>
+/// Owns one Linux L3 gateway lifecycle: apply the kernel backend first, then start the QUIC-L3/1 server on the
+/// backend's TUN. Shutdown disposes the server (closing sessions and running lease cleanup) before rolling back
+/// kernel state. Listener startup failure rolls back the backend; a rollback failure faults closed with the journal
+/// retained for recovery on the next start.
+/// </summary>
+public sealed class L3GatewayHost : IAsyncDisposable
+{
+    private int _disposed;
+
+    private L3GatewayHost(L3LinuxGatewayBackend backend, L3QuicServer server)
+    {
+        Backend = backend;
+        Server = server;
+    }
+
+    public L3LinuxGatewayBackend Backend { get; }
+    public L3QuicServer Server { get; }
+
+    public static async Task<L3GatewayHost> StartAsync(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(gatewayOptions);
+        ArgumentNullException.ThrowIfNull(serverOptions);
+        ValidateMatchingConfiguration(gatewayOptions, serverOptions);
+        var backend = new L3LinuxGatewayBackend(gatewayOptions);
+        try
+        {
+            await backend.StartAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                L3QuicServer server = await L3QuicServer.StartWithTunAsync(serverOptions, backend.TunDevice, backend.LeaseCleaner, cancellationToken).ConfigureAwait(false);
+                return new L3GatewayHost(backend, server);
+            }
+            catch (Exception serverException)
+            {
+                bool rolledBack = await backend.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                string? rollbackError = backend.LastError;
+                await backend.DisposeAsync().ConfigureAwait(false);
+                if (!rolledBack)
+                {
+                    throw new L3GatewayException(
+                        "QUIC server startup failed and gateway rollback also failed; journal retained for recovery. Server: "
+                        + serverException.Message + " Rollback: " + rollbackError,
+                        new AggregateException(serverException, new InvalidOperationException(rollbackError)));
+                }
+                throw;
+            }
+        }
+        catch
+        {
+            await backend.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    internal static void ValidateMatchingConfiguration(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
+    {
+        gatewayOptions.Validate();
+        ArgumentNullException.ThrowIfNull(serverOptions.LeaseOptions);
+        ArgumentNullException.ThrowIfNull(serverOptions.Policy);
+        L3LeaseOptions g = gatewayOptions.LeaseOptions;
+        L3LeaseOptions s = serverOptions.LeaseOptions;
+        if (g.EnabledFamilies != s.EnabledFamilies
+            || g.Mtu != s.Mtu
+            || g.Ipv4Gateway is null != (s.Ipv4Gateway is null)
+            || (g.Ipv4Gateway is not null && !g.Ipv4Gateway.Equals(s.Ipv4Gateway))
+            || g.Ipv6Gateway is null != (s.Ipv6Gateway is null)
+            || (g.Ipv6Gateway is not null && !g.Ipv6Gateway.Equals(s.Ipv6Gateway))
+            || g.Ipv4Pool is null != (s.Ipv4Pool is null)
+            || (g.Ipv4Pool is not null && !g.Ipv4Pool.Equals(s.Ipv4Pool))
+            || g.Ipv6Pool is null != (s.Ipv6Pool is null)
+            || (g.Ipv6Pool is not null && !g.Ipv6Pool.Equals(s.Ipv6Pool)))
+            throw new ArgumentException("Gateway lease pool/gateway/MTU/family options must match L3QuicServerOptions.LeaseOptions; one deployment must not route or lease different pools.", nameof(serverOptions));
+        if (!ReferenceEquals(gatewayOptions.Policy, serverOptions.Policy))
+            throw new ArgumentException("Gateway and QUIC server must share the same L3PolicyTable instance so the kernel allowlist and lease policy cannot drift.", nameof(serverOptions));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Exception? serverError = null;
+        try { await Server.DisposeAsync().ConfigureAwait(false); }
+        catch (Exception ex) { serverError = ex; }
+        bool rolledBack = await Backend.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+        string? rollbackError = Backend.LastError;
+        await Backend.DisposeAsync().ConfigureAwait(false);
+        if (!rolledBack || serverError is not null)
+        {
+            throw new L3GatewayException(
+                "Gateway shutdown was not clean."
+                + (serverError is not null ? " Server: " + serverError.Message : string.Empty)
+                + (!rolledBack ? " Rollback failed; journal retained for recovery: " + rollbackError : string.Empty),
+                serverError ?? new InvalidOperationException(rollbackError));
+        }
+    }
+}
