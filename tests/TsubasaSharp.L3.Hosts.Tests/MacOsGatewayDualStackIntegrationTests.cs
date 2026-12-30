@@ -476,6 +476,7 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             //    1280) returned to the original lease tuple by the macOS kernel/PF, never forwarded or fragmented.
             byte[] largeV4Payload = new byte[1400];
             for (int i = 0; i < largeV4Payload.Length; i++) largeV4Payload[i] = (byte)(i * 13 + 5);
+            Dictionary<string, int> countersBeforeFrag = await NetstatCounterSnapshotAsync();
             await h.Backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2V4, TargetV4, 40901, 33434, largeV4Payload, 64));
             byte[]? fragNeeded = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
             {
@@ -497,8 +498,9 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                     return info.Payload.Length - 8 == largeV4Payload.Length && info.Payload.AsSpan(8).SequenceEqual(largeV4Payload);
                 }, TimeSpan.FromMilliseconds(500));
                 string diag = await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name);
-                Console.WriteLine("DIAG FragNeeded absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\n" + diag);
-                failures.Add("The macOS kernel did not return a translated IPv4 Fragmentation Needed (type 3 code 4, MTU 1280) to the lease for an oversized DF datagram.\n" + diag);
+                string delta = await NetstatDeltaAsync(countersBeforeFrag);
+                Console.WriteLine("DIAG FragNeeded absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\nNETSTAT DELTA:\n" + delta + "\n" + diag);
+                failures.Add("The macOS kernel did not return a translated IPv4 Fragmentation Needed (type 3 code 4, MTU 1280) to the lease for an oversized DF datagram.\nNETSTAT DELTA:\n" + delta + "\n" + diag);
             }
 
             // 2. Kernel-generated IPv6 Packet Too Big: an oversized IPv6 datagram from the lease to an egress MTU 1280
@@ -633,6 +635,32 @@ public sealed class MacOsGatewayDualStackIntegrationTests
         L3CommandResult ifc = await RunAsync("/sbin/ifconfig", tun);
         sb.Append("ifconfig ").Append(tun).AppendLine(":").AppendLine((ifc.StandardOutput + ifc.StandardError).Trim());
         return sb.ToString();
+    }
+
+    private static async Task<Dictionary<string, int>> NetstatCounterSnapshotAsync()
+    {
+        var snapshot = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string family in new[] { "ip", "icmp" })
+        {
+            L3CommandResult stats = await RunAsync("/usr/sbin/netstat", "-s", "-p", family);
+            foreach (string raw in (stats.StandardOutput + "\n" + stats.StandardError).Split('\n'))
+            {
+                string line = raw.Trim();
+                int space = line.IndexOf(' ');
+                if (space <= 0 || !int.TryParse(line[..space], out int value)) continue;
+                string key = family + ": " + line[(space + 1)..].Trim();
+                snapshot[key] = snapshot.GetValueOrDefault(key) + value;
+            }
+        }
+        return snapshot;
+    }
+
+    private static async Task<string> NetstatDeltaAsync(Dictionary<string, int> before)
+    {
+        Dictionary<string, int> after = await NetstatCounterSnapshotAsync();
+        return string.Join("\n", after.Select(pair => (pair.Key, Delta: pair.Value - before.GetValueOrDefault(pair.Key)))
+            .Where(entry => entry.Delta != 0)
+            .Select(entry => $"{entry.Delta:+#;-#;0} {entry.Key}"));
     }
 
     private static async Task<byte[]?> ReadMatchingTunAsync(IL3TunDevice tun, Func<byte[], bool> predicate, TimeSpan timeout)
