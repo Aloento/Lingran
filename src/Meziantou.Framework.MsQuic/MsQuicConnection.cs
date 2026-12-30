@@ -39,7 +39,10 @@ public sealed class MsQuicConnection : IAsyncDisposable
     private Channel<byte[]> _receivedDatagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(1024) { FullMode = BoundedChannelFullMode.DropOldest, SingleWriter = true });
     private readonly object _datagramSendPoolLock = new();
     private DatagramSendPool? _datagramSendPool;
+    private readonly object _datagramReceiveGate = new();
+    private readonly Queue<byte[]> _datagramHandlerBacklog = new();
     private MsQuicDatagramReceivedHandler? _datagramReceiveHandler;
+    private bool _datagramHandlerDrainActive;
     private long _datagramSendPoolFullDrops;
     private MsQuicConnectionOptions? _options;
     private MsQuicSafeHandle? _configuration;
@@ -117,17 +120,76 @@ public sealed class MsQuicConnection : IAsyncDisposable
     public bool IsDatagramSendEnabled => _datagramSendEnabled;
 
     /// <summary>
-    /// Installs a synchronous, zero-copy receive callback for incoming RFC 9221 datagrams, replacing the bounded
-    /// <see cref="ReceiveDatagramAsync"/> queue while installed. Install it before the peer can send datagrams. Pass
-    /// <see langword="null"/> to return to the queued API; datagrams received while a handler is installed are not queued.
-    /// MsQuic serializes connection callbacks, and disposal clears the handler after waiting for SHUTDOWN_COMPLETE,
-    /// so the handler is never invoked after <see cref="DisposeAsync"/> completes.
+    /// Installs a synchronous receive callback for incoming RFC 9221 datagrams, replacing the bounded
+    /// <see cref="ReceiveDatagramAsync"/> queue while installed. Datagrams that arrived before installation and are
+    /// still in the queue are delivered to the handler in arrival order. Payloads are copied when delivery is deferred
+    /// by the queue or an active drain, while callbacks not deferred receive the native payload without copying. Pass
+    /// <see langword="null"/> to return to the queued API; datagrams received while a handler is installed are not
+    /// queued.
+    /// MsQuic serializes connection callbacks, and disposal waits for SHUTDOWN_COMPLETE and any active drain of
+    /// queued datagrams before clearing the handler, so the handler is never invoked after <see cref="DisposeAsync"/>
+    /// completes.
     /// </summary>
-    /// <param name="handler">The callback, invoked on an MsQuic thread with a span valid only during the call.</param>
+    /// <param name="handler">
+    /// The callback. Datagrams already queued are delivered synchronously on the calling thread while installing the
+    /// handler; later datagrams are delivered on an MsQuic thread. The payload is valid only during the call. The
+    /// handler must not dispose the connection synchronously: disposal waits for an active drain callback to return.
+    /// </param>
     public void SetDatagramReceiveHandler(MsQuicDatagramReceivedHandler? handler)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        Volatile.Write(ref _datagramReceiveHandler, handler);
+        var startDrain = false;
+        lock (_datagramReceiveGate)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            _datagramReceiveHandler = handler;
+            if (handler is not null)
+            {
+                while (_receivedDatagrams.Reader.TryRead(out byte[]? datagram))
+                {
+                    _datagramHandlerBacklog.Enqueue(datagram);
+                }
+                if (!_datagramHandlerDrainActive)
+                {
+                    _datagramHandlerDrainActive = true;
+                    startDrain = true;
+                }
+            }
+        }
+        if (!startDrain)
+            return;
+
+        while (true)
+        {
+            MsQuicDatagramReceivedHandler? currentHandler;
+            byte[] datagram;
+            lock (_datagramReceiveGate)
+            {
+                currentHandler = _datagramReceiveHandler;
+                if (currentHandler is null || Volatile.Read(ref _disposed) != 0)
+                {
+                    _datagramHandlerBacklog.Clear();
+                    _datagramHandlerDrainActive = false;
+                    Monitor.PulseAll(_datagramReceiveGate);
+                    return;
+                }
+                if (_datagramHandlerBacklog.Count == 0)
+                {
+                    _datagramHandlerDrainActive = false;
+                    Monitor.PulseAll(_datagramReceiveGate);
+                    return;
+                }
+                datagram = _datagramHandlerBacklog.Dequeue();
+            }
+            try
+            {
+                currentHandler(datagram);
+            }
+            catch (Exception ex)
+            {
+                ReportCallbackException(ex);
+            }
+        }
     }
 
     /// <summary>Gets the maximum size of a datagram payload. It can grow during the connection, as path MTU discovery finds a larger MTU.</summary>
@@ -634,7 +696,15 @@ public sealed class MsQuicConnection : IAsyncDisposable
             Shutdown(_options?.DefaultCloseErrorCode ?? 0);
             await _shutdownComplete.Task.ConfigureAwait(false);
         }
-        Volatile.Write(ref _datagramReceiveHandler, null);
+        lock (_datagramReceiveGate)
+        {
+            _datagramReceiveHandler = null;
+            while (_datagramHandlerDrainActive)
+            {
+                Monitor.Wait(_datagramReceiveGate);
+            }
+            _datagramHandlerBacklog.Clear();
+        }
 
         // Streams the application did not accept
         _inboundStreams.Writer.TryComplete();
@@ -788,20 +858,28 @@ public sealed class MsQuicConnection : IAsyncDisposable
                     {
                         var buffer = connectionEvent->DatagramReceivedBuffer;
                         var payload = new ReadOnlySpan<byte>(buffer->Buffer, (int)buffer->Length);
-                        if (Volatile.Read(ref _datagramReceiveHandler) is { } handler)
+                        MsQuicDatagramReceivedHandler? handler;
+                        lock (_datagramReceiveGate)
                         {
-                            try
+                            handler = _datagramReceiveHandler;
+                            if (handler is null)
                             {
-                                handler(payload);
+                                _receivedDatagrams.Writer.TryWrite(payload.ToArray());
+                                break;
                             }
-                            catch (Exception ex)
+                            if (_datagramHandlerDrainActive)
                             {
-                                ReportCallbackException(ex);
+                                _datagramHandlerBacklog.Enqueue(payload.ToArray());
+                                break;
                             }
                         }
-                        else
+                        try
                         {
-                            _receivedDatagrams.Writer.TryWrite(payload.ToArray());
+                            handler(payload);
+                        }
+                        catch (Exception ex)
+                        {
+                            ReportCallbackException(ex);
                         }
                         break;
                     }
