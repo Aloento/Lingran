@@ -190,7 +190,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 
 ## TUN（需要显式参数）
 
-schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝它（`client_host.unsupported_capability`）。TUN 只能通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，配置必须是数值 IPv4 的 split 或 full 且 `includeIpv6: false`，并需要 Wintun DLL 与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP；见 [Windows TUN 显式启用](windows-tun.md)。
+schema 接受 `tun` 段，但普通 `run` 与 `check-config` 会拒绝它（`client_host.unsupported_capability`）。TUN 只能通过显式 `run --tun-adapter <name> --tun-state-dir <dir>` 参数运行，配置必须是数值 IPv4 的 split 或 full 且 `includeIpv6: false`，并需要 Wintun DLL 与提升权限。TUN 拒绝自定义 DNS、`systemProxy.enabled` 与 `--rule-set-store`。它只承载数值 IPv4 TCP；见 [Windows TUN 显式启用](windows-tun.md)。另有一条独立的显式启用 QUIC-L3/1 原始 IP 路径，使用 `l3` 段加 `run --l3 --l3-state-dir <dir>`（不是 `tun` 段）；见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ```json
 "tun": {
@@ -248,7 +248,7 @@ tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-d
 - 局域网共享：`lanShare.enabled` 会被拒绝。
 - CLI 上的 Fake-IP：schema 有该字段，但会被拒绝。
 - 系统级默认 VPN 或透明代理：默认只运行回环代理；TUN 与系统代理模式均为显式启用。
-- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。QUIC-L3/1 M1 核心与回环会话库已在代码树中，`TsubasaSharp.L3.Hosts` 包含库级 Linux 网关后端/宿主（M2-L）并有已记录的真实 Linux netns 门禁；它们尚未接入 CLI、ServerHost、Desktop 或 Windows TUN，也没有 CLI/JSON 配置接线或生产级 L3 客户端宿主。Windows/macOS 网关后端、完整的跨平台网关/IPv6 宿主路径、Relay 与面向用户的 L3 转发运行时均未交付。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。
+- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。独立的显式启用 QUIC-L3/1 原始 IP 宿主路径（IPv4/IPv6、内核处理 ICMP、Linux/macOS 14+ 内核服务端网关、Linux 客户端路由/地址后端）见 [QUIC-L3/1 宿主显式启用](l3-host.md)；macOS 网关是显式局部 IPv4-only 切片（评审修复已合并，不接受为 M2-M），而 Windows/macOS 客户端路由后端、Windows 服务端网关与真实客户端 OS TUN/路由证据仍是缺口。Relay 与面向用户的非显式启用 L3 转发运行时未交付。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。
 
 ---
 

@@ -12,13 +12,13 @@ public sealed class L3GatewayHost : IAsyncDisposable
 {
     private int _disposed;
 
-    private L3GatewayHost(L3LinuxGatewayBackend backend, L3QuicServer server)
+    private L3GatewayHost(IL3GatewayBackend backend, L3QuicServer server)
     {
         Backend = backend;
         Server = server;
     }
 
-    public L3LinuxGatewayBackend Backend { get; }
+    public IL3GatewayBackend Backend { get; }
     public L3QuicServer Server { get; }
 
     public static async Task<L3GatewayHost> StartAsync(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)
@@ -26,9 +26,22 @@ public sealed class L3GatewayHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(gatewayOptions);
         ArgumentNullException.ThrowIfNull(serverOptions);
         ValidateMatchingConfiguration(gatewayOptions, serverOptions);
-        var backend = new L3LinuxGatewayBackend(gatewayOptions);
+        return await StartAsync(new L3LinuxGatewayBackend(gatewayOptions), serverOptions, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Starts an already selected platform backend and composes the real QUIC-L3/1 server on it. The host owns the
+    /// backend after this call; startup failure rolls the backend back and disposes it.
+    /// </summary>
+    public static async Task<L3GatewayHost> StartAsync(IL3GatewayBackend backend, L3QuicServerOptions serverOptions, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(serverOptions);
         try
         {
+            // Validate the selected backend itself, not only the options it was expected to be built from: an
+            // embedding factory must not be able to compose a kernel allowlist/lease pool different from the server.
+            ValidateMatchingConfiguration(backend, serverOptions);
             await backend.StartAsync(cancellationToken).ConfigureAwait(false);
             try
             {
@@ -57,12 +70,35 @@ public sealed class L3GatewayHost : IAsyncDisposable
         }
     }
 
-    internal static void ValidateMatchingConfiguration(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
+    public static void ValidateMatchingConfiguration(L3LinuxGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
     {
         gatewayOptions.Validate();
+        ValidateMatchingLeaseAndPolicy(gatewayOptions.LeaseOptions, gatewayOptions.Policy, serverOptions);
+    }
+
+    public static void ValidateMatchingConfiguration(L3MacOsGatewayOptions gatewayOptions, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(gatewayOptions);
+        gatewayOptions.Validate();
+        ValidateMatchingLeaseAndPolicy(gatewayOptions.LeaseOptions, gatewayOptions.Policy, serverOptions);
+    }
+
+    /// <summary>Validates a selected backend before it is started or disposed by this host.</summary>
+    public static void ValidateMatchingConfiguration(IL3GatewayBackend backend, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(backend.LeaseOptions);
+        ArgumentNullException.ThrowIfNull(backend.Policy);
+        ValidateMatchingLeaseAndPolicy(backend.LeaseOptions, backend.Policy, serverOptions);
+    }
+
+    private static void ValidateMatchingLeaseAndPolicy(
+        L3LeaseOptions gatewayLease, L3PolicyTable gatewayPolicy, L3QuicServerOptions serverOptions)
+    {
+        ArgumentNullException.ThrowIfNull(serverOptions);
         ArgumentNullException.ThrowIfNull(serverOptions.LeaseOptions);
         ArgumentNullException.ThrowIfNull(serverOptions.Policy);
-        L3LeaseOptions g = gatewayOptions.LeaseOptions;
+        L3LeaseOptions g = gatewayLease;
         L3LeaseOptions s = serverOptions.LeaseOptions;
         if (g.EnabledFamilies != s.EnabledFamilies
             || g.Mtu != s.Mtu
@@ -75,7 +111,7 @@ public sealed class L3GatewayHost : IAsyncDisposable
             || g.Ipv6Pool is null != (s.Ipv6Pool is null)
             || (g.Ipv6Pool is not null && !g.Ipv6Pool.Equals(s.Ipv6Pool)))
             throw new ArgumentException("Gateway lease pool/gateway/MTU/family options must match L3QuicServerOptions.LeaseOptions; one deployment must not route or lease different pools.", nameof(serverOptions));
-        if (!ReferenceEquals(gatewayOptions.Policy, serverOptions.Policy))
+        if (!ReferenceEquals(gatewayPolicy, serverOptions.Policy))
             throw new ArgumentException("Gateway and QUIC server must share the same L3PolicyTable instance so the kernel allowlist and lease policy cannot drift.", nameof(serverOptions));
     }
 

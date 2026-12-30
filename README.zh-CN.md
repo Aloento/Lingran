@@ -72,7 +72,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore
 python scripts/ci/check-docs.py
 ```
 
-截至 2026-12-30，合并后的代码树包含两个解决方案共 98 个项目：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 3 个移动项目（2 个源码、1 个测试）；`check-docs.py` 校验 15 对双语文档。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
+截至 2026-12-30，合并后的代码树包含两个解决方案共 98 个项目：`TsubasaSharp.slnx` 有 95 个（51 个源码、44 个测试），`TsubasaSharp.Mobile.slnx` 有 3 个移动项目（2 个源码、1 个测试）；`check-docs.py` 校验 16 对双语文档。主分支 `adbc72cc` 最近的完整套件快照（在 Linux 网关与 QUIC-FEC/1 合并前）在 42 个程序集记录了 **3,832 个测试：3,699 通过、133 跳过、0 失败**，单独的 `TsubasaSharp.Mobile.Core.Tests` 记录 **66 个测试：64 通过、2 跳过、0 失败**。日期快照与 CI 矩阵见[状态与限制](docs/zh-CN/status.md)；QUIC-FEC/1 内核与回环验证证据汇总见 [QUIC-FEC/1](docs/zh-CN/quic-fec.md)。
 
 构建要求、固定 SDK、暂存原生运行时与原生门控测试命令见[开发与测试](docs/zh-CN/development.md)。Windows x64 参考包（CLI + ServerHost、清单、SBOM、校验和与 smoke 测试）位于 [packaging/windows-x64](packaging/windows-x64/README.md)；由 CI 的 `packaging-windows-x64` 任务构建并运行完整 smoke 测试，它不是安装器，也不是 v1.0.0 发布。
 

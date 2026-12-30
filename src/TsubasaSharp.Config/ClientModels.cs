@@ -410,6 +410,12 @@ public sealed record ClientConfig
     /// </summary>
     public ClientQuicStreamConfig? QuicStream { get; init; }
 
+    /// <summary>
+    /// Opt-in QUIC-L3/1 raw-IP client host configuration. Null keeps the existing QUIC-STREAM/1,
+    /// HTTP/3 and TCP-edge TUN paths unchanged.
+    /// </summary>
+    public ClientL3Config? L3 { get; init; }
+
     /// <summary>Log-safe representation; secret-bearing fields are masked.</summary>
     public override string ToString() => ConfigRedactedText.ForClient(this);
 
@@ -424,7 +430,8 @@ public sealed record ClientConfig
         && Equals(Tun, other.Tun)
         && Equals(SystemProxy, other.SystemProxy)
         && Equals(LanShare, other.LanShare)
-        && Equals(QuicStream, other.QuicStream);
+        && Equals(QuicStream, other.QuicStream)
+        && Equals(L3, other.L3);
 
     public override int GetHashCode()
     {
@@ -439,6 +446,7 @@ public sealed record ClientConfig
         hash.Add(SystemProxy);
         hash.Add(LanShare);
         hash.Add(QuicStream);
+        hash.Add(L3);
         return hash.ToHashCode();
     }
 }

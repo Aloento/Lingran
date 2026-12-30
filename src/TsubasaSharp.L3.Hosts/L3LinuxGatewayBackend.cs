@@ -23,7 +23,7 @@ public enum L3GatewayBackendState { Stopped, Prepared, Running, RolledBack, Faul
 /// is journaled before/after it is applied so rollback and crash recovery touch only objects this backend created.
 /// Failures during rollback keep the journal and fault closed.
 /// </summary>
-public sealed class L3LinuxGatewayBackend : IAsyncDisposable, IL3LeaseCleaner
+public sealed class L3LinuxGatewayBackend : IL3GatewayBackend
 {
     private readonly L3LinuxGatewayOptions _options;
     private readonly IL3CommandRunner _runner;
@@ -68,6 +68,8 @@ public sealed class L3LinuxGatewayBackend : IAsyncDisposable, IL3LeaseCleaner
     }
 
     public L3LinuxGatewayOptions Options => _options;
+    public L3LeaseOptions LeaseOptions => _options.LeaseOptions;
+    public L3PolicyTable Policy => _options.Policy;
     public L3GatewayBackendState State { get { lock (_stateGate) return _state; } }
     public string? LastError { get { lock (_stateGate) return _lastError; } }
 

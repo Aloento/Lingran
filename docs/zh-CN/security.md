@@ -52,7 +52,7 @@
 - 不声明独立安全审计、模糊测试、生产加固评审或侧信道评估。原生 QUIC 测试是受环境门控的回环测试；CI 在 Windows x64、Ubuntu 24.04 x64 与 macOS 原生组（完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目，以及选中的 ServerHost 原生组 4 项测试）上运行它们，而 H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。远程节点、有损网络、生产吞吐与抗检测都未经资格验证。
 - 没有带标签的 v1.0.0 发布、安装器或系统服务。桌面是未打包的开发者预览：默认 LegacyV0 TCP，可显式启用 `http3Exit`（可选 `lookProfile: u2Look`）；DATAGRAM、TUN、系统代理、Fake-IP、局域网共享与持久化不可用；QUIC-FEC/1 未接入 Desktop。
 - 不交付完整的移动 VPN 应用。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证；在共享 L3 配置落地前其 VPN 启动失败关闭，且没有 iOS/OpenWrt 应用。原生 macOS arm64/x64 宿主使用固定、自构建的 MsQuic 2.6.5 OpenSSL dylib，并由 CI 执行；本手册的本地手工验证为 Windows x64。ARM64 构建只交叉编译、不执行原生测试。不声明 Linux 运维资格验证。
-- 本版本不向最终用户提供 L3 转发。QUIC-L3/1 M1 核心与回环会话库存在于代码树中，`TsubasaSharp.L3.Hosts` 增加库级 Linux 网关后端/宿主（M2-L：自有 TUN、nftables 策略/NAT/MSS、带日志的回滚/恢复、netlink conntrack 清理），并已在 A1 Ubuntu aarch64 宿主上记录真实 Linux netns 门禁通过。该后端没有 CLI 或 JSON 配置接线，未接入 Android、CLI、ServerHost、Desktop 或生产级 L3 客户端宿主；Windows/macOS 网关后端与完整的跨平台网关/IPv6 宿主路径未交付，Relay 也未交付。`TsubasaSharp.Mobile.Core` 以 `L3QuicTunClient` 与基于 fd 的 POSIX TUN 设备封装会话，但该基础尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。局域网共享被拒绝，CLI 拒绝 Fake-IP。
+- L3 转发仅通过 [QUIC-L3/1 宿主显式启用](l3-host.md)所述的显式 opt-in 宿主路径提供；默认关闭，且绝不回退到 TCP/UDP 代理载体。本分支客户端路由/地址后端仅支持 Linux（Windows/macOS 客户端路由后端在打开 TUN 前失败关闭）；ServerHost 组合 Linux 或 macOS 14+ 内核网关，其中 macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝，不接受为 M2-M）。真实特权客户端 OS TUN/路由操作未验证；在缺少 OS 管理员权限的测试中注入 TUN/平台/网关替身。内核网关处理转发/NAT/ICMP，不使用用户态 NAT/ICMP。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。局域网共享被拒绝，CLI 拒绝 Fake-IP。
 - HTTP/3 生产加固与抗检测未经资格验证。`http3Exit` 不支持 WebTransport、0-RTT 或 HTTP/3 数据报。
 
 ## 相关页面

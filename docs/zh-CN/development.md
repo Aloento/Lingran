@@ -58,7 +58,7 @@ dotnet test TsubasaSharp.slnx -c Release --no-build --no-restore -p:MsQuicNative
 
 原生门控用例是回环测试。CI 会暂存固定运行时，并在 Windows x64 与 Ubuntu 24.04 x64 上运行原生门控套件。`macos-native` 任务在 macOS 15 arm64（`osx-arm64`）与 Intel（`osx-x64`）上使用固定 dylib，完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目以及选中的 ServerHost 原生组（4 项测试），并断言选中的测试无跳过。H3 `ServerHostHttp3NativeTests` 组与 Cover HTTP/3 原生测试在 Windows/Ubuntu x64 原生任务上运行，不在 `macos-native` 筛选范围内。`build-test` 的 macOS 任务运行纯托管套件，包括单独的 Network.framework TLS 1.3 显式启用步骤。CI 还会使用暂存库交叉构建 `win-arm64` 与 `linux-arm64` 的 CLI/ServerHost 输出，但不执行它们。这些测试不覆盖远程节点、有损网络、移动平台或 OpenWrt，也不是生产资格验证。
 
-当前代码树包含 **98 个项目**（`TsubasaSharp.slnx` 中 95 个：51 个源码、44 个测试；`TsubasaSharp.Mobile.slnx` 中 3 个：2 个源码、1 个测试）。最近一次本地完整套件快照来自 2026-12-30 的 main `adbc72cc`，早于 L3 Linux 网关与 QUIC-FEC/1 合并：桌面解决方案还原并构建成功，0 警告、0 错误；其 Windows x64 Release 未门控测试运行（未暂存应用本地 MsQuic）在最近一次完整套件复跑中记录 42 个程序集共 **3,832 个测试：3,699 通过、133 跳过、0 失败**（同一构建的首次运行出现两次短暂的回环超时，两者单独运行与复跑均通过）。单独的移动核心测试项目记录 **66 个测试：64 通过、2 跳过、0 失败**；两次运行中原生门控用例均被跳过。更早的 main `7f16fe6b` 原生门控快照记录 41 个程序集共 **3,766 个测试：3,754 通过、12 跳过、0 失败**（暂存 MsQuic 2.6.5 OpenSSL；QuicStreams 72/72、CLI 119/119、Config 310/310、L3 68/68、L3.Quic 42/42、ServerHost 133 通过/1 跳过、Tun.Host 17/17）。不声明当前合并后的 98 项目代码树已有完整套件快照。日期快照与 CI 证据见[状态与限制](status.md)。
+当前代码树包含 **98 个项目**（`TsubasaSharp.slnx` 中 95 个：51 个源码、44 个测试；`TsubasaSharp.Mobile.slnx` 中 3 个：2 个源码、1 个测试）。最近一次本地完整套件快照来自 2026-12-30 合并 main `79bdb9de` 后的 l3-host 代码树（`v1/agent/l3-host`）：桌面解决方案构建 0 警告、0 错误，其 Windows x64 Debug 原生门控串行运行（`TSUBASHARP_MSQUIC_INTEGRATION=1`、暂存 MsQuic 2.6.5 DLL、`-m:1`）记录 44 个程序集共 **4,076 个测试：4,064 通过、12 跳过、0 失败**。同一工作站的全并行尝试遇到了不相关的负载敏感偶发失败（ACME ALPN 握手超时、DNS 宿主 DoH 超时、诊断 TLS 探测超时、ServerHost 固定端口绑定，以及已知的 `L3QuicSmokeTests` 握手超时）；受影响测试在定向/单独重跑中通过，串行全量运行全绿。单独的移动核心测试项目历史快照记录 **66 个测试：64 通过、2 跳过、0 失败**。跳过不等于通过。日期快照与 CI 证据见[状态与限制](status.md)。
 
 组合服务端的本地主动探测基线可通过 [ADR-0001](../adr/ADR-0001-anti-detect-hardening.md) 所述的原生门控验收测试复现：
 
@@ -114,7 +114,7 @@ pwsh -NoProfile -File packaging/windows-x64/smoke.ps1 `
 
 - 在自己的 worktree 和功能分支上工作；不要编辑其他 worktree。
 - 新增或删除项目时保持解决方案与筛选器同步；项目删除时一并删除其 README。
-- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、已交付面向用户的 L3 网关或 Relay 运行时、存在完整的移动 VPN 应用或生产资格验证。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。QUIC-L3/1 核心与回环会话库（L3 M1）已在代码树中，但尚未接入 CLI、ServerHost、Desktop 或 Windows TUN。`TsubasaSharp.L3.Hosts` 包含库级 Linux 网关后端/宿主（M2-L）并有已记录的真实 netns 门禁，但没有 CLI/JSON 接线，也没有生产级客户端宿主；Windows/macOS 网关后端与完整的跨平台网关/IPv6 宿主路径均未交付。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。QUIC-FEC/1 需两端显式启用、仅支持 TCP、未接入 Desktop，且不声明性能或抗检测优势。
+- 声明必须有证据：区分为已实现的库切片、已接入路径、显式启用、未接入组件与不支持的功能。不要声称已发布 v1.0.0、已交付面向用户的 L3 网关或 Relay 运行时、存在完整的移动 VPN 应用或生产资格验证。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，在共享 L3 配置落地前其 VPN 启动失败关闭。QUIC-L3/1 仅作为显式启用的宿主路径接入（Linux 客户端路由后端；Linux/macOS 14+ 服务端内核网关；macOS 网关为局部 IPv4-only 切片，评审修复已合并，不接受为 M2-M）；Windows/macOS 客户端路由后端与 Windows 服务端网关仍未接入——见 [QUIC-L3/1 宿主显式启用](l3-host.md)。旧未接入的 Gateway、KernelGateway、Firewall 与 Relay 项目已移除。QUIC-FEC/1 需两端显式启用、仅支持 TCP、未接入 Desktop，且不声明性能或抗检测优势。
 - 用户可见改动需同时更新英文和中文文档；示例配置只有在按当前 schema 验证后才能加入。
 - 提交前运行树/文档/隐私/清单检查以及完整的 Release 构建与测试套件。改动涉及传输或平台代码时，使用固定运行时运行原生门控测试。
 - v1 不要求兼容旧载体；不要重新引入 TS1/HTTP 通道宿主、回退 ALPN 或静默降级。

@@ -123,7 +123,11 @@ Windows TUN 是 `run` 的显式前台模式，不是默认客户端功能。它�
 
 ## 不包含的内容
 
-QUIC-L3/1 在本版本中不是面向用户的协议。其 M1 协议核心与回环会话库（`TsubasaSharp.L3`、`TsubasaSharp.L3.Quic`）存在于源码树中，但 CLI、ServerHost、Desktop 与 Windows TUN 均未接入它们。`TsubasaSharp.L3.Hosts` 增加库级 Linux 网关宿主/后端（M2-L：自有 TUN、nftables 策略/NAT、日志、netlink conntrack 清理），并有已记录的真实 Linux netns 门禁；它没有 CLI 或 JSON 配置接线，也未接入 Android。Android 客户端基础在 `Mobile.Core` 中新增会话适配器与基于 fd 的 POSIX TUN 设备，但尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。不交付 Windows/macOS 网关后端、生产级 L3 客户端宿主或完整的跨平台网关/IPv6 宿主路径；Relay 未交付。Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除（Linux 网关后端位于 `L3.Hosts`）。
+不包含 WebTransport 与 OS 级 kill switch。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除；新的 Linux/macOS 14+ L3 内核网关只能通过 [QUIC-L3/1 宿主显式启用](l3-host.md)所述显式 opt-in 使用。
+
+## QUIC-L3/1 显式启用
+
+QUIC-L3/1 是独立的显式启用原始 IP 宿主路径，默认关闭；配置 `l3` 时客户端必须提供 `--l3 --l3-state-dir <dir>`，且绝不改变既有代理载体。它使用 TLS 1.3、ALPN `ts1-quic-l3/1`、TS1Q bearer 准入、带租约的 QUIC DATAGRAM 原始 IP 传输，以及内核处理的 IPv4/IPv6 转发、NAT 与 ICMP/ICMPv6 差错（无用户态 NAT/ICMP）。ServerHost 组合 Linux 或 macOS 14+ 内核网关；macOS 网关为评审修复已合并的显式局部 IPv4-only 切片（`includeIpv6` 失败关闭拒绝），不接受为 M2-M。本分支客户端路由/地址后端仅支持 Linux，Windows/macOS 客户端路由后端在打开 TUN 前失败关闭。桌面未接入。配置与证据缺口见 [QUIC-L3/1 宿主显式启用](l3-host.md)。
 
 ## 平台辅助功能（显式启用）
 

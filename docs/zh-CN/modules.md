@@ -36,9 +36,9 @@
 | **TsubasaSharp.Cover** | HTTPS cover 站点（welcome、static、mirror）与证书加载/校验 | [README](../../src/TsubasaSharp.Cover/README.md) |
 | **TsubasaSharp.Auth** | bearer 令牌生命周期与仅摘要存储 | [README](../../src/TsubasaSharp.Auth/README.md) |
 | **TsubasaSharp.Exit** | 数值 TCP/UDP 出口编解码、授权器/连接器契约与套接字连接器 | [README](../../src/TsubasaSharp.Exit/README.md) |
-| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 基础中由 `Mobile.Core` 封装，未接入 CLI、ServerHost、Desktop 或 Windows TUN | [README](../../src/TsubasaSharp.L3/README.md) |
-| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 M1 回环客户端/服务端会话；依赖 `L3`、`Auth`、`MsQuic`、`MsQuic.Hosting` 与 `Meziantou.Framework.MsQuic`；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证）；未接入 CLI、ServerHost、Desktop 或 Windows TUN | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
-| **TsubasaSharp.L3.Hosts** | 库级 Linux 网关宿主/后端（M2-L）：自有 TUN、nftables 策略/NAT/MSS、策略路由、带日志的回滚/恢复、netlink conntrack 清理与服务端租约清理接缝；有已记录的真实 Linux netns 门禁（A1 Ubuntu aarch64）。仅库：无 CLI/JSON 配置接线、无生产级 L3 客户端宿主，Windows/macOS 网关后端未实现。 | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
+| **TsubasaSharp.L3** | QUIC-L3/1 协议核心：控制/数据编解码、IPv4/IPv6 校验、租约、重组、信用限制与内存 TUN 测试接缝；在 Android 基础中由 `Mobile.Core` 封装，并由显式 opt-in L3 宿主路径组合 | [README](../../src/TsubasaSharp.L3/README.md) |
+| **TsubasaSharp.L3.Quic** | MsQuic QUIC-L3/1 客户端/服务端会话，含 TLS 1.3、TS1Q 准入、DATAGRAM、租约与控制；由 `Mobile.Core` 的 `L3QuicTunClient` 封装（尚未在 Android 上做运行时验证） | [README](../../src/TsubasaSharp.L3.Quic/README.md) |
+| **TsubasaSharp.L3.Hosts** | `L3TunHost`、Linux 客户端路由/地址平台、Linux/macOS 14+ 内核网关后端；仅由显式 `l3` opt-in 组合（macOS 网关为局部 IPv4-only，不接受为 M2-M） | [README](../../src/TsubasaSharp.L3.Hosts/README.md) |
 
 ## 移动客户端基础
 
