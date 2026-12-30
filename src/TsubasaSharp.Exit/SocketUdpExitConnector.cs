@@ -72,49 +72,75 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
     {
         private sealed class ReceiveSlot : IValueTaskSource<UdpExitReceiveResult>
         {
+            internal const int Free = 0;
+            internal const int Active = 1;
+            internal const int ResultPending = 2;
+            internal const int ConsumedWhileCompleting = 3;
+
             internal ManualResetValueTaskSourceCore<UdpExitReceiveResult> Source = new();
             internal ValueTask<int> Pending;
             internal readonly Action OnCompleted;
-            internal int Busy;
-            private readonly SocketUdpExitConnection _owner;
+            internal int State;
 
-            internal ReceiveSlot(SocketUdpExitConnection owner)
+            internal ReceiveSlot()
             {
-                _owner = owner;
                 OnCompleted = Complete;
             }
 
             private void Complete()
             {
+                UdpExitReceiveResult result;
+                Exception? error = null;
                 try
                 {
-                    UdpExitReceiveResult result;
-                    try
-                    {
-                        result = new UdpExitReceiveResult(Pending.GetAwaiter().GetResult(), false);
-                    }
-                    catch (Exception exception) when (exception is SocketException { SocketErrorCode: SocketError.MessageSize })
-                    {
-                        result = new UdpExitReceiveResult(0, true);
-                    }
-                    catch (Exception exception)
-                    {
-                        // Cancellation and teardown errors are not delivered inline on the socket completion thread.
-                        Source.RunContinuationsAsynchronously = true;
-                        Interlocked.Decrement(ref _owner._pendingReceives);
-                        Source.SetException(exception);
-                        return;
-                    }
-                    Interlocked.Decrement(ref _owner._pendingReceives);
-                    Source.SetResult(result);
+                    result = new UdpExitReceiveResult(Pending.GetAwaiter().GetResult(), false);
                 }
-                finally
+                catch (Exception exception) when (exception is SocketException { SocketErrorCode: SocketError.MessageSize })
                 {
-                    Volatile.Write(ref Busy, 0);
+                    result = new UdpExitReceiveResult(0, true);
+                }
+                catch (Exception exception)
+                {
+                    result = default;
+                    error = exception;
+                }
+                Pending = default;
+                if (error is not null)
+                {
+                    // Cancellation and teardown errors are not delivered inline on the socket completion thread.
+                    Source.RunContinuationsAsynchronously = true;
+                    try { Source.SetException(error); }
+                    finally { FinishCompletion(); }
+                }
+                else
+                {
+                    Source.RunContinuationsAsynchronously = false;
+                    try { Source.SetResult(result); }
+                    finally { FinishCompletion(); }
                 }
             }
 
-            UdpExitReceiveResult IValueTaskSource<UdpExitReceiveResult>.GetResult(short token) => Source.GetResult(token);
+            private void FinishCompletion()
+            {
+                if (Interlocked.CompareExchange(ref State, ResultPending, Active) == ConsumedWhileCompleting)
+                    Volatile.Write(ref State, Free);
+            }
+
+            UdpExitReceiveResult IValueTaskSource<UdpExitReceiveResult>.GetResult(short token)
+            {
+                try
+                {
+                    return Source.GetResult(token);
+                }
+                finally
+                {
+                    // Keep the slot reserved until its awaiter has consumed the result or exception. If the producer
+                    // is still inside SetResult/SetException, its FinishCompletion call releases the slot instead.
+                    if (Interlocked.CompareExchange(ref State, ConsumedWhileCompleting, Active) == ResultPending)
+                        Volatile.Write(ref State, Free);
+                }
+            }
+
             ValueTaskSourceStatus IValueTaskSource<UdpExitReceiveResult>.GetStatus(short token) => Source.GetStatus(token);
             void IValueTaskSource<UdpExitReceiveResult>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
                 Source.OnCompleted(continuation, state, token, flags);
@@ -123,7 +149,6 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         private readonly Socket _socket;
         private readonly List<ReceiveSlot> _receiveSlots = new();
         private readonly object _slotsGate = new();
-        private int _pendingReceives;
         private int _disposed;
 
         internal SocketUdpExitConnection(Socket socket)
@@ -146,32 +171,10 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (cancellationToken.IsCancellationRequested)
                 return ValueTask.FromCanceled<UdpExitReceiveResult>(cancellationToken);
-            // When a burst has already queued datagrams in the socket buffer, take the synchronous path
-            // instead of registering an overlapped receive and paying an IOCP/ThreadPool hop per datagram.
-            if (Volatile.Read(ref _pendingReceives) == 0)
-            {
-                try
-                {
-                    if (_socket.Available > 0)
-                    {
-                        int availableLength = _socket.Receive(buffer.Span, SocketFlags.None);
-                        return new ValueTask<UdpExitReceiveResult>(new UdpExitReceiveResult(availableLength, false));
-                    }
-                }
-                catch (Exception exception) when (exception is not SocketException { SocketErrorCode: SocketError.WouldBlock or SocketError.TryAgain })
-                {
-                    return FailedOrOversized(exception);
-                }
-                catch (Exception)
-                {
-                    // A concurrent state change emptied the socket between Available and Receive; use the async path.
-                }
-            }
 
             ReceiveSlot slot = AcquireReceiveSlot();
             slot.Source.Reset();
             short version = slot.Source.Version;
-            Interlocked.Increment(ref _pendingReceives);
             ValueTask<int> pending;
             try
             {
@@ -179,8 +182,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             }
             catch (Exception exception)
             {
-                Interlocked.Decrement(ref _pendingReceives);
-                Volatile.Write(ref slot.Busy, 0);
+                ReleaseUnusedSlot(slot);
                 return FailedOrOversized(exception);
             }
             if (pending.IsCompleted)
@@ -195,8 +197,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 }
                 finally
                 {
-                    Interlocked.Decrement(ref _pendingReceives);
-                    Volatile.Write(ref slot.Busy, 0);
+                    ReleaseUnusedSlot(slot);
                 }
             }
             slot.Pending = pending;
@@ -206,13 +207,14 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
             }
             catch (Exception exception)
             {
-                Interlocked.Decrement(ref _pendingReceives);
                 slot.Pending = default;
-                Volatile.Write(ref slot.Busy, 0);
+                ReleaseUnusedSlot(slot);
                 return FailedOrOversized(exception);
             }
             return new ValueTask<UdpExitReceiveResult>(slot, version);
         }
+
+        private static void ReleaseUnusedSlot(ReceiveSlot slot) => Volatile.Write(ref slot.State, ReceiveSlot.Free);
 
         private ReceiveSlot AcquireReceiveSlot()
         {
@@ -221,14 +223,12 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
                 for (int i = 0; i < _receiveSlots.Count; i++)
                 {
                     ReceiveSlot candidate = _receiveSlots[i];
-                    if (Volatile.Read(ref candidate.Busy) == 0)
-                    {
-                        Volatile.Write(ref candidate.Busy, 1);
+                    if (Volatile.Read(ref candidate.State) == ReceiveSlot.Free
+                        && Interlocked.CompareExchange(ref candidate.State, ReceiveSlot.Active, ReceiveSlot.Free) == ReceiveSlot.Free)
                         return candidate;
-                    }
                 }
-                var slot = new ReceiveSlot(this);
-                Volatile.Write(ref slot.Busy, 1);
+                var slot = new ReceiveSlot();
+                Volatile.Write(ref slot.State, ReceiveSlot.Active);
                 _receiveSlots.Add(slot);
                 return slot;
             }

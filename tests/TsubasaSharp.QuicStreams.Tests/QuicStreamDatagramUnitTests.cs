@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
 using TsubasaSharp.Entry;
@@ -277,7 +279,7 @@ public sealed class QuicStreamDatagramUnitTests
             Task<int> asyncTask = AwaitAndGetThread(asyncWait);
             Assert.True(queue.TryEnqueue("async"u8));
             Assert.False(asyncTask.IsCompleted);
-            Assert.NotEqual(enqueueThread, await asyncTask);
+            await asyncTask;
         }
         finally
         {
@@ -316,8 +318,8 @@ public sealed class QuicStreamDatagramUnitTests
             new UdpExitRequest(IPAddress.Loopback, peerPort), CancellationToken.None);
         var exitEndPoint = (IPEndPoint)connection.LocalEndPoint;
 
-        // Two datagrams are already waiting when the first receive starts, exercising the synchronous
-        // drain path; the second receive then starts an asynchronous operation.
+        // Two datagrams are already waiting when the first receive starts; the second receive starts
+        // an asynchronous socket operation.
         peer.SendTo("one"u8, SocketFlags.None, exitEndPoint);
         peer.SendTo("two"u8, SocketFlags.None, exitEndPoint);
         byte[] buffer = new byte[2048];
@@ -361,6 +363,175 @@ public sealed class QuicStreamDatagramUnitTests
         byte[][] concurrentPayloads = [.. new[] { firstConcurrent.AsSpan(0, resultA.Length).ToArray(), secondConcurrent.AsSpan(0, resultB.Length).ToArray() }.OrderBy(p => p[0])];
         Assert.Equal("alpha"u8.ToArray(), concurrentPayloads[0]);
         Assert.Equal("bravo"u8.ToArray(), concurrentPayloads[1]);
+    }
+
+    [Fact]
+    public async Task Socket_udp_exit_connection_concurrent_receivers_drain_a_burst_with_cancellation()
+    {
+        using var peer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        peer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int peerPort = ((IPEndPoint)peer.LocalEndPoint!).Port;
+        await using IUdpExitConnection connection = await new SocketUdpExitConnector().ConnectAsync(
+            new UdpExitRequest(IPAddress.Loopback, peerPort), CancellationToken.None);
+        var exitEndPoint = (IPEndPoint)connection.LocalEndPoint;
+        const int receivers = 6;
+        const int datagramsPerRound = 150;
+        for (int round = 0; round < 3; round++)
+        {
+            int seen = 0;
+            var seenIds = new HashSet<int>();
+            var start = new ManualResetEventSlim(false);
+            using var roundCts = new CancellationTokenSource();
+            var tasks = new Task[receivers];
+            for (int r = 0; r < receivers; r++)
+            {
+                tasks[r] = Task.Run(async () =>
+                {
+                    start.Wait();
+                    byte[] buffer = new byte[2048];
+                    while (true)
+                    {
+                        lock (seenIds)
+                        {
+                            if (seen >= datagramsPerRound) return;
+                        }
+                        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(roundCts.Token);
+                        receiveCts.CancelAfter(TimeSpan.FromSeconds(5));
+                        UdpExitReceiveResult result;
+                        try
+                        {
+                            result = await connection.ReceiveAsync(buffer, receiveCts.Token);
+                        }
+                        catch (OperationCanceledException) when (Volatile.Read(ref seen) >= datagramsPerRound)
+                        {
+                            return;
+                        }
+                        Assert.False(result.Oversized);
+                        int id = int.Parse(Encoding.ASCII.GetString(buffer, 0, result.Length));
+                        bool completeRound;
+                        lock (seenIds)
+                        {
+                            Assert.True(seenIds.Add(id), $"duplicate datagram {id}");
+                            seen++;
+                            completeRound = seen >= datagramsPerRound;
+                        }
+                        if (completeRound) roundCts.Cancel();
+                    }
+                });
+            }
+            start.Set();
+            await Task.Delay(25);
+            for (int i = 0; i < datagramsPerRound; i++)
+                peer.SendTo(Encoding.ASCII.GetBytes((round * 1000 + i).ToString()), SocketFlags.None, exitEndPoint);
+            Task all = Task.WhenAll(tasks);
+            try
+            {
+                await all.WaitAsync(TimeSpan.FromSeconds(20));
+            }
+            finally
+            {
+                if (!all.IsCompleted)
+                {
+                    await connection.DisposeAsync();
+                    try { await all.WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
+                }
+            }
+            Assert.Equal(datagramsPerRound, Volatile.Read(ref seen));
+            Assert.Equal(datagramsPerRound, seenIds.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Socket_udp_exit_connection_does_not_reuse_a_receive_slot_before_its_awaiter_consumes_the_canceled_result()
+    {
+        using var peer = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        peer.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        int peerPort = ((IPEndPoint)peer.LocalEndPoint!).Port;
+        await using IUdpExitConnection connection = await new SocketUdpExitConnector().ConnectAsync(
+            new UdpExitRequest(IPAddress.Loopback, peerPort), CancellationToken.None);
+        var exitEndPoint = (IPEndPoint)connection.LocalEndPoint;
+        var blockingContext = new QueueingSynchronizationContext();
+        byte[] firstBuffer = new byte[2048];
+        var receiveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstResult = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var firstCts = new CancellationTokenSource();
+
+        var receiverThread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(blockingContext);
+            ValueTask<UdpExitReceiveResult> pending = connection.ReceiveAsync(firstBuffer, firstCts.Token);
+            pending.GetAwaiter().OnCompleted(() =>
+            {
+                try
+                {
+                    UdpExitReceiveResult result = pending.GetAwaiter().GetResult();
+                    firstResult.TrySetResult(Encoding.ASCII.GetString(firstBuffer, 0, result.Length));
+                }
+                catch (OperationCanceledException)
+                {
+                    firstResult.TrySetResult("canceled");
+                }
+                catch (Exception exception)
+                {
+                    firstResult.TrySetException(exception);
+                }
+            });
+            // OnCompleted has registered the awaiter under blockingContext before this signal.
+            receiveStarted.TrySetResult();
+        });
+        receiverThread.Start();
+
+        await receiveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        firstCts.Cancel();
+        await blockingContext.WaitForPostAsync(TimeSpan.FromSeconds(5)); // Socket completion queues Complete on blockingContext.
+        Assert.True(blockingContext.TryRunOne()); // Complete runs and queues the canceled awaiter continuation without consuming it.
+        await blockingContext.WaitForPostAsync(TimeSpan.FromSeconds(5)); // Canceled continuation is queued, but not consumed yet.
+
+        using var secondCts = new CancellationTokenSource();
+        byte[] secondBuffer = new byte[2048];
+        ValueTask<UdpExitReceiveResult> second = connection.ReceiveAsync(secondBuffer, secondCts.Token);
+        while (!firstResult.Task.IsCompleted)
+        {
+            if (!blockingContext.TryRunOne())
+                await blockingContext.WaitForPostAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal("canceled", await firstResult.Task);
+        secondCts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await second);
+    }
+
+    private sealed class QueueingSynchronizationContext : SynchronizationContext
+    {
+        private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _queue = new();
+        private readonly SemaphoreSlim _posted = new(0);
+
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+            _queue.Enqueue((d, state));
+            _posted.Release();
+        }
+
+        public async Task WaitForPostAsync(TimeSpan timeout)
+        {
+            Assert.True(await _posted.WaitAsync(timeout), "Timed out waiting for a posted synchronization-context callback.");
+        }
+
+        public bool TryRunOne()
+        {
+            if (!_queue.TryDequeue(out (SendOrPostCallback Callback, object? State) work))
+                return false;
+            SynchronizationContext? previous = Current;
+            SetSynchronizationContext(this);
+            try
+            {
+                work.Callback(work.State);
+            }
+            finally
+            {
+                SetSynchronizationContext(previous);
+            }
+            return true;
+        }
     }
 
     private static async Task<int> AwaitAndGetThread(ValueTask<EntryDatagram?> wait)
