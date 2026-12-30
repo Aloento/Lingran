@@ -1,0 +1,319 @@
+using TsubasaSharp.L3;
+
+namespace TsubasaSharp.Mobile.Core.L3;
+
+/// <summary>
+/// Serializes the foreground VPN service lifecycle without holding a lock across network waits.
+/// Start commands are coalesced atomically: a duplicate while Starting, Running or Stopping never
+/// starts a second session or resets status/notification, but every command advances the latest
+/// start id used by StopSelf so a later fault or Stop still stops the service. Stop/revoke/destroy
+/// cancel the in-flight start token synchronously before their queued cleanup runs, so a stalled
+/// L3 handshake cannot delay cancellation. Client calls are serialized on a tail queue; all state
+/// and foreground/start-id bookkeeping transitions happen under a short lock.
+/// </summary>
+public sealed class VpnServiceController
+{
+    public const string StartingNotification = "Starting Tsubasa VPN\u2026";
+    public const string RunningNotification = "Tsubasa VPN is running.";
+    public const string StartingStatusMessage = "Negotiating the L3 lease; TUN is established only before CONFIRM.";
+    public const string RunningStatusMessage = "L3 lease confirmed; the TUN fd is owned by the shared L3 client.";
+    public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the Android VPN is fail-closed.";
+
+    private enum Phase
+    {
+        Stopped,
+        Starting,
+        Running,
+        Stopping,
+    }
+
+    private readonly IVpnServicePlatform _platform;
+    private readonly object _gate = new();
+    private Task _tail = Task.CompletedTask;
+    private Phase _phase = Phase.Stopped;
+    private int _latestStartId;
+    private bool _hasStartCommand;
+    private string _foregroundText = string.Empty;
+    private CancellationTokenSource? _runCts;
+    private IL3TunClient? _client;
+    private IL3TunClient? _observedClient;
+    private bool _stopRequested;
+
+    public VpnServiceController(IVpnServicePlatform platform)
+    {
+        ArgumentNullException.ThrowIfNull(platform);
+        _platform = platform;
+    }
+
+    /// <summary>
+    /// Handles a Start command synchronously (including StartForeground for the new start id) and
+    /// returns true once an accepted start attempt has finished, or false immediately when the
+    /// command was coalesced/rejected because a session is already starting, running or stopping.
+    /// </summary>
+    public Task<bool> StartAsync(int startId)
+    {
+        lock (_gate)
+        {
+            _latestStartId = startId;
+            _hasStartCommand = true;
+            if (_phase != Phase.Stopped)
+            {
+                // Coalesce duplicate/concurrent starts: keep the current session/status, but re-assert
+                // the foreground notification so the latest startForegroundService() request is honored.
+                _platform.StartForeground(_foregroundText);
+                return Task.FromResult(false);
+            }
+
+            IL3TunClient? client = _platform.Client;
+            var cts = new CancellationTokenSource();
+            _runCts = cts;
+            _client = client;
+            _stopRequested = false;
+            _phase = Phase.Starting;
+            _foregroundText = StartingNotification;
+            _platform.StartForeground(StartingNotification);
+            _platform.PublishStatus(VpnControllerPhase.Starting, StartingStatusMessage);
+            if (client is not null)
+            {
+                _observedClient = client;
+                client.StatusChanged += OnClientStatusChanged;
+            }
+            Task operation = EnqueueLocked(() => RunStartAsync(client, cts));
+            return ReportAcceptedAsync(operation);
+        }
+    }
+
+    /// <summary>
+    /// Requests stop/revoke/destroy. Cancellation of an in-flight start is signaled synchronously
+    /// before returning; cleanup, Stopped publication, foreground removal and StopService (using the
+    /// latest Start command's id) run asynchronously on the serialized lifecycle queue.
+    /// </summary>
+    public Task StopAsync(string reason, bool stopService)
+    {
+        CancellationTokenSource? cts;
+        Task operation;
+        lock (_gate)
+        {
+            cts = _runCts;
+            if (_phase is Phase.Starting or Phase.Running)
+            {
+                _stopRequested = true;
+                _phase = Phase.Stopping;
+                IL3TunClient? clientToStop = _client;
+                operation = EnqueueLocked(() => RunStopAsync(clientToStop, reason, stopService, hadActive: true));
+            }
+            else
+            {
+                operation = EnqueueLocked(() => RunStopAsync(null, reason, stopService, hadActive: false));
+            }
+        }
+
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        return operation;
+    }
+
+    private static async Task<bool> ReportAcceptedAsync(Task operation)
+    {
+        await operation.ConfigureAwait(false);
+        return true;
+    }
+
+    private Task EnqueueLocked(Func<Task> operation)
+    {
+        Task previous = _tail;
+        Task next = RunAfterAsync(previous, operation);
+        _tail = next;
+        return next;
+    }
+
+    private static async Task RunAfterAsync(Task previous, Func<Task> operation)
+    {
+        try { await previous.ConfigureAwait(false); } catch (Exception) { }
+        try { await operation().ConfigureAwait(false); } catch (Exception) { }
+    }
+
+    private async Task RunStartAsync(IL3TunClient? client, CancellationTokenSource cts)
+    {
+        Exception? failure = client is null ? new InvalidOperationException(NotConfiguredMessage) : null;
+        if (client is not null)
+        {
+            try
+            {
+                await client.StartAsync(_platform.EstablishTunAsync, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested)
+                    failure = new OperationCanceledException("Tunnel start was cancelled.", cts.Token);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                failure = exception;
+            }
+        }
+
+        if (failure is not null)
+        {
+            if (client is not null)
+            {
+                try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+            }
+            lock (_gate)
+            {
+                if (_phase == Phase.Stopping || _stopRequested)
+                {
+                    // Stop/revoke/destroy owns finalization (Stopped status, foreground, StopService).
+                    return;
+                }
+                _phase = Phase.Stopped;
+                _runCts = null;
+                _client = null;
+                _foregroundText = string.Empty;
+                _stopRequested = false;
+                UnsubscribeLocked(client);
+                string message = client is null ? failure.Message : "L3 client failed to start: " + failure.Message;
+                _platform.PublishStatus(VpnControllerPhase.Error, message);
+                _platform.Notify("Tsubasa VPN: " + message);
+                _platform.StopForeground();
+                if (_hasStartCommand) _platform.StopService(_latestStartId);
+            }
+            cts.Dispose();
+            return;
+        }
+
+        bool runtimeFaulted = false;
+        string? runtimeFaultMessage = null;
+        lock (_gate)
+        {
+            if (_phase == Phase.Starting && !_stopRequested && !cts.IsCancellationRequested)
+            {
+                if (client!.Status.State is L3TunClientState.Faulted or L3TunClientState.Stopped)
+                {
+                    runtimeFaulted = true;
+                    runtimeFaultMessage = client.Status.Message;
+                }
+                else
+                {
+                    _phase = Phase.Running;
+                    _foregroundText = RunningNotification;
+                    _platform.PublishStatus(VpnControllerPhase.Running, RunningStatusMessage);
+                    _platform.Notify(RunningNotification);
+                }
+            }
+        }
+        if (!runtimeFaulted) return;
+
+        // The client faulted between StartAsync returning and this transition; clean up instead of Running.
+        try { await client!.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+        lock (_gate)
+        {
+            if (_phase == Phase.Stopping || _stopRequested) return;
+            _phase = Phase.Stopped;
+            _runCts = null;
+            _client = null;
+            _foregroundText = string.Empty;
+            _stopRequested = false;
+            UnsubscribeLocked(client);
+            string message = "L3 tunnel terminated: " + runtimeFaultMessage;
+            _platform.PublishStatus(VpnControllerPhase.Error, message);
+            _platform.Notify("Tsubasa VPN: " + message);
+            _platform.StopForeground();
+            if (_hasStartCommand) _platform.StopService(_latestStartId);
+        }
+        cts.Dispose();
+    }
+
+    private async Task RunStopAsync(IL3TunClient? clientToStop, string reason, bool stopService, bool hadActive)
+    {
+        if (!hadActive)
+        {
+            // A follow-up stop queued while Stopping (or after a failure) must not disturb a newer
+            // start that was accepted after the previous stop finalized.
+            lock (_gate)
+            {
+                if (_phase != Phase.Stopped) return;
+                _platform.StopForeground();
+                if (stopService && _hasStartCommand) _platform.StopService(_latestStartId);
+            }
+            return;
+        }
+
+        if (clientToStop is not null)
+        {
+            try { await clientToStop.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            cts = _runCts;
+            _runCts = null;
+            _client = null;
+            _foregroundText = string.Empty;
+            _stopRequested = false;
+            UnsubscribeLocked(_observedClient);
+            if (_phase == Phase.Stopping) _phase = Phase.Stopped;
+            _platform.PublishStatus(VpnControllerPhase.Stopped, reason);
+            _platform.StopForeground();
+            if (stopService && _hasStartCommand) _platform.StopService(_latestStartId);
+        }
+        cts?.Dispose();
+    }
+
+    private async Task RunRuntimeFaultAsync(string message)
+    {
+        IL3TunClient? client;
+        lock (_gate) { client = _client; }
+        if (client is not null)
+        {
+            try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+        }
+
+        CancellationTokenSource? cts;
+        lock (_gate)
+        {
+            cts = _runCts;
+            _runCts = null;
+            _client = null;
+            _foregroundText = string.Empty;
+            _stopRequested = false;
+            UnsubscribeLocked(_observedClient);
+            if (_phase == Phase.Stopping) _phase = Phase.Stopped;
+            string detail = "L3 tunnel terminated: " + message;
+            _platform.PublishStatus(VpnControllerPhase.Error, detail);
+            _platform.Notify("Tsubasa VPN: " + detail);
+            _platform.StopForeground();
+            if (_hasStartCommand) _platform.StopService(_latestStartId);
+        }
+        cts?.Dispose();
+    }
+
+    private void OnClientStatusChanged(L3TunClientStatus status)
+    {
+        if (status.State != L3TunClientState.Faulted) return;
+        lock (_gate)
+        {
+            // Start-time faults are classified by RunStartAsync; stop-time events are ignored.
+            if (_phase != Phase.Running) return;
+            _stopRequested = true;
+            _phase = Phase.Stopping;
+            // The adapter raises StatusChanged while holding its own gate, so cleanup must not run
+            // inline (StopAsync would wait for that gate on the same thread). Schedule it after the
+            // publisher returns and chain it behind any already queued lifecycle operation.
+            Task previous = _tail;
+            Task next = Task.Run(async () =>
+            {
+                try { await previous.ConfigureAwait(false); } catch (Exception) { }
+                try { await RunRuntimeFaultAsync(status.Message).ConfigureAwait(false); } catch (Exception) { }
+            });
+            _tail = next;
+        }
+    }
+
+    private void UnsubscribeLocked(IL3TunClient? client)
+    {
+        if (client is null) return;
+        client.StatusChanged -= OnClientStatusChanged;
+        if (ReferenceEquals(_observedClient, client)) _observedClient = null;
+    }
+}

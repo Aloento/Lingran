@@ -47,6 +47,9 @@ public sealed class L3QuicTunClient : IL3TunClient
     private readonly L3TunSessionFactory _sessionFactory;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _statusLock = new();
+    private readonly object _runGate = new();
+    private CancellationTokenSource? _activeRunCts;
+    private long _stopEpoch;
     private L3TunClientStatus _status = new(L3TunClientState.Ready, "The L3 QUIC tunnel client is ready.");
     private IL3TunSession? _session;
     private DeferredTunDevice? _tun;
@@ -91,7 +94,9 @@ public sealed class L3QuicTunClient : IL3TunClient
     {
         ArgumentNullException.ThrowIfNull(establishTun);
         cancellationToken.ThrowIfCancellationRequested();
+        long entryEpoch = Volatile.Read(ref _stopEpoch);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CancellationTokenSource? runCts = null;
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -99,6 +104,11 @@ public sealed class L3QuicTunClient : IL3TunClient
                 throw new InvalidOperationException("The L3 tunnel client is already running.");
             if (_session is not null || _tun is not null)
                 await ReleaseSessionCoreAsync(closeGracefully: true, CancellationToken.None).ConfigureAwait(false);
+            if (Volatile.Read(ref _stopEpoch) != entryEpoch)
+            {
+                Publish(new L3TunClientStatus(L3TunClientState.Stopped, "Tunnel start was cancelled."));
+                throw new OperationCanceledException("Tunnel start was cancelled by StopAsync.");
+            }
 
             L3QuicClientOptions options;
             try
@@ -109,6 +119,22 @@ public sealed class L3QuicTunClient : IL3TunClient
             {
                 Publish(new L3TunClientStatus(L3TunClientState.Faulted, "L3 configuration failed: " + exception.Message));
                 throw;
+            }
+
+            long runEpoch = 0;
+            lock (_runGate)
+            {
+                if (_stopEpoch == entryEpoch)
+                {
+                    runCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    _activeRunCts = runCts;
+                    runEpoch = _stopEpoch;
+                }
+            }
+            if (runCts is null)
+            {
+                Publish(new L3TunClientStatus(L3TunClientState.Stopped, "Tunnel start was cancelled."));
+                throw new OperationCanceledException("Tunnel start was cancelled by StopAsync.");
             }
 
             var deferred = new DeferredTunDevice();
@@ -132,9 +158,11 @@ public sealed class L3QuicTunClient : IL3TunClient
             try
             {
                 session = _sessionFactory(options, deferred, BeforeConfirm);
-                await session.StartAsync(cancellationToken).ConfigureAwait(false);
+                await session.StartAsync(runCts.Token).ConfigureAwait(false);
                 if (!deferred.IsBound)
                     throw new InvalidOperationException("The L3 session became active without binding a TUN device.");
+                if (Volatile.Read(ref _stopEpoch) != runEpoch || runCts.IsCancellationRequested)
+                    throw new OperationCanceledException("Tunnel start was cancelled by StopAsync.", runCts.Token);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -143,7 +171,8 @@ public sealed class L3QuicTunClient : IL3TunClient
                     try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
                 }
                 try { await deferred.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
-                bool canceled = exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
+                bool canceled = exception is OperationCanceledException
+                    && (cancellationToken.IsCancellationRequested || runCts.IsCancellationRequested || Volatile.Read(ref _stopEpoch) != runEpoch);
                 Publish(canceled
                     ? new L3TunClientStatus(L3TunClientState.Stopped, "Tunnel start was cancelled.")
                     : new L3TunClientStatus(L3TunClientState.Faulted, "L3 tunnel start failed: " + exception.Message));
@@ -157,6 +186,14 @@ public sealed class L3QuicTunClient : IL3TunClient
         }
         finally
         {
+            if (runCts is not null)
+            {
+                lock (_runGate)
+                {
+                    if (ReferenceEquals(_activeRunCts, runCts)) _activeRunCts = null;
+                }
+                runCts.Dispose();
+            }
             _gate.Release();
         }
     }
@@ -164,6 +201,7 @@ public sealed class L3QuicTunClient : IL3TunClient
     /// <inheritdoc />
     public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
+        CancelActiveStart();
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -181,6 +219,7 @@ public sealed class L3QuicTunClient : IL3TunClient
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
+        CancelActiveStart();
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -193,6 +232,19 @@ public sealed class L3QuicTunClient : IL3TunClient
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>Cancels an in-flight start before StopAsync/DisposeAsync waits for the client gate.</summary>
+    private void CancelActiveStart()
+    {
+        CancellationTokenSource? active;
+        lock (_runGate)
+        {
+            _stopEpoch++;
+            active = _activeRunCts;
+        }
+        if (active is null) return;
+        try { active.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     private static Func<L3QuicClientOptions> CreateOptionsFactory(L3QuicClientOptions options)

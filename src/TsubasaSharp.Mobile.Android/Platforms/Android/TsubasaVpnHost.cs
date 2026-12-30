@@ -27,7 +27,7 @@ public sealed record VpnServiceStatus(VpnPhase Phase, string Message)
 public static class TsubasaVpnHost
 {
     /// <summary>Non-secret message shown when no L3 client configuration has been installed.</summary>
-    public const string NotConfiguredMessage = "No shared L3 server connection settings are configured; the Android VPN is fail-closed.";
+    public const string NotConfiguredMessage = VpnServiceController.NotConfiguredMessage;
 
     private static IL3TunClient? _client;
     private static VpnServiceStatus _status = VpnServiceStatus.Stopped;
