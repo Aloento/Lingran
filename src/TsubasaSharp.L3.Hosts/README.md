@@ -121,14 +121,16 @@ not use any legacy gateway, relay, firewall or TunPipeline code.
 - Config/CLI/ServerHost wiring: strict `l3` schema (client/server) and validation live in `TsubasaSharp.Config`;
   `TsubasaSharp.Cli` maps `l3` + `--l3 --l3-state-dir`, trust roots and bearer credentials into `L3TunHost`
   and keeps fatal faults applied until explicit Ctrl+C cleanup; `TsubasaSharp.ServerHost` maps `l3` to the
-  Linux (dual-stack), Windows WinDivert gateway (explicit operator-supplied `winDivertDllDirectory`, external
-  IPv4/IPv6 and Windows adapter alias egress; missing/invalid supply fails closed before backend construction) or
-  IPv4-only macOS gateway options. macOS rejects `includeIpv6: true` fail-closed at `$.l3.includeIpv6`, and the
+  Linux (dual-stack), Windows WinDivert gateway (explicit operator-supplied absolute non-trailing
+  `winDivertDllDirectory` and Windows adapter alias egress; optional external IPv4/IPv6 addresses are
+  auto-selected from the egress adapter when omitted; option syntax errors fail closed before construction,
+  while directory existence, pinned DLL/SYS SHA-256 and driver Authenticode are verified at backend start
+  after construction and before any TUN/WFP/route/forwarding mutation) or IPv4-only macOS gateway options. macOS rejects `includeIpv6: true` fail-closed at `$.l3.includeIpv6`, and the
   schema rejects `pfAnchorName` together with `includeIpv6: true`; it shares one `L3PolicyTable` and lease options
   with the QUIC server via `L3GatewayHost`, selects the platform backend (or an embedding factory) and rejects
   multiple factories or cross-platform overrides. Unsupported platforms fail closed with
   `host.l3_platform_unsupported`.
-- Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/macOS option mapping, native-gated
+- Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/Windows/macOS option mapping, native-gated
   loopback composition, and the production retained-host start failure path; `L3TunHostFailedStartTests` in
   `TsubasaSharp.L3.Hosts.Tests` covers rollback/dispose retry through `L3TunHostStartException.RetainedHost`;
   `TsubasaSharp.Cli.Tests/CliL3Tests.cs` covers offline checks and gates;
@@ -263,10 +265,12 @@ IPv6/NAT66 or M2-M completion from this branch.
   forward through client Wintun, QUIC, server TUN and WinDivert NAT44, policy deny, cleanup and rollback,
   plus an injected lease-sourced return to the client TUN); normal single-host socket-level echo receive is
   blocked because the lease address is local on the client Wintun and shadows the server TUN, and TCP4,
-  ICMP4, ICMPv6/IPv6 host paths and full-tunnel remain unproven. Linux and macOS host composition tests use
-  injected TUN/platform doubles with real loopback MsQuic; the Windows and macOS backends also have separate
-  real-Wintun and privileged real-utun address/route transaction gates. Full-tunnel routes and IPv6 bypass
-  routes are plan/fake-system coverage only.
+  ICMP4, ICMPv6/IPv6 host paths and full-tunnel remain unproven. Linux and macOS host composition tests in
+  this tree use injected TUN/platform doubles with real loopback MsQuic; the Windows and macOS backends also
+  have separate real-Wintun and privileged real-utun address/route transaction gates. Separately, a
+  reviewed-but-unmerged Linux E2E branch (`0b99`, tip `06ba`) records a real Linux traffic pass with clean
+  rollback still pending A1; those results are not in this branch and root resolves conflicts on merge.
+  Full-tunnel routes and IPv6 bypass routes are plan/fake-system coverage only.
 - The Windows WinDivert Model R2 gateway backend (`L3WindowsWinDivertGatewayBackend`, selected by ServerHost
   when a valid operator-supplied WinDivert 2.2.2 directory is configured) is implemented and wired, and has
   elevated windows-latest packet-level NAT44/NAT66, translated ICMP error/PTB and kernel-PMTU gates plus the

@@ -36,7 +36,7 @@ Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP �
 | **QUIC-FEC/1 TCP** | 丢包路径上需要编码恢复的 TCP 出口 | 双方设置 `quicStream.fec.enabled: true` 并匹配 FEC 限制；客户端还要设置 `quicStream.enableDatagrams: true`（启用 FEC 的服务端会自行开启 DATAGRAM）；见 [QUIC-FEC/1](quic-fec.md) |
 | **HTTP/3 cover**（`http3Exit`） | 位于支持 HTTP/3 的公共 cover 端点之后的 TCP 出口 | 双方设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口与某个 cover 监听器一致 |
 | **Windows TUN** | Windows 上的前台数值 IPv4 TCP 捕获 | `tun` 配置，加上显式 `run --tun-adapter ... --tun-state-dir ...` 参数与 Wintun |
-| **QUIC-L3/1 宿主** | 显式启用的原始 IP TUN 隧道，内核转发/NAT/ICMP | 双方加入 `l3`；客户端 `run --l3 --l3-state-dir <dir>`；服务端网关为 Linux/macOS 14+ 与 Windows WinDivert Model R2（macOS 为局部 IPv4-only；WinDivert 由操作者提供，不是 WFP 内核 NAT）；客户端路由后端支持 Linux/Windows/macOS。管理员 Windows 宿主运行 `52821799186` 证明了真实 UDP4 套接字经 Wintun + QUIC + 服务端 TUN + WinDivert NAT44 的转发（策略拒绝、清理、回滚）以及注入回程至客户端 TUN；单宿主正常套接字级 echo 接收、TCP4、ICMP4、ICMPv6/IPv6 宿主路径与 full-tunnel 仍未证明。 |
+| **QUIC-L3/1 宿主** | 显式启用的原始 IP TUN 隧道，内核转发；Linux/macOS 内核 NAT/ICMP，Windows WinDivert 引擎 NAT/ICMP 转换 | 双方加入 `l3`；客户端 `run --l3 --l3-state-dir <dir>`；服务端网关为 Linux/macOS 14+ 与 Windows WinDivert Model R2（macOS 为局部 IPv4-only；WinDivert 由操作者提供，不是 WFP 内核 NAT）；客户端路由后端支持 Linux/Windows/macOS。管理员 Windows 宿主运行 `52821799186` 证明了真实 UDP4 套接字经 Wintun + QUIC + 服务端 TUN + WinDivert NAT44 的转发（策略拒绝、清理、回滚）以及注入回程至客户端 TUN；单宿主正常套接字级 echo 接收、TCP4、ICMP4、ICMPv6/IPv6 宿主路径与 full-tunnel 仍未证明。 |
 
 ## 项目地图
 
