@@ -26,7 +26,7 @@ public static class ServerHostCommandLine
         "  --allow-external-certificate-files  Allow manual PEM/PFX material from paths or secrets\n" +
         "  --secret-file-root <directory>      Root directory for SecretReference kind=file\n" +
         "  --tls12-compatibility               Enable TLS 1.2 for legacy/test use (not anti-detection eligible)\n" +
-        "  --ephemeral-ports-for-testing       Bind every public listener to port 0 (testing only)\n" +
+        "  --ephemeral-ports-for-testing       Bind public listeners to unused test ports (testing only)\n" +
         "  --quic-fec                          Explicitly enable the opt-in QUIC-FEC/1 ALPN and TCP CDRL profile\n" +
         "  --no-quic-fec                       Explicitly disable QUIC-FEC/1 even if quicStream.fec.enabled is true\n" +
         "  QUIC-FEC/1 tuning flags (optional; keep config/default values when omitted):\n" +
