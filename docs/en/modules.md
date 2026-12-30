@@ -7,7 +7,7 @@
 
 ## Overview
 
-Tsubasa-Sharp is split into small projects so each boundary can be reviewed and tested on its own. The list below follows the path of a flow: transport and session, client entry, server edge, policy and rule data, DNS, configuration and identity, platform integration, diagnostics and the desktop shell. Supporting libraries sit at the end. The solution contains 91 projects: 48 source projects and 43 test projects.
+Tsubasa-Sharp is split into small projects so each boundary can be reviewed and tested on its own. The list below follows the path of a flow: transport and session, client entry, server edge, policy and rule data, DNS, configuration and identity, platform integration, diagnostics and the desktop shell. Supporting libraries sit at the end. The solution contains 83 projects: 44 source projects and 39 test projects.
 
 ### Transport and session
 
@@ -74,10 +74,6 @@ Tsubasa-Sharp is split into small projects so each boundary can be reviewed and 
 | [TsubasaSharp.SplitTun](../../src/TsubasaSharp.SplitTun/README.md) | Capture planning for full and split TUN, protection exclusions, Fake-IP coverage and a transactional journal state machine. | The library's default journal store is in-memory; `TsubasaSharp.Tun.Host` supplies a durable exclusive-lock file store and is the only host composing the planner (opt-in Windows CLI path). No other host or Desktop path composes it. |
 | [TsubasaSharp.SystemProxy.Host](../../src/TsubasaSharp.SystemProxy.Host/README.md) | Validates a system-proxy plan, captures originals and applies, restores or recovers settings transactionally on Windows, GNOME, macOS and a child-process environment overlay. | Requires explicit consent; injected backends only and real OS behaviour is unverified. No watchdog, admin scope, WinINet/WPAD/PAC. |
 | [TsubasaSharp.SystemTuning](../../src/TsubasaSharp.SystemTuning/README.md) | Linux-only explicit-administrator TCP autotuning behind `tsubasa network-tuning`: raise only `net.ipv4.tcp_wmem`/`tcp_rmem` maximum to at most 32 MiB, preserve min/default, SHA-256-sealed journal with read-back/rollback and optional owned `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf` drop-in. | Requires effective root and consent, acts in the current network namespace (host-global there) and never touches `net.core.*`; no automatic restore, daemon, watchdog, cross-process lock or namespace switch. Tests use an injected file system only; the physical Linux adapter is not live-validated. |
-| [TsubasaSharp.Firewall](../../src/TsubasaSharp.Firewall/) | Linux nftables flood-protection helpers. | Helpers only; not wired. |
-| [TsubasaSharp.Gateway](../../src/TsubasaSharp.Gateway/) | Carrier-neutral L3 policy, five-tuple/flow-binding models, IP packet handling, flow attachment and listener firewall declarations. | Not wired; the TS1-bound L3 adapter was removed, so no packet-forwarding gateway runtime remains. Tested in memory only. |
-| [TsubasaSharp.KernelGateway](../../src/TsubasaSharp.KernelGateway/) | Partial Linux kernel-gateway TUN, routing and firewall helpers with a journal. | Not wired; no privileged end-to-end verification. |
-| [TsubasaSharp.Relay](../../src/TsubasaSharp.Relay/README.md) | Relay route envelope, topology, identifiers and share-grant authorization models. | No hop runtime, endpoints or carrier wiring remain: `RelayHopNode` and the TS1 peer-authenticator seam were removed. Not wired; fail closed. |
 
 ### Diagnostics and desktop
 

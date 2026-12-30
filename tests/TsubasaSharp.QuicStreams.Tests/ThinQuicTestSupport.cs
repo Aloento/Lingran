@@ -141,16 +141,6 @@ internal static class ThinQuicTestData
     public static ClientHostOptions ClientHostOptions() => new()
     {
         PolicyContext = HealthyContext(),
-        RuntimeOptions = new ClientRuntimeOptions
-        {
-            TickIntervalMs = 10,
-            NoProgressTimeoutMs = 60_000,
-            ConnectTimeoutMs = 5_000,
-            InitialBackoffMs = 100,
-            MaxBackoffMs = 400,
-            MaxConnectRounds = 3,
-            StableConnectionMs = 600_000,
-        },
         FlowEstablishTimeout = TimeSpan.FromSeconds(10),
         RelayPollInterval = TimeSpan.FromMilliseconds(5),
         RelayBufferSize = 4096,

@@ -44,7 +44,7 @@ jobs:
           python-version: "3.12"
 
       - name: Privacy check
-        run: python scripts/ci/check-privacy.py
+        run: python scripts/v1/privacy-scan.py --tracked
 
       - name: Documentation links check
         run: python scripts/ci/check-docs.py

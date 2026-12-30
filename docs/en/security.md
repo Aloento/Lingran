@@ -47,7 +47,7 @@
 - No independent security audit, fuzzing campaign, production hardening review or side-channel assessment is claimed.
 - Native MsQuic test cases are environment-gated Windows x64 loopback tests; they are not a remote-node, Linux, lossy-network or production security assessment. The former TS1/Session, HTTP-lane and legacy exit-service security tests were removed with those runtimes.
 - The Windows TUN slice has injected-double tests only. It is not a production VPN boundary and does not establish system-wide capture or leak-free OS routing on a live machine.
-- Desktop, ACME, Relay and Gateway runtimes are not production-qualified. ACME has no public CA issuance or live DNS verification tests. Relay/Gateway retain models only, not forwarding runtimes.
+- Desktop and ACME are not production-qualified. ACME has no public CA issuance or live DNS verification tests.
 - Token storage keys are unencrypted at rest; production secret storage and key rotation hardware are out of scope.
 - No claim is made about lossy networks, remote nodes, Windows/Linux ARM64 native execution or production throughput/anti-detection.
 - Linux high-throughput thin QUIC DATAGRAM deployments require operator-set `net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself and the product only documents/warns, never mutating `net.core.*` sysctls.

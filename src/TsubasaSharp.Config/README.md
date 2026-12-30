@@ -44,7 +44,7 @@ var plan = LocalDataPathPlanner.Plan(ConfigPlatform.Linux, "/home/example");
 
 ## Server document (version 1)
 
-Top-level fields in canonical order: `version`, `domains`, `listeners`, `certificate`, `cover`, optional `httpLane`, and optional `quicStream`. Unknown, duplicate, and missing required fields are errors.
+Top-level fields in canonical order: `version`, `domains`, `listeners`, `certificate`, `cover`, and optional `quicStream`. Unknown, duplicate, and missing required fields are errors.
 
 | Field | Shape and rules |
 | --- | --- |
@@ -53,8 +53,7 @@ Top-level fields in canonical order: `version`, `domains`, `listeners`, `certifi
 | `listeners` | 1–8 unique IDs, each with a `bind` IPv4/IPv6 literal and `port` in 1–65535. Wildcard and identical binds on the same port conflict. Any valid port is accepted; 80 and 443 are not hard-coded. |
 | `certificate` | Discriminated by `kind`: `manualPem`, `manualPfx`, `selfSigned`, or `acme`. |
 | `cover` | Discriminated by `mode`: `welcome`, `static`, or `mirror`; only the matching section may be present. |
-| `httpLane` | Optional HTTP lane and optional nested `udpExit` allowlist; described below. |
-| `quicStream` | Optional QUIC-STREAM/1 thin TCP-exit listener with optional UDP DATAGRAM exit; described below. Mutually exclusive with `httpLane` at the host. |
+| `quicStream` | Optional QUIC-STREAM/1 thin TCP-exit listener with optional UDP DATAGRAM exit; described below. |
 
 ### Certificate sources
 
@@ -70,13 +69,6 @@ An **external reference** has exactly one of `path` (an absolute path string; ex
 - **`welcome`** — optional `brandName`, `tagline`, `description` (bounded plain text), `contactEmail`, and `language` (a BCP-47-like tag).
 - **`static`** — an absolute `rootDirectory` path.
 - **`mirror`** — `upstreamUrl`, which must be an HTTPS URL without userinfo, query, or fragment and must not target a loopback, private, link-local, documentation, multicast, or cloud-metadata-style host. This is an allow-list check on the literal URL, not DNS resolution or a fetch at validation time. The host must still enforce egress protections when it connects.
-
-### Optional HTTP lane
-
-After `cover`, a server document may include an optional `httpLane` section. It may contain an optional nested `udpExit` object with a required `allow` list, independently default-deny and using the same rule shape as the TCP allowlist; its ports select UDP destination ports. TCP entries never authorize UDP, and omitting `udpExit` preserves TCP-only behaviour. An absent `httpLane` leaves the default cover-only behaviour. Config validates shape and references only; it does not bind listeners, read token stores, start processes, contact nodes, or authorize destinations.
-
-- `httpLane`: optional `path` (default `/api/stream`, must start with `/`), required `tokenStoreDirectory` (absolute path), and required `allow`. Each `allow` rule has a canonical numeric `cidr` and a non-empty `ports` list of distinct TCP ports (UDP ports in `udpExit`). The allowlist is required and default-deny, with no wildcard, hostname, or implicit permit.
-- `httpLane` is opt-in server configuration, not a CLI flag. Host-side conflicts and runtime rules are enforced by `TsubasaSharp.ServerHost`.
 
 ### Optional QUIC-STREAM/1 thin TCP/UDP listener
 
