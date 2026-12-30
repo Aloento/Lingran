@@ -467,6 +467,7 @@ public sealed class MacOsGatewayDualStackIntegrationTests
         try
         {
             Assert.Equal(L3GatewayBackendState.Running, h.Backend.State);
+            var failures = new List<string>();
             // 1. Kernel-generated IPv4 Fragmentation Needed: an oversized DF datagram from the lease (TUN MTU 1500)
             //    routed to an egress utun with MTU 1280 must be dropped and an ICMPv4 type 3 code 4 (next-hop MTU
             //    1280) returned to the original lease tuple by the macOS kernel/PF, never forwarded or fragmented.
@@ -491,9 +492,10 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                     if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 17 || !info.Destination.Equals(TargetV4)) return false;
                     return BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == 40901;
                 }, TimeSpan.FromMilliseconds(500));
-                Console.WriteLine("DIAG FragNeeded absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "; pfctl -ss:\n" + await PfStatesAsync());
+                string diag = await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name);
+                Console.WriteLine("DIAG FragNeeded absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\n" + diag);
+                failures.Add("The macOS kernel did not return a translated IPv4 Fragmentation Needed (type 3 code 4, MTU 1280) to the lease for an oversized DF datagram.\n" + diag);
             }
-            Assert.True(fragNeeded is not null, "The macOS kernel did not return a translated IPv4 Fragmentation Needed (type 3 code 4, MTU 1280) to the lease for an oversized DF datagram.");
 
             // 2. Kernel-generated IPv6 Packet Too Big: an oversized IPv6 datagram from the lease to an egress MTU 1280
             //    must produce ICMPv6 type 2 code 0 with MTU 1280, translated back to the lease's original tuple.
@@ -516,9 +518,10 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                     if (!DualStackPackets.TryParseIpv6(packet, out DualStackPackets.Ipv6Info info) || info.NextHeader != 17 || !info.Destination.Equals(TargetV6)) return false;
                     return BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == 40902;
                 }, TimeSpan.FromMilliseconds(500));
-                Console.WriteLine("DIAG PTB absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "; pfctl -ss:\n" + await PfStatesAsync());
+                string diag = await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name);
+                Console.WriteLine("DIAG PTB absent; egress oversized datagram=" + (leaked is null ? "none" : leaked.Length.ToString()) + "\n" + diag);
+                failures.Add("The macOS kernel did not return a translated IPv6 Packet Too Big (type 2 code 0, MTU 1280) to the lease for an oversized IPv6 datagram.\n" + diag);
             }
-            Assert.True(packetTooBig is not null, "The macOS kernel did not return a translated IPv6 Packet Too Big (type 2 code 0, MTU 1280) to the lease for an oversized IPv6 datagram.");
 
             // 3. IPv4 Time Exceeded: the lease sends UDP with TTL 2; the macOS kernel forwards it with TTL 1 to the
             //    controlled upstream, which returns ICMPv4 Time Exceeded (as a real first-hop router would). PF must
@@ -529,42 +532,53 @@ public sealed class MacOsGatewayDualStackIntegrationTests
                 if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 17 || !info.Destination.Equals(TargetV4) || !info.Source.Equals(EgressV4)) return false;
                 return info.Payload.Length >= 8 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == 40903 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) == 33434;
             }, TimeSpan.FromSeconds(4));
-            Assert.True(wireTtl4 is not null, "IPv4 TTL-2 probe was not forwarded to the controlled upstream egress with translated source.");
-            Assert.True(DualStackPackets.TryParseIpv4(wireTtl4!, out DualStackPackets.Ipv4Info wireTtl4Info));
-            Assert.Equal(1, wireTtl4Info.Ttl); // the gateway kernel performed the required forwarding decrement
-            byte[] icmp4Time = DualStackPackets.Ipv4IcmpError(TargetV4, wireTtl4Info.Source, type: 11, code: 0, mtu: 0, quoted: wireTtl4!);
-            await h.Egress.WritePacketAsync(icmp4Time);
-            byte[]? tunTime4 = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
+            if (wireTtl4 is null)
             {
-                if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info outer) || outer.Protocol != 1 || !outer.Source.Equals(TargetV4) || !outer.Destination.Equals(Lease2V4)) return false;
-                if (outer.Payload.Length < 8 + 20 || outer.Payload[0] != 11 || outer.Payload[1] != 0) return false;
-                if (!DualStackPackets.TryParseIpv4(outer.Payload[8..], out DualStackPackets.Ipv4Info inner) || inner.Protocol != 17 || !inner.Source.Equals(Lease2V4) || !inner.Destination.Equals(TargetV4)) return false;
-                if (inner.Payload.Length < 8) return false;
-                return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == 40903 && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
-            }, TimeSpan.FromSeconds(4));
-            if (tunTime4 is null) Console.WriteLine("DIAG no translated IPv4 Time Exceeded; pfctl -ss:\n" + await PfStatesAsync());
-            Assert.True(tunTime4 is not null, "No kernel-translated IPv4 Time Exceeded was delivered to the lease.");
+                failures.Add("IPv4 TTL-2 probe was not forwarded to the controlled upstream egress with translated source.\n" + await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name));
+            }
+            else
+            {
+                Assert.True(DualStackPackets.TryParseIpv4(wireTtl4, out DualStackPackets.Ipv4Info wireTtl4Info));
+                if (wireTtl4Info.Ttl != 1) failures.Add($"IPv4 forwarded TTL was {wireTtl4Info.Ttl}, expected kernel decrement to 1.");
+                byte[] icmp4Time = DualStackPackets.Ipv4IcmpError(TargetV4, wireTtl4Info.Source, type: 11, code: 0, mtu: 0, quoted: wireTtl4);
+                await h.Egress.WritePacketAsync(icmp4Time);
+                byte[]? tunTime4 = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
+                {
+                    if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info outer) || outer.Protocol != 1 || !outer.Source.Equals(TargetV4) || !outer.Destination.Equals(Lease2V4)) return false;
+                    if (outer.Payload.Length < 8 + 20 || outer.Payload[0] != 11 || outer.Payload[1] != 0) return false;
+                    if (!DualStackPackets.TryParseIpv4(outer.Payload[8..], out DualStackPackets.Ipv4Info inner) || inner.Protocol != 17 || !inner.Source.Equals(Lease2V4) || !inner.Destination.Equals(TargetV4)) return false;
+                    if (inner.Payload.Length < 8) return false;
+                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == 40903 && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
+                }, TimeSpan.FromSeconds(4));
+                if (tunTime4 is null) failures.Add("No kernel-translated IPv4 Time Exceeded was delivered to the lease.\n" + await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name));
+            }
 
             // 4. IPv6 Time Exceeded: the lease sends UDP with hop limit 2; the kernel forwards with hop limit 1 and the
             //    upstream router returns ICMPv6 Time Exceeded, which PF translates back to the lease.
             await h.Backend.TunDevice.WritePacketAsync(DualStackPackets.Ipv6Udp(Lease2V6, TargetV6, 40904, 33434, Encoding.ASCII.GetBytes("hop2-v6"), 2));
             byte[]? wireTtl6 = await ReadMatchingMacTunAsync(h.Egress, packet =>
                 PacketMatchesEgressIpv6(packet, TargetV6, 17, p => p.Length >= 8 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(0)) == 40904 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(2)) == 33434), TimeSpan.FromSeconds(4));
-            Assert.True(wireTtl6 is not null, "IPv6 hop-limit-2 probe was not forwarded to the controlled upstream egress with translated source.");
-            Assert.True(DualStackPackets.TryParseIpv6(wireTtl6!, out DualStackPackets.Ipv6Info wireTtl6Info));
-            Assert.Equal(1, wireTtl6Info.HopLimit); // the gateway kernel performed the required forwarding decrement
-            byte[] icmp6Time = DualStackPackets.Ipv6IcmpError(TargetV6, wireTtl6Info.Source, type: 3, code: 0, mtu: 0, quoted: wireTtl6!);
-            await h.Egress.WritePacketAsync(icmp6Time);
-            byte[]? tunTime6 = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
+            if (wireTtl6 is null)
             {
-                if (!DualStackPackets.TryParseIpv6(packet, out DualStackPackets.Ipv6Info outer) || outer.NextHeader != 58 || !outer.Source.Equals(TargetV6) || !outer.Destination.Equals(Lease2V6)) return false;
-                if (outer.Payload.Length < 8 + 40 + 8 || outer.Payload[0] != 3 || outer.Payload[1] != 0) return false;
-                if (!DualStackPackets.TryParseIpv6(outer.Payload[8..], out DualStackPackets.Ipv6Info inner) || inner.NextHeader != 17 || !inner.Source.Equals(Lease2V6) || !inner.Destination.Equals(TargetV6)) return false;
-                if (inner.Payload.Length < 8) return false;
-                return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == 40904 && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
-            }, TimeSpan.FromSeconds(4));
-            if (tunTime6 is null) Console.WriteLine("DIAG no translated IPv6 Time Exceeded; pfctl -ss:\n" + await PfStatesAsync());
-            Assert.True(tunTime6 is not null, "No kernel-translated IPv6 Time Exceeded was delivered to the lease.");
+                failures.Add("IPv6 hop-limit-2 probe was not forwarded to the controlled upstream egress with translated source.\n" + await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name));
+            }
+            else
+            {
+                Assert.True(DualStackPackets.TryParseIpv6(wireTtl6, out DualStackPackets.Ipv6Info wireTtl6Info));
+                if (wireTtl6Info.HopLimit != 1) failures.Add($"IPv6 forwarded hop limit was {wireTtl6Info.HopLimit}, expected kernel decrement to 1.");
+                byte[] icmp6Time = DualStackPackets.Ipv6IcmpError(TargetV6, wireTtl6Info.Source, type: 3, code: 0, mtu: 0, quoted: wireTtl6);
+                await h.Egress.WritePacketAsync(icmp6Time);
+                byte[]? tunTime6 = await ReadMatchingTunAsync(h.Backend.TunDevice, packet =>
+                {
+                    if (!DualStackPackets.TryParseIpv6(packet, out DualStackPackets.Ipv6Info outer) || outer.NextHeader != 58 || !outer.Source.Equals(TargetV6) || !outer.Destination.Equals(Lease2V6)) return false;
+                    if (outer.Payload.Length < 8 + 40 + 8 || outer.Payload[0] != 3 || outer.Payload[1] != 0) return false;
+                    if (!DualStackPackets.TryParseIpv6(outer.Payload[8..], out DualStackPackets.Ipv6Info inner) || inner.NextHeader != 17 || !inner.Source.Equals(Lease2V6) || !inner.Destination.Equals(TargetV6)) return false;
+                    if (inner.Payload.Length < 8) return false;
+                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == 40904 && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
+                }, TimeSpan.FromSeconds(4));
+                if (tunTime6 is null) failures.Add("No kernel-translated IPv6 Time Exceeded was delivered to the lease.\n" + await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name));
+            }
+            Assert.True(failures.Count == 0, string.Join("\n---\n", failures));
 
             bool rolledBack = await h.Backend.RollbackAsync();
             Assert.True(rolledBack, "Gateway rollback failed: " + h.Backend.LastError);
@@ -588,6 +602,26 @@ public sealed class MacOsGatewayDualStackIntegrationTests
         if (!DualStackPackets.TryParseIpv6(packet, out DualStackPackets.Ipv6Info info)) return false;
         if (!info.Destination.Equals(destination) || info.NextHeader != nextHeader || info.Source.Equals(Lease2V6) || info.Source.Equals(Lease3V6)) return false;
         return payloadPredicate(info.Payload);
+    }
+
+    private static async Task<string> GatewayDiagnosticsAsync(string tun)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("pfctl -ss:").AppendLine(await PfStatesAsync());
+        L3CommandResult labels = await RunAsync("/sbin/pfctl", "-sl");
+        sb.AppendLine("pfctl -sl:").AppendLine((labels.StandardOutput + labels.StandardError).Trim());
+        L3CommandResult states = await RunAsync("/sbin/pfctl", "-si");
+        sb.AppendLine("pfctl -si:").AppendLine((states.StandardOutput + states.StandardError).Trim());
+        foreach (string family in new[] { "ip", "icmp", "ip6", "icmp6" })
+        {
+            L3CommandResult stats = await RunAsync("/usr/sbin/netstat", "-s", "-p", family);
+            string text = (stats.StandardOutput + stats.StandardError).Trim();
+            if (text.Length > 1800) text = text[^1800..];
+            sb.Append("netstat -s -p ").Append(family).Append(" (exit ").Append(stats.ExitCode).AppendLine("):").AppendLine(text);
+        }
+        L3CommandResult ifc = await RunAsync("/sbin/ifconfig", tun);
+        sb.Append("ifconfig ").Append(tun).AppendLine(":").AppendLine((ifc.StandardOutput + ifc.StandardError).Trim());
+        return sb.ToString();
     }
 
     private static async Task<byte[]?> ReadMatchingTunAsync(IL3TunDevice tun, Func<byte[], bool> predicate, TimeSpan timeout)
@@ -821,7 +855,7 @@ internal static class DualStackPackets
 
     internal static byte[] Ipv6IcmpEcho(IPAddress src, IPAddress dst, ushort id, ushort sequence, byte hopLimit)
     {
-        byte[] icmp = BuildIcmpEcho(src, dst, 8, id, sequence);
+        byte[] icmp = BuildIcmpEcho(src, dst, 128, id, sequence);
         return Ipv6(src, dst, 58, hopLimit, icmp);
     }
 
