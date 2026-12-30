@@ -424,7 +424,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         {
             // Kernel-generated authentic PMTU errors (captured because they are headed for the TUN) are handled
             // statefully; any other non-pool source on this handle is dropped fail-closed.
-            if (IsPoolDestination(info.Destination)) ProcessKernelPmtu(buffer, info);
+            if (IsPoolDestination(info.Destination)) ProcessKernelPmtu(buffer, info, address);
             else DropForward("SOURCE_NOT_IN_POOL " + info.Source);
             return;
         }
@@ -564,7 +564,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
     private static string BuildPmtuKey(IPAddress lease, bool ipv6, IPAddress destination, byte protocol, int declaredLength, ReadOnlySpan<byte> l4Prefix) =>
         lease + "|" + (ipv6 ? "6" : "4") + "|" + destination + "|" + protocol + "|" + declaredLength + "|" + Convert.ToHexString(l4Prefix);
 
-    private void ProcessKernelPmtu(byte[] buffer, L3WinDivertPacketInfo info)
+    private void ProcessKernelPmtu(byte[] buffer, L3WinDivertPacketInfo info, L3WinDivertAddress address)
     {
         int l4 = info.L4Offset;
         if (info.TotalLength - l4 < 8) { RejectKernelPmtu("TRUNCATED"); return; }
@@ -585,11 +585,21 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         }
         else
         {
-            // The original IPv4 header checksum must already be valid. The only permitted rewrite is the outer total
-            // length field after trimming Windows/Wintun trailing padding back to the RFC 792 content, followed by
-            // recomputing that header checksum for the new length. A forged/invalid input header is rejected, never
-            // repaired into validity.
-            if (!L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, l4)) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
+            // Respect WinDivert checksum-offload semantics exactly as for ordinary captured inputs: when the address
+            // reports IPChecksum the outer IPv4 header checksum must already be valid; when the flag is clear the bytes
+            // may be arbitrary at capture (observed for Windows' own kernel-emitted ICMPv4 error traversing Wintun) and
+            // are not rejected, but the RFC 792 ICMP fold and the embedded IPv4 header checksum are ALWAYS verified.
+            // The only permitted outer rewrite is the total-length field when trimming Wintun trailing padding to the
+            // RFC 792 content, followed by recomputing the outer header checksum for the shorter length.
+            if (!L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, l4))
+            {
+                if (address.IpChecksum)
+                {
+                    RejectKernelPmtu($"BAD_ICMPV4_HEADER_CHECKSUM ip_checksum_flag={address.IpChecksum}");
+                    return;
+                }
+                Record($"KERNEL_PMTU_IPV4_HEADER_OFFLOADED ip_checksum_flag={address.IpChecksum}");
+            }
             ushort icmpFold = L3WinDivertPackets.Fold(packet.AsSpan(l4));
             if (icmpFold != 0)
             {
@@ -659,7 +669,7 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
         if (_forward.TrySend(packet, packet.Length, ref toTun, out int error))
         {
             Interlocked.Increment(ref _kernelPmtuDelivered);
-            Record($"KERNEL_PMTU_DELIVERED type={(info.Ipv6 ? "icmpv6-ptb" : "icmpv4-fragneeded")} mtu={mtu} lease={info.Destination} embedded={embedded.Source}->{embedded.Destination} proto={embedded.Protocol}");
+            Record($"KERNEL_PMTU_DELIVERED type={(info.Ipv6 ? "icmpv6-ptb" : "icmpv4-fragneeded")} mtu={mtu} lease={info.Destination} embedded={embedded.Source}->{embedded.Destination} proto={embedded.Protocol} ip_checksum_flag={(info.Ipv6 ? "n/a" : address.IpChecksum.ToString())}");
         }
         else
         {
