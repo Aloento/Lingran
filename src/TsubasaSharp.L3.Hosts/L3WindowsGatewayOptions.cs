@@ -1,0 +1,113 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.RegularExpressions;
+
+namespace TsubasaSharp.L3.Hosts;
+
+/// <summary>
+/// Explicit options for the Windows L3 kernel gateway. Everything owned (Wintun adapter, WFP provider/sublayer and
+/// filters, WinNAT instances, pool routes, forwarding switches) is derived from these values and journaled.
+/// </summary>
+public sealed record L3WindowsGatewayOptions
+{
+    /// <summary>Default WFP provider key for the TsubasaSharp L3 gateway (journaled; configurable for parallel deployments).</summary>
+    public static readonly Guid DefaultWfpProviderKey = new("3d6b0f6a-9f0e-4f37-9f3a-5a4d7c2e8b11");
+    /// <summary>Default WFP sublayer key for the TsubasaSharp L3 gateway (journaled; configurable for parallel deployments).</summary>
+    public static readonly Guid DefaultWfpSublayerKey = new("3d6b0f6a-9f0e-4f37-9f3a-5a4d7c2e8b12");
+
+    public required string StateDirectory { get; init; }
+    public required string EgressInterface { get; init; }
+    public string TunName { get; init; } = "tsl3s0";
+    public string TunTunnelType { get; init; } = "TsubasaSharp-L3-Gateway";
+    /// <summary>Optional absolute path to the official wintun.dll; null loads only the DLL next to the application.</summary>
+    public string? WintunDllPath { get; init; }
+    public required L3LeaseOptions LeaseOptions { get; init; }
+    public required L3PolicyTable Policy { get; init; }
+    public string WfpProviderName { get; init; } = "TsubasaSharp L3 Gateway";
+    public string WfpSublayerName { get; init; } = "TsubasaSharp L3 Gateway Filters";
+    public Guid WfpProviderKey { get; init; } = DefaultWfpProviderKey;
+    public Guid WfpSublayerKey { get; init; } = DefaultWfpSublayerKey;
+    /// <summary>WFP sublayer weight (1..65535). Higher weights are evaluated first; 65535 is the maximum.</summary>
+    public ushort WfpSublayerWeight { get; init; } = ushort.MaxValue;
+    /// <summary>Base WinNAT instance name; per-family instances are named &lt;NatName&gt;-v4 and &lt;NatName&gt;-v6.</summary>
+    public string NatName { get; init; } = "TsubasaSharp-L3-Gateway";
+    /// <summary>Route metric used for the owned pool routes pointing at the Wintun adapter.</summary>
+    public int RouteMetric { get; init; } = 4242;
+    public string PowerShellPath { get; init; } = "powershell.exe";
+    public string LockFileName { get; init; } = "gateway.lock";
+    public string JournalFileName { get; init; } = "gateway-journal.json";
+
+    internal bool HasIpv4 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv4) != 0;
+    internal bool HasIpv6 => (LeaseOptions.EnabledFamilies & L3AddressFamilies.IPv6) != 0;
+
+    internal string NatNameFor(bool ipv6) => NatName + (ipv6 ? "-v6" : "-v4");
+
+    internal void Validate()
+    {
+        ArgumentNullException.ThrowIfNull(LeaseOptions);
+        ArgumentNullException.ThrowIfNull(Policy);
+        ValidateAbsolutePath(StateDirectory, nameof(StateDirectory));
+        ValidateFileName(LockFileName, nameof(LockFileName));
+        ValidateFileName(JournalFileName, nameof(JournalFileName));
+        if (LockFileName == JournalFileName) throw new ArgumentException("The lock and journal file names must differ.");
+        if (!Regex.IsMatch(TunName, "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$", RegexOptions.CultureInvariant))
+            throw new ArgumentException("TunName must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$ (a Windows adapter alias without spaces or quotes).", nameof(TunName));
+        if (!Regex.IsMatch(TunTunnelType, "^[A-Za-z0-9][A-Za-z0-9 _().-]{0,63}$", RegexOptions.CultureInvariant))
+            throw new ArgumentException("TunTunnelType must match ^[A-Za-z0-9][A-Za-z0-9 _().-]{0,63}$.", nameof(TunTunnelType));
+        if (!Regex.IsMatch(EgressInterface, "^[A-Za-z0-9][A-Za-z0-9 _().-]{0,127}$", RegexOptions.CultureInvariant))
+            throw new ArgumentException("EgressInterface must be a valid Windows adapter alias (letters, digits, space, '_', '(', ')', '.', '-').", nameof(EgressInterface));
+        if (string.Equals(EgressInterface, TunName, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("EgressInterface must differ from TunName.", nameof(EgressInterface));
+        ValidateDisplayName(WfpProviderName, nameof(WfpProviderName));
+        ValidateDisplayName(WfpSublayerName, nameof(WfpSublayerName));
+        if (WfpProviderKey == Guid.Empty) throw new ArgumentException("WfpProviderKey must not be empty.", nameof(WfpProviderKey));
+        if (WfpSublayerKey == Guid.Empty) throw new ArgumentException("WfpSublayerKey must not be empty.", nameof(WfpSublayerKey));
+        if (WfpProviderKey == WfpSublayerKey) throw new ArgumentException("WfpProviderKey and WfpSublayerKey must differ.", nameof(WfpSublayerKey));
+        if (WfpSublayerWeight == 0) throw new ArgumentOutOfRangeException(nameof(WfpSublayerWeight), "WfpSublayerWeight must be 1..65535.");
+        if (!Regex.IsMatch(NatName, "^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$", RegexOptions.CultureInvariant))
+            throw new ArgumentException("NatName must match ^[A-Za-z0-9][A-Za-z0-9_.-]{0,40}$.", nameof(NatName));
+        if (RouteMetric is < 1 or > 65_535) throw new ArgumentOutOfRangeException(nameof(RouteMetric), "RouteMetric must be 1..65535.");
+        ValidateExecutable(PowerShellPath, nameof(PowerShellPath));
+        if (WintunDllPath is not null)
+        {
+            ValidateAbsolutePath(WintunDllPath, nameof(WintunDllPath));
+            if (WintunDllPath.EndsWith(Path.DirectorySeparatorChar) || WintunDllPath.EndsWith(Path.AltDirectorySeparatorChar))
+                throw new ArgumentException("WintunDllPath must name a file, not a directory.", nameof(WintunDllPath));
+        }
+        if (!L3AddressFamilies.IsValidMask(LeaseOptions.EnabledFamilies))
+            throw new ArgumentOutOfRangeException(nameof(LeaseOptions), "EnabledFamilies must be a non-empty subset of IPv4|IPv6.");
+        _ = new L3LeaseManager(LeaseOptions);
+        if (HasIpv4 && (LeaseOptions.Ipv4Pool is null || LeaseOptions.Ipv4Gateway is null))
+            throw new ArgumentException("IPv4 pool and gateway are required when IPv4 is enabled.", nameof(LeaseOptions));
+        if (HasIpv6 && (LeaseOptions.Ipv6Pool is null || LeaseOptions.Ipv6Gateway is null))
+            throw new ArgumentException("IPv6 pool and gateway are required when IPv6 is enabled.", nameof(LeaseOptions));
+    }
+
+    private static void ValidateAbsolutePath(string path, string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path, name);
+        if (path.Contains('\0') || !Path.IsPathFullyQualified(path))
+            throw new ArgumentException("Path must be absolute and contain no NUL.", name);
+    }
+
+    private static void ValidateFileName(string value, string name)
+    {
+        if (string.IsNullOrEmpty(value) || value is "." or ".." || value.Length > 64 || value.IndexOfAny(['/', '\\', '\0']) >= 0 || value.Any(char.IsControl))
+            throw new ArgumentException("Expected a plain file name without directory separators.", name);
+    }
+
+    private static void ValidateDisplayName(string value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 128 || value.Contains('\0') || value.Any(char.IsControl))
+            throw new ArgumentException("Display names must be 1..128 characters without control characters.", name);
+    }
+
+    private static void ValidateExecutable(string value, string name)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > 260 || value.Contains('\0') || value.Any(char.IsControl))
+            throw new ArgumentException("Expected an executable name or absolute path.", name);
+        if (value.IndexOfAny(['/', '\\']) >= 0 && !Path.IsPathFullyQualified(value))
+            throw new ArgumentException("An executable path containing a directory separator must be absolute.", name);
+    }
+}

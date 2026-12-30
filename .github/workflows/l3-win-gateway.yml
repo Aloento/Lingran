@@ -1,0 +1,96 @@
+name: Windows L3 gateway real gates
+
+# Scoped validation for the Windows L3 server gateway backend (branch v1/agent/l3-win-gateway).
+# windows-latest runs elevated, so these tests create real Wintun/WFP/WinNAT/forwarding/route state,
+# verify kernel readback, and roll everything back. Gated tests do nothing unless the gate variable is 1.
+
+on:
+  push:
+    branches:
+      - v1/agent/l3-win-gateway
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: l3-win-gateway-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+  DOTNET_CLI_UI_LANGUAGE: "en"
+
+jobs:
+  windows-l3-real-gates:
+    name: Windows kernel L3 gateway gates (windows-latest, elevated)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET (global.json)
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Record runner identity, elevation and kernel services
+        shell: pwsh
+        run: |
+          Write-Host "runner: $env:RUNNER_NAME / $env:RUNNER_IMAGE_OS / $env:RUNNER_IMAGE_VERSION"
+          whoami
+          whoami /groups | Select-String -Pattern 'S-1-16-12288|S-1-16-16384|Administrators' | ForEach-Object { Write-Host $_.Line.Trim() }
+          Get-Service BFE, WinNat -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
+          dotnet --version
+          Test-Path native/win-x64/wintun/wintun.dll
+          Get-NetAdapter -IncludeHidden | Select-Object Name, InterfaceIndex, Status, InterfaceDescription | Format-Table -AutoSize | Out-String | Write-Host
+          Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '0.0.0.0/0' } | Select-Object DestinationPrefix, InterfaceIndex, NextHop, RouteMetric | Format-Table -AutoSize | Out-String | Write-Host
+          Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -eq '::/0' } | Select-Object DestinationPrefix, InterfaceIndex, NextHop, RouteMetric | Format-Table -AutoSize | Out-String | Write-Host
+
+      - name: Build L3 hosts tests (Release)
+        run: dotnet build tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --nologo
+
+      - name: Unit tests (fake host/WFP/TUN; real tests gated off)
+        env:
+          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: ""
+          TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE: ""
+        run: dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo --logger "console;verbosity=normal"
+
+      - name: Real Windows kernel gateway gates (elevated runner)
+        shell: pwsh
+        env:
+          TSUBASHARP_L3_WINDOWS_GATEWAY_TEST: "1"
+          TSUBASHARP_L3_WINDOWS_GATEWAY_EVIDENCE: tmp/l3-win-gateway-evidence.txt
+        run: |
+          New-Item -ItemType Directory -Force -Path tmp | Out-Null
+          if (Test-Path tmp/l3-win-gateway-evidence.txt) { Remove-Item tmp/l3-win-gateway-evidence.txt -Force }
+          & dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release --no-build --nologo --filter "FullyQualifiedName~WindowsGatewayIntegrationTests" --logger "console;verbosity=detailed" 2>&1 | Tee-Object -FilePath tmp/l3-win-gateway-real-gates.log
+          $rc = $LASTEXITCODE
+          Write-Host "dotnet test exit code: $rc"
+          if (Test-Path tmp/l3-win-gateway-evidence.txt) {
+            Write-Host "===== evidence markers ====="
+            Get-Content tmp/l3-win-gateway-evidence.txt | Write-Host
+          }
+          if ($rc -ne 0) { exit $rc }
+          if (-not (Test-Path tmp/l3-win-gateway-evidence.txt)) { Write-Error "Integration evidence file missing: gated tests did not execute."; exit 1 }
+          $evidence = Get-Content tmp/l3-win-gateway-evidence.txt -Raw
+          foreach ($marker in @('WINDOWS_GATEWAY_INTEGRATION_ACTIVE', 'REAL_IPV4_START_OK', 'WFP_READBACK_VERIFIED', 'REAL_IPV4_LIFECYCLE_VERIFIED', 'WINNAT_NAT66_PROBE:', 'POLICY_FAIL_CLOSED_VERIFIED')) {
+            if ($evidence -notmatch [regex]::Escape($marker)) { Write-Error "Missing real-gate evidence marker: $marker"; exit 1 }
+          }
+          if ($evidence -notmatch 'DUAL_STACK_E2E:') { Write-Error "Missing dual-stack verdict marker"; exit 1 }
+          Write-Host "All required Windows real-gate evidence markers present."
+
+      - name: Upload real-gate logs and evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: l3-win-gateway-real-gate-logs
+          path: |
+            tmp/l3-win-gateway-real-gates.log
+            tmp/l3-win-gateway-evidence.txt
+          if-no-files-found: warn
