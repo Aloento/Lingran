@@ -83,7 +83,10 @@ internal sealed class SyntheticQuicServer : IDisposable
         _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
-        _socket.ReceiveTimeout = options.ExpectClientReject ? 600 : 5000;
+        // Negative-handshake tests stop the server as soon as it has sent its server flight,
+        // so the synthetic server must not impose a short receive timeout that can fire first
+        // when a busy CI runner delays the client.
+        _socket.ReceiveTimeout = options.ExpectClientReject ? 0 : 5000;
         _completion = Task.Run(Run);
     }
 
@@ -355,6 +358,19 @@ internal sealed class SyntheticQuicServer : IDisposable
                 QuicLongHeaderPacketType.Initial, [], _serverCid, [], 0, 1, serverHelloPlaintext, serverInitialKeys, initialSuite);
             _socket.SendTo(serverInitialPacket, remote);
 
+            byte[] handshakeFlight = Concat(encryptedExtensions, certificate, certificateVerify, serverFinished);
+            byte[] handshakeFrame = QuicFrameParser.BuildCryptoFrame(0, handshakeFlight);
+            byte[] serverHandshakePacket = QuicPacketProtection.ProtectLongHeader(
+                QuicLongHeaderPacketType.Handshake, [], _serverCid, [], 0, 1, handshakeFrame, serverHandshakeKeys, chosenSuite);
+            if (_options.ExpectClientReject)
+            {
+                // Send both flights immediately; do not wait for a client ACK or Finished.
+                // The client is expected to reject the handshake, so there is nothing to wait for,
+                // and the outcome must not depend on its ACK arriving before a short server timeout.
+                _socket.SendTo(serverHandshakePacket, remote);
+                return new SyntheticServerOutcome(clientHello.Length, false, false, false, suiteId, _options.KeyShareGroup);
+            }
+
             // Wait for the client's padded Initial ACK, then send the Handshake flight.
             while (!initialAckReceived)
             {
@@ -374,10 +390,6 @@ internal sealed class SyntheticQuicServer : IDisposable
             if (_options.SendForgedInitialBeforeFinished)
                 SendServerInitialPacket(BuildForbiddenFramesPlaintext(1200));
 
-            byte[] handshakeFlight = Concat(encryptedExtensions, certificate, certificateVerify, serverFinished);
-            byte[] handshakeFrame = QuicFrameParser.BuildCryptoFrame(0, handshakeFlight);
-            byte[] serverHandshakePacket = QuicPacketProtection.ProtectLongHeader(
-                QuicLongHeaderPacketType.Handshake, [], _serverCid, [], 0, 1, handshakeFrame, serverHandshakeKeys, chosenSuite);
             _socket.SendTo(serverHandshakePacket, remote);
 
             if (_options.SendForgedHandshakeBeforeFinished)
