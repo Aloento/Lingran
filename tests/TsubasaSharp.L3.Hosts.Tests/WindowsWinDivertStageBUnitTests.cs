@@ -457,4 +457,53 @@ public sealed class WindowsWinDivertStageBUnitTests
         Assert.Equal(v6.Length, info6!.DeclaredLength);
         Assert.False(info6.DontFragment);
     }
+
+    private static byte[] BuildKernelPmtuOuterHeader()
+    {
+        byte[] packet = new byte[36];
+        packet[0] = 0x45;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2, 2), (ushort)packet.Length);
+        packet[8] = 127;
+        packet[9] = 1;
+        IPAddress.Parse("1.0.0.1").GetAddressBytes().CopyTo(packet, 12);
+        IPAddress.Parse("100.64.10.2").GetAddressBytes().CopyTo(packet, 16);
+        packet[20] = 3;
+        packet[21] = 4;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(22, 2), 0);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(26, 2), 1280);
+        L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+        return packet;
+    }
+
+    [Fact]
+    public void KernelPmtuIpv4OuterHeader_ZeroUncomputedIsNormalized_NonzeroForgeryIsRejected()
+    {
+        byte[] valid = BuildKernelPmtuOuterHeader();
+        Assert.True(L3WindowsWinDivertEngine.TryValidateKernelPmtuIpv4OuterHeader(valid, 20, out bool uncomputed, out string reason));
+        Assert.False(uncomputed);
+        Assert.Equal(string.Empty, reason);
+
+        // Empirical Windows/Wintun shape: WinDivert reports IPChecksum=1 while the outer header field is 0x0000.
+        byte[] zero = BuildKernelPmtuOuterHeader();
+        zero[10] = 0;
+        zero[11] = 0;
+        Assert.NotEqual((ushort)0, L3WinDivertPackets.Fold(zero.AsSpan(0, 20)));
+        Assert.True(L3WindowsWinDivertEngine.TryValidateKernelPmtuIpv4OuterHeader(zero, 20, out uncomputed, out reason));
+        Assert.True(uncomputed);
+        Assert.Equal(string.Empty, reason);
+        L3WinDivertPackets.WriteIpv4HeaderChecksum(zero, 0);
+        Assert.True(L3WinDivertPackets.VerifyIpv4HeaderChecksum(zero, 20));
+        Assert.True(L3WindowsWinDivertEngine.TryValidateKernelPmtuIpv4OuterHeader(zero, 20, out uncomputed, out _));
+        Assert.False(uncomputed);
+
+        // A nonzero invalid checksum field is corruption/forgery: rejected, never repaired by the validator.
+        byte[] forged = BuildKernelPmtuOuterHeader();
+        forged[10] ^= 0x12;
+        forged[11] ^= 0x34;
+        Assert.NotEqual((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(forged.AsSpan(10, 2)));
+        Assert.False(L3WindowsWinDivertEngine.TryValidateKernelPmtuIpv4OuterHeader(forged, 20, out uncomputed, out reason));
+        Assert.False(uncomputed);
+        Assert.Contains("BAD_ICMPV4_HEADER_CHECKSUM", reason);
+        Assert.NotEqual((ushort)0, L3WinDivertPackets.Fold(forged.AsSpan(0, 20)));
+    }
 }

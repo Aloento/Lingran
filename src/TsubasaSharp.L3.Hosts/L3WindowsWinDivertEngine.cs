@@ -579,32 +579,20 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             return;
         }
         byte[] packet = buffer.AsSpan(0, info.TotalLength).ToArray();
-        if (!info.Ipv6 && !L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, l4))
-        {
-            int dbgMeaningful = packet.Length >= l4 + 8 + 20 ? 8 + (packet[l4 + 8] & 0x0f) * 4 + 8 : 28;
-            Record($"KERNEL_PMTU_IPV4_HEADER_DEBUG fold=0x{L3WinDivertPackets.Fold(packet.AsSpan(0, l4)):x4} len={packet.Length} declared={info.DeclaredLength} total={info.TotalLength} ihl={l4} addrFlags=0x{address.Flags:x8} ipflag={address.IpChecksum} header={Convert.ToHexString(packet.AsSpan(0, Math.Min(l4, packet.Length)))} icmpChk=0x{(packet.Length >= l4 + 4 ? BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(l4 + 2, 2)) : 0):x4} icmpFold=0x{L3WinDivertPackets.Fold(packet.AsSpan(l4)):x4} meaningful={dbgMeaningful} meaningfulFold=0x{(packet.Length >= l4 + dbgMeaningful ? L3WinDivertPackets.Fold(packet.AsSpan(l4, dbgMeaningful)) : (ushort)1):x4} meaningfulHeader={Convert.ToHexString(packet.AsSpan(l4, Math.Min(packet.Length - l4, dbgMeaningful)))}");
-        }
+        bool outerChecksumUncomputed = false;
         if (info.Ipv6)
         {
             if (!L3WinDivertPackets.VerifyIcmpv6Checksum(packet, l4)) { RejectKernelPmtu("BAD_ICMPV6_CHECKSUM"); return; }
         }
         else
         {
-            // Respect WinDivert checksum-offload semantics exactly as for ordinary captured inputs: when the address
-            // reports IPChecksum the outer IPv4 header checksum must already be valid; when the flag is clear the bytes
-            // may be arbitrary at capture (observed for Windows' own kernel-emitted ICMPv4 error traversing Wintun) and
-            // are not rejected, but the RFC 792 ICMP fold and the embedded IPv4 header checksum are ALWAYS verified.
-            // The only permitted outer rewrite is the total-length field when trimming Wintun trailing padding to the
-            // RFC 792 content, followed by recomputing the outer header checksum for the shorter length.
-            if (!L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, l4))
+            if (!TryValidateKernelPmtuIpv4OuterHeader(packet, l4, out outerChecksumUncomputed, out string outerReason))
             {
-                if (address.IpChecksum)
-                {
-                    RejectKernelPmtu($"BAD_ICMPV4_HEADER_CHECKSUM ip_checksum_flag={address.IpChecksum}");
-                    return;
-                }
-                Record($"KERNEL_PMTU_IPV4_HEADER_OFFLOADED ip_checksum_flag={address.IpChecksum}");
+                RejectKernelPmtu($"{outerReason} ip_checksum_flag={address.IpChecksum}");
+                return;
             }
+            if (outerChecksumUncomputed)
+                Record($"KERNEL_PMTU_IPV4_HEADER_UNCOMPUTED ip_checksum_flag={address.IpChecksum} len={packet.Length} total_length={info.TotalLength}");
             ushort icmpFold = L3WinDivertPackets.Fold(packet.AsSpan(l4));
             if (icmpFold != 0)
             {
@@ -623,6 +611,18 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
                 if (L3WinDivertPackets.Fold(trimmed.AsSpan(0, l4)) != 0) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
                 Record($"KERNEL_PMTU_IPV4_PADDING_TRIMMED from={packet.Length} to={trimmedTotal}");
                 packet = trimmed;
+                outerChecksumUncomputed = false;
+            }
+            if (outerChecksumUncomputed)
+            {
+                // Observed WinDivert 2.2.2/Wintun behavior for Windows' own kernel-emitted ICMPv4 Fragmentation Needed:
+                // WinDivert reports IPChecksum=1 and Outbound=1, yet the captured outer IPv4 header checksum field is
+                // 0x0000 (total length 576 due Wintun NBL padding). Accept ONLY a zero checksum field as uncomputed,
+                // then compute the header checksum after all ICMP/embedded/pending checks pass. A nonzero invalid header
+                // checksum is rejected by TryValidateKernelPmtuIpv4OuterHeader and is never repaired here.
+                L3WinDivertPackets.WriteIpv4HeaderChecksum(packet, 0);
+                if (L3WinDivertPackets.Fold(packet.AsSpan(0, l4)) != 0) { RejectKernelPmtu("BAD_ICMPV4_HEADER_CHECKSUM"); return; }
+                Record("KERNEL_PMTU_IPV4_HEADER_CHECKSUM_NORMALIZED");
             }
         }
         int embeddedOffset = l4 + 8;
@@ -681,6 +681,28 @@ internal sealed class L3WindowsWinDivertEngine : IDisposable
             Interlocked.Increment(ref _kernelPmtuRejected);
             Record($"KERNEL_PMTU_SEND_FAIL err={error} dst={info.Destination}");
         }
+    }
+
+    /// <summary>
+    /// Validates the outer IPv4 header of a kernel-generated PMTU error before any padding trim. A header that folds
+    /// to zero is valid. A zero checksum field is returned as <paramref name="uncomputed"/> (WinDivert 2.2.2 on Wintun
+    /// reports IPChecksum=1 for Windows' own ICMPv4 Fragmentation Needed while capturing the field as 0x0000); the
+    /// caller normalizes it only after all ICMP, embedded-header and pending-request checks pass. Any nonzero invalid
+    /// checksum field is rejected and never repaired.
+    /// </summary>
+    internal static bool TryValidateKernelPmtuIpv4OuterHeader(byte[] packet, int ihl, out bool uncomputed, out string reason)
+    {
+        uncomputed = false;
+        reason = string.Empty;
+        if (L3WinDivertPackets.VerifyIpv4HeaderChecksum(packet, ihl)) return true;
+        ushort field = ihl >= 12 ? BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(10, 2)) : (ushort)0;
+        if (field == 0)
+        {
+            uncomputed = true;
+            return true;
+        }
+        reason = $"BAD_ICMPV4_HEADER_CHECKSUM field=0x{field:x4} fold=0x{L3WinDivertPackets.Fold(packet.AsSpan(0, Math.Min(ihl, packet.Length))):x4}";
+        return false;
     }
 
     private void RejectKernelPmtu(string reason)

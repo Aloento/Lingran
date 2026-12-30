@@ -28,12 +28,16 @@ Revision R3 (2026-12-30, independent-review fixes):
   verified. UDP length must equal the IPv4 payload length; malformed/truncated inputs are dropped with dedicated
   counters (`DroppedBadChecksumForward`, `DroppedBadChecksumInbound`) and events. Kernel-PMTU capture requires the
   exact configured external outer source, always validates the RFC 792/4443 ICMP checksum over the meaningful content
-  and the embedded IPv4 header checksum, and validates the outer IPv4 header checksum when the WinDivert address flags
-  it valid. When that offload flag is clear (observed for Windows' own kernel-emitted ICMPv4 error traversing Wintun)
-  the outer bytes are not rejected as a bad checksum; the only outer rewrite is trimming Wintun trailing padding down
-  to the RFC 792 content and recomputing the outer length/header checksum after those ICMP and embedded-header checks
-  pass. A forged embedded or claimed-valid outer header is rejected with `KERNEL_PMTU_REJECTED` counters/events and
-  never repaired. Real elevated negative probes are in the review-regression Stage B test.
+  and the embedded IPv4 header checksum, and validates the outer IPv4 header checksum when valid. Empirically, on the
+  windows-latest runner's Wintun capture, WinDivert 2.2.2 reports IPChecksum=1 and Outbound=1 for Windows' own
+  kernel-emitted ICMPv4 Fragmentation Needed (IPv4 total length 576 due Wintun NBL padding) while the captured outer
+  IPv4 header checksum field is 0x0000. `TryValidateKernelPmtuIpv4OuterHeader` accepts a valid header directly; a
+  zero checksum field is treated as uncomputed and normalized only for a packet whose outer source/type checks, ICMP
+  fold and embedded IPv4 header checksum pass, and it is delivered only after the pending kernel-request key matches.
+  Any nonzero invalid outer checksum field, and any invalid embedded IPv4 header checksum, is rejected with
+  `KERNEL_PMTU_REJECTED` counters/events and never repaired. The only length rewrite is the pre-existing Wintun ICMP
+  padding trim to RFC 792 content. Unit test `KernelPmtuIpv4OuterHeader_ZeroUncomputedIsNormalized_NonzeroForgeryIsRejected`;
+  real elevated negative probes are in the review-regression Stage B test.
 - B5: translated inbound ICMP errors whose outer source is link-local/special or inside a lease pool are emitted with
   the configured external NAT address as outer source (checksum recomputed), so L3QuicServer's destination-lease and
   source-not-special/pool admission accepts them. Unit-tested through the real `L3QuicPacketValidation.TryValidate`.
