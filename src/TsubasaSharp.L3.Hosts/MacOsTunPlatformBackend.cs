@@ -197,7 +197,22 @@ public sealed class MacOsTunPlatformBackend : ITunPlatformBackend
             }
             if (familyRoutes.Any(route => route.Prefix == bypass.Prefix))
                 continue;
-            RouteModel? model = SelectBypassModel(familyRoutes, bypass.Prefix, requested.Name);
+            RouteModel? model;
+            try
+            {
+                model = SelectBypassModel(familyRoutes, bypass.Prefix, requested.Name);
+            }
+            catch (MacOsTunPlatformBackendException exception) when (
+                (exception.Operation is "route.ambiguous-original" or "route.unsupported-original")
+                && !captures.Any(capture => capture.Prefix.Overlaps(bypass.Prefix)))
+            {
+                // A machine can legitimately have several pre-existing default/original paths (for example multiple
+                // runner or VPN utun interfaces). When the effective capture prefixes do not cover this bypass at all,
+                // the original routing table already keeps it outside our TUN, so leave every original path untouched.
+                // If a capture prefix does overlap the bypass, the exception above propagates: we refuse to guess an
+                // original path rather than capture protected traffic.
+                continue;
+            }
             if (model is null)
             {
                 // Omitting a bypass route is safe only when no effective capture route can send the prefix to

@@ -268,10 +268,17 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
         MacOsTunPlatformBackendException highMtu = await Assert.ThrowsAsync<MacOsTunPlatformBackendException>(async () => await Backend(new FakeMacOsSystem()).PrepareAsync(Plan(CaptureConfiguration.Split(CaptureV4), null, TunnelV4, null, 1501)));
         Assert.Equal("plan.mtu", highMtu.Operation);
 
+        // Two pre-existing default paths are ambiguous for bypasses, but these split captures do not overlap any
+        // bypass prefix: leave the ambiguous originals untouched instead of failing or guessing a default path.
         FakeMacOsSystem ambiguousSystem = new();
         ambiguousSystem.Routes.Add(new FakeMacOsSystem.FakeRoute(IpPrefix.IPv4All, "192.0.2.2", "en1", "UGScg"));
-        MacOsTunPlatformBackendException ambiguous = await Assert.ThrowsAsync<MacOsTunPlatformBackendException>(async () => await Backend(ambiguousSystem).PrepareAsync(Plan(CaptureConfiguration.Split(CaptureV4), null, TunnelV4, null)));
-        Assert.Equal("route.ambiguous-original", ambiguous.Operation);
+        string ambiguousBaseline = ambiguousSystem.RouteSnapshotKey();
+        PlatformChangeSet ambiguousSet = await Backend(ambiguousSystem).PrepareAsync(Plan(CaptureConfiguration.Split(CaptureV4, CaptureV6), WithRelay(), TunnelV4, TunnelV6));
+        Assert.Empty(ambiguousSystem.MutationCommands());
+        Assert.Equal(ambiguousBaseline, ambiguousSystem.RouteSnapshotKey());
+        Assert.DoesNotContain(ambiguousSet.Changes, static change => change.Key.Area == MacOsTunPlatformBackend.RouteV4Area && change.Key.Name.StartsWith("bypass|", StringComparison.Ordinal));
+        Assert.Contains(ambiguousSet.Changes, static change => change.Key.Name == "capture|198.18.0.0/24|utun4");
+        Assert.Contains(ambiguousSet.Changes, static change => change.Key.Name == "capture|2001:db8:77::/48|utun4");
     }
 
     [Fact]
@@ -441,5 +448,39 @@ public sealed class MacOsL3ClientTunPlatformTests : IDisposable
         Assert.DoesNotContain(changes, static change => change.Key.Name.StartsWith("capture|0.0.0.0/0|", StringComparison.Ordinal));
         Assert.NotEmpty(plan.CaptureRoutes);
         await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Prepare_SplitCapture_ToleratesAmbiguousNonTunBypassOriginals_ButStillInstallsRelayBypass()
+    {
+        // Real GitHub macOS runners (and VPN users) have several pre-existing utun interfaces with default IPv6 routes.
+        // A split capture that does not overlap such a bypass prefix can leave the ambiguous original paths untouched.
+        FakeMacOsSystem system = new();
+        system.Routes.RemoveAll(static route => route.Prefix == IpPrefix.IPv6All);
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(IpPrefix.IPv6All, "fe80::%utun0", "utun0", "UGcIg"));
+        system.Routes.Add(new FakeMacOsSystem.FakeRoute(IpPrefix.IPv6All, "fe80::%utun1", "utun1", "UGcIg"));
+        string baseline = system.RouteSnapshotKey();
+        PlatformTunPlan plan = Plan(CaptureConfiguration.Split(CaptureV4, CaptureV6), WithRelay(), TunnelV4, TunnelV6, 1380);
+
+        PlatformChangeSet set = await Backend(system).PrepareAsync(plan);
+        Assert.Empty(system.MutationCommands());
+        PlatformResourceChange[] changes = set.Changes.ToArray();
+        Assert.DoesNotContain(changes, static change => change.Key.Name.StartsWith("bypass|::/127|", StringComparison.Ordinal));
+        Assert.DoesNotContain(changes, static change => change.Key.Name.StartsWith("bypass|fc00::/7|", StringComparison.Ordinal));
+        Assert.Contains(changes, static change => change.Key.Name == "capture|198.18.0.0/24|utun4");
+        Assert.Contains(changes, static change => change.Key.Name == "capture|2001:db8:77::/48|utun4");
+        PlatformResourceChange relay = Assert.Single(changes, static change => change.Key.Area == MacOsTunPlatformBackend.RouteV4Area && change.Key.Name.StartsWith("bypass|198.51.100.10/32|", StringComparison.Ordinal));
+        Assert.Equal("bypass|198.51.100.10/32|en0|gw=192.0.2.1", relay.Key.Name);
+
+        InMemoryPlatformJournalStore store = new();
+        PlatformTunTransactionManager manager = new(Backend(system), store);
+        PlatformTunTransaction prepared = await manager.PrepareAsync(plan);
+        PlatformTransactionJournal applied = await manager.ApplyAsync(prepared);
+        Assert.Equal(2, system.Routes.Count(static route => route.Prefix == IpPrefix.IPv6All));
+        Assert.Contains(system.Routes, static route => route.Prefix == IpPrefix.IPv6All && route.Interface == "utun0");
+        Assert.Contains(system.Routes, static route => route.Prefix == IpPrefix.IPv6All && route.Interface == "utun1");
+        Assert.DoesNotContain(system.Commands, static command => command.Executable == FakeMacOsSystem.RoutePath && command.Arguments.Contains("::/0"));
+        await manager.RollbackAsync(applied);
+        Assert.Equal(baseline, system.RouteSnapshotKey());
     }
 }
