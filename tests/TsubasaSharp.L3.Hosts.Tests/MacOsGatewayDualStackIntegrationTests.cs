@@ -535,8 +535,8 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             byte[]? wireTtl4 = await ReadMatchingMacTunAsync(h.Egress, packet =>
             {
                 if (!DualStackPackets.TryParseIpv4(packet, out DualStackPackets.Ipv4Info info) || info.Protocol != 17 || !info.Destination.Equals(TargetV4) || !info.Source.Equals(EgressV4)) return false;
-                return info.Payload.Length >= 16 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) == 33434
-                    && Encoding.ASCII.GetString(info.Payload, 8, 8) == "ttl2-v4";
+                return info.Payload.Length >= 15 && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) == 33434
+                    && Encoding.ASCII.GetString(info.Payload, 8, 7) == "ttl2-v4";
             }, TimeSpan.FromSeconds(4));
             if (wireTtl4 is null)
             {
@@ -563,8 +563,8 @@ public sealed class MacOsGatewayDualStackIntegrationTests
             //    upstream router returns ICMPv6 Time Exceeded, which PF translates back to the lease.
             await h.Backend.TunDevice.WritePacketAsync(DualStackPackets.Ipv6Udp(Lease2V6, TargetV6, 40904, 33434, Encoding.ASCII.GetBytes("hop2-v6"), 2));
             byte[]? wireTtl6 = await ReadMatchingMacTunAsync(h.Egress, packet =>
-                PacketMatchesEgressIpv6(packet, TargetV6, 17, p => p.Length >= 16 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(2)) == 33434
-                    && Encoding.ASCII.GetString(p, 8, 8) == "hop2-v6"), TimeSpan.FromSeconds(4));
+                PacketMatchesEgressIpv6(packet, TargetV6, 17, p => p.Length >= 15 && BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(2)) == 33434
+                    && Encoding.ASCII.GetString(p, 8, 7) == "hop2-v6"), TimeSpan.FromSeconds(4));
             if (wireTtl6 is null)
             {
                 failures.Add("IPv6 hop-limit-2 probe was not forwarded to the controlled upstream egress with translated source.\n" + await GatewayDiagnosticsAsync(h.Backend.TunDevice.Name));
@@ -703,8 +703,11 @@ internal static class DualStackPackets
         if (packet.Length < 20 || (packet[0] >> 4) != 4) return false;
         int ihl = (packet[0] & 0x0F) * 4;
         int total = BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(2));
-        if (ihl < 20 || total < ihl || total > packet.Length) return false;
-        info = new Ipv4Info(new IPAddress(packet.AsSpan(12, 4)), new IPAddress(packet.AsSpan(16, 4)), packet[9], packet[8], packet.AsSpan(ihl, total - ihl).ToArray());
+        if (ihl < 20 || total < ihl) return false;
+        // Kernel-generated ICMP errors quote only the original header plus 8 bytes while ip_len keeps the original
+        // datagram length; parse the bytes actually present instead of rejecting the truncated quote.
+        int available = Math.Min(total, packet.Length);
+        info = new Ipv4Info(new IPAddress(packet.AsSpan(12, 4)), new IPAddress(packet.AsSpan(16, 4)), packet[9], packet[8], packet.AsSpan(ihl, available - ihl).ToArray());
         return true;
     }
 
@@ -713,8 +716,8 @@ internal static class DualStackPackets
         info = default;
         if (packet.Length < 40 || (packet[0] >> 4) != 6) return false;
         int total = 40 + BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(4));
-        if (total > packet.Length) return false;
-        info = new Ipv6Info(new IPAddress(packet.AsSpan(8, 16)), new IPAddress(packet.AsSpan(24, 16)), packet[6], packet[7], packet.AsSpan(40, total - 40).ToArray());
+        int available = Math.Min(total, packet.Length);
+        info = new Ipv6Info(new IPAddress(packet.AsSpan(8, 16)), new IPAddress(packet.AsSpan(24, 16)), packet[6], packet[7], packet.AsSpan(40, available - 40).ToArray());
         return true;
     }
 

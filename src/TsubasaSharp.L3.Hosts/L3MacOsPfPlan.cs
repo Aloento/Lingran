@@ -128,10 +128,9 @@ internal static class L3MacOsPfPlanBuilder
         // the mandatory drops above. The kernel already quotes the pre-NAT original tuple in these errors.
         if (options.HasIpv4)
         {
-            string gateway4 = options.LeaseOptions.Ipv4Gateway!.ToString();
             string pool4 = options.LeaseOptions.Ipv4Pool!.ToString();
             foreach (int icmpType in new[] { 3, 11, 12 })
-                Add($"pass out quick on {tun} inet proto icmp from {gateway4}/32 to {pool4} icmp-type {icmpType} no state");
+                Add($"pass out quick on {tun} inet proto icmp from any to {pool4} icmp-type {icmpType} no state");
         }
         if (options.HasIpv6)
         {
