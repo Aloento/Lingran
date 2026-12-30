@@ -721,6 +721,10 @@ public sealed class L3QuicServer : IAsyncDisposable
                 return await HandleLeaseFailureAsync(state, writer, control, confirmError).ConfigureAwait(false);
             active = activeResult.Value;
             state.Lease = active;
+            // The client can send its first unstructured DATAGRAM as soon as it reads CONFIRMED.
+            // Activate the receive path before writing that frame; otherwise the datagram is
+            // classified as early and silently dropped, and there is no retransmission.
+            Volatile.Write(ref state.Active, 1);
             try
             {
                 await writer.WriteAsync(control, new L3Confirmed(active.LeaseId), confirmCts.Token).ConfigureAwait(false);
@@ -731,7 +735,6 @@ public sealed class L3QuicServer : IAsyncDisposable
             }
         }
 
-        Volatile.Write(ref state.Active, 1);
         state.OutboundPump = Task.Run(() => PumpOutboundAsync(state));
 
         while (!state.Cts.IsCancellationRequested)
