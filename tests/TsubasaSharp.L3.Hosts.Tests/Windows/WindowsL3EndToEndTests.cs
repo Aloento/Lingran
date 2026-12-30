@@ -457,13 +457,15 @@ public sealed class WindowsL3EndToEndTests
             (wanIndex, string wanStatus) = await WaitForAdapterAsync(host, wanName);
             await host.DisableAutoconfigAsync(wanIndex, false);
             await host.AddAddressAsync(wanIndex, wanV4, 24);
-            // The WAN TUN intentionally has no default route: the peer is on-link in 1.0.0.0/24, and the Windows
-            // client platform must still see a non-Wintun physical default route when it plans bypass routes.
             Assert.True(await WaitForConnectedAsync(host, wanIndex, false, TimeSpan.FromSeconds(10)), "WAN IPv4 did not reach Connected.");
             await host.SetMtuAsync(wanIndex, false, 1280);
+            // Gateway preflight requires an egress default route. The peer is on-link in 1.0.0.0/24, so the test
+            // removes this default after gateway startup and before the Windows client platform plans bypass routes:
+            // the production platform correctly refuses to install bypasses beside a Wintun WAN default route.
+            await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any, 5000);
             IReadOnlyList<L3WindowsIpInterfaceInfo> baselineRows = await host.GetIpInterfacesAsync();
             baselineV4 = baselineRows.Single(i => i.InterfaceIndex == wanIndex && !i.Ipv6).ForwardingEnabled;
-            Emit($"E2E_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} mtu=1280 baselineForwardingV4={baselineV4} defaultRoute=absent peerRoute=onlink-1.0.0.0/24");
+            Emit($"E2E_WAN_READY adapter='{wanName}' index={wanIndex} status='{wanStatus}' v4={wanV4} mtu=1280 baselineForwardingV4={baselineV4} defaultRoute=added_for_gateway_preflight peerRoute=onlink-1.0.0.0/24");
 
             L3PolicyTable policy = L3PolicyTable.Create(new[]
             {
@@ -518,6 +520,8 @@ public sealed class WindowsL3EndToEndTests
             int serverPort = gatewayHost.Server.LocalEndPoint.Port;
             Assert.InRange(serverPort, 1, 65535);
             Emit($"E2E_SERVER_READY listen=127.0.0.1:{serverPort} backendState={backend.State} wfpFilters={journal.Filters.Count} wfpSublayerWeight={journal.WfpSublayerWeight} serverTunIndex={journal.TunInterfaceIndex}");
+            await host.RemoveRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Any, 0), IPAddress.Any);
+            Emit("E2E_WAN_DEFAULT_REMOVED_AFTER_GATEWAY_START reason=client_platform_bypass_requires_non_wintun_default route=0.0.0.0/0 peer_onlink=1.0.0.0/24");
 
             peer = new WindowsL3EndToEndRawPeer(wan, wanV4, wanV6, peerV4, peerV6, deniedV4, deniedV6);
             IpPrefix[] capturePrefixes = [IpPrefix.Parse("198.51.100.0/24")];
