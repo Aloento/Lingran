@@ -3,59 +3,44 @@
 [English](../en/index.md) | **简体中文** · [README](../../README.zh-CN.md)
 
 > [!NOTE]
-> **项目阶段：预发布基础。** 尚无 v1.0.0 发布、可安装包或完整宿主。v1 不承诺旧传输层兼容；TS1 会话/运行时与 HTTP-lane 传输层已退役。
+> 本手册描述当前源码树。目前还没有带标签的 v1.0.0 发布、安装器或系统服务，项目也尚未达到生产级验证。QUIC-STREAM/1 是唯一接入 CLI 与 ServerHost 的载体；QUIC-L3/1 核心与回环会话库已在代码树中，但尚未接入这些宿主。精确的交付边界见[状态与限制](status.md)。
 
-## 概览
+## Tsubasa-Sharp 是什么
 
-Tsubasa-Sharp 是一个净室实现的网络传输与路由基础。当前唯一接入的传输层是 **QUIC-STREAM/1**（`ts1-quic-stream/1`，基于原生 MsQuic 的 QUIC v1 + TLS 1.3）：在通过承载者准入后，每个客户端双向流承载一条可靠的 TCP 出口流，双方显式启用时还支持可选、尽力而为的 RFC 9221 DATAGRAM UDP 出口。策略评估、回环代理入口、数值化 TCP/UDP 出口协议以及显式的连接器/授权器接缝由小型可检视的库构成。UDP DATAGRAM 默认关闭；任一方未启用时以不可用失败关闭。
+Tsubasa-Sharp 是一个轻量代理：它把 TCP 连接（以及可选的 UDP 数据报）从本地代理端口经 QUIC 送到出口服务器。应用连接本机回环上的 SOCKS5 或 HTTP CONNECT 代理；客户端把每条被允许的流经 QUIC v1 + TLS 1.3 发往服务器；服务器检查 bearer 令牌和数值目标允许列表，再连接目标。
+
+默认配置是 **LegacyV0 QUIC-STREAM/1**，承载 TCP 出口。两项功能需要显式启用：LegacyV0 上尽力而为的 UDP DATAGRAM，以及仅承载 TCP 出口的 HTTP/3 cover 配置。Windows TUN 是另一项显式启用的前台功能，仅承载数值 IPv4 TCP。默认客户端路径是回环代理，不是系统级 VPN。
 
 ## 从这里开始
 
-| 你想了解… | 阅读 |
+| 我想… | 阅读 |
 | :--- | :--- |
-| 各组件如何拼合 | [架构](architecture.md) |
-| 运行显式启用的 Windows TUN 宿主切片 | [Windows TUN 宿主切片](windows-tun.md) |
-| 构建 Android 客户端脚手架 | [Android 客户端基础](android-client.md) |
-| 某项行为属于哪个项目 | [模块参考](modules.md) |
-| 哪些已可用、哪些尚不可用 | [项目状态](status.md) |
-| 信任边界与安全行为 | [安全模型](security.md) |
-| 构建、测试与贡献 | [开发与测试](development.md) |
-| 从外部看项目 | [README](../../README.zh-CN.md) |
+| 安装参考包或从源码构建 | [安装与运行时要求](install.md) |
+| 从零运行服务端和客户端 | [快速开始](quick-start.md) |
+| 配置出口服务器、证书和令牌 | [服务端配置](server.md) |
+| 配置本地代理、节点、策略和 DNS | [客户端配置](client.md) |
+| 了解 QUIC-STREAM/1、UDP DATAGRAM 和 HTTP/3 cover | [协议与功能](protocols.md) |
+| 保护密钥、令牌和信任关系 | [安全与信任](security.md) |
+| 排查错误或被拒绝的连接 | [故障排查](troubleshooting.md) |
+| 通过 Windows TUN 捕获 IPv4 TCP | [Windows TUN 显式启用](windows-tun.md) |
+| 构建 Android 客户端基础 | [Android 客户端基础](android-client.md) |
 
-## 一览
+## 选择一条路径
 
-| 层次 | 当前已存在 |
-| :--- | :--- |
-| **QUIC-STREAM/1 传输层** | `TsubasaSharp.QuicStreams` 在 QUIC v1 + TLS 1.3 上以独立监听器与客户端出口运行 `ts1-quic-stream/1`。该配置禁用 0-RTT，可靠承载 TCP，并在双方显式启用时可选启用 RFC 9221 DATAGRAM 提供尽力而为 UDP 出口（客户端 `quicStream.enableDatagrams: true`，默认 `false`；服务端 `quicStream.udpExit.allow`）。UDP 使用带 `0x02` 标签的可靠控制流（`0x02 | UdpExitProtocol.EncodeOpen`）、3 字节状态与 6 字节头部同连接数据报（`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`）；最大 UDP 载荷 `min(65507, MaxDatagramSendSize - 6)`，含准入前 32 条数据报队列、每流 16 条待处理数据报、共享流并发上限、空闲/生命周期边界，且无 FEC/分片/可靠回退。严格按调用方根证书校验证书。 |
-| **客户端路径** | `Entry` 回环 SOCKS5 CONNECT/HTTP CONNECT 与可选 SOCKS5 UDP ASSOCIATE → `ClientHost` 策略 + 注入的 `IClientHostDirectTcpExit` / 可选 `IClientHostDirectUdpExit`（经 `QuicStreamClientHostComposer` 使用 `QuicStreamExitSession`）→ 在 QUIC 流上发送 `TcpExitProtocol` 请求，或发送 `UdpExitProtocol` 控制打开与同连接 DATAGRAM。域名 TCP/UDP 目标可选自定义 DNS 并逐地址策略评估；仅当组合直连出口已协商 DATAGRAM 时才声明 SOCKS5 UDP ASSOCIATE，否则拒绝/不可用。显式启用的 Windows TUN 宿主把数值 IPv4 TCP 调度进同一 `ClientHost` 策略/选中出口。 |
-| **CLI** | `check-config`、`run`、离线 `simulate-policy`、`rule-sets-bootstrap`、系统代理 restore/recover、需显式管理员权限的 Linux `network-tuning` 与帮助。`run` 始终通过 `QuicStreamClientHostComposer.CreateHost` 组合 QUIC-STREAM/1，并将客户端 `quicStream.enableDatagrams` 传入作为 UDP 开关；`run` 与 `check-config --check-secrets` 要求 `--trust-root`。显式按次启用的 Windows TUN 选项（`run --tun-adapter <name> --tun-state-dir <dir>`）经同一宿主承载数值 IPv4 TCP；普通 `run` 与 `check-config` 仍拒绝配置了 `tun` 的文档。 |
-| **ServerHost** | HTTPS Cover 站点、bearer-token 生命周期、可选 QUIC-STREAM/1 监听器（通过 `quicStream`，真实 cover 宿主 + 独立监听器、可热重载的 cover 证书、清理；可选 `udpExit.allow` 启用 UDP DATAGRAM 出口）以及宿主自持 ACME 生命周期。未配置 `quicStream` 时仅提供 cover。 |
-| **Desktop** | Fluent 2 浅色/深色 Avalonia 外壳，七个页面与共享进程内 `Desktop.Runtime`：严格配置校验、QUIC-STREAM/1 客户端会话、实时 thin 出口健康、编译后策略卡片与按需的配置派生诊断。尚未打包。 |
-| **策略、规则集、DNS** | 编译后策略快照与选择器；确定性规则集编译器/存储/订阅；DNS 工具包，CLI 仅在进程内使用自定义 DNS。 |
-| **平台集成** | 分流 TUN 规划/路由后端与显式启用的 Windows TUN 宿主切片（`TsubasaSharp.Tun.Host`，经 CLI 接入，仅注入测试覆盖）；事务化系统代理适配器；Linux `network-tuning`。TUN、系统代理与调优变更都需显式启用；真实 Wintun/OS 变更或系统 TUN 抓包尚未验证。Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅记录这一要求，`network-tuning` 绝不修改 `net.core.*` sysctl。 |
-| **出口库** | 版本 1 数值化 TCP/UDP 线协议编解码、授权器/连接器契约与套接字连接器。TCP 与可选 UDP DATAGRAM 出口已通过 QUIC-STREAM/1 接入；旧 TS1 出口服务已移除，UDP 在双方未协商 RFC 9221 时保持失败关闭（尽力而为，无 FEC 或可靠回退）。 |
-| **保留的 MsQuic 辅助** | MsQuic 统计快照与共享宿主辅助。旧直连 TS1 载体/宿主 API 已移除。 |
+| 路径 | 适用场景 | 需要配置什么 |
+| :--- | :--- | :--- |
+| **LegacyV0 TCP**（默认） | 大多数需要可靠 TCP 代理的部署 | 服务端 cover 监听器加独立的 `quicStream` UDP 端口；客户端节点 endpoint 使用该 QUIC 端口 |
+| **LegacyV0 TCP + UDP DATAGRAM** | 能容忍丢包的 UDP 应用 | 双方显式启用：客户端 `quicStream.enableDatagrams: true`，服务端 `quicStream.udpExit.allow` |
+| **HTTP/3 cover**（`http3Exit`） | 位于支持 HTTP/3 的公共 cover 端点之后的 TCP 出口 | 双方设置 `quicStream.profile: http3Exit`；服务端 QUIC 端口与某个 cover 监听器一致 |
+| **Windows TUN** | Windows 上的前台数值 IPv4 TCP 捕获 | `tun` 配置，加上显式 `run --tun-adapter ... --tun-state-dir ...` 参数与 Wintun |
 
-## 如何理解状态用语
+## 项目地图
 
-| 用语 | 含义 |
-| :--- | :--- |
-| **已实现的库切片** | 代码存在，并有隔离的单元或回环测试覆盖；可能尚未组合进宿主。 |
-| **已接入** | 沿文档化路径组合进可运行的开发宿主——`tsubasa` CLI、`ServerHost` 或经其运行时启动的桌面外壳。仍属开发阶段。 |
-| **显式启用** | 默认关闭；仅由具名配置字段或 CLI 选项启用，并有各自校验与失败路径。 |
-| **未接入** | 独立库或构件，当前无宿主组合使用。 |
-| **显式禁用或不支持** | 有意不提供。使用不可用选项会被拒绝，不存在回退协议或静默降级。 |
-| **已验证** | 有具体证据支持，如自动化检查、回环测试或无头渲染。 |
-
-## 相关文档
-
-- [根 README](../../README.zh-CN.md) — 产品定位与快速导航
-- [架构](architecture.md) — 平面、请求流与组合规则
-- [模块参考](modules.md) — 按角色列出每个项目
-- [安全模型](security.md) — 信任边界与验证局限
-- [项目状态](status.md) — 能力矩阵与当前证据
-- [开发与测试](development.md) — 构建、测试与贡献流程
-- [许可证](../../LICENSE) 与 [第三方声明](../../THIRD-PARTY-NOTICES.md)
+- [架构](architecture.md) —— 入口、策略、传输和出口如何组合。
+- [模块地图](modules.md) —— 按职责列出的主要项目及其工程说明链接。
+- [开发与测试](development.md) —— 构建、测试、打包与仓库检查。
+- [状态与限制](status.md) —— 哪些已接入、哪些按需启用、哪些未验证或未交付。
+- [根 README](../../README.zh-CN.md) · [许可证](../../LICENSE) · [第三方声明](../../THIRD-PARTY-NOTICES.md)
 
 ---
 

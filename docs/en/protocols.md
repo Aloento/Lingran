@@ -1,0 +1,134 @@
+# Protocols and features
+
+**English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)
+
+Tsubasa-Sharp has two explicit QUIC-STREAM/1 profiles. They never negotiate with each other and never fall back: both client and server must use the same profile. The table gives the delivery boundary first; the sections below add the wire and policy details.
+
+| Capability | Status | Default? | Key condition |
+| :--- | :--- | :--- | :--- |
+| **QUIC-STREAM/1 TCP exit** | Wired in CLI and ServerHost | Yes | TLS 1.3, bearer token, numeric server allowlist |
+| **UDP DATAGRAM exit** | Wired in CLI and ServerHost | No | LegacyV0 only; both sides opt in; names, limits and loss behaviour below |
+| **HTTP/3 cover profile** | Wired in CLI and ServerHost | No | Both sides set `http3Exit`; TCP exits only |
+| **Windows TUN** | Wired as an explicit foreground CLI slice | No | Numeric IPv4 TCP only; injected-double tests, no live Wintun validation |
+| **Desktop shell** | Developer preview, unpackaged | n/a | LegacyV0 TCP only |
+
+## QUIC-STREAM/1 (LegacyV0 default)
+
+The default profile runs QUIC v1 over TLS 1.3 with ALPN `ts1-quic-stream/1` on native MsQuic. The client opens one QUIC connection to the server. Stream 0 carries bearer admission; after admission, each client-initiated bidirectional stream carries one TCP exit flow. There are no server-initiated streams, no direct fallback, and no fallback carrier.
+
+| Aspect | Behaviour |
+| :--- | :--- |
+| TLS | TLS 1.3 only. 0-RTT is never offered or accepted. The client validates the certificate against the supplied trust roots using the endpoint host or `serverName`. |
+| Admission | Stream 0 sends a `TS1Q` bearer frame; the server checks the token store before admitting exit flows. |
+| TCP flow | One client bidirectional stream per flow. The open header is 9 bytes for IPv4 or 21 bytes for IPv6, followed by a 2-byte `[1, TcpExitStatus]` reply and raw relay bytes. |
+| Authorization | The server authorizes the numeric destination and port against `quicStream.allow` before dialing. No DNS lookup occurs at the exit. |
+| Timeouts | Handshake/auth 10 s; flow open header 5 s; exit connect 10 s. |
+| Flow limits | Server defaults: 4 sessions, 64 flows per connection, 64 flows total. The server advertises enough inbound bidirectional streams for its per-connection limit. |
+| Flow control and congestion | Defaults: 16 MiB stream window, 64 KiB buffer, 64 MiB connection window, 256 MiB budget, CUBIC congestion control. Server values are configurable within the [server limits](server.md#profiles-and-tuning); client windows and buffer are configurable within the [client limits](client.md#quic-stream1-settings). |
+
+Plain `run` always composes this QUIC-STREAM/1 path with the configured profile. There is no protocol selector and no legacy TS1/HTTP-lane fallback.
+
+## UDP DATAGRAM opt-in
+
+UDP is a best-effort extension of **LegacyV0 only**. It is off unless both sides opt in: the client sets `quicStream.enableDatagrams: true` and the server configures `quicStream.udpExit.allow`. The server UDP allowlist is independent of the TCP `allow` list. If negotiation does not happen, SOCKS5 UDP ASSOCIATE is unavailable and the client fails closed for UDP; TCP remains available.
+
+A UDP association uses a reliable `0x02`-tagged bidirectional control stream carrying `UdpExitProtocol` open (10 bytes IPv4 / 22 bytes IPv6) and a 3-byte status reply. Data travels as sibling RFC 9221 DATAGRAM frames on the same QUIC connection with a 6-byte header: big-endian `u32 flow_id | u8 version=1 | u8 kind=0x02 | UDP payload`. Datagrams that are malformed, unknown, closed, or not yet established are dropped. FIN or RESET on the control stream ends the association.
+
+| Bound | Value |
+| :--- | :--- |
+| Maximum payload | `min(65507, MaxDatagramSendSize - 6)` bytes; payloads are never fragmented. |
+| Pre-admission queue | 32 datagrams; drained and discarded, never relayed. |
+| Pending datagrams per flow | 16; drop-oldest on overflow. |
+| Timeouts | Open/auth 5 s; connect 10 s; idle 60 s; maximum flow lifetime 5 min; cleanup 5 s. |
+| Concurrency | Shares the TCP/UDP flow caps with the connection. |
+| Delivery | Best effort: no ordering, retransmission, deduplication, FEC, fragmentation, or reliable-stream fallback. |
+
+Client fragment:
+
+```json
+"quicStream": { "enableDatagrams": true }
+```
+
+Server fragment (inside `quicStream`):
+
+```json
+"udpExit": {
+  "allow": [ { "cidr": "1.1.1.1/32", "ports": [53] } ]
+}
+```
+
+On Linux, high-throughput UDP DATAGRAM deployments need the operator to set `net.core.rmem_max >= 32 MiB`. MsQuic sets its socket receive buffer itself; Tsubasa-Sharp documents this requirement and never changes `net.core.*` sysctls. `network-tuning` manages only TCP memory settings.
+
+`http3Exit` rejects both `udpExit` and `enableDatagrams`. There is no WebTransport or HTTP/3 datagram support.
+
+## HTTP/3 cover profile (http3Exit)
+
+`http3Exit` is an opt-in profile on both ends (`quicStream.profile: http3Exit`). The server must set `quicStream.bind` and `quicStream.port` equal to one `listeners` entry. That public cover listener then serves HTTP/1.1 and HTTP/2 over TCP and HTTP/3 over UDP on the same address and port. TCP responses advertise `Alt-Svc: h3=":<port>"; ma=86400`. There is no separate QUIC listener in this profile.
+
+The cover and QUIC endpoint share the certificate snapshot. Certificate rotation affects new handshakes; established connections keep the certificate they negotiated. The client uses its explicit trust roots, validates the configured server name, negotiates TLS 1.3 and HTTP/3 only, and does not fall back to TCP, HTTP/1.1, or HTTP/2. It first sends an unauthenticated cover GET probe, then authenticated tunnel requests.
+
+An authenticated exit request is an HTTP/3 POST with exact headers `Content-Type: application/x-ts1-exit`, `x-tsubasa-exit: 1`, and a bearer token. Its body begins with the same `TcpExitProtocol` open header (IPv4 9 / IPv6 21 bytes). A successful response has status 200, `Content-Type: application/octet-stream`, `Cache-Control: no-store`, and a body beginning with `[1, TcpExitStatus]` followed by raw relay bytes. Requests with missing or invalid authentication pass unchanged to the ordinary cover pipeline.
+
+Server shape:
+
+```json
+"listeners": [
+  { "id": "public", "bind": "0.0.0.0", "port": 443 }
+],
+"quicStream": {
+  "bind": "0.0.0.0",
+  "port": 443,
+  "profile": "http3Exit",
+  "tokenStoreDirectory": "C:\\tsubasa\\example-tokens",
+  "allow": [ { "cidr": "1.1.1.1/32", "ports": [443] } ]
+}
+```
+
+Client shape:
+
+```json
+"nodes": [
+  {
+    "id": "edge-a",
+    "endpoint": "https://edge.example.com/",
+    "credential": { "kind": "environment", "name": "TSUBASA_EDGE_A_TOKEN" }
+  }
+],
+"quicStream": { "profile": "http3Exit" }
+```
+
+Limits: TCP exit only; `udpExit` and `enableDatagrams` are rejected; `--tls12-compatibility` is rejected; no WebTransport, 0-RTT, or HTTP/3 datagrams. Kestrel transport defaults are used and the thin LegacyV0 tuning does not override HTTP/3 transport settings. Production hardening and anti-detection qualification are not claimed. Native H3 ServerHost and Cover test groups run in CI on Windows and Ubuntu x64 only; the macOS-native job runs the QUIC-STREAM/1 groups listed in [Development](development.md).
+
+## Windows TUN
+
+Windows TUN is an explicit foreground mode of `run`, not a default client feature. It carries numeric IPv4 TCP only through the same policy and selected exit; IPv6, UDP (including DNS), ICMP, fragments, and protected destinations are dropped or rejected. It requires Windows, Wintun 0.14.1, an elevated terminal, a `tun` configuration, and explicit `--tun-adapter` / `--tun-state-dir` flags. Plain `run` and `check-config` reject a configured `tun` section. All automated TUN tests use injected doubles; no live Wintun or real route mutation is verified. See [Windows TUN opt-in](windows-tun.md).
+
+## Desktop preview
+
+`TsubasaSharp.Desktop` is an unpackaged Avalonia developer preview that shares `Desktop.Runtime`. It uses `legacyV0` with TCP exits only, with DATAGRAM disabled. It does not provide HTTP/3 cover, TUN, system-proxy control, Fake-IP, LAN sharing, or persistence. Start it from source with `dotnet run --project src/TsubasaSharp.Desktop`.
+
+## Not included
+
+QUIC-L3/1 is not a user-facing protocol in this release. Its M1 protocol core and loopback session libraries (`TsubasaSharp.L3`, `TsubasaSharp.L3.Quic`) are in the source tree, but CLI, ServerHost, and Windows TUN do not wire them; there is no OS TUN, routing, gateway, or forwarding runtime. Gateway, KernelGateway, Firewall, and Relay projects and tests were removed.
+
+## Platform helpers (explicit opt-in)
+
+### System proxy
+
+Set `systemProxy.enabled: true` in the client configuration and pass per-run consent: `--system-proxy-consent <windows|linux-gnome|macos>` plus `--system-proxy-app-data <existing-absolute-directory>`. macOS also requires `--system-proxy-service <name>`. Consent flags with `systemProxy.enabled: false` are rejected. Normal exit restores the previous proxy settings. If a run is interrupted, the journal blocks a new start until you run `tsubasa system-proxy-recover` with the same consent and app-data arguments; `system-proxy-restore` performs an explicit restore. Changes are never implicit. Real OS proxy mutation is not verified in this tree.
+
+### Linux network tuning
+
+Linux-only and never invoked by `run` or `check-config`:
+
+```bash
+tsubasa network-tuning status
+sudo tsubasa network-tuning apply --consent [--persist]
+sudo tsubasa network-tuning restore --consent
+```
+
+`apply` and `restore` require effective root and `--consent`. `apply` may raise only the maximum of `net.ipv4.tcp_wmem` and `net.ipv4.tcp_rmem`, up to 32 MiB, preserving minimum and default values. It never reads or writes `net.core.*`. The change is host-global for the current Linux network namespace and affects all TCP sockets, not only Tsubasa-Sharp. `--persist` installs `/etc/sysctl.d/90-tsubasa-tcp-autotune.conf`; the journal lives at `/var/lib/tsubasa-sharp/tcp-autotune/journal.json`. There is no automatic restore. Tests use a fake filesystem only.
+
+---
+
+**English** | [简体中文](../zh-CN/protocols.md) · [Documentation index](index.md)

@@ -3,59 +3,44 @@
 **English** | [简体中文](../zh-CN/index.md) · [README](../../README.md)
 
 > [!NOTE]
-> **Project stage: pre-release foundation.** There is no v1.0.0 release, installable package or complete host. v1 has no legacy-carrier compatibility promise; the TS1 session/runtime and HTTP-lane carrier stack have been retired.
+> This handbook describes the current source tree. There is no tagged v1.0.0 release, installer, or service yet, and the project is not production-qualified. QUIC-STREAM/1 is the only carrier wired into the CLI and ServerHost; the QUIC-L3/1 core and loopback session libraries are in the tree but not wired to those hosts. For the precise delivery boundary, read [Status and limits](status.md).
 
-## Overview
+## What Tsubasa-Sharp is
 
-Tsubasa-Sharp is a clean-room network transport and routing foundation. Its only wired carrier is **QUIC-STREAM/1** (`ts1-quic-stream/1`, QUIC v1 over TLS 1.3) on native MsQuic, carrying one reliable TCP exit flow per client bidirectional stream after bearer admission and an optional best-effort RFC 9221 DATAGRAM UDP exit when both peers explicitly enable it. Policy evaluation, loopback proxy entry, numeric TCP/UDP exit protocols and explicit connector/authorizer seams are defined in small, inspectable libraries. UDP DATAGRAM is disabled by default and fails closed as unavailable if either peer does not opt in.
+Tsubasa-Sharp is a lightweight proxy that carries TCP connections, and optionally UDP datagrams, from a local proxy port to an exit server over QUIC. Applications talk to a loopback SOCKS5 or HTTP CONNECT proxy. The client sends each allowed flow to the server over QUIC v1 and TLS 1.3; the server checks a bearer token and a numeric destination allowlist, then connects to the destination.
+
+The default profile is **LegacyV0 QUIC-STREAM/1** with TCP exits. Two features are explicit opt-ins: best-effort UDP DATAGRAM on LegacyV0, and an HTTP/3 cover profile for TCP-only exits. A foreground, numeric IPv4 TCP Windows TUN mode is also available as an explicit opt-in. The default client path is a loopback proxy, not a system-wide VPN.
 
 ## Start here
 
-| If you want to… | Read |
+| I want to… | Read |
 | :--- | :--- |
-| Understand how the pieces fit together | [Architecture](architecture.md) |
-| Run the opt-in Windows TUN host slice | [Windows TUN host slice](windows-tun.md) |
-| Build the Android client scaffold | [Android client foundation](android-client.md) |
-| Find the project that owns a behaviour | [Module reference](modules.md) |
-| Know what works and what is not available | [Project status](status.md) |
-| Review trust boundaries and security behaviour | [Security model](security.md) |
-| Build, test or contribute | [Development and testing](development.md) |
-| See the project from the outside | [README](../../README.md) |
+| Install a bundle or build the binaries | [Install and runtime requirements](install.md) |
+| Run a server and client from scratch | [Quick start](quick-start.md) |
+| Configure the exit server, certificates, and tokens | [Server configuration](server.md) |
+| Configure the local proxy, nodes, policy, and DNS | [Client configuration](client.md) |
+| Understand QUIC-STREAM/1, UDP DATAGRAM, and HTTP/3 cover | [Protocols and features](protocols.md) |
+| Protect keys, tokens, and trust | [Security and trust](security.md) |
+| Fix an error or a refused connection | [Troubleshooting](troubleshooting.md) |
+| Capture IPv4 TCP through Windows TUN | [Windows TUN opt-in](windows-tun.md) |
+| Build the Android client foundation | [Android client foundation](android-client.md) |
 
-## At a glance
+## Choose a path
 
-| Layer | What exists today |
-| :--- | :--- |
-| **QUIC-STREAM/1 carrier** | `TsubasaSharp.QuicStreams` runs `ts1-quic-stream/1` over QUIC v1 and TLS 1.3 as a separate listener and client exit. The profile disables 0-RTT, carries TCP reliably, and optionally enables RFC 9221 DATAGRAM for a best-effort UDP exit when both peers opt in (client `quicStream.enableDatagrams: true`, default `false`; server `quicStream.udpExit.allow`). UDP uses a `0x02`-tagged reliable control stream (`0x02 | UdpExitProtocol.EncodeOpen`), 3-byte status, and 6-byte-header sibling datagrams (`u32 flow_id | u8 version=1 | u8 kind=0x02 | payload`); max UDP payload is `min(65507, MaxDatagramSendSize - 6)`, with a 32-datagram pre-admission queue, 16 pending datagrams per flow, shared flow caps, idle/lifetime bounds and no FEC/fragmentation/reliable fallback. Certificates are validated strictly against caller roots. |
-| **Client path** | `Entry` loopback SOCKS5 CONNECT/HTTP CONNECT plus opt-in SOCKS5 UDP ASSOCIATE → `ClientHost` policy + injected `IClientHostDirectTcpExit` / optional `IClientHostDirectUdpExit` (`QuicStreamExitSession` via `QuicStreamClientHostComposer`) → `TcpExitProtocol` request on a QUIC stream or `UdpExitProtocol` control open plus sibling DATAGRAMs. Optional custom DNS for domain TCP/UDP targets with per-address policy evaluation; SOCKS5 UDP ASSOCIATE is advertised only when the composed direct exit negotiated DATAGRAM, otherwise refused/unavailable. The opt-in Windows TUN host dispatches numeric IPv4 TCP into the same `ClientHost` policy/selected exit. |
-| **CLI** | `check-config`, `run`, offline `simulate-policy`, `rule-sets-bootstrap`, system-proxy restore/recover, explicit-administrator Linux `network-tuning` and help. `run` always composes QUIC-STREAM/1 via `QuicStreamClientHostComposer.CreateHost`, passing client `quicStream.enableDatagrams` as the UDP opt-in; `--trust-root` is required by `run` and `check-config --check-secrets`. An explicit per-run Windows TUN opt-in (`run --tun-adapter <name> --tun-state-dir <dir>`) serves numeric IPv4 TCP through the same host; plain `run` and `check-config` still reject a configured `tun` section. |
-| **ServerHost** | HTTPS Cover site, bearer-token lifecycle, optional QUIC-STREAM/1 listener via `quicStream` (real cover host + separate listener, live-reloadable cover certificate, cleanup; optional `udpExit.allow` enables the UDP DATAGRAM exit) and host-owned ACME lifecycle. Without `quicStream` the server is cover-only. |
-| **Desktop** | Fluent 2 Light/Dark Avalonia shell with seven pages and a shared in-process `Desktop.Runtime`: strict config validation, QUIC-STREAM/1 client sessions, live thin exit health, compiled policy cards and on-demand config-derived diagnostics. Not packaged. |
-| **Policy, rule sets, DNS** | Compiled policy snapshots and selectors; deterministic rule-set compiler/store/feed; DNS toolkit with CLI in-process custom-DNS scope only. |
-| **Platform integration** | Split-TUN planning/route backends and the opt-in Windows TUN host slice (`TsubasaSharp.Tun.Host`, wired through the CLI with injected-test coverage only); transactional system-proxy adapters; Linux `network-tuning`. TUN, system-proxy and tuning changes require explicit opt-in; no live Wintun/OS mutation or system TUN capture is verified. High-throughput Linux deployments of the thin QUIC DATAGRAM exit need operator-set `net.core.rmem_max >= 32 MiB`; MsQuic sets `SO_RCVBUF` itself, the product only documents this requirement, and `network-tuning` never touches `net.core.*` sysctls. |
-| **Exit library** | Version 1 numeric TCP/UDP wire codecs, authorizer/connector contracts and socket connectors. TCP and the optional UDP DATAGRAM exit are wired through QUIC-STREAM/1; the old TS1 exit services were removed and UDP remains fail closed unless both peers negotiate RFC 9221 (best effort, no FEC or reliable fallback). |
-| **Retained MsQuic helpers** | MsQuic statistics snapshot and shared host helpers. The old direct-TS1 carrier/host APIs were removed. |
+| Path | When to use it | What to configure |
+| :--- | :--- | :--- |
+| **LegacyV0 TCP** (default) | Most deployments that need a reliable TCP proxy | Server cover listener plus separate `quicStream` UDP port; client node endpoint uses that QUIC port |
+| **LegacyV0 TCP + UDP DATAGRAM** | UDP applications that can tolerate loss | Both sides opt in: client `quicStream.enableDatagrams: true`, server `quicStream.udpExit.allow` |
+| **HTTP/3 cover** (`http3Exit`) | TCP exits behind an HTTP/3-capable public cover endpoint | Both sides set `quicStream.profile: http3Exit`; server QUIC port matches a cover listener |
+| **Windows TUN** | Foreground numeric IPv4 TCP capture on Windows | `tun` config plus explicit `run --tun-adapter ... --tun-state-dir ...` flags and Wintun |
 
-## How to read the status language
+## Project map
 
-| Term | Meaning |
-| :--- | :--- |
-| **Implemented library slice** | Code exists and is covered by unit or loopback tests in isolation. It may not be composed into a host. |
-| **Wired** | Composed into a runnable development host — the `tsubasa` CLI, `ServerHost`, or the desktop shell through its runtime — along a documented path. Still development-grade. |
-| **Explicit opt-in** | Off by default; enabled only by a named configuration field or CLI flag, with its own validation and failure path. |
-| **Not wired** | A standalone library or building block that no host currently composes. |
-| **Explicitly disabled or unsupported** | Deliberately not provided. An attempt to use an unavailable option is rejected; there is no fallback protocol or silent downgrade. |
-| **Verified** | Backed by specific evidence such as automated checks, loopback tests or headless renders. |
-
-## Related documentation
-
-- [Root README](../../README.md) — product identity and quick orientation
-- [Architecture](architecture.md) — planes, request flow and composition rules
-- [Module reference](modules.md) — every project by role
-- [Security model](security.md) — trust boundaries and verification limits
-- [Project status](status.md) — capability matrix and current evidence
-- [Development and testing](development.md) — build, test and contribution workflow
-- [License](../../LICENSE) and [third-party notices](../../THIRD-PARTY-NOTICES.md)
+- [Architecture](architecture.md) — how entry, policy, transport, and exit fit together.
+- [Module map](modules.md) — the main projects by role and links to their engineering notes.
+- [Development and testing](development.md) — build, test, package, and repository checks.
+- [Status and limits](status.md) — what is wired, opt-in, unverified, or not delivered.
+- [Root README](../../README.md) · [License](../../LICENSE) · [Third-party notices](../../THIRD-PARTY-NOTICES.md)
 
 ---
 
