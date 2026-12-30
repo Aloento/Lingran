@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using TsubasaSharp.Auth;
 using TsubasaSharp.ClientHost;
+using TsubasaSharp.Config;
 using TsubasaSharp.Entry;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
@@ -168,6 +169,19 @@ public sealed class QuicStreamProtocolTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicStreamClientOptions { ShutdownTimeout = TimeSpan.Zero }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new QuicStreamClientOptions { CongestionControlAlgorithm = (Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm)99 }.Validate());
         new QuicStreamClientOptions { StreamReceiveWindowBytes = 1 << 20, StreamReceiveBufferBytes = 1 << 20, ConnectionFlowControlWindowBytes = 1 << 20 }.Validate();
+    }
+
+    [Fact]
+    public void Client_u2look_options_require_http3_fixed_defaults_and_cubic()
+    {
+        new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look }.Validate();
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { LookProfile = QuicStreamLookProfile.U2Look }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look, StreamReceiveWindowBytes = 1 << 20 }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look, StreamReceiveBufferBytes = 1 << 20 }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look, ConnectionFlowControlWindowBytes = 1 << 20 }.Validate());
+        Assert.Throws<ArgumentException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = QuicStreamLookProfile.U2Look, CongestionControlAlgorithm = Meziantou.Framework.MsQuic.MsQuicCongestionControlAlgorithm.Bbr }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit, LookProfile = (QuicStreamLookProfile)77 }.Validate());
+        new QuicStreamClientOptions { Profile = QuicStreamProfile.Http3Exit }.Validate();
     }
 
     [Fact]

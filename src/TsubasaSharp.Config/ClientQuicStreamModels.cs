@@ -1,5 +1,15 @@
 namespace TsubasaSharp.Config;
 
+/// <summary>Optional client-only wire-look profile layered on the HTTP/3 exit carrier.</summary>
+public enum QuicStreamLookProfile
+{
+    /// <summary>No look emulation: the platform HTTP/3 client uses its normal TLS/QUIC stack.</summary>
+    Default = 0,
+
+    /// <summary>Managed client-only U2 look profile for the HTTP/3 exit carrier.</summary>
+    U2Look = 1,
+}
+
 /// <summary>
 /// Optional tuning for the client QUIC-STREAM/1 carrier (ALPN <c>ts1-quic-stream/1</c>).
 /// QUIC-STREAM/1 is the v1 client path whenever this section is omitted; omission simply
@@ -10,6 +20,9 @@ public sealed record ClientQuicStreamConfig
 {
     /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
     public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
+    /// <summary>Optional client-only wire-look profile. Omitted in JSON means <see cref="QuicStreamLookProfile.Default"/>; <c>u2Look</c> requires <see cref="QuicStreamProfile.Http3Exit"/>.</summary>
+    public QuicStreamLookProfile LookProfile { get; init; } = QuicStreamLookProfile.Default;
 
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
@@ -29,6 +42,7 @@ public sealed record ClientQuicStreamConfig
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
         && Profile == other.Profile
+        && LookProfile == other.LookProfile
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
@@ -39,6 +53,7 @@ public sealed record ClientQuicStreamConfig
     {
         var hash = new HashCode();
         hash.Add(Profile);
+        hash.Add(LookProfile);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);

@@ -28,7 +28,7 @@ Windows TUN opt-in: Wintun IPv4 TCP packet → TunPipeline → TCP terminator
 | **Server** | `ServerHost`, `Cover`, `Auth`, `Config` | Strict config loading, HTTPS cover listeners, cover/QUIC certificate handling, bearer token lifecycle, optional exit service, and an opt-in host-owned ACME lifecycle (public CA/live DNS unqualified). |
 | **Exit** | `Exit` | Version 1 numeric TCP/UDP wire codecs, authorizer/connector contracts, and socket connectors. Default-deny; no DNS, NAT, or firewall; UDP is best effort only. |
 | **Platform opt-ins** | `Tun.Host`, `Tun`, `SplitTun`, `SystemProxy.Host`, `SystemTuning` | Foreground Windows TUN slice, system-proxy transaction helpers, Linux TCP tuning commands. All require explicit flags or consent; none is part of the default proxy path. |
-| **Desktop** | `Desktop`, `Desktop.Runtime`, `Desktop.Core` | Avalonia developer preview sharing an in-process runtime. LegacyV0/TCP only; DATAGRAM disabled; not packaged. |
+| **Desktop** | `Desktop`, `Desktop.Runtime`, `Desktop.Core` | Avalonia developer preview sharing an in-process runtime. LegacyV0/TCP default plus explicit `http3Exit` (`lookProfile: u2Look` optional); DATAGRAM disabled; not packaged. |
 | **Configuration** | `Config` | Strict versioned JSON contracts, secret references, validation, and redacted serialization. Parsing does not read secrets or bind sockets. |
 | **QUIC-L3/1 libraries (not wired)** | `L3`, `L3.Quic` | Deterministic QUIC-L3/1 protocol core and MsQuic loopback client/server sessions (M1) with a memory-TUN seam only. CLI, ServerHost, and Windows TUN do not compose them; no OS TUN, routing, gateway, or forwarding runtime is delivered. |
 

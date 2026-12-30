@@ -90,6 +90,9 @@ internal static class DesktopRuntimeConfigLoader
         if (config.LanShare.Enabled)
             diagnostics.Add(new DesktopRuntimeDiagnostic(UnsupportedCode, "$.lanShare.enabled",
                 "LAN sharing is not supported. The local entry is loopback only."));
+        if (config.QuicStream?.EnableDatagrams == true)
+            diagnostics.Add(new DesktopRuntimeDiagnostic(UnsupportedCode, "$.quicStream.enableDatagrams",
+                "UDP DATAGRAM is not supported by the desktop runtime; keep quicStream.enableDatagrams false."));
         for (int index = 0; index < config.Nodes.Length; index++)
         {
             SecretReference? credential = config.Nodes[index].Credential;

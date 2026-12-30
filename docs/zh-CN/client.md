@@ -178,6 +178,7 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 | 字段 | 默认值 | 允许值 |
 | :--- | :--- | :--- |
 | `profile` | `legacyV0` | `legacyV0`、`http3Exit`。必须与服务端一致；没有回退。 |
+| `lookProfile` | 省略（平台 MsQuic 外观） | `u2Look` 仅允许与 `profile: http3Exit` 搭配；选择受管、仅客户端的 QUIC 外观栈，不会静默回退。它拒绝显式接收窗口/缓冲调优、`congestionControl: bbr` 与 `enableDatagrams`。 |
 | `enableDatagrams` | `false` | `true` 显式启用 LegacyV0 UDP DATAGRAM。`http3Exit` 下被拒绝。 |
 | `streamReceiveWindowBytes` | 16777216 | 2 的幂，1 MiB 至 64 MiB。 |
 | `streamReceiveBufferBytes` | 65536 | 4 KiB 至 1 MiB。 |
