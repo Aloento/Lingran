@@ -192,7 +192,7 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class L3ContainerNativeProbe {
-            [DllImport("WinDivert.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr WinDivertOpen(string filter, int layer, short priority, ulong flags);
+            [DllImport("WinDivert.dll", SetLastError=true, CharSet=CharSet.Ansi)] public static extern IntPtr WinDivertOpen(string filter, int layer, short priority, ulong flags);
             [DllImport("WinDivert.dll", SetLastError=true)] public static extern bool WinDivertClose(IntPtr handle);
             [DllImport("wintun.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr WintunCreateAdapter(string name, string tunnelType, ref Guid requestedGuid);
             [DllImport("wintun.dll", SetLastError=true)] public static extern void WintunCloseAdapter(IntPtr adapter);
@@ -205,7 +205,7 @@ jobs:
           foreach ($layer in @(0, 1)) {
             $h = [L3ContainerNativeProbe]::WinDivertOpen('false', $layer, 0, 0)
             $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            if ($h -ne [IntPtr]::Zero -and $h -ne [IntPtr](-1)) { Write-Output "PROBE_WINDIVERT_OPEN_OK layer=$layer"; [void][L3ContainerNativeProbe]::WinDivertClose($h) } else { Write-Output "PROBE_WINDIVERT_OPEN_FAIL layer=$layer last_error=$err" }
+            if ($h -ne [IntPtr]::Zero -and $h -ne [IntPtr](-1)) { Write-Output "PROBE_WINDIVERT_OPEN_OK layer=$layer"; [void][L3ContainerNativeProbe]::WinDivertClose($h) } else { Write-Output ("PROBE_WINDIVERT_OPEN_FAIL layer=$layer last_error=$err last_error_hex=0x" + $err.ToString('X8')) }
           }
           $name = 'tsl3wcp' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
           $guid = [guid]::NewGuid()
@@ -222,7 +222,12 @@ jobs:
             if ($session -ne [IntPtr]::Zero) { Write-Output "PROBE_WINTUN_SESSION_OK"; [L3ContainerNativeProbe]::WintunEndSession($session) } else { Write-Output "PROBE_WINTUN_SESSION_FAIL last_error=$serr" }
             [L3ContainerNativeProbe]::WintunCloseAdapter($adapter)
             Write-Output 'PROBE_WINTUN_CLOSED'
-          } else { Write-Output "PROBE_WINTUN_CREATE_FAIL last_error=$err" }
+          } else { Write-Output ("PROBE_WINTUN_CREATE_FAIL last_error=$err last_error_hex=0x" + $err.ToString('X8')) }
+          Write-Output 'PROBE_PRIVILEGES'
+          (whoami /priv 2>&1 | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_PRIV ' + $_.Trim()) }
+          Write-Output 'PROBE_SERVICES'
+          (sc.exe query windivert 2>&1 | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_SC ' + $_.Trim()) }
+          (sc.exe query wintun 2>&1 | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_SC ' + $_.Trim()) }
           $deleted = [L3ContainerNativeProbe]::WintunDeleteDriver()
           $derr = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
           Write-Output "PROBE_WINTUN_DELETE_DRIVER result=$deleted last_error=$derr"
@@ -252,6 +257,24 @@ jobs:
           sc.exe query WinDivert 2>&1 | Out-String | Write-Host
           Write-Host '--- host Wintun service/driver state'
           sc.exe query Wintun 2>&1 | Out-String | Write-Host
+          Write-Host '--- Hyper-V isolation: trivial container run (time-boxed 240s)'
+          $hvOut = Join-Path $PWD 'tmp-container-hyperv-ver.out'; $hvErr = Join-Path $PWD 'tmp-container-hyperv-ver.err'
+          $hp = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm','--isolation=hyperv','mcr.microsoft.com/windows/servercore:ltsc2025','cmd','/c','ver') -PassThru -NoNewWindow -RedirectStandardOutput $hvOut -RedirectStandardError $hvErr
+          $hran = $hp.WaitForExit(240000); if (-not $hran) { try { $hp.Kill() } catch {} ; Write-Host 'CONTAINER_HYPERV_VER_TIMEOUT=240s' }
+          Write-Host "CONTAINER_HYPERV_VER_EXIT=$($hp.ExitCode) finished=$hran"
+          Get-Content $hvOut -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Get-Content $hvErr -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Write-Host '--- Hyper-V isolation: Wintun/WinDivert driver probe (time-boxed 240s)'
+          $hvProbeOut = Join-Path $PWD 'tmp-container-hyperv-probe.out'; $hvProbeErr = Join-Path $PWD 'tmp-container-hyperv-probe.err'
+          $hrp = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm','--isolation=hyperv','-v',"${probeDir}:C:\probe",'mcr.microsoft.com/windows/servercore:ltsc2025','powershell','-NoProfile','-ExecutionPolicy','Bypass','-File','C:\probe\container-driver-probe.ps1') -PassThru -NoNewWindow -RedirectStandardOutput $hvProbeOut -RedirectStandardError $hvProbeErr
+          $hpran = $hrp.WaitForExit(240000); if (-not $hpran) { try { $hrp.Kill() } catch {} ; Write-Host 'CONTAINER_HYPERV_PROBE_TIMEOUT=240s' }
+          Write-Host "CONTAINER_HYPERV_PROBE_EXIT=$($hrp.ExitCode) finished=$hpran"
+          Get-Content $hvProbeOut -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Get-Content $hvProbeErr -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Write-Host '--- record host adapters after Hyper-V container'
+          Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
+          Write-Host '--- containers'
+          docker ps -a 2>&1 | Out-String | Write-Host
           exit 0
 
       - name: Upload container driver probe logs
