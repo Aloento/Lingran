@@ -17,7 +17,7 @@ Tsubasa-Sharp 将传输载体的宿主逻辑分离。v1 唯一接入的载体是
 | **策略、规则集、DNS** | `Policy`、`Policy.Data`、`RuleSets`、`RuleSets.Data`、`Dns.Protocol`、`Dns.Host`、`Dns.System` | 确定性策略评估、固定规则集包/编译器/存储/订阅、DNS 线协议与进程内解析。 |
 | **平台** | `Platform`、`Platform.Windows`、`Platform.Linux`、`Platform.MacOS`、`SystemProxy.*`、`Tun.*`、`Tun.Host`、`SplitTun` | 平台抽象、TUN 规划器/路由后端、显式启用的 Windows TUN 前台宿主切片、事务化系统代理适配器与 Linux 系统调优。TUN 仅接入显式启用的 Windows CLI 选项；不声明真实 Wintun/OS 验证。 |
 | **诊断与桌面** | `Diagnostics`、`Diagnostics.Host`、`Desktop.Runtime`、`Desktop` | 25 项诊断目录与适配器；Avalonia 外壳及其进程内运行时。运行时与 CLI 组合同一 `QuicStreamClientHostComposer`。 |
-| **保留的模型** | `Relay`、`Gateway`、`MsQuic`、`MsQuic.Hosting` | Relay 信封/拓扑/标识符/共享授权；Gateway L3 策略/流模型；`MsQuicConnectionStatisticsSnapshot`；五个共享 MsQuic 宿主辅助。旧运行时/适配器已移除。 |
+| **保留的 MsQuic 辅助** | `MsQuic`、`MsQuic.Hosting` | `MsQuicConnectionStatisticsSnapshot`；五个共享 MsQuic 宿主辅助。旧直连 TS1 载体/宿主 API 已移除。 |
 
 ## 请求流程：CLI 与桌面到 TCP 出口
 
@@ -71,9 +71,8 @@ Entry  ──►  ClientHost（策略规则/规则集、域名目标自定义 DN
 
 ## 已移除的运行时与横切约束
 
-- **已移除：** `TsubasaSharp.TS1` 与 `TsubasaSharp.Session`（含测试）、`HttpLane`、`HttpLane.Hosting`、`HttpLane.Bond`、`ClientHost.Http2`、`Exit.Hosting`、旧 MsQuic 载体/宿主 API（`MsQuicTs1Carrier`、`MsQuicTs1HybridPacketRouter`、datagram 辅助、旧 `MsQuicServerHost`、MsQuic.Hosting 宿主类）、`TcpExitService`、`UdpExitService`、`ExitFlowKindRegistry`、`ClientHostTcpFlow`、`ClientHostUdpFlow`、Relay 跳点/端点运行时（`RelayHopNode`、`RelayEndpoints`、`IRelayPeerAuthenticator`）以及 `GatewayL3Adapter`。
+- **已移除：** `TsubasaSharp.TS1` 与 `TsubasaSharp.Session`（含测试）、`HttpLane`、`HttpLane.Hosting`、`HttpLane.Bond`、`ClientHost.Http2`、`Exit.Hosting`、旧 MsQuic 载体/宿主 API（`MsQuicTs1Carrier`、`MsQuicTs1HybridPacketRouter`、datagram 辅助、旧 `MsQuicServerHost`、MsQuic.Hosting 宿主类）、`TcpExitService`、`UdpExitService`、`ExitFlowKindRegistry`、`ClientHostTcpFlow`、`ClientHostUdpFlow`、Relay 跳点/端点运行时（`RelayHopNode`、`RelayEndpoints`、`IRelayPeerAuthenticator`）、`GatewayL3Adapter`，以及其余未接入的 `TsubasaSharp.Firewall`、`TsubasaSharp.Gateway`、`TsubasaSharp.KernelGateway` 与 `TsubasaSharp.Relay` 项目及其测试。
 - **保留接缝：** `TcpExitProtocol`、`SocketTcpExitConnector`、`TcpExitContracts` 授权器/连接器接口（含 `IUdpExit*`）、`UdpExitProtocol`、Config `quicStream` 模型，以及五个共享 MsQuic 辅助（`MsQuicHostTimeouts`、`MsQuicHostRuntime`、`MsQuicHostBindingException`、`MsQuicStrictCertificateValidator`、`MsQuicHostProtocol`）。
-- **Relay/Gateway 无运行时：** 仅保留信封、拓扑、标识符、共享授权与 L3 策略/流模型；无可运行的 relay 跳点或数据包转发网关。
 - **平台功能均为显式启用：** Windows TUN 切片只能由 `run --tun-adapter <name> --tun-state-dir <dir>` 组合（见 [Windows TUN 宿主切片](windows-tun.md)）；默认 CLI/Desktop 路径仍拒绝 `tun`，且没有任何隐式 OS 状态变更。系统代理 apply/restore 与 Linux `network-tuning` 仍是独立的显式按次/管理员命令。
 
 ## 相关文档

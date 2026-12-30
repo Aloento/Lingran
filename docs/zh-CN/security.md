@@ -48,9 +48,9 @@
 - 不声明独立安全审计、模糊测试活动、生产加固评审或侧信道评估。
 - 原生 MsQuic 测试用例为环境门控的 Windows x64 回环测试；不构成远程节点、Linux、丢包网络或生产安全评估。原 TS1/Session、HTTP-lane 与旧出口服务安全测试已随运行时移除。
 - Windows TUN 切片只有注入替身测试，不是生产 VPN 边界，也不证明真实机器上的系统级抓包或无泄漏 OS 路由。
-- Desktop、ACME、Relay 与 Gateway 运行时未经生产级验证。ACME 无公共 CA 签发或实时 DNS 验证测试。Relay/Gateway 仅保留模型，无转发运行时。
+- Desktop 与 ACME 未经生产级验证。ACME 无公共 CA 签发或实时 DNS 验证测试。
 - token 存储密钥静态未加密；生产级密钥存储与密钥轮换硬件不在范围内。
-- 不对丢包网络、远程节点、Linux/ARM64 或生产吞吐/抗检测作声明。
+- 不对丢包网络、远程节点、Windows/Linux ARM64 原生执行或生产吞吐/抗检测作声明。
 - Linux 高吞吐 thin QUIC DATAGRAM 部署需要操作者设置 `net.core.rmem_max >= 32 MiB`；MsQuic 自行设置 `SO_RCVBUF`，本产品仅文档说明/警告，绝不修改 `net.core.*` sysctl。
 
 ## 相关文档

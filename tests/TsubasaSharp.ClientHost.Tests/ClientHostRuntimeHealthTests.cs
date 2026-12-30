@@ -225,8 +225,7 @@ public sealed class ClientHostRuntimeHealthTests
 
     private static async Task<RuntimeHealthHost> StartAsync(
         ExitSelectorDefinition selector,
-        PolicyEvaluationContext? context = null,
-        ClientRuntimeOptions? runtimeOptions = null)
+        PolicyEvaluationContext? context = null)
     {
         int port = ClientHostTestData.ReserveLoopbackPort();
         var nodes = new ClientHostNode[TwoNodes.Length];
@@ -277,7 +276,6 @@ public sealed class ClientHostRuntimeHealthTests
         var options = new ClientHostOptions
         {
             PolicyContext = defaults.PolicyContext,
-            RuntimeOptions = runtimeOptions ?? (ClientHostTestData.CreateRuntimeOptions() with { MaxConnectRounds = 1 }),
             DomainResolver = defaults.DomainResolver,
             FlowEstablishTimeout = defaults.FlowEstablishTimeout,
             RelayPollInterval = defaults.RelayPollInterval,

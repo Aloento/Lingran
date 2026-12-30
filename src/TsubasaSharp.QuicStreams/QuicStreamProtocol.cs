@@ -130,8 +130,8 @@ public static class QuicStreamProtocol
 
     /// <summary>
     /// QUIC transport error / TLS alert <c>no_application_protocol</c> (0x178) sent by a peer that
-    /// does not support the offered ALPN. Only this explicit handshake refusal, before any bearer
-    /// is sent, makes the thin session eligible for the legacy TS1 carrier fallback.
+    /// does not support the offered ALPN. This explicit handshake refusal, before any bearer is
+    /// sent, leaves the thin session unavailable; there is no fallback carrier.
     /// </summary>
     public const long NoApplicationProtocolTransportErrorCode = 0x178;
 

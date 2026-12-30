@@ -312,14 +312,10 @@ public sealed class QuicStreamProtocolTests
     }
 
     [Fact]
-    public void Legacy_carrier_enum_values_and_alpn_are_unchanged()
+    public void Quic_stream_is_the_only_client_carrier_kind()
     {
-        Assert.Equal(0, (int)ClientCarrierKind.Http3);
-        Assert.Equal(1, (int)ClientCarrierKind.TlsHttp2);
-        Assert.Equal(2, (int)ClientCarrierKind.NativeQuic);
-        Assert.Equal(3, (int)ClientCarrierKind.QuicStream);
-        Assert.Equal("ts1-msquic-direct/1", MsQuicHostProtocol.AlpnText);
-        Assert.NotEqual(MsQuicHostProtocol.AlpnText, QuicStreamProtocol.AlpnText);
+        Assert.Equal([ClientCarrierKind.QuicStream], Enum.GetValues<ClientCarrierKind>());
+        Assert.Equal("ts1-quic-stream/1", QuicStreamProtocol.AlpnText);
     }
 
     [Fact]

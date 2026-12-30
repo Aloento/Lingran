@@ -465,6 +465,101 @@
       "rule": "domain.url",
       "path": "native/msquic/PROVENANCE.md",
       "reason": "Documents the same pinned public Microsoft package-feed URLs for official MsQuic 2.6.5 Linux runtime provenance; no private endpoint or deployment data"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "src/TsubasaSharp.L3/L3LeaseManager.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "src/TsubasaSharp.L3/L3SpecialAddresses.cs",
+      "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "src/TsubasaSharp.L3/README.md",
+      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicLifecycleTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicLoopbackTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicNegativeTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicNegativeTests.cs",
+      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicReviewRegressionTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/L3QuicSmokeTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Quic.Tests/RawL3Peer.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Tests/ControlCodecTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Tests/FuzzTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Tests/IpPacketTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Tests/LeaseManagerTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.public",
+      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "reason": "IANA special-use IPv6 boundary constants and synthetic L3 classifier fixtures; not deployed endpoints"
+    },
+    {
+      "rule": "ip.private",
+      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "reason": "Synthetic L3 IPv6 unique-local protocol/classifier fixtures; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
+    },
+    {
+      "rule": "ip.linklocal",
+      "path": "tests/TsubasaSharp.L3.Tests/PolicyTests.cs",
+      "reason": "Synthetic L3 IPv6 link-local boundary constants and test fixtures; not deployed endpoints"
+    },
+    {
+      "rule": "ip.cgnat",
+      "path": "tests/TsubasaSharp.L3.Tests/TestHelpers.cs",
+      "reason": "Synthetic L3 IPv6 protocol and classifier fixtures for shared-address-space boundary cases; not deployed endpoints"
     }
   ]
 }

@@ -5,7 +5,7 @@ namespace TsubasaSharp.Cli.Tests;
 public sealed class CliH3RemovalTests
 {
     [Fact]
-    public async Task Legacy_h3_options_are_unknown_usage_errors_before_config_is_read()
+    public async Task Removed_h3_options_are_unknown_usage_errors_before_config_is_read()
     {
         const string missingConfig = "h3-removal-missing-config.json";
         var cases = new string[][]
@@ -31,7 +31,7 @@ public sealed class CliH3RemovalTests
     }
 
     [Fact]
-    public async Task Help_advertises_only_the_default_http2_lane_and_no_removed_h3_options()
+    public async Task Help_advertises_the_thin_cli_and_no_removed_h3_options()
     {
         CliHarnessResult result = await CliHarness.RunAsync(["help"]);
 
@@ -44,7 +44,7 @@ public sealed class CliH3RemovalTests
     }
 
     [Fact]
-    public async Task Client_config_with_a_legacy_h3_member_is_rejected_strictly()
+    public async Task Client_config_with_an_h3_member_is_rejected_strictly()
     {
         using var directory = new CliTempDirectory();
         JsonObject document = CliTestConfig.SingleNode();
