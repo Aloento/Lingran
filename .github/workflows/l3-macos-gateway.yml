@@ -1,9 +1,10 @@
 name: L3 macOS gateway
 
-# Unit tests run without privileges. The real kernel gate runs only in the guarded sudo step below on a
-# disposable macOS runner: it backs up /etc/pf.conf, records PF/forwarding/default-route baseline, uses the
-# unique test pool 100.64.10.0/24 and PF anchors tsl3gate[_nat], never modifies the default route, and restores
-# the baseline in an EXIT trap. IPv6/NAT66 real gate is opt-in only when a host has global IPv6 egress.
+# Partial IPv4-only macOS gate (NOT M2-M acceptance). Unit tests run without privileges. The real kernel gate runs
+# only in the guarded sudo step below on a disposable macOS runner: it backs up /etc/pf.conf, records
+# PF/forwarding/default-route baseline, uses the unique test pool 100.64.10.0/24 and PF anchors tsl3gate[_nat],
+# never modifies the default route, and restores the baseline in an EXIT trap. IPv6/NAT66, Fragmentation Needed /
+# Packet Too Big / Time Exceeded and TCP MSS clamping are not exercised or claimed here.
 
 on:
   push:
@@ -89,15 +90,5 @@ jobs:
             DOTNET_NOLOGO=1 \
             "$DOTNET_BIN" test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj \
               -c Release --no-build --no-restore --nologo \
-              --filter "FullyQualifiedName~Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup|FullyQualifiedName~Real_macos_gateway_translates_kernel_icmp_errors_for_nat44" \
+              --filter "FullyQualifiedName~Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup|FullyQualifiedName~Real_macos_gateway_translates_kernel_icmp_errors_for_nat44|FullyQualifiedName~Real_macos_gateway_if_bound_state_not_admitted_on_second_interface" \
               --logger "console;verbosity=detailed"
-      - name: Record IPv6 egress availability (IPv6 gate remains opt-in unproven)
-        if: always()
-        shell: bash
-        run: |
-          set +e
-          echo '--- IPv6 addresses ---'
-          ifconfig | awk '/^[A-Za-z0-9]/{iface=$1} /inet6 /{print iface, $0}'
-          echo '--- IPv6 default route ---'
-          route -n get -inet6 default 2>&1
-          echo 'The IPv6/NAT66 test is gated by TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST=1 and requires a global IPv6 egress address with a default route via that egress; this job does not claim IPv6 proof.'

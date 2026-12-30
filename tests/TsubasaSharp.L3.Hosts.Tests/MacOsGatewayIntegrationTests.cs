@@ -2,9 +2,11 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
 using TsubasaSharp.L3.Hosts;
+using TsubasaSharp.Tun.Primitives;
 
 namespace TsubasaSharp.L3.Hosts.Tests;
 
@@ -24,7 +26,6 @@ public sealed class MacOsGatewayIntegrationTests
     private static readonly L3ProcessCommandRunner Runner = new();
 
     private static bool RealV4Enabled => Environment.GetEnvironmentVariable("TSUBASHARP_L3_MACOS_GATEWAY_TEST") == "1";
-    private static bool RealV6Enabled => Environment.GetEnvironmentVariable("TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST") == "1";
 
     private static async Task<L3CommandResult> RunAsync(string executable, params string[] args) => await Runner.RunAsync(executable, args);
 
@@ -296,7 +297,7 @@ public sealed class MacOsGatewayIntegrationTests
             // A normal-TTL UDP datagram to a closed public port makes the remote host return an ICMPv4
             // Destination Unreachable / Port Unreachable through the real network. The PF kernel state must match
             // that error and translate BOTH the outer IPv4 destination (1.1.1.1 -> lease) and the quoted inner
-            // IPv4/UDP tuple (egress address:port -> lease:sourcePort, lease -> 1.1.1.1) back to the lease.
+            // IPv4/UDP tuple back to the lease's original tuple (lease:sourcePort -> 1.1.1.1:33434).
             byte[]? matchedError = null;
             string lastState = string.Empty;
             ushort[] sourcePorts = [40403, 40404];
@@ -304,18 +305,7 @@ public sealed class MacOsGatewayIntegrationTests
             {
                 ushort sourcePort = sourcePorts[attempt];
                 await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, Target4, sourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-icmp-error-probe"), 64));
-                matchedError = await ReadMatchingAsync(backend.TunDevice, packet =>
-                {
-                    if (!RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info outer) || outer.Protocol != 1) return false;
-                    if (!outer.Source.Equals(Target4) || !outer.Destination.Equals(Lease2)) return false;
-                    if (outer.Payload.Length < 8 + 20) return false;
-                    if (outer.Payload[0] != 3 || outer.Payload[1] != 3) return false;
-                    if (!RawPackets.TryParseIpv4(outer.Payload[8..], out RawPackets.Ipv4Info inner)) return false;
-                    if (inner.Protocol != 17 || !inner.Source.Equals(Lease2) || !inner.Destination.Equals(Target4)) return false;
-                    if (inner.Payload.Length < 8) return false;
-                    return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == sourcePort
-                        && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
-                }, TimeSpan.FromSeconds(5));
+                matchedError = await ReadMatchingAsync(backend.TunDevice, packet => IsTranslatedPortUnreachable(packet, sourcePort), TimeSpan.FromSeconds(5));
                 lastState = await PfStatesAsync();
             }
             Assert.True(matchedError is not null,
@@ -335,12 +325,126 @@ public sealed class MacOsGatewayIntegrationTests
         Assert.Equal(defaultBefore, await ReadDefaultSignatureAsync());
     }
 
-    [Fact]
-    public async Task Real_macos_gateway_ipv6_nat66_icmp_state_and_cleanup()
+    private static bool IsTranslatedPortUnreachable(byte[] packet, ushort sourcePort)
     {
-        if (!RealV6Enabled) return;
+        if (!RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info outer) || outer.Protocol != 1) return false;
+        if (!outer.Source.Equals(Target4) || !outer.Destination.Equals(Lease2)) return false;
+        if (outer.Payload.Length < 8 + 20) return false;
+        if (outer.Payload[0] != 3 || outer.Payload[1] != 3) return false;
+        if (!RawPackets.TryParseIpv4(outer.Payload[8..], out RawPackets.Ipv4Info inner)) return false;
+        if (inner.Protocol != 17 || !inner.Source.Equals(Lease2) || !inner.Destination.Equals(Target4)) return false;
+        if (inner.Payload.Length < 8) return false;
+        return BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(0)) == sourcePort
+            && BinaryPrimitives.ReadUInt16BigEndian(inner.Payload.AsSpan(2)) == 33434;
+    }
+
+    private static bool IsProbeUdp(byte[] packet, ushort sourcePort)
+    {
+        if (!RawPackets.TryParseIpv4(packet, out RawPackets.Ipv4Info info) || info.Protocol != 17 || info.Payload.Length < 8) return false;
+        return BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(0)) == sourcePort
+            && BinaryPrimitives.ReadUInt16BigEndian(info.Payload.AsSpan(2)) == 33434;
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static async Task<byte[]?> ReadMatchingMacTunAsync(MacOsUtunDevice tun, Func<byte[], bool> predicate, TimeSpan timeout)
+    {
+        using var cts = new CancellationTokenSource(timeout);
+        byte[] buffer = new byte[4096];
+        try
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                int count = await tun.ReadPacketAsync(buffer, cts.Token);
+                if (count <= 0) return null;
+                byte[] packet = buffer.AsSpan(0, count).ToArray();
+                if (predicate(packet)) return packet;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        return null;
+    }
+
+    [Fact]
+    [SupportedOSPlatform("macos")]
+    public async Task Real_macos_gateway_if_bound_state_not_admitted_on_second_interface()
+    {
+        if (!RealV4Enabled) return;
         Assert.True(OperatingSystem.IsMacOS() && Environment.IsPrivilegedProcess);
-        throw new Xunit.Sdk.XunitException("IPv6 real gate requires a host with an IPv6 egress address and default route; this runner has no IPv6 Internet egress. The IPv6 PF/NAT66 path remains gated and unproven until run on such a host.");
+        Assert.True(OperatingSystem.IsMacOSVersionAtLeast(14));
+
+        string egress = await GetEgressAsync();
+        string stateDir = Path.Combine(Path.GetTempPath(), "tsl3mac-ifbound-" + Guid.NewGuid().ToString("N"));
+        byte[] originalPfConf = await File.ReadAllBytesAsync("/etc/pf.conf");
+        string originalFwd4 = await ReadSysctlAsync("net.inet.ip.forwarding");
+        string originalFwd6 = await ReadSysctlAsync("net.inet6.ip6.forwarding");
+        string initialPf = await PfStatusAsync();
+        string defaultBefore = await ReadDefaultSignatureAsync();
+        var backend = new L3MacOsGatewayBackend(V4Options(stateDir, egress));
+        MacOsUtunDevice? second = null;
+        string? secondName = null;
+        bool secondRouteAdded = false;
+        const ushort sourcePort = 40410;
+        try
+        {
+            await backend.StartAsync();
+            // 1. Create a real PF state on the configured egress for lease:40410 -> 1.1.1.1:33434 and prove the flow
+            //    works there (kernel-translated ICMPv4 Port Unreachable returned to the lease).
+            await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, Target4, sourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-if-bound-probe"), 64));
+            await WaitForStateAsync("100.64.10.2:" + sourcePort, TimeSpan.FromSeconds(5));
+            byte[]? baselineError = await ReadMatchingAsync(backend.TunDevice, packet => IsTranslatedPortUnreachable(packet, sourcePort), TimeSpan.FromSeconds(6));
+            Assert.True(baselineError is not null, "Baseline ICMPv4 Port Unreachable was not translated on the egress before the second-interface probe.");
+
+            // 2. Open an independent second utun and route only the test target /32 through it. No default route is
+            //    changed; the route is removed and the utun disposed in finally.
+            second = MacOsUtunDevice.Open();
+            secondName = second.InterfaceName;
+            Assert.False(string.Equals(secondName, backend.TunDevice.Name, StringComparison.Ordinal));
+            Assert.False(string.Equals(secondName, egress, StringComparison.Ordinal));
+            L3CommandResult configured = await IfconfigAsync(secondName, "mtu", "1500", "up");
+            Assert.True(configured.Succeeded, "Could not bring up second probe utun: " + configured.StandardError);
+            configured = await IfconfigAsync(secondName, "inet", "100.64.20.1/32", "100.64.20.1", "up");
+            Assert.True(configured.Succeeded, "Could not assign an address to second probe utun: " + configured.StandardError);
+            L3CommandResult added = await RunAsync("/sbin/route", "-n", "add", "-net", Target4 + "/32", "-interface", secondName);
+            Assert.True(added.Succeeded, "Could not add host route via second probe utun: " + added.StandardError);
+            secondRouteAdded = true;
+            L3CommandResult routed = await RunAsync("/sbin/route", "-n", "get", Target4.ToString());
+            Assert.True(routed.Succeeded && L3MacOsSystemProbe.TryParseRouteGet(routed.StandardOutput, out L3MacRouteInfo routeInfo)
+                && routeInfo.Interface == secondName, "Target was not routed via second probe utun: " + routed.StandardOutput);
+
+            // 3. Replay the exact state tuple toward the second interface. PF state lookup happens before anchor rules;
+            //    with a floating state the datagram would be admitted/NAT-translated on second. With the generated
+            //    if-bound state rule it must not match on second and the pool outbound block silently drops it.
+            await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, Target4, sourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-if-bound-probe"), 64));
+            byte[]? leaked = await ReadMatchingMacTunAsync(second, packet => IsProbeUdp(packet, sourcePort), TimeSpan.FromMilliseconds(1500));
+            Assert.True(leaked is null, $"PF state created on {egress} was admitted on second interface {secondName} (floating-state leak): "
+                + (leaked is null ? "" : Convert.ToHexString(leaked.AsSpan(0, Math.Min(leaked.Length, 60)))));
+
+            // 4. Restore egress routing for the target: the same if-bound state on the original egress must still admit
+            //    the flow and return the kernel-translated Port Unreachable.
+            L3CommandResult removed = await RunAsync("/sbin/route", "-n", "delete", "-net", Target4 + "/32", "-interface", secondName);
+            Assert.True(removed.Succeeded, "Could not remove second-interface host route: " + removed.StandardError);
+            secondRouteAdded = false;
+            await backend.TunDevice.WritePacketAsync(RawPackets.Ipv4Udp(Lease2, Target4, sourcePort, 33434, Encoding.ASCII.GetBytes("tsl3-if-bound-probe"), 64));
+            byte[]? afterError = await ReadMatchingAsync(backend.TunDevice, packet => IsTranslatedPortUnreachable(packet, sourcePort), TimeSpan.FromSeconds(6));
+            Assert.True(afterError is not null, "The if-bound state on the configured egress did not admit the flow after routing for the target returned to that egress.");
+        }
+        finally
+        {
+            if (secondRouteAdded && secondName is not null)
+                _ = await RunAsync("/sbin/route", "-n", "delete", "-net", Target4 + "/32", "-interface", secondName);
+            if (second is not null) await second.DisposeAsync();
+            bool rolledBack = await backend.RollbackAsync();
+            string? lastError = backend.LastError;
+            await backend.DisposeAsync();
+            Assert.True(rolledBack, "Gateway rollback failed: " + lastError);
+        }
+        Assert.Equal(originalPfConf, await File.ReadAllBytesAsync("/etc/pf.conf"));
+        Assert.Equal(originalFwd4, await ReadSysctlAsync("net.inet.ip.forwarding"));
+        Assert.Equal(originalFwd6, await ReadSysctlAsync("net.inet6.ip6.forwarding"));
+        Assert.Equal(initialPf, await PfStatusAsync());
+        Assert.Equal(defaultBefore, await ReadDefaultSignatureAsync());
     }
 
     private static async Task DumpDiagnosticsAsync(L3MacOsGatewayBackend backend, string tag)

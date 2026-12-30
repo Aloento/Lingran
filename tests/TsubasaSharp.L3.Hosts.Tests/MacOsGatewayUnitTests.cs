@@ -18,7 +18,7 @@ public sealed class MacOsGatewayUnitTests
         new L3PolicyRule(new L3IpPrefix(IPAddress.Parse("2001:4860:4860::8888"), 128), L3TransportProtocols.Udp, L3PortRange.Any),
     ]);
 
-    internal static L3MacOsGatewayOptions MacOptions(string dir, byte families = L3AddressFamilies.All, L3PolicyTable? policy = null, string anchor = "tsl3gw") => new()
+    internal static L3MacOsGatewayOptions MacOptions(string dir, byte families = L3AddressFamilies.IPv4, L3PolicyTable? policy = null, string anchor = "tsl3gw") => new()
     {
         StateDirectory = dir,
         EgressInterface = "en0",
@@ -39,7 +39,7 @@ public sealed class MacOsGatewayUnitTests
         "load anchor \"com.apple\" from \"/etc/pf.anchors/com.apple\"\n";
 
     [Fact]
-    public void Dual_stack_pf_plan_covers_mandatory_drops_allowlist_egress_and_nat()
+    public void Ipv4_pf_plan_covers_mandatory_drops_if_bound_allowlist_egress_and_nat()
     {
         string dir = Path.Combine(Path.GetTempPath(), "tsl3-mac-" + Guid.NewGuid().ToString("N"));
         var options = MacOptions(dir);
@@ -48,38 +48,39 @@ public sealed class MacOsGatewayUnitTests
 
         Assert.Contains("block drop in quick on utun7 from any to self", filter);
         Assert.Contains("block drop in quick on utun7 inet proto icmp icmp-type 5", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 proto icmp6 icmp6-type 134", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 proto icmp6 icmp6-type 137", filter);
         Assert.Contains("block drop in quick on utun7 inet proto udp from any port { 67, 68 } to any", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 proto udp from any to any port { 546, 547 }", filter);
         Assert.Contains("block drop in quick on utun7 inet from any to 127.0.0.0/8", filter);
         Assert.Contains("block drop in quick on utun7 inet from any to 169.254.0.0/16", filter);
         Assert.Contains("block drop in quick on utun7 inet from any to 100.64.10.0/24", filter);
         Assert.Contains("block drop in quick on utun7 inet from any to 100.64.10.1/32", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 from any to fc00::/7", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 from any to fe80::/10", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 from any to fd00:10::/64", filter);
-        Assert.Contains("block drop in quick on utun7 inet6 from any to fd00:10::1/128", filter);
+        Assert.DoesNotContain("inet6", filter);
+        Assert.DoesNotContain("icmp6", filter);
+        Assert.DoesNotContain("fd00:10", filter);
         Assert.Contains("pass in quick on utun7 inet proto tcp from 100.64.10.0/24 to 8.8.8.8/32 no state", filter);
-        Assert.Contains("pass out quick on en0 inet proto tcp from 100.64.10.0/24 to 8.8.8.8/32 flags S/SA keep state", filter);
+        Assert.Contains("pass out quick on en0 inet proto tcp from 100.64.10.0/24 to 8.8.8.8/32 flags S/SA keep state (if-bound)", filter);
         Assert.Contains("pass in quick on utun7 inet proto udp from 100.64.10.0/24 to 8.8.4.4/32 port 53 no state", filter);
-        Assert.Contains("pass out quick on en0 inet proto udp from 100.64.10.0/24 to 8.8.4.4/32 port 53 keep state", filter);
+        Assert.Contains("pass out quick on en0 inet proto udp from 100.64.10.0/24 to 8.8.4.4/32 port 53 keep state (if-bound)", filter);
         Assert.Contains("pass in quick on utun7 inet proto icmp from 100.64.10.0/24 to 1.1.1.1/32 no state", filter);
+        Assert.Contains("pass out quick on en0 inet proto icmp from 100.64.10.0/24 to 1.1.1.1/32 keep state (if-bound)", filter);
         Assert.Contains("pass in quick on utun7 inet proto tcp from 100.64.10.0/24 to 9.9.9.9/32 port 8000:8100 no state", filter);
-        Assert.Contains("pass in quick on utun7 inet6 proto tcp from fd00:10::/64 to 2606:4700:4700::1111/128 port 443 no state", filter);
-        Assert.Contains("pass out quick on en0 inet6 proto tcp from fd00:10::/64 to 2606:4700:4700::1111/128 port 443 flags S/SA keep state", filter);
-        Assert.Contains("pass in quick on utun7 inet6 proto icmp6 from fd00:10::/64 to 2606:4700:4700::1001/128 no state", filter);
-        Assert.Contains("pass out quick on en0 inet6 proto udp from fd00:10::/64 to 2001:4860:4860::8888/128 keep state", filter);
+        Assert.Contains("pass out quick on en0 inet proto tcp from 100.64.10.0/24 to 9.9.9.9/32 port 8000:8100 flags S/SA keep state (if-bound)", filter);
         Assert.Contains("block drop in quick on utun7 from any to any", filter);
         Assert.Contains("block drop in quick on en0 inet from any to 100.64.10.0/24", filter);
-        Assert.Contains("block drop in quick on en0 inet6 from any to fd00:10::/64", filter);
         Assert.Contains("block drop out quick inet from 100.64.10.0/24 to any", filter);
-        Assert.Contains("block drop out quick inet6 from fd00:10::/64 to any", filter);
+        // Every stateful egress rule is explicitly if-bound: a default floating state could match on another
+        // interface after a route/egress change and bypass the non-egress block.
+        string[] stateful = filter.Split('\n').Where(l => l.Contains("keep state", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(5, stateful.Length);
+        Assert.All(stateful, line =>
+        {
+            Assert.StartsWith("pass out quick on en0 ", line, StringComparison.Ordinal);
+            Assert.Contains("keep state (if-bound)", line, StringComparison.Ordinal);
+        });
+        Assert.DoesNotContain("keep state\n", filter);
         // macOS PF evaluates NAT-translated return traffic against outbound anchor rules at the tunnel hook;
         // a quick out block on utunN would drop valid stateful replies (proven by real-gate counters/tcpdump).
         Assert.DoesNotContain("block drop out quick on utun7", filter);
         Assert.Contains("nat on en0 inet from 100.64.10.0/24 to any -> (en0)", plan.NatRules);
-        Assert.Contains("nat on en0 inet6 from fd00:10::/64 to any -> (en0)", plan.NatRules);
         Assert.DoesNotContain("label", plan.NatRules); // macOS pfctl rejects labels on nat rules (probed).
         Assert.DoesNotContain("default", filter);
         Assert.DoesNotContain("default", plan.NatRules);
@@ -93,11 +94,8 @@ public sealed class MacOsGatewayUnitTests
         Assert.DoesNotContain("to 10.0.0.0/8", filter.Substring(firstAllow)); // drops only appear before allows.
         int dropSelfIndex = filter.IndexOf("block drop in quick on utun7 from any to self", StringComparison.Ordinal);
         int dropLoopbackIndex = filter.IndexOf("block drop in quick on utun7 inet from any to 127.0.0.0/8", StringComparison.Ordinal);
-        int allowV6Index = filter.IndexOf("pass in quick on utun7 inet6 proto tcp", StringComparison.Ordinal);
         Assert.True(dropSelfIndex >= 0 && dropSelfIndex < firstAllow);
         Assert.True(dropLoopbackIndex >= 0 && dropLoopbackIndex < firstAllow);
-        Assert.True(dropSelfIndex < allowV6Index);
-        Assert.True(dropLoopbackIndex < allowV6Index);
         Assert.True(lastMandatory > 0);
     }
 
@@ -109,22 +107,18 @@ public sealed class MacOsGatewayUnitTests
             new L3PolicyRule(new L3IpPrefix(IPAddress.Any, 0), L3TransportProtocols.Tcp, L3PortRange.Any),
             new L3PolicyRule(new L3IpPrefix(IPAddress.IPv6Any, 0), L3TransportProtocols.Icmpv6),
         ]);
-        var plan = L3MacOsPfPlanBuilder.BuildForTun(MacOptions(dir, L3AddressFamilies.All, policy), "utun7", 1500);
+        var plan = L3MacOsPfPlanBuilder.BuildForTun(MacOptions(dir, policy: policy), "utun7", 1500);
         int allowAnyV4 = plan.FilterRules.IndexOf("pass in quick on utun7 inet proto tcp from 100.64.10.0/24 to 0.0.0.0/0", StringComparison.Ordinal);
         int dropMetadata = plan.FilterRules.IndexOf("block drop in quick on utun7 inet from any to 169.254.0.0/16", StringComparison.Ordinal);
         int dropSelf = plan.FilterRules.IndexOf("block drop in quick on utun7 from any to self", StringComparison.Ordinal);
         int dropLoopback = plan.FilterRules.IndexOf("block drop in quick on utun7 inet from any to 127.0.0.0/8", StringComparison.Ordinal);
         Assert.True(dropMetadata >= 0 && dropSelf >= 0 && dropLoopback >= 0 && allowAnyV4 > 0);
         Assert.True(dropMetadata < allowAnyV4 && dropSelf < allowAnyV4 && dropLoopback < allowAnyV4);
-
-        string v4Only = L3MacOsPfPlanBuilder.BuildForTun(MacOptions(dir, L3AddressFamilies.IPv4, policy), "utun7", 1500).FilterRules;
-        Assert.DoesNotContain("inet6", v4Only);
-        Assert.DoesNotContain("icmp6", v4Only);
-        Assert.DoesNotContain("fd00:10", v4Only);
-        string v6Only = L3MacOsPfPlanBuilder.BuildForTun(MacOptions(dir, L3AddressFamilies.IPv6, policy), "utun7", 1500).FilterRules;
-        Assert.DoesNotContain("inet proto", v6Only);
-        Assert.DoesNotContain("100.64.10", v6Only);
-        Assert.DoesNotContain("inet from", v6Only);
+        Assert.DoesNotContain("inet6", plan.FilterRules);
+        Assert.DoesNotContain("icmp6", plan.FilterRules);
+        Assert.DoesNotContain("fd00:10", plan.FilterRules);
+        Assert.Throws<NotSupportedException>(() => MacOptions(dir, L3AddressFamilies.All, policy).Validate());
+        Assert.Throws<NotSupportedException>(() => MacOptions(dir, L3AddressFamilies.IPv6, policy).Validate());
     }
 
     [Fact]
@@ -144,6 +138,10 @@ public sealed class MacOsGatewayUnitTests
         Assert.Contains("dummynet-anchor \"com.apple/*\"", applied);
         Assert.Throws<L3GatewayException>(() => L3MacOsPfPlanBuilder.InjectAnchorHooks(applied, "tsl3gw", "tsl3gw_nat"));
         Assert.Throws<L3GatewayException>(() => L3MacOsPfPlanBuilder.InjectAnchorHooks("anchor \"tsl3gw\"\n", "tsl3gw", "tsl3gw_nat"));
+        L3GatewayException includeEx = Assert.Throws<L3GatewayException>(() => L3MacOsPfPlanBuilder.InjectAnchorHooks("include \"/etc/pf.anchors/extra.conf\"\n" + original, "tsl3gw", "tsl3gw_nat"));
+        Assert.Contains("include directive", includeEx.Message);
+        L3GatewayException skipEx = Assert.Throws<L3GatewayException>(() => L3MacOsPfPlanBuilder.InjectAnchorHooks("set skip on utun7\n" + original, "tsl3gw", "tsl3gw_nat"));
+        Assert.Contains("set skip", skipEx.Message);
 
         string crlf = original.Replace("\n", "\r\n");
         string crlfApplied = L3MacOsPfPlanBuilder.InjectAnchorHooks(crlf, "tsl3gw", "tsl3gw_nat");
@@ -166,8 +164,9 @@ public sealed class MacOsGatewayUnitTests
     public void Mac_options_and_journal_validate_identity_and_tampering()
     {
         string dir = Path.Combine(Path.GetTempPath(), "tsl3-mac-" + Guid.NewGuid().ToString("N"));
-        var options = MacOptions(dir, L3AddressFamilies.All);
+        var options = MacOptions(dir);
         options.Validate();
+        Assert.Throws<NotSupportedException>(() => MacOptions(dir, L3AddressFamilies.All).Validate());
         Assert.ThrowsAny<ArgumentException>(() => (options with { TunName = "utun01" }).Validate());
         Assert.ThrowsAny<ArgumentException>(() => (options with { TunName = "eth0" }).Validate());
         Assert.ThrowsAny<ArgumentException>(() => (options with { EgressInterface = "en0;drop" }).Validate());
@@ -203,7 +202,6 @@ public sealed class MacOsGatewayUnitTests
         parsed.PfEnableRequested = true;
         parsed.PfToken = "1234567890";
         parsed.Sysctls.Add(new L3SysctlJournalEntry { Key = "net.inet.ip.forwarding", Original = "0", Applied = "1" });
-        parsed.Sysctls.Add(new L3SysctlJournalEntry { Key = "net.inet6.ip6.forwarding", Original = "0", Applied = "1" });
         Assert.True(L3MacOsGatewayJournal.Deserialize(JsonSerializer.Serialize(parsed)).Matches(options));
 
         parsed.PfConfOriginalBase64 = "not-base64";
@@ -240,6 +238,51 @@ public sealed class MacOsGatewayUnitTests
         journal.PfConfOriginalBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(foreign));
         journal.PfConfOriginalSha256 = L3MacOsGatewayJournal.Sha256Hex(Encoding.UTF8.GetBytes(foreign));
         Assert.Throws<L3GatewayException>(() => L3MacOsGatewayJournal.Deserialize(JsonSerializer.Serialize(journal)));
+    }
+
+    [Fact]
+    public void Routing_table_parser_reads_abbreviated_host_and_v6_routes_and_fails_closed_on_garbage()
+    {
+        const string v4 = "Routing tables\n\nInternet:\n" +
+            "Destination        Gateway            Flags               Netif Expire\n" +
+            "default            192.168.64.1       UGScg                 en0\n" +
+            "100.64.10/24       utun4              USc                 utun4\n" +
+            "100.64.10.1        100.64.10.1        UH                  utun4\n" +
+            "100.64.10.2/32     link#7             UHLS                en0\n" +
+            "100.64.10.128/25   link#7             USc                 en0\n" +
+            "100.64.8/23        link#7             USc                 en0\n" +
+            "127                127.0.0.1          UCS                   lo0\n" +
+            "224.0.0/4          link#7             UmCS                  en0      !\n";
+        Assert.True(L3MacOsSystemProbe.TryParseRoutingTable(v4, ipv6: false, out List<L3MacRouteEntry> routes));
+        Assert.Equal(8, routes.Count);
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("100.64.10.0"), 24)) && r.Interface == "utun4");
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("100.64.10.1"), 32)) && r.Interface == "utun4");
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("100.64.10.2"), 32)) && r.Interface == "en0");
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("100.64.10.128"), 25)) && r.Interface == "en0");
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("100.64.8.0"), 23)) && r.Interface == "en0");
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("127.0.0.0"), 8)));
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("224.0.0.0"), 4)));
+        Assert.Contains(routes, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Any, 0)) && r.Interface == "en0");
+
+        const string v6 = "Routing tables\n\nInternet6:\n" +
+            "Destination                             Gateway                         Flags               Netif Expire\n" +
+            "default                                 fe80::1%en0                     UGcIg                 en0\n" +
+            "fd00:10::/64                            utun4                           USc                 utun4\n" +
+            "fd00:10::1                              utun4                           UH                  utun4\n" +
+            "2001:db8::2%en0                         link#7                          UHL                 en0\n" +
+            "fe80::%utun4/64                         utun4                           UcI                 utun4\n";
+        Assert.True(L3MacOsSystemProbe.TryParseRoutingTable(v6, ipv6: true, out List<L3MacRouteEntry> routes6));
+        Assert.Equal(5, routes6.Count);
+        Assert.Contains(routes6, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("fd00:10::"), 64)) && r.Interface == "utun4");
+        Assert.Contains(routes6, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("fd00:10::1"), 128)) && r.Interface == "utun4");
+        Assert.Contains(routes6, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("2001:db8::2"), 128)) && r.Interface == "en0");
+        Assert.Contains(routes6, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.Parse("fe80::"), 64)) && r.Interface == "utun4");
+        Assert.Contains(routes6, r => r.Prefix.Equals(new L3IpPrefix(IPAddress.IPv6Any, 0)));
+
+        Assert.False(L3MacOsSystemProbe.TryParseRoutingTable("Routing tables\nInternet:\nDestination Gateway Flags Netif Expire\n", ipv6: false, out _));
+        Assert.False(L3MacOsSystemProbe.TryParseRoutingTable("Destination Gateway Flags Netif\nnot-a-route here X en0\n", ipv6: false, out _));
+        Assert.False(L3MacOsSystemProbe.TryParseRoutingTable("Destination Gateway Flags Netif\nfd00::/64 utun4 USc utun4\n", ipv6: false, out _));
+        Assert.False(L3MacOsSystemProbe.TryParseRoutingTable("Destination Gateway Flags Netif\n100.64.10.0/24 utun4 USc utun4\n", ipv6: true, out _));
     }
 
     [Fact]

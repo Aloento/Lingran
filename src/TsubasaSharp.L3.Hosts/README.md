@@ -1,7 +1,7 @@
 # TsubasaSharp.L3.Hosts
 
 Platform host slice for the self-owned QUIC-L3/1 path. This project contains the **Linux kernel gateway
-backend**, the **macOS (Darwin) kernel gateway backend (pre-fix snapshot; see the warning in its section)**,
+backend**, the **partial IPv4-only macOS (Darwin) gateway backend (not M2-M accepted; see its section)**,
 the shared host lifecycle, the reusable platform TUN adapter, the explicit opt-in client host (`L3TunHost`) and
 its Linux client route/address transaction backend. CLI and ServerHost compose this project only when `l3`
 is explicitly configured; see [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md). It does not use any legacy
@@ -97,54 +97,62 @@ gateway, relay, firewall or TunPipeline code.
 - Config/CLI/ServerHost wiring: strict `l3` schema (client/server) and validation live in `TsubasaSharp.Config`;
   `TsubasaSharp.Cli` maps `l3` + `--l3 --l3-state-dir`, trust roots and bearer credentials into `L3TunHost`
   and keeps fatal faults applied until explicit Ctrl+C cleanup; `TsubasaSharp.ServerHost` maps `l3` to the
-  Linux or macOS gateway options, shares one `L3PolicyTable` and lease options with the QUIC server via
-  `L3GatewayHost`, selects the platform backend (or an embedding factory) and rejects both factories or
-  cross-platform overrides. Unsupported platforms fail closed with `host.l3_platform_unsupported`.
+  Linux or IPv4-only macOS gateway options (macOS `includeIpv6` is rejected fail-closed; Linux keeps dual-stack),
+  shares one `L3PolicyTable` and lease options with the QUIC server via `L3GatewayHost`, selects the platform
+  backend (or an embedding factory) and rejects both factories or cross-platform overrides. Unsupported
+  platforms fail closed with `host.l3_platform_unsupported`.
 - Tests: `TsubasaSharp.ServerHost.Tests/ServerHostL3Tests.cs` covers Linux/macOS option mapping and native-gated
   loopback composition; `TsubasaSharp.Cli.Tests/CliL3Tests.cs` covers offline checks and gates;
   `TsubasaSharp.Cli.Tests/CliL3EndToEndTests.cs` drives the actual server CLI and client CLI over loopback
   MsQuic with injected gateway/certificate/TUN/platform seams (it does not exercise a real client OS TUN or
   real kernel NAT/ICMP). See [QUIC-L3/1 host opt-in](../../docs/en/l3-host.md) for the evidence boundary.
 
-## macOS (Darwin) server gateway backend (M2-M, pre-fix snapshot)
-
-> [!WARNING]
-> The macOS backend merged here is the **pre-fix snapshot**. Independent review returned **NEEDS-CHANGES**
-> (blockers include overlapping lease-pool route detection, PF floating-state egress pinning, and
-> incomplete/overclaiming IPv6/ICMPv6/MSS gates). Fixes are in progress on a separate branch and must be merged
-> before claiming M2-M/macOS gateway verification. The evidence statements below are copied from the pre-fix
-> branch README as historical context, not accepted final verification for this branch. CLI strict-config
-> wiring is now done in `ServerHost`; LaunchDaemon packaging is still not included.
+## macOS (Darwin) gateway backend — partial IPv4-only slice (NOT M2-M accepted)
 
 `L3MacOsGatewayBackend` implements `IL3GatewayBackend` for macOS 14+ (root / LaunchDaemon), using only C# and
-macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/sbin/pfctl`, Darwin `sysctlbyname`):
+macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/usr/sbin/netstat`, `/sbin/pfctl`, Darwin
+`sysctlbyname`). **This revision is explicitly a partial IPv4-only backend, not M2-M acceptance:** IPv6/NAT66 is
+rejected by `L3MacOsGatewayOptions.Validate` (`NotSupportedException`) and has no real test. IPv4 Fragmentation Needed,
+IPv6 Packet Too Big, Time Exceeded and TCP MSS clamping are also outside the proven gate. Do not advertise macOS
+IPv6/NAT66 or M2-M completion from this branch.
 
 - **utun**: opens `MacOsUtunDevice` with `TunName = "auto"` (kernel-assigned exclusive `utunN`) or an explicit canonical
-  `utunN`; refuses an existing interface. Configures MTU 1280..1500, gateway `/32` and `/128` on the utun, and exposes the
-  non-owning `L3PlatformTunDevice` adapter to the QUIC server. The four-byte AF header stays inside `MacOsUtunDevice`.
-- **Routing/forwarding**: adds only the enabled lease-pool prefix route(s) via `route -n add -net ... -interface utunN`
-  (IPv6 `-inet6`); preflight refuses an existing exact pool route or a pool overlapping any host/egress address subnet.
-  It never changes the default route and verifies the recorded default gateway/interface is unchanged after apply.
-  Only `net.inet.ip.forwarding` and `net.inet6.ip6.forwarding` are read, journaled before write, set to 1 and read back;
-  rollback restores only journaled originals after confirming the current value is still ours. The Darwin sysctl reader
-  uses `sysctlbyname`, not shell parsing.
+  `utunN`; refuses an existing interface. Configures MTU 1280..1500 and the IPv4 gateway `/32` on the utun, and exposes
+  the non-owning `L3PlatformTunDevice` adapter to the QUIC server. The four-byte AF header stays inside `MacOsUtunDevice`.
+- **Routing/forwarding**: adds only the enabled IPv4 lease-pool prefix route via
+  `route -n add -net <pool> -interface utunN`. The full bounded routing table (`netstat -rn -f inet`) is read at
+  preflight, immediately before route add, and after apply. Preflight rejects ANY non-default route overlapping the
+  pool: exact pool route, a more-specific host/split prefix inside the pool (for example `100.64.10.2/32` or
+  `100.64.10.128/25`), or a covering non-default prefix. Apply/verify accepts only the exact pool prefix via the owned
+  utun plus the kernel-created `/32` host route for the utun gateway address, and fails closed on any other overlap.
+  Rollback reads the full table, deletes only the exact pool route attached to the journaled utun (never a foreign
+  route), and fails closed if the post-delete routing-table read or parse fails. It never changes the default route,
+  which is verified unchanged after apply. Only `net.inet.ip.forwarding` is read, journaled before write, set to 1
+  and read back via `sysctlbyname`; IPv6 forwarding is never touched. Rollback restores only the journaled original
+  after confirming the current value is still ours.
 - **PF filter anchor** (`PfAnchorName`, default `tsl3gw`): mounted by a journaled insertion into the exact system
   `pf.conf` (`nat-anchor "<name>_nat"` before translation directives, `anchor "<name>"` before filtering directives) and
-  loaded with `pfctl -a <name> -f`. Rules in order: mandatory drops of ICMP redirects (type 5), ICMPv6 RA/redirect
-  (134/137), DHCPv4/v6 ports from the tunnel, every host address (`to self`), all `L3SpecialAddresses` prefixes, the full
-  lease pool and gateway, **before** any allow rule; then the public-only allowlist expressed as stateless inbound pass
-  rules plus stateful `pass out quick on <egress>` rules (`flags S/SA keep state` for TCP, `keep state` for UDP/ICMP).
-  State is deliberately created only on the egress outbound rule so the egress interface is part of flow admission;
-  pool-sourced packets that do not match an egress allow rule are dropped on every interface. Unsolicited
+  loaded with `pfctl -a <name> -f`. `pf.conf` containing an active `include` directive or `set skip` is rejected
+  because anchor ordering cannot be proven around included rules and a skip could bypass the gateway rules.
+  Rules in order: mandatory drops of ICMP redirects (type 5), DHCPv4 ports 67/68 from the tunnel, every host address
+  (`to self`), all `L3SpecialAddresses` IPv4 prefixes, the full lease pool and gateway, **before** any allow rule;
+  then the public-only IPv4 allowlist expressed as stateless inbound `no state` pass rules plus stateful
+  `pass out quick on <egress>` rules (`flags S/SA keep state (if-bound)` for TCP, `keep state (if-bound)` for
+  UDP/ICMP). State is created only on the egress outbound rule and is explicitly **if-bound**, pinning each state to
+  the egress interface so a default floating state cannot match and pass/NAT a flow on another interface after a
+  route or egress change. Readback (`pfctl -a <name> -sr`) verifies every keep-state rule carries `(if-bound)` and at
+  least one such rule exists; macOS pfctl preserves the canonical `keep state (if-bound)` text (probed on CI).
+  Pool-sourced packets that do not match an egress allow rule are dropped on every interface. Unsolicited
   egress-to-pool traffic is dropped at the egress inbound hook when it has no PF state (the real gate confirmed via
   PF rule counters and tcpdump that stateful returns bypass that drop and that macOS PF re-evaluates translated
   returns at the tunnel outbound hook, so no blanket outbound quick block is installed on the tunnel). Every rule
-  carries a `label "tsl3:v1:f:NNN"` manifest read back from `pfctl -a <name> -sr`; labels are compared in order
-  (distinct first occurrence; PF expands `self` and port lists sharing the label). No user-space packet processing,
-  NAT, forwarding or ICMP synthesis exists in the backend.
-- **PF NAT anchor** (`<name>_nat`): `nat on <egress> inet from <pool4> to any -> (<egress>)` and the inet6 NAT66+
-  equivalent, read back with `pfctl -a <name>_nat -sn` (macOS pfctl rejects labels on nat rules, so readback checks the
-  rule count and normalized `nat on ... -> (...)` signatures). No rdr/binat/full-cone/hairpin rule is installed.
+  carries a `label "tsl3:v1:f:NNN"` manifest compared in order (distinct first occurrence; PF expands `self` and
+  port lists sharing the label). Readback verifies label order, if-bound presence and NAT signatures, not the full
+  canonical filter text. No user-space packet processing, NAT, forwarding or ICMP synthesis exists in the backend.
+- **PF NAT anchor** (`<name>_nat`): IPv4 `nat on <egress> inet from <pool4> to any -> (<egress>)`, read back with
+  `pfctl -a <name>_nat -sn` (macOS pfctl rejects labels on nat rules, so readback checks the rule count and normalized
+  `nat on ... -> (...)` signature). No rdr/binat/full-cone/hairpin rule is installed. NAT66 is not enabled: IPv6
+  options are rejected before any plan or kernel state is produced.
 - **PF enable reference**: uses `pfctl -E` and records the returned token in the journal before continuing; rollback
   releases only that token with `pfctl -X`, preserving any other PF enable reference. If `-E` fails without a token the
   flag is cleared; if it was accepted ambiguously without a journaled token, recovery fails closed and requires manual
@@ -153,44 +161,63 @@ macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/sbin/
   `pfctl -k <address>` only for residual target addresses, re-reads `pfctl -ss`, and returns false on any timeout,
   residual or command error so `L3QuicServer` keeps the lease QUARANTINED. Startup clears all residual pool states before
   the listener binds; rollback flushes only the owned anchors, clears pool states and removes only verified-owned routes.
+  `ClearLeaseAsync` returns false for a lease claiming a disabled family (including IPv6 on this backend).
 - **Journal/recovery**: `L3MacOsGatewayJournal` v1 records requested/actual TUN name, egress, anchor names, pools,
   families, MTU/TTL/EgressMtu, exact original `pf.conf` bytes + SHA-256, planned applied hash, touched/enable flags, PF
   token and original/applied forwarding sysctls. Tampered, mismatched or foreign journals fail closed. Recovery flushes
   anchors, restores `pf.conf` only when its current hash is our applied or original hash (never over a foreign edit),
   clears states, restores sysctls, removes owned routes, disposes the TUN and releases the token; failures keep the
-  journal and set Faulted for retry.
-- **Preflight**: root/macOS version check, egress existence/UP/RUNNING/MTU/usable address and default route per enabled
-  family, local-address/pool conflicts, no existing exact pool route/TUN/anchor/hook, anchor reads empty, state table
-  readable, `pfctl -n -f` check of the modified complete ruleset and both anchor rule files. No system object is changed
-  before preflight succeeds.
+  journal and set Faulted for retry (best-effort cleanup may already have released some resources while the journal
+  remains for an idempotent retry). `AtomicWriteFileAsync` preserves Unix mode only, not owner/group/xattrs/ACL;
+  standard root-owned `/etc/pf.conf` is assumed.
+- **Preflight**: root/macOS version check, egress existence/UP/RUNNING/MTU/usable IPv4 address and default route, full
+  routing-table overlap check, local-address/pool conflict, no existing TUN/anchor/hook, anchor and state reads, readable
+  `pf.conf`, and `pfctl -n -f` syntax checks of the modified complete ruleset and both anchor rule files. No system
+  object is changed before preflight succeeds.
 
-### Pre-fix macOS evidence statements (not accepted final verification)
+### What is proven vs unproven on macOS
 
-- Unit/fake-kernel tests (cross-platform) cover options, PF plan/order/NAT, hook injection, journal validation,
-  ifconfig/route parsers, PF state parser/cleaner and full apply/rollback/recovery/quarantine state machines with the
-  exact command sequences. These run on Windows and in the CI unit step.
-- The guarded `macos-gateway` CI job runs on GitHub-hosted macOS (`macos-latest`) with passwordless sudo, a backup and
-  EXIT-trap restore of `/etc/pf.conf`, unique test pool `100.64.10.0/24`, anchors `tsl3gate`/`tsl3gate_nat`, and never
-  modifies the default route. **Proven by the real kernel gate on 2026-12-30 (run 52697637427, macOS 26 arm64,
-  tests 2/2 passed; unit tests 83/83):** anchor hook insertion/load/readback, IPv4 forwarding set/readback, owned pool
-  route, kernel ICMPv4 echo request/reply through NAT44 state, raw TCP SYN -> translated SYN-ACK, host-service
-  isolation and mandatory destination drops under an allow-all policy, per-lease PF state removal with residual
-  readback, and rollback restoring `/etc/pf.conf` bytes, forwarding sysctls, initial PF status, default route and
-  removing the TUN/owned route. `Real_macos_gateway_translates_kernel_icmp_errors_for_nat44` proved kernel-generated
-  ICMPv4 Destination Unreachable / Port Unreachable (type 3, code 3 from 1.1.1.1 for a closed UDP port) matched the
-  PF NAT44 state and was translated back to the lease, including the outer destination and quoted inner IPv4/UDP
-  tuple (outer 1.1.1.1 -> 100.64.10.2, inner source egress address:port -> 100.64.10.2:40403, inner destination
-  1.1.1.1:33434).
-- **Remaining unproven/hard gaps to track honestly:** IPv6/NAT66 real-kernel traffic is opt-in
-  (`TSUBASHARP_L3_MACOS_GATEWAY_IPV6_TEST=1`) because GitHub's macOS runners have no global IPv6 egress/default route;
-  the IPv6 test must be run on a dual-stack macOS host (it throws an explicit not-proven message when enabled on the
-  current runner). Deterministic IPv4 Fragmentation Needed (type 3 code 4) / IPv6 Packet Too Big (type 2) / Time
-  Exceeded translation is expected from the same PF stateful NAT path but has not been exercised on a controlled
-  network: hosted runners provide no controlled path MTU, and TTL=2 / TTL=1 UDP probes drew no Time-Exceeded reply
-  on this runner. TCP MSS clamping is not implemented in the PF plan (PF scrub max-mss is not wired; Linux nft covers
-  its baseline). Recovery after a crash in the tiny window between `pfctl -E` returning and its token being journaled
-fails closed with manual-cleanup guidance. LaunchDaemon packaging/CLI strict-config wiring belongs to host wiring and
-is not in this project yet.
+- Unit/fake-kernel tests (cross-platform, **89/89 passing locally and in CI**) cover options (including IPv6 rejection),
+  IPv4 PF plan/order/if-bound state/NAT, hook injection and rejection of `include`/`set skip`, journal validation,
+  ifconfig/route/netstat parsers, routing-table overlap preflight for more-specific/split/covering routes, preservation
+  of unrelated routes, apply-time route conflict verification and rollback keeping foreign routes, own gateway host
+  route allowance, fail-closed post-delete route readback, PF state parser/cleaner, if-bound readback rejection, and full
+  apply/rollback/recovery/quarantine state machines with exact command sequences.
+- The guarded `macos-gateway` CI job runs on GitHub-hosted macOS (`macos-latest`, macOS 26 arm64) with passwordless sudo,
+  a backup and EXIT-trap restore of `/etc/pf.conf`, unique test pool `100.64.10.0/24`, anchors
+  `tsl3gate`/`tsl3gate_nat`, and never modifies the default route. **Real gate run `52708919781` (2026-12-30): unit
+  89/89, real kernel tests 3/3 passed.**
+  - `Real_macos_gateway_ipv4_nat_filter_icmp_tcp_and_cleanup` [3 s]: utun open/config, PF hook insertion/load/readback
+    including `(if-bound)`, IPv4 forwarding set/readback, owned pool route, kernel ICMPv4 echo request/reply through
+    NAT44 state, raw TCP SYN -> translated SYN-ACK, host-service isolation and mandatory destination drops under an
+    allow-all policy, per-lease PF state removal with residual readback, rollback restoring `/etc/pf.conf` bytes,
+    forwarding sysctls, initial PF status and default route, and removing the TUN/owned route.
+  - `Real_macos_gateway_translates_kernel_icmp_errors_for_nat44` [822 ms]: kernel-generated ICMPv4 Destination
+    Unreachable / Port Unreachable (type 3, code 3 from 1.1.1.1 for closed UDP port 33434) matched the PF NAT44 state
+    and was translated back to the lease, including both the outer IPv4 destination (1.1.1.1 -> 100.64.10.2) and the
+    quoted inner IPv4/UDP tuple (restored to the lease's original tuple 100.64.10.2:40403 -> 1.1.1.1:33434).
+    Observed TUN RX: `len=77 ipv4 1.1.1.1->100.64.10.2 proto=1 ... payload0=3`.
+  - `Real_macos_gateway_if_bound_state_not_admitted_on_second_interface` [2 s] proved egress pinning on the real kernel:
+    it created a PF state on `en0` (lease 100.64.10.2:40410 -> 1.1.1.1:33434) and observed the translated ICMPv4 Port
+    Unreachable; opened an independent second utun and added only a host route `1.1.1.1/32` via that second utun (no
+    default route changed); replayed the exact state tuple and asserted that no matching UDP probe was emitted on the
+    second interface (the non-egress pool outbound block drops it because the if-bound state cannot match there);
+    then removed the host route and observed the translated Port Unreachable again on `en0` (two
+    `TUN RX len=75 ... proto=1 ... payload0=3` events). Cleanup restored `PF_CONF_RESTORED`, PF Disabled, both
+    forwarding sysctls 0 and the default route unchanged.
+- **Remaining unproven / out of scope (explicitly partial; do not claim M2-M):**
+  - IPv6/NAT66/ICMPv6 real-kernel traffic is **not supported** in this slice. `L3MacOsGatewayOptions.Validate` rejects
+    any IPv6-enabled family with `NotSupportedException`; there is no IPv6 real test. Completing it requires a
+    controlled IPv6 host plus NAT66, ICMPv6 and Packet Too Big real gates.
+  - IPv4 Fragmentation Needed (type 3 code 4), Time Exceeded (type 11) and IPv6 Packet Too Big (type 2) translation are
+    not exercised by the gate; earlier TTL=2/TTL=1 UDP probes drew no Time-Exceeded reply on hosted runners and there
+    is no controlled path-MTU network. Only ICMPv4 Port Unreachable (type 3 code 3) is proven on the real kernel.
+  - TCP MSS clamping is not implemented in the PF plan (PF scrub max-mss is not wired).
+  - Generic `L3GatewayHost` does not validate that backend lease/policy options match the server options; that shared
+    seam is owned by the host slice, and callers must pass matching `L3MacOsGatewayOptions` to the backend and
+    `L3QuicServerOptions` to the server.
+  - Recovery in the tiny window between `pfctl -E` returning and its token being journaled fails closed with
+    manual-cleanup guidance. LaunchDaemon packaging/CLI strict-config wiring belongs to host wiring.
 
 ## Explicitly not in this slice / still open
 
@@ -200,10 +227,9 @@ is not in this project yet.
 - Real privileged client OS runs (Linux `/dev/net/tun` + route/rule apply, Windows Wintun, macOS utun) have not
   been executed in this branch; client composition tests use injected TUN/platform doubles with real loopback
   MsQuic.
-- The macOS server gateway in this branch is a pre-fix snapshot under review (NEEDS-CHANGES; see warning above);
-  fixes must be merged before any macOS M2-M/verification claim. The Windows (Wintun + kernel forwarding + WFP +
-  WinNAT/RRAS) gateway backend is a separate slice and is not implemented in this branch. Linux and macOS real
-  gates are not by themselves v1 completion.
+- The Windows (Wintun + kernel forwarding + WFP + WinNAT/RRAS) gateway backend is a separate slice and is not
+  implemented in this branch. The macOS backend is IPv4-only and not M2-M accepted; IPv6/NAT66 is rejected. Linux
+  and partial macOS real gates are not by themselves v1 completion.
 - Desktop UI does not expose or wire `l3`; there is no installer or service manager yet.
 - No OS-level kill switch (D1 open).
 - The real-root Linux netns gate is verified on A1 (Ubuntu aarch64 kernel 7.0.0-1013-oracle, 4 cores, root
@@ -218,8 +244,6 @@ Normal unit tests (cross-platform, no privileges):
 ```
 dotnet test tests/TsubasaSharp.L3.Hosts.Tests/TsubasaSharp.L3.Hosts.Tests.csproj -c Release
 ```
-
-In the branch's 2026-12-30 local Windows x64 Debug run, **86/86** tests passed (all cross-platform/fake-kernel tests; the macOS snapshot tests are pre-fix and under review, and real Linux/macOS gates remain separately gated).
 
 They cover nftables script/plan generation (mandatory special drops before accept, conditional MSS at 1280/1400/1500
 and with a smaller TUN MTU, family validation), journal v2 identity/pools/families/sysctl-key validation, ctnetlink
