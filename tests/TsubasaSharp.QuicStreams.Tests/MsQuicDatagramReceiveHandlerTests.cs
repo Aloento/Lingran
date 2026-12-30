@@ -67,27 +67,43 @@ public sealed class MsQuicDatagramReceiveHandlerTests
         await pair.Client.Connection.SendDatagramAsync(payload);
         Assert.True(await ThinQuicTestData.WaitUntilAsync(() => queuedDatagrams.Reader.Count == 1, TimeSpan.FromSeconds(5)));
 
-        using var handlerEntered = new ManualResetEventSlim();
-        using var releaseHandler = new ManualResetEventSlim();
+        var handlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var handlerCompleted = 0;
         Task installTask = Task.Run(() => pair.Server.SetDatagramReceiveHandler(_ =>
         {
-            handlerEntered.Set();
-            releaseHandler.Wait(TimeSpan.FromSeconds(10));
+            handlerEntered.TrySetResult();
+            releaseHandler.Task.GetAwaiter().GetResult();
             Interlocked.Increment(ref handlerCompleted);
         }));
-        Assert.True(handlerEntered.Wait(TimeSpan.FromSeconds(5)));
+        try
+        {
+            await handlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            FieldInfo handlerField = typeof(MsQuicConnection)
+                .GetField("_datagramReceiveHandler", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("The datagram receive handler field was not found.");
 
-        Task disposeTask = pair.Server.DisposeAsync().AsTask();
-        await pair.Server.Closed.WaitAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(150);
-        Assert.False(disposeTask.IsCompleted);
-        Assert.Equal(0, Volatile.Read(ref handlerCompleted));
+            Task disposeTask = pair.Server.DisposeAsync().AsTask();
+            Assert.True(await ThinQuicTestData.WaitUntilAsync(() => handlerField.GetValue(pair.Server) is null, TimeSpan.FromSeconds(5)));
+            Assert.False(disposeTask.IsCompleted);
+            Assert.Equal(0, Volatile.Read(ref handlerCompleted));
 
-        releaseHandler.Set();
-        await installTask.WaitAsync(TimeSpan.FromSeconds(5));
-        await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, Volatile.Read(ref handlerCompleted));
+            releaseHandler.TrySetResult();
+            await installTask.WaitAsync(TimeSpan.FromSeconds(5));
+            await disposeTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(1, Volatile.Read(ref handlerCompleted));
+        }
+        finally
+        {
+            releaseHandler.TrySetResult();
+            try
+            {
+                await installTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception)
+            {
+            }
+        }
     }
 
     private static T GetPrivateField<T>(MsQuicConnection connection, string name)
