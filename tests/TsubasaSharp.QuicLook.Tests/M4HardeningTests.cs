@@ -349,9 +349,26 @@ public sealed class M4HardeningTests
         Assert.Equal(0, connection.ActiveStreamCountForTests);
         Assert.Equal(1, connection.RetiredReceiveStateCountForTests);
         const int lateBytes = 4_000_000;
-        server.SendServerStreamData(0, 5, false, new byte[lateBytes]);
         ulong expected = 5UL + (ulong)lateBytes;
-        await WaitUntilAsync(() => connection.LocalConnectionHighestReceivedForTests == expected, cts.Token);
+        // The synthetic server sends UDP without retransmission. A single 4 MB burst can overflow
+        // a small OS receive queue (for example when Linux clamps SO_RCVBUF) and silently drop
+        // the final datagram, leaving the highest-offset wait stuck forever. Send small batches and
+        // wait for each batch to be accounted before sending the next; a batch is only ~29 KB, well
+        // below even a clamped socket receive queue, so this exercises flow control deterministically.
+        byte[] lateData = new byte[lateBytes];
+        const int packetsPerBatch = 32;
+        const int streamChunkBytes = 900; // matches SyntheticQuicServer.SendServerStreamData
+        const int batchBytes = packetsPerBatch * streamChunkBytes;
+        for (int sent = 0; sent < lateBytes;)
+        {
+            int take = Math.Min(batchBytes, lateBytes - sent);
+            server.SendServerStreamData(0, 5UL + (ulong)sent, false, lateData.AsSpan(sent, take).ToArray());
+            sent += take;
+            ulong batchEnd = 5UL + (ulong)sent;
+            await WaitUntilAsync(() => connection.IsClosed || connection.LocalConnectionHighestReceivedForTests >= batchEnd, cts.Token);
+            Assert.False(connection.IsClosed, "Connection closed while accounting late retired-stream data.");
+        }
+        Assert.Equal(expected, connection.LocalConnectionHighestReceivedForTests);
         Assert.Equal(expected, connection.LocalConnectionConsumedBytesForTests);
         ulong maxData = (ulong)U2LookSpec.InitialMaxData;
         Assert.InRange(connection.LocalConnectionFlowLimitForTests, expected + maxData - maxData / 4, expected + maxData);
