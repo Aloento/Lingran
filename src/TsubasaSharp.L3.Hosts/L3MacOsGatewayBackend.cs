@@ -848,11 +848,12 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
     {
         string[] args = ipv6 ? ["-n", "get", "-inet6", "default"] : ["-n", "get", "default"];
         L3CommandResult result = await RunAsync(_options.RoutePath, args, cancellationToken).ConfigureAwait(false);
+        // macOS route(8) can exit 0 while reporting "not in table" on stderr (observed for a missing IPv6
+        // default route on GitHub's macOS 26 arm64 runner). Absence is determined from the output, not only
+        // from a non-zero exit status.
+        if (L3MacOsSystemProbe.IsMissingRouteOutput(result.StandardError + "\n" + result.StandardOutput)) return "<absent>";
         if (!result.Succeeded)
-        {
-            if (L3MacOsSystemProbe.IsMissingRouteOutput(result.StandardError + "\n" + result.StandardOutput)) return "<absent>";
             throw new L3GatewayException($"Could not read a default IPv{(ipv6 ? 6 : 4)} route: " + Describe(result));
-        }
         if (!L3MacOsSystemProbe.TryParseRouteGet(result.StandardOutput, out L3MacRouteInfo info)
             || info.Destination != "default" || string.IsNullOrWhiteSpace(info.Interface) || string.IsNullOrWhiteSpace(info.Gateway))
             throw new L3GatewayException($"Could not parse a default IPv{(ipv6 ? 6 : 4)} route: " + Describe(result));

@@ -61,6 +61,7 @@ internal sealed class FakeMacKernel : IL3CommandRunner
     public string DefaultV4Gateway = "192.168.64.1";
     public string DefaultV4Interface = "en0";
     public bool HasDefaultV6 = true;
+    public bool MissingRouteGetReportedWithZeroExit;
     public string DefaultV6Gateway = "fe80::1";
     public string DefaultV6Interface = "en0";
     public int PfRefCount;
@@ -273,12 +274,15 @@ internal sealed class FakeMacKernel : IL3CommandRunner
     {
         if (v6)
         {
-            if (!HasDefaultV6) return new L3CommandResult(1, "", "route: writing to routing socket: not in table");
+            if (!HasDefaultV6) return MissingRouteGet();
             return Ok(RenderRouteGet("default", "default", DefaultV6Interface, DefaultV6Gateway));
         }
-        if (!HasDefaultV4) return new L3CommandResult(1, "", "route: writing to routing socket: not in table");
+        if (!HasDefaultV4) return MissingRouteGet();
         return Ok(RenderRouteGet("default", "default", DefaultV4Interface, DefaultV4Gateway));
     }
+
+    private L3CommandResult MissingRouteGet() =>
+        new(MissingRouteGetReportedWithZeroExit ? 0 : 1, "", "route: writing to routing socket: not in table");
 
     private static string RenderRouteGet(string destination, string mask, string iface, string? gateway)
     {
@@ -917,6 +921,26 @@ public sealed class MacOsGatewayBackendTests
         Assert.Equal("0", f.Sysctl.Values["net.inet6.ip6.forwarding"]);
         Assert.Equal(0, f.Kernel.PfRefCount);
         Assert.True(f.Tun.Disposed);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Missing_ipv6_default_route_reported_on_stderr_with_exit_zero_is_recorded_absent()
+    {
+        // Observed on GitHub's macOS 26 runner: route -n get -inet6 default returns status 0 with empty stdout
+        // and "route: writing to routing socket: not in table" on stderr. Baseline capture must accept absence.
+        var f = CreateFixture(families: L3AddressFamilies.All, configure: k =>
+        {
+            k.HasDefaultV6 = false;
+            k.MissingRouteGetReportedWithZeroExit = true;
+            k.AddRoute("127.0.0.0/8", "lo0");
+            k.AddRoute("fe80::/64", "lo0");
+        });
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.Equal(f.OriginalPfConf, File.ReadAllText(f.PfConfPath));
+        Assert.Equal("0", f.Sysctl.Values["net.inet6.ip6.forwarding"]);
         await f.Backend.DisposeAsync();
     }
 
