@@ -8,6 +8,9 @@ namespace TsubasaSharp.Config;
 /// </summary>
 public sealed record ClientQuicStreamConfig
 {
+    /// <summary>Carrier profile used for every configured node. Omitted in JSON means <see cref="QuicStreamProfile.LegacyV0"/>.</summary>
+    public QuicStreamProfile Profile { get; init; } = QuicStreamProfile.LegacyV0;
+
     /// <summary>Per-stream QUIC receive window; power of two in 1..64 MiB. Defaults to 16 MiB.</summary>
     public int StreamReceiveWindowBytes { get; init; } = ConfigDefaults.QuicStreamStreamReceiveWindowBytes;
 
@@ -25,6 +28,7 @@ public sealed record ClientQuicStreamConfig
 
     public bool Equals(ClientQuicStreamConfig? other) =>
         other is not null
+        && Profile == other.Profile
         && StreamReceiveWindowBytes == other.StreamReceiveWindowBytes
         && StreamReceiveBufferBytes == other.StreamReceiveBufferBytes
         && ConnectionFlowControlWindowBytes == other.ConnectionFlowControlWindowBytes
@@ -34,6 +38,7 @@ public sealed record ClientQuicStreamConfig
     public override int GetHashCode()
     {
         var hash = new HashCode();
+        hash.Add(Profile);
         hash.Add(StreamReceiveWindowBytes);
         hash.Add(StreamReceiveBufferBytes);
         hash.Add(ConnectionFlowControlWindowBytes);

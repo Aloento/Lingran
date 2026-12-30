@@ -159,10 +159,12 @@ public static class ServerHostCommandLine
 
     private static void WriteThinCheckLines(TextWriter output, ServerQuicStreamConfig configured)
     {
+        bool http3 = configured.Profile == QuicStreamProfile.Http3Exit;
+        if (http3) output.WriteLine("profile: http3Exit");
         output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
         output.WriteLine("quic-stream: bind=" + SingleLine(configured.Bind) +
             " port=" + configured.Port.ToString(CultureInfo.InvariantCulture) +
-            " alpn=" + QuicStreamServerConfiguration.AlpnText +
+            " alpn=" + (http3 ? "h3" : QuicStreamServerConfiguration.AlpnText) +
             " tls=TLS 1.3" +
             " allowRules=" + configured.Allow.Length.ToString(CultureInfo.InvariantCulture) +
             " maxConcurrentSessions=" + configured.MaxConcurrentSessions.ToString(CultureInfo.InvariantCulture) +
@@ -300,9 +302,10 @@ public static class ServerHostCommandLine
                 " http=" + string.Join(",", listener.HttpProtocols));
         }
         output.WriteLine("carrier: " + QuicStreamServerConfiguration.CarrierName);
-        output.WriteLine("quic-stream: address=" + SingleLine(host.DirectEndPoint.Address.ToString()) +
-            " port=" + host.DirectEndPoint.Port.ToString(CultureInfo.InvariantCulture) +
-            " alpn=" + QuicStreamServerConfiguration.AlpnText +
+        if (host.IsHttp3Exit) output.WriteLine("profile: http3Exit");
+        output.WriteLine("quic-stream: address=" + SingleLine(host.TunnelEndpoint.Address.ToString()) +
+            " port=" + host.TunnelEndpoint.Port.ToString(CultureInfo.InvariantCulture) +
+            " alpn=" + (host.IsHttp3Exit ? "h3" : QuicStreamServerConfiguration.AlpnText) +
             " tls=TLS 1.3");
         output.WriteLine("tls: " + string.Join(", ", status.TlsProtocols));
         output.WriteLine("mode: " + status.Mode.ToString().ToLowerInvariant());

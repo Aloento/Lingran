@@ -78,6 +78,7 @@ internal static class QuicStreamServerConfiguration
             var listenPort = options.UseEphemeralPortsForTesting ? 0 : configured.Port;
             var thinOptions = new QuicStreamServerOptions
             {
+                Profile = configured.Profile,
                 ListenEndPoint = new IPEndPoint(address, listenPort),
                 Authenticator = new BearerTokenService(store),
                 Authorizer = new TcpExitAllowlistAuthorizer(configured.Allow),
