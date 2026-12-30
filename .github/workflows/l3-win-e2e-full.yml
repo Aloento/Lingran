@@ -138,150 +138,105 @@ jobs:
             tmp-docker-*
           if-no-files-found: warn
 
-  container-drivers:
-    name: Probe Wintun and WinDivert inside a process-isolated Windows container
+  wsl-capabilities:
+    name: Probe WSL2 TUN, namespaces, nftables NAT and host reachability
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Download official WinDivert 2.2.2 and verify pinned hashes/signature
+      - name: Install WSL2 Ubuntu-24.04 if absent
         shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path tmp/windivert,tmp/container-probe | Out-Null
-          $zip = 'tmp/windivert/WinDivert-2.2.2-A.zip'
-          Invoke-WebRequest -Uri 'https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip' -OutFile $zip -UseBasicParsing
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '63CB41763BB4B20F600B6DE04E991A9C2BE73279E317D4D82F237B150C5F3F15') { throw 'WinDivert zip SHA256 mismatch' }
-          Expand-Archive -Path $zip -DestinationPath tmp/windivert -Force
-          $dir = (Resolve-Path 'tmp/windivert/WinDivert-2.2.2-A/x64').Path
-          if ((Get-FileHash "$dir/WinDivert.dll" -Algorithm SHA256).Hash -ne 'C1E060EE19444A259B2162F8AF0F3FE8C4428A1C6F694DCE20DE194AC8D7D9A2') { throw 'WinDivert.dll SHA256 mismatch' }
-          if ((Get-FileHash "$dir/WinDivert64.sys" -Algorithm SHA256).Hash -ne '8DA085332782708D8767BCACE5327A6EC7283C17CFB85E40B03CD2323A90DDC2') { throw 'WinDivert64.sys SHA256 mismatch' }
-          $sig = Get-AuthenticodeSignature "$dir/WinDivert64.sys"
-          Write-Host "WinDivert64.sys signature status=$($sig.Status) subject=$($sig.SignerCertificate.Subject)"
-          if ($sig.Status -ne 'Valid') { throw "WinDivert64.sys signature is not Valid: $($sig.Status)" }
-          Copy-Item "$dir/WinDivert.dll","$dir/WinDivert64.sys" tmp/container-probe/
-          Copy-Item native/win-x64/wintun/wintun.dll tmp/container-probe/
-          Copy-Item native/win-x64/wintun/LICENSE.txt tmp/container-probe/wintun-LICENSE.txt
-
-      - name: Run Wintun/WinDivert driver probe in Windows Server Core container
-        id: containerdriver
-        shell: pwsh
-        continue-on-error: true
         run: |
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
-          $probeDir = (Resolve-Path 'tmp/container-probe').Path
-          $script = @'
-          $ErrorActionPreference = 'Continue'
-          $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-          [Environment]::CurrentDirectory = $dir
-          $env:PATH = "$dir;$env:PATH"
-          Write-Output ('PROBE_WHOAMI=' + (whoami 2>&1 | Out-String).Trim())
-          Write-Output ('PROBE_OS=' + [Environment]::OSVersion.VersionString)
-          $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-          Write-Output ('PROBE_ADMIN=' + $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
-          Write-Output 'PROBE_ADAPTERS_BEFORE'
-          (Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_ADAPTER ' + $_.Trim()) }
-          Write-Output 'PROBE_IPCONFIG'
-          (ipconfig /all 2>&1 | Out-String) -split "`n" | Select-Object -First 45 | ForEach-Object { Write-Output ('PROBE_IPCONFIG ' + $_.Trim()) }
-          Add-Type -TypeDefinition @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class L3ContainerNativeProbe {
-            [DllImport("WinDivert.dll", SetLastError=true, CharSet=CharSet.Ansi)] public static extern IntPtr WinDivertOpen(string filter, int layer, short priority, ulong flags);
-            [DllImport("WinDivert.dll", SetLastError=true)] public static extern bool WinDivertClose(IntPtr handle);
-            [DllImport("wintun.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr WintunCreateAdapter(string name, string tunnelType, ref Guid requestedGuid);
-            [DllImport("wintun.dll", SetLastError=true)] public static extern void WintunCloseAdapter(IntPtr adapter);
-            [DllImport("wintun.dll", SetLastError=true)] public static extern bool WintunDeleteDriver();
-            [DllImport("wintun.dll", SetLastError=true)] public static extern IntPtr WintunStartSession(IntPtr adapter, uint capacity);
-            [DllImport("wintun.dll", SetLastError=true)] public static extern void WintunEndSession(IntPtr session);
-            [DllImport("wintun.dll", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr WintunOpenAdapter(string name);
+          if (-not ((& wsl.exe --list --quiet 2>&1 | Out-String) -match 'Ubuntu-24\.04')) {
+            & wsl.exe --install -d Ubuntu-24.04 --no-launch
           }
-          "@
-          foreach ($layer in @(0, 1)) {
-            $h = [L3ContainerNativeProbe]::WinDivertOpen('false', $layer, 0, 0)
-            $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            if ($h -ne [IntPtr]::Zero -and $h -ne [IntPtr](-1)) { Write-Output "PROBE_WINDIVERT_OPEN_OK layer=$layer"; [void][L3ContainerNativeProbe]::WinDivertClose($h) } else { Write-Output ("PROBE_WINDIVERT_OPEN_FAIL layer=$layer last_error=$err last_error_hex=0x" + $err.ToString('X8')) }
-          }
-          $name = 'tsl3wcp' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
-          $guid = [guid]::NewGuid()
-          $adapter = [L3ContainerNativeProbe]::WintunCreateAdapter($name, 'TsubasaSharp-L3-ContainerProbe', [ref]$guid)
-          $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-          if ($adapter -ne [IntPtr]::Zero) {
-            Write-Output "PROBE_WINTUN_CREATE_OK name=$name last_error=$err"
-            Start-Sleep -Seconds 2
-            try { $na = Get-NetAdapter -IncludeHidden -Name $name -ErrorAction Stop; Write-Output "PROBE_WINTUN_VISIBLE_IN_CONTAINER name=$($na.Name) ifIndex=$($na.ifIndex) status=$($na.Status) desc=$($na.InterfaceDescription)" } catch { Write-Output "PROBE_WINTUN_NOT_VISIBLE_VIA_GETNETADAPTER name=$name error=$($_.Exception.Message)" }
-            Write-Output 'PROBE_ADAPTERS_AFTER'
-            (Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_ADAPTER ' + $_.Trim()) }
-            $session = [L3ContainerNativeProbe]::WintunStartSession($adapter, 0x80000)
-            $serr = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            if ($session -ne [IntPtr]::Zero) { Write-Output "PROBE_WINTUN_SESSION_OK"; [L3ContainerNativeProbe]::WintunEndSession($session) } else { Write-Output "PROBE_WINTUN_SESSION_FAIL last_error=$serr" }
-            [L3ContainerNativeProbe]::WintunCloseAdapter($adapter)
-            Write-Output 'PROBE_WINTUN_CLOSED'
-          } else { Write-Output ("PROBE_WINTUN_CREATE_FAIL last_error=$err last_error_hex=0x" + $err.ToString('X8')) }
-          Write-Output 'PROBE_PRIVILEGES'
-          (whoami /priv 2>&1 | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_PRIV ' + $_.Trim()) }
-          Write-Output 'PROBE_SERVICES'
-          (sc.exe query windivert 2>&1 | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_SC ' + $_.Trim()) }
-          (sc.exe query wintun 2>&1 | Out-String) -split "`n" | ForEach-Object { Write-Output ('PROBE_SC ' + $_.Trim()) }
-          $deleted = [L3ContainerNativeProbe]::WintunDeleteDriver()
-          $derr = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-          Write-Output "PROBE_WINTUN_DELETE_DRIVER result=$deleted last_error=$derr"
-          Write-Output 'PROBE_DONE'
-          '@
-          Set-Content -Path (Join-Path $probeDir 'container-driver-probe.ps1') -Value $script -Encoding UTF8
-          Write-Host '--- images before'; docker images 2>&1 | Out-String | Write-Host
-          Write-Host '--- pull servercore ltsc2025 (time-boxed 600s)'
-          $pullOut = Join-Path $PWD 'tmp-container-pull.out'; $pullErr = Join-Path $PWD 'tmp-container-pull.err'
-          $pp = Start-Process -FilePath 'docker.exe' -ArgumentList @('pull','mcr.microsoft.com/windows/servercore:ltsc2025') -PassThru -NoNewWindow -RedirectStandardOutput $pullOut -RedirectStandardError $pullErr
-          $pulled = $pp.WaitForExit(600000); if (-not $pulled) { try { $pp.Kill() } catch {} ; Write-Host 'CONTAINER_PULL_TIMEOUT=600s' }
-          Write-Host "CONTAINER_PULL_EXIT=$($pp.ExitCode) finished=$pulled"
-          Get-Content $pullOut -ErrorAction SilentlyContinue | Select-Object -Last 8 | Out-String | Write-Host
-          Get-Content $pullErr -ErrorAction SilentlyContinue | Select-Object -Last 12 | Out-String | Write-Host
-          Write-Host '--- record host adapters before container'
-          Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
-          Write-Host '--- run container driver probe (time-boxed 180s)'
-          $runOut = Join-Path $PWD 'tmp-container-probe.out'; $runErr = Join-Path $PWD 'tmp-container-probe.err'
-          $rp = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm','-v',"${probeDir}:C:\probe",'mcr.microsoft.com/windows/servercore:ltsc2025','powershell','-NoProfile','-ExecutionPolicy','Bypass','-File','C:\probe\container-driver-probe.ps1') -PassThru -NoNewWindow -RedirectStandardOutput $runOut -RedirectStandardError $runErr
-          $ran = $rp.WaitForExit(180000); if (-not $ran) { try { $rp.Kill() } catch {} ; Write-Host 'CONTAINER_PROBE_TIMEOUT=180s' }
-          Write-Host "CONTAINER_PROBE_EXIT=$($rp.ExitCode) finished=$ran"
-          Get-Content $runOut -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Get-Content $runErr -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Write-Host '--- record host adapters after container'
-          Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
-          Write-Host '--- host WinDivert service state'
-          sc.exe query WinDivert 2>&1 | Out-String | Write-Host
-          Write-Host '--- host Wintun service/driver state'
-          sc.exe query Wintun 2>&1 | Out-String | Write-Host
-          Write-Host '--- Hyper-V isolation: trivial container run (time-boxed 240s)'
-          $hvOut = Join-Path $PWD 'tmp-container-hyperv-ver.out'; $hvErr = Join-Path $PWD 'tmp-container-hyperv-ver.err'
-          $hp = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm','--isolation=hyperv','mcr.microsoft.com/windows/servercore:ltsc2025','cmd','/c','ver') -PassThru -NoNewWindow -RedirectStandardOutput $hvOut -RedirectStandardError $hvErr
-          $hran = $hp.WaitForExit(240000); if (-not $hran) { try { $hp.Kill() } catch {} ; Write-Host 'CONTAINER_HYPERV_VER_TIMEOUT=240s' }
-          Write-Host "CONTAINER_HYPERV_VER_EXIT=$($hp.ExitCode) finished=$hran"
-          Get-Content $hvOut -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Get-Content $hvErr -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Write-Host '--- Hyper-V isolation: Wintun/WinDivert driver probe (time-boxed 240s)'
-          $hvProbeOut = Join-Path $PWD 'tmp-container-hyperv-probe.out'; $hvProbeErr = Join-Path $PWD 'tmp-container-hyperv-probe.err'
-          $hrp = Start-Process -FilePath 'docker.exe' -ArgumentList @('run','--rm','--isolation=hyperv','-v',"${probeDir}:C:\probe",'mcr.microsoft.com/windows/servercore:ltsc2025','powershell','-NoProfile','-ExecutionPolicy','Bypass','-File','C:\probe\container-driver-probe.ps1') -PassThru -NoNewWindow -RedirectStandardOutput $hvProbeOut -RedirectStandardError $hvProbeErr
-          $hpran = $hrp.WaitForExit(240000); if (-not $hpran) { try { $hrp.Kill() } catch {} ; Write-Host 'CONTAINER_HYPERV_PROBE_TIMEOUT=240s' }
-          Write-Host "CONTAINER_HYPERV_PROBE_EXIT=$($hrp.ExitCode) finished=$hpran"
-          Get-Content $hvProbeOut -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Get-Content $hvProbeErr -ErrorAction SilentlyContinue | Out-String | Write-Host
-          Write-Host '--- record host adapters after Hyper-V container'
-          Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Format-Table Name,ifIndex,InterfaceDescription,Status -AutoSize | Out-String | Write-Host
-          Write-Host '--- containers'
-          docker ps -a 2>&1 | Out-String | Write-Host
+          wsl.exe --list --verbose 2>&1 | Out-String | Write-Host
           exit 0
 
-      - name: Upload container driver probe logs
+      - name: Probe WSL2 kernel networking facilities
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $lines = @(
+            'set +e',
+            'echo WSL_PROBE_START',
+            'uname -a',
+            'id',
+            'echo WSL_TUN_DEVICE; ls -l /dev/net/tun',
+            'grep -E "^Cap(Eff|Prm|Bnd)" /proc/self/status',
+            'echo WSL_LINKS; ip -br link',
+            'echo WSL_ROUTES; ip route; ip -6 route',
+            'echo WSL_TOOLS; command -v nft ip modprobe lsmod',
+            'echo WSL_CONFIG',
+            'zcat /proc/config.gz 2>/dev/null | grep -E "CONFIG_(TUN|VETH|NET_NS|NF_TABLES|NFT_|NF_CONNTRACK|NF_NAT|NETFILTER_XT)" | head -60',
+            'echo WSL_APT',
+            'export DEBIAN_FRONTEND=noninteractive',
+            'apt-get update -qq >/tmp/apt.log 2>&1; echo apt_update_exit=$?',
+            'apt-get install -y -qq nftables iproute2 kmod >>/tmp/apt.log 2>&1; echo apt_install_exit=$?; tail -5 /tmp/apt.log',
+            'command -v nft; nft --version',
+            'echo WSL_NETNS',
+            'ip netns add tsl3probe; echo netns_add_exit=$?',
+            'ip link add vp0 type veth peer name vp1; echo veth_add_exit=$?',
+            'ip link set vp1 netns tsl3probe; echo veth_move_exit=$?',
+            'ip netns exec tsl3probe ip -br link; ip netns del tsl3probe; ip link del vp0 2>/dev/null',
+            'echo WSL_TUNTAP',
+            'ip tuntap add dev tsl3probe0 mode tun; echo tun_add_exit=$?; ip link set tsl3probe0 up; ip -br link show tsl3probe0; ip tuntap del dev tsl3probe0 mode tun',
+            'echo WSL_NFT',
+            'nft add table ip tsl3probe; echo nft_table_exit=$?',
+            'nft "add chain ip tsl3probe fwd { type filter hook forward priority 0; policy accept; } ; add chain ip tsl3probe out { type filter hook output priority 0; policy accept; }"; echo nft_chain_forward_exit=$?',
+            'nft "add table ip tsl3probe_nat; add chain ip tsl3probe_nat post { type nat hook postrouting priority srcnat; policy accept; } ; add rule ip tsl3probe_nat post oifname \"lo\" snat to 127.0.0.1"; echo nft_nat_exit=$?',
+            'nft list tables; nft list chain ip tsl3probe_nat post 2>&1 | head -10',
+            'nft delete table ip tsl3probe; nft delete table ip tsl3probe_nat',
+            'nft "add table ip6 tsl3probe6; add chain ip6 tsl3probe6 out { type filter hook output priority 0; policy accept; } ; add chain ip6 tsl3probe6 post { type nat hook postrouting priority srcnat; policy accept; }; add rule ip6 tsl3probe6 post oifname \"lo\" snat to ::1"; echo nft6_nat_exit=$?',
+            'nft delete table ip6 tsl3probe6 2>/dev/null',
+            'echo WSL_KERNEL_LOG; dmesg 2>/dev/null | tail -15',
+            'echo WSL_PROBE_DONE'
+          )
+          $script = ($lines -join "`n") + "`n"
+          Set-Content -Path tmp-wsl-probe.sh -Value $script -Encoding ascii -NoNewline
+          $out = & wsl.exe -d Ubuntu-24.04 -- bash /mnt/$(($env:GITHUB_WORKSPACE.Substring(0,1)).ToLower())/tmp-wsl-probe.sh 2>&1 | Out-String
+          Write-Host $out
+          Write-Host '--- fallback stdin pipe if above showed No such file'
+          if ($out -match 'No such file') { cmd /c "wsl.exe -d Ubuntu-24.04 -- bash < tmp-wsl-probe.sh" 2>&1 | Out-String | Write-Host }
+          exit 0
+
+      - name: Probe Windows host to WSL2 UDP datagram reachability
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $wslIp = ((& wsl.exe -d Ubuntu-24.04 -- hostname -I 2>&1 | Out-String).Trim() -split '\s+')[0]
+          Write-Host "WSL_IP=$wslIp"
+          $py = 'import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("0.0.0.0",45871)); s.settimeout(15); d,a=s.recvfrom(256); print("WSL_UDP_RECV",d.decode(),flush=True); s.sendto(b"echo:"+d,a); print("WSL_UDP_SENT",flush=True)'
+          $pyB64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($py))
+          $srvOut = Join-Path $PWD 'tmp-wsl-udp.out'; $srvErr = Join-Path $PWD 'tmp-wsl-udp.err'
+          $p = Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d','Ubuntu-24.04','--','python3','-c',"import base64;exec(base64.b64decode('$pyB64'))") -PassThru -NoNewWindow -RedirectStandardOutput $srvOut -RedirectStandardError $srvErr
+          Start-Sleep -Seconds 2
+          if ($wslIp) {
+            try {
+              $udp = [System.Net.Sockets.UdpClient]::new()
+              $udp.Client.ReceiveTimeout = 6000
+              $bytes = [Text.Encoding]::ASCII.GetBytes('win-to-wsl-probe')
+              [void]$udp.Send($bytes, $bytes.Length, $wslIp, 45871)
+              $ep = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
+              $reply = $udp.Receive([ref]$ep)
+              Write-Host ("HOST_UDP_REPLY=" + [Text.Encoding]::ASCII.GetString($reply))
+              $udp.Dispose()
+            } catch { Write-Host ("HOST_UDP_ERROR=" + $_.Exception.Message) }
+          }
+          if (-not $p.WaitForExit(8000)) { try { $p.Kill() } catch {} ; Write-Host 'WSL_UDP_SERVER_TIMEOUT' }
+          Write-Host ("WSL_UDP_SERVER_EXIT=" + $p.ExitCode)
+          Get-Content $srvOut -ErrorAction SilentlyContinue | Out-String | Write-Host
+          Get-Content $srvErr -ErrorAction SilentlyContinue | Out-String | Write-Host
+          exit 0
+
+      - name: Upload WSL probe logs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: l3-win-e2e-full-container-driver-probe
+          name: l3-win-e2e-full-wsl-probe
           path: |
-            tmp-container-*
+            tmp-wsl-*
           if-no-files-found: warn
