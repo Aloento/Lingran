@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using TsubasaSharp.Client.Net;
 using TsubasaSharp.L3;
 using TsubasaSharp.L3.Hosts;
@@ -89,14 +88,30 @@ public sealed class WindowsGatewayWinDivertSpikeTests
         throw new L3GatewayException($"Wintun spike adapters '{clientName}'/'{wanName}' did not appear in Get-NetAdapter.");
     }
 
-    private static async Task<byte[]?> TryReadAsync(ITunDevice tun, TimeSpan timeout)
+    // Wintun adapters carrying a freshly added IPv6 address also transmit ICMPv6 control frames (for example
+    // neighbour discovery / DAD, type 135) to user mode. Read until the wanted ICMPv6 echo type arrives; unrelated
+    // frames are reported by type and skipped rather than treated as the echo under test.
+    private static async Task<byte[]?> ReadIcmpv6EchoAsync(ITunDevice tun, byte echoType, TimeSpan timeout, List<string>? skipped = null)
     {
         using var cts = new CancellationTokenSource(timeout);
         byte[] buffer = new byte[4096];
         try
         {
-            int read = await tun.ReadPacketAsync(buffer, cts.Token);
-            return buffer.AsSpan(0, read).ToArray();
+            while (true)
+            {
+                int read = await tun.ReadPacketAsync(buffer, cts.Token);
+                if (read < 48 || (buffer[0] >> 4) != 6 || buffer[6] != 58)
+                {
+                    if (skipped is not null) skipped.Add($"len={read} v={(read > 0 ? buffer[0] >> 4 : -1)} nh={(read > 6 ? buffer[6] : -1)}");
+                    continue;
+                }
+                if (buffer[40] != echoType)
+                {
+                    if (skipped is not null) skipped.Add($"type={buffer[40]} src={new IPAddress(buffer.AsSpan(8, 16))} dst={new IPAddress(buffer.AsSpan(24, 16))}");
+                    continue;
+                }
+                return buffer.AsSpan(0, read).ToArray();
+            }
         }
         catch (OperationCanceledException)
         {
@@ -153,11 +168,9 @@ public sealed class WindowsGatewayWinDivertSpikeTests
         var allowedPrefix = new L3IpPrefix(IPAddress.Parse("2606:4700:4700::"), 48);
 
         var host = new L3WindowsPowerShellSystem("powershell.exe");
-        IL3CommandRunner runner = new L3ProcessCommandRunner();
         ITunDevice? client = null;
         ITunDevice? wan = null;
         L3WinDivertNat66Engine? engine = null;
-        bool restoreGlobalForwarding = false;
         try
         {
             client = TunDeviceFactory.Create(new TunDeviceOptions { InterfaceName = clientName, WintunMode = WintunAdapterMode.Create, WintunTunnelType = "TsubasaSharp-L3-Spike", WintunDllPath = wintunDll });
@@ -176,19 +189,6 @@ public sealed class WindowsGatewayWinDivertSpikeTests
             await host.AddRouteAsync(clientIndex, new L3IpPrefix(externalAddress, 128), IPAddress.IPv6Any, 4242);
             await host.AddRouteAsync(wanIndex, new L3IpPrefix(IPAddress.Parse("2606:4700:4701::"), 64), IPAddress.IPv6Any, 4242);
 
-            L3CommandResult show = await runner.RunAsync("netsh.exe", new[] { "interface", "ipv6", "show", "global" });
-            string showText = (show.StandardOutput + "\n" + show.StandardError).Replace("\r", string.Empty);
-            Emit($"NETSH_IPV6_SHOW_GLOBAL exit={show.ExitCode}: " + showText.Replace("\n", " | ").Trim());
-            string baselineForwarding = Regex.Match(showText, @"(?im)^\s*Forwarding\s*:\s*(Enabled|Disabled)").Groups[1].Value;
-            if (baselineForwarding.Length == 0) baselineForwarding = "Disabled";
-            if (show.ExitCode == 0 && !string.Equals(baselineForwarding, "Enabled", StringComparison.OrdinalIgnoreCase))
-            {
-                L3CommandResult set = await runner.RunAsync("netsh.exe", new[] { "interface", "ipv6", "set", "global", "forwarding=enabled" });
-                Emit($"NETSH_IPV6_GLOBAL_FORWARDING_ENABLE exit={set.ExitCode} out={set.StandardOutput.Trim()} err={set.StandardError.Trim()}");
-                if (set.ExitCode != 0) throw new L3GatewayException("netsh interface ipv6 set global forwarding=enabled failed with exit code " + set.ExitCode);
-                restoreGlobalForwarding = true;
-            }
-
             L3PolicyTable policy = L3PolicyTable.Create(new[] { new L3PolicyRule(allowedPrefix, L3TransportProtocols.Icmpv6) });
             engine = new L3WinDivertNat66Engine(dllDirectory, poolPrefix, externalAddress, policy);
             Emit("WINDIVERT_HANDLE_OPENED layer=NETWORK_FORWARD priority=0 flags=0");
@@ -199,7 +199,9 @@ public sealed class WindowsGatewayWinDivertSpikeTests
             byte[] request = BuildIcmpv6Echo(lease, peerAddress, 128, originalId, sequence, payload);
             await client.WritePacketAsync(request);
             Emit($"WINDIVERT_CLIENT_INJECTED_ECHO_REQUEST src={lease} dst={peerAddress} id=0x{originalId:x4}");
-            byte[]? forwarded = await TryReadAsync(wan, TimeSpan.FromSeconds(10));
+            var wanSkipped = new List<string>();
+            byte[]? forwarded = await ReadIcmpv6EchoAsync(wan, 128, TimeSpan.FromSeconds(10), wanSkipped);
+            if (wanSkipped.Count > 0) Emit("WINDIVERT_WAN_SKIPPED_CONTROL_FRAMES: " + string.Join(" | ", wanSkipped.Take(8)));
             if (forwarded is null)
             {
                 Emit("WINDIVERT_EVENTS_AT_TIMEOUT: " + string.Join(" || ", engine.EventsSnapshot()));
@@ -220,7 +222,9 @@ public sealed class WindowsGatewayWinDivertSpikeTests
 
             byte[] reply = BuildIcmpv6Echo(peerAddress, externalAddress, 129, forwardedId, sequence, payload);
             await wan.WritePacketAsync(reply);
-            byte[]? returned = await TryReadAsync(client, TimeSpan.FromSeconds(10));
+            var clientSkipped = new List<string>();
+            byte[]? returned = await ReadIcmpv6EchoAsync(client, 129, TimeSpan.FromSeconds(10), clientSkipped);
+            if (clientSkipped.Count > 0) Emit("WINDIVERT_CLIENT_SKIPPED_CONTROL_FRAMES: " + string.Join(" | ", clientSkipped.Take(8)));
             if (returned is null)
             {
                 Emit("WINDIVERT_EVENTS_AT_TIMEOUT: " + string.Join(" || ", engine.EventsSnapshot()));
@@ -241,7 +245,7 @@ public sealed class WindowsGatewayWinDivertSpikeTests
 
             byte[] denied = BuildIcmpv6Echo(lease, deniedAddress, 128, 0x2222, 1, payload);
             await client.WritePacketAsync(denied);
-            byte[]? leaked = await TryReadAsync(wan, TimeSpan.FromMilliseconds(1500));
+            byte[]? leaked = await ReadIcmpv6EchoAsync(wan, 128, TimeSpan.FromMilliseconds(1500));
             if (leaked is not null) Emit("WINDIVERT_UNEXPECTED_WAN_PACKET: " + Describe(leaked));
             Assert.True(leaked is null, "A packet to a destination outside the ICMPv6 allowlist reached the WAN TUN.");
             Emit($"WINDIVERT_ALLOWLIST_DENY_VERIFIED dst={deniedAddress} state_count={engine.ActiveStateCount} captured={engine.CapturedPackets} sent={engine.SentPackets} dropped={engine.DroppedPackets}");
@@ -259,11 +263,6 @@ public sealed class WindowsGatewayWinDivertSpikeTests
             engine?.Dispose();
             if (client is not null) await client.DisposeAsync();
             if (wan is not null) await wan.DisposeAsync();
-            if (restoreGlobalForwarding)
-            {
-                L3CommandResult restore = await runner.RunAsync("netsh.exe", new[] { "interface", "ipv6", "set", "global", "forwarding=disabled" });
-                Emit($"NETSH_IPV6_GLOBAL_FORWARDING_RESTORED exit={restore.ExitCode}");
-            }
         }
     }
 }
