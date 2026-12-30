@@ -13,7 +13,7 @@ namespace TsubasaSharp.QuicFec;
 /// </summary>
 public sealed class CodedDatagramSender
 {
-    private const int MaxDirectRetransmits = 4;
+    private const int MaxDirectRetransmits = 6;
     private sealed class SendBlock
     {
         public SendBlock(uint blockId, int symbolBytes, int kMax, long openedAtMs)

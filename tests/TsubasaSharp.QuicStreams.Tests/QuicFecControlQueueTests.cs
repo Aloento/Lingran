@@ -45,7 +45,7 @@ public sealed class QuicFecControlQueueTests
     public async Task Control_drain_accounts_for_active_producers_and_inflight_writes()
     {
         var queue = new QuicFecControlQueue();
-        queue.BeginProduce();
+        Assert.True(queue.TryBeginProduce());
         using var waitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         Task waiter = queue.WaitDrainedAsync(waitCts.Token).AsTask();
         await WaitForWaiterAsync(queue);
@@ -60,6 +60,29 @@ public sealed class QuicFecControlQueueTests
         queue.CompleteWrite();
         await waiter.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(queue.IsDrained);
+    }
+
+    [Fact]
+    public async Task Sealing_a_drained_queue_blocks_late_producers_until_the_final_fin()
+    {
+        var queue = new QuicFecControlQueue();
+        queue.Enqueue([1]);
+        byte[] first = queue.Dequeue();
+        Assert.Equal([1], first);
+        Assert.False(queue.TrySealDrained());
+        queue.CompleteWrite();
+        Assert.True(queue.TrySealDrained());
+        Assert.False(queue.TryBeginProduce());
+        Assert.False(queue.TrySealDrained());
+        Assert.True(queue.IsDrained);
+
+        var idle = new QuicFecControlQueue();
+        Assert.True(idle.TryBeginProduce());
+        Assert.False(idle.TrySealDrained());
+        idle.EndProduce();
+        Assert.True(idle.TrySealDrained());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await idle.WaitDrainedAsync(timeout.Token);
     }
 
     [Fact]

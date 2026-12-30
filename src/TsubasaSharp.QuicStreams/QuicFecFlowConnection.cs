@@ -170,7 +170,7 @@ internal sealed class QuicFecFlowConnection
             UpdateMax(ref _creditedBytes, (long)Math.Min(report.DeliveredBytes, (ulong)long.MaxValue));
         }
         byte[] encoded = FecControlFrameCodec.Encode(frame);
-        _controlQueue.BeginProduce();
+        if (!_controlQueue.TryBeginProduce()) return;
         try
         {
             _controlSlots.Wait(_cts.Token);
@@ -741,18 +741,20 @@ internal sealed class QuicFecFlowConnection
         {
             while (true)
             {
-                bool controlDrained = _controlQueue.IsDrained;
+                bool receiverReady;
+                lock (_receiveGate)
+                {
+                    receiverReady = _receiver.EndOfStreamDelivered && !_receiver.FinalReportPending;
+                }
                 bool ownReady = _sender.UnackedBlockCount == 0
                     && Volatile.Read(ref _datagramOutstanding) == 0
-                    && controlDrained
-                    && _receiver.EndOfStreamDelivered
-                    && !_receiver.FinalReportPending;
-                if (ownReady && !sentControlFin)
+                    && receiverReady;
+                if (ownReady && !sentControlFin && _controlQueue.TrySealDrained())
                 {
                     try { _controlStream.CompleteWrites(); } catch (Exception) { return false; }
                     sentControlFin = true;
                 }
-                if (ownReady && Volatile.Read(ref _controlEof) != 0)
+                if (sentControlFin && ownReady && Volatile.Read(ref _controlEof) != 0)
                 {
                     break;
                 }

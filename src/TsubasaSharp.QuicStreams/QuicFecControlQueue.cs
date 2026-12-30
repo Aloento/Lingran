@@ -13,6 +13,7 @@ internal sealed class QuicFecControlQueue
     private int _producers;
     private int _writesInFlight;
     private int _waiters;
+    private bool _sealed;
 
     private static TaskCompletionSource NewCompletion() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -34,13 +35,27 @@ internal sealed class QuicFecControlQueue
         get { lock (_gate) return _waiters; }
     }
 
-    /// <summary>Marks a producer as active before it waits for a queue slot or enqueues a frame.</summary>
-    public void BeginProduce()
+    /// <summary>Marks a producer as active before it waits for a queue slot or enqueues a frame. Returns false once the queue is sealed for the final control FIN.</summary>
+    public bool TryBeginProduce()
     {
         lock (_gate)
         {
+            if (_sealed) return false;
             _producers++;
             SignalLocked();
+            return true;
+        }
+    }
+
+    /// <summary>Atomically seals control-frame production once the queue is drained so CompleteWrites cannot race a late frame.</summary>
+    public bool TrySealDrained()
+    {
+        lock (_gate)
+        {
+            if (_sealed || !IsDrainedLocked()) return false;
+            _sealed = true;
+            SignalLocked();
+            return true;
         }
     }
 

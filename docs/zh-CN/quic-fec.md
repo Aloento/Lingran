@@ -102,7 +102,7 @@ body[frameLen - 2]
 - 每个方向把 TCP 字节流切为最多 kMax 个数据符号的块（kMax = options 与对端 hello 的较小值，默认 64）。DATA 填满 W 字节即立即发送。块在达到 kMax、`BlockFlushMs`（默认 10 ms，1..50）到期或写完成时关闭；关闭确定 k、发送 BLOCK 并发送 r 个修复行。至少含一个完整符号的块使用 flow 固定的 W；若它是发送方向的最后一块，写完成时把待发字节追加为末尾 DATA 符号，`dataLen < W`，由 FIN.LastDataLen 确认长度。计时器到期时若无打开块且只剩待发部分字节，则把这些字节作为自包含的纯部分块（k=1）发出：块内 W 等于待发长度且 `dataLen == W`，因此其末尾符号是完整的，可像普通非末尾块一样直接交付或由 parity 恢复。完全空的发送方向改发空 FIN 哨兵，不产生块。
 - 每块修复数 r 取 `[0, min(maxParityR, floor(maxOverheadRatio*k), 255-k)]` 中满足 `P(Binomial(k+r, p) > r) <= TargetResidual` 的最小值，p 为当前丢包估计。k<4 且 p>0 时上限为 1，依赖 HARQ/重传。默认 `TargetResidual=0.002`、`MaxOverheadRatio=1.25`：k=64、p=5% 时 r=10，p=40% 时 r=70（二项尾概率已包含 parity 自身丢失）。
 - 丢包估计（`FecLossEstimator`）：最近至多 64 个块观测，95% Wilson 置信区间上界（z=1.96），单块丢包 >=20% 时触发按 0.85 衰减的突发保护，估计截断到 0.6；无样本时用构造参数给出的初始概率（生产为 0）。块在 `ReportIntervalMs` 后由其 REPORT 采样。零丢包窗口估计为 0，不付 parity。
-- REPORT 中缺失位条目相当于 NACK：处理时移除 `blockId < cumBlockId` 的块或数据已齐的块；对未完成块每次报告最多追加 16 个 HARQ parity 行（受协商 rMax 与 `255-k` 限制）。截止后直接重传缺失 DATA：延迟 `clamp(4 * SRT, 150 ms, 2000 ms)`，最多 4 轮指数退避；一轮按块计数一次，与这一轮重传多少符号无关；耗尽后以 `0x2002` 中止 flow。RTT 取创建 flow 时的 MsQuic SRTT 并截断到 u16 ms。
+- REPORT 中缺失位条目相当于 NACK：处理时移除 `blockId < cumBlockId` 的块或数据已齐的块；对未完成块每次报告最多追加 16 个 HARQ parity 行（受协商 rMax 与 `255-k` 限制）。截止后直接重传缺失 DATA：延迟 `clamp(4 * SRT, 150 ms, 2000 ms)`，最多 6 轮指数退避；一轮按块计数一次，与这一轮重传多少符号无关；耗尽后以 `0x2002` 中止 flow。RTT 取创建 flow 时的 MsQuic SRTT 并截断到 u16 ms。
 - 发送端受 `sentBytes - REPORT.deliveredBytes <= FlowWindowBytes` 及连接级共享 credit 池约束。适配器把 REPORT 的 deliveredBytes 改写为应用实际 `ReadAsync` 消费的字节数，并在消费前进且没有待发块报告时合成仅含 credit 的 REPORT。
 
 ### 6.3 接收端交付与报告
