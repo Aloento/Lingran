@@ -715,11 +715,6 @@
       "rule": "secret.assignment",
       "path": "tests/TsubasaSharp.L3.Hosts.Tests/MacOsGatewayUnitTests.cs",
       "reason": "Pre-fix macOS gateway parser unit fixtures assign synthetic numeric PF enable tokens; not credentials"
-    },
-    {
-      "rule": "ip.cgnat",
-      "path": "tests/TsubasaSharp.L3.Hosts.Tests/L3TunHostFailedStartTests.cs",
-      "reason": "Synthetic QUIC-L3/1 OFFER lease fixture in retained-host startup test uses a shared-address-space address; not a deployed endpoint"
     }
   ]
 }
