@@ -411,29 +411,33 @@ public sealed class MsQuicConnection : IAsyncDisposable
     private bool TrySendDatagramCore(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
     {
         DatagramSendPool pool;
+        int slotIndex;
+        uint token;
+        int status;
         lock (_datagramSendPoolLock)
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             pool = _datagramSendPool ??= new DatagramSendPool();
-        }
-
-        if (!pool.TryAcquireAndCopy(first, second, out int slotIndex, out uint token))
-        {
-            Interlocked.Increment(ref _datagramSendPoolFullDrops);
-            return false;
-        }
-
-        int status;
-        using (var handle = _handle.Acquire())
-        {
-            if (!handle.IsOpen)
+            if (!pool.TryAcquireAndCopy(first, second, out slotIndex, out token))
             {
-                pool.ReturnToken(token);
-                throw new ObjectDisposedException(GetType().FullName);
+                Interlocked.Increment(ref _datagramSendPoolFullDrops);
+                return false;
             }
 
-            unsafe
+            using (var handle = _handle.Acquire())
             {
-                status = _api.Table->DatagramSend(handle.Value, pool.GetBuffer(slotIndex), 1, 0, (void*)(nuint)token);
+                if (!handle.IsOpen)
+                {
+                    pool.ReturnToken(token);
+                    throw new ObjectDisposedException(GetType().FullName);
+                }
+
+                unsafe
+                {
+                    // Hold the pool lock across the native call so DisposeAsync cannot free the slot's buffer
+                    // until MsQuic has copied or queued this send.
+                    status = _api.Table->DatagramSend(handle.Value, pool.GetBuffer(slotIndex), 1, 0, (void*)(nuint)token);
+                }
             }
         }
 
