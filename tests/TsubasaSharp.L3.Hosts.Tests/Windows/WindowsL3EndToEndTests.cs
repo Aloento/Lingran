@@ -168,6 +168,54 @@ public sealed class WindowsL3EndToEndTests
 
     private static ushort InternetChecksum(ReadOnlySpan<byte> data) => (ushort)~SumBytes(data);
 
+    private static byte[] BuildRawUdp4Packet(IPAddress source, ushort sourcePort, IPAddress destination, ushort destinationPort, byte[] payload)
+    {
+        byte[] packet = new byte[20 + 8 + payload.Length];
+        packet[0] = 0x45;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(2, 2), (ushort)packet.Length);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(4, 2), 0x1234);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(6, 2), 0x4000);
+        packet[8] = 64;
+        packet[9] = 17;
+        source.GetAddressBytes().CopyTo(packet, 12);
+        destination.GetAddressBytes().CopyTo(packet, 16);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(10, 2), InternetChecksum(packet.AsSpan(0, 20)));
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(20, 2), sourcePort);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(22, 2), destinationPort);
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(24, 2), (ushort)(8 + payload.Length));
+        payload.CopyTo(packet, 28);
+        byte[] pseudo = new byte[12 + 8 + payload.Length];
+        source.GetAddressBytes().CopyTo(pseudo, 0);
+        destination.GetAddressBytes().CopyTo(pseudo, 4);
+        pseudo[9] = 17;
+        BinaryPrimitives.WriteUInt16BigEndian(pseudo.AsSpan(10, 2), (ushort)(8 + payload.Length));
+        packet.AsSpan(20).CopyTo(pseudo.AsSpan(12));
+        ushort checksum = InternetChecksum(pseudo);
+        if (checksum == 0) checksum = 0xffff;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(26, 2), checksum);
+        return packet;
+    }
+
+    private static async Task RunPowerShellAsync(string command)
+    {
+        var psi = new ProcessStartInfo("powershell.exe")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-NoProfile");
+        psi.ArgumentList.Add("-NonInteractive");
+        psi.ArgumentList.Add("-Command");
+        psi.ArgumentList.Add(command);
+        using Process process = Process.Start(psi) ?? throw new XunitException("Failed to start powershell.exe.");
+        string stdout = await process.StandardOutput.ReadToEndAsync();
+        string stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        if (process.ExitCode != 0) throw new XunitException($"PowerShell command failed ({process.ExitCode}): {command} stdout={stdout} stderr={stderr}");
+    }
+
     private static byte[] BuildIcmpv4EchoRequest(ushort identifier, ushort sequence, byte[] payload)
     {
         byte[] icmp = new byte[8 + payload.Length];
@@ -650,6 +698,73 @@ public sealed class WindowsL3EndToEndTests
             Assert.Equal(0, peer.UnexpectedWanCount);
             Assert.DoesNotContain(peer.EventsSnapshot(), e => e.StartsWith("UNEXPECTED_WAN", StringComparison.Ordinal));
             Emit("E2E_POLICY_DENY_VERIFIED unallowed_port_no_peer=True unallowed_target_no_peer=True mandatory_deny_precedence=StageB");
+
+            // ================= Return-leg proof without the single-host local-address shadow =======================
+            // Keep the client Wintun up with a non-lease address, remove the lease address from the host local table,
+            // send a raw IPv4 UDP request spoofing the lease source, and observe the de-encapsulated reply at the
+            // network-layer inbound hook of the client Wintun with a WinDivert observer. This proves server TUN return ->
+            // L3QuicServer -> client session -> client Wintun write without claiming a normal socket receive.
+            await host.AddAddressAsync(clientIndex, IPAddress.Parse("198.51.100.254"), 32);
+            await RunPowerShellAsync($"Remove-NetIPAddress -InterfaceIndex {clientIndex} -AddressFamily IPv4 -IPAddress {leaseV4} -PrefixLength 32 -Confirm:$false");
+            Stopwatch removeWait = Stopwatch.StartNew();
+            while (removeWait.Elapsed < TimeSpan.FromSeconds(5) && (await host.GetAddressesAsync()).Any(a => a.InterfaceIndex == clientIndex && a.Address.Equals(leaseV4))) await Task.Delay(100);
+            Assert.DoesNotContain(await host.GetAddressesAsync(), a => a.InterfaceIndex == clientIndex && a.Address.Equals(leaseV4));
+            var rawInbound = new ConcurrentQueue<string>();
+            byte[] rawPayload = Encoding.ASCII.GetBytes("e2e-udp4-raw-return-probe");
+            const ushort rawSourcePort = 52272;
+            string observerFilter = $"inbound and ifIdx == {clientIndex} and ip and ip.DstAddr == {leaseV4}";
+            using (var observer = new L3WinDivert(dllDirectory))
+            {
+                observer.Open(observerFilter, L3WinDivert.LayerNetwork, 100, 0);
+                Task observerTask = Task.Run(() =>
+                {
+                    byte[] observed = new byte[4096];
+                    while (observer.TryReceive(observed, out int observedLen, out L3WinDivertAddress observedAddress, out _))
+                    {
+                        if (observedLen >= 28 && (observed[0] >> 4) == 4 && observed[9] == 17)
+                        {
+                            int ihl = (observed[0] & 0x0f) * 4;
+                            if (ihl >= 20 && observedLen >= ihl + 8)
+                            {
+                                int sport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl, 2));
+                                int dport = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 2, 2));
+                                int udpLength = BinaryPrimitives.ReadUInt16BigEndian(observed.AsSpan(ihl + 4, 2));
+                                int payloadLength = Math.Max(0, Math.Min(observedLen - (ihl + 8), udpLength - 8));
+                                string payloadText = payloadLength > 0 ? Encoding.ASCII.GetString(observed, ihl + 8, payloadLength) : string.Empty;
+                                rawInbound.Enqueue($"ifIdx={observedAddress.IfIdx} outbound={observedAddress.Outbound} loopback={observedAddress.Loopback} sport={sport} dport={dport} payload={payloadText}");
+                            }
+                        }
+                    }
+                });
+                try
+                {
+                    using var rawUdp = new Socket(AddressFamily.InterNetwork, SocketType.Raw, ProtocolType.Udp);
+                    rawUdp.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.HeaderIncluded, true);
+                    SelectOutgoingInterface(rawUdp, clientIndex);
+                    byte[] rawPacket = BuildRawUdp4Packet(leaseV4, rawSourcePort, peerV4, 9001, rawPayload);
+                    int rawSent = rawUdp.SendTo(rawPacket, new IPEndPoint(peerV4, 0));
+                    Assert.Equal(rawPacket.Length, rawSent);
+                    await WaitForPeerEventAsync(peer, $"payload_len={rawPayload.Length}", TimeSpan.FromSeconds(15));
+                    string expectedPayload = "payload=peer-echo:" + Encoding.ASCII.GetString(rawPayload);
+                    Stopwatch inboundWait = Stopwatch.StartNew();
+                    string? matchedInbound = null;
+                    while (inboundWait.Elapsed < TimeSpan.FromSeconds(15))
+                    {
+                        matchedInbound = rawInbound.FirstOrDefault(e => e.Contains($"ifIdx={clientIndex} outbound=False", StringComparison.Ordinal) && e.Contains($"dport={rawSourcePort}", StringComparison.Ordinal) && e.Contains(expectedPayload, StringComparison.Ordinal));
+                        if (matchedInbound is not null) break;
+                        await Task.Delay(50);
+                    }
+                    if (matchedInbound is null)
+                        throw new XunitException("Raw UDP return was not observed on client Wintun inbound. observer=" + string.Join(" || ", rawInbound) + " peerEvents=" + string.Join(" || ", peer.EventsSnapshot().TakeLast(8)) + " engineEvents=" + string.Join(" || ", engine.EventsSnapshot().TakeLast(20)) + " serverStats=" + gatewayHost.Server.Statistics + " clientStats=" + clientHost.Statistics + " serverTunReads=" + string.Join(" || ", serverTunReads.TakeLast(8)));
+                    Emit($"E2E_UDP4_RETURN_PATH_RAW_VERIFIED lease_address_removed_from_host=True raw_source_spoof=lease client_tun_out={clientIndex} server_tun_return=True quic_return=True client_wintun_inbound=True {matchedInbound}");
+                }
+                finally
+                {
+                    observer.Shutdown(L3WinDivert.ShutdownBoth);
+                    try { await observerTask.WaitAsync(TimeSpan.FromSeconds(3)); } catch (Exception) { }
+                }
+            }
+            await host.AddAddressAsync(clientIndex, leaseV4, 32);
 
             // ================= Per-lease NAT cleanup ===============================================================
             Assert.True(engine.TryClearLease(leaseV4, null, true, false, out int removed), "TryClearLease failed.");
