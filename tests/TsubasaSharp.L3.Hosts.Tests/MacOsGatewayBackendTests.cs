@@ -781,6 +781,40 @@ public sealed class MacOsGatewayBackendTests
     }
 
     [Fact]
+    public async Task Owned_ipv6_gateway_host_route_created_by_ifconfig_via_lo0_is_not_an_overlapping_conflict()
+    {
+        var f = CreateFixture(families: L3AddressFamilies.All);
+        f.Kernel.AfterIfconfigAddress = (link, address, prefix) =>
+        {
+            // Observed on macOS 26: assigning an IPv6 address to the owned utun makes netstat show the
+            // local-address host route via lo0, not via the utun itself.
+            if (prefix == 128 && address.Equals(IPAddress.Parse("fd00:10::1"))) f.Kernel.AddRoute("fd00:10::1/128", "lo0");
+        };
+        await f.Backend.StartAsync();
+        Assert.Equal(L3GatewayBackendState.Running, f.Backend.State);
+        Assert.Equal("utun7", f.Kernel.Routes["fd00:10::/64"].Interface);
+        Assert.Equal("lo0", f.Kernel.Routes["fd00:10::1/128"].Interface);
+        Assert.True(await f.Backend.RollbackAsync());
+        Assert.False(f.Kernel.Routes.ContainsKey("fd00:10::/64"));
+        // The fake kernel does not auto-remove interface addresses/routes when the utun closes (macOS does).
+        f.Kernel.Routes.Remove("fd00:10::1/128");
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Pre_existing_foreign_route_for_gateway_address_still_fails_preflight()
+    {
+        var f = CreateFixture(families: L3AddressFamilies.All, configure: k => k.AddRoute("fd00:10::1/128", "lo0"));
+        string before = Snapshot(f);
+        L3GatewayException ex = await Assert.ThrowsAsync<L3GatewayException>(() => f.Backend.StartAsync().AsTask());
+        Assert.Contains("overlaps IPv6 lease pool fd00:10::/64", ex.Message);
+        Assert.Equal(L3GatewayBackendState.Stopped, f.Backend.State);
+        Assert.Equal(before, Snapshot(f));
+        Assert.Equal("lo0", f.Kernel.Routes["fd00:10::1/128"].Interface);
+        await f.Backend.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Apply_rejects_filter_anchor_readback_without_if_bound_and_rolls_back()
     {
         var f = CreateFixture(configure: k => k.StripIfBoundOnReadback = true);

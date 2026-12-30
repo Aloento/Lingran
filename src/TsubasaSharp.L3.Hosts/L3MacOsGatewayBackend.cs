@@ -498,9 +498,12 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
                     throw new L3GatewayException($"Owned route verification failed for {family} {pool}: the pool prefix is routed via '{entry.Interface}', expected '{tun}'.");
                 exactOwned = true;
             }
-            else if (entry.Prefix.Equals(gatewayHost) && string.Equals(entry.Interface, tun, StringComparison.Ordinal))
+            else if (entry.Prefix.Equals(gatewayHost)
+                && (string.Equals(entry.Interface, tun, StringComparison.Ordinal)
+                    || (ipv6 && string.Equals(entry.Interface, "lo0", StringComparison.Ordinal))))
             {
                 // The kernel installs a host route for the /32 or /128 gateway address assigned to the owned utun.
+                // For IPv6 on macOS that local-address route is listed on lo0 rather than on the utun itself.
             }
             else
             {
@@ -891,8 +894,14 @@ public sealed class L3MacOsGatewayBackend : IL3GatewayBackend
             // Default routes are expected (their identity is recorded and verified separately) and do not win
             // longest-prefix matching against the pool prefix.
             if (entry.Prefix.PrefixLength == 0 || !PrefixesOverlap(entry.Prefix, pool)) continue;
-            if (ownedGatewayTun is not null && gateway is not null && entry.Prefix.PrefixLength == hostBits
-                && entry.Prefix.Network.Equals(gateway) && string.Equals(entry.Interface, ownedGatewayTun, StringComparison.Ordinal)) continue;
+            // macOS installs the local IPv6 gateway address's host route on lo0 (netstat shows "<gw>/128 ...
+            // lo0"), while an IPv4 gateway address's host route is on the owned utun. Either is legitimate only
+            // after preflight already rejected every pre-existing overlapping route and only for the gateway /128.
+            bool routesToOwnedGateway = ownedGatewayTun is not null && gateway is not null
+                && entry.Prefix.PrefixLength == hostBits && entry.Prefix.Network.Equals(gateway)
+                && (string.Equals(entry.Interface, ownedGatewayTun, StringComparison.Ordinal)
+                    || (ipv6 && string.Equals(entry.Interface, "lo0", StringComparison.Ordinal)));
+            if (routesToOwnedGateway) continue;
             if (entry.Prefix.Equals(pool))
                 throw new L3GatewayException($"A route for {family} lease pool {pool} already exists via '{entry.Interface}'; refusing to reuse or overwrite it.");
             throw new L3GatewayException($"Existing route {entry.Prefix} via '{entry.Interface}' overlaps {family} lease pool {pool}; refusing to add or reuse a conflicting route.");
