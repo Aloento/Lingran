@@ -75,7 +75,9 @@ public sealed class MacOsGatewayUnitTests
         Assert.Contains("block drop in quick on en0 inet6 from any to fd00:10::/64", filter);
         Assert.Contains("block drop out quick inet from 100.64.10.0/24 to any", filter);
         Assert.Contains("block drop out quick inet6 from fd00:10::/64 to any", filter);
-        Assert.Contains("block drop out quick on utun7 from any to any", filter);
+        // macOS PF evaluates NAT-translated return traffic against outbound anchor rules at the tunnel hook;
+        // a quick out block on utunN would drop valid stateful replies (proven by real-gate counters/tcpdump).
+        Assert.DoesNotContain("block drop out quick on utun7", filter);
         Assert.Contains("nat on en0 inet from 100.64.10.0/24 to any -> (en0)", plan.NatRules);
         Assert.Contains("nat on en0 inet6 from fd00:10::/64 to any -> (en0)", plan.NatRules);
         Assert.DoesNotContain("label", plan.NatRules); // macOS pfctl rejects labels on nat rules (probed).

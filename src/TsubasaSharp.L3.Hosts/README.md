@@ -89,8 +89,10 @@ macOS OS interfaces (`MacOsUtunDevice`, `/sbin/ifconfig`, `/sbin/route`, `/sbin/
   lease pool and gateway, **before** any allow rule; then the public-only allowlist expressed as stateless inbound pass
   rules plus stateful `pass out quick on <egress>` rules (`flags S/SA keep state` for TCP, `keep state` for UDP/ICMP).
   State is deliberately created only on the egress outbound rule so the egress interface is part of flow admission;
-  pool-sourced packets that do not match an egress allow rule are dropped on every interface, and the tunnel outbound
-  path rejects everything not already matched by PF state. Unsolicited egress-to-pool traffic is dropped. Every rule
+  pool-sourced packets that do not match an egress allow rule are dropped on every interface. Unsolicited
+  egress-to-pool traffic is dropped at the egress inbound hook when it has no PF state (the real gate confirmed via
+  PF rule counters and tcpdump that stateful returns bypass that drop and that macOS PF re-evaluates translated
+  returns at the tunnel outbound hook, so no blanket outbound quick block is installed on the tunnel). Every rule
   carries a `label "tsl3:v1:f:NNN"` manifest read back from `pfctl -a <name> -sr`; labels are compared in order
   (distinct first occurrence; PF expands `self` and port lists sharing the label). No user-space packet processing,
   NAT, forwarding or ICMP synthesis exists in the backend.

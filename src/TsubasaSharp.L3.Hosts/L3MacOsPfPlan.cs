@@ -109,8 +109,10 @@ internal static class L3MacOsPfPlanBuilder
         // Pool-sourced packets may leave only through the allowlisted egress rules above, never another interface.
         if (options.HasIpv4) Add($"block drop out quick inet from {options.LeaseOptions.Ipv4Pool} to any");
         if (options.HasIpv6) Add($"block drop out quick inet6 from {options.LeaseOptions.Ipv6Pool} to any");
-        // Stateful returns match PF state before filter rules; anything else routed out the tunnel is dropped.
-        Add($"block drop out quick on {tun} from any to any");
+        // Do not add a blanket outbound block on the tunnel: macOS PF performs state lookup once per packet and
+        // NAT-translated return traffic reaching the tunnel's outbound hook is evaluated against anchor rules. A
+        // quick out block there silently drops valid replies (observed in the real gate via rule counters + tcpdump).
+        // Unsolicited egress-to-pool traffic is already dropped at the egress inbound hook above without state.
 
         var nat = new List<string>();
         var natSignatures = new List<string>();
