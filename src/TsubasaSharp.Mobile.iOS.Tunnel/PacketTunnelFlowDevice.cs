@@ -9,19 +9,24 @@ namespace TsubasaSharp.Mobile.iOS.Tunnel;
 /// <summary>
 /// Single-packet <see cref="IL3TunDevice"/> over an iOS NetworkExtension <see cref="NEPacketTunnelFlow"/>.
 /// iOS never exposes a raw TUN file descriptor, so packets are pulled with one outstanding
-/// ReadPackets callback at a time, copied into a bounded-packet queue, and written back with
-/// WritePackets. ReadPacketAsync returns exactly one complete packet (or 0 after disposal), and
+/// ReadPackets callback at a time, copied into a bounded packet queue (at most
+/// <see cref="MaxBufferedPackets"/> packets; the pump awaits capacity to apply backpressure), and
+/// written back with WritePackets. ReadPacketAsync returns exactly one complete packet (or 0 after disposal), and
 /// packets larger than the caller's buffer are rejected rather than truncated. There is no API to
 /// cancel a pending ReadPackets callback: Dispose completes the queue, unblocks the pump, and ignores
 /// any callback that arrives later. The wrapper never reports a packet-flow failure as success.
 /// </summary>
 public sealed class PacketTunnelFlowDevice : IL3TunDevice
 {
+    /// <summary>Maximum packets buffered between NEPacketTunnelFlow.ReadPackets and the L3 client.</summary>
+    public const int MaxBufferedPackets = 64;
+
     private readonly NEPacketTunnelFlow _flow;
-    private readonly Channel<byte[]> _inbound = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
+    private readonly Channel<byte[]> _inbound = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaxBufferedPackets)
     {
         SingleReader = true,
-        SingleWriter = false,
+        SingleWriter = true,
+        FullMode = BoundedChannelFullMode.Wait,
         AllowSynchronousContinuations = false,
     });
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -164,10 +169,17 @@ public sealed class PacketTunnelFlowDevice : IL3TunDevice
                     int expectedFamily = IosPacketProtocol.GetDarwinAddressFamily(bytes);
                     if (protocol.Int32Value != expectedFamily)
                         throw new IOException($"NEPacketTunnelFlow protocol {protocol.Int32Value} does not match the IP header family {expectedFamily}.");
-                    if (!_inbound.Writer.TryWrite(bytes)) break;
+                    // Bounded channel: awaiting capacity backpressures ReadPackets instead of
+                    // growing memory without bound when the consumer stalls. Disposal completes
+                    // the writer, which ends this wait with ChannelClosedException.
+                    await _inbound.Writer.WriteAsync(bytes).ConfigureAwait(false);
                 }
             }
-          }
+        }
+        catch (ChannelClosedException) when (IsDisposed)
+        {
+            return;
+        }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             _inbound.Writer.TryComplete(exception);

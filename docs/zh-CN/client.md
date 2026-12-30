@@ -51,7 +51,7 @@
 
 ## 本地代理
 
-`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可以把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。只有当客户端设置了 `quicStream.enableDatagrams: true`、选中的节点在服务端设置了 `quicStream.udpExit.allow`，并且 QUIC 关联成功协商 DATAGRAM 时，才声明 SOCKS5 UDP ASSOCIATE；否则 UDP 不可用并失败关闭，TCP 不受影响。
+`localProxy.bind` 必须是回环 IP 字面量（默认 `127.0.0.1`）；`localProxy.port` 默认 7890。客户端不是局域网共享代理。应用可以把它用作 HTTP 代理（CONNECT）或 SOCKS5 代理。只有当客户端设置了 `quicStream.enableDatagrams: true`、选中的节点在服务端设置了 `quicStream.udpExit.allow`，并且 QUIC 关联成功协商 DATAGRAM 时，才声明 SOCKS5 UDP ASSOCIATE；否则 UDP 不可用并失败关闭，TCP 不受影响。这条 UDP 路径仅限 LegacyV0；QUIC-FEC/1 只在内部用 DATAGRAM 承载 TCP 出口，不启用 UDP 出口。
 
 ## 节点
 
@@ -179,13 +179,14 @@ CLI 支持 `environment` 与 `file` 凭据引用。`file` 需要 `--secret-file-
 | :--- | :--- | :--- |
 | `profile` | `legacyV0` | `legacyV0`、`http3Exit`。必须与服务端一致；没有回退。 |
 | `lookProfile` | 省略（平台 MsQuic 外观） | `u2Look` 仅允许与 `profile: http3Exit` 搭配；选择受管、仅客户端的 QUIC 外观栈，不会静默回退。它拒绝显式接收窗口/缓冲调优、`congestionControl: bbr` 与 `enableDatagrams`。 |
-| `enableDatagrams` | `false` | `true` 显式启用 LegacyV0 UDP DATAGRAM。`http3Exit` 下被拒绝。 |
+| `enableDatagrams` | `false` | `true` 为 LegacyV0 UDP 出口显式启用客户端 DATAGRAM 协商，且 `fec.enabled: true` 时必须设置。它本身不会开启 UDP：UDP 还需服务端 `udpExit.allow`；QUIC-FEC/1 还需两端 `fec.enabled`。`http3Exit` 下被拒绝。 |
+| `fec` | 省略；`enabled: false` | QUIC-FEC/1 设置（`enabled`、`tcpFec`、`udpFec` 与调优字段）。`enabled: true` 进入独立的仅 TCP `ts1-quic-fec/1` 配置，需要 `enableDatagrams: true` 且服务端 `fec.enabled: true`。`tcpFec` 必须保持 `true`；`udpFec` 必须保持 `false`（UDP CDF 未实现）。仅客户端的 `allowPlainFallback` 只可在发送 bearer 前因 ALPN `0x178` 被拒时重试普通 v1。字段与范围见 [QUIC-FEC/1](quic-fec.md)。 |
 | `streamReceiveWindowBytes` | 16777216 | 2 的幂，1 MiB 至 64 MiB。 |
 | `streamReceiveBufferBytes` | 65536 | 4 KiB 至 1 MiB。 |
 | `connectionFlowControlWindowBytes` | 67108864 | 2 的幂，4 KiB 至 256 MiB；不小于流窗口。 |
 | `congestionControl` | `cubic` | `cubic`、`bbr`。 |
 
-配置契约与 UDP 上限见[协议与功能](protocols.md)。调优值只影响 QUIC 传输，不会启用任何功能。
+配置契约与 UDP 上限见[协议与功能](protocols.md)。QUIC-FEC/1 未接入 Desktop。`run` 与 `check-config` 接受 `--quic-fec`/`--no-quic-fec` 与 `--quic-fec-*` 调优参数，覆盖本次运行的 `quicStream.fec`；`--quic-fec-udp` 与 `--no-quic-fec-tcp` 失败关闭。不声明吞吐或抗检测优势。
 
 ## TUN（需要显式参数）
 
@@ -247,7 +248,7 @@ tsubasa system-proxy-recover  --system-proxy-consent <mode> --system-proxy-app-d
 - 局域网共享：`lanShare.enabled` 会被拒绝。
 - CLI 上的 Fake-IP：schema 有该字段，但会被拒绝。
 - 系统级默认 VPN 或透明代理：默认只运行回环代理；TUN 与系统代理模式均为显式启用。
-- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。QUIC-L3/1 M1 核心与回环会话库已在代码树中，但 CLI 与 Windows TUN 尚未接入它们；不交付面向用户的 L3 转发运行时。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。iOS 客户端基础仅通过未签名模拟器构建与 37 个托管测试验证；其 NetworkExtension provider 尚未签名、配置 provisioning 或做设备测试，应用侧 VPN 启动失败关闭。
+- 中继跳、L3 转发与完整的移动 VPN 应用：见[状态与限制](status.md)。QUIC-L3/1 M1 核心与回环会话库已在代码树中，`TsubasaSharp.L3.Hosts` 包含库级 Linux 网关后端/宿主（M2-L）并有已记录的真实 Linux netns 门禁；它们尚未接入 CLI、ServerHost、Desktop 或 Windows TUN，也没有 CLI/JSON 配置接线或生产级 L3 客户端宿主。Windows/macOS 网关后端、完整的跨平台网关/IPv6 宿主路径、Relay 与面向用户的 L3 转发运行时均未交付。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。iOS 客户端基础仅通过未签名模拟器构建与 42 个托管测试验证；其 NetworkExtension provider 尚未签名、配置 provisioning 或做设备测试，应用侧 VPN 启动失败关闭。
 
 ---
 

@@ -6,6 +6,7 @@ using TsubasaSharp.Auth;
 using TsubasaSharp.Config;
 using TsubasaSharp.Exit;
 using TsubasaSharp.MsQuic.Hosting;
+using TsubasaSharp.QuicFec;
 
 namespace TsubasaSharp.QuicStreams;
 
@@ -49,6 +50,13 @@ public sealed record QuicStreamServerOptions
     /// <see cref="UdpExitStatus.InvalidRequest"/> and FIN.
     /// </summary>
     public bool EnableDatagrams { get; init; }
+
+    /// <summary>
+    /// Opt-in QUIC-FEC/1 profile. Default disabled. When enabled the listener additionally accepts
+    /// <c>ts1-quic-fec/1</c> (with QUIC DATAGRAM) for TCP CDRL flows; the existing QUIC-STREAM/1
+    /// ALPN and behavior remain unchanged. UdpFec is reserved and rejected in the M2 profile.
+    /// </summary>
+    public QuicFecOptions Fec { get; init; } = new();
 
     /// <summary>Deadlines and queue bounds for UDP associations. Defaults follow the retired UdpExitServiceOptions.</summary>
     public QuicStreamUdpOptions UdpOptions { get; init; } = new();
@@ -131,6 +139,16 @@ public sealed record QuicStreamServerOptions
         if (UdpConnector is null) throw new ArgumentException("A UDP exit connector is required.", nameof(UdpConnector));
         if (UdpOptions is null) throw new ArgumentException("UDP exit options are required.", nameof(UdpOptions));
         UdpOptions.Validate();
+        if (Fec is null) throw new ArgumentException("FEC options are required.", nameof(Fec));
+        Fec.Validate();
+        if (Fec.Enabled)
+        {
+            if (!EnableDatagrams) throw new ArgumentException("EnableDatagrams must be true when FEC is enabled.", nameof(EnableDatagrams));
+            if (!Fec.TcpFec) throw new NotSupportedException("The M2 QUIC-FEC/1 profile supports TCP FEC only.");
+            if (Fec.UdpFec) throw new NotSupportedException("UDP FEC (CDF) is not implemented in this profile.");
+            if ((long)MaxConcurrentSessions * Fec.ConnectionWindowBytes > ReceiveWindowBudgetBytes)
+                throw new ArgumentException("MaxConcurrentSessions * FEC ConnectionWindowBytes must not exceed ReceiveWindowBudgetBytes.", nameof(ReceiveWindowBudgetBytes));
+        }
         QuicStreamProtocol.ValidateReceiveSettings(
             StreamReceiveWindowBytes, StreamReceiveBufferBytes, ConnectionFlowControlWindowBytes,
             MaxConcurrentSessions, ReceiveWindowBudgetBytes);
@@ -172,6 +190,7 @@ public sealed record QuicStreamServerOptions
             Authorizer = Authorizer,
             Connector = Connector,
             EnableDatagrams = EnableDatagrams,
+            Fec = Fec,
             UdpOptions = UdpOptions,
             UdpAuthorizer = UdpAuthorizer,
             UdpConnector = UdpConnector,
@@ -208,6 +227,7 @@ public sealed record QuicStreamServerOptions
             Authorizer = Authorizer,
             Connector = Connector,
             EnableDatagrams = EnableDatagrams,
+            Fec = Fec,
             UdpOptions = UdpOptions,
             UdpAuthorizer = UdpAuthorizer,
             UdpConnector = UdpConnector,
@@ -247,4 +267,23 @@ public sealed record QuicStreamServerStatistics(
     long MalformedOpenHeaders,
     long TimedOutOpenHeaders,
     long ClientAborts,
-    long ExitIoErrors);
+    long ExitIoErrors)
+{
+    /// <summary>Client-to-server UDP DATAGRAMs accepted into a flow queue.</summary>
+    public long DatagramsReceived { get; init; }
+
+    /// <summary>Client-to-server UDP DATAGRAMs dropped at ingress (malformed, unadmitted, unknown/closed flow or oversized).</summary>
+    public long DatagramIngressDropped { get; init; }
+
+    /// <summary>Client-to-server UDP DATAGRAMs that replaced the oldest queued datagram because the flow queue was full.</summary>
+    public long DatagramQueueDropped { get; init; }
+
+    /// <summary>Server-to-client UDP DATAGRAMs dropped because all pooled QUIC send slots were in use.</summary>
+    public long DatagramPoolFullDropped { get; init; }
+
+    /// <summary>Server-to-client UDP DATAGRAMs dropped because the negotiated QUIC DATAGRAM payload limit was too small.</summary>
+    public long DatagramTooLargeDropped { get; init; }
+
+    /// <summary>Upstream exit datagrams that were oversized or otherwise could not be forwarded to the client.</summary>
+    public long DatagramExitDropped { get; init; }
+}

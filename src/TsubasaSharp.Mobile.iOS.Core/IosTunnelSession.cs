@@ -48,6 +48,9 @@ public interface IIosTunnelPlatform
 /// settings, creates the packet-flow device, and returns it to the client before CONFIRM. A failure at
 /// any point aborts the handshake without a fake success; Stop cancels an in-flight start synchronously,
 /// tears settings and client resources down, and a late start completion can never publish Running.
+/// Reassert and destructive cleanup share the stop gate: Stop waits for an in-flight reassert apply and
+/// then clears settings, so an accepted apply can never outlive a reported Stopped state. Runtime-fault
+/// cleanup is generation-owned, checks ownership before side effects, and is awaited by Stop/Dispose.
 /// Reasserting re-applies settings for the active lease and is surfaced through the provider flag; it does
 /// not by itself migrate or restart the QUIC connection.
 /// </summary>
@@ -60,6 +63,7 @@ public sealed class IosTunnelSession
     public const string ReassertingMessage = "Reasserting tunnel network settings.";
 
     private readonly IIosTunnelPlatform _platform;
+    private readonly Func<Func<Task>, Task> _scheduleFaultCleanup;
     private readonly object _gate = new();
     private readonly SemaphoreSlim _stopGate = new(1, 1);
     private readonly SemaphoreSlim _reassertGate = new(1, 1);
@@ -70,9 +74,18 @@ public sealed class IosTunnelSession
     private CancellationTokenSource? _startCts;
     private IL3TunClient? _client;
     private IosTunnelPlan? _plan;
+    private Task? _faultCleanupTask;
 
-    public IosTunnelSession(IIosTunnelPlatform platform) =>
+    public IosTunnelSession(IIosTunnelPlatform platform)
+        : this(platform, static work => Task.Run(work))
+    {
+    }
+
+    internal IosTunnelSession(IIosTunnelPlatform platform, Func<Func<Task>, Task> scheduleFaultCleanup)
+    {
         _platform = platform ?? throw new ArgumentNullException(nameof(platform));
+        _scheduleFaultCleanup = scheduleFaultCleanup ?? throw new ArgumentNullException(nameof(scheduleFaultCleanup));
+    }
 
     /// <summary>Current non-secret lifecycle status.</summary>
     public IosTunnelStatus Status
@@ -85,7 +98,8 @@ public sealed class IosTunnelSession
 
     /// <summary>
     /// Starts a tunnel. The factory returns the configured shared adapter, or null to fail closed.
-    /// Throws without applying tunnel settings or sending CONFIRM when no adapter is configured.
+    /// Throws without applying tunnel settings or sending CONFIRM when no adapter is configured. A client
+    /// that faulted before start completion is never published as Running.
     /// </summary>
     public async ValueTask StartAsync(Func<IL3TunClient?> clientFactory, CancellationToken cancellationToken = default)
     {
@@ -154,25 +168,65 @@ public sealed class IosTunnelSession
             await client.StartAsync(EstablishTunAsync, runCts.Token).ConfigureAwait(false);
 
             bool running = false;
+            Exception? startFailure = null;
             lock (_gate)
             {
                 if (_generation == generation && !runCts.IsCancellationRequested && _status.Phase == IosTunnelPhase.Starting)
                 {
-                    _status = new IosTunnelStatus(IosTunnelPhase.Running, RunningMessage);
-                    running = true;
+                    // StatusChanged may have delivered Faulted while this continuation was pending and
+                    // the Starting handler intentionally ignored it. Re-read the client state here.
+                    L3TunClientStatus clientStatus = client.Status;
+                    if (clientStatus.State == L3TunClientState.Running)
+                    {
+                        _status = new IosTunnelStatus(IosTunnelPhase.Running, RunningMessage);
+                        running = true;
+                    }
+                    else if (clientStatus.State == L3TunClientState.Faulted)
+                    {
+                        startFailure = new InvalidOperationException("L3 tunnel faulted during start: " + clientStatus.Message);
+                    }
+                    else
+                    {
+                        startFailure = new InvalidOperationException("L3 tunnel did not report Running after start: " + clientStatus.State + ".");
+                    }
                 }
             }
+            if (startFailure is not null) throw startFailure;
             if (!running) throw new OperationCanceledException("Tunnel start was cancelled.", runCts.Token);
             PublishCurrent();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             bool owned;
-            lock (_gate) owned = _generation == generation;
+            bool clientAssigned;
+            Task? faultCleanup;
+            lock (_gate)
+            {
+                owned = _generation == generation;
+                clientAssigned = client is not null && ReferenceEquals(_client, client);
+                faultCleanup = _faultCleanupTask;
+            }
+            if (client is not null) client.StatusChanged -= OnClientStatusChanged;
             if (owned)
             {
-                if (client is not null) client.StatusChanged -= OnClientStatusChanged;
                 await CleanupStartFailureAsync(generation, client, exception).ConfigureAwait(false);
+            }
+            else
+            {
+                if (faultCleanup is not null)
+                {
+                    // If a runtime fault superseded this start, do not return to the caller while its
+                    // cleanup is still touching client/settings state.
+                    try { await faultCleanup.ConfigureAwait(false); } catch (Exception) { }
+                }
+                if (client is not null && !clientAssigned)
+                {
+                    // Stop superseded this start after the factory produced a client but before the
+                    // session adopted it. Stop cannot see that client, so dispose it here and never
+                    // touch tunnel settings from this abandoned start.
+                    try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+                    try { await client.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+                }
             }
             throw;
         }
@@ -189,12 +243,14 @@ public sealed class IosTunnelSession
     /// <summary>
     /// Stops the tunnel. Cancels an in-flight start synchronously, stops the shared client (which releases
     /// its session and packet-flow device), clears tunnel settings, resets Reasserting and publishes Stopped.
+    /// A runtime-fault cleanup task is awaited before this method returns.
     /// </summary>
     public async ValueTask StopAsync(string reason, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("A stop reason is required.", nameof(reason));
         CancellationTokenSource? cts;
         IL3TunClient? client;
+        Task? faultCleanup;
         bool announceStopping;
         lock (_gate)
         {
@@ -203,6 +259,7 @@ public sealed class IosTunnelSession
             cts = _startCts;
             _startCts = null;
             client = _client;
+            faultCleanup = _faultCleanupTask;
             announceStopping = _status.Phase is IosTunnelPhase.Starting or IosTunnelPhase.Running or IosTunnelPhase.Reasserting;
             if (announceStopping) _status = new IosTunnelStatus(IosTunnelPhase.Stopping, reason);
         }
@@ -236,13 +293,21 @@ public sealed class IosTunnelSession
         {
             _stopGate.Release();
         }
+
+        // Cleanup may have been queued by a fault before stop took ownership. It checks generation
+        // ownership before any side effect; await it so no detached task outlives a completed stop.
+        if (faultCleanup is not null)
+        {
+            try { await faultCleanup.ConfigureAwait(false); } catch (Exception) { }
+        }
     }
 
     /// <summary>
     /// Reasserts the active tunnel after a path or settings change: sets Reasserting, re-applies the
     /// same validated plan through NEPacketTunnelNetworkSettings, then clears Reasserting. Only a running
-    /// tunnel with an applied plan can be reasserted. A stop or runtime fault that takes ownership while
-    /// settings are being re-applied suppresses this operation; a genuine reassert failure tears down.
+    /// tunnel with an applied plan can be reasserted. Reassert holds the stop gate for its re-check and
+    /// apply, so Stop serializes after the native apply and then clears it; if Stop supersedes the reassert
+    /// before apply, no apply is issued. A genuine reassert failure tears down under the same gate.
     /// </summary>
     public async ValueTask ReassertAsync(string reason = ReassertingMessage, CancellationToken cancellationToken = default)
     {
@@ -250,53 +315,61 @@ public sealed class IosTunnelSession
         await _reassertGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            IosTunnelPlan plan;
-            long generation;
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed || _disposeStarted, this);
-                if (_status.Phase != IosTunnelPhase.Running || _plan is null)
-                    throw new InvalidOperationException("Only a running iOS tunnel with an applied plan can be reasserted.");
-                generation = ++_generation;
-                plan = _plan;
-                _status = new IosTunnelStatus(IosTunnelPhase.Reasserting, reason);
-            }
-            _platform.SetReasserting(true);
-            PublishCurrent();
+            await _stopGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await _platform.ApplySettingsAsync(plan, cancellationToken).ConfigureAwait(false);
-                bool superseded;
+                IosTunnelPlan plan;
+                long generation;
                 lock (_gate)
                 {
-                    superseded = _generation != generation || cancellationToken.IsCancellationRequested || _status.Phase != IosTunnelPhase.Reasserting;
-                    if (!superseded) _status = new IosTunnelStatus(IosTunnelPhase.Running, "Tunnel network settings reasserted.");
+                    ObjectDisposedException.ThrowIf(_disposed || _disposeStarted, this);
+                    if (_status.Phase != IosTunnelPhase.Running || _plan is null)
+                        throw new InvalidOperationException("Only a running iOS tunnel with an applied plan can be reasserted.");
+                    generation = ++_generation;
+                    plan = _plan;
+                    _status = new IosTunnelStatus(IosTunnelPhase.Reasserting, reason);
                 }
-                if (superseded)
-                {
-                    throw new OperationCanceledException("Tunnel reassert was superseded.", cancellationToken);
-                }
-                _platform.SetReasserting(false);
-                PublishCurrent();
-            }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                try { _platform.SetReasserting(false); } catch (Exception) { }
-                bool owned;
-                lock (_gate)
-                {
-                    owned = _generation == generation && _status.Phase == IosTunnelPhase.Reasserting;
-                    if (owned)
-                    {
-                        _generation++;
-                        _status = new IosTunnelStatus(IosTunnelPhase.Stopping, "Tunnel reassert failed; cleaning up.");
-                    }
-                }
-                if (!owned) throw;
-                PublishCurrent();
-                await _stopGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
                 try
                 {
+                    _platform.SetReasserting(true);
+                    PublishCurrent();
+
+                    // Stop (or a runtime fault) may have superseded this reassert while the flag was
+                    // being set. Re-check immediately before issuing the native settings apply.
+                    bool superseded;
+                    lock (_gate)
+                    {
+                        superseded = _generation != generation || cancellationToken.IsCancellationRequested || _status.Phase != IosTunnelPhase.Reasserting;
+                    }
+                    if (superseded) throw new OperationCanceledException("Tunnel reassert was superseded.", cancellationToken);
+
+                    await _platform.ApplySettingsAsync(plan, cancellationToken).ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        superseded = _generation != generation || cancellationToken.IsCancellationRequested || _status.Phase != IosTunnelPhase.Reasserting;
+                        if (!superseded) _status = new IosTunnelStatus(IosTunnelPhase.Running, "Tunnel network settings reasserted.");
+                    }
+                    if (superseded) throw new OperationCanceledException("Tunnel reassert was superseded.", cancellationToken);
+                    _platform.SetReasserting(false);
+                    PublishCurrent();
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException)
+                {
+                    long failureGeneration = 0;
+                    bool owned;
+                    lock (_gate)
+                    {
+                        owned = _generation == generation && _status.Phase == IosTunnelPhase.Reasserting;
+                        if (owned)
+                        {
+                            failureGeneration = ++_generation;
+                            _status = new IosTunnelStatus(IosTunnelPhase.Stopping, "Tunnel reassert failed; cleaning up.");
+                        }
+                    }
+                    if (!owned) throw;
+                    PublishCurrent();
+
+                    // Still holding _stopGate: no Stop or newer start can interleave settings cleanup.
                     IL3TunClient? client;
                     lock (_gate) client = _client;
                     if (client is not null)
@@ -305,9 +378,10 @@ public sealed class IosTunnelSession
                         try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
                     }
                     await ClearSettingsBestEffortAsync().ConfigureAwait(false);
+                    try { _platform.SetReasserting(false); } catch (Exception) { }
                     lock (_gate)
                     {
-                        if (_generation == generation + 1)
+                        if (_generation == failureGeneration)
                         {
                             _client = null;
                             _plan = null;
@@ -315,12 +389,12 @@ public sealed class IosTunnelSession
                         }
                     }
                     PublishCurrent();
+                    throw;
                 }
-                finally
-                {
-                    _stopGate.Release();
-                }
-                throw;
+            }
+            finally
+            {
+                _stopGate.Release();
             }
         }
         finally
@@ -332,11 +406,17 @@ public sealed class IosTunnelSession
     /// <summary>Stops the tunnel and permanently prevents further starts.</summary>
     public async ValueTask DisposeAsync()
     {
+        bool alreadyTerminal;
         lock (_gate)
         {
             if (_disposeStarted || _disposed) return;
             _disposeStarted = true;
+            // Stopped/Faulted are only published after client stop and settings cleanup completed;
+            // avoid issuing another native clear that could race a newer tunnel on the same provider.
+            alreadyTerminal = _status.Phase is IosTunnelPhase.Stopped or IosTunnelPhase.Faulted;
+            if (alreadyTerminal) _disposed = true;
         }
+        if (alreadyTerminal) return;
         await StopAsync("Tunnel session disposed.", CancellationToken.None).ConfigureAwait(false);
         lock (_gate) _disposed = true;
     }
@@ -381,41 +461,52 @@ public sealed class IosTunnelSession
         if (status.State != L3TunClientState.Faulted) return;
         IL3TunClient? client;
         long generation;
+        string message = "L3 tunnel terminated: " + status.Message;
         lock (_gate)
         {
+            // Faulted while Starting is handled by StartAsync re-reading client.Status before
+            // publishing Running; only a live Running/Reasserting tunnel schedules runtime cleanup.
             if (_client is null || _status.Phase is not (IosTunnelPhase.Running or IosTunnelPhase.Reasserting)) return;
             client = _client;
             generation = ++_generation;
-            _status = new IosTunnelStatus(IosTunnelPhase.Stopping, "L3 tunnel terminated: " + status.Message);
+            _status = new IosTunnelStatus(IosTunnelPhase.Stopping, message);
+            // The adapter raises Faulted while holding its own gate; cleanup must run off this
+            // thread. Track the task so Stop/Dispose can await it before reporting completion.
+            _faultCleanupTask = _scheduleFaultCleanup(() => CleanupRuntimeFaultAsync(client, generation, message));
         }
         PublishCurrent();
-        // The adapter raises Faulted while holding its own gate; cleanup must be scheduled after the
-        // publisher returns rather than calling StopAsync inline on the same thread.
-        _ = Task.Run(async () =>
+    }
+
+    private async Task CleanupRuntimeFaultAsync(IL3TunClient client, long generation, string message)
+    {
+        await _stopGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            await _stopGate.WaitAsync().ConfigureAwait(false);
-            try
+            lock (_gate)
             {
-                client.StatusChanged -= OnClientStatusChanged;
-                try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
-                await ClearSettingsBestEffortAsync().ConfigureAwait(false);
-                try { _platform.SetReasserting(false); } catch (Exception) { }
-                lock (_gate)
+                // Ownership is checked before every side effect: a stale fault cleanup from a
+                // previous tunnel generation must never stop/clear settings of a newer tunnel.
+                if (_generation != generation || !ReferenceEquals(_client, client)) return;
+            }
+            client.StatusChanged -= OnClientStatusChanged;
+            try { await client.StopAsync().ConfigureAwait(false); } catch (Exception) { }
+            await ClearSettingsBestEffortAsync().ConfigureAwait(false);
+            try { _platform.SetReasserting(false); } catch (Exception) { }
+            lock (_gate)
+            {
+                if (_generation == generation && ReferenceEquals(_client, client))
                 {
-                    if (_generation == generation && ReferenceEquals(_client, client))
-                    {
-                        _client = null;
-                        _plan = null;
-                        _status = new IosTunnelStatus(IosTunnelPhase.Faulted, "L3 tunnel terminated: " + status.Message);
-                    }
+                    _client = null;
+                    _plan = null;
+                    _status = new IosTunnelStatus(IosTunnelPhase.Faulted, message);
                 }
-                PublishCurrent();
             }
-            finally
-            {
-                _stopGate.Release();
-            }
-        });
+            PublishCurrent();
+        }
+        finally
+        {
+            _stopGate.Release();
+        }
     }
 
     private async ValueTask ClearSettingsBestEffortAsync()

@@ -126,13 +126,18 @@ public sealed record IosTunnelPlan
     {
         if (routes is null || routes.Count == 0)
             throw new ArgumentException("At least one included route is required for each address family.", name);
-        foreach (IosTunnelRoute route in routes)
-        {
-            if (route is null || !IPAddress.TryParse(route.DestinationAddress, out IPAddress? destination) || destination.AddressFamily != family)
-                throw new ArgumentException("Every included route must carry a destination address of the matching family.", name);
-            if (route.PrefixLength < 0 || route.PrefixLength > maxPrefix)
-                throw new ArgumentException($"Every included route prefix length must be between 0 and {maxPrefix}.", name);
-        }
+        // Always-capture requires the full default route for each family. Accepting a narrow list
+        // (for example a private /8) would leak all other destinations outside the tunnel.
+        if (routes.Count != 1)
+            throw new ArgumentException("Included routes must contain exactly the full default route for this address family; narrow or additional routes are rejected to prevent leaks.", name);
+        IosTunnelRoute route = routes[0];
+        if (route is null || !IPAddress.TryParse(route.DestinationAddress, out IPAddress? destination) || destination.AddressFamily != family)
+            throw new ArgumentException("Every included route must carry a destination address of the matching family.", name);
+        if (route.PrefixLength < 0 || route.PrefixLength > maxPrefix)
+            throw new ArgumentException($"Every included route prefix length must be between 0 and {maxPrefix}.", name);
+        IPAddress any = family == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any;
+        if (route.PrefixLength != 0 || !destination.Equals(any))
+            throw new ArgumentException("Included routes must capture the full default route (prefix length 0 and the all-zero destination) for this address family.", name);
     }
 
     private static bool IsUsableUnicast(IPAddress? address, AddressFamily family) =>

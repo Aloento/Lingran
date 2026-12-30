@@ -1,6 +1,6 @@
 # TsubasaSharp.QuicStreams — QUIC-STREAM/1 and HTTP/3 exit profiles
 
-This project implements two explicit exit profiles selected by `QuicStreamProfile` / `quicStream.profile`: default **LegacyV0** `ts1-quic-stream/1` (thin TCP exit with optional RFC 9221 UDP DATAGRAM) and opt-in **Http3Exit** (standard HTTP/3 cover/tunnel on the public cover endpoint). It is pure C# on top of the managed `Meziantou.Framework.MsQuic` binding and .NET/Kestrel HTTP/3 (app-local native MsQuic 2.6.5 OpenSSL), reuses the existing certificate validation, bearer authentication, `TcpExitProtocol`, `ITcpExitAuthorizer` and exit connectors, and composes into real `ClientHost` and `ServerHost` instances. The CLI selects the profile through `quicStream.profile` and composes through `QuicStreamClientHostComposer` with a required trust root and no fallback between profiles; Desktop runtime remains LegacyV0/TCP-only. The server `ServerConfig.quicStream` section wires the profile (`check-config` validates without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a live-reloadable certificate snapshot and cleanup). Client `ClientConfig.quicStream` is carrier selection, LegacyV0 tuning and UDP DATAGRAM opt-in (`enableDatagrams`; rejected with `http3Exit`). The legacy HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or anti-detection qualification, and no native binaries are committed.
+This project implements two explicit exit profiles selected by `QuicStreamProfile` / `quicStream.profile`: default **LegacyV0** `ts1-quic-stream/1` (thin TCP exit with optional RFC 9221 UDP DATAGRAM) and opt-in **Http3Exit** (standard HTTP/3 cover/tunnel on the public cover endpoint). Within LegacyV0 it also implements the opt-in **QUIC-FEC/1** TCP profile (`ts1-quic-fec/1`, selected by `quicStream.fec.enabled` / `--quic-fec`, default off, not wired into Desktop). It is pure C# on top of the managed `Meziantou.Framework.MsQuic` binding and .NET/Kestrel HTTP/3 (app-local native MsQuic 2.6.5 OpenSSL), reuses the existing certificate validation, bearer authentication, `TcpExitProtocol`, `ITcpExitAuthorizer` and exit connectors, and composes into real `ClientHost` and `ServerHost` instances. The CLI selects the profile through `quicStream.profile` and composes through `QuicStreamClientHostComposer` with a required trust root and no silent fallback between profiles; Desktop supports LegacyV0/TCP and explicit `http3Exit`/`u2Look`, and QUIC-FEC/1 is not wired into Desktop. The server `ServerConfig.quicStream` section wires the profile (`check-config` validates without binding; `serve` uses `QuicStreamServerHost` with the real cover host, a live-reloadable certificate snapshot and cleanup). Client `ClientConfig.quicStream` is carrier selection, LegacyV0 tuning, UDP DATAGRAM opt-in (`enableDatagrams`; rejected with `http3Exit`) and the opt-in QUIC-FEC/1 `fec` section (requires `enableDatagrams`; rejected with `http3Exit`). The legacy HTTP-lane and TS1 carrier projects have been removed. Nothing here is a production security or anti-detection qualification, and no native binaries are committed.
 
 The profile does not carry TS1 sessions, `TS1_PACKET` frames, WDRR, acknowledgements or
 sequence numbers. QUIC owns ordering, retransmission, flow control and congestion control;
@@ -263,18 +263,18 @@ requirement only and never modifies `net.core.*` sysctls.
 
 ## Tests
 
-`tests/TsubasaSharp.QuicStreams.Tests` contains 72 tests: 27 ungated unit tests (wire constants,
+`tests/TsubasaSharp.QuicStreams.Tests` contains 98 tests at the FEC review tip `7a688e67` (pre-merge): 35 ungated unit tests (wire constants,
 defaults and bounds, receive-window budget validation, client/server connection options, admission,
 `TcpExitProtocol` wire vectors, UDP DATAGRAM/control-tag wire vectors, UDP exit status mapping,
 the thin-only `ClientCarrierKind` enum, composer validation, certificate source validation and
-fingerprint stability) and 45 environment-gated Windows x64 native tests (27 raw MsQuic loopback
+fingerprint stability, plus `QuicFecControlQueueTests` (4) and `QuicFecSendCreditTests` (3)) and 63 environment-gated Windows x64 native tests (27 raw MsQuic loopback
 contract tests, 7 `QuicStreamExitSession` / real `ClientHost` / composer tests, including live
 certificate rotation, and 11 UDP DATAGRAM cases: tagged control stream + sibling echo, fail-closed
 negotiation and server `InvalidRequest`, status mapping/authorization/connect/timeout failures,
 shared flow caps, pre-admission/unknown/malformed datagram drops, control FIN/RESET/extra-byte
 retirement, malformed open accounting and open timeout, idle/lifetime expiry, payload
 limits/upstream reset `0x2002`, and a real `ClientHost` + `EntryServer` SOCKS5 UDP ASSOCIATE
-roundtrip). Without the opt-in the 45 gated tests are discovered and skipped; an ungated run does
+roundtrip; plus 18 `QuicFecLoopbackTests` native FEC loopback cases). Without the opt-in the 63 gated tests are discovered and skipped; an ungated run does
 not constitute a native pass.
 
 The raw loopback contract tests cover positive admission and IPv4/IPv6 relay with half-close;
@@ -303,7 +303,7 @@ dotnet test tests/TsubasaSharp.QuicStreams.Tests/TsubasaSharp.QuicStreams.Tests.
   -p:MsQuicNativeDll=C:/path/to/msquic.dll
 ```
 
-Recorded local evidence on Windows x64 with the MsQuic 2.6.5 OpenSSL x64 DLL
+Recorded local evidence on Windows x64 before QUIC-FEC/1 (72-test snapshot) with the MsQuic 2.6.5 OpenSSL x64 DLL
 (SHA-256 `7aac9f083547518625a0838a0f6d5d8a5719696d8d0b000b127490eeaece2cc9`): the ungated run
 reported **27 passed, 45 skipped, 0 failed of 72**; with `TSUBASHARP_MSQUIC_INTEGRATION=1` and
 `-p:MsQuicNativeDll=<path>` on both build and test, the native-gated run reported **72 passed,
@@ -312,6 +312,10 @@ adds a self-contained win-x64 runtime so the native cases load the supplied DLL 
 shared framework's older runtime. These are same-process local Windows loopback results only;
 Linux, ARM64, lossy networks, hostile non-ACK peers and production load are not verified, and
 no throughput, fairness or anti-detection threshold is claimed.
+
+At the reviewed FEC tip `7a688e67` (pre-merge), independent review recorded `QuicStreams.Tests`
+**98/98 passed in 3/3 runs**. The merged main FEC CI state and follow-up are tracked in
+[Status and limits](../../docs/en/status.md).
 
 On the pre-cleanup 43-assembly tree (main `073d0081`), the native-gated run after merging main
 (including the Windows TUN host slice) and adding the Http3Exit UDP fail-closed, H3+TUN endpoint

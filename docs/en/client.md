@@ -51,7 +51,7 @@ This matches the [Quick start](quick-start.md); adjust paths and the node endpoi
 
 ## Local proxy
 
-`localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy. SOCKS5 UDP ASSOCIATE is advertised only when the client opted in with `quicStream.enableDatagrams: true`, the selected node opted in on the server with `quicStream.udpExit.allow`, and the QUIC association negotiated DATAGRAM; otherwise UDP is unavailable and fails closed. TCP is unaffected.
+`localProxy.bind` must be a loopback IP literal (default `127.0.0.1`); `localProxy.port` defaults to 7890. The client is not a LAN-sharing proxy. Applications can use it as an HTTP proxy (CONNECT) or SOCKS5 proxy. SOCKS5 UDP ASSOCIATE is advertised only when the client opted in with `quicStream.enableDatagrams: true`, the selected node opted in on the server with `quicStream.udpExit.allow`, and the QUIC association negotiated DATAGRAM; otherwise UDP is unavailable and fails closed. TCP is unaffected. This UDP path is LegacyV0 only; QUIC-FEC/1 uses DATAGRAM internally for TCP exits and does not open UDP exits.
 
 ## Nodes
 
@@ -179,13 +179,14 @@ Example custom DNS using an IP-literal DoT upstream. Pass a separate PEM trust b
 | :--- | :--- | :--- |
 | `profile` | `legacyV0` | `legacyV0`, `http3Exit`. Must match the server profile; there is no fallback. |
 | `lookProfile` | omitted (platform MsQuic look) | `u2Look` is accepted only with `profile: http3Exit`; it selects the managed client-only QUIC look stack with no silent fallback. It rejects explicit receive-window/buffer tuning, `congestionControl: bbr`, and `enableDatagrams`. |
-| `enableDatagrams` | `false` | `true` enables the LegacyV0 UDP DATAGRAM opt-in. Rejected with `http3Exit`. |
+| `enableDatagrams` | `false` | `true` enables client DATAGRAM negotiation for the LegacyV0 UDP exit opt-in and is required when `fec.enabled: true`. It does not enable UDP by itself: UDP needs server `udpExit.allow`; QUIC-FEC/1 needs both sides' `fec.enabled`. Rejected with `http3Exit`. |
+| `fec` | omitted; `enabled: false` | QUIC-FEC/1 settings (`enabled`, `tcpFec`, `udpFec`, and tuning fields). `enabled: true` opts into the separate TCP-only `ts1-quic-fec/1` profile and requires `enableDatagrams: true` and a server with `fec.enabled: true`. `tcpFec` must stay `true`; `udpFec` must stay `false` (UDP CDF is not implemented). Client-only `allowPlainFallback` retries plain v1 only on ALPN `0x178` before bearer. Fields and ranges: [QUIC-FEC/1](quic-fec.md). |
 | `streamReceiveWindowBytes` | 16777216 | Power of two from 1 MiB to 64 MiB. |
 | `streamReceiveBufferBytes` | 65536 | 4 KiB to 1 MiB. |
 | `connectionFlowControlWindowBytes` | 67108864 | Power of two from 4 KiB to 256 MiB; at least the stream window. |
 | `congestionControl` | `cubic` | `cubic`, `bbr`. |
 
-See [Protocols and features](protocols.md) for the profile contracts and UDP limits. The tuning values only affect the QUIC transport; they do not enable features.
+See [Protocols and features](protocols.md) for the profile contracts and UDP limits. QUIC-FEC/1 is not wired into Desktop. `run` and `check-config` accept `--quic-fec`/`--no-quic-fec` and the `--quic-fec-*` tuning flags to override `quicStream.fec` for that run; `--quic-fec-udp` and `--no-quic-fec-tcp` fail closed. No throughput or anti-detection superiority is claimed.
 
 ## TUN (explicit flags required)
 
@@ -247,7 +248,7 @@ The report lists decisions, selector results, and rule explanations. It uses syn
 - LAN sharing: `lanShare.enabled` is rejected.
 - Fake-IP on the CLI: the schema field exists but is rejected.
 - A system-wide default VPN or transparent proxy: only the loopback proxy runs by default; TUN and system-proxy modes are explicit opt-ins.
-- Relay hops, L3 forwarding, and a complete mobile VPN app: see [Status and limits](status.md). QUIC-L3/1 M1 core and loopback session libraries are in the tree, but the CLI and Windows TUN do not wire them; no user-facing L3 forwarding runtime is delivered. The Android client foundation is build-verified only, runtime-unverified on Android, and its VPN Start fails closed. The iOS client foundation is verified only by an unsigned simulator build and 37 managed tests; its NetworkExtension provider is not signed, provisioned, or device-tested, and its app-side VPN Start fails closed.
+- Relay hops, L3 forwarding, and a complete mobile VPN app: see [Status and limits](status.md). QUIC-L3/1 M1 core and loopback session libraries are in the tree, and `TsubasaSharp.L3.Hosts` contains the library-level Linux gateway backend/host (M2-L) with a recorded real Linux netns gate; they are not wired into the CLI, ServerHost, Desktop, or Windows TUN, and there is no CLI/JSON config wiring or production L3 client host. Windows/macOS gateway backends, a complete cross-platform gateway/IPv6 host path, Relay, and a user-facing L3 forwarding runtime are not delivered. The Android client foundation is build-verified only, runtime-unverified on Android, and its VPN Start fails closed. The iOS client foundation is verified only by an unsigned simulator build and 42 managed tests; its NetworkExtension provider is not signed, provisioned, or device-tested, and its app-side VPN Start fails closed.
 
 ---
 

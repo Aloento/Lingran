@@ -278,13 +278,52 @@ public sealed class IosTunnelSessionTests
         await applyEntered.Task.WaitAsync(Timeout);
 
         Task stop = session.StopAsync("Stopped while reasserting.").AsTask();
-        await stop.WaitAsync(Timeout);
+        // Reassert owns the stop gate while ApplySettingsAsync is in flight, so Stop must wait
+        // for that native apply and then clear the settings before reporting Stopped.
+        Assert.False(stop.IsCompleted);
         releaseApply.TrySetResult();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reassert.WaitAsync(Timeout));
+        await stop.WaitAsync(Timeout);
         Assert.Equal(IosTunnelPhase.Stopped, session.Status.Phase);
+        Assert.False(platform.SettingsInstalled);
         Assert.False(platform.ReassertingValues[^1]);
         Assert.DoesNotContain(platform.Published, status => status.Phase == IosTunnelPhase.Running && status.Message.Contains("reasserted", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task StopAsync_DuringReassertBeforeApply_PreventsLateApplyAndLeavesNoSettingsInstalled()
+    {
+        var platform = new FakePlatform();
+        var client = new FakeClient { Lease = Lease() };
+        var session = new IosTunnelSession(platform);
+        await session.StartAsync(() => client).AsTask().WaitAsync(Timeout);
+        Assert.Equal(1, platform.ApplyCalls);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        platform.ReassertingHandler = reasserting =>
+        {
+            if (reasserting)
+            {
+                entered.TrySetResult();
+                release.Task.GetAwaiter().GetResult();
+            }
+            return Task.CompletedTask;
+        };
+        Task reassert = Task.Run(() => session.ReassertAsync("Network path changed.").AsTask());
+        await entered.Task.WaitAsync(Timeout);
+        Assert.Equal(IosTunnelPhase.Reasserting, session.Status.Phase);
+
+        Task stop = session.StopAsync("Stopped during reassert.").AsTask();
+        release.TrySetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reassert.WaitAsync(Timeout));
+        await stop.WaitAsync(Timeout);
+
+        Assert.Equal(IosTunnelPhase.Stopped, session.Status.Phase);
+        Assert.False(platform.SettingsInstalled);
+        Assert.Equal(1, platform.ApplyCalls); // reassert re-checked ownership and issued no late apply
+        Assert.False(platform.ReassertingValues[^1]);
     }
 
     [Fact]
@@ -305,6 +344,86 @@ public sealed class IosTunnelSessionTests
         Assert.False(platform.ReassertingValues[^1]);
         Assert.NotNull(platform.LastDevice);
         Assert.Equal(1, platform.LastDevice!.DisposeCalls);
+    }
+
+    [Fact]
+    public async Task StaleRuntimeFaultCleanup_AfterStopAndNewStart_DoesNotClearNewTunnelSettings()
+    {
+        var platform = new FakePlatform();
+        var scheduler = new ManualCleanupScheduler();
+        var oldClient = new FakeClient { Lease = Lease() };
+        var newClient = new FakeClient { Lease = Lease() };
+        var session = new IosTunnelSession(platform, scheduler.Schedule);
+        await session.StartAsync(() => oldClient).AsTask().WaitAsync(Timeout);
+
+        oldClient.PublishFault("old tunnel fault");
+        Assert.Equal(IosTunnelPhase.Stopping, session.Status.Phase);
+        Assert.True(scheduler.HasPending);
+
+        Task stop = session.StopAsync("Stopped before stale cleanup runs.").AsTask();
+        await WaitUntilAsync(() => session.Status.Phase == IosTunnelPhase.Stopped, "stop to publish Stopped");
+        // Stop awaits the tracked fault-cleanup task before reporting completion; it is held here.
+        Assert.False(stop.IsCompleted);
+
+        await session.StartAsync(() => newClient).AsTask().WaitAsync(Timeout);
+        Assert.Equal(IosTunnelPhase.Running, session.Status.Phase);
+        Assert.True(platform.SettingsInstalled);
+        int clearsAfterNewStart = platform.ClearCalls;
+        int appliesAfterNewStart = platform.ApplyCalls;
+
+        await scheduler.RunNextAsync().WaitAsync(Timeout);
+        await stop.WaitAsync(Timeout);
+
+        Assert.Equal(IosTunnelPhase.Running, session.Status.Phase);
+        Assert.True(platform.SettingsInstalled);
+        Assert.Equal(clearsAfterNewStart, platform.ClearCalls);
+        Assert.Equal(appliesAfterNewStart, platform.ApplyCalls);
+        Assert.Equal(0, newClient.StopCalls);
+    }
+
+    [Fact]
+    public async Task StartAsync_ClientFaultedBeforeStartReturn_IsNeverPublishedRunningAndCleansUp()
+    {
+        var platform = new FakePlatform();
+        var client = new FakeClient { Lease = Lease(), FaultBeforeReturn = true };
+        var session = new IosTunnelSession(platform);
+
+        InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => session.StartAsync(() => client).AsTask().WaitAsync(Timeout));
+
+        Assert.Contains("faulted during start", error.Message, StringComparison.Ordinal);
+        Assert.Equal(IosTunnelPhase.Faulted, session.Status.Phase);
+        Assert.Contains("fault before start returned", session.Status.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(platform.Published, status => status.Phase == IosTunnelPhase.Running);
+        Assert.True(client.StopCalls >= 1);
+        Assert.True(platform.ClearCalls >= 1);
+        Assert.False(platform.SettingsInstalled);
+    }
+
+    [Fact]
+    public async Task StartAsync_StoppedWhileClientFactoryIsPending_DisposesOrphanedClientWithoutTouchingSettings()
+    {
+        var platform = new FakePlatform();
+        var session = new IosTunnelSession(platform);
+        using var factoryEntered = new ManualResetEventSlim();
+        using var releaseFactory = new ManualResetEventSlim();
+        var client = new FakeClient { Lease = Lease() };
+        Task start = Task.Run(() => session.StartAsync(() =>
+        {
+            factoryEntered.Set();
+            Assert.True(releaseFactory.Wait(Timeout));
+            return client;
+        }).AsTask());
+
+        Assert.True(factoryEntered.Wait(Timeout));
+        await session.StopAsync("Stopped while the client factory is still running.").AsTask().WaitAsync(Timeout);
+        releaseFactory.Set();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(Timeout));
+
+        Assert.True(client.StopCalls >= 1);
+        Assert.Equal(0, platform.ApplyCalls);
+        // Only the explicit Stop clears settings; the abandoned start never applies or clears again.
+        Assert.Equal(1, platform.ClearCalls);
+        Assert.Equal(IosTunnelPhase.Stopped, session.Status.Phase);
     }
 
     [Fact]
@@ -332,10 +451,54 @@ public sealed class IosTunnelSessionTests
         }
     }
 
+    private sealed class ManualCleanupScheduler
+    {
+        private readonly Queue<(Func<Task> Work, TaskCompletionSource Completion)> _pending = new();
+
+        public bool HasPending
+        {
+            get
+            {
+                lock (_pending) return _pending.Count != 0;
+            }
+        }
+
+        public Task Schedule(Func<Task> work)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_pending) _pending.Enqueue((work, completion));
+            return completion.Task;
+        }
+
+        public async Task RunNextAsync()
+        {
+            Func<Task> work;
+            TaskCompletionSource completion;
+            lock (_pending)
+            {
+                if (!_pending.TryDequeue(out var item)) throw new InvalidOperationException("No cleanup work is pending.");
+                work = item.Work;
+                completion = item.Completion;
+            }
+            try
+            {
+                await work().ConfigureAwait(false);
+                completion.TrySetResult();
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                completion.TrySetException(exception);
+                throw;
+            }
+        }
+    }
+
     private sealed class FakePlatform : IIosTunnelPlatform
     {
         public Func<IosTunnelPlan, CancellationToken, ValueTask>? ApplyHandler { get; set; }
+        public Func<bool, Task>? ReassertingHandler { get; set; }
         public bool CreateThrows { get; set; }
+        public bool SettingsInstalled { get; private set; }
         public int ApplyCalls { get; private set; }
         public int ClearCalls { get; private set; }
         public int CreateCalls { get; private set; }
@@ -344,16 +507,18 @@ public sealed class IosTunnelSessionTests
         public List<bool> ReassertingValues { get; } = [];
         public FakeDevice? LastDevice { get; private set; }
 
-        public ValueTask ApplySettingsAsync(IosTunnelPlan plan, CancellationToken cancellationToken)
+        public async ValueTask ApplySettingsAsync(IosTunnelPlan plan, CancellationToken cancellationToken)
         {
             ApplyCalls++;
             AppliedPlans.Add(plan);
-            return ApplyHandler?.Invoke(plan, cancellationToken) ?? ValueTask.CompletedTask;
+            if (ApplyHandler is not null) await ApplyHandler(plan, cancellationToken).ConfigureAwait(false);
+            SettingsInstalled = true;
         }
 
         public ValueTask ClearSettingsAsync(CancellationToken cancellationToken)
         {
             ClearCalls++;
+            SettingsInstalled = false;
             return ValueTask.CompletedTask;
         }
 
@@ -368,6 +533,7 @@ public sealed class IosTunnelSessionTests
         public void SetReasserting(bool reasserting)
         {
             lock (ReassertingValues) ReassertingValues.Add(reasserting);
+            ReassertingHandler?.Invoke(reasserting).GetAwaiter().GetResult();
         }
 
         public void Publish(IosTunnelStatus status)
@@ -399,6 +565,7 @@ public sealed class IosTunnelSessionTests
         private int _stopCalls;
         public L3LeaseSnapshot Lease { get; init; }
         public bool ThrowAfterEstablish { get; init; }
+        public bool FaultBeforeReturn { get; init; }
         public TaskCompletionSource? PauseBeforeConfirm { get; init; }
         public TaskCompletionSource StartEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool ConfirmReached { get; private set; }
@@ -424,6 +591,11 @@ public sealed class IosTunnelSessionTests
             if (PauseBeforeConfirm is not null) await PauseBeforeConfirm.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             ConfirmReached = true;
             Publish(new L3TunClientStatus(L3TunClientState.Running, "running"));
+            if (FaultBeforeReturn)
+            {
+                // Faulted arrives while the session is still Starting and before StartAsync returns.
+                Publish(new L3TunClientStatus(L3TunClientState.Faulted, "fault before start returned"));
+            }
         }
 
         public async ValueTask StopAsync(CancellationToken cancellationToken = default)

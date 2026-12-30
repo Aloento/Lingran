@@ -13,6 +13,9 @@ namespace TsubasaSharp.Mobile.iOS.Tunnel;
 /// settings on stop. No raw TUN fd exists on iOS. The provider is fail-closed until the shared L3
 /// configuration path supplies an IL3TunClient through <see cref="ConfigureClientFactory"/>; with no
 /// configured client, startTunnel completes with an error and never reports success or applies routes.
+/// A failed start releases its session so a later start is not rejected as already active. A runtime
+/// Faulted status after a successful start calls NEPacketTunnelProvider.CancelTunnel(NSError) so
+/// NetworkExtension stops the tunnel, and the retired session is disposed asynchronously.
 /// This type is intended to be packaged and run inside an Apple-provisioned Network Extension; that
 /// device runtime is not verified by the managed unit tests or a simulator build.
 /// </summary>
@@ -21,8 +24,13 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
 {
     private const string ErrorDomain = "to.aloen.tsubasasharp.tunnel";
     private static Func<IL3TunClient?>? _clientFactory;
+    private readonly object _providerGate = new();
     private IosTunnelSession? _session;
+    private long _sessionId;
+    private long _nextSessionId;
+    private bool _startReported;
     private IosTunnelStatus _status = new(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
+    private Task _pendingDispose = Task.CompletedTask;
 
     /// <summary>
     /// Installs the factory that returns the configured shared L3 client for a new tunnel start.
@@ -34,33 +42,144 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
         Volatile.Write(ref _clientFactory, clientFactory);
 
     /// <summary>Latest non-secret provider status (diagnostics / app message replies).</summary>
-    public IosTunnelStatus Status => Volatile.Read(ref _status);
+    public IosTunnelStatus Status
+    {
+        get
+        {
+            lock (_providerGate) return _status;
+        }
+    }
 
     /// <summary>Begin a tunnel start when NetworkExtension requests it.</summary>
     public override void StartTunnel(NSDictionary<NSString, NSObject>? options, Action<NSError> completionHandler)
     {
         ArgumentNullException.ThrowIfNull(completionHandler);
         Action<NSError> complete = completionHandler;
-        var session = new IosTunnelSession(new NetworkExtensionTunnelPlatform(this, OnStatusPublished));
-        if (Interlocked.CompareExchange(ref _session, session, null) is not null)
+        long id = Interlocked.Increment(ref _nextSessionId);
+        IosTunnelSession? session = null;
+        session = new IosTunnelSession(new NetworkExtensionTunnelPlatform(this, status => OnSessionStatus(id, session!, status)));
+        bool alreadyActive;
+        lock (_providerGate)
         {
+            alreadyActive = _session is not null;
+            if (!alreadyActive)
+            {
+                _session = session;
+                _sessionId = id;
+                _startReported = false;
+                _status = new IosTunnelStatus(IosTunnelPhase.Starting, IosTunnelSession.StartingMessage);
+            }
+        }
+        if (alreadyActive)
+        {
+            // Never call a NetworkExtension completion handler while holding the provider lock.
             complete(CreateError("A tunnel session is already active in this provider."));
             return;
         }
         _ = Task.Run(async () =>
         {
+            bool started = false;
+            string? errorMessage = null;
             try
             {
                 await session.StartAsync(CreateConfiguredClient, CancellationToken.None).ConfigureAwait(false);
-                // NetworkExtension expects nil on success. The session only returns after settings
-                // were accepted, the packet-flow device was bound and CONFIRM succeeded.
-                complete(null!);
+                started = true;
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                // Never call completionHandler(nil) after a failed start; the system tears the tunnel down.
-                complete(CreateError(exception.Message));
+                errorMessage = exception.Message;
             }
+
+            if (!started)
+            {
+                IosTunnelStatus sessionStatus = session.Status;
+                Task? retire = null;
+                lock (_providerGate)
+                {
+                    if (ReferenceEquals(_session, session) && _sessionId == id)
+                    {
+                        // Clear the failed session before reporting the error so the next
+                        // StartTunnel does not hit 'already active'; register its disposal
+                        // atomically so a concurrent StopTunnel also awaits it.
+                        _session = null;
+                        _sessionId = 0;
+                        _startReported = false;
+                        _status = sessionStatus.Phase is IosTunnelPhase.Faulted or IosTunnelPhase.Stopped
+                            ? sessionStatus
+                            : new IosTunnelStatus(IosTunnelPhase.Faulted, "iOS tunnel start failed: " + (errorMessage ?? sessionStatus.Message));
+                        retire = RegisterRetiredDisposeLocked(session);
+                    }
+                }
+                if (retire is not null)
+                {
+                    try { await retire.ConfigureAwait(false); } catch (Exception) { }
+                }
+                // Never call completionHandler(nil) after a failed start; the system tears the tunnel down.
+                complete(CreateError(errorMessage ?? sessionStatus.Message));
+                return;
+            }
+
+            bool startFaulted;
+            lock (_providerGate)
+            {
+                // A fault can arrive between StartAsync returning and this continuation. Never
+                // report success for a session that is already Faulted.
+                startFaulted = !ReferenceEquals(_session, session)
+                    || _sessionId != id
+                    || _status.Phase == IosTunnelPhase.Faulted
+                    || session.Status.Phase == IosTunnelPhase.Faulted;
+            }
+            if (startFaulted)
+            {
+                IosTunnelStatus sessionStatus = session.Status;
+                string message = sessionStatus.Phase == IosTunnelPhase.Faulted
+                    ? sessionStatus.Message
+                    : "Tunnel start was cancelled or faulted before completion.";
+                Task? retire = null;
+                lock (_providerGate)
+                {
+                    if (ReferenceEquals(_session, session) && _sessionId == id)
+                    {
+                        _session = null;
+                        _sessionId = 0;
+                        _startReported = false;
+                        if (sessionStatus.Phase == IosTunnelPhase.Faulted) _status = sessionStatus;
+                        retire = RegisterRetiredDisposeLocked(session);
+                    }
+                }
+                if (retire is not null)
+                {
+                    try { await retire.ConfigureAwait(false); } catch (Exception) { }
+                }
+                // Start completion itself reports the failure; CancelTunnel is for a tunnel whose
+                // start was already reported successful to NetworkExtension.
+                complete(CreateError(message));
+                return;
+            }
+
+            // NetworkExtension expects nil on success. The session only returns after settings
+            // were accepted, the packet-flow device was bound and CONFIRM succeeded.
+            complete(null!);
+            bool cancel = false;
+            string cancelMessage = string.Empty;
+            lock (_providerGate)
+            {
+                if (ReferenceEquals(_session, session) && _sessionId == id)
+                {
+                    _startReported = true;
+                    if (_status.Phase == IosTunnelPhase.Faulted || session.Status.Phase == IosTunnelPhase.Faulted)
+                    {
+                        cancelMessage = session.Status.Phase == IosTunnelPhase.Faulted ? session.Status.Message : _status.Message;
+                        _session = null;
+                        _sessionId = 0;
+                        _startReported = false;
+                        if (session.Status.Phase == IosTunnelPhase.Faulted) _status = session.Status;
+                        _ = RegisterRetiredDisposeLocked(session);
+                        cancel = true;
+                    }
+                }
+            }
+            if (cancel) CancelTunnel(CreateError(cancelMessage));
         });
     }
 
@@ -69,7 +188,20 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
     {
         ArgumentNullException.ThrowIfNull(completionHandler);
         Action complete = completionHandler!;
-        IosTunnelSession? session = Interlocked.Exchange(ref _session, null);
+        IosTunnelSession? session;
+        Task pendingDispose;
+        lock (_providerGate)
+        {
+            session = _session;
+            _session = null;
+            _sessionId = 0;
+            _startReported = false;
+            pendingDispose = _pendingDispose;
+            if (session is not null)
+            {
+                _status = new IosTunnelStatus(IosTunnelPhase.Stopping, "Provider stopped: " + reason);
+            }
+        }
         _ = Task.Run(async () =>
         {
             try
@@ -79,11 +211,24 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
                     await session.StopAsync("Provider stopped: " + reason, CancellationToken.None).ConfigureAwait(false);
                     await session.DisposeAsync().ConfigureAwait(false);
                 }
-                OnStatusPublished(new IosTunnelStatus(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage));
+                try { await pendingDispose.ConfigureAwait(false); } catch (Exception) { }
+                lock (_providerGate)
+                {
+                    if (_session is null)
+                    {
+                        _status = new IosTunnelStatus(IosTunnelPhase.Stopped, IosTunnelSession.StoppedMessage);
+                    }
+                }
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
-                OnStatusPublished(new IosTunnelStatus(IosTunnelPhase.Faulted, "Tunnel stop failed: " + exception.Message));
+                lock (_providerGate)
+                {
+                    if (_session is null)
+                    {
+                        _status = new IosTunnelStatus(IosTunnelPhase.Faulted, "Tunnel stop failed: " + exception.Message);
+                    }
+                }
             }
             finally
             {
@@ -99,7 +244,8 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
     /// </summary>
     public async ValueTask ReassertAsync(CancellationToken cancellationToken = default)
     {
-        IosTunnelSession? session = Volatile.Read(ref _session);
+        IosTunnelSession? session;
+        lock (_providerGate) session = _session;
         if (session is null) throw new InvalidOperationException("No active iOS tunnel session.");
         await session.ReassertAsync("Reassert requested by the containing app.", cancellationToken).ConfigureAwait(false);
     }
@@ -118,7 +264,8 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
         }
         if (command == "reassert")
         {
-            IosTunnelSession? session = Volatile.Read(ref _session);
+            IosTunnelSession? session;
+            lock (_providerGate) session = _session;
             _ = Task.Run(async () =>
             {
                 string replyText;
@@ -151,7 +298,45 @@ public sealed class TsubasaTunnelProvider : NEPacketTunnelProvider
         return factory?.Invoke();
     }
 
-    private void OnStatusPublished(IosTunnelStatus status) => Volatile.Write(ref _status, status);
+    private void OnSessionStatus(long id, IosTunnelSession session, IosTunnelStatus status)
+    {
+        bool cancel = false;
+        string message = string.Empty;
+        lock (_providerGate)
+        {
+            if (_sessionId != id || !ReferenceEquals(_session, session)) return;
+            _status = status;
+            if (status.Phase == IosTunnelPhase.Faulted && _startReported)
+            {
+                // Runtime fault after a successful start: release the active reference and tell
+                // NetworkExtension to stop the tunnel. DisposeAsync is a no-op for a terminal
+                // Faulted session, so the retired disposal cannot clear settings of a newer start.
+                _session = null;
+                _sessionId = 0;
+                _startReported = false;
+                _ = RegisterRetiredDisposeLocked(session);
+                cancel = true;
+                message = status.Message;
+            }
+        }
+        if (cancel)
+        {
+            // Apple API: stop the network tunnel from the Packet Tunnel Provider with a diagnostic error.
+            // The retired session is already registered for StopTunnel to await under the same lock.
+            CancelTunnel(CreateError(message));
+        }
+    }
+
+    // Caller must hold _providerGate so a concurrent StopTunnel cannot miss the retired disposal.
+    private Task RegisterRetiredDisposeLocked(IosTunnelSession session)
+    {
+        Task dispose = Task.Run(async () =>
+        {
+            try { await session.DisposeAsync().ConfigureAwait(false); } catch (Exception) { }
+        });
+        _pendingDispose = Task.WhenAll(_pendingDispose, dispose);
+        return dispose;
+    }
 
     private static string FormatStatus(IosTunnelStatus status) =>
         status.Phase.ToString().ToLowerInvariant() + "|" + status.Message;

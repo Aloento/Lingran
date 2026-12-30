@@ -10,7 +10,7 @@
 | 边界 | 信任方 | 控制与假设 |
 | :--- | :--- | :--- |
 | **本地应用 → 回环代理** | 同一主机上以你的账户运行的进程 | 客户端只监听回环，提供 HTTP CONNECT 与 SOCKS5 CONNECT。只有当双方都显式启用 DATAGRAM 且协商成功时才提供 SOCKS5 UDP ASSOCIATE。局域网共享被拒绝。 |
-| **客户端 → 服务端 QUIC 传输** | 客户端配置与显式 PEM 信任根 | 仅 TLS 1.3；从不提供或接受 0-RTT。客户端按 `--trust-root`（1–64 个 `CERTIFICATE` 块，至多 1 MiB）校验证书，它会替换平台信任；同时核对 endpoint 主机或 `serverName` 与 `serverAuth` EKU。不存在配置或载体回退。 |
+| **客户端 → 服务端 QUIC 传输** | 客户端配置与显式 PEM 信任根 | 仅 TLS 1.3；从不提供或接受 0-RTT。客户端按 `--trust-root`（1–64 个 `CERTIFICATE` 块，至多 1 MiB）校验证书，它会替换平台信任；同时核对 endpoint 主机或 `serverName` 与 `serverAuth` EKU。不存在静默的配置或载体回退；显式仅客户端 `quicStream.fec.allowPlainFallback` 只可在发送任何 bearer 字节前因服务端拒绝 FEC ALPN（`0x178`）时重试普通 v1。 |
 | **Bearer 准入** | 服务端令牌存储与配置 | 0 号流承载 bearer 准入帧；服务器在准入出口流前检查存储。存储保存摘要而非明文令牌。签发、轮换与吊销都是显式命令。 |
 | **出口授权 → 目标** | 服务端数值允许列表与主机 OS 套接字 | 出口在拨号前按 `allow`（TCP）或 `udpExit.allow`（UDP）授权数值目标与端口。列表默认拒绝，按传输独立，不接受通配符、主机名或 `/0`。出口不运行 DNS 或开放中继。 |
 | **配置 → 运行时** | 本地操作者 | 严格的版本 1 JSON 拒绝未知或重复字段、注释与错误类型。密钥作为引用留在文档之外。修改配置需要重启。 |
@@ -29,6 +29,7 @@
 ## 传输与出口保证
 
 - **QUIC-STREAM/1 LegacyV0：** QUIC v1 + TLS 1.3，ALPN `ts1-quic-stream/1`，无 0-RTT。0 号流认证一个 bearer 令牌；之后每条客户端双向流承载一条可靠 TCP 流，服务器绝不向客户端发起流。会话数、每连接流数、总流数、流数量与超时都有上限。
+- **QUIC-FEC/1 TCP 配置：** 两端显式启用且默认关闭；独立 ALPN `ts1-quic-fec/1`，仅 TCP 出口。每条流保留一条可靠 QUIC 控制流，载荷与修复符号使用 RFC 9221 DATAGRAM，采用 GF(2^8) 上的系统 Cauchy Reed-Solomon 码。接收窗口与信用有界；UDP CDF 未实现，`tcpFec: false`/`udpFec: true` 会被拒绝。客户端还必须设置 `enableDatagrams: true`，启用 FEC 的服务端会自行对该监听器开启 DATAGRAM。`allowPlainFallback` 仅限客户端，且只用于上述 bearer 前的 ALPN 重试。不声明性能或抗检测优势。见 [QUIC-FEC/1](quic-fec.md)。
 - **TCP 与 UDP 授权：** `TcpExitProtocol` 与 `UdpExitProtocol` 的目标都是数值。TCP 与 UDP 允许列表相互独立，开启 UDP 不会放宽 TCP 访问。流上限与超时限制资源占用；非法目标失败关闭。
 - **UDP DATAGRAM：** 两端显式启用，且仅限 LegacyV0。它尽力而为，不提供排序、重传、去重、FEC、分片或可靠流回退。格式错误、未知、已关闭或尚未建立的数据报会被丢弃。Linux 高吞吐部署必须设置 `net.core.rmem_max >= 32 MiB`；产品绝不修改 `net.core.*`。
 - **HTTP/3 cover 配置：** 两端在共享的公共 cover 端口上显式启用。服务器用共享证书快照在 TCP 上提供 HTTP/1.1 与 HTTP/2、在 UDP 上提供 HTTP/3；证书轮换对新握手生效。缺失或无效认证会进入普通 cover 管线。客户端使用显式信任根校验服务器名称，只使用 TLS 1.3 与 HTTP/3，不回退到 TCP/HTTP/2。不支持 WebTransport、0-RTT 或 HTTP/3 数据报。仅 TCP 出口；拒绝 `udpExit` 与 `enableDatagrams`。 `http3Exit` 上仅客户端的 `lookProfile: u2Look` 为 CLI 与桌面选择受管的 U2 外观栈；不会静默回退，只接受 CUBIC 且固定 U2 接收窗口，并拒绝 DATAGRAM 或相互冲突的调优。不声明 M4 性能或最终抗检测资格。
@@ -48,10 +49,10 @@
 
 ## 已知限制与非目标
 
-- 不声明独立安全审计、模糊测试、生产加固评审或侧信道评估。原生 QUIC 测试是受环境门控的回环测试；CI 在 Windows x64、Ubuntu 24.04 x64 与选中的 macOS 原生组（每个架构 195 项测试）上运行它们，而 H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。远程节点、有损网络、生产吞吐与抗检测都未经资格验证。
-- 没有带标签的 v1.0.0 发布、安装器或系统服务。桌面是未打包的开发者预览：默认 LegacyV0 TCP，可显式启用 `http3Exit`（可选 `lookProfile: u2Look`）；DATAGRAM、TUN、系统代理、Fake-IP、局域网共享与持久化不可用。
-- 不交付完整的移动 VPN 应用。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证；在共享 L3 配置落地前其 VPN 启动失败关闭。iOS 客户端基础是未签名模拟器构建已验证的脚手架，包含 NetworkExtension 数据包隧道 provider 与失败关闭的应用；尚未在设备上做运行时验证，未签名也未配置 provisioning，且缺少共享 L3 配置与 iOS 原生 MsQuic 运行库。不交付 OpenWrt 应用。原生 macOS arm64/x64 宿主使用固定、自构建的 MsQuic 2.6.5 OpenSSL dylib，并由 CI 执行；本手册的本地手工验证为 Windows x64。ARM64 构建只交叉编译、不执行原生测试。不声明 Linux 运维资格验证。
-- 本版本不向用户提供 L3 转发。QUIC-L3/1 M1 核心与回环会话库存在于代码树中；`TsubasaSharp.Mobile.Core` 以 `L3QuicTunClient` 与基于 fd 的 POSIX TUN 设备封装会话，但该基础尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。iOS 扩展在同一客户端契约上通过 `NEPacketTunnelFlow` 而非原始 fd 承载数据包；其 provider 与应用同样失败关闭，尚未在设备上运行。CLI、ServerHost 与 Windows TUN 均未接入 L3；不交付可实际使用的 L3 OS TUN 路径、路由、网关或转发运行时。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。局域网共享被拒绝，CLI 拒绝 Fake-IP。
+- 不声明独立安全审计、模糊测试、生产加固评审或侧信道评估。原生 QUIC 测试是受环境门控的回环测试；CI 在 Windows x64、Ubuntu 24.04 x64 与 macOS 原生组（完整运行 `QuicStreams.Tests` 与 `CLI.Tests` 项目，以及选中的 ServerHost 原生组 4 项测试）上运行它们，而 H3 ServerHost/Cover 原生组只在 Windows/Ubuntu 运行。远程节点、有损网络、生产吞吐与抗检测都未经资格验证。
+- 没有带标签的 v1.0.0 发布、安装器或系统服务。桌面是未打包的开发者预览：默认 LegacyV0 TCP，可显式启用 `http3Exit`（可选 `lookProfile: u2Look`）；DATAGRAM、TUN、系统代理、Fake-IP、局域网共享与持久化不可用；QUIC-FEC/1 未接入 Desktop。
+- 不交付完整的移动 VPN 应用。Android 客户端基础仅构建已验证，尚未在 Android 上做运行时验证；在共享 L3 配置落地前其 VPN 启动失败关闭。iOS 客户端基础是未签名模拟器构建已验证的脚手架（42 个托管测试），包含 NetworkExtension 数据包隧道 provider 与失败关闭的应用；尚未在设备上做运行时验证，未签名也未配置 provisioning，且缺少共享 L3 配置与 iOS 原生 MsQuic 运行库。不交付 OpenWrt 应用。原生 macOS arm64/x64 宿主使用固定、自构建的 MsQuic 2.6.5 OpenSSL dylib，并由 CI 执行；本手册的本地手工验证为 Windows x64。ARM64 构建只交叉编译、不执行原生测试。不声明 Linux 运维资格验证。
+- 本版本不向最终用户提供 L3 转发。QUIC-L3/1 M1 核心与回环会话库存在于代码树中，`TsubasaSharp.L3.Hosts` 增加库级 Linux 网关后端/宿主（M2-L：自有 TUN、nftables 策略/NAT/MSS、带日志的回滚/恢复、netlink conntrack 清理），并已在 A1 Ubuntu aarch64 宿主上记录真实 Linux netns 门禁通过。该后端没有 CLI 或 JSON 配置接线，未接入 Android、CLI、ServerHost、Desktop 或生产级 L3 客户端宿主；Windows/macOS 网关后端与完整的跨平台网关/IPv6 宿主路径未交付，Relay 也未交付。`TsubasaSharp.Mobile.Core` 以 `L3QuicTunClient` 与基于 fd 的 POSIX TUN 设备封装会话，但该基础尚未在 Android 上做运行时验证，其 VPN 启动失败关闭。iOS 扩展通过 `NEPacketTunnelFlow` 而非原始 fd 封装同一客户端契约；其 provider 与应用也失败关闭，尚未在设备上运行。旧 Gateway、KernelGateway、Firewall 与 Relay 项目及测试已移除。局域网共享被拒绝，CLI 拒绝 Fake-IP。
 - HTTP/3 生产加固与抗检测未经资格验证。`http3Exit` 不支持 WebTransport、0-RTT 或 HTTP/3 数据报。
 
 ## 相关页面

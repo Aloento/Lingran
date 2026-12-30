@@ -112,6 +112,22 @@ public sealed class IosTunnelPlanTests
         Assert.Throws<ArgumentException>(() => (valid with { TunnelRemoteAddress = " " }).Validate());
     }
 
+    [Fact]
+    public void Validate_RejectsNarrowOrAdditionalRoutesToPreventLeaks()
+    {
+        IosTunnelPlan valid = IosTunnelPlan.Create(Lease());
+
+        // A narrow private route list (or a default route plus extras) would bypass capture.
+        Assert.Throws<ArgumentException>(() => (valid with { IPv4IncludedRoutes = [new IosTunnelRoute("10.0.0.0", 8)] }).Validate());
+        Assert.Throws<ArgumentException>(() => (valid with { IPv6IncludedRoutes = [new IosTunnelRoute("fd00::", 8)] }).Validate());
+        Assert.Throws<ArgumentException>(() => (valid with { IPv4IncludedRoutes = [new IosTunnelRoute("0.0.0.0", 0), new IosTunnelRoute("10.0.0.0", 8)] }).Validate());
+        Assert.Throws<ArgumentException>(() => (valid with { IPv6IncludedRoutes = [new IosTunnelRoute("::", 0), new IosTunnelRoute("fd00::", 8)] }).Validate());
+        Assert.Throws<ArgumentException>(() => (valid with { IPv4IncludedRoutes = [new IosTunnelRoute("128.0.0.0", 1)] }).Validate());
+        Assert.Throws<ArgumentException>(() => (valid with { IPv6IncludedRoutes = [new IosTunnelRoute("8000::", 1)] }).Validate());
+
+        Assert.Same(valid, valid.Validate());
+    }
+
     [Theory]
     [InlineData(0, "0.0.0.0")]
     [InlineData(1, "128.0.0.0")]

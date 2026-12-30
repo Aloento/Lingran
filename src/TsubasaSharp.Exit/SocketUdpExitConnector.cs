@@ -9,6 +9,37 @@ namespace TsubasaSharp.Exit;
 /// </summary>
 public sealed class SocketUdpExitConnector : IUdpExitConnector
 {
+    /// <summary>Default requested receive buffer of each connected UDP exit socket (4 MiB).</summary>
+    public const int DefaultSocketReceiveBufferBytes = 4 * 1024 * 1024;
+
+    /// <summary>Smallest accepted explicit receive buffer request (64 KiB).</summary>
+    public const int MinimumSocketReceiveBufferBytes = 64 * 1024;
+
+    /// <summary>Largest accepted explicit receive buffer request (16 MiB, excluding OS doubling/limits).</summary>
+    public const int MaximumSocketReceiveBufferBytes = 16 * 1024 * 1024;
+
+    /// <summary>Creates a connector that requests <see cref="DefaultSocketReceiveBufferBytes"/>. </summary>
+    public SocketUdpExitConnector() : this(DefaultSocketReceiveBufferBytes)
+    {
+    }
+
+    /// <summary>
+    /// Creates a connector that asks the operating system for an explicit receive buffer on every connected exit
+    /// socket. On Linux the kernel stores twice the requested value and caps it at <c>net.core.rmem_max</c>; other
+    /// platforms may also clamp it. The request is applied only to UDP exit sockets created here, never to TCP sockets.
+    /// </summary>
+    /// <param name="socketReceiveBufferBytes">Requested SO_RCVBUF in bytes, 64 KiB..16 MiB.</param>
+    public SocketUdpExitConnector(int socketReceiveBufferBytes)
+    {
+        if (socketReceiveBufferBytes < MinimumSocketReceiveBufferBytes || socketReceiveBufferBytes > MaximumSocketReceiveBufferBytes)
+            throw new ArgumentOutOfRangeException(nameof(socketReceiveBufferBytes), socketReceiveBufferBytes,
+                $"SocketReceiveBufferBytes must be between {MinimumSocketReceiveBufferBytes} and {MaximumSocketReceiveBufferBytes} bytes.");
+        SocketReceiveBufferBytes = socketReceiveBufferBytes;
+    }
+
+    /// <summary>The explicit receive buffer size requested for each newly created connected UDP exit socket.</summary>
+    public int SocketReceiveBufferBytes { get; }
+
     /// <inheritdoc />
     public async ValueTask<IUdpExitConnection> ConnectAsync(UdpExitRequest request, CancellationToken cancellationToken = default)
     {
@@ -19,6 +50,7 @@ public sealed class SocketUdpExitConnector : IUdpExitConnector
         try
         {
             socket = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
+            socket.ReceiveBufferSize = SocketReceiveBufferBytes;
             if (family == AddressFamily.InterNetworkV6)
                 socket.DualMode = false;
             IPAddress wildcard = family == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any;
