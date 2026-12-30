@@ -40,7 +40,7 @@ A UDP association uses a reliable `0x02`-tagged bidirectional control stream car
 | Pre-admission queue | 32 datagrams; drained and discarded, never relayed. |
 | Pending datagrams per flow | 16; drop-oldest on overflow. |
 | Connected UDP exit socket receive buffer | 4 MiB requested by default; configurable via `quicStream.udpExit.socketReceiveBufferBytes` from 64 KiB to 16 MiB. Linux may double the request and clamp it to `net.core.rmem_max`. |
-| Server QUIC datagram send pool | Up to 2048 native slots per connection; when all are in use, best-effort sends are dropped and the server briefly pauses draining that exit socket. |
+| Server QUIC datagram send pool | Up to 2048 native slots per connection (2 KiB buffers, grown to the largest datagram seen on that slot); when all are in use, best-effort sends are dropped and the server briefly pauses draining that exit socket. |
 | Timeouts | Open/auth 5 s; connect 10 s; idle 60 s; maximum flow lifetime 5 min; cleanup 5 s. |
 | Concurrency | Shares the TCP/UDP flow caps with the connection. |
 | Delivery | Best effort: no ordering, retransmission, deduplication, FEC, fragmentation, or reliable-stream fallback. |
