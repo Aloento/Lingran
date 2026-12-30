@@ -40,6 +40,7 @@ public enum SyntheticHttp3Mode
     OversizedResponseHeaders,
     ServerBidiStream,
     ServerPushStream,
+    WrappedStaticResponseHeaders,
 }
 
 internal sealed record SyntheticServerOutcome(
@@ -509,6 +510,15 @@ internal sealed class SyntheticQuicServer : IDisposable
                                 // Server unidirectional stream type 0x01 without any MAX_PUSH_ID from the client.
                                 SendServerStreamData(15, 0, false, new byte[] { 0x01 });
                                 break;
+                            case SyntheticHttp3Mode.WrappedStaticResponseHeaders:
+                            {
+                                // Static indexed field lines for :status 200 and every RFC 9204 Appendix A
+                                // entry whose value spans multiple lines in the specification table.
+                                byte[] fieldSection = BuildStaticIndexedFieldSection(25, 30, 41, 44, 45, 47, 52, 54, 57, 58, 85);
+                                byte[] headers = Http3Protocol.BuildFrame(Http3Protocol.HeadersFrameType, fieldSection);
+                                SendServerStreamData(0, 0, true, headers);
+                                break;
+                            }
                         }
                     }
                     if (injected && Environment.TickCount64 - lastActivity > 250) return;
@@ -522,6 +532,28 @@ internal sealed class SyntheticQuicServer : IDisposable
         catch (Exception exception) when (exception is SocketException or ObjectDisposedException or QuicProtocolException)
         {
         }
+    }
+
+    private static byte[] BuildStaticIndexedFieldSection(params int[] indexes)
+    {
+        var output = new List<byte> { 0x00, 0x00 };
+        foreach (int index in indexes)
+        {
+            if (index < 63)
+            {
+                output.Add((byte)(0xC0 | index));
+                continue;
+            }
+            output.Add(0xFF);
+            int remainder = index - 63;
+            while (remainder >= 128)
+            {
+                output.Add((byte)((remainder & 0x7f) | 0x80));
+                remainder >>= 7;
+            }
+            output.Add((byte)remainder);
+        }
+        return output.ToArray();
     }
 
     private static (X509Certificate2 Ca, X509Certificate2 Leaf, ECDsa LeafKey) CreateCertificateChain(bool expired)
